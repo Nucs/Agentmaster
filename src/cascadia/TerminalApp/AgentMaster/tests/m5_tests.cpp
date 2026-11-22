@@ -288,6 +288,7 @@ int wmain(int argc, wchar_t** argv)
     TestBackgroundAttachSpawn(); // OBSERVER.md §21 - `claude attach <job>` and the spawn builders' background-job lookup (tests_background.cpp)
     TestBackgroundRegistry(); // OBSERVER.md §21 - detached jobs, the kept tab title, spares, the end of a tab-less record, /branch (tests_background.cpp)
     TestNotifyCard(); // NOTIFICATIONS.md §11 - the card notifications' engine half: style, route, payload, stack, clock, summary, icon picture (tests_notify_card.cpp)
+    TestTeams(); // TEAMS_CHANNEL.md — the bot-less Teams connector's pure core (tests_teams.cpp)
 
     BenchPromptAnchor();
     BenchPromptAnchorRealSession(); // SUMMARY_JUMP.md §4: full batch resolve on a real heavy session (AM_BENCH_SESSION)
