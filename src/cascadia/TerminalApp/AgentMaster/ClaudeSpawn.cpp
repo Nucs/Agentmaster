@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ConversationHold.h" // OBSERVER.md §22: the conversation hold's file names and id form (BuildConversationHoldGateScript)
 #include "Json.h" // the workspace-trust splice validates ~/.claude.json through this (never reprints it)
 #include "LaunchPresets.h" // PRESETS — CompiledClaudeLaunch (the launch settings file + command-line additions)
 #include "PendingPaste.h" // PENDING_INPUT.md §2b — the pure paste-cache marker resolver (adapter below)
@@ -3981,7 +3982,7 @@ send - nothing is submitted until the user presses Enter in that tab.
         return out;
     }
 
-    std::wstring BuildPwshHostedCommandline(std::wstring_view pwshLauncher, std::wstring_view innerCommandline, std::wstring_view authTokenEnv)
+    std::wstring BuildPwshHostedCommandline(std::wstring_view pwshLauncher, std::wstring_view innerCommandline, std::wstring_view authTokenEnv, const ConversationHoldGate* hold)
     {
         // The pwsh script: invoke the inner command line via the call operator (&) so a QUOTED exe
         // path is EXECUTED (a bare quoted string would just be echoed). The inner keeps its own double
@@ -4003,6 +4004,18 @@ send - nothing is submitted until the user presses Enter in that tab.
             script = L"$env:ANTHROPIC_AUTH_TOKEN = $env:" + name + L"; Remove-Item Env:" + name +
                      L" -ErrorAction Ignore; try { " + script + L" } finally { Remove-Item Env:ANTHROPIC_AUTH_TOKEN -ErrorAction Ignore }";
         }
+        // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a resume's gate goes FIRST — before the key carrier, so no key is
+        // moved into the environment while the tab waits, and inside the console guard (below), so a tab closed mid-wait still gets
+        // the guard's reset. A gate that cannot be built (an id not in claude's form, an empty path) is left out: the launch runs
+        // exactly as it did before the hold existed.
+        if (hold)
+        {
+            const std::wstring gate = BuildConversationHoldGateScript(*hold);
+            if (!gate.empty())
+            {
+                script = gate + L"\n" + script;
+            }
+        }
         // The console guard goes around everything (the key carrier included): an agent that dies without
         // undoing its fullscreen modes must not leave the -NoExit prompt reading mouse reports as text
         // (the 2026-10-21 report: a killed claude's tab spammed `[555;54;31M` on every mouse move).
@@ -4015,6 +4028,122 @@ send - nothing is submitted until the user presses Enter in that tab.
         // -NoExit keeps the host alive (drops to an interactive prompt at the ConPTY cwd) AFTER the
         // inner agent exits; -NoLogo suppresses the startup banner so claude/codex paints immediately.
         return L"\"" + pwsh + L"\" -NoLogo -NoExit -EncodedCommand " + b64w;
+    }
+
+    namespace
+    {
+        // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): the gate's PowerShell, with four placeholders
+        // (@@ID@@ @@GO@@ @@HELD@@ @@LOG@@) that BuildConversationHoldGateScript replaces by PsSingleQuote'd values. One raw literal,
+        // so the script reads as PowerShell here and the tests (and tools\conversation-hold-probe) run exactly this text. Each line
+        // is one statement group; no indentation (every character costs ~2.7 on the command line once base64'd).
+        //   line 1  — the inputs.
+        //   line 2  — claude's presence directory: <CLAUDE_CONFIG_DIR | ~\.claude>\sessions, the folder claude itself writes.
+        //   amLog   — one "[HH:mm:ss.fff] [conv-hold] <id8> ..." line appended to hooks.log, opened with ReadWrite sharing so the
+        //             app's own writer is never refused; any failure only loses the line.
+        //   amHolder — FindLiveClaudeOnConversation's reading in PowerShell: an interactive row of this conversation (kind empty or
+        //             "interactive", no parkedJobId, no spare) whose pid is a live process named claude started at the row's
+        //             procStart (to the millisecond; a creation time this process may not read — an elevated claude from a normal
+        //             tab, Windows PowerShell's stricter handle — counts as a match, the cautious side). Returns {pid, at, cwd}.
+        //   then    — the 3-second grace (a Restart's old claude is leaving), the notice, the HELD file, the wait (Enter or a GO file
+        //             naming this PowerShell's $PID, read every quarter second; the holder's end, looked for every second; any other
+        //             key is read and dropped), the HELD file deleted in a finally, one line saying why it goes on. The outer
+        //             try/catch lets the launch go on whatever fails in here. tools\conversation-hold-probe runs this text for real
+        //             (both PowerShells, a stand-in claude, scratch folders only).
+        constexpr std::wstring_view kConversationHoldGateTemplate = LR"AMHOLD(&{try{
+$q=@@ID@@;$go=@@GO@@;$hf=@@HELD@@;$lg=@@LOG@@
+$sd=Join-Path $(if($env:CLAUDE_CONFIG_DIR){$env:CLAUDE_CONFIG_DIR}else{Join-Path $HOME '.claude'}) 'sessions'
+function amLog($m){try{$b=[Text.Encoding]::UTF8.GetBytes('['+(Get-Date).ToString('HH:mm:ss.fff')+'] [conv-hold] '+$q.Substring(0,8)+' '+$m+"`n");$o=[IO.File]::Open($lg,'Append','Write','ReadWrite');try{$o.Write($b,0,$b.Length)}finally{$o.Dispose()}}catch{}}
+function amHolder{if(-not [IO.Directory]::Exists($sd)){return $null};foreach($f in [IO.Directory]::GetFiles($sd,'*.json')){$r=$null;try{$r=[IO.File]::ReadAllText($f)|ConvertFrom-Json}catch{};if(-not $r -or "$($r.sessionId)" -ne $q -or ($r.kind -and $r.kind -ne 'interactive') -or $r.parkedJobId -or $r.spare){continue};$p=Get-Process -Id ([int]$r.pid) -ErrorAction Ignore;if(-not $p -or $p.ProcessName -ne 'claude'){continue};$t=$null;try{$t=$p.StartTime}catch{};if($t -and $r.procStart){try{if([math]::Abs([math]::Floor($t.ToFileTimeUtc()/10000)-[math]::Floor(([int64]"$($r.procStart)")/10000)) -gt 1){continue}}catch{}};$w=if($t){$t.ToString('HH:mm:ss')}elseif($r.startedAt){[DateTimeOffset]::FromUnixTimeMilliseconds([int64]$r.startedAt).LocalDateTime.ToString('HH:mm:ss')}else{''};return [pscustomobject]@{pid=[int]$r.pid;at=$w;cwd="$($r.cwd)"}};$null}
+$h=amHolder
+if($h){$t0=[DateTime]::UtcNow;while($h -and ([DateTime]::UtcNow-$t0).TotalMilliseconds -lt 3000){Start-Sleep -Milliseconds 250;$h=amHolder}}
+if($h){
+$who='pid '+$h.pid+$(if($h.at){', started '+$h.at})+$(if($h.cwd){', in '+$h.cwd})
+Write-Host "[Agentmaster] This conversation is already running in another claude ($who)." -ForegroundColor Yellow
+Write-Host '[Agentmaster] Starting it here too would make two agents work in one conversation, so this tab waits.' -ForegroundColor Yellow
+Write-Host '[Agentmaster] Press Enter to start it here anyway, or close this tab. It starts by itself when that claude ends.' -ForegroundColor Yellow
+try{[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($hf));[IO.File]::WriteAllText($hf,"gatePid=$PID`nholderPid=$($h.pid)`nholderStart=$($h.at)`nholderCwd=$($h.cwd)`nsinceUnixMs=$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())`n")}catch{}
+amLog "tab start held: a live claude ($who) runs this conversation; the tab waits for Enter, Telegram's Start anyway, or that claude's end"
+$why=''
+try{while(-not $why){for($i=0;$i -lt 4 -and -not $why;$i++){try{while([Console]::KeyAvailable){if([Console]::ReadKey($true).Key -eq 'Enter'){$why='enter'}}}catch{};try{if(-not $why -and [IO.File]::Exists($go) -and ([IO.File]::ReadAllText($go)).Trim() -eq "$PID"){[IO.File]::Delete($go);$why='telegram'}}catch{};if(-not $why){Start-Sleep -Milliseconds 250}};if(-not $why -and -not (amHolder)){$why='ended'}}}finally{try{[IO.File]::Delete($hf)}catch{}}
+$say=switch($why){'enter'{'Starting it here anyway.'}'telegram'{'Starting it here anyway (asked from Telegram).'}default{'That claude has ended: starting the conversation here.'}}
+Write-Host "[Agentmaster] $say" -ForegroundColor Yellow
+amLog "tab start released: $why"
+}
+}catch{}})AMHOLD";
+
+        // Replace every occurrence of `token` in `text` with `value` (the gate's placeholders appear once each; a loop keeps it
+        // right should a later edit use one twice).
+        void ReplaceAllInPlace(std::wstring& text, std::wstring_view token, std::wstring_view value)
+        {
+            for (size_t at = text.find(token); at != std::wstring::npos; at = text.find(token, at + value.size()))
+            {
+                text.replace(at, token.size(), value);
+            }
+        }
+    }
+
+    std::wstring BuildConversationHoldGateScript(const ConversationHoldGate& gate)
+    {
+        // Only claude's own id form reaches the script (it is also cut to its first 8 characters there) — and every value is a
+        // single-quoted literal, in which PowerShell expands nothing; an empty path would make the gate read or write nowhere.
+        if (!IsConversationHoldId(gate.conversationId) || gate.goFilePath.empty() || gate.heldFilePath.empty() || gate.logFilePath.empty())
+        {
+            return {};
+        }
+        std::wstring script{ kConversationHoldGateTemplate };
+        ReplaceAllInPlace(script, L"@@ID@@", PsSingleQuote(gate.conversationId));
+        ReplaceAllInPlace(script, L"@@GO@@", PsSingleQuote(gate.goFilePath));
+        ReplaceAllInPlace(script, L"@@HELD@@", PsSingleQuote(gate.heldFilePath));
+        ReplaceAllInPlace(script, L"@@LOG@@", PsSingleQuote(gate.logFilePath));
+        return script;
+    }
+
+    ConversationHoldGate ConversationHoldGateIn(std::wstring_view stateDir, std::wstring_view conversationId)
+    {
+        ConversationHoldGate gate;
+        gate.conversationId = std::wstring{ conversationId };
+        gate.heldFilePath = ConversationHoldHeldPathIn(stateDir, conversationId);
+        gate.goFilePath = ConversationHoldGoPathIn(stateDir, conversationId);
+        std::wstring log{ stateDir };
+        if (!log.empty() && log.back() != L'\\' && log.back() != L'/')
+        {
+            log += L'\\';
+        }
+        log += L"hooks.log";
+        gate.logFilePath = std::move(log);
+        return gate;
+    }
+
+    std::wstring ResumedConversationOf(const ClaudeSpawnSpec& spec)
+    {
+        // An attach runs no conversation of its own; a fork starts a NEW one beside its source (which may run on legitimately).
+        if (spec.sessionId.empty() || !spec.attachJobId.empty() || spec.commandline.find(L"--fork-session") != std::wstring::npos)
+        {
+            return {};
+        }
+        // BuildClaudeCommandline writes the resume as "--resume <id> " (the id unquoted, then the next flag): match the id as a
+        // whole word, so a longer token that merely starts with it never counts.
+        const std::wstring marker = L"--resume " + spec.sessionId;
+        for (size_t at = spec.commandline.find(marker); at != std::wstring::npos; at = spec.commandline.find(marker, at + 1))
+        {
+            const size_t after = at + marker.size();
+            if (after == spec.commandline.size() || spec.commandline[after] == L' ' || spec.commandline[after] == L'"')
+            {
+                return spec.sessionId;
+            }
+        }
+        return {};
+    }
+
+    std::optional<ConversationHoldGate> ConversationHoldGateForSpec(const ClaudeSpawnSpec& spec)
+    {
+        const std::wstring resumed = ResumedConversationOf(spec);
+        if (!IsConversationHoldId(resumed))
+        {
+            return std::nullopt;
+        }
+        // The ACTIVE profile (Rule #15): the HELD / GO files and hooks.log of the instance that launches the tab.
+        return ConversationHoldGateIn(AgentmasterStateDir(), resumed);
     }
 
     namespace

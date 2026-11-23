@@ -47,6 +47,7 @@
 #include "../MessagingCardPicture.h" // 21.42: the card's screenshot (the plan, the rich block, the media list, the answer's photo)
 #include "../MessagingSessionControl.h" // 21.41: the card's Esc and Deactivate (the window's decisions, the answers' words and texts)
 #include "../MessagingTaps.h" // kTapToastMaxChars: every 21.41 text must fit a toast
+#include "../MessagingHold.h" // 21.60: the conversation hold's notice, button and toasts (TestConversationHoldTelegram)
 #include "../ScreenImage.h"
 #include "../ScreenSnapshot.h"
 #include "../TelegramFormat.h"
@@ -1254,5 +1255,37 @@ void TestMessagingCard()
         ScreenSnapshot none;
         const ScreenImage refused = RenderScreenSnapshotPng(none);
         CHECK(refused.png.empty() && !refused.error.empty(), "a screen with no size is refused with a reason");
+    }
+}
+
+// MESSAGING.md §21.60 (OBSERVER.md §22): the CONVERSATION HOLD in Telegram — the notice a waiting gate gets in its topic, the
+// ▶ Start anyway button's data and label, and the button's toasts (MessagingHold.h; the gate and its files: TestConversationHold).
+void TestConversationHoldTelegram()
+{
+    const std::wstring id = L"bcb6488d-55bf-4723-8331-5e0021001b37";
+    ConversationHoldFile file;
+    file.gatePid = 4242;
+    file.holderPid = 30120;
+    file.holderStart = L"06:37:58";
+    file.holderCwd = L"K:\\a<b>";
+    const auto html = ConversationHoldNoticeHtml(file);
+    CHECK(html.rfind(L"\x23F8\xFE0F <b>Waiting: this conversation is already running in another claude</b>\n", 0) == 0, "hold notice: the header line first");
+    CHECK(html.find(kTgTitleRowMarker) == html.find(L'\n') + 1, "hold notice: the title row's marker opens line 2 (21.54)");
+    CHECK(html.find(L"pid 30120, started 06:37:58, in <code>K:\\a&lt;b&gt;</code>") != std::wstring::npos, "hold notice: the holder, its folder escaped");
+    CHECK(html.find(L"starts by itself when that claude ends") != std::wstring::npos && html.find(L"waits in the queue") != std::wstring::npos, "hold notice: what happens next, and a prompt's fate");
+    ConversationHoldFile bare;
+    bare.gatePid = 1;
+    bare.holderPid = 2;
+    const auto bareHtml = ConversationHoldNoticeHtml(bare);
+    CHECK(bareHtml.find(L"\npid 2.") != std::wstring::npos && bareHtml.find(L"started") == std::wstring::npos && bareHtml.find(L"<code>") == std::wstring::npos, "hold notice: an unknown start and folder are left out");
+    const std::wstring data = CardCallbackData(kCardVerbStartAnyway, id);
+    CHECK(data == L"c:holdgo:" + id && data.size() <= 64, "hold button: a stateless card verb naming the session, within Telegram's 64 bytes");
+    CHECK(kHoldStartAnywayLabel == L"\x25B6 Start anyway", "hold button: the label");
+    CHECK(ConversationHoldStartAnywayToast(HoldStartAnywayResult::Started).find(L"Starting it here anyway") != std::wstring::npos, "hold toast: started");
+    CHECK(ConversationHoldStartAnywayToast(HoldStartAnywayResult::NotWaiting).find(L"not waiting any more") != std::wstring::npos, "hold toast: a tap after the hold ended says so");
+    CHECK(ConversationHoldStartAnywayToast(HoldStartAnywayResult::Failed).find(L"hooks.log") != std::wstring::npos, "hold toast: a failure points at hooks.log");
+    for (const auto r : { HoldStartAnywayResult::Started, HoldStartAnywayResult::NotWaiting, HoldStartAnywayResult::Failed })
+    {
+        CHECK(ConversationHoldStartAnywayToast(r).size() <= kTapToastMaxChars, "hold toast: every toast fits Telegram's toast");
     }
 }

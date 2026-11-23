@@ -4791,5 +4791,32 @@ namespace Agentmaster::Msg
         std::unordered_map<std::wstring, NoteWindow> _noteWindows; // session id -> its open note prompt (at most one per session)
         uint64_t _noteWindowSeq{ 0 }; // the windows opened this run (NoteWindow::seq); under `_notesMtx`
         uint64_t _notesEpochSeen{ UINT64_MAX }; // the SessionNotesEpoch() of the last every-topic pass; the tick thread's own (no lock)
+
+        // ===== §21.60: the CONVERSATION HOLD (OBSERVER.md §22; Messaging.Hold.cpp, the words in MessagingHold.h) ==================
+
+        /// <summary>
+        /// The tick's hold pass (§21.60): every HELD file in &lt;profile&gt;\conversation-hold\ is a managed tab whose resume waits
+        /// because another live claude runs its conversation (the gate, ClaudeSpawn.h BuildConversationHoldGateScript). For each one
+        /// whose gate process lives, ONE notice is posted in the session's topic (ConversationHoldNoticeHtml) with ▶ Start anyway —
+        /// once per waiting gate, so a hold is told once however many ticks it lasts, and a new hold later is told again. A HELD file
+        /// whose gate process is gone (its tab closed mid-wait) is deleted. A session with no topic is looked at again next tick.
+        /// Tick thread; never throws (a failure is logged, Rule #18, and the next tick tries again).
+        /// </summary>
+        /// <param name="nowMs">The wall clock (Unix ms); unused today, taken like every tick pass's.</param>
+        void _holdTick(int64_t nowMs) noexcept;
+
+        /// <summary>
+        /// ▶ Start anyway (the hold notice's button, "c:holdgo:&lt;session id&gt;"): reads the session's HELD file AT the tap and, when its
+        /// gate still waits, writes the GO file naming that gate's process (ConversationHold.h) — the gate starts claude within a
+        /// second, beside the other claude. Stateless: no window is asked, so it works whichever window hosts the tab. Poll thread.
+        /// </summary>
+        /// <param name="sessionId">The held session (the button's data).</param>
+        /// <returns>The tap's toast (ConversationHoldStartAnywayToast): started, not waiting any more, or could not.</returns>
+        /// <exception cref="std::bad_alloc">The toast could not be built (everything else is contained and logged).</exception>
+        std::wstring _startHeldAnyway(const std::wstring& sessionId);
+
+        // §21.60's state: session id -> the waiting gate process whose notice was posted. The tick thread's own (no lock): only _holdTick
+        // reads and writes it; the button reads the files, never this map.
+        std::unordered_map<std::wstring, uint32_t> _holdNoticesPosted;
     };
 }

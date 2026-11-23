@@ -375,7 +375,79 @@ namespace Agentmaster
     // agent's own command line, invoked verbatim; authTokenEnv = the key carrier's variable NAME (or empty).
     // Returns the command line for the ConPTY (its length is what kHandoverPromptEscapedBudget protects).
     // Throws only std::bad_alloc.
-    std::wstring BuildPwshHostedCommandline(std::wstring_view pwshLauncher, std::wstring_view innerCommandline, std::wstring_view authTokenEnv = {});
+    // hold (Agentmaster, the CONVERSATION HOLD, OBSERVER.md §22 — 2026-11-23): non-null for a launch that RESUMES a conversation
+    // (ConversationHoldGateForSpec): the script then runs BuildConversationHoldGateScript's gate FIRST, inside the console guard and
+    // before the key carrier, so a tab whose conversation another live claude runs waits with a notice instead of starting a
+    // second claude on it. Null (every fresh launch, fork, attach, codex) = the script is byte-identical to before.
+    struct ConversationHoldGate;
+    std::wstring BuildPwshHostedCommandline(std::wstring_view pwshLauncher, std::wstring_view innerCommandline, std::wstring_view authTokenEnv = {}, const ConversationHoldGate* hold = nullptr);
+
+    /// <summary>
+    /// The inputs of a resume's CONVERSATION HOLD gate (OBSERVER.md §22): which conversation, and the profile's files the gate
+    /// writes and reads. Built by ConversationHoldGateIn / ConversationHoldGateForSpec; every path is spliced into the gate's
+    /// script as a PowerShell single-quoted literal (PsSingleQuote), the id only when IsConversationHoldId accepts it.
+    /// </summary>
+    struct ConversationHoldGate
+    {
+        /// <summary>The conversation the launch resumes (claude's hyphenated GUID).</summary>
+        std::wstring conversationId;
+        /// <summary>&lt;profile&gt;\conversation-hold\&lt;id&gt;.held — written while the gate waits (ConversationHold.h).</summary>
+        std::wstring heldFilePath;
+        /// <summary>&lt;profile&gt;\conversation-hold\&lt;id&gt;.go — "Start anyway" names the waiting gate's process in it.</summary>
+        std::wstring goFilePath;
+        /// <summary>&lt;profile&gt;\hooks.log — the gate appends its [conv-hold] lines (held, released and why).</summary>
+        std::wstring logFilePath;
+    };
+
+    /// <summary>
+    /// PURE: the PowerShell GATE a resume runs before claude (OBSERVER.md §22). It reads claude's presence rows
+    /// (&lt;CLAUDE_CONFIG_DIR | ~\.claude&gt;\sessions\*.json) the way FindLiveClaudeOnConversation does — an interactive row of the
+    /// conversation whose process is a live `claude` started at the row's procStart — and when one runs it:
+    ///   * waits up to 3 s without a word (a Restart's old claude, or one that is ending, leaves by itself);
+    ///   * prints a three-line notice naming that claude (pid, start, folder) and saying how to go on;
+    ///   * writes the HELD file and a "[conv-hold] ... held" line into hooks.log;
+    ///   * waits until Enter is pressed in the tab, a GO file names this PowerShell's own process (Telegram's ▶ Start anyway), or
+    ///     the claude has ended (the rows are read again every second); then deletes the HELD file, says why in the tab and in
+    ///     hooks.log, and returns — the launch script's next statement starts claude.
+    /// With no live claude on the conversation it returns at once, silent (one presence read). Every step is inside try/catch: a gate
+    /// that fails in any way lets the launch go on, as before it existed. It runs in a script block of its own (&amp;{}), so none of
+    /// its names reaches the console guard's or the -NoExit prompt's scope.
+    /// </summary>
+    /// <param name="gate">The conversation and the files (ConversationHoldGateIn).</param>
+    /// <returns>The script (newline-separated statements, ~2,200 characters: ~6,000 command-line characters once base64'd — a resume
+    /// carries no prompt, so kHandoverPromptEscapedBudget is not touched); "" when the id is not claude's GUID form or a path is
+    /// empty (no gate rather than a script with holes).</returns>
+    /// <exception cref="std::bad_alloc">The script could not be built.</exception>
+    std::wstring BuildConversationHoldGateScript(const ConversationHoldGate& gate);
+
+    /// <summary>PURE: the gate of <paramref name="conversationId"/> with its files in <paramref name="stateDir"/> (ConversationHold.h paths,
+    /// &lt;stateDir&gt;\hooks.log).</summary>
+    /// <param name="stateDir">The active profile folder.</param>
+    /// <param name="conversationId">The conversation the launch resumes.</param>
+    /// <returns>The gate's inputs.</returns>
+    /// <exception cref="std::bad_alloc">A path could not be built.</exception>
+    ConversationHoldGate ConversationHoldGateIn(std::wstring_view stateDir, std::wstring_view conversationId);
+
+    /// <summary>
+    /// PURE: the conversation a spawn spec RESUMES, or "" — a `--resume &lt;id&gt;` of the spec's own id, not a fork (`--fork-session`
+    /// starts a NEW conversation beside its source, which may legitimately run on) and not an attach (attachJobId: the background job
+    /// keeps running the turns itself). A fresh launch (`--session-id`) has no transcript yet, so nothing can be running it.
+    /// </summary>
+    /// <param name="spec">The spec a launch seam is about to host.</param>
+    /// <returns>spec.sessionId for a plain resume; "" otherwise.</returns>
+    /// <exception cref="std::bad_alloc">The id could not be copied.</exception>
+    std::wstring ResumedConversationOf(const ClaudeSpawnSpec& spec);
+
+    /// <summary>
+    /// The gate a launch seam passes to BuildPwshHostedCommandline for <paramref name="spec"/>: ConversationHoldGateIn(the active
+    /// profile, ResumedConversationOf(spec)) for a plain resume of a GUID-form conversation; nullopt for anything else (the hosted
+    /// script is then exactly as before). Every Claude launch seam that can resume calls it: a restore, a dormant tab's start, a
+    /// Restart, a Deactivate's parked tab, a Sessions-page or Telegram resume.
+    /// </summary>
+    /// <param name="spec">The spec.</param>
+    /// <returns>The gate, or nullopt.</returns>
+    /// <exception cref="std::bad_alloc">A path could not be built.</exception>
+    std::optional<ConversationHoldGate> ConversationHoldGateForSpec(const ClaudeSpawnSpec& spec);
 
     // Agentmaster (the console guard, 2026-10-21). Wrap the pwsh script that runs a TUI agent so the
     // console comes back the way it was when the agent exits — however it exits. The incident it fixes:

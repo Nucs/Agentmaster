@@ -732,6 +732,12 @@
     <ClCompile Include="AgentMaster\Messaging.Note.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <!-- Agentmaster (MESSAGING.md section 21.60, OBSERVER.md section 22): the CONVERSATION HOLD in Telegram - the tick's pass that
+         posts one notice per waiting gate (a tab whose resume waits because another live claude runs its conversation) with
+         Start anyway, and the button's GO file. Plain C++, no PCH. -->
+    <ClCompile Include="AgentMaster\Messaging.Hold.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <!-- Agentmaster (MESSAGING.md section 21.32.4): the service's FILE LINKS - the linked set, the session keys, the server's
          lifecycle and its authorizer, the rewrite of the mirror's and the history's items, /download. Plain C++, no PCH. -->
     <ClCompile Include="AgentMaster\Messaging.Files.cpp">

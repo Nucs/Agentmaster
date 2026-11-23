@@ -38,6 +38,10 @@ namespace Agentmaster
         struct Value;
     }
 
+    // Agentmaster (OBSERVER.md §22, the conversation hold): PresenceRowRunsConversation takes one presence row by reference, so a
+    // forward declaration keeps this header from pulling TranscriptStore.h into every observer unit (the .cpp includes it).
+    struct SessionPresenceRow;
+
     // One row of a Toolhelp process snapshot: pid, parent pid, and the leaf image name.
     struct ProcEntry
     {
@@ -101,6 +105,81 @@ namespace Agentmaster
     /// when the presence directory cannot be read. Never throws: a failure is logged (Rule #18) and answers "" — the
     /// launch then resumes as it always did.</returns>
     std::wstring FindLiveBackgroundJobId(std::wstring_view sessionId) noexcept;
+
+    // ===== Never a second claude on one conversation — the CONVERSATION HOLD (OBSERVER.md §22, 2026-11-23) ====================
+    // Two claude processes on one conversation write one transcript and do the same work twice: on 2026-11-23 a second
+    // Agentmaster's restore wake resumed conversations a first one was running, with CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1, so the
+    // second claude CONTINUED their turns ("Continue from where you left off.") and re-sent an unanswered "go ahead and push to
+    // master". Claude Code itself does nothing to stop an interactive `--resume` of a conversation another interactive claude runs.
+    // Agentmaster therefore looks at claude's own presence rows before it starts a resume: the automatic starts skip such a
+    // conversation, and every resume's launch script waits in its tab while one runs (ClaudeSpawn.h BuildConversationHoldGateScript).
+
+    /// <summary>
+    /// PURE: does presence row <paramref name="row"/> say that an INTERACTIVE claude runs conversation <paramref name="sessionId"/>
+    /// now? The row's process is NOT checked here (FindLiveClaudeOnConversation does that): this is the row's own reading.
+    /// </summary>
+    /// <param name="row">One presence row, raw (a crashed claude's file lingers; the caller proves its process).</param>
+    /// <param name="sessionId">The conversation (compared ignoring ASCII case: claude writes lower case, a typed id may differ).</param>
+    /// <returns>True for a row of an interactive claude (kind "interactive", or none — claude before 2.1.3xx wrote no kind) whose
+    /// sessionId is the conversation. False for a background job's row (kind "bg": the spawn builders ATTACH to it instead —
+    /// SetBackgroundJobLookup), a daemon's row ("daemon" / "daemon-worker" run no conversation), a spare (its id is a placeholder),
+    /// an interactive row whose window moved its conversation into a job (parkedJobId: it runs no more turns of the id it shows),
+    /// and every row of another conversation.</returns>
+    bool PresenceRowRunsConversation(const SessionPresenceRow& row, std::wstring_view sessionId) noexcept;
+
+    /// <summary>A live claude that runs a conversation (FindLiveClaudeOnConversation's answer).</summary>
+    struct LiveConversationHolder
+    {
+        /// <summary>The claude process.</summary>
+        uint32_t pid{};
+        /// <summary>When it started: its process creation time (ProcessStartUnixMs) when readable, else the row's startedAt; 0 when
+        /// neither is known.</summary>
+        int64_t startUnixMs{};
+        /// <summary>The folder it runs in (the row's cwd; "" when the row names none).</summary>
+        std::wstring cwd;
+    };
+
+    /// <summary>
+    /// The LIVE interactive claude that runs <paramref name="sessionId"/> right now, if any — the question every automatic start of
+    /// a resume asks first (the restore wake, Activate All), and the answer Telegram's start of a dormant tab reports. Reads the
+    /// presence rows directly (one small file per live claude), never the observer's table: the observer's first survey may not
+    /// have run, and its table holds only claudes it bound. A row counts when PresenceRowRunsConversation says so, its process
+    /// lives, and the row is that process's own (PresenceRowMatchesProcess: a crashed claude's file under a reused pid never
+    /// counts). Works across rights: a normal-rights process can read an elevated claude's creation time (QUERY_LIMITED).
+    /// </summary>
+    /// <param name="sessionId">The conversation about to be resumed.</param>
+    /// <returns>The holder; nullopt when no live claude runs it, for an empty id, or when the presence directory cannot be read.
+    /// Never throws: a failure is logged (Rule #18) and answers nullopt — the start then goes on as it always did, and the launch
+    /// script's own gate still checks at the real start.</returns>
+    /// <remarks>
+    /// ⚠ The caller's OWN claude for that conversation counts as a holder too: ask only for a tab whose claude is not running (a
+    /// dormant tab, a closed session), or compare the answer's pid with the tab's own claude.
+    /// </remarks>
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversation(std::wstring_view sessionId) noexcept;
+
+    /// <summary>
+    /// FindLiveClaudeOnConversation over an explicit presence directory — the harness's seam: a test writes rows into a scratch
+    /// folder (one naming the test's own live process proves the positive answer) and never touches the user's ~\.claude.
+    /// </summary>
+    /// <param name="sessionsDir">The presence directory (claude's &lt;config&gt;\sessions).</param>
+    /// <param name="sessionId">The conversation.</param>
+    /// <returns>As FindLiveClaudeOnConversation. Never throws (logged, Rule #18).</returns>
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversationIn(std::wstring_view sessionsDir, std::wstring_view sessionId) noexcept;
+
+    /// <summary>
+    /// PURE: the holder in the words every log line and the Telegram notice use — "a live claude (pid 30120, started 06:37:58, in
+    /// K:\source\Gym.NET)".
+    /// </summary>
+    /// <param name="holder">The holder.</param>
+    /// <param name="clockText">Its start as local wall-clock text (LocalClockText); "" leaves the start out.</param>
+    /// <returns>The words.</returns>
+    /// <exception cref="std::bad_alloc">The text could not be built.</exception>
+    std::wstring ConversationHolderText(const LiveConversationHolder& holder, std::wstring_view clockText);
+
+    /// <summary>The local wall-clock time of a Unix-ms instant as "HH:MM:SS" — the form hooks.log's own stamps use.</summary>
+    /// <param name="unixMs">The instant; 0 or negative = unknown.</param>
+    /// <returns>"HH:MM:SS", or "" for an unknown instant or one the system cannot convert. Never throws past allocation.</returns>
+    std::wstring LocalClockText(int64_t unixMs);
 
     // ===== Orphaned console groups — the reaper's primitives (OBSERVER.md §13a) ==============
     //

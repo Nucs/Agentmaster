@@ -1200,3 +1200,151 @@ The pure rules are `AgentMaster/BackgroundSessions.h`; the survey's half is `Pro
   pins the token-less SessionStart that fans out to no window.
 - **Not tested live:** a real `/fork`, `/bg`, `/branch` and `claude attach` in a built Agentmaster (the facts above
   were read from Claude Code 2.1.322's binary and the incident's files; no build was made).
+
+## 22. Never a second claude on one conversation — the conversation hold (2026-11-23, NOT BUILT yet)
+
+### 22a. The incident
+
+- **2026-11-23, production.** The instance ran with administrator rights. Each click on one of its toasts made Windows
+  start a normal-rights copy (`Agentmaster.exe -ToastActivated -Embedding`, at 06:40 and 07:04): COM never hands a
+  normal-rights client to an elevated class object. Each copy became a second instance on the same profile. It reopened
+  all four windows, and its restore wake and every window's focused tab resumed conversations the first instance's
+  claudes were still running. With `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`, the second claude of a busy conversation
+  CONTINUED its turn beside the first: two claudes on one transcript, doing the same work twice.
+- **The instance half** is fixed in PROFILES.md §2e: one live instance per profile, machine-wide, and the later launch
+  exits. This section is the other half. Whatever starts the second claude (another Agentmaster, another window, a plain
+  terminal), a managed tab never starts a claude on a conversation a live claude already runs, unless the user asks.
+- **Claude Code does nothing against it:** an interactive `--resume` of a conversation another interactive claude runs
+  simply starts. Only a background job's conversation answers "already running in the background" (§21b).
+- **The user's pick** (2026-11-23, "Hold the tab (every start)", with "This feature is needed because it happens
+  sometimes. Also make sure telegram supports this"): the bulk starts skip such a conversation and log why; a tab that
+  starts anyway shows a notice in its terminal and waits. Enter starts it anyway, and it starts by itself once the
+  other claude ends. Telegram: MESSAGING.md §21.60.
+
+### 22b. Who holds a conversation
+
+- **A live INTERACTIVE claude whose presence row names the conversation** (`<CLAUDE_CONFIG_DIR | ~\.claude>\sessions\
+  <pid>.json`). The row must meet four conditions:
+  - its `kind` is empty (a claude before 2.1.3xx) or `interactive`;
+  - it has no `spare`;
+  - it has no `parkedJobId`: a window whose conversation moved into a job runs no more turns of the id it still names
+    (§21b);
+  - it is its process's own: the pid is alive, and its creation time equals the row's `procStart` to the millisecond
+    (`PresenceRowMatchesProcess`). A crashed claude's row lingers, and Windows reuses pids.
+- **The C++ and the PowerShell answer it the same way.** `PresenceRowRunsConversation` and
+  `FindLiveClaudeOnConversation` / `…In` (ProcessInspect.h) answer for the bulk starts. The gate's `amHolder` is the same
+  reading in PowerShell. A creation time the gate may not read counts as a match, the cautious side: an elevated claude
+  seen from a normal tab, under Windows PowerShell's stricter handle.
+- **Any claude counts**, whoever started it: another tab or window, another Agentmaster, a plain terminal. The only
+  limit is that it must write its row into the presence folder of the tab's own `CLAUDE_CONFIG_DIR`, the folder claude
+  itself writes.
+- **A Claude Code background job** (a `bg` row) is not a holder: a resume of its conversation ATTACHES to it (§21c.7)
+  and never starts beside it.
+
+### 22c. The gate: every resume a managed tab launches
+
+- **Which launches get one.** `ConversationHoldGateForSpec(spec)` (ClaudeSpawn.h) gives a gate to every spec that
+  RESUMES a conversation (`--resume <id>`, `ResumedConversationOf`). A fresh launch, a fork (`--fork-session`) or an
+  attach to a background job gets none, and its launch script is byte for byte what it was.
+- **The seams that ask for it:**
+  - `_LaunchClaudeSession`: a restored tab, a reopened window's dormant tab, a Sessions-page or Telegram resume, a
+    re-activation;
+  - Restart;
+  - Deactivate's park (the parked tab's later resume);
+  - the `/handover-here` seam asks too, and its successor, a new id, gets none.
+- **Where it sits.** `BuildPwshHostedCommandline` puts the gate (`BuildConversationHoldGateScript`) FIRST in the tab's
+  PowerShell:
+  - before a preset's key moves into the environment, so no key sits there while the tab waits;
+  - inside the console guard, so a tab closed mid-wait still gets the guard's reset.
+- **When it decides.** It runs when the tab's terminal STARTS (its first layout, an Activate, a wake), not when the tab
+  is made. A dormant tab therefore decides hours later, with whatever runs then.
+- **What it does:**
+  1. It looks for a holder. With none, the launch goes on at once (0.15–0.25 s, measured).
+  2. **The grace:** a holder that ends within 3 s is waited out without a word. That is a Restart's own old claude,
+     still leaving.
+  3. **The notice**, in the tab (yellow):
+
+     ```
+     [Agentmaster] This conversation is already running in another claude (pid 94804, started 08:45:30, in K:\source\Gym.NET).
+     [Agentmaster] Starting it here too would make two agents work in one conversation, so this tab waits.
+     [Agentmaster] Press Enter to start it here anyway, or close this tab. It starts by itself when that claude ends.
+     ```
+
+     The gate also writes the HELD file `<profile>\conversation-hold\<id>.held` (`gatePid`, `holderPid`,
+     `holderStart`, `holderCwd`, `sinceUnixMs`; ConversationHold.h owns the names and the format) and one
+     `[conv-hold]` line in hooks.log.
+  4. **The wait.** Enter (any other key is read and dropped) and a GO file naming its own process (`<id>.go`, written by
+     Telegram's ▶ Start anyway) are read every quarter second; the holder's end is looked for every second. A GO file
+     naming another process is ignored, so a stale one never starts a later gate.
+  5. **The release.** One line says why it goes on: "Starting it here anyway.", "Starting it here anyway (asked from
+     Telegram).", or "That claude has ended: starting the conversation here.". The HELD file is deleted in a `finally`,
+     so Ctrl+C removes it too, and the launch goes on exactly as it would have.
+- **It fails open.** A try/catch wraps everything: any failure inside lets the launch go on as before the hold existed.
+  A conversation id not in claude's form (`IsConversationHoldId`), or an empty path, builds no gate.
+- **Its text.** Its paths go in as PowerShell single-quoted literals (`PsSingleQuote`), and its text is plain ASCII.
+  It adds about 3,300 characters of script, about 8,800 on the command line once base64'd. A resume carries no prompt
+  on its command line, so even the longest one (long profile, claude and pwsh paths, a preset's key) stays far under
+  `CreateProcessW`'s 32,767.
+
+### 22d. The bulk starts skip a held conversation
+
+- **The restore wake** (PERSISTENCE.md §14) does not wake a busy tab whose conversation a live claude already runs. It
+  checks when it plans the wake, and again at the wake itself (a claude elsewhere may have started since; then no
+  pacing slot is spent). That claude carries the turn, and the tab stays dormant.
+- **Activate All Tabs** skips a DORMANT tab (its terminal not connected yet) whose conversation a live claude runs,
+  without a pacing slot. A started tab is never asked: its own claude would read as its holder.
+- **Everything else that starts a tab goes through the gate**, which shows the notice in the tab: the user's click, a
+  jump (a toast, a card, the Manager page, Telegram), a reopened window's focused tab.
+
+### 22e. What a held tab does meanwhile
+
+- **Its terminal runs PowerShell, not claude.** Nothing types into it. The queue's sends, `/steer`, `/enter`, Send now
+  and the draft retype all read claude's own input box first (DELIVERY.md, PENDING_INPUT.md), and the gate draws none,
+  so a prompt sent meanwhile waits in the queue until the tab's claude starts.
+- **The remembered draft** is typed back only while the draft restore still waits for the box. It gives up 10 minutes
+  after the tab started (`[draft-restore] … gave up 10 min after start (box never readable)`), and the draft stays
+  remembered on the record.
+- **The record and its card still follow the conversation's transcript**: the scanner tails the file the holder
+  writes, so the card shows the holder's turns.
+- **Start anyway** (Enter, or Telegram's button) starts claude exactly as the tab would have, beside the holder. With
+  `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` on and the holder mid-turn, both claudes continue that turn: the notice's
+  "two agents work in one conversation". It is meant for a holder you know is stuck or gone, such as a claude left in
+  a dead console (§13a). The gate cannot switch the continuation off for that one start: a settings file that sets the
+  switch outranks the environment.
+
+### 22f. Logs (hooks.log)
+
+- `[conv-hold] <id8> tab start held: a live claude (pid N, started HH:MM:SS, in <cwd>) runs this conversation; the tab
+  waits for Enter, Telegram's Start anyway, or that claude's end` (written by the gate itself, in the tab's PowerShell).
+- `[conv-hold] <id8> tab start released: enter | telegram | ended`.
+- `[conv-hold] <id8> not woken by the restore wake: a live claude (…) already runs this conversation (its tab stays
+  dormant…)`; the wake's own line lists such a tab as skipped, `<id8>(held: a live claude (…))`.
+- `[conv-hold] <id8> not woken by Activate All: a live claude (…) already runs this conversation…`.
+- Telegram (MESSAGING.md §21.60): `[msg] <id8> conversation hold: notice posted …`, `… a stale HELD file removed (its
+  gate process N ended)`, `[nav] remote telegram start-anyway <id8> -> started (gate process N) | not waiting |
+  failed`.
+
+### 22g. Tests
+
+- **`TestConversationHold`** (tests_spawn_sched.cpp) covers:
+  - the id form, the HELD / GO paths and the HELD parser;
+  - the presence row rule;
+  - a REAL live holder in a scratch presence folder, using the test's own process and creation time; a wrong
+    `procStart`, a `bg` row and a missing folder are refused;
+  - the holder's words and `ResumedConversationOf`;
+  - the gate's text: the placeholders, the quote doubling (`O'Brien`), ASCII, the grace, the GO match;
+  - its place in the hosted line: first, and before a preset's key; the line byte-identical without a gate; the worst
+    case under 32,767.
+- **`TestConversationHoldTelegram`** (tests_messaging_card.cpp): the notice, the button's data and label, the toasts.
+- **`tools/conversation-hold-probe/`** RUNS the gate as written, in private pseudo consoles, under PowerShell 7.6.10
+  and Windows PowerShell 5.1. The holder is a stand-in `claude.exe` with a real presence row, and every path holds an
+  apostrophe. The scenarios: no holder, a reused pid's row, the grace, the notice with its HELD file and log line, the
+  holder's end, Enter (and another key that does nothing), and a GO file for another process (ignored) or for the gate
+  (consumed). All 46 checks pass.
+- **Not tested live:** a built Agentmaster (no build was made). Live checks owed after a build:
+  1. Resume, in a dev tab, a conversation a plain-terminal claude runs: the notice appears; Enter starts it; closing the
+     plain claude instead starts it by itself.
+  2. Restart a tab: no notice (the grace).
+  3. A restart with a busy tab whose conversation another claude runs: the `[conv-hold] … not woken by the restore wake`
+     line.
+  4. Telegram: the notice in the topic; ▶ Start anyway starts the tab within a second.

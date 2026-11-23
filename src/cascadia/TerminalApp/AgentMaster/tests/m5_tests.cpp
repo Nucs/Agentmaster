@@ -94,6 +94,7 @@ int wmain(int argc, wchar_t** argv)
     TestSpawnBuilders();
     TestProfileBootstrap();
     TestInstanceGuard(); // PROFILES.md §2e: one live instance per profile - what a launch that lost its profile does on its way out (tests_spawn_sched.cpp)
+    TestConversationHold(); // OBSERVER.md §22: never a second claude on one conversation - the gate, the presence reading, Telegram's notice (tests_spawn_sched.cpp)
     TestWorkspaceTrust();
     TestTranscriptLookupLongPath(); // PERSISTENCE.md §16: a transcript past MAX_PATH is found, so its tab resumes (tests_spawn_sched.cpp)
     TestScheduler();
@@ -209,6 +210,7 @@ int wmain(int argc, wchar_t** argv)
     TestMessagingDirectory(); // MESSAGING.md §21.16 — the pinned directory (tests_messaging_directory.cpp)
     TestMessagingNewThread(); // MESSAGING.md §21.17 — title links, the You lines' title row, the new-thread picker (tests_messaging_newthread.cpp)
     TestMessagingTitleRows(); // MESSAGING.md §21.54 — every message in a topic names its session: the row, its place, the ⤴ lift (tests_messaging_titlerows.cpp)
+    TestConversationHoldTelegram(); // MESSAGING.md §21.60 — the conversation hold's notice, button and toasts (tests_messaging_card.cpp)
     TestMessagingCard(); // MESSAGING.md §21.24 — the card's two pages of buttons, the styled screen snapshot, the Screen Image PNG (tests_messaging_card.cpp)
     TestConversationImage(); // MESSAGING.md §21.39 — All Screen: the part planner, the tall renderer, the layout, end to end (tests_conversation_image.cpp)
     TestMessagingTaps(); // MESSAGING.md §21.28 — a tapped button's answer held while its work runs: holds, scopes, the texts (tests_messaging_taps.cpp)

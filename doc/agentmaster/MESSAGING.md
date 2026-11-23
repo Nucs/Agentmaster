@@ -9151,6 +9151,74 @@ can be checked without a build: the list below is owed.
 7. Change the note at the PC (F3): the topic gets "Note changed at the PC" and the card follows.
 8. A voice note as the note's text, sent in the window: its transcript becomes the note.
 
+### 21.60 The conversation hold in Telegram: a tab that waits says so, and ▶ Start anyway starts it (2026-11-23; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained a member)
+
+> The user's pick (2026-11-23): "Hold the tab (every start)" — a managed tab never starts a second claude on a conversation
+> a live claude already runs; the tab shows a notice and waits ([OBSERVER.md](OBSERVER.md) §22) — with "Also make sure
+> telegram supports this". A phone user who sends a prompt to such a session would otherwise see nothing happen: the tab
+> never starts its claude, so the prompt only waits.
+
+**What the user sees.**
+- **One notice per hold** in the session's topic, posted when the tab starts waiting (within a tick): "⏸️ **Waiting: this
+  conversation is already running in another claude**", the session's title row (§21.54), then "pid 94804, started 08:45:30,
+  in `K:\source\Gym.NET`. Two agents in one conversation would repeat each other's work, so its tab waits, and starts by
+  itself when that claude ends. A prompt sent now waits in the queue until then." (`ConversationHoldNoticeHtml`,
+  MessagingHold.h; what the gate could not tell is left out).
+- **▶ Start anyway** under it. A tap starts the tab's claude within a second, beside the other claude. The toast names the
+  outcome (`ConversationHoldStartAnywayToast`):
+  - "▶ Starting it here anyway: two claudes work in this conversation until one of them ends.";
+  - "It is not waiting any more: its tab started, or closed." (the hold ended before the tap);
+  - "The tab could not be told to start (hooks.log says why).".
+- **A prompt** sent meanwhile is queued as usual and goes when the tab's claude starts (whichever way the hold ends).
+  Every way into the box (the queue, `/steer`, `/enter`) reads claude's own input box first, and a waiting tab draws none.
+- **A Telegram action that starts the tab** (a message to a dormant session, ▶ Reactivate, 🔄 Restart Session, a resume) leads
+  to the same notice when the conversation is held.
+
+**How it works** (Messaging.Hold.cpp; the words in MessagingHold.h, the files in ConversationHold.h). The gate and the
+bot meet only through two files, so the button works whichever window hosts the tab, even while that window's UI thread
+is busy.
+- **The tick's hold pass** (`_holdTick`, right after the note pass) lists `<profile>\conversation-hold\*.held`. Each file
+  is a waiting gate, written by the gate itself with its own process id (`gatePid`) and the holder's pid, start and folder.
+  For each file:
+  - a name not in claude's id form is skipped;
+  - a torn file is read again next tick;
+  - a file whose gate process is gone (its tab closed mid-wait, so its `finally` never ran) is deleted;
+  - otherwise the notice is posted in the session's topic: ONCE per waiting gate, keyed by (session, `gatePid`) in
+    `_holdNoticesPosted`, the tick thread's own map. A later hold of the same conversation (another gate process) is
+    told again, and a session with no topic (an idle one) is looked at again next tick.
+- **The button** is `c:holdgo:<session id>` (`kCardVerbStartAnyway`, 45 bytes). It is routed BEFORE the card verbs'
+  registry lookup, because it needs no record. It is stateless: `_startHeldAnyway` reads the HELD file AT the tap. Only
+  while that gate's process lives does it write the GO file `<id>.go`, holding that process id alone
+  (`ConversationHoldGoFileText`), atomically (a temp file, then a move over the target). The gate reads the file every
+  quarter second, starts claude only for its own id, and deletes the file.
+- Nothing in the bot asks a window, and no window asks the bot: the tab's PowerShell writes and deletes the HELD file
+  and reads the GO file.
+
+**Logs:** `[msg] <sid8> conversation hold: notice posted (its tab waits; a live claude, pid N, runs the conversation; gate
+process M)`, `… a stale HELD file removed (its gate process M ended)`, `… Start anyway could not write the GO file
+(Windows error E)`; `[nav] remote telegram start-anyway <sid8> -> started (gate process M) | not waiting | failed`. The
+gate's own `[conv-hold]` lines are OBSERVER.md §22f.
+
+**Checked without a build:**
+- `TestConversationHoldTelegram` (tests_messaging_card.cpp) covers:
+  - the notice: the header line, the title row marker on line 2, the holder escaped, what is unknown left out;
+  - the button's card data, within Telegram's 64 bytes, and its label;
+  - the three toasts, each within a tap toast's length.
+- `TestConversationHold` (tests_spawn_sched.cpp) covers the HELD parser and the GO file's text.
+- `tools/conversation-hold-probe` checks the GO file against the real gate: a GO file for another process is ignored,
+  and one for the gate starts it and is consumed.
+- The m5 harness, compiled and run from a Q: scratch copy with a scratch profile: 14,812 checks; the only failures are
+  the 3 known TaskbarBadge ones.
+- `cl /Zs` with the app's own flags passes for `Messaging.Hold.cpp` (on `Messaging.Status.cpp`'s line), `Messaging.cpp`
+  and `Messaging.Inbound.cpp`. A planted `static_assert` fails with C2338.
+
+**Checks after the build** (the dev bot):
+1. Resume a session in a tab while a plain-terminal claude runs its conversation: the topic gets the notice once (not
+   again at the next ticks).
+2. ▶ Start anyway: the tab's claude starts within a second; the toast says so. A second tap: "not waiting any more".
+3. Close the waiting tab: its HELD file goes at the next tick (`a stale HELD file removed`).
+4. A prompt sent to the waiting session waits, and goes once the plain claude is closed (the tab starts by itself).
+
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 
 > The user's questions (2026-10-17, session 0b1f8635): "Lets discover how can we make forums/groups to: Can you make groups

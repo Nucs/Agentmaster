@@ -8158,6 +8158,18 @@ namespace winrt::TerminalApp::implementation
         {
             const std::wstring id = std::move(_activateAllQueue.front());
             _activateAllQueue.erase(_activateAllQueue.begin());
+            // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a bulk wake never starts a second claude on a conversation a
+            // live claude already runs (another window, another Agentmaster, a plain terminal) — it skips that tab, like one that
+            // started meanwhile, without spending a pacing slot. Asked only of a DORMANT tab: a running tab's own claude would read
+            // as its holder. Opened by hand, the skipped tab's gate still waits in the tab.
+            if (const auto control = _ControlForSession(id); control && control.ConnectionState() == TerminalConnection::ConnectionState::NotConnected)
+            {
+                if (const auto holder = ::Agentmaster::FindLiveClaudeOnConversation(id))
+                {
+                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[conv-hold] " + ::Agentmaster::ShortId(id) + L" not woken by Activate All: " + ::Agentmaster::ConversationHolderText(*holder, ::Agentmaster::LocalClockText(holder->startUnixMs)) + L" already runs this conversation (its tab stays dormant)\n");
+                    continue;
+                }
+            }
             if (_ActivateDormantSession(id))
             {
                 ++_activateAllWokenTotal;

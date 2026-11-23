@@ -23,6 +23,7 @@
 #include "FleetDb.h" // PersistFleetNowDurable — /sendnow's and /steer's Sent mark is on the disk before the words are typed (Rule #4)
 #include "FolderProbe.h" // §21.17.4: SharedFolderProber — the poll thread's folder checks wait a bounded time
 #include "MessagingBtw.h" // §21.56: the /btw command words and the usage text (the session command dispatcher's belt)
+#include "MessagingHold.h" // §21.60: the conversation hold's ▶ Start anyway verb (the card-verb router below)
 #include "MessagingVoice.h" // §21.43: IsVoiceNoteMessage (a just-bound thread's voice note goes to the voice path)
 #include "SideQuestion.h" // §21.56: LoadSideQuestionThread (the usage's thread length)
 #include "Persistence.h" // DeriveSessionTitle
@@ -3026,6 +3027,13 @@ namespace Agentmaster::Msg
             }
             const std::wstring verb = data.substr(2, sep - 2);
             const std::wstring sid = data.substr(sep + 1);
+            // §21.60: the conversation hold's ▶ Start anyway - stateless, it acts on the session's HELD file as it is now (a GO file
+            // for the waiting gate), and needs no registry record (the gate is the tab's own PowerShell). Before the lookup below.
+            if (verb == kCardVerbStartAnyway)
+            {
+                answer(_startHeldAnyway(sid));
+                return;
+            }
             const auto s = _registry->Get(sid);
             if (!s)
             {

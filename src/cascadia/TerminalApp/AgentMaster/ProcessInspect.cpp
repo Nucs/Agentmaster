@@ -957,6 +957,138 @@ namespace Agentmaster
         return {};
     }
 
+    bool PresenceRowRunsConversation(const SessionPresenceRow& row, std::wstring_view sessionId) noexcept
+    {
+        if (sessionId.empty() || !BackgroundIdEquals(row.sessionId, sessionId))
+        {
+            return false;
+        }
+        // Only an interactive claude runs a conversation in a terminal: a "bg" row is a background job (attached to, never
+        // resumed beside: SetBackgroundJobLookup), a "daemon" / "daemon-worker" row runs none. An empty kind is a claude before
+        // 2.1.3xx, which wrote no kind and was always interactive.
+        if (!row.kind.empty() && row.kind != L"interactive")
+        {
+            return false;
+        }
+        // A spare's id is a placeholder; a window whose conversation moved into a job (parkedJobId) shows that job and runs no more
+        // turns of the id its row still names (OBSERVER.md §21).
+        return !row.spare && row.parkedJobId.empty();
+    }
+
+    namespace
+    {
+        // The one reading of both entry points: the rows given, filtered and proved against their processes.
+        //   rows      — presence rows, raw (ReadSessionPresence / ReadSessionPresenceIn).
+        //   sessionId — the conversation (non-empty).
+        //   returns   — the first live holder, or nullopt. Throws std::bad_alloc only (copying the cwd).
+        std::optional<LiveConversationHolder> FirstLiveHolderIn(const std::vector<SessionPresenceRow>& rows, std::wstring_view sessionId)
+        {
+            for (const auto& row : rows)
+            {
+                if (!PresenceRowRunsConversation(row, sessionId))
+                {
+                    continue;
+                }
+                // The row must be its live process's own: a crashed claude's file lingers, and Windows reuses pids. The
+                // creation time is read with QUERY_LIMITED rights, which a normal process has on an elevated one too.
+                if (!ProcessAlive(row.pid))
+                {
+                    continue;
+                }
+                const int64_t started = ProcessStartUnixMs(row.pid);
+                if (!PresenceRowMatchesProcess(row, started))
+                {
+                    continue;
+                }
+                LiveConversationHolder holder;
+                holder.pid = row.pid;
+                holder.startUnixMs = started > 0 ? started : row.startedAtMs;
+                holder.cwd = row.cwd;
+                return holder;
+            }
+            return std::nullopt;
+        }
+    }
+
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversationIn(std::wstring_view sessionsDir, std::wstring_view sessionId) noexcept
+    {
+        try
+        {
+            if (sessionId.empty() || sessionsDir.empty())
+            {
+                return std::nullopt;
+            }
+            return FirstLiveHolderIn(ReadSessionPresenceIn(sessionsDir), sessionId);
+        }
+        catch (...)
+        {
+            // std::bad_alloc reading the rows: answer "no holder" (as FindLiveClaudeOnConversation). Logged, Rule #18.
+            LogSwallowedException(L"FindLiveClaudeOnConversationIn");
+        }
+        return std::nullopt;
+    }
+
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversation(std::wstring_view sessionId) noexcept
+    {
+        try
+        {
+            if (sessionId.empty())
+            {
+                return std::nullopt;
+            }
+            // The live presence directory (claude's <CLAUDE_CONFIG_DIR | ~\.claude>\sessions, as ReadSessionPresence reads it).
+            return FirstLiveHolderIn(ReadSessionPresence(), sessionId);
+        }
+        catch (...)
+        {
+            // std::bad_alloc reading the rows: answer "no holder", so the start goes on as it always did — the launch script's own
+            // gate still looks again at the real start. Logged, Rule #18.
+            LogSwallowedException(L"FindLiveClaudeOnConversation");
+        }
+        return std::nullopt;
+    }
+
+    std::wstring ConversationHolderText(const LiveConversationHolder& holder, std::wstring_view clockText)
+    {
+        std::wstring text = L"a live claude (pid " + std::to_wstring(holder.pid);
+        if (!clockText.empty())
+        {
+            text += L", started ";
+            text += clockText;
+        }
+        if (!holder.cwd.empty())
+        {
+            text += L", in ";
+            text += holder.cwd;
+        }
+        text += L')';
+        return text;
+    }
+
+    std::wstring LocalClockText(int64_t unixMs)
+    {
+        if (unixMs <= 0)
+        {
+            return {};
+        }
+        // Unix ms -> FILETIME (100-ns ticks since 1601), then the local wall clock, the zone hooks.log's own stamps are written in.
+        constexpr uint64_t kUnixEpochAsFileTime = 116444736000000000ULL;
+        const uint64_t ticks = static_cast<uint64_t>(unixMs) * 10000ULL + kUnixEpochAsFileTime;
+        FILETIME utc{ static_cast<DWORD>(ticks & 0xFFFFFFFFULL), static_cast<DWORD>(ticks >> 32) };
+        FILETIME local{};
+        SYSTEMTIME st{};
+        if (!::FileTimeToLocalFileTime(&utc, &local) || !::FileTimeToSystemTime(&local, &st))
+        {
+            return {};
+        }
+        // Two digits each, by hand: this unit includes no printf family.
+        const auto two = [](WORD v) {
+            std::wstring s = std::to_wstring(static_cast<unsigned>(v));
+            return s.size() < 2 ? L"0" + s : s;
+        };
+        return two(st.wHour) + L":" + two(st.wMinute) + L":" + two(st.wSecond);
+    }
+
     ClaudeProcessFacts ReadClaudeFacts(uint32_t pid)
     {
         ClaudeProcessFacts f;

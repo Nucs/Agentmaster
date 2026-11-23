@@ -37,6 +37,7 @@
 #include "../DialogEcho.h" // the dialog echo + caller sink + hand-off reply (TestDialogEcho, TestDialogEchoCoverage; CLI.md §2b)
 #include "../ConnectionLostRestart.h" // ShouldGiveRunnerBackAfterRestart — the stop-on-error pause's record (TestInterruptHold; HOOKS.md "Connection lost mid-response — the automatic restart")
 #include "../InstanceGuard.h" // one live instance per profile: what a launch that lost its profile does on its way out (TestInstanceGuard; PROFILES.md §2e)
+#include "../ConversationHold.h" // the conversation hold's id form and files (TestConversationHold; OBSERVER.md §22)
 
 // The updater tests odr-use RunStartupUpdateCheck (the fresh-launch latch-clear check), which pulls
 // ShowUpdatePrompt -> TaskDialogIndirect — imported from comctl32 BY ORDINAL (345), which only
@@ -8055,4 +8056,191 @@ void TestInstanceGuard()
         const auto note = G::ElevatedStartNote();
         CHECK(note.rfind(L"[startup] running with administrator rights", 0) == 0 && note.find(L"brings it to the front and exits") != std::wstring::npos, "elevated note: the tag and what a normal launch does");
     }
+}
+
+// Never a second claude on one conversation — the CONVERSATION HOLD (2026-11-23, OBSERVER.md §22, MESSAGING.md §21.60):
+// ConversationHold.h (the id form, the HELD / GO files), ProcessInspect's presence reading (the row rule, a real live holder from a
+// scratch presence folder, the words), ClaudeSpawn's gate (which specs resume, the script, the hosted command line) and
+// MessagingHold.h (the Telegram notice and toasts). The gate's PowerShell itself runs in tools\conversation-hold-probe.
+void TestConversationHold()
+{
+    const std::wstring id = L"bcb6488d-55bf-4723-8331-5e0021001b37";
+
+    // The id form: only claude's hyphenated GUID reaches a script or a file name.
+    CHECK(IsConversationHoldId(id) && IsConversationHoldId(L"BCB6488D-55BF-4723-8331-5E0021001B37"), "id: claude's GUID form, either case");
+    CHECK(!IsConversationHoldId(L"") && !IsConversationHoldId(id.substr(1)) && !IsConversationHoldId(id + L"0"), "id: a wrong length is refused");
+    CHECK(!IsConversationHoldId(L"bcb6488d_55bf-4723-8331-5e0021001b37") && !IsConversationHoldId(L"bcb6488d-55bf-4723-8331-5e0021001b3g"), "id: a hyphen out of place or a non-hex digit is refused");
+    CHECK(!IsConversationHoldId(L"bcb6488d-55bf-4723-8331-5e0021'1b37"), "id: a quote (a script injection) is refused");
+
+    // The files.
+    CHECK(ConversationHoldHeldPathIn(L"C:\\p", id) == L"C:\\p\\conversation-hold\\" + id + L".held", "files: the HELD file under the profile");
+    CHECK(ConversationHoldHeldPathIn(L"C:\\p\\", id) == ConversationHoldHeldPathIn(L"C:\\p", id), "files: a trailing separator adds no second one");
+    CHECK(ConversationHoldGoPathIn(L"C:\\p", id) == L"C:\\p\\conversation-hold\\" + id + L".go", "files: the GO file beside it");
+    CHECK(ConversationHoldGoFileText(30120) == L"30120", "files: a GO file holds the waiting gate's process id only");
+    {
+        const auto file = ParseConversationHoldFile(L"gatePid=4242\r\nholderPid=30120\r\nholderStart=06:37:58\r\nholderCwd=K:\\a=b\\Gym.NET\r\nsinceUnixMs=1795410000000\r\nfuture=x\r\n");
+        CHECK(file && file->gatePid == 4242 && file->holderPid == 30120, "held file: the two processes (CRLF lines)");
+        CHECK(file && file->holderStart == L"06:37:58" && file->holderCwd == L"K:\\a=b\\Gym.NET" && file->sinceUnixMs == 1795410000000, "held file: the start, a folder holding '=', the wait's start; an unknown key skipped");
+        CHECK(!ParseConversationHoldFile(L"holderPid=30120\n"), "held file: no gate process -> nothing to act on");
+        CHECK(!ParseConversationHoldFile(L"gatePid=4242\n"), "held file: no holder -> nothing to act on");
+        CHECK(!ParseConversationHoldFile(L"gatePid=99999999999999999999999\nholderPid=1\n"), "held file: an overflowing number is no process");
+        CHECK(!ParseConversationHoldFile(L""), "held file: empty (being written) -> nothing yet");
+    }
+
+    // The presence row rule (FindLiveClaudeOnConversation's reading, pure).
+    {
+        SessionPresenceRow row;
+        row.pid = 30120;
+        row.sessionId = id;
+        CHECK(PresenceRowRunsConversation(row, id), "row: an older claude's row (no kind) of the conversation runs it");
+        row.kind = L"interactive";
+        CHECK(PresenceRowRunsConversation(row, L"BCB6488D-55BF-4723-8331-5E0021001B37"), "row: an interactive row runs it (the id compared ignoring case)");
+        CHECK(!PresenceRowRunsConversation(row, L"00000000-0000-4000-8000-000000000000") && !PresenceRowRunsConversation(row, L""), "row: another conversation, or no id, never");
+        auto bg = row;
+        bg.kind = L"bg";
+        auto daemon = row;
+        daemon.kind = L"daemon";
+        CHECK(!PresenceRowRunsConversation(bg, id) && !PresenceRowRunsConversation(daemon, id), "row: a background job's row (attached to instead) and a daemon's row never count");
+        auto spare = row;
+        spare.spare = true;
+        auto parked = row;
+        parked.parkedJobId = L"7c488ed3";
+        CHECK(!PresenceRowRunsConversation(spare, id) && !PresenceRowRunsConversation(parked, id), "row: a spare, or a window whose conversation moved into a job, never");
+    }
+
+    // A REAL live holder from a scratch presence folder: a row naming THIS test process (alive, its own creation time as procStart)
+    // is found; the same row under a wrong procStart (a reused pid) or a dead pid is not. Never the user's ~\.claude.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / (L"am-m5-convhold-" + std::to_wstring(::GetCurrentProcessId()));
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        FILETIME create{}, exitTime{}, kernel{}, user{};
+        ::GetProcessTimes(::GetCurrentProcess(), &create, &exitTime, &kernel, &user);
+        const unsigned long long ft = (static_cast<unsigned long long>(create.dwHighDateTime) << 32) | create.dwLowDateTime;
+        const DWORD self = ::GetCurrentProcessId();
+        auto writeRow = [&](const std::wstring& name, DWORD pid, unsigned long long procStart, const char* kind) {
+            std::ofstream f{ dir / name, std::ios::binary };
+            f << "{\"pid\":" << pid << ",\"sessionId\":\"bcb6488d-55bf-4723-8331-5e0021001b37\",\"cwd\":\"K:\\\\source\\\\Gym.NET\",\"startedAt\":1795410700376,\"procStart\":\"" << procStart << "\",\"kind\":\"" << kind << "\"}";
+        };
+        writeRow(L"1.json", self, ft, "interactive");
+        const auto found = FindLiveClaudeOnConversationIn(dir.wstring(), id);
+        CHECK(found && found->pid == self && found->cwd == L"K:\\source\\Gym.NET" && found->startUnixMs > 0, "holder: a live process whose row names the conversation is found, with its folder and start");
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), L"00000000-0000-4000-8000-000000000000"), "holder: another conversation finds nothing");
+        fs::remove(dir / L"1.json", ec);
+        writeRow(L"2.json", self, ft + 50'000'000ULL, "interactive"); // 5 s later: another process under a reused pid
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), id), "holder: a row whose procStart is not the process's own never counts (a reused pid)");
+        fs::remove(dir / L"2.json", ec);
+        writeRow(L"3.json", self, ft, "bg");
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), id), "holder: a background job's row is not a holder (the spawn attaches to it)");
+        fs::remove_all(dir, ec);
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), id) && !FindLiveClaudeOnConversationIn(L"", id), "holder: a missing folder, or none, finds nothing");
+        // The live directory with a made-up id: nothing (the same promise FindLiveBackgroundJobId's test makes).
+        CHECK(!FindLiveClaudeOnConversation(L"00000000-0000-4000-8000-0000000000cc") && !FindLiveClaudeOnConversation(L""), "holder: no live claude runs a made-up or empty id");
+        LiveConversationHolder h;
+        h.pid = 30120;
+        h.cwd = L"K:\\source\\Gym.NET";
+        CHECK(ConversationHolderText(h, L"06:37:58") == L"a live claude (pid 30120, started 06:37:58, in K:\\source\\Gym.NET)", "words: pid, start, folder");
+        CHECK(ConversationHolderText(LiveConversationHolder{ 7, 0, L"" }, L"") == L"a live claude (pid 7)", "words: what is unknown is left out");
+        CHECK(LocalClockText(0).empty() && LocalClockText(1795410700376).size() == 8, "words: an unknown instant is empty, a known one HH:MM:SS");
+    }
+
+    // Which specs resume a conversation (and so get the gate).
+    {
+        ClaudeSpawnSpec resume;
+        resume.sessionId = id;
+        resume.commandline = L"\"C:\\c\\claude.exe\" --dangerously-skip-permissions --resume " + id + L" --settings \"C:\\p\\hooks-settings.json\"";
+        CHECK(ResumedConversationOf(resume) == id, "resume: --resume <its own id> is a resume");
+        auto fork = resume;
+        fork.commandline = L"\"C:\\c\\claude.exe\" --resume 11111111-2222-4333-8444-555555555555 --fork-session --session-id " + id + L" --settings \"x\"";
+        CHECK(ResumedConversationOf(fork).empty(), "resume: a fork starts a NEW conversation beside its source - no gate");
+        auto attach = resume;
+        attach.attachJobId = L"7c488ed3";
+        CHECK(ResumedConversationOf(attach).empty(), "resume: an attach to a background job runs no conversation of its own - no gate");
+        auto fresh = resume;
+        fresh.commandline = L"\"C:\\c\\claude.exe\" --session-id " + id + L" --settings \"x\"";
+        CHECK(ResumedConversationOf(fresh).empty(), "resume: a fresh launch has no transcript yet - no gate");
+        auto longer = resume;
+        longer.commandline = L"\"C:\\c\\claude.exe\" --resume " + id + L"0 --settings \"x\"";
+        CHECK(ResumedConversationOf(longer).empty(), "resume: a longer token that merely starts with the id does not count");
+        auto atEnd = resume;
+        atEnd.commandline = L"claude --resume " + id;
+        CHECK(ResumedConversationOf(atEnd) == id, "resume: the id at the very end counts");
+    }
+
+    // The gate script and the hosted command line.
+    {
+        const auto gate = ConversationHoldGateIn(L"C:\\Users\\O'Brien\\.agentmaster", id);
+        CHECK(gate.heldFilePath == L"C:\\Users\\O'Brien\\.agentmaster\\conversation-hold\\" + id + L".held" && gate.logFilePath == L"C:\\Users\\O'Brien\\.agentmaster\\hooks.log", "gate: its files under the profile");
+        const std::wstring script = BuildConversationHoldGateScript(gate);
+        CHECK(script.rfind(L"&{try{", 0) == 0 && script.size() > 7 && script.substr(script.size() - 9) == L"}catch{}}", "gate: one self-contained script block, everything inside one try");
+        CHECK(script.find(L"@@") == std::wstring::npos, "gate: every placeholder replaced");
+        CHECK(script.find(L"$q='" + id + L"'") != std::wstring::npos, "gate: the conversation as a single-quoted literal");
+        CHECK(script.find(L"'C:\\Users\\O''Brien\\.agentmaster\\conversation-hold\\" + id + L".go'") != std::wstring::npos, "gate: a path's apostrophe doubled (PowerShell's only escape in single quotes)");
+        CHECK(script.find(L"-gt 1){continue}") != std::wstring::npos && script.find(L"$r.parkedJobId -or $r.spare") != std::wstring::npos, "gate: the procStart match (1 ms) and the row rule");
+        CHECK(script.find(L"TotalMilliseconds -lt 3000") != std::wstring::npos, "gate: the 3-second grace for a claude that is leaving");
+        CHECK(script.find(L"-eq \"$PID\"") != std::wstring::npos, "gate: a GO file must name THIS gate's process");
+        CHECK(std::all_of(script.begin(), script.end(), [](wchar_t c) { return c == L'\n' || (c >= 0x20 && c < 0x7F); }), "gate: printable ASCII and newlines only (base64'd onto the command line)");
+        auto bad = gate;
+        bad.conversationId = L"not-a-guid";
+        CHECK(BuildConversationHoldGateScript(bad).empty(), "gate: an id not in claude's form gets no gate");
+        auto noLog = gate;
+        noLog.logFilePath.clear();
+        CHECK(BuildConversationHoldGateScript(noLog).empty(), "gate: an empty path gets no gate");
+
+        auto decode = [](const std::wstring& b64) -> std::wstring {
+            auto val = [](wchar_t c) -> int {
+                if (c >= L'A' && c <= L'Z')
+                    return c - L'A';
+                if (c >= L'a' && c <= L'z')
+                    return c - L'a' + 26;
+                if (c >= L'0' && c <= L'9')
+                    return c - L'0' + 52;
+                if (c == L'+')
+                    return 62;
+                if (c == L'/')
+                    return 63;
+                return -1;
+            };
+            std::vector<unsigned char> bytes;
+            int acc = 0, accBits = 0;
+            for (const wchar_t c : b64)
+            {
+                const int v = val(c);
+                if (v < 0)
+                    continue;
+                acc = (acc << 6) | v;
+                accBits += 6;
+                if (accBits >= 8)
+                {
+                    accBits -= 8;
+                    bytes.push_back(static_cast<unsigned char>((acc >> accBits) & 0xFF));
+                }
+            }
+            std::wstring out;
+            for (size_t i = 0; i + 1 < bytes.size(); i += 2)
+            {
+                out.push_back(static_cast<wchar_t>(bytes[i] | (static_cast<unsigned>(bytes[i + 1]) << 8)));
+            }
+            return out;
+        };
+        const std::wstring inner = L"\"C:\\c\\claude.exe\" --resume " + id + L" --settings \"C:\\p\\hooks-settings.json\"";
+        const std::wstring pwsh = L"C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+        const auto gated = BuildPwshHostedCommandline(pwsh, inner, {}, &gate);
+        CHECK(decode(gated.substr(gated.rfind(L' ') + 1)) == WrapPwshScriptInConsoleGuard(script + L"\n& " + inner), "hosted: the gate runs FIRST, inside the console guard, then the agent");
+        const auto withKey = BuildPwshHostedCommandline(pwsh, inner, L"AM_PRESET_TOKEN", &gate);
+        const auto withKeyScript = decode(withKey.substr(withKey.rfind(L' ') + 1));
+        CHECK(withKeyScript.find(script + L"\n$env:ANTHROPIC_AUTH_TOKEN") != std::wstring::npos, "hosted: the gate waits BEFORE a preset's key moves into the environment");
+        CHECK(BuildPwshHostedCommandline(pwsh, inner, {}, &bad) == BuildPwshHostedCommandline(pwsh, inner), "hosted: a gate that cannot be built leaves the line exactly as before");
+        CHECK(BuildPwshHostedCommandline(pwsh, inner, {}, nullptr) == BuildPwshHostedCommandline(pwsh, inner), "hosted: no gate - byte-identical to before");
+        // The worst case still fits CreateProcessW: long profile and claude paths, a preset's key carrier, the gate.
+        const std::wstring longDir = L"C:\\Users\\" + std::wstring(120, L'u') + L"\\.agentmaster";
+        const auto longGate = ConversationHoldGateIn(longDir, id);
+        const std::wstring longInner = L"\"C:\\" + std::wstring(200, L'c') + L"\\claude.exe\" --resume " + id + L" --settings \"" + longDir + L"\\launch-settings\\x.json\" --plugin-dir \"" + longDir + L"\\mods\\a\" --plugin-dir \"" + longDir + L"\\mods\\b\" --plugin-dir \"" + longDir + L"\\mods\\c\" --plugin-dir \"" + longDir + L"\\mods\\d\"";
+        const auto longLine = BuildPwshHostedCommandline(L"C:\\" + std::wstring(150, L'p') + L"\\pwsh.exe", longInner, L"AM_PRESET_TOKEN", &longGate);
+        CHECK(longLine.size() < 32767, "hosted: the gated worst case stays under CreateProcessW's 32,767");
+    }
+    // Telegram's words (MessagingHold.h) are TestConversationHoldTelegram's (tests_messaging_card.cpp): this file's Msg() fixture
+    // and the Agentmaster::Msg namespace cannot meet in one unit.
 }

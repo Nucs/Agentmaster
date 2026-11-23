@@ -884,7 +884,10 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::StoreLaunchArgs(spec.sessionId, *launchArgs);
         }
-        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+        // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a spec that RESUMES a conversation gets the gate that waits in the tab
+        // while another live claude runs it; a fresh launch (this successor's own new id) gets none, and its script is as before.
+        const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
         auto newConn = _BuildAgentConnection(hostedCmd, dir, title, spec.env, /*inheritCursor*/ true);
         if (!newConn)
         {
@@ -1139,7 +1142,12 @@ namespace winrt::TerminalApp::implementation
         // claude; --settings is inside spec.commandline. (BuildPwshHostedCommandline; pwsh resolved once at
         // engine init.) spec.authTokenEnv (PRESETS): the host script moves a preset's key into
         // ANTHROPIC_AUTH_TOKEN for the claude call only.
-        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+        // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a RESUME (a restored tab, a Sessions-page or Telegram resume, a
+        // reopened window's dormant tab) gets the gate that waits in the tab while another live claude runs the conversation —
+        // whenever the tab actually starts (its first layout, an Activate, a wake), not only now. A fresh launch, a fork or an
+        // attach to a background job gets none (ConversationHoldGateForSpec), and its script is as before.
+        const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
         // Agentmaster (HOOKS.md "Interrupted turns", situation B): a caller's extra variables go AFTER the spec's own, so they
         // win (_BuildAgentConnection inserts in order, the last value of a name replacing an earlier one) — a fork whose source's
         // API error was taken back gets CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 here. Every other launch passes none.
@@ -3168,7 +3176,11 @@ namespace winrt::TerminalApp::implementation
             const auto spec = ::Agentmaster::BuildClaudeRestartSpec(dir, title, _hooksBridge->PipeName(), managedId, appSettings, ::Agentmaster::SharedEngine().claudeExePath, info->forkParentId, compiledLaunch ? &*compiledLaunch : nullptr);
             // Re-host in pwsh (as the launch path does) so the relaunched session keeps the same
             // quit-to-pwsh-prompt behavior rather than dying into a dead pane.
-            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+            // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a restart that RESUMES gets the gate too. Its own old claude is
+            // usually still leaving when the new script runs: the gate's 3-second grace lets it go without a word, and a claude of
+            // ANOTHER window or Agentmaster on the same conversation makes the tab wait with a notice instead of starting a second.
+            const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
             // Agentmaster (HOOKS.md "Interrupted turns" — the first restart question's "Restart uninterrupted"). Planned NOW, while the old
             // claude still runs (the user answered a moment ago, but the file may have moved since: a hook's row, the old claude's
             // last lines). Only a RESUME reads the tail — a re-fork / fresh restart has no interrupt of its own to take back. When
@@ -3790,7 +3802,10 @@ namespace winrt::TerminalApp::implementation
             // durable, so the woken claude can never park on the startup trust modal.
             ::Agentmaster::PrepareManagedClaudeWorkspace(dir, appSettings);
             const auto spec = ::Agentmaster::BuildClaudeRestartSpec(dir, title, _hooksBridge->PipeName(), sid, appSettings, ::Agentmaster::SharedEngine().claudeExePath, info->forkParentId, compiledLaunch ? &*compiledLaunch : nullptr);
-            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+            // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): the parked tab's resume carries the gate, which decides when the
+            // tab is entered again — hours later, perhaps, when another window or Agentmaster may run the conversation meanwhile.
+            const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
             newConn = _BuildAgentConnection(hostedCmd, dir, title, spec.env, /*inheritCursor*/ false);
             reforked = spec.commandline.find(L"--fork-session") != std::wstring::npos;
             // The same reading _RestartManagedSession logs, straight off the built commandline. OBSERVER.md §21: a conversation a

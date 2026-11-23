@@ -2732,6 +2732,9 @@ namespace Agentmaster::Msg
                 // the last pass every topic's note is read again (a change made at the PC is told in its topic). After the voice
                 // tick and before the per-topic pass below, so the cards of this pass render the notes it read (Messaging.Note.cpp).
                 _noteTick(now);
+                // §21.60: the conversation hold - a tab whose resume waits because another live claude runs its conversation gets one
+                // notice in its topic with ▶ Start anyway (Messaging.Hold.cpp); a folder listing when nothing waits.
+                _holdTick(now);
                 // Threaded Mode: topics need it; until it is on, getMe is re-asked every minute and the owner
                 // gets one note with the switch's location.
                 if (!_topicsEnabled.load())

@@ -43,6 +43,7 @@
 #include "AgentMaster/ClaudeSpawn.h" // AppendStateLog
 #include "AgentMaster/Engine.h" // RecoverableWindows (the reopen dispatch)
 #include "AgentMaster/Persistence.h" // SaveWindowRecord
+#include "AgentMaster/ProcessInspect.h" // OBSERVER.md §22: FindLiveClaudeOnConversation — the restore wake skips a conversation a live claude runs
 #include "AgentMaster/ProcessObserver.h" // Activity() table -> out-of-band shell-tab cwd for capture
 #include "AgentMaster/ProfileBootstrap.h" // PackageFamilyName/IsDevPackage (the per-identity reopen alias)
 #include "AgentMaster/SessionRegistry.h" // _RestoreWindowTabs reads the fleet
@@ -1179,6 +1180,19 @@ namespace winrt::TerminalApp::implementation
                 const bool hosted = _claudeTabs.find(id) != _claudeTabs.end();
                 if (s && hosted && ::Agentmaster::RestoreWakeWantsSession(*s))
                 {
+                    // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22 — 2026-11-23): a busy tab whose conversation a LIVE claude
+                    // already runs (another window, another Agentmaster, a plain terminal) is not woken. That claude carries the turn;
+                    // a second one, resumed with CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1, would continue it again beside it — what a
+                    // second Agentmaster's restore wake did that morning. The tab stays dormant; opened by hand, its gate waits.
+                    // (A dormant tab's own claude is not running, so any holder here is somebody else's.)
+                    if (const auto holder = ::Agentmaster::FindLiveClaudeOnConversation(id))
+                    {
+                        const std::wstring who = ::Agentmaster::ConversationHolderText(*holder, ::Agentmaster::LocalClockText(holder->startUnixMs));
+                        ++skippedCount;
+                        skipped += L" " + ::Agentmaster::ShortId(id) + L"(held: " + who + L")";
+                        ::Agentmaster::AppendStateLog(L"hooks.log", L"[conv-hold] " + ::Agentmaster::ShortId(id) + L" not woken by the restore wake: " + who + L" already runs this conversation (its tab stays dormant; opened by hand, it waits until that claude ends)\n");
+                        continue;
+                    }
                     wake.push_back(id);
                     woken += L" " + ::Agentmaster::ShortId(id) + L"(" + ::Agentmaster::ToString(s->state) + L")";
                     continue;
@@ -1260,6 +1274,16 @@ namespace winrt::TerminalApp::implementation
                 {
                     queue.erase(queue.begin()); // opened, closed, moved or at rest since the plan: no slot spent
                     ++_restoreWake.skippedLate;
+                    continue;
+                }
+                // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): checked again at the wake itself — a claude elsewhere may have
+                // started on the conversation since the plan (a second window reopened, a resume in another terminal). Dropped like a
+                // session that came to rest: no pacing slot spent, one [conv-hold] line.
+                if (const auto holder = ::Agentmaster::FindLiveClaudeOnConversation(id))
+                {
+                    queue.erase(queue.begin());
+                    ++_restoreWake.skippedLate;
+                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[conv-hold] " + ::Agentmaster::ShortId(id) + L" not woken by the restore wake: " + ::Agentmaster::ConversationHolderText(*holder, ::Agentmaster::LocalClockText(holder->startUnixMs)) + L" already runs this conversation (its tab stays dormant)\n");
                     continue;
                 }
                 if (!::Agentmaster::SharedRestoreWakePacer().TryTake(nowTickMs))

@@ -690,6 +690,23 @@ not a candidate: a new conversation has no turn to continue. At wake time a cand
 skipped when its tab started meanwhile (the focused one, or one the user opened), was closed, or
 moved to another window.
 
+**A conversation a live claude already runs is never woken** (the conversation hold, 2026-11-23,
+OBSERVER.md §22; NOT BUILT yet). The "Running" row above covers only what the scanner has seen.
+This check reads claude's own presence rows: a live interactive claude whose row names the
+conversation (another window, ANOTHER Agentmaster, a plain terminal) carries the turn. A second
+claude resumed with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` would continue it again beside it,
+which is what a second Agentmaster's restore wake did on 2026-11-23. The check runs twice:
+
+- when the wake is planned (`_WakeRestoredBusyTabs`): the tab is listed as skipped,
+  `<id8>(held: a live claude (pid N, started HH:MM:SS, in <cwd>))`;
+- at the wake itself (`_StepRestoreWakeQueue`, before a slot is taken): a claude elsewhere may have
+  started on the conversation since. The tab is dropped like one that came to rest, and no slot is
+  spent.
+
+Each skip writes one `[conv-hold] <id8> not woken by the restore wake: …` line. The tab stays
+dormant. Opened by hand, its launch script's gate waits in the tab until that claude ends, or
+until Enter or Telegram's ▶ Start anyway.
+
 **When, per window: the foreground gate** (`RestoreWakeForegroundStep`, ticked every 250 ms by
 `_TickRestoreWake`). "The tab the window opens to" is the managed session the restore focused,
 while this window still hosts it under that id (with shells in the record, the selection lands
