@@ -23,6 +23,7 @@
 
 #include "../Engine.h" // the window-lifecycle `...In` seams (TestEngineWindowLifecycle)
 #include "../LaunchPresets.h" // PERSISTENCE.md §17: launch-presets.json's consumed migration key (TestStateCompat)
+#include "../SidePanelHistory.h" // SIDE_PANEL.md §2r: the "Sess" scope bits whose tokens the settings and the window record store (TestWindowRecord, TestAppSettings)
 #include "../StateBackups.h" // PERSISTENCE.md §17: the snapshots, the shadow paths, the version-change check (TestStateCompat)
 #include "../StateCompat.h" // PERSISTENCE.md §17: the residue, the lookups, the writer stamp, the older-writer repair (TestStateCompat)
 #include "../WindowName.h" // AGENT_MANAGER.md "The window name": the header's name rules (TestWindowRecord)
@@ -597,6 +598,8 @@ void TestWindowRecord()
     in.sidePanelCollapsed = 1; // collapsed (the tri-state's TRUE)
     in.sidePanelSummaryHidden = 1; // the "Sum" toggle OFF (the tri-state's TRUE) — set so a dropped key fails the round-trip
     in.sidePanelAiMode = 1; // the filter box's "AI" toggle ON (SIDE_PANEL.md §2h; the tri-state's TRUE) — set so a dropped key fails the round-trip
+    in.sidePanelHistory = 1; // the header's "Sess" toggle ON (SIDE_PANEL.md §2r; the tri-state's TRUE) — set so a dropped key fails the round-trip
+    in.sidePanelHistoryScopes = static_cast<int>(kSidePanelHistoryScopePaths | kSidePanelHistoryScopeReplies); // two non-adjacent scopes, so a dropped or shifted bit fails
     in.sidePanelGlobal = true; // GLOBAL card scope — non-default (LOCAL is the fixed default; an absent key == false) so a dropped key fails the round-trip
 
     const auto out = DeserializeWindowRecord(SerializeWindowRecord(in));
@@ -639,6 +642,9 @@ void TestWindowRecord()
     CHECK(out.sidePanelCollapsed == 1, "sidePanelCollapsed committed TRUE round-trips as 1 (not the -1 unset)");
     CHECK(out.sidePanelSummaryHidden == 1, "sidePanelSummaryHidden (the Sum toggle OFF) committed TRUE round-trips as 1 (not the -1 unset)");
     CHECK(out.sidePanelAiMode == 1, "sidePanelAiMode (the AI toggle ON) committed TRUE round-trips as 1 (not the -1 unset)");
+    CHECK(out.sidePanelHistory == 1, "sidePanelHistory (the Sess toggle ON) committed TRUE round-trips as 1 (not the -1 unset)");
+    CHECK(out.sidePanelHistoryScopes == static_cast<int>(kSidePanelHistoryScopePaths | kSidePanelHistoryScopeReplies), "sidePanelHistoryScopes (the Sess hover panel's scopes) round-trip through their tokens");
+    CHECK(SerializeWindowRecord(in).find(L"\"sidePanelHistoryScopes\":\"paths replies\"") != std::wstring::npos, "sidePanelHistoryScopes is stored as its tokens, never the bit mask");
     CHECK(out.sidePanelGlobal == true, "sidePanelGlobal (the per-window card-list scope) round-trips GLOBAL");
 
     // Tolerant of a missing / corrupt document.
@@ -668,6 +674,8 @@ void TestWindowRecord()
         CHECK(sideLegacy.sidePanelCollapsed == -1, "missing sidePanelCollapsed -> -1 unset (older record follows the global default)");
         CHECK(sideLegacy.sidePanelSummaryHidden == -1, "missing sidePanelSummaryHidden -> -1 unset (a record from before the Sum toggle follows the global default)");
         CHECK(sideLegacy.sidePanelAiMode == -1, "missing sidePanelAiMode -> -1 unset (a record from before the AI toggle follows the global default)");
+        CHECK(sideLegacy.sidePanelHistory == -1, "missing sidePanelHistory -> -1 unset (a record from before the Sess toggle follows the global default)");
+        CHECK(sideLegacy.sidePanelHistoryScopes == -1, "missing sidePanelHistoryScopes -> -1 unset (a record from before the Sess scopes follows the global default)");
         // The card-list scope has NO global default: an absent key is LOCAL, full stop — a
         // pre-feature record must never reopen listing another window's tabs.
         CHECK(sideLegacy.sidePanelGlobal == false, "missing sidePanelGlobal -> LOCAL (a pre-feature record never lists another window's tabs)");
@@ -715,6 +723,26 @@ void TestWindowRecord()
             aiChosenOff.windowId = L"w";
             aiChosenOff.sidePanelAiMode = 0;
             CHECK(DeserializeWindowRecord(SerializeWindowRecord(aiChosenOff)).sidePanelAiMode == 0, "sidePanelAiMode committed FALSE round-trips as 0 (written, unlike the unset -1)");
+        }
+        // The "Sess" toggle and its scopes (SIDE_PANEL.md §2r) — the same tri-state rules: unset is not written; a committed
+        // FALSE and an EMPTY scope list are real choices (0) that round-trip; a value of the wrong type is no choice (-1); an
+        // unknown token is skipped, never an error, so a newer build's scope or a hand edit can only search less widely.
+        {
+            WindowRecord unsetSess;
+            unsetSess.windowId = L"w";
+            const auto unsetText = SerializeWindowRecord(unsetSess);
+            CHECK(unsetText.find(L"sidePanelHistory") == std::wstring::npos, "sidePanelHistory and its scopes -1 unset are not written (absent == follow the global defaults)");
+            WindowRecord sessChosenOff;
+            sessChosenOff.windowId = L"w";
+            sessChosenOff.sidePanelHistory = 0;
+            sessChosenOff.sidePanelHistoryScopes = 0;
+            const auto offBack = DeserializeWindowRecord(SerializeWindowRecord(sessChosenOff));
+            CHECK(offBack.sidePanelHistory == 0, "sidePanelHistory committed FALSE round-trips as 0 (written, unlike the unset -1)");
+            CHECK(offBack.sidePanelHistoryScopes == 0, "sidePanelHistoryScopes committed EMPTY round-trips as 0 (no scope chosen, unlike the unset -1)");
+            const auto sessBad = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelHistory\":\"yes\",\"sidePanelHistoryScopes\":3}}");
+            CHECK(sessBad.windowId == L"w" && sessBad.sidePanelHistory == -1 && sessBad.sidePanelHistoryScopes == -1, "a non-bool Sess and non-string scopes -> -1 unset (follow the global defaults)");
+            const auto sessOdd = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelHistoryScopes\":\"Fuzzy, telepathy;prompts\"}}");
+            CHECK(sessOdd.sidePanelHistoryScopes == static_cast<int>(kSidePanelHistoryScopeFuzzy | kSidePanelHistoryScopePrompts), "scope tokens read without case and with any separator; an unknown token is skipped");
         }
         CHECK(sideBad.sidePanelGlobal == false, "sidePanelGlobal non-bool -> LOCAL (never another window's tabs on a corrupt value)");
         // The scope key is written ONLY for a GLOBAL choice: `false` carries no information (no
@@ -883,6 +911,8 @@ void TestAppSettings()
         in.sidePanelCollapsed = true; // non-default (default false = expanded)
         in.sidePanelSummaryHidden = true; // non-default (default false = the summary area shown) — the "Sum" toggle OFF
         in.sidePanelAiMode = true; // non-default (default false = the session cards) — the filter box's "AI" toggle ON (SIDE_PANEL.md §2h)
+        in.sidePanelHistory = true; // non-default (default false = the open cards alone) — the header's "Sess" toggle ON (SIDE_PANEL.md §2r)
+        in.sidePanelHistoryScopes = kSidePanelHistoryScopePrompts | kSidePanelHistoryScopeFuzzy; // non-default (default 0 = names only)
         // The side panel header's scroll-to-tab toggle (a GLOBAL preference, not a new-window default):
         // an explicit OFF must survive the round-trip (the default is ON).
         in.sidePanelScrollToSelectedTab = false;
@@ -1006,6 +1036,8 @@ void TestAppSettings()
         CHECK(out.sidePanelCollapsed == true, "settings sidePanelCollapsed round-trip (collapsed stored)");
         CHECK(out.sidePanelSummaryHidden == true, "settings sidePanelSummaryHidden round-trip (the Sum toggle OFF stored)");
         CHECK(out.sidePanelAiMode == true, "settings sidePanelAiMode round-trip (the AI toggle ON stored as the new-window default)");
+        CHECK(out.sidePanelHistory == true, "settings sidePanelHistory round-trip (the Sess toggle ON stored as the new-window default)");
+        CHECK(out.sidePanelHistoryScopes == (kSidePanelHistoryScopePrompts | kSidePanelHistoryScopeFuzzy), "settings sidePanelHistoryScopes round-trip (through their tokens)");
         CHECK(out.sidePanelScrollToSelectedTab == false, "settings sidePanelScrollToSelectedTab round-trip (the scroll-to-tab toggle's explicit OFF stored + honored)");
     }
 
@@ -1151,6 +1183,8 @@ void TestAppSettings()
         CHECK(out.sidePanelCollapsed == false, "settings sidePanelCollapsed default false (expanded) on empty");
         CHECK(out.sidePanelSummaryHidden == false, "settings sidePanelSummaryHidden default false (the summary area shown — the pre-toggle layout) on empty");
         CHECK(out.sidePanelAiMode == false, "settings sidePanelAiMode default false (the session cards — the pre-toggle layout) on empty");
+        CHECK(out.sidePanelHistory == false, "settings sidePanelHistory default false (the open cards alone) on empty");
+        CHECK(out.sidePanelHistoryScopes == 0u, "settings sidePanelHistoryScopes default 0 (names, folders, branches, ids only) on empty");
         CHECK(out.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab default true (scroll-to-tab ON) on empty");
         const auto out2 = DeserializeAppSettings(L"not json");
         CHECK(out2.skipPermissions == true && out2.confirmBeforeKill == true, "settings defaults on garbage");

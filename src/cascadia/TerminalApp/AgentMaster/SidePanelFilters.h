@@ -699,6 +699,10 @@ namespace Agentmaster
         // The session belongs to the fork family the record names (SidePanelFilters::forkFamilyOf): the caller looks its id
         // up in SidePanelForkFamily's set (the links are the caller's to gather). Read only by the ForkFamily facet.
         bool inForkFamily{ false };
+        // The session has NO open tab: a row of the "Sess" history below the open cards (SIDE_PANEL.md §2r,
+        // SidePanelHistoryFactsOf). The State facet reads it — a closed session is in no state, so every By State pick hides
+        // it. False for every open card (the default), which keeps their verdicts exactly as they were.
+        bool closed{ false };
     };
 
     // A filter record COMPILED for one list update: the picked folders' keys and the picked tags' folded names computed once,
@@ -755,7 +759,9 @@ namespace Agentmaster
         {
             uint32_t passed = 0;
             passed |= _FolderOk(facts) ? SidePanelFacetBit(SidePanelFacet::Folder) : 0u;
-            passed |= (_states == 0 || (_states & SidePanelStateBit(facts.state)) != 0) ? SidePanelFacetBit(SidePanelFacet::State) : 0u;
+            // A CLOSED session (SIDE_PANEL.md §2r, the "Sess" history below the open cards) has no live state: it is in none of
+            // the picked states, so any By State pick hides it; with no pick it passes like every session.
+            passed |= (_states == 0 || (!facts.closed && (_states & SidePanelStateBit(facts.state)) != 0)) ? SidePanelFacetBit(SidePanelFacet::State) : 0u;
             passed |= _TagOk(facts) ? SidePanelFacetBit(SidePanelFacet::Tag) : 0u;
             passed |= (!_draft || facts.draft) ? SidePanelFacetBit(SidePanelFacet::Draft) : 0u;
             passed |= (!_unread || facts.unread) ? SidePanelFacetBit(SidePanelFacet::Unread) : 0u;

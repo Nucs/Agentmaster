@@ -143,6 +143,12 @@ SETTINGS_TAB_NAMES = ("Sessions", "Presets", "Prompt Queue Runner", "Behavior", 
 keyboard on it when the card opens over a tab."""
 FUNNEL_ID = "am.side.funnel"
 """The header's filter button (the funnel, SIDE_PANEL.md §2l; a build of 2026-11-08 or later) by AutomationId."""
+SESS_ID = "am.side.sess"
+"""The header's "Sess" toggle (SIDE_PANEL.md §2r; a build of 2026-11-23 or later) by AutomationId: named "Closed sessions", its
+ItemStatus "on" / "off". On, the closed sessions follow the open cards below a divider whose words are the element
+'am.side.history.divider' ("CLOSED · N"); each closed card's title ItemStatus starts with "closed"; the list's last line is
+'am.side.history.footer'. Resting on it opens its hover panel: 'am.side.sess.count', 'am.side.sess.index' and the scope rows
+'am.side.sess.scope.<paths|prompts|replies|fuzzy>' (ItemStatus "checked" / "unchecked")."""
 FILTER_BOX_ID = "am.side.filter"
 """The filter box by AutomationId: since the filters (SIDE_PANEL.md §2l) its ItemStatus holds the old count line's words."""
 PAUSE_LINK_ID = "am.side.filterRow.pause"
@@ -159,12 +165,14 @@ CARD_FILTER_ID = "am.side.cardFilter"
 2026-11-12 or later). Its lines' ids are this plus: '.folder' (the Folder submenu), '.folder.<N>' (N = the level, 0 = the
 card's own folder), '.folder.exact', '.state', '.tag.<folded name>', '.untagged', '.branch', '.family', '.pause', '.clear'.
 A pick line's ItemStatus is 'checked' while it is the whole filter (its words then start with '✓ ')."""
-HEADER_ORDER = {"right": ["am.side.launch", FUNNEL_ID, "am.side.sum", MORE_ID],
-                "left": [MORE_ID, "am.side.sum", FUNNEL_ID, "am.side.launch"]}
+HEADER_ORDER = {"right": ["am.side.launch", FUNNEL_ID, SESS_ID, "am.side.sum", MORE_ID],
+                "left": [MORE_ID, "am.side.sum", SESS_ID, FUNNEL_ID, "am.side.launch"]}
 """The header line's buttons LEFT TO RIGHT on screen, per dock side -> their AutomationIds: the line mirrors with the dock,
 ⋯ always at the window's edge (the user's layout of 2026-11-04; header_buttons reads it), '+' always the innermost and the
-funnel beside it (the user's swap of 2026-11-10, SIDE_PANEL.md §2l). A build of 2026-11-08 to 2026-11-10 has the funnel
-innermost ('⋯ Sum + ⏷'); a build before the filters shows the three-button line without FUNNEL_ID."""
+funnel beside it (the user's swap of 2026-11-10, SIDE_PANEL.md §2l), "Sess" right of "Sum" docked left and its mirror docked
+right (the user's "To the right to Sum", 2026-11-23, SIDE_PANEL.md §2r). A build before 2026-11-23 has no SESS_ID ('⋯ Sum ⏷
++'); a build of 2026-11-08 to 2026-11-10 has the funnel innermost ('⋯ Sum + ⏷'); a build before the filters shows the
+three-button line without FUNNEL_ID."""
 ORDER_TOKENS = {"MOST ACTIVE": "active", "MOST RECENT": "recent", "NEWEST": "newest", "OLDEST": "oldest", "A–Z": "alpha"}
 """The Card order submenu's words, top to bottom -> the settings.json `boardSort` token (its entry is am.side.sort.<token>)."""
 

@@ -10,6 +10,7 @@
 #include "ProcessInspect.h" // ReadGitBranchForDir — the configured DeriveSessionTitle's Branch* techniques
 #include "SidePanelPins.h" // SIDE_PANEL.md §2j: IsSidePanelPinStamp — which side panel pin stamps sessions.json writes and reads back
 #include "SidePanelFilters.h" // SIDE_PANEL.md §2l: SidePanelFiltersToJson / SidePanelFiltersFromJson — a window record's side panel filters
+#include "SidePanelHistory.h" // SIDE_PANEL.md §2r: SidePanelHistoryScopeTokens / ParseSidePanelHistoryScopeTokens — the "Sess" scopes, stored as tokens
 #include "StateBackups.h" // PERSISTENCE.md §17: the writer identity, the shadow paths, the repair's state snapshot
 #include "StateCompat.h" // PERSISTENCE.md §17: the residue (unknown fields kept) and the older-writer repair
 
@@ -1044,6 +1045,10 @@ namespace Agentmaster
         o.Set(L"sidePanelCollapsed", json::Value::MkBool(s.sidePanelCollapsed));
         o.Set(L"sidePanelSummaryHidden", json::Value::MkBool(s.sidePanelSummaryHidden)); // the "Sum" toggle OFF (cards show the rich session tooltip) — a new-window default like the collapse
         o.Set(L"sidePanelAiMode", json::Value::MkBool(s.sidePanelAiMode)); // the filter box's "AI" toggle ON (the card area shows the AI search) — a new-window default like "Sum"
+        // The header's "Sess" toggle and its hover panel's scopes (SIDE_PANEL.md §2r) — new-window defaults like "Sum". The scopes
+        // are written as their TOKENS ("paths prompts"; "" = none), never the bit mask.
+        o.Set(L"sidePanelHistory", json::Value::MkBool(s.sidePanelHistory));
+        o.Set(L"sidePanelHistoryScopes", json::Value::MkStr(SidePanelHistoryScopeTokens(s.sidePanelHistoryScopes)));
         // The header ⌖ toggle — a GLOBAL behavior preference (no per-window copy), not a new-window default.
         o.Set(L"sidePanelScrollToSelectedTab", json::Value::MkBool(s.sidePanelScrollToSelectedTab));
         // The collapsed card's leather (SIDE_PANEL.md §2q) — a cog FORM setting, GLOBAL; written as its word, never the integer.
@@ -1381,6 +1386,11 @@ namespace Agentmaster
             s.sidePanelCollapsed = v.BoolAt(L"sidePanelCollapsed", false); // absent => expanded
             s.sidePanelSummaryHidden = v.BoolAt(L"sidePanelSummaryHidden", false); // absent => the summary area shown (the pre-toggle layout)
             s.sidePanelAiMode = v.BoolAt(L"sidePanelAiMode", false); // absent => the session cards (the pre-toggle layout); a new window opens in AI mode only after someone left one there last
+            // The "Sess" toggle (SIDE_PANEL.md §2r): absent => off (the open cards alone, the list before the toggle). Its scopes:
+            // the stored tokens, read leniently (an unknown token is skipped, a non-string reads as none), so a damaged value can
+            // only search less widely.
+            s.sidePanelHistory = v.BoolAt(L"sidePanelHistory", false);
+            s.sidePanelHistoryScopes = ParseSidePanelHistoryScopeTokens(v.StrAt(L"sidePanelHistoryScopes"));
             // The ⌖ scroll-to-selected-tab toggle: absent => ON, the SAME value as the struct default, so a
             // settings.json from before the toggle existed behaves exactly like a missing file. A PRESENT
             // false is the user's explicit OFF and wins.
@@ -1749,6 +1759,17 @@ namespace Agentmaster
         {
             o.Set(L"sidePanelAiMode", json::Value::MkBool(w.sidePanelAiMode != 0)); // the filter box's "AI" toggle — per-window choice (absent == follow the global default)
         }
+        // The "Sess" toggle and its scopes (SIDE_PANEL.md §2r): each written only once this window made its choice (the
+        // tri-state's set values), so a window that never touched them keeps a record byte-identical to a pre-feature one and
+        // keeps following the global defaults. The scopes as tokens: "" is a real choice (no scope), the absent key is "unset".
+        if (w.sidePanelHistory >= 0)
+        {
+            o.Set(L"sidePanelHistory", json::Value::MkBool(w.sidePanelHistory != 0));
+        }
+        if (w.sidePanelHistoryScopes >= 0)
+        {
+            o.Set(L"sidePanelHistoryScopes", json::Value::MkStr(SidePanelHistoryScopeTokens(static_cast<uint32_t>(w.sidePanelHistoryScopes))));
+        }
         // The card-list SCOPE is a plain per-window bool with a FIXED default (LOCAL) and NO global
         // default to fall back to — so only a GLOBAL choice is worth a key: omitting `false` keeps a
         // never-flipped window's record byte-identical to a pre-feature one, and a reader can only
@@ -1817,6 +1838,17 @@ namespace Agentmaster
             if (const auto* a = v.Find(L"sidePanelAiMode"); a && a->type == json::Value::Type::Bool)
             {
                 w.sidePanelAiMode = v.BoolAt(L"sidePanelAiMode", false) ? 1 : 0;
+            }
+            // The "Sess" toggle (SIDE_PANEL.md §2r): the same tri-state rule — only a PRESENT bool is this window's choice.
+            if (const auto* h = v.Find(L"sidePanelHistory"); h && h->type == json::Value::Type::Bool)
+            {
+                w.sidePanelHistory = v.BoolAt(L"sidePanelHistory", false) ? 1 : 0;
+            }
+            // Its scopes: only a PRESENT string is this window's choice (an empty one = no scope); absent or another type stays
+            // -1 and follows the global default. Unknown tokens are skipped (ParseSidePanelHistoryScopeTokens), never an error.
+            if (const auto* sc = v.Find(L"sidePanelHistoryScopes"); sc && sc->type == json::Value::Type::Str)
+            {
+                w.sidePanelHistoryScopes = static_cast<int>(ParseSidePanelHistoryScopeTokens(sc->str));
             }
             // Card-list scope: absent (a pre-feature record / a never-flipped window) or anything but a
             // true bool reads LOCAL — the fixed per-window default; there is no global setting for it

@@ -616,6 +616,34 @@ namespace Agentmaster
         return out;
     }
 
+    std::vector<SessionInfo> SessionRegistry::SnapshotArchivedForCards() const
+    {
+        std::lock_guard guard{ _mtx };
+        std::vector<SessionInfo> out;
+        // Sized once, as SnapshotLiveForCards is: a reallocation would move every lean record already built, with the
+        // registry mutex held all the while.
+        size_t archivedCount = 0;
+        for (const auto& entry : _sessions)
+        {
+            if (!entry.second.live)
+            {
+                ++archivedCount;
+            }
+        }
+        out.reserve(archivedCount);
+        // Insertion order (the _order list), like every other snapshot: the caller sorts by its own order anyway, and a stable
+        // input order keeps two queries over an unchanged registry byte-identical.
+        for (const auto& id : _order)
+        {
+            const auto it = _sessions.find(id);
+            if (it != _sessions.end() && !it->second.live)
+            {
+                out.push_back(CopyLeanSessionLocked(it->second, LeanCopyKind::Cards)); // the card copy: no queue, no transcript texts
+            }
+        }
+        return out;
+    }
+
     size_t SessionRegistry::Count() const
     {
         std::lock_guard guard{ _mtx };

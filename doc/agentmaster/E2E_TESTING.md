@@ -573,6 +573,13 @@ differs from the plan above, and why:
   loading icon, named "The AI search is working" — in the tree only while it shows, i.e. while a request runs or the
   process starts),
   `am.side.ai.result.<key>` (a result card's title; its item status is the state word or "closed", the tags, "selected");
+  the side panel's "Sess" history (SIDE_PANEL.md §2r, 2026-11-23, NOT BUILT): `am.side.sess` (the header toggle right of
+  Sum, named "Closed sessions"; ItemStatus "on" / "off"), the divider's words `am.side.history.divider` ("CLOSED · N", on the
+  first closed card), the list's last line `am.side.history.footer` (only while it shows); a closed card keeps the session
+  card's `am.side.card.<key>` and its item status starts with "closed"; the hover panel (an in-window popup, open only while
+  the pointer rests on Sess or the panel — UI Automation cannot hover, so a test moves the real pointer) holds
+  `am.side.sess.count`, `am.side.sess.index` and the scope rows `am.side.sess.scope.<paths|prompts|replies|fuzzy>`
+  (ItemStatus "checked" / "unchecked");
   the side panel's FILTERS (SIDE_PANEL.md §2l, 2026-11-08, NOT BUILT): `am.side.funnel` (the header's fourth button —
   the innermost until the user's swap of 2026-11-10 put it between `am.side.launch` and Sum (NOT BUILT); a Fluent
   icon with no text, like `+` since then — named "Filter the cards"; ItemStatus "N filters on" while lit), its panel's rows (an in-window popup, open

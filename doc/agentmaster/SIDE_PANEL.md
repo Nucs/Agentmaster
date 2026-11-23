@@ -8,14 +8,15 @@ per-tab overlay's components, so it carries their business logic verbatim instea
 ## 1. Layout
 
 Shown in the DEFAULT dock (LEFT); the header's `⋯` ▸ **Dock on the right** flips it to the mirror image (dock
-RIGHT), which also flips the header's button line (`⋯ Sum ⏷ +` from the left edge here, `+ ⏷ Sum ⋯` against the right
-edge docked right — `⋯` always at the window's edge, §2i; `⏷` is the funnel, the filters' button, §2l) and the collapse
+RIGHT), which also flips the header's button line (`⋯ Sum Sess ⏷ +` from the left edge here, `+ ⏷ Sess Sum ⋯` against the
+right edge docked right — `⋯` always at the window's edge, §2i; `⏷` is the funnel, the filters' button, §2l; **Sess** lists
+the closed sessions below the open cards, §2r) and the collapse
 symbols (the menu's `«` here and the collapsed leather card's chevron `›` — the collapse always points toward the docked edge, the card's chevron away from it).
 
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][+][⏷]                │ ▌│                                  │  ← header line 1 (at the window's edge, mirrored with the dock):
+│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                  │  ← header line 1 (at the window's edge, mirrored with the dock):
 │                               │ ▌│                                  │    ⋯ menu (§2i: ⌖, scope, order, dock, collapse, settings) / summary area (§2d) / + launcher (§2e) / ⏷ filters (§2l)
 │ [filter sessions…]            │ ▌│                                  │  ← header line 2: the filter box, full width
 │ 3 of 12 [📁 x ✕][● Running ✕]  │ ▌│        terminal content          │  ← the chips row: ONLY while a filter narrows the list (§2l)
@@ -38,7 +39,7 @@ the panel:
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][+][⏷]                │ ▌│                                  │  ← "Sum" OFF (unchecked)
+│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                  │  ← "Sum" OFF (unchecked)
 │ [filter sessions…]            │ ▌│                                  │
 │ (the chips row, when filtered)│ ▌│                                  │
 │ ┌───────────────────────────┐ │ ▌│ ┌──────────────────────────────┐ │  ← hover a card: the session's RICH card
@@ -58,7 +59,7 @@ model's answer and its list of sessions instead of the session cards; the summar
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][+][⏷]                │ ▌│                                  │
+│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                  │
 │ [describe a session, Enter[AI]]│ ▌│                                  │  ← the filter box is the REQUEST line (AI checked)
 │ 3 sessions found              │ ▌│                                  │  ← the count line speaks for the AI view
 │ ╭───────────────────────────╮ │ ▌│                                  │
@@ -80,7 +81,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   0 until `_InitAgentSidePanel` runs, so a build without the panel renders the pre-feature layout.
 - The whole panel forces the Agentmaster DARK theme (explicit fills, `RequestedTheme(Dark)`).
 - The header's line of buttons is the **funnel** (the filters, §2l), **+** (the launcher, §2e), **Sum** (the
-  summary-area toggle, §2d) and **⋯** (§2i), a menu holding **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
+  summary-area toggle, §2d), **Sess** (the closed sessions below the open cards, loaded as the list scrolls, and its hover
+  panel: the history's count and the text's extra scopes — §2r) and **⋯** (§2i), a menu holding **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
   GLOBAL, §2), **Card order ▸** (§2), then below a separator **Dock on the right / left** (`⇄`) and
   **Collapse the side panel**, which gives the panel's whole column back to the terminal. What is left is a
   small LEATHER CARD (12 × 40 DIPs, 80 DIPs below the terminal's top, Cognac & Cream or Charcoal & Silver) that FLOATS
@@ -93,7 +95,7 @@ model's answer and its list of sessions instead of the session cards; the summar
   swap of 2026-11-10, §2l *The header's swap and one icon size*) — over the filter box,
   which spans every column. Sharing one line with the buttons, the box was squeezed toward its minimum on a narrow panel
   while the buttons kept their natural widths.
-- **Two font sizes.** The worded button (Sum) is 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
+- **Two font sizes.** The worded buttons (Sum, Sess) are 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
   (the collapsed card draws its chevron as a Path, §2q)
   (`kSidePanelIconFontSize`, 2026-10-05 — they were 11 px, and a symbol reads smaller than a word at
   the same size). `+` and the funnel are Segoe Fluent Icons glyphs (*Add*, *Filter*) on ONE face
@@ -2888,6 +2890,192 @@ following the pointer):
   - At 150% the grain's pebbles look the size they do at 100% (finer pixels), and the stitches stay crisp.
   - No `[exc] sidepanel card: skin` or `[exc] cog: the collapsed card's preview` line in hooks.log.
 
+### 2r. "Sess" — the closed sessions below the open cards, loaded as you scroll (2026-11-23, NOT BUILT yet)
+
+The user's request of 2026-11-23: *"To the right to Sum, add Sess for Session. This will enable mode that also shows searches
+tabs that are closed in this panel and so any filter i apply also applies on historical. and the side menu cards list will be
+virtualized and as I scroll we scroll ahead of time (asyncly) and insert a range. The idea is make the sidemenu become the
+sessions page just by searching."* Their picks the same day (design-ask with mockups, then a second question for the hover
+panel):
+
+| Question | Answer |
+|---|---|
+| Where the closed sessions go | **Below, closed only** — the open cards stay first, exactly as without Sess; a divider; then only the sessions with **no open tab anywhere** (a session open in another window shows in neither part while the scope is LOCAL; ⋯ ▸ Card scope ▸ GLOBAL lists it above) |
+| What the typed text matches | **Names, folders, branches, ids** — the open cards' own rule — and *"When Sess is hovered, show a modal"* |
+| What the hover panel holds | **Count, then scopes** — the history's count and the session index's state on top, then the Sessions page's optional scopes: touched files and folders, your prompts, Claude's replies and tool output, fuzzy |
+| How history loads | **Grows as you scroll** — a first range at once; the next range appended when the viewport comes within a screen of the end; the scrollbar grows with it |
+| How a closed card looks | **Dimmed** — the session card at 55 % opacity, its label "closed" |
+
+```
+┌ tab row ───────────────────────────────────────────────────────────┐
+├───────────────────────────────┬──┬─────────────────────────────────┤
+│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                 │  ← "Sess" right of "Sum" (docked right: + ⏷ Sess Sum ⋯)
+│ [filter sessions…]            │ ▌│  ┌ Sess panel (resting on Sess) ─┐
+│ ┌───────────────────────────┐ │ ▌│  │ SESS · CLOSED SESSIONS        │
+│ │ ● open card               │ │ ▌│  │ 1,284 closed sessions · 120   │
+│ │ ● open card               │ │ ▌│  │ loaded · of 4,512 …           │
+│ └───────────────────────────┘ │ ▌│  │ The session index is complete │
+│ CLOSED · 1,284 ────────────── │ ▌│  │ ───────────────────────────── │  ← the divider band (on the first closed card)
+│ ┌ closed card (dimmed) ─────┐ │ ▌│  │ THE TEXT ALSO MATCHES         │
+│ │ ○ closed  created 3d …    │ │ ▌│  │ ✓ 📁📄 Files and folders …    │
+│ └───────────────────────────┘ │ ▌│  │   👤 Your prompts   background│
+│ … closed cards …              │ ▌│  │   🤖 Claude's replies …       │
+│ Loading 40 more… (120 of 1,284)│ ▌│  │   (F) Fuzzy  letters in order │  ← the list's last line, while a range is due
+└───────────────────────────────┴──┴─────────────────────────────────┘
+```
+
+**What it is.** The header's **Sess** (`_sidePanelSessBtn`, `am.side.sess`, named "Closed sessions"; ItemStatus `on` / `off`) is
+a ToggleButton in Sum's worded look (11 px, padding 8,1,8,1), right of Sum: the line is `⋯ Sum Sess ⏷ +` docked left and
+`+ ⏷ Sess Sum ⋯` docked right (`_SidePanelApplyHeaderOrder`, six columns now). It is appended to the header's children after
+the funnel, so the order the e2e driver walked before it is kept (it reads the line by position; `HEADER_ORDER` has Sess).
+A click (`_SidePanelToggleHistory`) flips `_sidePanelHistoryOn`, logs `[nav] sidepanel sess -> on (closed sessions below the
+open cards)` / `-> off`, re-pins the button, persists like Sum (§4), and either asks for a query or drops the closed rows.
+
+**The rows.** Without Sess the list is the open cards (scope, text, funnel, order, pins — unchanged). With Sess the list update
+(`_SidePanelRebuildCards`) appends, below them, the latest query's first `loaded` closed rows, each with the card model the
+worker built; `_sidePanelOpenRowCount` says where the open rows end. A row whose session has a tab NOW (resumed since the query,
+in any window) is left out at once; the query that follows the live set's change brings the rest up to date (a signature of
+every live id, compared at every update). The ids stay unique (the planner's contract).
+
+**The query** (`_SidePanelHistoryStartQuery` → `_SidePanelHistoryQueryAsync` → `SidePanelBuildHistoryResult`, on a pool thread;
+only a weak page reference crosses the hop): the closed sessions are every Claude Code session the process's session index
+holds (`SharedSessionCatalogKeeper` — every transcript on disk, the Sessions page's universe; asked to refresh at most once a
+minute from here, since a refresh copies the whole index) plus the registry's archived Claude records it does not hold yet
+(`SessionRegistry::SnapshotArchivedForCards`, new: the archived records in the card copy — a session closed a minute ago shows
+at once), minus every session with a live record and every one hidden from the Sessions page ("Hide from list",
+`hiddenSessionIds`). A record that never had a turn (closed before its first prompt) is left out: there is nothing to resume or
+read. A row takes the registry's record when it has one (the managed title, the effective folder, the draft, the turn
+boundaries) and the transcript's own facts for the rest (`SessionSearchTitleOf` / `DirOf` / `CreatedMs` / `LastActivityMs`, the
+branch, the fork parent); its tags, ★ and note come from the session store's scan cache (`LoadAllSessionTags`,
+`LoadAllFavoriteSessions`, the `note` field). Then:
+
+- **The text** (`SidePanelHistory.h`): every term must hit the title, the folder (slash-insensitive), the branch or the id — a
+  whole GUID is an identity claim on the id or the fork parent — the open cards' rule term by term
+  (`SidePanelHistoryTermHitsNames`, the twin of `SidePanelSessionMatches`; ⚠ change both together). With **📁📄** a term may
+  also land on a touched path's folder or leaf (`SidePanelHistoryTermHitsPath`; the index's `pathsAccessed`, folded once per row
+  and only when a term missed the names). With **Fuzzy** a plain term matches its letters in order (quoted phrases and GUIDs
+  stay exact). The text is the text AS IT APPLIES (a paused row or a switched-off text chip constrains nothing, §2l).
+- **The filters**: the funnel's record, judged by the same `SidePanelFilterMatcher` over `SidePanelHistoryFactsOf` — a closed
+  session has no live state (`SidePanelFilterFacts::closed`, new: every By State pick hides it), is never unread and never
+  pinned (Unread and Pinned hide it), and its draft, ★, tags, activity (Active within), folders (By Folder, through its launch and
+  inferred folders), branch and fork family are judged like an open card's (the family's members from the list's own cache).
+- **The order**: the ⋯ ▸ Card order (`SidePanelHistoryLess`): MOST ACTIVE and BY PID by the last activity, MOST RECENT by the
+  newest turn boundary (`MostRecentSortKeyMs` for a record the registry knows, the last activity otherwise), NEWEST / OLDEST by
+  the creation time, A–Z by the title; an unknown time sorts last; ties by the title, then the id. Rows found only in a
+  conversation (tier 1, below) come after every other row.
+- **The models**: one `AgentSidePanelCardModel` per listed row (`SidePanelHistoryModelFor`: `closed` set, the band's color
+  resolved like the AI view's, the draft's dots still, no ring, no crown, no pin, the tip naming the gestures). At most 10,000
+  rows (`kSidePanelHistoryMaxRows`; the divider then reads "10,000+").
+
+A query runs on Sess on, a window's open with Sess on, a filter change (`_SidePanelSetFilters`), a card order change, a settings
+broadcast, the AI view closing, an expand that owed one, typing (debounced: the next keystroke within 0.2 s restarts the wait),
+a scope pick, the live set's change, and from the periodic tick's belt (`_SidePanelHistoryPeriodic`: a newer index published, a
+tag / note / favorite changed anywhere, a minute passed — the closed cards' "ago" texts age). A result is applied only while its
+generation is the newest; a window's first query, and any that took 250 ms or more, logs `[sidepanel] history query #N: …
+listed of … matched, … closed in all (index …) in … ms`.
+
+**"Grows as you scroll"** (`_SidePanelHistoryMaybeAppend`, `SidePanelHistoryNextLoaded`): the list holds the first 40 result rows
+(`kSidePanelHistoryFirstRange`); after every scroll plan and every realize pass, when the realized rows reach within one viewport
+of the last loaded row (the realized range already reaches a FAR margin past the viewport, so this is about two screens ahead)
+and the result has more, ONE Low-priority tick appends the next 40 (`kSidePanelHistoryRangeStep`) through a list update — the
+rows go at the END, so nothing above moves and a scroll in flight keeps its place; a thumb dragged to the end brings range after
+range, a tick at a time. A re-query of the same list (same text, filters and order) keeps the rows loaded; a new list starts from
+its first range. The list's LAST LINE (`_sidePanelCardsFooter`, the bottom spacer's child, `am.side.history.footer`) reads
+"Reading the closed sessions…" until the first result lands, "Loading 40 more… (120 of 1,284)" while a range is due, and
+"Searching the conversations… (N found so far)" while a content search runs; the realize pass adds its height to the bottom
+spacer while it shows.
+
+**The divider** ("CLOSED · 1,284", `SidePanelHistoryDividerText`, `am.side.history.divider`): a 20-DIP band in its own row over
+the first closed card (`SidePanelApplyCardHeaderBand`: the card's root Grid gets two rows; the band is a plain, not
+hit-testable Grid — no composition node, a press on it lands on the list). That card is the band's height taller than a row, so
+the virtual list's geometry counts the band once (`SidePanelListGeometry`): the viewport's offset is turned into the uniform
+offset the planner reads (`SidePanelUniformOffset`), the spacer on the band row's side holds the band while that row has no card
+(`SidePanelSpacersWithHeader`), and the stride is measured without it — the list is count × stride + band tall whichever rows
+are realized (tested), so the content never shifts when the first closed card enters or leaves the realized range.
+
+**A closed card** is the session card (`_SidePanelCreateCardView`) with `model.closed`: its label reads **closed** in the AI
+view's closed gray (`kSidePanelAiClosedColor`, its dot and its ring too, `SidePanelCardRingColor`), the whole card is dimmed (ONE
+group opacity of 0.55 on its root: one composition node per REALIZED closed card), its ItemStatus starts with "closed". Its
+gestures are a closed session's, judged at the gesture from what the card SHOWS (so a card whose session opened or closed since
+acts on what the user sees):
+
+- **click** (`_SidePanelHistoryClick`): a session the registry knows is selected — the summary area peeks it (the Manager lens
+  and the tab strip follow only one that is open now); one Agentmaster never opened opens its transcript in the reading view;
+- **double-click** (`_SidePanelHistoryOpen`, on a clean tick): a session open now jumps to its tab; a closed one is resumed as a
+  new tab in this window (`_ResumeSessionFromDisk`: transcript-gated, the "Claude not detected" gate); one whose folder is not
+  known opens its transcript; `[nav] sidepanel history-open <id8> -> …`;
+- **right-click**: the closed-session menu, now SHARED with the AI view's closed results (`_SidePanelMakeClosedSessionMenu`;
+  `_SidePanelAiMakeClosedResultMenu` hands it the AI view's facts): Resume here (Jump to Tab once it opened) · Fork here ▸ ·
+  Open New Session Here ▸ · Show Transcript · Copy ▸ Session Id / Folder Path, filled at open from the registry, else the
+  history's row (`_SidePanelHistoryFactsOf`).
+
+The tag ribbons and the note glyph work on a closed card as on an open one; ⌖ never targets one (a tab's session is open).
+With **Sum off** a closed card shows no card on hover: the rich card is an open tab's (`_UpdateSidePanelCardToolTip` clears it
+for an archived record), and the floating tip stays silent in that mode — a click shows the closed session's summary with Sum on.
+
+**The open cards with Sess on**: the typed text follows the scopes for them too — Fuzzy in their own names rule
+(`SidePanelSessionMatches`' new `fuzzy`), and an open session whose touched paths (judged by the query, on the record's names
+plus the transcript's paths) or whose conversation (the content search) matched passes as well
+(`_SidePanelHistoryOpenTextExtra`, only for the current query key).
+
+**The content scopes** (Your prompts, Claude's replies and tool output: `_SidePanelHistoryMaybeStartContentSearch` →
+`_SidePanelHistoryContentSearchAsync`): when the typed text has a plain term it was not searched for, a background search reads
+`history.jsonl` first (the 👤 accelerator, `SearchHistoryPrompts`), then the index's transcripts newest first, 150 at a time
+(`SearchTranscriptsSlow`, cancelled through a shared generation counter by a newer text, Sess off or the window's teardown);
+every range's hits go to the UI thread before the next range starts (`_SidePanelHistoryContentHits`) and re-query the history,
+so the sessions found join BELOW the others (tier 1) as they are found. `[nav] sidepanel sess content search -> N transcripts
+(scopes: …)` and `… done (N sessions matched)`.
+
+**The hover panel** (the user's "When Sess is hovered, show a modal"; their pick "Count, then scopes"): resting on Sess for
+Windows' menu delay (`SPI_GETMENUSHOWDELAY`, By Folder's submenu's rule) opens a Root()-parented popup card under the button,
+hung from its outer edge (`_SidePanelPlaceSessPanel`), clamped to the window. On top, "SESS · CLOSED SESSIONS": the count
+(`am.side.sess.count`: "1,284 closed sessions · 120 loaded · of 4,512 on this computer", or what Sess does while it is off) and
+the index's state (`am.side.sess.index`: being read / still being read (N so far) / complete (N); the content search's "N found");
+under a rule, "THE TEXT ALSO MATCHES": four rows (`am.side.sess.scope.<token>`, ItemStatus `checked` / `unchecked`) —
+📁📄 Files and folders it touched (instant), 👤 Your prompts (background), 🤖 Claude's replies and tool output (background,
+slow), (F) Fuzzy (letters in order) — each a flat Button (IsTabStop false) whose click flips its scope IN PLACE: the panel stays
+open while you pick (`_SidePanelToggleHistoryScope`, `[nav] sidepanel sess scope <token> on|off -> scopes: …`). The panel stays
+while the pointer is over the button or the panel and closes 0.4 s after it left both (`kSidePanelSessCloseGraceMs`), on an
+outside press (one handledEventsToo hook on Root()), a collapse and a dock flip. `[nav] sidepanel sess panel open (hover)` /
+`close (<reason>)`. The scope rows exist only in the panel; the scopes apply only while Sess is on.
+
+**The funnel's counts and the chips row** include the closed sessions while Sess is on (the user's "any filter i apply also
+applies on historical"): every closed session the latest result's text passed is judged by the same matcher for every facet's
+count (no By State count, never unread or pinned), and the chips row's "N of M" adds the result's listed rows and every closed
+session ("…, closed ones included" in the filter box's ItemStatus words).
+
+**Persistence** (§4): `WindowRecord::sidePanelHistory` / `sidePanelHistoryScopes` (tri-states, written only once the window made
+its choice; the scopes as TOKENS, `"paths prompts replies fuzzy"`), `AppSettings::sidePanelHistory` / `sidePanelHistoryScopes`
+(the last change, the new-window default; both cog-Save preserve blocks restore them from disk).
+
+**Cost.** The query reads in-memory data on a worker (the index, the registry's lean copies, the store's scan caches); the UI
+thread builds cards only for the realized rows, as always. A list update MOVES the closed rows it held over from the last update
+when they come from the same result and the live set did not change (a pointer swap per string), and copies only the rows a new
+range added; a new result, or a session that opened or closed, copies the loaded rows' models once. The content search reads transcripts on a worker, one range at a time, and stops at the next range when cancelled.
+
+**Tests** (no build): `TestSidePanelHistory` (`tests_sidepanel.cpp`: the scopes' tokens for all sixteen masks, the text rule
+and its paths, the closed facts against the matcher — an open card's verdicts unchanged —, every order with a strict-weak-ordering
+check over a seeded mix, the ranges' rule, the divider's geometry with the extent constant for every realized range, the words),
+`TestRegistryLeanReads` (`SnapshotArchivedForCards`), `TestWindowRecord` / `TestAppSettings` (the two fields, the tokens, the
+tri-states).
+
+**Limits.** With Sum off a closed card has no hover card (above). Codex sessions are not listed (no Claude transcript, no resume from here). A content search started before the index
+reached old sessions does not search them (the next text does). A closed session open in ANOTHER window shows nowhere while the
+scope is LOCAL (the user's pick); GLOBAL lists it above. The 10,000-row cap.
+
+**Check after the build** (PURGE: `SessionModels.h`, `SessionRegistry.h` and `TerminalPage.h` changed):
+- Sess right of Sum (docked left), mirrored docked right; a click lights it; the list ends with "Reading the closed sessions…"
+  for a moment, then "CLOSED · N" and dimmed closed cards, newest activity first.
+- Type a word: the open cards and the closed ones narrow together; pick a By State state: the closed ones go; Active within 24
+  hours: only the recent closed ones stay; the funnel's counts include them.
+- Scroll down: "Loading 40 more…" shows only when you outrun it; the scrollbar grows; no jump when the divider's card scrolls out
+  above; drag the thumb to the end: ranges keep coming.
+- Rest on Sess: the panel opens with the count; tick 👤 and type a word from an old prompt: "Searching the conversations…", then
+  the session joins below the others.
+- Double-click a closed card: it resumes in a new tab here, and its card moves above the divider. Right-click: the closed menu.
+- Close a tab: its session appears at the top of the closed cards within a few seconds.
+- No `[exc] … history` / `[exc] side panel sess panel` lines in hooks.log; `[sidepanel] history query #1` names its size and time.
+
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 
 The bottom area hosts a REAL `AgentTabOverlay` whose summary panel is switched into the new
@@ -3023,6 +3211,8 @@ below).
 | card scope (LOCAL/GLOBAL) | `WindowRecord::sidePanelGlobal` (absent = LOCAL; written only when GLOBAL) | — **none by design**: every new window starts LOCAL |
 | `⌖` scroll to the selected tab (§2a) | — | `AppSettings::sidePanelScrollToSelectedTab` (true = **ON, the default**; absent key = ON) — a GLOBAL preference, broadcast live to every open window |
 | the filter box's **AI** toggle (§2h) | `WindowRecord::sidePanelAiMode` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelAiMode` (false = **the session cards, the default**) |
+| the header's **Sess** toggle (§2r) | `WindowRecord::sidePanelHistory` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelHistory` (false = **the open cards alone, the default**) |
+| the Sess hover panel's scopes (§2r) | `WindowRecord::sidePanelHistoryScopes` (-1 = unset; written only when set, as TOKENS — `"paths prompts replies fuzzy"`, `""` = none chosen; a non-string value reads unset, an unknown token is skipped) | `AppSettings::sidePanelHistoryScopes` (no scope = **names, folders, branches, ids — the default**; stored as tokens) |
 | a card's **Pin to Top** (§2j) | — | — **per SESSION instead**: sessions.json's `SessionInfo::sidePanelPinnedAtUnixMs` (absent / 0 = not pinned), so the pin follows the session into every window's list and through a restart |
 | the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
 
@@ -3131,6 +3321,18 @@ below).
 
 ## 6. Files
 
+- **Sess (§2r):** `AgentMaster/SidePanelHistory.h` (new, pure: the scopes and their tokens, the text rule over a closed row's
+  names and touched paths, the closed facts, the order, the ranges, the divider's geometry, the words), `AgentMaster/SidePanelFilters.h`
+  (`SidePanelFilterFacts::closed`, the State facet's verdict), `AgentMaster/SessionRegistry.{h,cpp}` (`SnapshotArchivedForCards`),
+  `AgentMaster/SessionModels.h` + `Persistence.cpp` (the two settings and the two window-record fields, the scopes as tokens),
+  `TerminalPage.h` (the card model's `closed` / `header`, the card view's divider band, `AgentSidePanelClosedFacts`, the
+  members and declarations), `TerminalPage.AgentSidePanel.cpp` (the button, the six-column line, the history's state, query,
+  worker, ranges, footer, content search, closed gestures, the shared closed-session menu, the hover panel, the merge into the
+  list update and the divider's geometry in the realize pass), `TerminalPage.AgentWindowRecord.cpp` (capture),
+  `TerminalPage.AgentEngine.cpp` (the destructor's `_SidePanelHistoryShutdown`, the cog preserve),
+  `AgentManagerContent.Settings.cpp` (the cog preserve), `tests/tests_sidepanel.cpp` (`TestSidePanelHistory`),
+  `tests/tests_state.cpp` (`SnapshotArchivedForCards`), `tests/tests_persistence.cpp` (the fields), `e2e/amdriver/ui/sidepanel.py`
+  (`HEADER_ORDER`, `SESS_ID`).
 - `TerminalPage.AgentSidePanel.cpp` (new TU; includes `AgentManagerContent.Internal.h` for the
   board's shared helpers), `TerminalPage.xaml` (the ContentArea wrapper), `TerminalPage.h`
   (members + decls, and the card's `AgentSidePanelCardModel` / `AgentSidePanelCardView` structs —

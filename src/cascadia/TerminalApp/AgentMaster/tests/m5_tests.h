@@ -151,7 +151,7 @@ void TestRegistry();
 void TestNeedsApprovalEdge(); // MOST RECENT sort (SessionInfo::needsApprovalEdgeUnixMs, 2026-11-21): entering and leaving NeedsApproval refresh the key — the pure rule (IsNeedsApprovalEdge: crossings, exclusions, its dormant rule = ScanSessionIsDormant's for all 8 flag combinations), the registry's stamp through OnHookEvent (ask, duplicate ask, answer, late hook, the turn ending on the dialog, a ts-less line, an adopted session), what never stamps (restore Upsert, a dormant release, a triage Update, SessionEnd, a cut-off verdict, an archived record), the key's order, the JSON
 void TestRegistryFanout();
 void TestRegistrySnapshotLive();
-void TestRegistryLeanReads(); // UI_THREAD.md §10a #4 — the lean registry reads: GetWithoutQueue (no queue, everything else), GetTabToken, LiveTabBindings (the SnapshotLive set + order, three fields), ManagedCodexTabTokens (live + ours + tokened Codex only), SnapshotLiveForScan (open prompts only, the four display texts empty, the scanner predicates unchanged), SnapshotLiveForCards (SIDE_PANEL.md §2c: no queue, lastAssistantText / recap / pendingPasteRefs empty, pendingInput KEPT); every read leaves the stored record byte-for-byte intact
+void TestRegistryLeanReads(); // UI_THREAD.md §10a #4 — the lean registry reads: GetWithoutQueue (no queue, everything else), GetTabToken, LiveTabBindings (the SnapshotLive set + order, three fields), ManagedCodexTabTokens (live + ours + tokened Codex only), SnapshotLiveForScan (open prompts only, the four display texts empty, the scanner predicates unchanged), SnapshotLiveForCards (SIDE_PANEL.md §2c: no queue, lastAssistantText / recap / pendingPasteRefs empty, pendingInput KEPT), SnapshotArchivedForCards (SIDE_PANEL.md §2r: the archived records alone, the same card copy); every read leaves the stored record byte-for-byte intact
 void TestForkSourceIdEcho();
 void TestSummaryChainLinks(); // the summary's conversation chain: a /clear's SessionStart(source "clear") paired with the conversation whose SessionEnd(clear) arrived on its ConPTY (beats a fresher child record), the ConPTY fallback (live before archived), other sources / no candidate / no token => no link, per-ConPTY + consumed entries, an unknown ended id, first writer wins
 void TestRetiredHostToken(); // RETIRED HOSTS (SessionRegistry::RetireHostToken — the 2026-08-26 deactivate unbind + the restart archives): an observation / any hook from a replaced connection changes NOTHING on the record (token, pid, heartbeat, state, provenance); case-insensitive; per session; the new host still heard; Remove forgets; the per-session bound
@@ -334,6 +334,16 @@ void TestSidePanelPins();
 // filter-folders.json file through the `...In` seams on a scratch profile, the submenu's lines and their toggle, and a
 // line's coverage equal to the matcher's verdict (tests_sidepanel.cpp)
 void TestSidePanelFilters();
+// SidePanelHistory.h (SIDE_PANEL.md §2r): the header's "Sess" toggle — the user's request of 2026-11-23 (the closed sessions
+// below the open cards, every filter applied to them, loaded in ranges as the list scrolls) and their picks (closed only,
+// names/folders/branches/ids by default with the hover panel's scopes, grows as you scroll, dimmed): the scope bits and
+// their stored tokens (every mask round-trips; case, separators, unknown tokens); the text rule over a closed row's names
+// (AND across fields, a whole GUID as identity, Fuzzy, a quoted phrase exact) and its touched paths; the facts a closed row
+// gives the funnel's matcher (a By State pick, Unread and Pinned hide it; its star, draft, tags, activity, folders and branch
+// are judged; an open card's verdict unchanged); the order per card order behind the tiers, a strict weak ordering over a
+// seeded mix; the ranges' rule; the divider band's geometry (uniform offsets, spacers, an extent that never moves); the
+// words (tests_sidepanel.cpp)
+void TestSidePanelHistory();
 // SidePanelStripReveal.h (SIDE_PANEL.md §2m, §2q): the collapsed card's AUTO-HIDE — the user's "The strip should autohide. If
 // mouse comes close by 40pixels the strips appears" (2026-11-12), kept for the 12 x 40 DIP leather card of 2026-11-20 with
 // their reach of 25 DIPs: the geometry (25 DIPs from the card = 37 from the docked edge, inclusive, any height, both docks,

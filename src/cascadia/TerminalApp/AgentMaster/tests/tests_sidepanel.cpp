@@ -125,6 +125,18 @@
 // LF respelled as the TextBox's lone CR, a CR title untouched); the line-break-blind comparison; the commit's verdict - blank
 // writes nothing, an untouched card writes nothing whatever breaks the title was stored with, an edit (a case change too)
 // writes the trimmed text; and the header's first line.
+//
+// TestSidePanelHistory pins the header's "Sess" toggle's rules (AgentMaster/SidePanelHistory.h, SIDE_PANEL.md section 2r; the
+// user's request of 2026-11-23, "make the sidemenu become the sessions page just by searching", and their picks: closed only
+// below the open cards, the names rule with the hover panel's scopes, "Grows as you scroll", dimmed): the scope bits and their
+// stored tokens (all sixteen masks round-trip, case, separators, an unknown or partial token skipped); the text rule over a
+// closed row's names - AND across fields, the folder slash-insensitive, a whole GUID as identity on the id or the fork parent,
+// Fuzzy only when picked, a quoted phrase exact - and its touched paths (a folder, a leaf, never for a GUID); the facts a
+// closed row gives the funnel's matcher (a By State pick, Unread and Pinned hide it, its star, draft, tags, activity, folders
+// and branch are judged, the same facts as an OPEN card keep their old verdict); the order of every card order behind the
+// tiers, unknown times last, and a strict weak ordering over a seeded mix with equal and unknown keys; the ranges' rule; the
+// divider band's geometry (uniform offsets above, inside and below the band, the spacers on each side, an extent that is the
+// same for every realized range); and the words (the count's separators, the divider, the footer).
 
 #include "m5_tests.h"
 
@@ -137,6 +149,7 @@
 #include "../SidePanelAiList.h" // the AI view's list rule: only a request's end or a reset changes it (TestSidePanelAiList)
 #include "../SidePanelAiCopy.h" // the crossed circle's refill and the copy button's Markdown (TestSidePanelAiCopy)
 #include "../SidePanelFilters.h" // the funnel's FILTERS: facets, matcher, edits, chips, the record's JSON (TestSidePanelFilters)
+#include "../SidePanelHistory.h" // the Sess toggle's closed-session history: scopes, text rule, facts, order, ranges, divider geometry (TestSidePanelHistory)
 #include "../SidePanelPins.h" // Pin to Top: pinned cards first, the newest pin on top, the pin stamp, the re-home carry (TestSidePanelPins)
 #include "../SidePanelStripReveal.h" // the collapsed card's auto-hide: when the pointer is near it, and the card's next state (TestSidePanelStripReveal)
 #include "../SidePanelLeatherCard.h" // the collapsed card's look and place: the leathers, the tones, the thread's path, the grain (TestSidePanelLeatherCard)
@@ -3877,4 +3890,308 @@ void TestAiToggleSignal()
     // The rules are constexpr: the look can never come from a table filled at run time.
     static_assert(DecideAiToggleSignal(false, true, true, AiSearchUnseen::None) == AiToggleSignal::Running, "the toggle rule is a compile-time rule");
     static_assert(AiSearchUnseenAtTurnEnd(false, true, false) == AiSearchUnseen::Failed, "the turn-end rule is a compile-time rule");
+}
+
+namespace
+{
+    // One closed session for TestSidePanelHistory: the facts the history query would build from the index and the registry.
+    //   id, title, dir - the session id, its title and its (launch = shown) folder.
+    //   lastMs         - its last activity (also its creation and its turn boundary unless a test sets them).
+    //   returns        - the row.
+    SidePanelHistoryRow HistoryRow(const std::wstring& id, const std::wstring& title, const std::wstring& dir, int64_t lastMs)
+    {
+        SidePanelHistoryRow r;
+        r.id = id;
+        r.title = title;
+        r.dir = dir;
+        r.shownDir = dir;
+        r.createdMs = lastMs;
+        r.lastActivityMs = lastMs;
+        r.turnMs = lastMs;
+        r.hasMessages = true;
+        return r;
+    }
+
+    // Does the text rule list a row? Every term must hit the names (or a touched path when `paths` holds some): the history
+    // query's per-term rule, written here the way TerminalPage.AgentSidePanel.cpp applies it.
+    //   row   - the closed session.
+    //   text  - the typed text.
+    //   fuzzy - the Fuzzy scope.
+    //   paths - the session's touched paths (the Paths scope on when non-empty).
+    //   returns - the verdict.
+    bool HistoryTextLists(const SidePanelHistoryRow& row, const std::wstring& text, bool fuzzy, const std::vector<std::wstring>& paths = {})
+    {
+        const auto terms = ParseSessionQuery(text);
+        const auto fields = SidePanelHistoryFoldFields(row);
+        for (const auto& t : terms)
+        {
+            bool hit = SidePanelHistoryTermHitsNames(fields, t, fuzzy);
+            if (!hit && !t.isGuid)
+            {
+                for (const auto& p : paths)
+                {
+                    if (SidePanelHistoryTermHitsPath(FoldLower(p), t, fuzzy))
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (!hit)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+void TestSidePanelHistory()
+{
+    std::wprintf(L"Side panel history (SidePanelHistory.h, SIDE_PANEL.md section 2r - the Sess toggle):\n");
+    constexpr int64_t kNow = 1'763'900'000'000; // a fixed clock (2025-11-23)
+
+    // --- the scopes: bits, tokens, the stored form both ways ---
+    {
+        uint32_t all = 0;
+        bool distinct = true;
+        for (const auto& choice : kSidePanelHistoryScopeChoices)
+        {
+            distinct = distinct && (all & choice.bit) == 0 && choice.bit != 0;
+            all |= choice.bit;
+        }
+        CHECK(distinct && all == kSidePanelHistoryAllScopes && std::size(kSidePanelHistoryScopeChoices) == 4, "history scopes: four distinct bits make the all-scopes mask");
+        CHECK(SidePanelHistoryScopeTokens(0).empty(), "history scopes: no scope is stored as an empty string");
+        CHECK(SidePanelHistoryScopeTokens(kSidePanelHistoryAllScopes) == L"paths prompts replies fuzzy", "history scopes: every scope in the panel's order");
+        CHECK(SidePanelHistoryScopeTokens(kSidePanelHistoryScopeFuzzy | kSidePanelHistoryScopePaths) == L"paths fuzzy", "history scopes: the panel's order, never the order picked");
+        CHECK(SidePanelHistoryScopeTokens(0xF0u).empty(), "history scopes: bits no scope owns write nothing");
+        bool roundTrips = true;
+        for (uint32_t mask = 0; mask <= kSidePanelHistoryAllScopes; ++mask)
+        {
+            roundTrips = roundTrips && ParseSidePanelHistoryScopeTokens(SidePanelHistoryScopeTokens(mask)) == mask;
+        }
+        CHECK(roundTrips, "history scopes: all sixteen masks round-trip through their tokens");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"  PATHS,,prompts ;Fuzzy\treplies ") == kSidePanelHistoryAllScopes, "history scopes: tokens read in any case with spaces, commas, semicolons or tabs");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"telepathy paths x") == kSidePanelHistoryScopePaths, "history scopes: an unknown token is skipped, the known ones kept");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"pathsx prompt") == 0u, "history scopes: a token must match whole (no prefix, no suffix)");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"") == 0u, "history scopes: an empty value is no scope");
+        CHECK(!SidePanelHistoryWantsContent(0) && !SidePanelHistoryWantsContent(kSidePanelHistoryScopePaths | kSidePanelHistoryScopeFuzzy), "history scopes: paths and fuzzy read no transcript");
+        CHECK(SidePanelHistoryWantsContent(kSidePanelHistoryScopePrompts) && SidePanelHistoryWantsContent(kSidePanelHistoryScopeReplies), "history scopes: your prompts and Claude's replies ask for the background content search");
+    }
+
+    // --- the text rule: the open cards' rule over a closed session's names ---
+    {
+        auto row = HistoryRow(L"3f9a2c1e-1111-2222-3333-444455556666", L"Telegram queue tickets", L"K:\\source\\Agentmaster", kNow);
+        row.branch = L"agentmaster";
+        row.forkParentId = L"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        CHECK(HistoryTextLists(row, L"", false), "history text: no text lists every row");
+        CHECK(HistoryTextLists(row, L"queue", false) && HistoryTextLists(row, L"TELEGRAM", false), "history text: a title word, in any case");
+        CHECK(HistoryTextLists(row, L"source/agentmaster", false), "history text: the folder matches slash-insensitively");
+        CHECK(HistoryTextLists(row, L"agentmaster queue", false), "history text: terms AND across different fields (folder and title)");
+        CHECK(!HistoryTextLists(row, L"queue proxmox", false), "history text: every term must land somewhere");
+        CHECK(HistoryTextLists(row, L"3f9a2c1e", false), "history text: a piece of the id is text");
+        CHECK(HistoryTextLists(row, L"3f9a2c1e-1111-2222-3333-444455556666", false), "history text: the whole id is its identity");
+        CHECK(HistoryTextLists(row, L"{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}", false), "history text: the fork parent's whole id (braces, any case) lists its fork");
+        CHECK(!HistoryTextLists(row, L"3f9a2c1e-1111-2222-3333-444455556667", false), "history text: another whole id is an identity claim that fails (never a substring hit)");
+        CHECK(!HistoryTextLists(row, L"tlgrm", false) && HistoryTextLists(row, L"tlgrm", true), "history text: letters in order hit only with the Fuzzy scope");
+        CHECK(!HistoryTextLists(row, L"\"tlgrm\"", true), "history text: a quoted phrase stays exact under Fuzzy");
+        CHECK(!HistoryTextLists(row, L"backup.sh", false), "history text: without the paths, a touched file does not list the row");
+        const std::vector<std::wstring> paths{ L"K:\\homelab\\proxmox\\backup.sh", L"C:/Users/eli/notes.md" };
+        CHECK(HistoryTextLists(row, L"backup.sh", false, paths), "history text: a touched file's name lists the row with the paths");
+        CHECK(HistoryTextLists(row, L"homelab/proxmox", false, paths), "history text: a touched folder lists it, slash-insensitively");
+        CHECK(HistoryTextLists(row, L"queue notes.md", false, paths), "history text: one term on the title, the other on a touched path");
+        CHECK(!HistoryTextLists(row, L"3f9a2c1e-1111-2222-3333-444455556667", false, { L"K:\\x\\3f9a2c1e-1111-2222-3333-444455556667.txt" }), "history text: a GUID term never asks the paths (identity only)");
+        CHECK(!SidePanelHistoryTermHitsPath(L"", ParseSessionQuery(L"x").front(), false), "history text: an empty path hits nothing");
+    }
+
+    // --- the facts a closed row gives the funnel's matcher ---
+    {
+        auto row = HistoryRow(L"r1", L"proxmox backup job", L"K:\\homelab\\proxmox", kNow - 2LL * 3600 * 1000);
+        row.inferredDir = L"K:\\homelab";
+        row.branch = L"main";
+        row.tags = { L"Release" };
+        row.favorite = true;
+        row.draft = true;
+        const auto facts = SidePanelHistoryFactsOf(row, /*folderKeys*/ true, /*inForkFamily*/ false);
+        CHECK(facts.closed && !facts.unread && !facts.pinned, "history facts: closed, never unread, never pinned");
+        CHECK(facts.tags == &row.tags && facts.favorite && facts.draft && facts.branch == L"main", "history facts: the tags (by pointer), the star, the draft and the branch are the row's");
+        CHECK(facts.launchKey == NormDirKey(L"K:\\homelab\\proxmox") && facts.inferredKey == NormDirKey(L"K:\\homelab"), "history facts: the folder keys of the launch and inferred folders");
+        const auto noKeys = SidePanelHistoryFactsOf(row, /*folderKeys*/ false, /*inForkFamily*/ true);
+        CHECK(noKeys.launchKey.empty() && noKeys.inferredKey.empty() && noKeys.inForkFamily, "history facts: no folder keys unless asked; the fork family verdict is the caller's");
+
+        SidePanelFilters none;
+        CHECK(SidePanelFilterMatcher(none, kNow).Matches(facts, true), "history facts: no filter lists a closed row");
+        SidePanelFilters idle;
+        (void)SidePanelToggleState(idle, SidePanelStateBit(SessionState::Idle));
+        CHECK(!SidePanelFilterMatcher(idle, kNow).Matches(facts, true), "history facts: a By State pick hides a closed row - even Idle, the state its facts carry");
+        SidePanelFilterFacts open = facts;
+        open.closed = false;
+        CHECK(SidePanelFilterMatcher(idle, kNow).Matches(open, true), "history facts: the same facts as an OPEN card still pass Idle (open cards unchanged)");
+        SidePanelFilters unread;
+        unread.unread = true;
+        SidePanelFilters pinned;
+        pinned.pinned = true;
+        CHECK(!SidePanelFilterMatcher(unread, kNow).Matches(facts, true) && !SidePanelFilterMatcher(pinned, kNow).Matches(facts, true), "history facts: Unread and Pinned hide every closed row");
+        SidePanelFilters fav;
+        fav.favorite = true;
+        fav.draft = true;
+        CHECK(SidePanelFilterMatcher(fav, kNow).Matches(facts, true), "history facts: Favorite and Unsent draft judge the closed row's own star and draft");
+        SidePanelFilters tag;
+        (void)SidePanelToggleTag(tag, L"release");
+        CHECK(SidePanelFilterMatcher(tag, kNow).Matches(facts, true), "history facts: By Tag reads the row's tags (folded)");
+        SidePanelFilters recent;
+        (void)SidePanelSetActiveWithin(recent, 60);
+        SidePanelFilters day;
+        (void)SidePanelSetActiveWithin(day, 1440);
+        CHECK(!SidePanelFilterMatcher(recent, kNow).Matches(facts, true) && SidePanelFilterMatcher(day, kNow).Matches(facts, true), "history facts: Active within judges the row's last activity (2 h ago: not in 1 h, in 24 h)");
+        SidePanelFilters folder;
+        (void)SidePanelAddFolderFilter(folder, L"K:\\homelab", /*includeSubfolders*/ false);
+        CHECK(SidePanelFilterMatcher(folder, kNow).Matches(facts, true), "history facts: By Folder (exactly) covers the row through its inferred folder");
+        CHECK(!SidePanelFilterMatcher(folder, kNow).Matches(noKeys, true), "history facts: without folder keys By Folder covers nothing (the caller must ask for them)");
+        SidePanelFilters branch;
+        branch.branch = L"main";
+        CHECK(SidePanelFilterMatcher(branch, kNow).Matches(facts, true), "history facts: By Branch reads the row's branch");
+        CHECK(!SidePanelFilterMatcher(none, kNow).Matches(facts, false), "history facts: the text's verdict still decides");
+    }
+
+    // --- the order: the card order applied to history, behind the tiers ---
+    {
+        auto a = HistoryRow(L"a", L"Alpha", L"K:\\x", 1000);
+        auto b = HistoryRow(L"b", L"beta", L"K:\\x", 3000);
+        auto c = HistoryRow(L"c", L"Gamma", L"K:\\x", 2000);
+        a.createdMs = 50;
+        b.createdMs = 10;
+        c.createdMs = 30;
+        a.turnMs = 5;
+        b.turnMs = 7;
+        c.turnMs = 9;
+        const auto ordered = [](ExplorerSort mode, std::vector<SidePanelHistoryRow> rows) {
+            std::sort(rows.begin(), rows.end(), [mode](const SidePanelHistoryRow& x, const SidePanelHistoryRow& y) { return SidePanelHistoryLess(mode, x, y); });
+            std::wstring ids;
+            for (const auto& r : rows)
+            {
+                ids += r.id;
+            }
+            return ids;
+        };
+        CHECK(ordered(ExplorerSort::MostActive, { a, b, c }) == L"bca", "history order: MOST ACTIVE = the last activity, newest first");
+        CHECK(ordered(ExplorerSort::ByPid, { a, b, c }) == L"bca", "history order: BY PID reads like MOST ACTIVE (a closed session has no pid)");
+        CHECK(ordered(ExplorerSort::MostRecent, { a, b, c }) == L"cba", "history order: MOST RECENT = the newest turn boundary");
+        CHECK(ordered(ExplorerSort::Newest, { a, b, c }) == L"acb", "history order: NEWEST = created, newest first");
+        CHECK(ordered(ExplorerSort::Oldest, { a, b, c }) == L"bca", "history order: OLDEST = created, oldest first");
+        CHECK(ordered(ExplorerSort::Alpha, { c, b, a }) == L"abc", "history order: A-Z by title, case-insensitive");
+        auto tier1 = HistoryRow(L"z", L"Zeta", L"K:\\x", 9999);
+        tier1.tier = 1;
+        CHECK(ordered(ExplorerSort::MostActive, { tier1, a, b, c }) == L"bcaz", "history order: a row found only in its conversation comes after every name match, however recent");
+        auto unknownA = HistoryRow(L"u1", L"Same", L"K:\\x", 0);
+        auto unknownB = HistoryRow(L"u2", L"Same", L"K:\\x", -5);
+        CHECK(ordered(ExplorerSort::MostActive, { unknownB, a, unknownA }) == L"au1u2", "history order: unknown times sort last, then by title, then by id");
+        CHECK(ordered(ExplorerSort::Oldest, { unknownA, b, unknownB }) == L"bu1u2", "history order: OLDEST puts unknown creation times last too");
+
+        // A strict weak ordering over a seeded mix with duplicate and unknown keys: irreflexive, asymmetric and transitive
+        // (checked over every triple), so std::sort's contract holds for every mode.
+        std::vector<SidePanelHistoryRow> mix;
+        uint64_t seed = 0x5E55'2026'1123ull;
+        const auto next = [&seed]() { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return seed >> 33; };
+        for (int i = 0; i < 24; ++i)
+        {
+            auto r = HistoryRow(std::to_wstring(i), (next() % 2) ? L"same" : L"Other", L"K:\\x", static_cast<int64_t>(next() % 4) - 1);
+            r.createdMs = static_cast<int64_t>(next() % 4) - 1;
+            r.turnMs = static_cast<int64_t>(next() % 4) - 1;
+            r.tier = static_cast<uint8_t>(next() % 2);
+            mix.push_back(std::move(r));
+        }
+        bool strictWeak = true;
+        for (const auto mode : { ExplorerSort::Newest, ExplorerSort::Oldest, ExplorerSort::MostActive, ExplorerSort::Alpha, ExplorerSort::ByPid, ExplorerSort::MostRecent })
+        {
+            for (const auto& x : mix)
+            {
+                strictWeak = strictWeak && !SidePanelHistoryLess(mode, x, x);
+                for (const auto& y : mix)
+                {
+                    const bool xy = SidePanelHistoryLess(mode, x, y);
+                    strictWeak = strictWeak && !(xy && SidePanelHistoryLess(mode, y, x));
+                    for (const auto& z : mix)
+                    {
+                        if (xy && SidePanelHistoryLess(mode, y, z))
+                        {
+                            strictWeak = strictWeak && SidePanelHistoryLess(mode, x, z);
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(strictWeak, "history order: a strict weak ordering in every mode (irreflexive, asymmetric, transitive) with unknown and equal keys");
+    }
+
+    // --- the ranges: grows as you scroll ---
+    {
+        CHECK(kSidePanelHistoryFirstRange == 40 && kSidePanelHistoryRangeStep == 40, "history ranges: 40 rows first, 40 more each time (the user's mockup)");
+        // 10 open cards above, 40 history rows loaded of 500, a viewport of 9 rows.
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 20, 9) == 40, "history ranges: realized rows far from the end - nothing due");
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 41, 9) == 80, "history ranges: within one viewport of the end - the next 40 are due");
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 50, 9) == 80, "history ranges: at the very end - the next 40");
+        CHECK(SidePanelHistoryNextLoaded(480, 500, 10, 490, 9) == 500, "history ranges: the last range stops at the total");
+        CHECK(SidePanelHistoryNextLoaded(500, 500, 10, 510, 9) == 500, "history ranges: everything loaded - nothing more");
+        CHECK(SidePanelHistoryNextLoaded(600, 500, 10, 0, 9) == 500, "history ranges: a loaded count past a shrunk total is cut to it");
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 49, 0) == 80, "history ranges: a viewport of no rows counts as one");
+        CHECK(SidePanelHistoryNextLoaded(0, 3, 0, 0, 9) == 3, "history ranges: an empty list asks for its first rows");
+    }
+
+    // --- the divider's geometry ---
+    {
+        SidePanelListGeometry none;
+        none.count = 100;
+        none.stride = 66.0;
+        CHECK(!none.HasHeader(), "history geometry: no header row, no band");
+        CHECK(SidePanelUniformOffset(none, 1234.5) == 1234.5, "history geometry: without a band every offset is uniform already");
+        const auto plain = SidePanelSpacersWithHeader(none, RowRange{ 10, 20 });
+        CHECK(plain.top == 660.0 && plain.bottom == 80.0 * 66.0, "history geometry: without a band the spacers are SpacersFor's");
+
+        SidePanelListGeometry geo;
+        geo.count = 100;
+        geo.stride = 66.0;
+        geo.headerRow = 12;
+        geo.headerHeight = 20.0;
+        const double bandTop = 12 * 66.0;
+        CHECK(geo.HasHeader(), "history geometry: a header row inside the list has a band");
+        CHECK(SidePanelUniformOffset(geo, 100.0) == 100.0 && SidePanelUniformOffset(geo, bandTop) == bandTop, "history geometry: above the band nothing moves");
+        CHECK(SidePanelUniformOffset(geo, bandTop + 7.0) == bandTop && SidePanelUniformOffset(geo, bandTop + 19.9) == bandTop, "history geometry: inside the band the offset is its row's top");
+        CHECK(SidePanelUniformOffset(geo, bandTop + 20.0 + 5.0) == bandTop + 5.0, "history geometry: below the band its height is taken off");
+        CHECK(std::isnan(SidePanelUniformOffset(geo, std::nan(""))), "history geometry: a non-finite offset comes back as it is");
+        const auto above = SidePanelSpacersWithHeader(geo, RowRange{ 20, 30 });
+        CHECK(above.top == 20 * 66.0 + 20.0 && above.bottom == 70 * 66.0, "history geometry: the band's row above the cards - the top spacer holds it");
+        const auto below = SidePanelSpacersWithHeader(geo, RowRange{ 0, 10 });
+        CHECK(below.top == 0.0 && below.bottom == 90 * 66.0 + 20.0, "history geometry: the band's row below the cards - the bottom spacer holds it");
+        const auto inside = SidePanelSpacersWithHeader(geo, RowRange{ 10, 15 });
+        CHECK(inside.top == 10 * 66.0 && inside.bottom == 85 * 66.0, "history geometry: the band's row has a card - the card holds the band, neither spacer does");
+        // The list is count * stride + band tall whichever rows are realized (a realized band row's card is stride + band).
+        bool constant = true;
+        for (size_t first = 0; first <= geo.count; first += 3)
+        {
+            for (size_t last = first; last <= geo.count; last += 7)
+            {
+                const auto s = SidePanelSpacersWithHeader(geo, RowRange{ first, last });
+                const bool bandCard = geo.headerRow >= first && geo.headerRow < last;
+                const double cards = static_cast<double>(last - first) * geo.stride + (bandCard ? geo.headerHeight : 0.0);
+                constant = constant && std::fabs(s.top + cards + s.bottom - (geo.count * geo.stride + geo.headerHeight)) < 1e-6;
+            }
+        }
+        CHECK(constant, "history geometry: the extent is the same for every realized range (a scroll in flight never sees it move)");
+        SidePanelListGeometry past = geo;
+        past.headerRow = 100; // == count: no row carries it
+        CHECK(!past.HasHeader() && SidePanelUniformOffset(past, 9999.0) == 9999.0, "history geometry: a header row past the list is no band");
+    }
+
+    // --- the words ---
+    {
+        CHECK(SidePanelHistoryCountText(0) == L"0" && SidePanelHistoryCountText(7) == L"7" && SidePanelHistoryCountText(999) == L"999", "history words: small counts have no separator");
+        CHECK(SidePanelHistoryCountText(1000) == L"1,000" && SidePanelHistoryCountText(1284) == L"1,284", "history words: thousands");
+        CHECK(SidePanelHistoryCountText(1000000) == L"1,000,000" && SidePanelHistoryCountText(12345678) == L"12,345,678", "history words: millions");
+        CHECK(SidePanelHistoryDividerText(1284) == L"CLOSED \x00B7 1,284", "history words: the divider band");
+        CHECK(SidePanelHistoryFooterText(true, 0, 0) == L"Reading the closed sessions\x2026", "history words: the footer before the first result");
+        CHECK(SidePanelHistoryFooterText(false, 120, 1284) == L"Loading 40 more\x2026 (120 of 1,284)", "history words: the footer while a range is due");
+        CHECK(SidePanelHistoryFooterText(false, 1270, 1284) == L"Loading 14 more\x2026 (1,270 of 1,284)", "history words: the last range names what is left");
+        CHECK(SidePanelHistoryFooterText(false, 1284, 1284).empty(), "history words: no footer once everything is loaded");
+    }
 }

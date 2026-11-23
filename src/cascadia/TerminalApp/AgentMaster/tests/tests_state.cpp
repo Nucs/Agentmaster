@@ -2579,6 +2579,38 @@ void TestRegistryLeanReads()
     }
     CHECK(!cardsHoldArchived, "SnapshotLiveForCards: archived records are left out");
 
+    // --- SnapshotArchivedForCards (SIDE_PANEL.md 2r, the Sess history): the archived records, copied like the cards ---
+    const auto history = reg.SnapshotArchivedForCards();
+    bool historyArchivedOnly = !history.empty();
+    bool historyHasArch = false;
+    for (const auto& s : history)
+    {
+        historyArchivedOnly = historyArchivedOnly && !s.live;
+        historyHasArch = historyHasArch || s.id == L"arch";
+    }
+    CHECK(historyArchivedOnly && historyHasArch, "SnapshotArchivedForCards: every archived record, and only archived ones");
+    bool historyLean = true;
+    for (const auto& s : history)
+    {
+        historyLean = historyLean && s.queue.empty() && s.lastAssistantText.empty() && s.recap.empty() && s.pendingPasteRefs.empty();
+    }
+    CHECK(historyLean, "SnapshotArchivedForCards: no queue, no transcript texts (the card copy)");
+    const SessionInfo* histArch = nullptr;
+    for (const auto& s : history)
+    {
+        histArch = (s.id == L"arch") ? &s : histArch;
+    }
+    const auto archAlone = reg.GetForCards(L"arch"); // the one-record twin of the history copy
+    CHECK(histArch && archAlone && histArch->tabToken == archAlone->tabToken && histArch->title == archAlone->title &&
+              histArch->workingDir == archAlone->workingDir && histArch->pendingInput == archAlone->pendingInput,
+          "SnapshotArchivedForCards: the same copy GetForCards makes of an archived session (the draft kept)");
+    size_t archivedTotal = 0;
+    for (const auto& s : reg.Snapshot())
+    {
+        archivedTotal += s.live ? 0u : 1u;
+    }
+    CHECK(history.size() == archivedTotal, "SnapshotArchivedForCards: as many records as the full snapshot holds archived");
+
     // --- GetForCards (UI_THREAD.md §19): ONE record, copied the way the card list copies each of its records ---
     const auto oneCard = reg.GetForCards(L"live-a");
     CHECK(oneCard && oneCard->queue.empty(), "GetForCards: the queue comes back empty");

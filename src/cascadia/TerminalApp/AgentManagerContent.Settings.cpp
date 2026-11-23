@@ -5388,6 +5388,8 @@ namespace winrt::TerminalApp::implementation
             _appSettings.sidePanelCollapsed = disk.sidePanelCollapsed;
             _appSettings.sidePanelSummaryHidden = disk.sidePanelSummaryHidden; // the header "Sum" toggle's own RMW — this form never edits it
             _appSettings.sidePanelAiMode = disk.sidePanelAiMode; // the filter box's "AI" toggle's own RMW (SIDE_PANEL.md §2h) — this form never edits it
+            _appSettings.sidePanelHistory = disk.sidePanelHistory; // the header "Sess" toggle's own RMW (SIDE_PANEL.md §2r) — this form never edits it
+            _appSettings.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Sess hover panel's scopes — written by their own RMW, never this form
             _appSettings.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab; // the header ⌖ toggle's own RMW — this form never edits it
             _appSettings.autoHideTabRow = disk.autoHideTabRow; // the auto-hiding tab row: its switch here and the strip's ▾ menu item are instant-apply writers (TerminalPage::_SetTabRowAutoHide) — this form's Save never writes it
         }

@@ -420,6 +420,8 @@ namespace winrt::TerminalApp::implementation
             rec.sidePanelCollapsed = _sidePanelCollapsed ? 1 : 0; // the tri-state commits once the panel exists
             rec.sidePanelSummaryHidden = _sidePanelSummaryHidden ? 1 : 0; // the "Sum" toggle — same tri-state commit
             rec.sidePanelAiMode = _sidePanelAiMode ? 1 : 0; // the filter box's "AI" toggle (SIDE_PANEL.md §2h) — same tri-state commit
+            rec.sidePanelHistory = _sidePanelHistoryOn ? 1 : 0; // the header's "Sess" toggle (SIDE_PANEL.md §2r) — same tri-state commit
+            rec.sidePanelHistoryScopes = static_cast<int>(_sidePanelHistoryScopes); // the Sess hover panel's scopes (a mask; ToJson writes its tokens)
             rec.sidePanelGlobal = _sidePanelGlobal; // the card-list scope — per-window ONLY (no global default exists for it; ToJson omits a LOCAL false)
             rec.sidePanelFilters = _sidePanelFilters; // the card-list filters (SIDE_PANEL.md §2l) — per-window ONLY, like the scope; ToJson omits an empty record
         }

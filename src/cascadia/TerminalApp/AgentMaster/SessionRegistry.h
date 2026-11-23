@@ -307,6 +307,17 @@ namespace Agentmaster
         //   throws  — std::bad_alloc on allocation failure; the stored records are left intact.
         std::vector<SessionInfo> SnapshotLiveForCards() const;
 
+        // The side panel's HISTORY snapshot (SIDE_PANEL.md §2r — the "Sess" toggle's closed sessions below the open cards):
+        // the ARCHIVED sessions (live == false, the records a Close or a window close left), in insertion order, each copied
+        // exactly as SnapshotLiveForCards copies a live one — the queue, lastAssistantText, recap and pendingPasteRefs come
+        // back EMPTY, pendingInput (the draft a closed tab left) is copied. The history query reads it on a WORKER thread
+        // once per query (a filter, a typed word, a session opening or closing), never per frame: the release profile holds
+        // ~1,600 archived records, and a full Snapshot() would copy every one with its whole queue history.
+        // ⚠ The same contract as SnapshotLiveForCards: never read the queue or the three emptied texts from it.
+        //   returns — the lean archived records, insertion order; empty when nothing is archived.
+        //   throws  — std::bad_alloc on allocation failure; the stored records are left intact.
+        std::vector<SessionInfo> SnapshotArchivedForCards() const;
+
         size_t Count() const;
 
         // The single entry point that applies an authoritative hook event and mutates

@@ -42,7 +42,9 @@ REM and the cards' and rows' "created 4d1h, active 2m4s ago" timing line (Sessio
 REM where the header's "+" launcher card opens (SIDE_PANEL.md 2e - PointerCardPlacement.h, header-only too),
 REM and which rows of the virtualized card list get cards (SIDE_PANEL.md 2f - VirtualListWindow.h, header-only too),
 REM and when the AI view's list changes (SIDE_PANEL.md 2h - SidePanelAiList.h, header-only; it reads the types of
-REM SessionSearchAgent.h, whose .cpp stays out: no agent function is called).
+REM SessionSearchAgent.h, whose .cpp stays out: no agent function is called),
+REM and the "Sess" toggle's closed-session history (SIDE_PANEL.md 2r - SidePanelHistory.h, header-only; its text rule calls
+REM SessionSearch.cpp's matchers and its facts Persistence.cpp's NormDirKey, both already in this suite).
 REM tests_taskbar.cpp: the taskbar unread badge (NOTIFICATIONS.md section 8) and the unread frame on a window's taskbar preview
 REM (section 9, TaskbarThumbnail.h); gdi32.lib comes in through both headers' #pragma comment.
 REM tests_turns.cpp + TranscriptTurns.cpp: the Copy > Transcript levels; the fixtures + goldens it reads are in turns\ (beside the exe).

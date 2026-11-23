@@ -379,7 +379,11 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
   2026-11-01) runs as `low` until the next click writes a level (SESSIONS.md 9.1).
 - The side panel: `sidePanelOnLeft` (true), `sidePanelScrollToSelectedTab` (true), and the seeds for new
   windows `sidePanelWidthFraction` (0.22), `sidePanelSplitFraction` (0.5), `sidePanelCollapsed` (false),
-  `sidePanelSummaryHidden` (false), `sidePanelAiMode` (false: the filter box's AI toggle, SIDE_PANEL.md §2h).
+  `sidePanelSummaryHidden` (false), `sidePanelAiMode` (false: the filter box's AI toggle, SIDE_PANEL.md §2h),
+  `sidePanelHistory` (false: the header's "Sess" toggle — the closed sessions below the open cards, SIDE_PANEL.md §2r) and
+  `sidePanelHistoryScopes` ("": its hover panel's scopes, stored as tokens — `paths prompts replies fuzzy`; empty = the
+  names, folders, branches and ids alone). Each window keeps its own Sess choice and scopes in its record; the last change
+  anywhere becomes these defaults.
 - The tab color flyout: `tabColorPickerCustomOpen`, `tabColorPickerAdvancedOpen` (true).
 - The updater: `updateSkippedVersion`, `updatePostponedUntilUnixMs`.
 - The reopen question's "Remember my choice": `reopenWindowsAtStart` (also the cog's, Behavior above; the question writes it

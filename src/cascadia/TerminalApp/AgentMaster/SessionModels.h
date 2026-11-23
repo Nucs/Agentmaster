@@ -3382,6 +3382,19 @@ namespace Agentmaster
         bool sidePanelCollapsed{ false };
         bool sidePanelSummaryHidden{ false };
         bool sidePanelAiMode{ false };
+        // Agentmaster (SIDE_PANEL.md §2r — the header's "Sess" toggle, right of "Sum"): the two new-window defaults of the
+        // closed-session history, with the same "last one wins" contract as sidePanelSummaryHidden and the same out-of-cog
+        // writer rule (written by TerminalPage::_SidePanelPersistDefaults, a freshest-disk read-modify-write; both cog-Save
+        // preserve blocks restore them from disk):
+        //   sidePanelHistory: "Sess" ON — below the open cards, a divider and every CLOSED session (no open tab anywhere) that
+        //     the typed text and the funnel's filters pass, in the card order, loaded in ranges as the list scrolls. Default
+        //     false (the open cards alone — the list before the toggle).
+        //   sidePanelHistoryScopes: what the typed text ALSO matches while "Sess" is on — the hover panel's scope rows, a mask
+        //     of SidePanelHistory.h's kSidePanelHistoryScope* bits (touched paths, your prompts, Claude's replies and tool
+        //     output, fuzzy). Default 0: the open cards' own rule (names, folders, branches, ids). Stored as the bits' TOKENS
+        //     ("paths prompts"), never the number, so a reordered panel keeps a saved pick; an unknown token is skipped.
+        bool sidePanelHistory{ false };
+        uint32_t sidePanelHistoryScopes{ 0 };
         // Agentmaster (SIDE PANEL): the header's ⌖ "scroll to the selected tab" toggle. ON (the DEFAULT)
         // == selecting a tab scrolls the panel's card list until THAT tab's card is on screen (a card that
         // is already fully visible stays put; one scroll per selection, never a re-scroll on every list
@@ -4392,6 +4405,14 @@ namespace Agentmaster
         int sidePanelCollapsed{ -1 };
         int sidePanelSummaryHidden{ -1 };
         int sidePanelAiMode{ -1 };
+        //   sidePanelHistory: the header's "Sess" toggle (SIDE_PANEL.md §2r) — 1 == the closed sessions are listed below the open
+        //     cards, 0 == the open cards alone, -1 == unset (absent — follow AppSettings::sidePanelHistory). The same tri-state
+        //     as sidePanelSummaryHidden, for the same reason.
+        //   sidePanelHistoryScopes: the Sess hover panel's scopes for THIS window (a mask of SidePanelHistory.h's
+        //     kSidePanelHistoryScope* bits), or -1 == unset (absent — follow AppSettings::sidePanelHistoryScopes). Stored as the
+        //     bits' tokens ("paths prompts"; "" is a real choice: no scope), so an empty string and an absent key stay apart.
+        int sidePanelHistory{ -1 };
+        int sidePanelHistoryScopes{ -1 };
         //   sidePanelGlobal: which sessions the panel's CARD LIST shows — false (the default) == LOCAL,
         //     only the sessions whose tab is hosted in THIS window (the same live hosted-tab set the
         //     Explorer Tree's LOCAL scope reads — TerminalPage::_HostedSessionIds — so a card here always

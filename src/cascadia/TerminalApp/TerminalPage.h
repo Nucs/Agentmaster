@@ -188,7 +188,42 @@ namespace winrt::TerminalApp::implementation
         bool hasNote{ false }; // SESSION_NOTES.md §4c: the session has a note — the band's NOTE GLYPH, left of the tag ribbons; resting on it opens the session's full rich card beside the panel. The note's text is never in the model (the card shows only the mark; the hover card reads the note fresh)
         std::wstring tipTitle; // the card tooltip's title (the raw session title)
         std::wstring tipText; // the card tooltip's text (full dir, branch, every tag, the gestures)
+        // SIDE_PANEL.md §2r — the header's "Sess" toggle lists the CLOSED sessions below the open cards. A closed row's card is the
+        // session card with this set: its label reads "closed" (gray, the AI view's closed color), its dot and ring are that gray,
+        // the whole card is DIMMED (the user's pick), and its gestures are a closed session's (click = summary peek or the
+        // transcript, double-click = resume here, right-click = the closed-session menu) — the card's handlers read this flag
+        // at event time, so a card whose session opened or closed since acts on what it SHOWS.
+        bool closed{ false };
+        // SIDE_PANEL.md §2r: the DIVIDER band's words over this card ("CLOSED · 1,284") — set on the first closed row only, ""
+        // on every other card. A card wearing it is the band's height taller than the stride; the virtual list's geometry
+        // counts the band once (SidePanelHistory.h: SidePanelUniformOffset / SidePanelSpacersWithHeader).
+        std::wstring header;
     };
+
+    // Agentmaster (SIDE_PANEL.md §2r): what a closed session's gestures need, read at the gesture from the "Sess" history's
+    // result (TerminalPage::_SidePanelHistoryFactsOf) or the AI view's result card: where a resume or a fork launches, the
+    // title it pins, whether a fork may derive its name from that title, and whether the registry has a record (a click can
+    // then peek the summary; a session never opened in Agentmaster opens its transcript instead). Plain values only.
+    struct AgentSidePanelClosedFacts
+    {
+        std::wstring dir; // the launch folder ("" = not known yet: a resume has nowhere to launch, so the transcript shows instead)
+        std::wstring title; // the title a resume pins ("" = the seam derives one)
+        bool hasMessages{ false }; // prompted at least once (a fork derives " (fork)" from the title; else the fork seam names it)
+        bool known{ false }; // the registry has a record of it
+    };
+
+    // Agentmaster (SIDE_PANEL.md §2r): the "Sess" history's state — the query generations, the latest result, how many of its
+    // rows the list holds, the content search's hits, the hover panel's elements and timers. Defined (and only ever completed)
+    // in TerminalPage.AgentSidePanel.cpp, so its SidePanelHistory.h / SessionSearch.h types stay out of every unit that
+    // includes this header; TerminalPage holds it through a shared_ptr, which any unit may destroy without the complete type.
+    struct AgentSidePanelHistoryState;
+    // Agentmaster (SIDE_PANEL.md §2r): one history query's inputs, captured on the UI thread and handed to the worker (complete
+    // in TerminalPage.AgentSidePanel.cpp).
+    struct AgentSidePanelHistoryQueryInputs;
+    // Agentmaster (SIDE_PANEL.md §2r): one history query's result — the closed sessions the text passes, the listed ones in
+    // the list's order with their card models, the open sessions the extra scopes matched (complete in
+    // TerminalPage.AgentSidePanel.cpp; shared immutably between the worker that built it and the UI thread).
+    struct AgentSidePanelHistoryResult;
 
     // Agentmaster (SIDE_PANEL.md §2c): ONE side-panel card — the elements an in-place update writes to, and
     // the model they show right now. Created by TerminalPage::_SidePanelCreateCardView when its row is
@@ -218,6 +253,12 @@ namespace winrt::TerminalApp::implementation
         // keeps the card's own tip quiet while hovered (the ribbons' recipe). Childful but with NO corner radius, so it adds no
         // composition node (SIDE_PANEL.md §2f). null while the session has no note.
         winrt::Windows::UI::Xaml::Controls::Border noteGlyph{ nullptr };
+        // SIDE_PANEL.md §2r: the DIVIDER band over the first closed card ("CLOSED · 1,284" and a rule) — a not-hit-testable Grid
+        // in the card's row 0 while model.header is set (the card's root Grid then has two rows: [band][background + body]);
+        // null on every other card. Plain, NO corner radius (no composition node). Added and dropped by
+        // _SidePanelApplyCardModel as the first closed row moves.
+        winrt::Windows::UI::Xaml::Controls::Grid headerBand{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock headerText{ nullptr }; // the band's words (headerBand's first child)
         // The state line: a 2-column Grid, [ stateRow Auto ][ timing * ]. The timing sits in the STAR column, not in the
         // row's StackPanel, because a horizontal StackPanel offers its children unlimited width: there the "created 4d1h,
         // active 2m4s ago" line (twice the length of the old "-7h5m/7h6m/2m4s") was cut off mid-letter at the card's edge on
@@ -796,6 +837,15 @@ namespace winrt::TerminalApp::implementation
         // §2d). A REAL ToggleButton (the Sessions page's scope-toggle idiom) so the accent fill IS the state — kept pinned to
         // !_sidePanelSummaryHidden by _SidePanelUpdateSumButton (a click flips IsChecked itself before Click fires).
         winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelSumBtn{ nullptr };
+        // Agentmaster (SIDE_PANEL.md §2r): the header's "Sess" toggle, right of "Sum" (the line mirrors with the dock: "⋯ Sum Sess
+        // ⏷ +" docked left, "+ ⏷ Sess Sum ⋯" docked right). Checked == the CLOSED sessions are listed below the open cards. A
+        // real ToggleButton whose IsChecked the member pins (_SidePanelUpdateSessButton — a click flips IsChecked itself before
+        // Click fires); resting on it opens its hover panel (the history's count and the text's extra scopes).
+        winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelSessBtn{ nullptr };
+        // Agentmaster (SIDE_PANEL.md §2r): the list's last line while history is on its way ("Loading 40 more… (120 of 1,284)") —
+        // the bottom spacer's child, bottom-aligned; the realize pass adds its height to the spacer while it shows, so it sits
+        // under the last loaded card and never moves the content above it. Collapsed while there is nothing to say.
+        winrt::Windows::UI::Xaml::Controls::TextBlock _sidePanelCardsFooter{ nullptr };
         // top-row ⋯ button, the OUTERMOST of the three — at the window's edge, where the collapse chevron was (SIDE_PANEL.md
         // §2i): the rightmost docked right, the leftmost docked left (the line mirrors with the dock,
         // _SidePanelApplyHeaderOrder). Its MenuFlyout (held by the button's Flyout property) carries what the header's other
@@ -919,6 +969,23 @@ namespace winrt::TerminalApp::implementation
         // Same persistence contract as _sidePanelCollapsed: per window (WindowRecord::sidePanelSummaryHidden) and
         // the last change sets the new-window default (AppSettings::sidePanelSummaryHidden).
         bool _sidePanelSummaryHidden{ false };
+        // Agentmaster (SIDE_PANEL.md §2r): the "Sess" toggle — true == the closed sessions are listed below the open cards. Per
+        // window (WindowRecord::sidePanelHistory) with the last change as the new-window default (AppSettings::sidePanelHistory),
+        // the "Sum" contract.
+        bool _sidePanelHistoryOn{ false };
+        // Agentmaster (SIDE_PANEL.md §2r): what the typed text ALSO matches while "Sess" is on — the hover panel's scope rows, a
+        // mask of SidePanelHistory.h's kSidePanelHistoryScope* bits (0 = names, folders, branches, ids only). Per window with a
+        // last-change default, like the toggle itself.
+        uint32_t _sidePanelHistoryScopes{ 0 };
+        // Agentmaster (SIDE_PANEL.md §2r): the history's query, result, ranges, content search and hover panel (complete in
+        // TerminalPage.AgentSidePanel.cpp); made by _InitAgentSidePanel, null before it.
+        std::shared_ptr<AgentSidePanelHistoryState> _sidePanelHistory;
+        // Agentmaster (SIDE_PANEL.md §2r): how many of the list's rows (_sidePanelRowIds) are OPEN cards — the closed rows the
+        // "Sess" history appends start here. Written by every list update; equal to the row count without history.
+        size_t _sidePanelOpenRowCount{ 0 };
+        // Agentmaster (SIDE_PANEL.md §2r): the list row whose card wears the DIVIDER band (the first closed row), or SIZE_MAX when
+        // no closed row is listed. The realize pass reads it for the band's geometry (SidePanelListGeometry).
+        size_t _sidePanelHistoryHeaderRow{ SIZE_MAX };
         // The card list's SCOPE: false == LOCAL — only the sessions whose tab is hosted in THIS window
         // (_HostedSessionIds), the default ALWAYS; true == GLOBAL — every window's live sessions.
         // Persisted PER WINDOW ONLY (WindowRecord::sidePanelGlobal, absent == LOCAL) and deliberately
@@ -4067,9 +4134,116 @@ namespace winrt::TerminalApp::implementation
         void _SidePanelFollowFocusedTab(); // the PEEK-vs-FOLLOW rule: snap the side panel (card highlight + bottom summary) back to the FOCUSED terminal tab's session, ENDING any card "peek". Hooked to TabContent's PointerPressed (handledEventsToo — the click-back-to-work gesture) + bubbling GotFocus in _InitAgentSidePanel; gated on StartupState::Initialized (never clobber the restore-time selection) + a managed focused tab (Manager/pwsh/cmd/external resolve empty -> keep the current peek); driveManagerLens=false, so ONLY the side panel moves (the Manager board/tree/Auto-Testing keeps its deliberate selection). Cheap at rest — the same-id early-out in _SidePanelSelectSession makes the common "already on the focused tab" case free
         void _SidePanelBindSummary(const std::wstring& id); // point the bottom area's fill-hosted AgentTabOverlay summary at `id` (create/replace the overlay; empty id -> release it + show the hint); same-id rebinds just kick RefreshSummaryContent
         void _SidePanelApplySettings(); // adopt GLOBAL settings changes (cog Save / cross-window broadcast): dock side live, an owed ⌖ reveal dropped when ⌖ turned off, wrap/truncate/previous + color-mode pushed into the summary overlay, then a forced rebuild (the new order); the ⋯ menu reads every setting at its next open
-        void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step
+        void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false, bool history = false, bool historyScopes = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step; `history` / `historyScopes` = the "Sess" toggle and its hover panel's scopes (SIDE_PANEL.md §2r)
         void _SidePanelToggleSummary(); // the "Sum" header toggle: show / hide the summary area (and its splitter); hidden switches every card to the RICH session tooltip beside the panel, shown back to the classic floating tip + the bound summary. Persists per window (record autosave) AND as the new-window default (RMW). Never throws: a failed card switch is logged per card (Rule #18)
         void _SidePanelUpdateSumButton(); // pin the "Sum" toggle's IsChecked to !_sidePanelSummaryHidden (after a click and at build) — the member is the truth, the ToggleButton's self-flip is not
+
+        // ===== SIDE_PANEL.md §2r — the "Sess" toggle: the closed sessions below the open cards =====
+        // The header's "Sess" click: flips _sidePanelHistoryOn, re-pins the button, persists like "Sum" (this window's record + the
+        // new-window default), then lists the history (a query on a worker; the list shows "Reading the closed sessions…" until
+        // it lands) or drops it (the list update leaves the closed rows out). Logs `[nav] sidepanel sess -> on|off`. No-op before
+        // the panel is built. Never throws: a failure is logged (Rule #18) and the list marked dirty.
+        void _SidePanelToggleHistory() noexcept;
+        // Pin the "Sess" toggle's IsChecked to _sidePanelHistoryOn (after a click and at build): the member is the truth, the
+        // ToggleButton's self-flip is not. A programmatic IsChecked raises no Click. Never throws (a refused write is logged).
+        void _SidePanelUpdateSessButton() noexcept;
+        // Ask for a new history query: `debounce` (typing) waits ~200 ms for the next keystroke, otherwise one coalesced
+        // Low-priority tick runs it. Collapsed, AI mode or Sess off: only marks it owed (the expand, the AI-off and the Sess-on
+        // paths run it). Never throws (a refused dispatcher or timer is logged and the query runs at the next periodic tick).
+        void _SidePanelHistoryRequery(bool debounce) noexcept;
+        // Start one history query NOW: capture its inputs on the UI thread (the filter record, the typed terms, the scopes, the
+        // card order, the color mode, the hidden sessions, the fork family, the content hits so far, the clock), bump the query
+        // generation and hand them to _SidePanelHistoryQueryAsync; asks the session index for a refresh at most once a minute
+        // (a refresh copies the whole index). Never throws (a failure is logged and the query stays owed).
+        void _SidePanelHistoryStartQuery() noexcept;
+        // The history query's worker (a pool thread): the session index's newest catalog + the registry's archived records ->
+        // the closed sessions (no open tab anywhere, not hidden from the Sessions page) -> the text rule (names, + touched paths
+        // and the content hits per the scopes) -> the funnel's facets -> the card order behind the tiers -> one card model per
+        // listed row. Back on the UI thread the result is applied unless a newer query started meanwhile or the page is gone.
+        // Only a WEAK page reference crosses the hop (the fire_and_forget rule); every exception is caught and logged.
+        //   inputs - the captured inputs (never null).
+        winrt::fire_and_forget _SidePanelHistoryQueryAsync(std::shared_ptr<AgentSidePanelHistoryQueryInputs> inputs);
+        // Adopt a finished query's result (UI thread): keep it, choose how many rows the list holds (the rows already loaded
+        // when the query key is the same, else the first range), refresh the hover panel's count, start the content search the
+        // scopes ask for, and run the list update that merges the rows. Never throws (logged).
+        //   result - the query's result (never null).
+        void _SidePanelHistoryApplyResult(std::shared_ptr<const AgentSidePanelHistoryResult> result) noexcept;
+        // Start the background CONTENT search when the scopes ask for one (Your prompts / Claude's replies) and the typed text
+        // has a term it has not been searched for: history.jsonl first (your prompts), then the transcripts in ranges, newest
+        // first; each range's hits are merged and the history re-queried, so the sessions it finds are added below the others
+        // (tier 1) as they are found. A newer text cancels it. Never throws.
+        void _SidePanelHistoryMaybeStartContentSearch() noexcept;
+        // The content search's worker (a pool thread): see _SidePanelHistoryMaybeStartContentSearch. Weak page only; cancelled
+        // by the generation counter it shares with the state; every exception caught and logged.
+        //   generation - this search's generation (a newer one cancels it).
+        //   key        - the query key it searches for (text + scopes): a hit lands only while the key is still current.
+        //   text       - the typed text; scopes - the scope mask; refs - the transcripts to read, newest first.
+        winrt::fire_and_forget _SidePanelHistoryContentSearchAsync(uint64_t generation, std::wstring key, std::wstring text, uint32_t scopes, std::vector<::Agentmaster::TranscriptRef> refs);
+        // One step of the content search landed (UI thread): merge its hits when the search is still the current one (its
+        // generation and key), re-query the history when it found new sessions (they join below the others, tier 1), and note
+        // the end. Never throws.
+        //   generation, key - the search the hits belong to; ids - the sessions this step found; done - the search ended.
+        void _SidePanelHistoryContentHits(uint64_t generation, const std::wstring& key, std::vector<std::wstring> ids, bool done) noexcept;
+        // "Grows as you scroll": when the realized rows reach within one viewport of the last loaded closed row and the result
+        // has more (SidePanelHistoryNextLoaded), queue ONE Low-priority tick that loads the next range and updates the list —
+        // asynchronously, ahead of the user reaching the end. Called after every scroll plan and list update. Never throws.
+        void _SidePanelHistoryMaybeAppend() noexcept;
+        // Write the list's last line (the bottom spacer's footer): "Reading the closed sessions…" while the first query runs,
+        // "Loading 40 more… (120 of 1,284)" while a range is due, nothing otherwise (collapsed). Returns the height the realize
+        // pass must add to the bottom spacer for it (0 when hidden). Never throws.
+        double _SidePanelHistoryUpdateFooter() noexcept;
+        // The query key the history's text-dependent parts are valid for: the typed text (as it applies) and the scope mask.
+        // A result or a content hit computed for another key never decides the open cards' text verdict. Throws std::bad_alloc.
+        std::wstring _SidePanelHistoryQueryKey() const;
+        // Did the history's extra scopes (touched paths, the content hits) match this OPEN session for the current query key?
+        // The open cards' text verdict ORs it with their own rule while "Sess" is on. Never throws.
+        //   id  - the open session; key - _SidePanelHistoryQueryKey() of this update.
+        bool _SidePanelHistoryOpenTextExtra(const std::wstring& id, const std::wstring& key) const noexcept;
+        // The periodic tick's history belt (every ~2.5 s while the panel shows and "Sess" is on): a newer session index
+        // published, a tag / note / favorite changed anywhere, the ~60 s refresh of the "ago" texts, or a query owed while it could
+        // not run -> one re-query. Never throws.
+        void _SidePanelHistoryPeriodic() noexcept;
+        // Stop the history's timers and cancel its content search (~TerminalPage: UI-affine calls guarded inside). Never throws.
+        void _SidePanelHistoryShutdown() noexcept;
+        // A CLOSED card's facts at the gesture (the latest result's row): where a resume launches, its title, whether it was
+        // prompted, whether the registry knows it. Returns false when the result has no such row (the list moved on): the
+        // caller then reads the registry alone. Never throws.
+        bool _SidePanelHistoryFactsOf(const std::wstring& id, AgentSidePanelClosedFacts& out) const noexcept;
+        // A closed card's click: a session the registry knows is SELECTED (the summary area peeks it; the Manager lens stays,
+        // the session has no card there); one it never knew opens its transcript in the reading view (on a clean tick). Never
+        // throws.
+        void _SidePanelHistoryClick(const std::wstring& id) noexcept;
+        // A closed card's double-click, on a clean tick: a session that opened since jumps to its tab (cross-window); a closed
+        // one is resumed as a new tab in this window (_ResumeSessionFromDisk: transcript-gated, the "Claude not detected" gate);
+        // one whose folder is not known opens its transcript instead. Never throws.
+        void _SidePanelHistoryOpen(const std::wstring& id) noexcept;
+        // The right-click menu of a CLOSED session — shared by the "Sess" history's cards and the AI view's closed results:
+        // Resume here (Jump to Tab once it opened) · Fork here ▸ · Open New Session Here ▸ · Show Transcript · Copy ▸ (Session Id,
+        // Folder Path). Lazily filled on Opening from the facts AT OPEN TIME. Throws what XAML throws (callers contain it).
+        //   id         - the session.
+        //   factsAt    - reads the session's facts when the menu opens (the surface's own record of it); its answer is used
+        //                when the registry has no record.
+        //   openNow    - what "Resume here" does: the surface's double-click (it re-reads the registry and defers itself).
+        //   logWhere   - the surface's words in the log lines ("side panel AI search", "side panel history").
+        //   forkOrigin - the fork request's origin tag ("sidepanel-ai", "sidepanel-history").
+        winrt::Windows::UI::Xaml::Controls::MenuFlyout _SidePanelMakeClosedSessionMenu(const std::wstring& id,
+                                                                                        std::function<AgentSidePanelClosedFacts()> factsAt,
+                                                                                        std::function<void()> openNow,
+                                                                                        std::wstring logWhere,
+                                                                                        std::wstring forkOrigin);
+        // The Sess hover panel (the user's "When Sess is hovered, show a modal" — their pick "Count, then scopes"): resting on Sess
+        // for Windows' menu delay opens it under the button; it stays while the pointer is over the button or the panel and
+        // closes ~0.4 s after it left both, on an outside press, on a click into the terminal, or when the panel collapses.
+        //   overButton - the event is the button's (else the panel's); entered - PointerEntered (else PointerExited).
+        void _SidePanelSessHover(bool overButton, bool entered) noexcept;
+        void _SidePanelOnSessTimer() noexcept; // the hover timer's one-shot tick: open or close as the pending intent says, judged against the state NOW. Never throws
+        bool _SidePanelEnsureSessPanel() noexcept; // build the hover panel's popup and card once (Root()-parented, dark, its outside-press hook registered once). Returns false when it cannot be built (logged). Never throws
+        void _SidePanelOpenSessPanel() noexcept; // fill the panel (count, scopes) and open it under the Sess button, aligned on the button's outer edge. Never throws
+        void _SidePanelCloseSessPanel(std::wstring_view reason) noexcept; // close the panel (a no-op when closed); logs `[nav] sidepanel sess panel close (<reason>)`. Never throws
+        bool _SidePanelSessPanelOpen() const noexcept; // is the hover panel on screen? Never throws
+        void _SidePanelPlaceSessPanel() noexcept; // put the open panel under the Sess button, aligned on its outer edge, clamped to the window. Never throws
+        void _SidePanelRefreshSessPanel() noexcept; // rewrite the open panel's count lines and its rows' checks in place (after a query, a pick, a Sess click). Never throws
+        void _SidePanelToggleHistoryScope(uint32_t bit) noexcept; // a scope row's click: flip that scope, persist (this window + the default), refresh the rows, re-query (and start / cancel the content search). Never throws
         void _SidePanelApplyCardTipMode(AgentSidePanelCardView& view, const std::wstring& id, bool rebuildTags, const ::Agentmaster::SessionInfo* lean); // switch ONE card to the tooltip mode the summary state asks for: hidden -> silence its floating tips (card, timing, "+N") and arm its rich tooltip host; shown -> clear the host and give the floating tips back. `rebuildTags` re-makes the tag strip (its "+N" tip follows the mode); `lean` is the card's lean session row for the arm-build (null -> a GetWithoutQueue). Never throws (logged)
         void _SidePanelArmCardToolTip(AgentSidePanelCardView& view, const std::wstring& id, const ::Agentmaster::SessionInfo* lean); // create the card's AgentSessionToolTipHost (placement beside the panel), wire its hover/wheel hooks once, and arm-build the header-only card (no transcript analyze) so ToolTipService has a hosted tooltip before the first hover. Throws what the host/XAML throws (callers contain it)
         void _UpdateSidePanelCardToolTip(const std::wstring& id, bool swapWhileOpen = false, bool kickSummary = true, const ::Agentmaster::SessionInfo* lean = nullptr); // the side-panel CARD surface of the rich session tooltip: resolve the session (lean row, else GetWithoutQueue), clear on gone/archived, else the SHARED _PushSessionToolTipCard with key SidePanelToolTipKey(id), the card model's resolved tags, and the room beside the panel as the width. A no-op unless the summary is hidden and the card has a host. Throws what the push throws (callers contain it)

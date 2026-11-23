@@ -116,6 +116,7 @@
 #include "AgentMaster/SidePanelAiCopy.h" // SidePanelAiRefillText / SidePanelAiCopyExchanges / BuildSidePanelAiCopyText — ⊘ and the copy button under it (SIDE_PANEL.md §2h)
 #include "AgentMaster/SidePanelPins.h" // CompareSidePanelPins / NextSidePanelPinStamp / IsSidePanelPinStamp — Pin to Top: pinned cards first, the newest pin on top (SIDE_PANEL.md §2j)
 #include "AgentMaster/SidePanelFilters.h" // the funnel's FILTERS: the facets, the matcher, the chips, the record's edits (SIDE_PANEL.md §2l)
+#include "AgentMaster/SidePanelHistory.h" // the "Sess" history: its scopes, text rule, closed facts, order, ranges and divider geometry (SIDE_PANEL.md §2r)
 #include "AgentMaster/SidePanelStripReveal.h" // SidePanelStripPointerNear / NextSidePanelStripReveal — when the collapsed panel's floating card shows (SIDE_PANEL.md §2m)
 #include "AgentMaster/TabRowAutoHide.h" // kTabRowLauncherPeekMs — the auto-hidden tab row comes out before the launcher anchors under + (TAB_STRIP.md "Auto-hiding the tab row")
 #include "AgentMaster/SessionFolderFilter.h" // CollectSessionFolders / SortFoldersByUse — the folder card's "folders of the sessions" section (SIDE_PANEL.md §2l)
@@ -1061,9 +1062,14 @@ namespace
     // IDENTITY (the session's own id or its fork parent — SESSIONS.md: a pasted id finds the
     // session and its forks); every other term must hit at least one field (dir matched
     // slash-insensitively via MatchesPathQuery). Terms empty => everything matches (no filter).
+    // `fuzzy` (SIDE_PANEL.md §2r): the "Sess" hover panel's Fuzzy scope — while the history is on with Fuzzy picked, a plain term
+    // matches its letters in order (TermIsFuzzy keeps a quoted phrase and a GUID exact); false (every other caller, and Sess
+    // off) is the rule as it always was. ⚠ The twin of SidePanelHistory.h's SidePanelHistoryTermHitsNames, which applies the
+    // same rule to a CLOSED session's names: a change to one changes the other.
     bool SidePanelSessionMatches(const ::Agentmaster::SessionInfo& s,
                                  const std::vector<::Agentmaster::SearchTerm>& terms,
-                                 ::Agentmaster::TabColorMode mode)
+                                 ::Agentmaster::TabColorMode mode,
+                                 bool fuzzy = false)
     {
         if (terms.empty())
         {
@@ -1087,10 +1093,11 @@ namespace
                 }
                 continue;
             }
-            const bool hit = ::Agentmaster::MatchesQueryText(title, t.textLower, false) ||
-                             ::Agentmaster::MatchesPathQuery(dir, t.textLower, false) ||
-                             ::Agentmaster::MatchesQueryText(branch, t.textLower, false) ||
-                             ::Agentmaster::MatchesQueryText(id, t.textLower, false);
+            const bool fz = ::Agentmaster::TermIsFuzzy(t, fuzzy); // false unless the Sess Fuzzy scope is on (and the term is plain)
+            const bool hit = ::Agentmaster::MatchesQueryText(title, t.textLower, fz) ||
+                             ::Agentmaster::MatchesPathQuery(dir, t.textLower, fz) ||
+                             ::Agentmaster::MatchesQueryText(branch, t.textLower, fz) ||
+                             ::Agentmaster::MatchesQueryText(id, t.textLower, fz);
             if (!hit)
             {
                 return false; // AND: every term must land somewhere
@@ -1156,7 +1163,9 @@ namespace
             tags += tag;
         }
         impl::AgentItemStatus status;
-        status.Add(impl::AgentStateWord(model.state))
+        // A closed row of the "Sess" history (SIDE_PANEL.md §2r) reads "closed", as its label does — never the "idle" its model
+        // carries underneath.
+        status.Add(model.closed ? std::wstring_view{ L"closed" } : impl::AgentStateWord(model.state))
             .Add(impl::kAgentStatusCodex, model.codex)
             .Add(impl::kAgentStatusUnread, model.flashRing)
             .Add(impl::kAgentStatusDraft, model.pending)
@@ -1721,6 +1730,616 @@ namespace
 
 namespace winrt::TerminalApp::implementation
 {
+    // ===== SIDE_PANEL.md §2r — the "Sess" history's data (complete only in this unit) =====================================
+    // The user's request of 2026-11-23: "To the right to Sum, add Sess for Session. This will enable mode that also shows
+    // searches tabs that are closed in this panel and so any filter i apply also applies on historical. and the side menu cards
+    // list will be virtualized and as I scroll we scroll ahead of time (asyncly) and insert a range." Their picks (design-ask):
+    // the closed sessions BELOW the open cards (closed only), the open cards' own text rule by default with the hover panel's
+    // scopes, "Grows as you scroll", dimmed closed cards. The pure rules are AgentMaster/SidePanelHistory.h; this unit owns
+    // the data's journey: the UI thread captures a query (AgentSidePanelHistoryQueryInputs), a pool thread builds its result
+    // (SidePanelBuildHistoryResult), the UI thread merges the result's first rows below the open cards and appends a range
+    // each time the realized rows come within a screen of the end.
+
+    // One history query's inputs, captured on the UI thread (TerminalPage::_SidePanelHistoryStartQuery) and read on the worker
+    // (_SidePanelHistoryQueryAsync). Values only — the worker never touches the page — plus the registry, which the engine owns
+    // for the whole process and which is thread-safe.
+    struct AgentSidePanelHistoryQueryInputs
+    {
+        uint64_t gen{ 0 }; // the query's generation: its result is applied only while it is still the newest
+        std::wstring key; // _SidePanelHistoryQueryKey() at the capture: the text as it applies + the scopes
+        std::wstring listKey; // key + the applied filters + the card order: a result of the same listKey keeps the rows already loaded
+        std::wstring text; // the typed text AS IT APPLIES ("" while its chip is off or the row paused)
+        uint32_t scopes{ 0 }; // the hover panel's scopes (SidePanelHistory.h's kSidePanelHistoryScope* bits)
+        ::Agentmaster::SidePanelFilters filters; // the window's record (the matcher reduces it to what applies)
+        int64_t nowMs{ 0 }; // the clock Active within judges against
+        ::Agentmaster::ExplorerSort order{ ::Agentmaster::ExplorerSort::MostActive }; // the ⋯ ▸ Card order (AppSettings::boardSort)
+        ::Agentmaster::TabColorMode colorMode{ ::Agentmaster::TabColorMode::WorkingDirectory }; // what keys a band's color
+        std::unordered_set<std::wstring> hidden; // the Sessions page's "Hide from list" ids, folded (SidePanelFoldId)
+        bool forkFamilyApplies{ false }; // the Fork family facet applies: `forkFamily` holds its members
+        std::unordered_set<std::wstring> forkFamily; // the family's members, folded (the list's own cache, _sidePanelForkFamilyIds)
+        std::unordered_set<std::wstring> contentIds; // the content search's hits for `key` so far: the tier-1 rows
+        uint32_t pendingArgb{ 0 }; // the draft dots' color on a card body (PendingDotsColorFor, packed)
+        bool animationsEnabled{ true }; // Windows' animation switch (a model field, like an open card's)
+        std::shared_ptr<::Agentmaster::SessionRegistry> registry; // the engine's registry: the archived records, the live ids
+    };
+
+    // One history query's result: built on the worker, then shared immutably with the UI thread (the list copies the models of
+    // the rows it holds; a gesture reads a row's facts through indexById).
+    struct AgentSidePanelHistoryResult
+    {
+        uint64_t gen{ 0 }; // the query's generation
+        std::wstring key; // the query key it was built for (the open cards OR in openExtraIds only while it is current)
+        std::wstring listKey; // see AgentSidePanelHistoryQueryInputs::listKey
+        std::vector<::Agentmaster::SidePanelHistoryRow> candidates; // every closed session the TEXT passes (any facet): the funnel's counts judge them
+        std::vector<uint32_t> order; // the LISTED rows (every facet passes), indexes into candidates, in the list's order
+        std::vector<AgentSidePanelCardModel> models; // parallel to `order`: each listed row's card model (closed, dimmed)
+        std::unordered_map<std::wstring, uint32_t> indexById; // a candidate's id -> its index (a gesture's facts)
+        size_t inScope{ 0 }; // every closed session before the text and the filters: the chips row's "of M" adds it
+        std::unordered_set<std::wstring> openExtraIds; // OPEN sessions whose text only the touched-paths scope matched (the open cards OR it in)
+        bool catalogReady{ false }; // the session index had published a catalog when the query ran
+        bool catalogComplete{ false }; // ...holding every session on disk (SessionCatalog::Complete)
+        size_t catalogSessions{ 0 }; // how many sessions that catalog holds
+        int64_t catalogBuiltMs{ 0 }; // its gatheredUnixMs: the periodic belt re-queries when a newer catalog is published
+        bool truncated{ false }; // more closed sessions passed than kSidePanelHistoryMaxRows: `order` holds the first ones (the divider reads "10,000+")
+    };
+
+    // One scope row of the Sess hover panel: the scope's bit, the row (a flat Button) and its check column.
+    struct AgentSidePanelSessScopeRow
+    {
+        uint32_t bit{ 0 }; // the scope (kSidePanelHistoryScope*)
+        Button button{ nullptr }; // the row; its Click flips the scope
+        TextBlock check{ nullptr }; // "✓" while the scope is on, "" off
+    };
+
+    // What the Sess hover panel's one-shot timer will do when it fires.
+    enum class AgentSidePanelSessIntent : uint8_t
+    {
+        None, // nothing pending
+        Open, // the pointer rests on Sess: open after Windows' menu delay
+        Close, // the pointer left the button and the panel: close after the grace
+    };
+
+    // The "Sess" history's state (TerminalPage::_sidePanelHistory): the query, the result, the loaded range, the content search,
+    // and the hover panel. UI thread only, except contentGen, which the content search's worker reads to learn it was cancelled.
+    struct AgentSidePanelHistoryState
+    {
+        // --- the query ---
+        uint64_t gen{ 0 }; // the newest query started (a result of an older generation is dropped)
+        bool queryRunning{ false }; // a query's worker has not returned yet
+        bool awaitingFirst{ false }; // Sess was turned on (or the window opened with it) and no result landed yet: the footer reads "Reading…"
+        bool queryOwed{ false }; // a query is due but could not run (collapsed, AI mode, a failure): the next chance runs it
+        bool queryTickQueued{ false }; // one coalesced Low tick will start a query
+        winrt::Windows::UI::Xaml::DispatcherTimer debounce{ nullptr }; // typing's ~0.2 s wait (stopped in _SidePanelHistoryShutdown)
+        std::shared_ptr<const AgentSidePanelHistoryResult> result; // the latest applied result (null: none yet, or Sess off)
+        size_t loaded{ 0 }; // how many of result->order the list holds ("grows as you scroll")
+        // What the LAST list update's closed rows were built from: when all three still hold, the next update moves that tail over
+        // instead of copying the models again (_SidePanelRebuildCards). The pointer is only compared, never dereferenced.
+        const AgentSidePanelHistoryResult* mergedResult{ nullptr };
+        size_t mergedLoaded{ 0 };
+        size_t mergedLiveSig{ 0 };
+        bool appendQueued{ false }; // one Low tick will append the next range
+        // --- what the last query saw: the periodic belt re-queries when one of them moved ---
+        size_t liveSig{ 0 }; // a signature of the live session ids (a session opened or closed anywhere)
+        uint64_t tagsEpoch{ UINT64_MAX }; // SessionTagsEpoch at the query
+        uint64_t notesEpoch{ UINT64_MAX }; // SessionNotesEpoch at the query
+        uint64_t factsEpoch{ UINT64_MAX }; // SessionFactsEpoch at the query (favorites, titles)
+        int64_t catalogBuiltMs{ -1 }; // the catalog the last result was built from
+        size_t catalogSize{ 0 }; // ...and its size
+        uint64_t nextRefreshTick{ 0 }; // GetTickCount64 after which the "ago" texts are refreshed by a re-query
+        uint64_t lastEnsureTick{ 0 }; // when the session index was last asked to refresh (at most once a minute)
+        // --- the content search (Your prompts / Claude's replies) ---
+        std::shared_ptr<std::atomic<uint64_t>> contentGen{ std::make_shared<std::atomic<uint64_t>>(0) }; // bumped to cancel; the worker compares
+        std::wstring contentKey; // the query key the hits below were searched for ("" = none)
+        std::unordered_set<std::wstring> contentIds; // the sessions whose conversation matched so far
+        bool contentRunning{ false }; // the search has ranges left
+        // --- the hover panel ---
+        winrt::Windows::UI::Xaml::Controls::Primitives::Popup popup{ nullptr }; // Root()-parented; not light-dismiss
+        Border card{ nullptr }; // the panel's card: the outside-press boundary, the pointer's "over the panel"
+        TextBlock countLine{ nullptr }; // "1,284 closed · 120 loaded" (or what Sess does while it is off)
+        TextBlock indexLine{ nullptr }; // where the session index and the content search stand
+        std::vector<AgentSidePanelSessScopeRow> scopeRows; // the four scope rows, in the panel's order
+        winrt::Windows::UI::Xaml::DispatcherTimer hoverTimer{ nullptr }; // the one-shot open / close timer (stopped in _SidePanelHistoryShutdown)
+        AgentSidePanelSessIntent intent{ AgentSidePanelSessIntent::None }; // what the timer will do
+        bool overButton{ false }; // the pointer is over the Sess button
+        bool overCard{ false }; // the pointer is over the panel
+        bool hooked{ false }; // the Root() outside-press hook is registered (once per page)
+    };
+
+    namespace
+    {
+        // The divider band's height over the first closed card (DIPs): its words and rule, above the card's own box.
+        constexpr double kSidePanelHistoryDividerPx = 20.0;
+        // A closed card's opacity (the user's pick "Dimmed"; the AI view's stale list fades to the same 0.55). ONE group
+        // opacity on the card's root — one composition node per REALIZED closed card (a few dozen), never per listed row.
+        constexpr double kSidePanelHistoryClosedOpacity = 0.55;
+        // The list's last line ("Loading 40 more…") — its height, added to the bottom spacer while it shows.
+        constexpr double kSidePanelHistoryFooterPx = 26.0;
+        // Typing: a query waits this long for the next keystroke (one query per pause, not per letter).
+        constexpr uint64_t kSidePanelHistoryDebounceMs = 200;
+        // While shown, the history is re-queried once a minute: the closed cards' "active … ago" texts age, and a session
+        // closed meanwhile joins.
+        constexpr uint64_t kSidePanelHistoryRefreshMs = 60000;
+        // The session index is asked to refresh at most this often from the side panel: a refresh copies the whole index.
+        constexpr uint64_t kSidePanelHistoryIndexEnsureGapMs = 60000;
+        // The hover panel closes this long after the pointer left both the Sess button and the panel (the gap between the two
+        // is crossed in time).
+        constexpr uint64_t kSidePanelSessCloseGraceMs = 400;
+        // The hover panel's width (DIPs).
+        constexpr double kSidePanelSessPanelWidth = 300.0;
+        // Transcripts per content-search range: each range's hits reach the list before the next range is read.
+        constexpr size_t kSidePanelHistoryContentRange = 150;
+
+        // The color a CARD's state shows — its dot, its label, its hover and selection ring: the live state's color for an open
+        // card, the "closed" gray (the AI view's) for a closed one (SIDE_PANEL.md §2r).
+        //   m       - the card's model.
+        //   returns - the color. Never throws.
+        Color SidePanelCardRingColor(const AgentSidePanelCardModel& m) noexcept
+        {
+            return m.closed ? kSidePanelAiClosedColor : StateColor(m.state);
+        }
+
+        // Put the DIVIDER band on a card, or take it off (SIDE_PANEL.md §2r): `words` non-empty = the band ("CLOSED · 1,284")
+        // in a row of its own above the card's background and body — the card's root Grid gets two rows [band Auto][card *]
+        // and its two layers move to row 1 — else the band goes and the root is one cell again. The band is a plain Grid
+        // (no corner radius: no composition node), NOT hit-testable (a press on it lands on the list, never selects the card),
+        // its ink white so the closed card's 0.55 opacity draws it the gray of the mockup.
+        //   view  - the card (its root Grid's children are [cardBack][body][band?]).
+        //   words - the band's words, "" for none.
+        //   throws - winrt::hresult_error when XAML refuses an edit (the list update's catch resets the list).
+        void SidePanelApplyCardHeaderBand(AgentSidePanelCardView& view, const std::wstring& words)
+        {
+            if (!view.card)
+            {
+                return;
+            }
+            auto children = view.card.Children();
+            // The body is the root's second child, after the background (_SidePanelBuildCardSkeleton's order).
+            const auto body = children.Size() >= 2 ? children.GetAt(1).try_as<FrameworkElement>() : FrameworkElement{ nullptr };
+            if (words.empty())
+            {
+                if (view.headerBand)
+                {
+                    SidePanelRemoveChild(view.card, view.headerBand);
+                    view.headerBand = nullptr;
+                    view.headerText = nullptr;
+                    view.card.RowDefinitions().Clear();
+                    Grid::SetRow(view.cardBack, 0);
+                    if (body)
+                    {
+                        Grid::SetRow(body, 0);
+                    }
+                }
+                return;
+            }
+            if (!view.headerBand)
+            {
+                RowDefinition bandRow{};
+                bandRow.Height(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+                RowDefinition cardRow{};
+                cardRow.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+                view.card.RowDefinitions().Append(bandRow);
+                view.card.RowDefinitions().Append(cardRow);
+                Grid::SetRow(view.cardBack, 1);
+                if (body)
+                {
+                    Grid::SetRow(body, 1);
+                }
+                Grid band{};
+                band.Height(kSidePanelHistoryDividerPx);
+                band.IsHitTestVisible(false);
+                ColumnDefinition wordsCol{};
+                wordsCol.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+                ColumnDefinition ruleCol{};
+                ruleCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+                band.ColumnDefinitions().Append(wordsCol);
+                band.ColumnDefinitions().Append(ruleCol);
+                auto text = Text(L"", 10, false, 1.0);
+                text.Foreground(Fill(0xFF, 0xFF, 0xFF, 0xFF));
+                text.CharacterSpacing(80);
+                text.VerticalAlignment(VerticalAlignment::Center);
+                text.Margin(ThicknessHelper::FromLengths(2, 0, 6, 0));
+                AgentSetAutomationId(text, L"am.side.history.divider");
+                Grid::SetColumn(text, 0);
+                band.Children().Append(text);
+                Border rule{};
+                rule.Height(1);
+                rule.VerticalAlignment(VerticalAlignment::Center);
+                rule.Background(Fill(0xFF, 0x90, 0x90, 0x90));
+                Grid::SetColumn(rule, 1);
+                band.Children().Append(rule);
+                Grid::SetRow(band, 0);
+                children.Append(band);
+                view.headerBand = band;
+                view.headerText = text;
+            }
+            if (view.headerText && std::wstring_view{ view.headerText.Text() } != words)
+            {
+                view.headerText.Text(winrt::hstring{ words });
+            }
+        }
+
+        // The most closed sessions one query lists (and builds card models for). Far above any profile measured (the release
+        // profile's index held ~4,500 sessions on 2026-11-23); a larger history lists its first rows in the card order, and the
+        // count says so ("10,000+").
+        constexpr size_t kSidePanelHistoryMaxRows = 10000;
+
+        // Where Claude Code keeps its typed-prompt history (`<claude home>\history.jsonl`, the 👤 accelerator): the sibling of
+        // the projects folder — SessionSearchTools.cpp's HistoryPath, the Sessions page's SessHistoryPath.
+        //   returns - the path, or "" when the projects folder is unknown.
+        //   throws  - std::bad_alloc.
+        std::wstring SidePanelClaudeHistoryPath()
+        {
+            std::wstring projects = ::Agentmaster::ClaudeProjectsDir();
+            while (!projects.empty() && (projects.back() == L'\\' || projects.back() == L'/'))
+            {
+                projects.pop_back();
+            }
+            const size_t cut = projects.find_last_of(L"\\/");
+            return cut == std::wstring::npos ? std::wstring{} : projects.substr(0, cut) + L"\\history.jsonl";
+        }
+
+        // ONE closed row's card model (SIDE_PANEL.md §2r): the session card's model (SidePanelCardModelFor's fields) for a session
+        // with no tab — `closed` set (the label "closed", the gray dot and ring, the dimmed card), never unread, never cache-warm
+        // (no claude runs it), never pinned (a pin orders the open cards), its draft dots STILL (no tab can pulse them). Pure:
+        // safe on the history worker.
+        //   row       - the closed session's facts.
+        //   rec       - its registry record when it has one (the band's color in the Individual mode reads it), else null.
+        //   in        - the query's inputs (the color mode, the draft dots' color, the animation switch).
+        //   dirColors - one LoadDirColorIndex snapshot for every band.
+        //   tagColors - one LoadAllTagColors read for every ribbon.
+        //   returns   - the model (header "" — the list sets the divider's words on the first closed row it holds).
+        //   throws    - std::bad_alloc.
+        AgentSidePanelCardModel SidePanelHistoryModelFor(const ::Agentmaster::SidePanelHistoryRow& row,
+                                                         const ::Agentmaster::SessionInfo* rec,
+                                                         const AgentSidePanelHistoryQueryInputs& in,
+                                                         const ::Agentmaster::DirColorIndex& dirColors,
+                                                         const std::map<std::wstring, std::wstring>& tagColors)
+        {
+            AgentSidePanelCardModel m;
+            m.closed = true;
+            m.title = !row.title.empty() ? row.title : (L"session " + ::Agentmaster::ShortId(row.id));
+            if (rec)
+            {
+                m.bandHex = ::Agentmaster::ResolveSessionColorHex(in.colorMode, *rec, dirColors);
+            }
+            else
+            {
+                // A session Agentmaster never opened: the folder's color as every surface resolves it, through a stand-in record
+                // that carries only the folder (the AI view's rule; "Individual" has no color for a session that never had a tab).
+                ::Agentmaster::SessionInfo standIn;
+                standIn.id = row.id;
+                standIn.workingDir = row.dir;
+                m.bandHex = ::Agentmaster::ResolveSessionColorHex(in.colorMode, standIn, dirColors);
+            }
+            if (const auto band = HexToColor(m.bandHex))
+            {
+                m.darkInk = PreferDarkTextOn(*band);
+            }
+            m.state = ::Agentmaster::SessionState::Idle; // the label and the colors read `closed`, never this
+            m.pending = row.draft;
+            if (m.pending)
+            {
+                m.pendingAnimated = false; // no tab: the dots stand still, like a dormant tab's
+                m.pendingArgb = in.pendingArgb;
+            }
+            m.animationsEnabled = in.animationsEnabled;
+            m.timing = FormatSessionTiming(row.createdMs, row.lastActivityMs);
+            m.dirLine = SidePanelLeafOf(row.shownDir);
+            if (!row.branch.empty())
+            {
+                m.dirLine += L" / " + row.branch;
+            }
+            m.tags = row.tags;
+            m.tagArgb.reserve(row.tags.size());
+            std::wstring tagsLine;
+            for (size_t i = 0; i < row.tags.size(); ++i)
+            {
+                m.tagArgb.push_back(SidePanelPackArgb(ResolveTagDisplayColor(row.tags[i], tagColors))); // the ONE tag color resolution (Rule #17)
+                tagsLine += (i ? L" \x00B7 " : L"\ntags: ") + row.tags[i];
+            }
+            m.hasNote = row.hasNote;
+            m.tipTitle = m.title;
+            m.tipText = (row.shownDir.empty() ? std::wstring{ L"(its folder is not known)" } : row.shownDir) +
+                        (row.branch.empty() ? std::wstring{} : (L"\nbranch: " + row.branch)) + tagsLine +
+                        (row.tier == 1 ? L"\nfound in its conversation" : L"") +
+                        (row.known ? L"\n\nClosed. Click to see its summary below \x00B7 double-click to resume it in a new tab here \x00B7 right-click for actions." :
+                                     L"\n\nNever opened in Agentmaster. Click to read its transcript \x00B7 double-click to resume it in a new tab here \x00B7 right-click for actions.");
+            return m;
+        }
+
+        // Build one history query's result (the history worker's whole job; SIDE_PANEL.md §2r). The closed sessions are every
+        // Claude Code session the session index holds (every transcript on disk — the Sessions page's universe) plus the
+        // registry's archived Claude records it does not hold yet (a session closed since the index's last read, which then
+        // shows at once), minus every session with an open tab anywhere and every one hidden from the Sessions page. Each is
+        // judged by the text rule (names, + the touched paths, + the content hits as tier 1), then by the funnel's facets; the
+        // listed ones are sorted by the card order behind the tiers, and each gets its card model. Reads files (the session
+        // store's caches, the colors) and the registry: a WORKER thread only.
+        //   in  - the captured inputs.
+        //   out - receives the result (its members start empty).
+        //   throws - std::bad_alloc; the caller (the worker) contains everything.
+        void SidePanelBuildHistoryResult(const AgentSidePanelHistoryQueryInputs& in, AgentSidePanelHistoryResult& out)
+        {
+            using namespace ::Agentmaster;
+            out.gen = in.gen;
+            out.key = in.key;
+            out.listKey = in.listKey;
+
+            // The session index: the newest catalog published (reads nothing, waits for nothing). Null before the first step of a
+            // process's first build: the registry's archived records stand in until it lands (the periodic belt re-queries).
+            std::shared_ptr<const SessionCatalog> catalog;
+            if (const auto keeper = SharedSessionCatalogKeeper())
+            {
+                catalog = keeper->Current();
+            }
+            out.catalogReady = catalog != nullptr;
+            out.catalogComplete = catalog && catalog->Complete();
+            out.catalogSessions = catalog ? catalog->entries.size() : 0;
+            out.catalogBuiltMs = catalog ? catalog->gatheredUnixMs : 0;
+
+            // The registry's two halves, each in its lean card copy (no queue, no transcript texts).
+            std::vector<SessionInfo> live;
+            std::vector<SessionInfo> archived;
+            if (in.registry)
+            {
+                live = in.registry->SnapshotLiveForCards();
+                archived = in.registry->SnapshotArchivedForCards();
+            }
+            std::unordered_map<std::wstring, const SessionInfo*> liveById;
+            liveById.reserve(live.size());
+            for (const auto& s : live)
+            {
+                liveById.emplace(s.id, &s);
+            }
+            // Claude records only (a closed Codex session has no transcript in Claude's projects, and no resume from here), and
+            // never a detached background card's record (OBSERVER.md §21: its tab is gone, Claude Code's daemon holds it).
+            std::unordered_map<std::wstring, const SessionInfo*> archivedById;
+            archivedById.reserve(archived.size());
+            for (const auto& s : archived)
+            {
+                if (s.kind == AgentKind::Claude && !s.bgDetached)
+                {
+                    archivedById.emplace(s.id, &s);
+                }
+            }
+
+            // The session store's facts, each in ONE directory listing through its scan cache (a record file is opened only when
+            // it is new or changed since this process read it), and the colors.
+            const auto tags = LoadAllSessionTags();
+            const auto favorites = LoadAllFavoriteSessions();
+            const auto notes = LoadAllSessionStoreField(kSessionStoreNoteKey);
+            const auto dirColors = LoadDirColorIndex();
+            const auto tagColors = LoadAllTagColors();
+
+            const auto terms = ParseSessionQuery(in.text);
+            const bool fuzzy = (in.scopes & kSidePanelHistoryScopeFuzzy) != 0;
+            const bool pathsScope = (in.scopes & kSidePanelHistoryScopePaths) != 0;
+            std::optional<SidePanelFilterMatcher> matcher;
+            if (SidePanelFiltersNarrow(in.filters))
+            {
+                matcher.emplace(in.filters, in.nowMs);
+            }
+            const bool folderKeys = matcher.has_value() && !in.filters.folders.empty();
+
+            // The text rule over a row's names and — with the paths scope — its touched paths, term by term (each term may land
+            // on a different field): 0 = listed by names or paths (or no text), 1 = found only in its conversation (a content
+            // hit of this key), -1 = the text hides it. The paths are folded lazily, once per row, and only when a term missed
+            // the names.
+            const auto textTier = [&](const SidePanelHistoryRow& row, const std::vector<std::wstring>* rowPaths) -> int {
+                if (terms.empty())
+                {
+                    return 0;
+                }
+                const auto fields = SidePanelHistoryFoldFields(row);
+                std::vector<std::wstring> folded;
+                bool foldedReady = false;
+                bool all = true;
+                for (const auto& t : terms)
+                {
+                    bool hit = SidePanelHistoryTermHitsNames(fields, t, fuzzy);
+                    if (!hit && pathsScope && rowPaths && !t.isGuid)
+                    {
+                        if (!foldedReady)
+                        {
+                            folded.reserve(rowPaths->size());
+                            for (const auto& p : *rowPaths)
+                            {
+                                folded.push_back(FoldLower(p));
+                            }
+                            foldedReady = true;
+                        }
+                        hit = std::any_of(folded.begin(), folded.end(), [&](const std::wstring& p) { return SidePanelHistoryTermHitsPath(p, t, fuzzy); });
+                    }
+                    if (!hit)
+                    {
+                        all = false;
+                        break;
+                    }
+                }
+                if (all)
+                {
+                    return 0;
+                }
+                return in.contentIds.count(row.id) != 0 ? 1 : -1;
+            };
+
+            // A row from an index entry, with the registry's record when the session was a tab once (the managed title, the
+            // effective folder, the draft, the turn boundaries are the record's; the transcript's own facts fill what it lacks).
+            const auto rowOf = [&](const SessionIndexEntry& e, const SessionInfo* rec) {
+                SidePanelHistoryRow row;
+                row.id = e.sessionId;
+                row.title = (rec && !rec->title.empty()) ? rec->title : SessionSearchTitleOf(e);
+                row.dir = (rec && !rec->workingDir.empty()) ? rec->workingDir : SessionSearchDirOf(e);
+                row.shownDir = rec ? EffectiveWorkingDir(in.colorMode, *rec) : row.dir;
+                if (row.shownDir.empty())
+                {
+                    row.shownDir = row.dir;
+                }
+                row.inferredDir = rec ? rec->inferredWorkingDir : std::wstring{};
+                row.branch = (rec && !rec->branch.empty()) ? rec->branch : e.stats.gitBranch;
+                row.forkParentId = !e.stats.forkedFromId.empty() ? e.stats.forkedFromId : (rec ? rec->forkParentId : std::wstring{});
+                row.createdMs = (rec && rec->convCreatedUnixMs > 0) ? rec->convCreatedUnixMs : SessionSearchCreatedMs(e);
+                int64_t last = SessionSearchLastActivityMs(e);
+                if (rec)
+                {
+                    last = (std::max)({ last, rec->convLastActivityUnixMs, rec->lastActivityUnixMs });
+                }
+                row.lastActivityMs = last;
+                const int64_t turn = rec ? MostRecentSortKeyMs(*rec) : 0;
+                row.turnMs = turn > 0 ? turn : last;
+                row.known = rec != nullptr;
+                row.hasMessages = e.stats.userPrompts > 0 || (rec && (rec->turnStartUnixMs > 0 || rec->convLastActivityUnixMs > 0));
+                row.draft = rec && !rec->pendingInput.empty();
+                return row;
+            };
+            // A row from a registry record alone (a session closed since the index's last read, or one the index has not reached).
+            const auto rowOfRecord = [&](const SessionInfo& s) {
+                SidePanelHistoryRow row;
+                row.id = s.id;
+                row.title = s.title;
+                row.dir = s.workingDir;
+                row.shownDir = EffectiveWorkingDir(in.colorMode, s);
+                if (row.shownDir.empty())
+                {
+                    row.shownDir = row.dir;
+                }
+                row.inferredDir = s.inferredWorkingDir;
+                row.branch = s.branch;
+                row.forkParentId = s.forkParentId;
+                row.createdMs = s.convCreatedUnixMs;
+                row.lastActivityMs = (std::max)(s.convLastActivityUnixMs, s.lastActivityUnixMs);
+                const int64_t turn = MostRecentSortKeyMs(s);
+                row.turnMs = turn > 0 ? turn : row.lastActivityMs;
+                row.known = true;
+                row.hasMessages = true;
+                row.draft = !s.pendingInput.empty();
+                return row;
+            };
+            // The session store's per-row facts, shared by both kinds of row.
+            const auto addStoreFacts = [&](SidePanelHistoryRow& row) {
+                if (const auto t = tags.find(row.id); t != tags.end())
+                {
+                    row.tags = t->second;
+                }
+                row.favorite = favorites.count(row.id) != 0;
+                if (const auto n = notes.find(row.id); n != notes.end())
+                {
+                    row.hasNote = !n->second.empty();
+                }
+            };
+
+            std::vector<SidePanelHistoryRow> rows;
+            std::vector<const SessionInfo*> recs; // parallel to rows: the registry record, or null
+            std::vector<const std::vector<std::wstring>*> rowPaths; // parallel to rows: the touched paths, or null
+            std::unordered_set<std::wstring> seen;
+            if (catalog)
+            {
+                rows.reserve(catalog->entries.size());
+                recs.reserve(catalog->entries.size());
+                rowPaths.reserve(catalog->entries.size());
+                for (const auto& e : catalog->entries)
+                {
+                    if (e.sessionId.empty())
+                    {
+                        continue;
+                    }
+                    if (const auto liveIt = liveById.find(e.sessionId); liveIt != liveById.end())
+                    {
+                        // An OPEN session: it is a card above, never a history row. With the touched-paths scope its text may
+                        // still pass where the card's own rule (names only) fails: the open cards OR this set in (judged on the
+                        // record's names, like the card, plus this transcript's paths).
+                        if (pathsScope && !terms.empty())
+                        {
+                            const SessionInfo& s = *liveIt->second;
+                            SidePanelHistoryRow open;
+                            open.id = s.id;
+                            open.title = s.title;
+                            open.shownDir = EffectiveWorkingDir(in.colorMode, s);
+                            open.branch = s.branch;
+                            open.forkParentId = s.forkParentId;
+                            if (textTier(open, &e.stats.pathsAccessed) == 0)
+                            {
+                                out.openExtraIds.insert(s.id);
+                            }
+                        }
+                        continue;
+                    }
+                    if (in.hidden.count(SidePanelFoldId(e.sessionId)) != 0 || !seen.insert(e.sessionId).second)
+                    {
+                        continue; // hidden from the Sessions page's list (its "Hide from list"), or listed twice by the index
+                    }
+                    const auto recIt = archivedById.find(e.sessionId);
+                    const SessionInfo* rec = recIt != archivedById.end() ? recIt->second : nullptr;
+                    rows.push_back(rowOf(e, rec));
+                    addStoreFacts(rows.back());
+                    recs.push_back(rec);
+                    rowPaths.push_back(&e.stats.pathsAccessed);
+                }
+            }
+            for (const auto& [id, rec] : archivedById)
+            {
+                // Only a record that holds a CONVERSATION (a turn was sent or ended, or its transcript showed activity): a tab
+                // closed before its first prompt has nothing to resume or read.
+                if (seen.count(id) != 0 || liveById.count(id) != 0 || in.hidden.count(SidePanelFoldId(id)) != 0)
+                {
+                    continue;
+                }
+                if (!(rec->convLastActivityUnixMs > 0 || rec->turnStartUnixMs > 0 || rec->turnEndUnixMs > 0))
+                {
+                    continue;
+                }
+                seen.insert(id);
+                rows.push_back(rowOfRecord(*rec));
+                addStoreFacts(rows.back());
+                recs.push_back(rec);
+                rowPaths.push_back(nullptr);
+            }
+            out.inScope = rows.size();
+
+            // The text, then the facets.
+            std::vector<const SessionInfo*> candRecs;
+            out.candidates.reserve(rows.size());
+            candRecs.reserve(rows.size());
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                const int tier = textTier(rows[i], rowPaths[i]);
+                if (tier < 0)
+                {
+                    continue;
+                }
+                rows[i].tier = static_cast<uint8_t>(tier);
+                out.candidates.push_back(std::move(rows[i]));
+                candRecs.push_back(recs[i]);
+            }
+            out.indexById.reserve(out.candidates.size());
+            for (uint32_t i = 0; i < static_cast<uint32_t>(out.candidates.size()); ++i)
+            {
+                out.indexById.emplace(out.candidates[i].id, i);
+                if (matcher)
+                {
+                    const bool inFamily = in.forkFamilyApplies && in.forkFamily.count(SidePanelFoldId(out.candidates[i].id)) != 0;
+                    if (!matcher->Matches(SidePanelHistoryFactsOf(out.candidates[i], folderKeys, inFamily), /*textOk*/ true))
+                    {
+                        continue;
+                    }
+                }
+                out.order.push_back(i);
+            }
+            std::stable_sort(out.order.begin(), out.order.end(), [&](uint32_t a, uint32_t b) {
+                return SidePanelHistoryLess(in.order, out.candidates[a], out.candidates[b]);
+            });
+            if (out.order.size() > kSidePanelHistoryMaxRows)
+            {
+                out.order.resize(kSidePanelHistoryMaxRows);
+                out.truncated = true;
+            }
+            out.models.reserve(out.order.size());
+            for (const uint32_t i : out.order)
+            {
+                out.models.push_back(SidePanelHistoryModelFor(out.candidates[i], candRecs[i], in, dirColors, tagColors));
+            }
+        }
+    }
+
     // Build the whole side panel into ContentArea. Called ONCE from _OnFirstLayout, AFTER
     // _InitAgentmasterEngine (the registry + the claimed WindowRecord exist) and after
     // _CreateAgentManagerPage (the AgentManagerContent the sort/menu/selection delegate to exists).
@@ -1752,6 +2371,13 @@ namespace winrt::TerminalApp::implementation
         // anywhere. Only READ here: the AI view replaces the card list, which must exist first, so the mode is applied at the
         // end of the build (_SidePanelSetAiMode, silently — a window's open persists nothing and starts no process).
         const bool startInAiMode = (_windowRecord.sidePanelAiMode >= 0) ? (_windowRecord.sidePanelAiMode != 0) : _appSettings.sidePanelAiMode;
+        // The "Sess" toggle and its hover panel's scopes (SIDE_PANEL.md §2r) follow the "Sum" contract too: this window's own
+        // choice when its record has one, else the last change anywhere. The history's state lives for the page; its first query
+        // runs at the end of the build (when the toggle is on), once the card list exists.
+        _sidePanelHistoryOn = (_windowRecord.sidePanelHistory >= 0) ? (_windowRecord.sidePanelHistory != 0) : _appSettings.sidePanelHistory;
+        _sidePanelHistoryScopes = ((_windowRecord.sidePanelHistoryScopes >= 0) ? static_cast<uint32_t>(_windowRecord.sidePanelHistoryScopes) : _appSettings.sidePanelHistoryScopes) &
+                                  ::Agentmaster::kSidePanelHistoryAllScopes;
+        _sidePanelHistory = std::make_shared<AgentSidePanelHistoryState>();
         // The card-list SCOPE is per-window ONLY: the record's flag (absent == false), never an
         // AppSettings default — the user's contract is that every window starts on ITS OWN tabs
         // (LOCAL), and a fleet-wide (GLOBAL) view is an explicit choice that stays with the window
@@ -1919,23 +2545,27 @@ namespace winrt::TerminalApp::implementation
             hr1.Height(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
             header.RowDefinitions().Append(hr0);
             header.RowDefinitions().Append(hr1);
-            // FIVE columns: one star spacer and four Auto button columns. Seeded docked right (the spacer first); docked
-            // left the star is the LAST column and the buttons fill columns 0-3 in mirror order (_SidePanelApplyHeaderOrder).
+            // SIX columns: one star spacer and five Auto button columns (SIDE_PANEL.md §2r added "Sess", right of "Sum" docked
+            // left). Seeded docked right (the spacer first); docked left the star is the LAST column and the buttons fill
+            // columns 0-4 in mirror order (_SidePanelApplyHeaderOrder).
             ColumnDefinition c0{}; // the spacer docked right; "⋯" docked left
             c0.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
             ColumnDefinition c1{}; // "+" (the launcher, SIDE_PANEL.md §2e) docked right; "Sum" docked left
             c1.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
-            ColumnDefinition c2{}; // the funnel (the filters, SIDE_PANEL.md §2l) in both docks — the line's middle
+            ColumnDefinition c2{}; // the funnel (the filters, SIDE_PANEL.md §2l) docked right; "Sess" docked left
             c2.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
-            ColumnDefinition c3{}; // "Sum" (the summary area, SIDE_PANEL.md §2d) docked right; "+" docked left
+            ColumnDefinition c3{}; // "Sess" (the closed sessions, SIDE_PANEL.md §2r) docked right; the funnel docked left
             c3.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
-            ColumnDefinition c4{}; // "⋯" (the menu, SIDE_PANEL.md §2i) docked right; the spacer docked left
+            ColumnDefinition c4{}; // "Sum" (the summary area, SIDE_PANEL.md §2d) docked right; "+" docked left
             c4.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+            ColumnDefinition c5{}; // "⋯" (the menu, SIDE_PANEL.md §2i) docked right; the spacer docked left
+            c5.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
             header.ColumnDefinitions().Append(c0);
             header.ColumnDefinitions().Append(c1);
             header.ColumnDefinitions().Append(c2);
             header.ColumnDefinitions().Append(c3);
             header.ColumnDefinitions().Append(c4);
+            header.ColumnDefinitions().Append(c5);
             header.Padding(ThicknessHelper::FromLengths(4, 4, 4, 2));
             header.ColumnSpacing(3);
             header.RowSpacing(3); // a little air between the buttons line and the filter line
@@ -1986,6 +2616,10 @@ namespace winrt::TerminalApp::implementation
             self->_SidePanelNoteFilterTextChanged();
             // User-driven — rebuild NOW (forced past the min-gap throttle) so typing filters live.
             self->_SidePanelScheduleRebuild(/*force*/ true);
+            // SIDE_PANEL.md §2r: with "Sess" on, the closed sessions below the cards are filtered by the same text — on a worker,
+            // DEBOUNCED (the next keystroke within ~0.2 s restarts the wait), so a fast typist queries the history once per pause,
+            // not once per letter. A no-op while Sess is off. Noexcept.
+            self->_SidePanelHistoryRequery(/*debounce*/ true);
         });
         // The AI search's keys, in AI mode only (SIDE_PANEL.md §2h): Enter sends the request, Escape stops a request that
         // runs. KeyDown on the box (the keys mean this only while the caret is in it). Neither moves focus to a terminal, so
@@ -2232,7 +2866,7 @@ namespace winrt::TerminalApp::implementation
                 self->_SidePanelToggleSummary();
             }
         });
-        Grid::SetColumn(_sidePanelSumBtn, 3); // the docked-right seed; docked left it is column 1 (_SidePanelApplyHeaderOrder)
+        Grid::SetColumn(_sidePanelSumBtn, 4); // the docked-right seed; docked left it is column 1 (_SidePanelApplyHeaderOrder)
         header.Children().Append(_sidePanelSumBtn);
 
         // The "⋯" MENU button (SIDE_PANEL.md §2i) — the OUTERMOST of the three buttons, at the window's edge, where the
@@ -2286,7 +2920,7 @@ namespace winrt::TerminalApp::implementation
             });
             _sidePanelMoreBtn.Flyout(moreMenu);
         }
-        Grid::SetColumn(_sidePanelMoreBtn, 4); // the docked-right seed; docked left it is column 0 (_SidePanelApplyHeaderOrder)
+        Grid::SetColumn(_sidePanelMoreBtn, 5); // the docked-right seed; docked left it is column 0 (_SidePanelApplyHeaderOrder)
         header.Children().Append(_sidePanelMoreBtn);
 
         // The FUNNEL (SIDE_PANEL.md §2l, 2026-11-08 — the user's "a button for FILTER and in it have menu appear on click"):
@@ -2346,8 +2980,55 @@ namespace winrt::TerminalApp::implementation
                 self->_SidePanelToggleFilterPanel();
             }
         });
-        Grid::SetColumn(_sidePanelFilterBtn, 2); // column 2 in both docks: the five-column line's middle (_SidePanelApplyHeaderOrder)
+        Grid::SetColumn(_sidePanelFilterBtn, 2); // the docked-right seed; docked left it is column 3, between "Sess" and "+" (_SidePanelApplyHeaderOrder)
         header.Children().Append(_sidePanelFilterBtn);
+
+        // The "Sess" toggle (SIDE_PANEL.md §2r — the user's "To the right to Sum, add Sess for Session"): checked = the CLOSED
+        // sessions are listed below the open cards (no open tab anywhere; the typed text and the funnel's filters judge them
+        // too), loaded in ranges as the list scrolls. A real ToggleButton in "Sum"'s worded look (11 px, its padding), whose
+        // IsChecked the member pins (_SidePanelUpdateSessButton — a click flips it before Click fires). Resting on it opens its
+        // HOVER PANEL (the user's "When Sess is hovered, show a modal": the history's count, then the text's extra scopes),
+        // after Windows' menu delay; its own tip is therefore left out (the panel says more, and a tip would open over it).
+        // IsTabStop false like its siblings. Appended LAST, after the funnel: the header's children keep the order the e2e
+        // driver walked before it (+ · Sum · ⋯ · funnel), and the line's order on screen is the columns' business.
+        _sidePanelSessBtn = winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton{};
+        _sidePanelSessBtn.FontSize(11);
+        _sidePanelSessBtn.Padding(ThicknessHelper::FromLengths(8, 1, 8, 1));
+        _sidePanelSessBtn.VerticalAlignment(VerticalAlignment::Center);
+        _sidePanelSessBtn.IsTabStop(false);
+        _sidePanelSessBtn.Content(winrt::box_value(L"Sess"));
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(_sidePanelSessBtn, winrt::hstring{ L"Closed sessions" });
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetHelpText(
+            _sidePanelSessBtn,
+            winrt::hstring{ L"On: the closed sessions are listed below the open cards, newest activity first, filtered by the filter box and the funnel's filters, loading more as you scroll. Rest on the button for the count and the text's extra scopes." });
+        _sidePanelSessBtn.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weakThis.get())
+            {
+                self->_SidePanelToggleHistory(); // noexcept; re-pins IsChecked to the member
+            }
+        });
+        // The hover: entered / exited, handledEventsToo (the ToggleButton handles pointer events for its own visual states).
+        _sidePanelSessBtn.AddHandler(
+            UIElement::PointerEnteredEvent(),
+            winrt::box_value(PointerEventHandler{ [weakThis](const IInspectable&, const PointerRoutedEventArgs&) {
+                if (const auto self = weakThis.get())
+                {
+                    self->_SidePanelSessHover(/*overButton*/ true, /*entered*/ true); // noexcept
+                }
+            } }),
+            true /* handledEventsToo */);
+        _sidePanelSessBtn.AddHandler(
+            UIElement::PointerExitedEvent(),
+            winrt::box_value(PointerEventHandler{ [weakThis](const IInspectable&, const PointerRoutedEventArgs&) {
+                if (const auto self = weakThis.get())
+                {
+                    self->_SidePanelSessHover(/*overButton*/ true, /*entered*/ false); // noexcept
+                }
+            } }),
+            true /* handledEventsToo */);
+        AgentSetAutomationId(_sidePanelSessBtn, L"am.side.sess");
+        Grid::SetColumn(_sidePanelSessBtn, 3); // the docked-right seed; docked left it is column 2, right of "Sum" (_SidePanelApplyHeaderOrder)
+        header.Children().Append(_sidePanelSessBtn);
         Grid::SetRow(header, 0);
         _sidePanelExpandedRoot.Children().Append(header);
 
@@ -2401,6 +3082,17 @@ namespace winrt::TerminalApp::implementation
         _sidePanelCardsBottomSpacer = Border{};
         _sidePanelCardsBottomSpacer.Height(0.0);
         _sidePanelCardsBottomSpacer.Background(SolidColorBrush{ Colors::Transparent() });
+        // SIDE_PANEL.md §2r: the list's LAST LINE while the "Sess" history is on its way ("Reading the closed sessions…",
+        // "Loading 40 more… (120 of 1,284)") — the bottom spacer's child, bottom-aligned, so it sits right under the last loaded
+        // card when the list is scrolled to its end; the realize pass adds its height to the spacer while it shows
+        // (_SidePanelHistoryUpdateFooter), so it never moves the content above it. Collapsed while there is nothing to say.
+        _sidePanelCardsFooter = Text(L"", 11, false, 0.6);
+        _sidePanelCardsFooter.VerticalAlignment(VerticalAlignment::Bottom);
+        _sidePanelCardsFooter.Margin(ThicknessHelper::FromLengths(10, 0, 10, 6));
+        _sidePanelCardsFooter.TextTrimming(TextTrimming::CharacterEllipsis);
+        _sidePanelCardsFooter.Visibility(Visibility::Collapsed);
+        AgentSetAutomationId(_sidePanelCardsFooter, L"am.side.history.footer");
+        _sidePanelCardsBottomSpacer.Child(_sidePanelCardsFooter);
         _sidePanelCards.Children().Append(_sidePanelCardsTopSpacer);
         _sidePanelCards.Children().Append(_sidePanelCardsBottomSpacer);
         _sidePanelCardsScroll = ScrollViewer{};
@@ -2859,9 +3551,14 @@ namespace winrt::TerminalApp::implementation
         _SidePanelApplyDock(); // assigns the three columns per the global dock side + applies widths/glyphs (and the summary rows per "Sum")
         _SidePanelUpdateSumButton(); // "Sum" checked == the summary area shown (no Click => nothing persisted)
         _SidePanelUpdateFilterButton(); // the funnel lit == this window's record filters the list (SIDE_PANEL.md §2l; no Click => nothing persisted)
+        _SidePanelUpdateSessButton(); // "Sess" checked == the closed sessions listed below the cards (SIDE_PANEL.md §2r; no Click => nothing persisted)
+        // A window that opens with "Sess" on shows "Reading the closed sessions…" at the end of its list until the first query
+        // lands (its query runs on a coalesced Low tick, after this build's own first list update below).
+        _sidePanelHistory->awaitingFirst = _sidePanelHistoryOn;
         // Nothing to seed for the ⋯ menu: it reads the dock, ⌖, the scope and the order when it opens (SIDE_PANEL.md §2i);
         // its placement, the one thing about it that follows the dock before an open, was set by _SidePanelApplyDock above.
         _SidePanelRebuildCards(); // with "Sum" off, every new card is armed with its rich tooltip as it is built
+        _SidePanelHistoryRequery(/*debounce*/ false); // noexcept; a no-op while "Sess" is off (owed while collapsed or in AI mode)
         // Re-select the lens's restored session so a reopened window's summary shows immediately
         // (the same restored selection SetManagerState seeded into the Manager lens).
         if (!_windowRecord.manager.selectedId.empty())
@@ -2884,6 +3581,8 @@ namespace winrt::TerminalApp::implementation
                                           (_sidePanelCollapsed ? L" collapsed" : L" expanded") +
                                           (_sidePanelSummaryHidden ? L" summary=hidden(card-tooltips)" : L" summary=shown") +
                                           (_sidePanelAiMode ? L" ai=on" : L" ai=off") +
+                                          (_sidePanelHistoryOn ? L" sess=on" : L" sess=off") +
+                                          (_sidePanelHistoryScopes ? L" sess-scopes=" + ::Agentmaster::SidePanelHistoryScopeTokens(_sidePanelHistoryScopes) : std::wstring{}) +
                                           (_sidePanelGlobal ? L" scope=global" : L" scope=local") +
                                           L" filters=" + std::to_wstring(std::popcount(::Agentmaster::SidePanelActiveFacets(_sidePanelFilters, false))) +
                                           (_appSettings.sidePanelScrollToSelectedTab ? L" scroll-to-tab=on" : L" scroll-to-tab=off") +
@@ -2943,14 +3642,14 @@ namespace winrt::TerminalApp::implementation
         {
             const bool left = _appSettings.sidePanelOnLeft;
             const auto cols = _sidePanelHeader.ColumnDefinitions();
-            if (cols.Size() < 5)
+            if (cols.Size() < 6)
             {
-                return; // the build's five columns are the contract: with fewer there is no line to mirror
+                return; // the build's six columns are the contract: with fewer there is no line to mirror
             }
-            // The star spacer is the line's TERMINAL end: column 0 docked right, column 4 docked left. The other four are
+            // The star spacer is the line's TERMINAL end: column 0 docked right, column 5 docked left. The other five are
             // Auto, each as wide as its button.
-            const uint32_t spacerColumn = left ? 4u : 0u;
-            for (uint32_t i = 0; i < 5u; ++i)
+            const uint32_t spacerColumn = left ? 5u : 0u;
+            for (uint32_t i = 0; i < 6u; ++i)
             {
                 const auto col = cols.GetAt(i);
                 const auto cur = col.Width();
@@ -2966,17 +3665,19 @@ namespace winrt::TerminalApp::implementation
                     col.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
                 }
             }
-            // The buttons, outermost first: ⋯ (4 / 0), Sum (3 / 1), the funnel (2 / 2), + (1 / 3) — docked right / docked left.
+            // The buttons, outermost first: ⋯ (5 / 0), Sum (4 / 1), Sess (3 / 2 — SIDE_PANEL.md §2r, the user's "To the right to
+            // Sum": right of it docked left, its mirror docked right), the funnel (2 / 3), + (1 / 4) — docked right / docked left.
             const auto place = [](const FrameworkElement& button, int32_t column) {
                 if (button && Grid::GetColumn(button) != column)
                 {
                     Grid::SetColumn(button, column);
                 }
             };
-            place(_sidePanelMoreBtn, left ? 0 : 4);
-            place(_sidePanelSumBtn, left ? 1 : 3);
-            place(_sidePanelFilterBtn, 2);
-            place(_sidePanelLaunchBtn, left ? 3 : 1);
+            place(_sidePanelMoreBtn, left ? 0 : 5);
+            place(_sidePanelSumBtn, left ? 1 : 4);
+            place(_sidePanelSessBtn, left ? 2 : 3);
+            place(_sidePanelFilterBtn, left ? 3 : 2);
+            place(_sidePanelLaunchBtn, left ? 4 : 1);
             // The menu's placement is read when it opens, so setting it now (the menu is closed: a dock change comes from a
             // menu command that runs after the menu closed, or from another window's broadcast) takes effect at the next open.
             if (_sidePanelMoreBtn)
@@ -3265,6 +3966,9 @@ namespace winrt::TerminalApp::implementation
         }
         mgr->SetBoardSort(order); // a pick of the order already set returns at once: nothing saved, nothing broadcast
         _SidePanelScheduleRebuild(/*force*/ true);
+        // SIDE_PANEL.md §2r: the closed sessions follow the card order too (SidePanelHistoryLess) — re-sorted on a worker (a
+        // no-op while "Sess" is off). Noexcept.
+        _SidePanelHistoryRequery(/*debounce*/ false);
     }
 
     // The ⋯ ▸ Card scope pick (SIDE_PANEL.md §2i): put the card list on LOCAL (only the sessions hosted in this window) or
@@ -3324,6 +4028,8 @@ namespace winrt::TerminalApp::implementation
             // The rename card floats under a card that is going away (SIDE_PANEL.md §2o): it closes and RENAMES, its click-away
             // rule — the press on ⋯ already did that; this is the belt for a collapse with no press. noexcept.
             _SidePanelCloseRenameCard(/*commit*/ true, L"panel collapsed");
+            // The Sess hover panel hangs from the same header (SIDE_PANEL.md §2r). noexcept.
+            _SidePanelCloseSessPanel(L"panel collapsed");
         }
         _SidePanelApplyLayout();
         // The floating card (SIDE_PANEL.md §2m, §2q). A collapse shows it and starts its linger, so the user sees where the
@@ -3377,6 +4083,12 @@ namespace winrt::TerminalApp::implementation
         if (!_sidePanelCollapsed && _sidePanelDirty)
         {
             _SidePanelRebuildCards(); // the deferred catch-up — the list is visible again (in AI mode it stays owed: the AI view covers the list until it closes)
+        }
+        if (!_sidePanelCollapsed && _sidePanelHistory && _sidePanelHistory->queryOwed)
+        {
+            // SIDE_PANEL.md §2r: a "Sess" history query owed while collapsed (a filter, a session closed meanwhile) runs now that
+            // the list is on screen again. noexcept; owed again in AI mode.
+            _SidePanelHistoryRequery(/*debounce*/ false);
         }
         if (!_sidePanelCollapsed && _sidePanelAiMode)
         {
@@ -3711,6 +4423,7 @@ namespace winrt::TerminalApp::implementation
         // flip with no press (UI Automation, the keyboard in the menu).
         _SidePanelCloseLaunchCard(L"dock flip");
         _SidePanelCloseFilterSurfaces(L"dock flip"); // the funnel moves with the header too (SIDE_PANEL.md §2l)
+        _SidePanelCloseSessPanel(L"dock flip"); // ...and the Sess button its hover panel hangs from (SIDE_PANEL.md §2r); noexcept
         _SidePanelApplyDock();
     }
 
@@ -4218,7 +4931,7 @@ namespace winrt::TerminalApp::implementation
     // `width`/`split`/`collapsed`/`summaryHidden`/`aiMode`: which live values to export as the new-window defaults
     // (`summaryHidden` and `aiMode` default to false so the older call sites read unchanged; `aiMode` is the filter box's
     // "AI" toggle, SIDE_PANEL.md §2h).
-    void TerminalPage::_SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden, bool aiMode)
+    void TerminalPage::_SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden, bool aiMode, bool history, bool historyScopes)
     {
         auto s = ::Agentmaster::LoadAppSettings();
         if (width)
@@ -4241,6 +4954,15 @@ namespace winrt::TerminalApp::implementation
         {
             s.sidePanelAiMode = _sidePanelAiMode;
         }
+        // SIDE_PANEL.md §2r: the "Sess" toggle and its hover panel's scopes — the same "last one wins" defaults.
+        if (history)
+        {
+            s.sidePanelHistory = _sidePanelHistoryOn;
+        }
+        if (historyScopes)
+        {
+            s.sidePanelHistoryScopes = _sidePanelHistoryScopes & ::Agentmaster::kSidePanelHistoryAllScopes;
+        }
         ::Agentmaster::SaveAppSettings(s);
         // Adopt the merged set (not just the flagged one): the freshest disk may carry another
         // window's newer defaults, and _appSettings must mirror what is actually stored.
@@ -4249,6 +4971,8 @@ namespace winrt::TerminalApp::implementation
         _appSettings.sidePanelCollapsed = s.sidePanelCollapsed;
         _appSettings.sidePanelSummaryHidden = s.sidePanelSummaryHidden;
         _appSettings.sidePanelAiMode = s.sidePanelAiMode;
+        _appSettings.sidePanelHistory = s.sidePanelHistory;
+        _appSettings.sidePanelHistoryScopes = s.sidePanelHistoryScopes;
     }
 
     // Coalesced rebuild entry. force==true (a user action — typing, sort, settings) rebuilds NOW;
@@ -4390,7 +5114,8 @@ namespace winrt::TerminalApp::implementation
             for (size_t row = 0; row < count; ++row)
             {
                 auto& model = _sidePanelRowModels[row];
-                const bool ring = std::binary_search(unread.begin(), unread.end(), _sidePanelRowIds[row]);
+                // A closed row (SIDE_PANEL.md §2r) never rings: the census counts the tabs, and it has none.
+                const bool ring = !model.closed && std::binary_search(unread.begin(), unread.end(), _sidePanelRowIds[row]);
                 if (model.flashRing != ring)
                 {
                     model.flashRing = ring;
@@ -4410,6 +5135,10 @@ namespace winrt::TerminalApp::implementation
                 const size_t last = std::min(_sidePanelRealizedLast, count);
                 for (size_t row = _sidePanelRealizedFirst; row < last; ++row)
                 {
+                    if (_sidePanelRowModels[row].closed)
+                    {
+                        continue; // a closed row (SIDE_PANEL.md §2r) wears no crown: no claude runs it, its model says cold for good
+                    }
                     // Without the prompt queue (UI_THREAD.md §10a #4): ServerCacheStillWarm reads the state, the turn
                     // stamps and the kind, never the queue — the costliest part of a Get.
                     const auto info = _sessionRegistry->GetWithoutQueue(_sidePanelRowIds[row]);
@@ -4573,6 +5302,10 @@ namespace winrt::TerminalApp::implementation
                 }
             }
         }
+        // SIDE_PANEL.md §2r — the "Sess" history's belt: a newer session index, a tag / note / favorite changed anywhere, the
+        // minute's refresh of the closed cards' "ago" texts, or a query owed while it could not run -> one re-query on a worker.
+        // A few atomic loads and a pointer load per tick; a no-op while Sess is off. noexcept.
+        _SidePanelHistoryPeriodic();
         if (_sidePanelDirty)
         {
             _SidePanelRebuildCards(); // the update refreshes the timing texts too — no separate timing pass
@@ -4769,6 +5502,12 @@ namespace winrt::TerminalApp::implementation
             // row"), and its own chip can be switched off. `terms` stays the box's query either way: the chips row shows
             // the text chip, dimmed, for a text that does not apply.
             const bool textNarrows = ::Agentmaster::SidePanelTextInEffect(_sidePanelFilters, !terms.empty(), _sidePanelFilterTextOff);
+            // SIDE_PANEL.md §2r: with "Sess" on, the typed text follows the hover panel's scopes for the OPEN cards too — Fuzzy in
+            // their own names rule, and an open session the touched paths or the content search matched (the history's query
+            // and search, for this very text: _SidePanelHistoryOpenTextExtra) passes as well. Sess off: the rule as it was.
+            const bool historyText = _sidePanelHistoryOn && _sidePanelHistory;
+            const bool historyFuzzy = historyText && (_sidePanelHistoryScopes & ::Agentmaster::kSidePanelHistoryScopeFuzzy) != 0;
+            const std::wstring historyKey = historyText ? _SidePanelHistoryQueryKey() : std::wstring{};
 
             // The rows, each with its sort key built ONCE: a comparator that built both keys per comparison
             // (a title copy each) cost O(n log n) string copies per update.
@@ -4802,7 +5541,7 @@ namespace winrt::TerminalApp::implementation
                     }
                 }
                 ++liveTotal;
-                if (textNarrows && !SidePanelSessionMatches(s, terms, mode))
+                if (textNarrows && !SidePanelSessionMatches(s, terms, mode, historyFuzzy) && !(historyText && _SidePanelHistoryOpenTextExtra(s.id, historyKey)))
                 {
                     continue; // the typed text hides it (and the filters need not look)
                 }
@@ -4963,6 +5702,93 @@ namespace winrt::TerminalApp::implementation
                 sessions.push_back(row.session);
             }
 
+            // SIDE_PANEL.md §2r — the "Sess" history: below the open rows, the latest query's first `loaded` closed rows, each with
+            // the card model the worker built (dimmed, "closed"), the first one wearing the DIVIDER band ("CLOSED · 1,284"). A row
+            // whose session has a tab NOW (resumed since the query, in any window) is left out at once — it is an open card (or
+            // another window's) — and the query that follows the live set's change brings the rows up to date. `seen` keeps the
+            // ids unique (the planner's contract): a view into the result's own ids, which `history` keeps alive for this update.
+            const size_t previousOpenRows = _sidePanelOpenRowCount; // where the LAST update's closed rows began (the reuse below)
+            _sidePanelOpenRowCount = order.size();
+            _sidePanelHistoryHeaderRow = SIZE_MAX;
+            size_t historyListed = 0; // the result's listed rows (all of them, loaded or not): the chips row's "N"
+            size_t historyInScope = 0; // every closed session before the text and the filters: the chips row's "of M"
+            if (_sidePanelHistoryOn && _sidePanelHistory)
+            {
+                auto& historyState = *_sidePanelHistory;
+                // A session opened or closed anywhere changes which sessions are "closed": a signature of the live ids (every
+                // window's), compared with the last update's, asks the history for a new query (coalesced; cheap on a worker).
+                size_t liveSig = snap.size();
+                for (const auto& s : snap)
+                {
+                    liveSig ^= std::hash<std::wstring>{}(s.id) + 0x9E3779B97F4A7C15ull + (liveSig << 6) + (liveSig >> 2);
+                }
+                if (liveSig != historyState.liveSig)
+                {
+                    const bool first = historyState.liveSig == 0;
+                    historyState.liveSig = liveSig;
+                    if (!first)
+                    {
+                        _SidePanelHistoryRequery(/*debounce*/ false); // noexcept
+                    }
+                }
+                if (const auto history = historyState.result)
+                {
+                    // The steady state costs no copy: when the closed rows come from the last update's result and the live set is
+                    // the same (so the same rows were left out), the last update's tail of ids and models is MOVED over (a pointer
+                    // swap per string) and only the rows a new range added are copied from the result. A list update runs up to
+                    // twice a second while the fleet changes, and a user who scrolled deep holds thousands of closed rows. A closed
+                    // row can never collide with an open one here: every open row is live, and the tail holds no live session.
+                    // The remembered merge is taken and cleared FIRST: should anything below throw after the old tail was moved out
+                    // of the rows (the list update's catch then resets the list), the next update copies afresh from the result
+                    // instead of moving moved-from strings.
+                    const AgentSidePanelHistoryResult* const lastMerged = historyState.mergedResult;
+                    historyState.mergedResult = nullptr;
+                    const bool sameRows = lastMerged == history.get() && historyState.mergedLiveSig == historyState.liveSig &&
+                                          historyState.loaded >= historyState.mergedLoaded && previousOpenRows <= _sidePanelRowIds.size() &&
+                                          _sidePanelRowIds.size() == _sidePanelRowModels.size();
+                    size_t copyFrom = 0;
+                    if (sameRows)
+                    {
+                        const auto from = static_cast<std::ptrdiff_t>(previousOpenRows);
+                        order.insert(order.end(), std::make_move_iterator(_sidePanelRowIds.begin() + from), std::make_move_iterator(_sidePanelRowIds.end()));
+                        models.insert(models.end(), std::make_move_iterator(_sidePanelRowModels.begin() + from), std::make_move_iterator(_sidePanelRowModels.end()));
+                        sessions.resize(order.size(), nullptr); // no lean live row for a closed one
+                        copyFrom = historyState.mergedLoaded; // the rows a new range added since
+                    }
+                    const size_t limit = (std::min)(historyState.loaded, (std::min)(history->order.size(), history->models.size()));
+                    if (copyFrom < limit)
+                    {
+                        std::unordered_set<std::wstring_view> liveNow;
+                        liveNow.reserve(snap.size());
+                        for (const auto& s : snap)
+                        {
+                            liveNow.insert(s.id);
+                        }
+                        for (size_t i = copyFrom; i < limit; ++i)
+                        {
+                            const auto& row = history->candidates[history->order[i]];
+                            if (liveNow.count(row.id) != 0 || !seen.insert(row.id).second)
+                            {
+                                continue;
+                            }
+                            order.push_back(row.id);
+                            models.push_back(history->models[i]); // a copy: the result is shared and immutable
+                            sessions.push_back(nullptr); // no lean live row: a "Sum"-off arm-build reads the archived record (GetWithoutQueue)
+                        }
+                    }
+                    historyState.mergedResult = history.get();
+                    historyState.mergedLoaded = historyState.loaded;
+                    historyState.mergedLiveSig = historyState.liveSig;
+                    if (order.size() > _sidePanelOpenRowCount)
+                    {
+                        _sidePanelHistoryHeaderRow = _sidePanelOpenRowCount;
+                        models[_sidePanelOpenRowCount].header = ::Agentmaster::SidePanelHistoryDividerText(history->order.size()) + (history->truncated ? L"+" : L"");
+                    }
+                    historyListed = history->order.size();
+                    historyInScope = history->inScope;
+                }
+            }
+
             // Keep the rows: the realized range is a window over them, and a scroll realizes other rows from these
             // stored models without a new snapshot or a registry read (SIDE_PANEL.md §2f).
             _sidePanelRowIds = std::move(order);
@@ -4985,7 +5811,9 @@ namespace winrt::TerminalApp::implementation
             // The row under the filter box (SIDE_PANEL.md §2l): the count line's words are gone from the screen (the user's
             // 2026-11-08 "replaced by a row only shown when filter is on") — the chips row says what narrows the list while
             // something does; the count words live on as the filter box's ItemStatus.
-            _SidePanelUpdateFilterRow(_sidePanelRowIds.size(), liveTotal, !terms.empty());
+            // With "Sess" on the counts include the closed sessions (SIDE_PANEL.md §2r): the open cards listed + every closed one
+            // the result lists (loaded or not), of the open ones in scope + every closed one on this computer.
+            _SidePanelUpdateFilterRow(_sidePanelOpenRowCount + historyListed, liveTotal + historyInScope, !terms.empty());
         }
         catch (...)
         {
@@ -5067,7 +5895,10 @@ namespace winrt::TerminalApp::implementation
         {
             if (view.card)
             {
-                const double h = view.card.ActualHeight();
+                // The card wearing the "Sess" divider band (SIDE_PANEL.md §2r) is the band's height taller: measured without it, so
+                // the stride stays one card's (the geometry below counts the band once, on its own).
+                const double band = view.headerBand ? kSidePanelHistoryDividerPx : 0.0;
+                const double h = view.card.ActualHeight() - band;
                 if (h > 0.0)
                 {
                     measured.push_back(h + 2.0 * kSidePanelCardMarginY);
@@ -5090,11 +5921,19 @@ namespace winrt::TerminalApp::implementation
             return false; // belt: the rows are written as a parallel pair (one move each), so this never happens
         }
         const ::Agentmaster::RowRange current{ _sidePanelRealizedFirst, _sidePanelRealizedLast };
+        // SIDE_PANEL.md §2r: the first closed row's card carries the divider band, the band's height taller than a row. The
+        // planner reads UNIFORM rows, so the viewport's offset is turned into the offset it would have without the band, and the
+        // spacers below add the band back on whichever side its row is while that row has no card.
+        ::Agentmaster::SidePanelListGeometry geometry;
+        geometry.count = count;
+        geometry.stride = stride;
+        geometry.headerRow = _sidePanelHistoryHeaderRow;
+        geometry.headerHeight = kSidePanelHistoryDividerPx;
         double viewTop = 0.0;
         double viewHeight = 0.0; // 0 = no layout yet: the planner then assumes kVirtualRowsFallbackViewportDip
         if (_sidePanelCardsScroll)
         {
-            viewTop = _sidePanelCardsScroll.VerticalOffset();
+            viewTop = ::Agentmaster::SidePanelUniformOffset(geometry, _sidePanelCardsScroll.VerticalOffset());
             viewHeight = _sidePanelCardsScroll.ViewportHeight();
         }
         const ::Agentmaster::RowRange target = (anchorRow < count) ? ::Agentmaster::RowsAroundRow(count, stride, anchorRow, viewHeight) :
@@ -5169,8 +6008,11 @@ namespace winrt::TerminalApp::implementation
         }
 
         // 5. The spacers, written only when their height moved (a same-value write still invalidates layout). A
-        //    Height never set reads NaN, which the comparison treats as "moved".
-        const auto spacers = ::Agentmaster::SpacersFor(count, stride, target);
+        //    Height never set reads NaN, which the comparison treats as "moved". With the "Sess" divider band (SIDE_PANEL.md
+        //    §2r) on a row without a card, the spacer on that row's side holds the band; the bottom one also holds the list's
+        //    last line while the history is on its way (the footer, its height 0 while it is hidden).
+        auto spacers = ::Agentmaster::SidePanelSpacersWithHeader(geometry, target);
+        spacers.bottom += _SidePanelHistoryUpdateFooter();
         const auto setHeight = [](const Border& spacer, double height) {
             const double shown = spacer.Height();
             if (!(std::abs(shown - height) <= 0.01))
@@ -5193,6 +6035,9 @@ namespace winrt::TerminalApp::implementation
         {
             _SidePanelQueueRealize(); // measure the new cards after the next layout pass (a first measurement fixes the stride)
         }
+        // "Grows as you scroll" (SIDE_PANEL.md §2r): the realized rows may have reached within a screen of the last loaded closed
+        // row — the next range then comes in on a Low tick (it only queues here: the pass is still running). Noexcept.
+        _SidePanelHistoryMaybeAppend();
         return true;
     }
 
@@ -5212,10 +6057,20 @@ namespace winrt::TerminalApp::implementation
         {
             const double stride = _sidePanelCardStride > 0.0 ? _sidePanelCardStride : kSidePanelCardDefaultStride;
             const ::Agentmaster::RowRange current{ _sidePanelRealizedFirst, _sidePanelRealizedLast };
-            const auto target = ::Agentmaster::PlanRealizedRows(_sidePanelRowIds.size(), stride, _sidePanelCardsScroll.VerticalOffset(), _sidePanelCardsScroll.ViewportHeight(), current);
+            // The uniform offset (SIDE_PANEL.md §2r): the divider band counted out, as the pass plans.
+            ::Agentmaster::SidePanelListGeometry geometry;
+            geometry.count = _sidePanelRowIds.size();
+            geometry.stride = stride;
+            geometry.headerRow = _sidePanelHistoryHeaderRow;
+            geometry.headerHeight = kSidePanelHistoryDividerPx;
+            const double viewTop = ::Agentmaster::SidePanelUniformOffset(geometry, _sidePanelCardsScroll.VerticalOffset());
+            const auto target = ::Agentmaster::PlanRealizedRows(_sidePanelRowIds.size(), stride, viewTop, _sidePanelCardsScroll.ViewportHeight(), current);
             if (target == current)
             {
-                return; // the realized rows still cover the viewport (the common case: no XAML is touched)
+                // The realized rows still cover the viewport (the common case: no XAML is touched). The "Sess" history may
+                // still owe its next range (a slow scroll toward the end): asked here, it only queues a Low tick. Noexcept.
+                _SidePanelHistoryMaybeAppend();
+                return;
             }
         }
         catch (...)
@@ -5495,7 +6350,8 @@ namespace winrt::TerminalApp::implementation
                 return; // not the live card of this session any more — nothing of ours to paint
             }
             it->second.hovered = true;
-            SidePanelStyleCardBorder(it->second.cardBack, StateColor(it->second.model.state), id == self->_sidePanelSelectedId, /*hover*/ true);
+            // The ring in the color the card SHOWS: its state's, or the closed gray (SIDE_PANEL.md §2r).
+            SidePanelStyleCardBorder(it->second.cardBack, SidePanelCardRingColor(it->second.model), id == self->_sidePanelSelectedId, /*hover*/ true);
         });
         v.card.PointerExited([weakThis, id](const IInspectable& sender, const PointerRoutedEventArgs& e) {
             const auto self = weakThis.get();
@@ -5510,11 +6366,23 @@ namespace winrt::TerminalApp::implementation
                 return; // not the live card of this session any more
             }
             it->second.hovered = false;
-            SidePanelStyleCardBorder(it->second.cardBack, StateColor(it->second.model.state), id == self->_sidePanelSelectedId, /*hover*/ false);
+            SidePanelStyleCardBorder(it->second.cardBack, SidePanelCardRingColor(it->second.model), id == self->_sidePanelSelectedId, /*hover*/ false);
         });
-        v.card.Tapped([weakThis, id](const IInspectable&, const TappedRoutedEventArgs&) {
+        // SIDE_PANEL.md §2r: a CLOSED row's card (the "Sess" history below the open cards) has a closed session's gestures —
+        // judged at the gesture from what the card SHOWS (its model's `closed`), so a card whose session opened or closed since
+        // its last update acts on what the user sees, and the next update re-keys nothing (a session is a card in one place).
+        const auto showsClosed = [](const TerminalPage& page, const std::wstring& sid) {
+            const auto it = page._sidePanelCardViews.find(sid);
+            return it != page._sidePanelCardViews.end() && it->second.model.closed;
+        };
+        v.card.Tapped([weakThis, id, showsClosed](const IInspectable&, const TappedRoutedEventArgs&) {
             if (const auto self = weakThis.get())
             {
+                if (showsClosed(*self, id))
+                {
+                    self->_SidePanelHistoryClick(id); // noexcept: the summary peeks it, or its transcript opens
+                    return;
+                }
                 self->_SidePanelSelectSession(id, /*driveManagerLens*/ true);
                 // Agentmaster (tab-strip reveal): while the Manager page is up, a card click scrolls the
                 // session's tab into view like a board card click does — including a RE-click of the
@@ -5524,14 +6392,19 @@ namespace winrt::TerminalApp::implementation
                 self->_RevealClickedSessionTab(id);
             }
         });
-        v.card.DoubleTapped([weakThis, id](const IInspectable&, const DoubleTappedRoutedEventArgs& e) {
+        v.card.DoubleTapped([weakThis, id, showsClosed](const IInspectable&, const DoubleTappedRoutedEventArgs& e) {
             e.Handled(true);
             if (const auto self = weakThis.get())
             {
+                if (showsClosed(*self, id))
+                {
+                    self->_SidePanelHistoryOpen(id); // noexcept: resume it as a new tab here (or jump, when it opened since)
+                    return;
+                }
                 self->_ActivateClaudeSession(winrt::hstring{ id }); // jump to the tab — cross-window via the activate sinks
             }
         });
-        v.card.RightTapped([weakThis, id](const IInspectable& sender, const RightTappedRoutedEventArgs& e) {
+        v.card.RightTapped([weakThis, id, showsClosed](const IInspectable& sender, const RightTappedRoutedEventArgs& e) {
             e.Handled(true);
             const auto self = weakThis.get();
             if (!self)
@@ -5542,6 +6415,39 @@ namespace winrt::TerminalApp::implementation
             // must never cost the window (Rule #18: log, keep running).
             try
             {
+                if (showsClosed(*self, id))
+                {
+                    // A CLOSED session (SIDE_PANEL.md §2r): the closed-session menu the AI view's closed results show (Resume here
+                    // · Fork here ▸ · Open New Session Here ▸ · Show Transcript · Copy ▸), its facts read from the history's result
+                    // when it opens. A session the registry knows is selected first, so the summary shows the one the menu is about.
+                    if (self->_sessionRegistry && self->_sessionRegistry->Contains(id))
+                    {
+                        self->_SidePanelSelectSession(id, /*driveManagerLens*/ false);
+                    }
+                    auto closedMenu = self->_SidePanelMakeClosedSessionMenu(
+                        id,
+                        [weakThis, id]() {
+                            AgentSidePanelClosedFacts facts;
+                            if (const auto page = weakThis.get())
+                            {
+                                (void)page->_SidePanelHistoryFactsOf(id, facts); // noexcept; no row = empty facts (the registry decides)
+                            }
+                            return facts;
+                        },
+                        [weakThis, id]() {
+                            if (const auto page = weakThis.get())
+                            {
+                                page->_SidePanelHistoryOpen(id); // noexcept; re-reads the registry and defers itself
+                            }
+                        },
+                        L"side panel history",
+                        L"sidepanel-history");
+                    if (const auto fe = sender.try_as<UIElement>())
+                    {
+                        closedMenu.ShowAt(fe, e.GetPosition(fe));
+                    }
+                    return;
+                }
                 self->_SidePanelSelectSession(id, /*driveManagerLens*/ true); // right-click implies "about THIS one" — align the lenses first
                 if (const auto ipc = self->_agentManagerContent.get())
                 {
@@ -6451,13 +7357,25 @@ namespace winrt::TerminalApp::implementation
         {
             _SidePanelApplyCardNote(view, model, id);
         }
-        if (fresh || model.state != shown.state)
+        // A CLOSED row (SIDE_PANEL.md §2r) reads "closed" in the AI view's closed gray — its dot, its label and its ring — and
+        // the whole card is DIMMED (the user's pick): one group opacity on the card's root, so only a realized closed card pays
+        // its composition node. An open card's opacity is written back to 1 when its row stops being closed.
+        if (fresh || model.state != shown.state || model.closed != shown.closed)
         {
-            const Color stateColor = StateColor(model.state);
+            const Color stateColor = SidePanelCardRingColor(model);
             view.glyph->SetStateColor(stateColor);
-            view.stateText.Text(StateLabel(model.state));
+            view.stateText.Text(model.closed ? winrt::hstring{ L"closed" } : StateLabel(model.state));
             view.stateText.Foreground(SolidColorBrush{ stateColor });
             SidePanelStyleCardBorder(view.cardBack, stateColor, id == _sidePanelSelectedId, view.hovered);
+        }
+        if (fresh || model.closed != shown.closed)
+        {
+            view.card.Opacity(model.closed ? kSidePanelHistoryClosedOpacity : 1.0);
+        }
+        // The DIVIDER band over the first closed card ("CLOSED · 1,284"): added, rewritten or dropped as the first closed row moves.
+        if (fresh || model.header != shown.header)
+        {
+            SidePanelApplyCardHeaderBand(view, model.header);
         }
         // The state row's optional part, after the status icon and the label: [codex pill]. The timing text is the state
         // LINE's star column (after the row), not a row part.
@@ -7697,7 +8615,7 @@ namespace winrt::TerminalApp::implementation
             {
                 return; // filtered out / its row not realized — nothing to paint (a card realized later is styled by its fresh apply)
             }
-            SidePanelStyleCardBorder(it->second.cardBack, StateColor(it->second.model.state), sel, it->second.hovered);
+            SidePanelStyleCardBorder(it->second.cardBack, SidePanelCardRingColor(it->second.model), sel, it->second.hovered); // a closed card's ring is the closed gray (SIDE_PANEL.md §2r)
             SidePanelApplyCardItemStatus(it->second, sel); // Agentmaster (accessibility): "selected" follows the border
         };
         if (!prev.empty())
@@ -7945,6 +8863,11 @@ namespace winrt::TerminalApp::implementation
             _sidePanelSummaryOverlay->SetModelFamilies(_appSettings.modelFamilies);
         }
         _SidePanelScheduleRebuild(/*force*/ true); // in AI mode it is owed until the AI view closes (SIDE_PANEL.md §2h)
+        // SIDE_PANEL.md §2r: the "Sess" history's cards resolve the same settings (the tab coloring, the card order another
+        // window broadcast, the Sessions page's hidden sessions): one query on a worker (noexcept; a no-op while Sess is off).
+        // The dock may have moved: an open hover panel then hangs from a button on the other side.
+        _SidePanelHistoryRequery(/*debounce*/ false);
+        _SidePanelPlaceSessPanel(); // noexcept; a no-op while the hover panel is closed
         if (_sidePanelAiMode)
         {
             // The tab coloring rules may have changed: the result cards' bands resolve against the new mode now, not on the
@@ -9781,6 +10704,9 @@ namespace winrt::TerminalApp::implementation
             // A user's action: past the min-gap throttle. The update re-filters the cards and redraws the chips row; in AI mode
             // it is owed until the cards come back (_SidePanelScheduleRebuild's rule).
             _SidePanelScheduleRebuild(/*force*/ true);
+            // SIDE_PANEL.md §2r: "any filter i apply also applies on historical" — the closed sessions below the cards are judged
+            // by the same record, on a worker (one coalesced query; a no-op while "Sess" is off). Noexcept.
+            _SidePanelHistoryRequery(/*debounce*/ false);
             _SidePanelRefreshFilterPanel(); // an open panel's checks and counts follow (noexcept)
         }
         catch (...)
@@ -10020,6 +10946,59 @@ namespace winrt::TerminalApp::implementation
                     if (::Agentmaster::SidePanelActiveWithin(facts.lastActivityMs, now, ::Agentmaster::kSidePanelActiveChoices[i].minutes))
                     {
                         ++census.active[i + 1];
+                    }
+                }
+            }
+        }
+        // SIDE_PANEL.md §2r: with "Sess" on, the CLOSED sessions below the cards are counted too (the user's "any filter i apply
+        // also applies on historical"): every closed session the latest history query's TEXT passed — judged by the same matcher,
+        // so each count promises exactly the cards a pick would list, open and closed. Only a result of THIS text and these
+        // scopes counts (a query on its way leaves the counts to the open cards until it lands). A closed session has no state
+        // (no By State count), is never unread and never pinned; its tags, star, draft and activity count like an open card's.
+        if (_sidePanelHistoryOn && _sidePanelHistory && _sidePanelHistory->result && _sidePanelHistory->result->key == _SidePanelHistoryQueryKey())
+        {
+            const auto history = _sidePanelHistory->result; // kept alive for the loop (a query landing meanwhile cannot run here: one thread)
+            census.inScope += history->inScope; // every closed session counts in "of M", the ones the text hides too
+            const bool folderKeys = !_sidePanelFilters.folders.empty();
+            for (const auto& row : history->candidates)
+            {
+                const bool inFamily = !_sidePanelFilters.forkFamilyOf.empty() && _sidePanelForkFamilyIds.count(::Agentmaster::SidePanelFoldId(row.id)) != 0;
+                const auto facts = ::Agentmaster::SidePanelHistoryFactsOf(row, folderKeys, inFamily);
+                const uint32_t passed = matcher.Passed(facts, /*textOk*/ true);
+                if (passed == ::Agentmaster::kSidePanelAllFacets)
+                {
+                    ++census.listed;
+                }
+                if (::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Tag))
+                {
+                    if (row.tags.empty())
+                    {
+                        ++census.untagged;
+                    }
+                    else
+                    {
+                        for (const auto& tag : row.tags)
+                        {
+                            auto& entry = tagCounts[::Agentmaster::FoldTagName(tag)];
+                            if (entry.first.empty())
+                            {
+                                entry.first = tag;
+                            }
+                            ++entry.second;
+                        }
+                    }
+                }
+                census.draft += (facts.draft && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Draft)) ? 1u : 0u;
+                census.favorite += (facts.favorite && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Favorite)) ? 1u : 0u;
+                if (::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Active))
+                {
+                    ++census.active[0]; // "Any time"
+                    for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelActiveChoices); ++i)
+                    {
+                        if (::Agentmaster::SidePanelActiveWithin(facts.lastActivityMs, now, ::Agentmaster::kSidePanelActiveChoices[i].minutes))
+                        {
+                            ++census.active[i + 1];
+                        }
                     }
                 }
             }
@@ -13217,7 +14196,8 @@ namespace winrt::TerminalApp::implementation
         // The old count line's words, unchanged — "2 sessions in this window", "1 of 3 sessions across all windows" — as the
         // filter box's ItemStatus: a screen reader still hears how many cards the box's filtering left, and the e2e driver
         // reads the scope from them (count_line). Change-gated inside AgentSetItemStatus.
-        const std::wstring where = SidePanelScopeWords(_sidePanelGlobal);
+        // With "Sess" on (SIDE_PANEL.md §2r) the counts include the closed sessions, and the words say so.
+        const std::wstring where = std::wstring{ SidePanelScopeWords(_sidePanelGlobal) } + (_sidePanelHistoryOn ? L", closed ones included" : L"");
         // Does anything in the row APPLY — a menu filter that is on, or the typed text? A paused row, and one whose every
         // chip is switched off, lists every session of the scope (SIDE_PANEL.md §2l "Pause filter, Resume filter and a
         // chip's click"): the count words then read like an unfiltered list's, and the link reads "Resume filter".
@@ -13900,6 +14880,9 @@ namespace winrt::TerminalApp::implementation
                 // edits, the sort, a settings Save) runs now, and an owed ⌖ reveal is paid on the list the user sees.
                 _SidePanelRebuildCards();
                 _SidePanelQueueReveal();
+                // SIDE_PANEL.md §2r: the "Sess" history's owed query (a filter or a session that closed while the AI view covered the
+                // list) and the box's text, which filters again: one query on a worker (a no-op while Sess is off). noexcept.
+                _SidePanelHistoryRequery(/*debounce*/ false);
                 // Leaving the AI view is "not using the search": the caret may stay in the box (now a filter), so no LostFocus
                 // would arm the park — arm it here (a request running, or a Sessions page showing the search, keeps it).
                 _SidePanelAiArmPark(L"the AI view closed");
@@ -15509,11 +16492,893 @@ namespace winrt::TerminalApp::implementation
 
     MenuFlyout TerminalPage::_SidePanelAiMakeClosedResultMenu(const std::wstring& id)
     {
+        // The closed-session menu is SHARED with the "Sess" history's closed cards (SIDE_PANEL.md §2r,
+        // _SidePanelMakeClosedSessionMenu); this surface hands it the AI view's own record of the session — read when the menu
+        // opens — and its own double-click for "Resume here". Every function holds the page only weakly (the menu owns them).
+        const auto weakThis = get_weak();
+        return _SidePanelMakeClosedSessionMenu(
+            id,
+            [weakThis, id]() {
+                AgentSidePanelClosedFacts facts;
+                if (const auto self = weakThis.get())
+                {
+                    if (const auto it = self->_sidePanelAiResultViews.find(id); it != self->_sidePanelAiResultViews.end())
+                    {
+                        facts.dir = it->second.dir;
+                        facts.title = it->second.title;
+                        facts.hasMessages = it->second.hasMessages;
+                        facts.known = it->second.known;
+                    }
+                }
+                return facts;
+            },
+            [weakThis, id]() {
+                if (const auto self = weakThis.get())
+                {
+                    self->_SidePanelAiOpenResult(id); // re-reads the registry and defers itself
+                }
+            },
+            L"side panel AI search",
+            L"sidepanel-ai");
+    }
+
+    // ======================================================================================
+    // SIDE_PANEL.md §2r — the "Sess" toggle: the closed sessions below the open cards
+    // ======================================================================================
+    // WHAT (the user's request of 2026-11-23): "To the right to Sum, add Sess for Session. This will enable mode that also shows
+    // searches tabs that are closed in this panel and so any filter i apply also applies on historical. and the side menu cards
+    // list will be virtualized and as I scroll we scroll ahead of time (asyncly) and insert a range. The idea is make the
+    // sidemenu become the sessions page just by searching." Their picks the same day (design-ask): "Below, closed only";
+    // "Names, folders, branches, ids" with "When Sess is hovered, show a modal" ("Count, then scopes"); "Grows as you scroll";
+    // "Dimmed".
+    // HOW: a query (_SidePanelHistoryStartQuery) captures the window's filter record, typed text, scopes and card order and
+    // hands them to a worker, which reads the session index (every transcript on disk, SharedSessionCatalogKeeper) and the
+    // registry's archived records and builds the listed closed sessions with their card models (SidePanelBuildHistoryResult).
+    // The list update (_SidePanelRebuildCards) appends the result's first `loaded` rows below the open cards — the first one
+    // wearing the divider band — and the virtual list realizes cards for the rows near the viewport as always. When the
+    // realized rows come within a screen of the last loaded row, a Low-priority tick appends the next range
+    // (_SidePanelHistoryMaybeAppend). With the content scopes on, a background search reads the transcripts in ranges and every
+    // range's hits re-query the history (the found sessions join below the others, tier 1).
+
+    void TerminalPage::_SidePanelToggleHistory() noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelHistory)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            _sidePanelHistoryOn = !_sidePanelHistoryOn;
+            ::Agentmaster::LogNav(_sidePanelHistoryOn ? L"sidepanel sess -> on (closed sessions below the open cards)" : L"sidepanel sess -> off");
+            _SidePanelUpdateSessButton();
+            // Either way the old result goes: turned on, it was computed for another moment (the list reads "Reading the closed
+            // sessions…" until the new one lands); turned off, nothing may stay below the cards. A content search still running is
+            // cancelled (its worker sees the generation move and stops before its next range).
+            st.result.reset();
+            st.mergedResult = nullptr;
+            st.loaded = 0;
+            st.appendQueued = false;
+            st.liveSig = 0;
+            st.contentGen->fetch_add(1);
+            st.contentKey.clear();
+            st.contentIds.clear();
+            st.contentRunning = false;
+            st.awaitingFirst = _sidePanelHistoryOn;
+            // The list first (the user sees the click land), then the query, then the hover panel's words.
+            _SidePanelScheduleRebuild(/*force*/ true);
+            if (_sidePanelHistoryOn)
+            {
+                _SidePanelHistoryRequery(/*debounce*/ false);
+            }
+            _SidePanelRefreshSessPanel();
+            _SidePanelRefreshFilterPanel(); // an open funnel's counts gain (or lose) the closed sessions
+        }
+        catch (...)
+        {
+            // The toggle's state stands (the member flipped first); the next periodic tick rebuilds the list. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleHistory");
+            _sidePanelDirty = true;
+        }
+        // Persisted like "Sum": this window's record (its autosave) and the new-window default (a freshest-disk RMW). Last, and
+        // each contained: a save that fails never undoes the click.
+        try
+        {
+            _ScheduleWindowRecordSave();
+            _SidePanelPersistDefaults(/*width*/ false, /*split*/ false, /*collapsed*/ false, /*summaryHidden*/ false, /*aiMode*/ false, /*history*/ true);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleHistory: persist");
+        }
+    }
+
+    void TerminalPage::_SidePanelUpdateSessButton() noexcept
+    {
+        if (!_sidePanelSessBtn)
+        {
+            return;
+        }
+        try
+        {
+            _sidePanelSessBtn.IsChecked(_sidePanelHistoryOn);
+            AgentSetItemStatus(_sidePanelSessBtn, _sidePanelHistoryOn ? L"on" : L"off"); // the e2e driver and a screen reader read the state in words
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelUpdateSessButton"); // the button shows the self-flip until the next pin
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryRequery(bool debounce) noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelHistory || !_sidePanelHistoryOn)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        if (_sidePanelCollapsed || _sidePanelAiMode)
+        {
+            st.queryOwed = true; // no list on screen: the expand / the AI-off path runs it (the periodic belt is the backstop)
+            return;
+        }
+        try
+        {
+            if (debounce)
+            {
+                // Typing: one query per pause. The timer is created on first use; its tick stops it through the sender (so a
+                // page that died meanwhile leaves no running timer) and reaches the page only through a weak reference.
+                if (!st.debounce)
+                {
+                    st.debounce = DispatcherTimer{};
+                    st.debounce.Interval(std::chrono::milliseconds{ kSidePanelHistoryDebounceMs });
+                    st.debounce.Tick([weak = get_weak()](const IInspectable& sender, const IInspectable&) {
+                        try
+                        {
+                            if (const auto timer = sender.try_as<DispatcherTimer>())
+                            {
+                                timer.Stop(); // one-shot
+                            }
+                        }
+                        catch (...)
+                        {
+                            ::Agentmaster::AgentLogCaughtException(L"side panel history: stop the debounce timer"); // the query below still runs once
+                        }
+                        if (const auto page = weak.get())
+                        {
+                            page->_SidePanelHistoryStartQuery(); // noexcept
+                        }
+                    });
+                }
+                st.debounce.Stop();
+                st.debounce.Start();
+                return;
+            }
+            if (st.queryTickQueued)
+            {
+                return; // a tick is on its way: it reads every input afresh, so this request is folded into it
+            }
+            st.queryTickQueued = true;
+            Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [weak = get_weak()]() {
+                const auto page = weak.get();
+                if (!page || !page->_sidePanelHistory)
+                {
+                    return;
+                }
+                page->_sidePanelHistory->queryTickQueued = false; // re-armed BEFORE the start, so no outcome can leave the latch shut
+                page->_SidePanelHistoryStartQuery(); // noexcept
+            });
+        }
+        catch (...)
+        {
+            // A refused dispatcher or timer: the query stays owed and the periodic belt runs it. Recorded (Rule #18).
+            st.queryTickQueued = false;
+            st.queryOwed = true;
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryRequery");
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryStartQuery() noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelHistory || !_sidePanelHistoryOn || !_sessionRegistry)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        if (_sidePanelCollapsed || _sidePanelAiMode)
+        {
+            st.queryOwed = true;
+            return;
+        }
+        try
+        {
+            auto in = std::make_shared<AgentSidePanelHistoryQueryInputs>();
+            in->key = _SidePanelHistoryQueryKey();
+            // The text AS IT APPLIES: a paused row or a switched-off text chip constrains nothing (SIDE_PANEL.md §2l), here too.
+            const auto terms = ::Agentmaster::ParseSessionQuery(_sidePanelSearchText);
+            in->text = ::Agentmaster::SidePanelTextInEffect(_sidePanelFilters, !terms.empty(), _sidePanelFilterTextOff) ? _sidePanelSearchText : std::wstring{};
+            in->scopes = _sidePanelHistoryScopes & ::Agentmaster::kSidePanelHistoryAllScopes;
+            in->filters = _sidePanelFilters;
+            in->nowMs = NowMs();
+            in->order = _appSettings.boardSort;
+            in->colorMode = _appSettings.tabColorMode;
+            for (const auto& hidden : _appSettings.hiddenSessionIds)
+            {
+                in->hidden.insert(::Agentmaster::SidePanelFoldId(hidden));
+            }
+            if (::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::ForkFamily))
+            {
+                // The family the open cards are filtered by, brought up to date for this record's anchor (the list's own cache).
+                _SidePanelSyncFactCaches();
+                in->forkFamilyApplies = true;
+                in->forkFamily = _sidePanelForkFamilyIds;
+            }
+            if (st.contentKey == in->key)
+            {
+                in->contentIds = st.contentIds; // the content search's hits for this text so far (tier 1)
+            }
+            in->pendingArgb = SidePanelPackArgb(PendingDotsColorFor(kSidePanelCardBodyColor, _appSettings.pendingDotsLightColor, _appSettings.pendingDotsDarkColor));
+            in->animationsEnabled = AgentAnimationsEnabled();
+            in->registry = _sessionRegistry;
+            // What the list's rows depend on beyond the text: a result for the same list keeps the rows already loaded.
+            in->listKey = in->key + L'\x1D' + ::Agentmaster::json::Dump(::Agentmaster::SidePanelFiltersToJson(::Agentmaster::SidePanelFiltersInEffect(_sidePanelFilters))) +
+                          L'\x1D' + std::wstring{ ::Agentmaster::ToString(in->order) };
+            // The epochs BEFORE the worker reads the stores (the SessionStore.h reader contract): a write landing meanwhile
+            // leaves the older epoch here, so the belt queries once more — a list refreshed once too often, never kept stale.
+            st.tagsEpoch = ::Agentmaster::SessionTagsEpoch();
+            st.notesEpoch = ::Agentmaster::SessionNotesEpoch();
+            st.factsEpoch = ::Agentmaster::SessionFactsEpoch();
+            // The session index refreshes only when asked, and a refresh copies the whole index (tens of MB): asked at most
+            // once a minute from here. A session closed meanwhile is in the registry's archived records, which every query reads.
+            const uint64_t now = ::GetTickCount64();
+            if (st.lastEnsureTick == 0 || now - st.lastEnsureTick >= kSidePanelHistoryIndexEnsureGapMs)
+            {
+                st.lastEnsureTick = now;
+                if (const auto keeper = ::Agentmaster::SharedSessionCatalogKeeper())
+                {
+                    keeper->Ensure(0); // returns at once; 0 = every session on this computer
+                }
+            }
+            in->gen = ++st.gen;
+            st.queryRunning = true;
+            st.queryOwed = false;
+            st.nextRefreshTick = now + kSidePanelHistoryRefreshMs;
+            _SidePanelHistoryQueryAsync(std::move(in));
+        }
+        catch (...)
+        {
+            // Nothing was handed to a worker: the query stays owed (the periodic belt starts it). Recorded (Rule #18).
+            st.queryOwed = true;
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryStartQuery");
+        }
+    }
+
+    winrt::fire_and_forget TerminalPage::_SidePanelHistoryQueryAsync(std::shared_ptr<AgentSidePanelHistoryQueryInputs> inputs)
+    {
+        // ⚠ Only a WEAK page reference crosses the pool hop: a strong one dropped last on the pool thread would run the whole
+        // page teardown there (the fire_and_forget rule, CLAUDE.md "Engine, threads and data"). The dispatcher is agile.
+        const auto weakThis = get_weak();
+        const auto dispatcher = Dispatcher();
+        const uint64_t gen = inputs ? inputs->gen : 0;
+        std::shared_ptr<AgentSidePanelHistoryResult> result;
+        try
+        {
+            co_await winrt::resume_background();
+            if (inputs)
+            {
+                const uint64_t started = ::GetTickCount64();
+                result = std::make_shared<AgentSidePanelHistoryResult>();
+                SidePanelBuildHistoryResult(*inputs, *result);
+                const uint64_t took = ::GetTickCount64() - started;
+                // One line for a window's first query and for a slow one (the rest would fill hooks.log at typing speed): the
+                // query's cost is the feature's one performance risk, and the line names its size.
+                if (gen == 1 || took >= 250)
+                {
+                    ::Agentmaster::AppendStateLog(L"hooks.log",
+                                                  L"[sidepanel] history query #" + std::to_wstring(gen) + L": " + std::to_wstring(result->order.size()) +
+                                                      L" listed of " + std::to_wstring(result->candidates.size()) + L" matched, " + std::to_wstring(result->inScope) +
+                                                      L" closed in all (index " + (result->catalogReady ? std::to_wstring(result->catalogSessions) : std::wstring{ L"not read yet" }) +
+                                                      L") in " + std::to_wstring(took) + L" ms\n");
+                }
+            }
+        }
+        catch (...)
+        {
+            // The result is dropped; the UI half below marks the query owed so the belt runs it again. Recorded (Rule #18).
+            result.reset();
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryQueryAsync: build");
+        }
+        try
+        {
+            co_await wil::resume_foreground(dispatcher);
+            const auto self = weakThis.get();
+            if (!self || !self->_sidePanelHistory)
+            {
+                co_return; // the window closed while the worker ran
+            }
+            auto& st = *self->_sidePanelHistory;
+            if (st.gen != gen)
+            {
+                co_return; // a newer query started meanwhile: its result is the one that counts
+            }
+            st.queryRunning = false;
+            if (!result || !self->_sidePanelHistoryOn)
+            {
+                st.queryOwed = st.queryOwed || (!result && self->_sidePanelHistoryOn);
+                co_return;
+            }
+            self->_SidePanelHistoryApplyResult(std::move(result)); // noexcept
+        }
+        catch (...)
+        {
+            // A fire_and_forget must never let an exception escape (winrt::terminate). Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryQueryAsync: apply");
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryApplyResult(std::shared_ptr<const AgentSidePanelHistoryResult> result) noexcept
+    {
+        if (!_sidePanelHistory || !result)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            // How many rows the list holds: the rows already loaded while the list is the same one (a refresh, a newer index, a
+            // session that closed — the list must not shrink under the user's scroll), else the first range again (a new text,
+            // filter or order is a new list, read from its top).
+            const bool sameList = st.result && st.result->listKey == result->listKey;
+            const size_t total = result->order.size();
+            st.loaded = (std::min)(total, (std::max)(::Agentmaster::kSidePanelHistoryFirstRange, sameList ? st.loaded : size_t{ 0 }));
+            st.catalogBuiltMs = result->catalogBuiltMs;
+            st.catalogSize = result->catalogSessions;
+            st.result = std::move(result);
+            st.mergedResult = nullptr; // the next list update copies the new rows (a freed result's address may come back for a later one)
+            st.awaitingFirst = false;
+            _SidePanelHistoryMaybeStartContentSearch(); // noexcept: a new text with a content scope starts its search
+            _SidePanelRebuildCards(); // never throws: merges the rows below the open cards
+            _SidePanelRefreshSessPanel(); // noexcept: the count
+            _SidePanelRefreshFilterPanel(); // noexcept: an open funnel's counts include the closed sessions
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryApplyResult");
+            _sidePanelDirty = true;
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryMaybeStartContentSearch() noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            const std::wstring key = _SidePanelHistoryQueryKey();
+            const auto terms = ::Agentmaster::ParseSessionQuery(_sidePanelSearchText);
+            const bool textApplies = ::Agentmaster::SidePanelTextInEffect(_sidePanelFilters, !terms.empty(), _sidePanelFilterTextOff);
+            // The content phases need a plain term: a GUID alone is an identity, answered by the names (SessionSearch.h).
+            const bool plainTerm = std::any_of(terms.begin(), terms.end(), [](const ::Agentmaster::SearchTerm& t) { return !t.isGuid; });
+            const bool wanted = _sidePanelHistoryOn && ::Agentmaster::SidePanelHistoryWantsContent(_sidePanelHistoryScopes) && textApplies && plainTerm;
+            if (!wanted)
+            {
+                if (!st.contentKey.empty() || st.contentRunning)
+                {
+                    st.contentGen->fetch_add(1); // a running search stops before its next range
+                    st.contentKey.clear();
+                    st.contentIds.clear();
+                    st.contentRunning = false;
+                }
+                return;
+            }
+            if (st.contentKey == key)
+            {
+                return; // this text was searched already, or its search runs
+            }
+            std::shared_ptr<const ::Agentmaster::SessionCatalog> catalog;
+            if (const auto keeper = ::Agentmaster::SharedSessionCatalogKeeper())
+            {
+                catalog = keeper->Current();
+            }
+            if (!catalog || catalog->entries.empty())
+            {
+                return; // nothing to read yet: the query that follows a newer index asks again (the key stays unsearched)
+            }
+            std::vector<::Agentmaster::TranscriptRef> refs;
+            refs.reserve(catalog->entries.size());
+            for (const auto& e : catalog->entries) // newest transcript first: the recent conversations are read first
+            {
+                if (e.sessionId.empty() || e.path.empty())
+                {
+                    continue;
+                }
+                ::Agentmaster::TranscriptRef r;
+                r.sessionId = e.sessionId;
+                r.path = e.path;
+                r.sizeBytes = e.sizeBytes;
+                r.mtimeMs = e.mtimeMs;
+                r.birthMs = e.birthMs;
+                refs.push_back(std::move(r));
+            }
+            const uint64_t generation = st.contentGen->fetch_add(1) + 1; // also cancels an older search
+            st.contentKey = key;
+            st.contentIds.clear();
+            st.contentRunning = true;
+            ::Agentmaster::LogNav(L"sidepanel sess content search -> " + std::to_wstring(refs.size()) + L" transcripts (scopes: " +
+                                  ::Agentmaster::SidePanelHistoryScopeTokens(_sidePanelHistoryScopes) + L")");
+            _SidePanelHistoryContentSearchAsync(generation, key, textApplies ? _sidePanelSearchText : std::wstring{}, _sidePanelHistoryScopes, std::move(refs));
+        }
+        catch (...)
+        {
+            // No search started: the next query (a keystroke, the minute's refresh) asks again. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryMaybeStartContentSearch");
+        }
+    }
+
+    winrt::fire_and_forget TerminalPage::_SidePanelHistoryContentSearchAsync(uint64_t generation, std::wstring key, std::wstring text, uint32_t scopes, std::vector<::Agentmaster::TranscriptRef> refs)
+    {
+        const auto weakThis = get_weak(); // ⚠ weak only across the hops (the fire_and_forget rule)
+        const auto dispatcher = Dispatcher();
+        const std::shared_ptr<std::atomic<uint64_t>> counter = _sidePanelHistory ? _sidePanelHistory->contentGen : nullptr;
+        if (!counter)
+        {
+            co_return;
+        }
+        // Cancelled = a newer search (or Sess off, or the window's teardown) moved the shared generation. Polled by the
+        // transcript reader between files and every megabyte inside one (SearchTranscriptsSlow's contract).
+        const auto cancelled = [counter, generation]() { return counter->load() != generation; };
+        ::Agentmaster::SessionQuery q;
+        q.text = text;
+        q.scopeTitle = false; // the names are the query's own business (SidePanelHistoryTermHitsNames)
+        q.scopeUser = (scopes & ::Agentmaster::kSidePanelHistoryScopePrompts) != 0;
+        q.scopeAgent = (scopes & ::Agentmaster::kSidePanelHistoryScopeReplies) != 0;
+        q.fuzzy = (scopes & ::Agentmaster::kSidePanelHistoryScopeFuzzy) != 0;
+        try
+        {
+            size_t next = 0;
+            // Step 0: history.jsonl (the 👤 accelerator: every typed prompt of every session in one file — fast). Steps 1..n: the
+            // transcripts, kSidePanelHistoryContentRange at a time. Each step's hits go to the UI thread before the next step
+            // starts, so the sessions found land in the list while the search goes on ("matches added as found").
+            for (size_t step = 0;; ++step)
+            {
+                std::vector<std::wstring> found;
+                co_await winrt::resume_background();
+                if (cancelled())
+                {
+                    co_return;
+                }
+                if (step == 0)
+                {
+                    if (q.scopeUser)
+                    {
+                        for (auto& [sid, hit] : ::Agentmaster::SearchHistoryPrompts(SidePanelClaudeHistoryPath(), q, 0))
+                        {
+                            found.push_back(sid);
+                        }
+                    }
+                }
+                else
+                {
+                    const size_t end = (std::min)(refs.size(), next + kSidePanelHistoryContentRange);
+                    const std::vector<::Agentmaster::TranscriptRef> range(refs.begin() + static_cast<std::ptrdiff_t>(next), refs.begin() + static_cast<std::ptrdiff_t>(end));
+                    for (auto& hit : ::Agentmaster::SearchTranscriptsSlow(range, q, 0, cancelled))
+                    {
+                        found.push_back(std::move(hit.sessionId));
+                    }
+                    next = end;
+                }
+                const bool done = step > 0 ? next >= refs.size() : refs.empty();
+                co_await wil::resume_foreground(dispatcher);
+                {
+                    const auto self = weakThis.get(); // a strong reference on the UI thread only, dropped at this block's end
+                    if (!self || cancelled())
+                    {
+                        co_return;
+                    }
+                    self->_SidePanelHistoryContentHits(generation, key, std::move(found), done); // noexcept
+                }
+                if (done)
+                {
+                    co_return;
+                }
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryContentSearchAsync");
+            // The search stopped: its "running" flag must not stay on. Told on the page's own thread (best effort; a closing
+            // window has nobody to tell).
+            try
+            {
+                dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [weakThis, generation, key]() {
+                    if (const auto self = weakThis.get())
+                    {
+                        self->_SidePanelHistoryContentHits(generation, key, {}, /*done*/ true);
+                    }
+                });
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryContentSearchAsync: report the stop");
+            }
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryContentHits(uint64_t generation, const std::wstring& key, std::vector<std::wstring> ids, bool done) noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            if (st.contentGen->load() != generation || st.contentKey != key)
+            {
+                return; // a newer text (or Sess off) took over: these hits are for nobody
+            }
+            size_t added = 0;
+            for (auto& id : ids)
+            {
+                added += st.contentIds.insert(std::move(id)).second ? 1u : 0u;
+            }
+            if (done)
+            {
+                st.contentRunning = false;
+                ::Agentmaster::LogNav(L"sidepanel sess content search done (" + std::to_wstring(st.contentIds.size()) + L" sessions matched)");
+            }
+            if (added > 0)
+            {
+                _SidePanelHistoryRequery(/*debounce*/ false); // the found sessions join the list (tier 1); the open cards follow too
+            }
+            else if (done)
+            {
+                _SidePanelScheduleRebuild(/*force*/ false); // the footer's "Searching…" goes (its spacer height with it)
+            }
+            _SidePanelRefreshSessPanel(); // noexcept: "N found so far"
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryContentHits");
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryMaybeAppend() noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelHistory || !_sidePanelHistoryOn || _sidePanelCollapsed || _sidePanelAiMode)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            if (!st.result || st.appendQueued || st.loaded >= st.result->order.size())
+            {
+                return;
+            }
+            // Is the next range due? (SidePanelHistoryNextLoaded: the realized rows within one viewport of the last loaded row.)
+            const auto due = [this]() -> size_t {
+                const auto& s = *_sidePanelHistory;
+                const double stride = _sidePanelCardStride > 0.0 ? _sidePanelCardStride : kSidePanelCardDefaultStride;
+                const double viewHeight = (_sidePanelCardsScroll && _sidePanelCardsScroll.ViewportHeight() > 0.0) ? _sidePanelCardsScroll.ViewportHeight() : ::Agentmaster::kVirtualRowsFallbackViewportDip;
+                const size_t viewportRows = (std::max)(size_t{ 1 }, static_cast<size_t>(std::ceil(viewHeight / stride)));
+                return ::Agentmaster::SidePanelHistoryNextLoaded(s.loaded, s.result->order.size(), _sidePanelOpenRowCount, _sidePanelRealizedLast, viewportRows);
+            };
+            if (due() <= st.loaded)
+            {
+                return;
+            }
+            // ASYNC, ahead of the user (their "scroll ahead of time (asyncly) and insert a range"): one Low-priority tick, after
+            // the scroll's own layout and input. The rule is judged again there: the viewport may have moved on.
+            st.appendQueued = true;
+            Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [weakThis = get_weak()]() {
+                const auto self = weakThis.get();
+                if (!self || !self->_sidePanelHistory)
+                {
+                    return;
+                }
+                auto& s = *self->_sidePanelHistory;
+                s.appendQueued = false;
+                if (!self->_sidePanelHistoryOn || !s.result || self->_sidePanelCollapsed || self->_sidePanelAiMode)
+                {
+                    return;
+                }
+                try
+                {
+                    const double stride = self->_sidePanelCardStride > 0.0 ? self->_sidePanelCardStride : kSidePanelCardDefaultStride;
+                    const double viewHeight = (self->_sidePanelCardsScroll && self->_sidePanelCardsScroll.ViewportHeight() > 0.0) ? self->_sidePanelCardsScroll.ViewportHeight() : ::Agentmaster::kVirtualRowsFallbackViewportDip;
+                    const size_t viewportRows = (std::max)(size_t{ 1 }, static_cast<size_t>(std::ceil(viewHeight / stride)));
+                    const size_t next = ::Agentmaster::SidePanelHistoryNextLoaded(s.loaded, s.result->order.size(), self->_sidePanelOpenRowCount, self->_sidePanelRealizedLast, viewportRows);
+                    if (next <= s.loaded)
+                    {
+                        return;
+                    }
+                    s.loaded = next;
+                    // The list update appends the range below the rows it holds (a spacer grows at the END: nothing above moves,
+                    // a scroll in flight keeps its place) and realizes the new rows near the viewport. Its own realize pass asks
+                    // this again, so a thumb dragged to the end brings the next range after this one, a tick at a time.
+                    self->_SidePanelRebuildCards(); // never throws
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"side panel history: append a range");
+                }
+            });
+        }
+        catch (...)
+        {
+            // The next scroll or update asks again. Recorded (Rule #18).
+            st.appendQueued = false;
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryMaybeAppend");
+        }
+    }
+
+    double TerminalPage::_SidePanelHistoryUpdateFooter() noexcept
+    {
+        if (!_sidePanelCardsFooter)
+        {
+            return 0.0;
+        }
+        try
+        {
+            std::wstring text;
+            if (_sidePanelHistoryOn && _sidePanelHistory)
+            {
+                const auto& st = *_sidePanelHistory;
+                const bool querying = st.awaitingFirst || (st.queryRunning && !st.result);
+                const size_t total = st.result ? st.result->order.size() : 0;
+                text = ::Agentmaster::SidePanelHistoryFooterText(querying, st.loaded, total);
+                if (text.empty() && st.contentRunning)
+                {
+                    text = L"Searching the conversations\x2026 (" + ::Agentmaster::SidePanelHistoryCountText(st.contentIds.size()) + L" found so far)";
+                }
+            }
+            const bool show = !text.empty();
+            if (show && std::wstring_view{ _sidePanelCardsFooter.Text() } != text)
+            {
+                _sidePanelCardsFooter.Text(winrt::hstring{ text });
+            }
+            const auto visibility = show ? Visibility::Visible : Visibility::Collapsed;
+            if (_sidePanelCardsFooter.Visibility() != visibility)
+            {
+                _sidePanelCardsFooter.Visibility(visibility);
+            }
+            return show ? kSidePanelHistoryFooterPx : 0.0;
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryUpdateFooter"); // the line keeps its last words
+            return 0.0;
+        }
+    }
+
+    std::wstring TerminalPage::_SidePanelHistoryQueryKey() const
+    {
+        std::wstring key;
+        const auto terms = ::Agentmaster::ParseSessionQuery(_sidePanelSearchText);
+        if (::Agentmaster::SidePanelTextInEffect(_sidePanelFilters, !terms.empty(), _sidePanelFilterTextOff))
+        {
+            // The PARSED terms, not the raw text: "proxmox" and "proxmox " are one query.
+            for (const auto& t : terms)
+            {
+                key += t.isGuid ? L'#' : (t.exact ? L'"' : L'=');
+                key += t.textLower;
+                key += L'\x1E';
+            }
+        }
+        key += L'\x1F';
+        key += std::to_wstring(_sidePanelHistoryScopes & ::Agentmaster::kSidePanelHistoryAllScopes);
+        return key;
+    }
+
+    bool TerminalPage::_SidePanelHistoryOpenTextExtra(const std::wstring& id, const std::wstring& key) const noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return false;
+        }
+        const auto& st = *_sidePanelHistory;
+        if (st.result && st.result->key == key && st.result->openExtraIds.count(id) != 0)
+        {
+            return true; // its touched paths matched (judged by the query)
+        }
+        return st.contentKey == key && st.contentIds.count(id) != 0; // its conversation matched (the content search)
+    }
+
+    void TerminalPage::_SidePanelHistoryPeriodic() noexcept
+    {
+        if (!_sidePanelBuilt || !_sidePanelHistory || !_sidePanelHistoryOn || _sidePanelCollapsed || _sidePanelAiMode)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        if (st.queryRunning || st.queryTickQueued)
+        {
+            return; // a query is on its way: it reads every input afresh
+        }
+        try
+        {
+            bool due = st.queryOwed;
+            if (!due && st.result)
+            {
+                // A newer session index (its stepped build reached older sessions, or a refresh read new ones): one Current()
+                // per tick — a pointer load.
+                std::shared_ptr<const ::Agentmaster::SessionCatalog> catalog;
+                if (const auto keeper = ::Agentmaster::SharedSessionCatalogKeeper())
+                {
+                    catalog = keeper->Current();
+                }
+                const int64_t built = catalog ? catalog->gatheredUnixMs : 0;
+                const size_t size = catalog ? catalog->entries.size() : 0;
+                due = built != st.catalogBuiltMs || size != st.catalogSize;
+            }
+            // A tag, a note, a favorite or a stored title changed anywhere in this process (three atomic loads), or the minute
+            // the "ago" texts of the closed cards are refreshed in.
+            due = due || ::Agentmaster::SessionTagsEpoch() != st.tagsEpoch || ::Agentmaster::SessionNotesEpoch() != st.notesEpoch ||
+                  ::Agentmaster::SessionFactsEpoch() != st.factsEpoch || ::GetTickCount64() >= st.nextRefreshTick;
+            if (due)
+            {
+                _SidePanelHistoryRequery(/*debounce*/ false); // noexcept
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryPeriodic"); // the next tick asks again
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryShutdown() noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        st.contentGen->fetch_add(1); // a content search still running stops before its next range
+        // The two timers are UI-affine: a teardown off the UI thread throws RPC_E_WRONG_THREAD here, which is caught. Unstopped
+        // they would be harmless too (each tick stops itself through the sender and reaches the page only weakly).
+        for (auto* timer : { &st.debounce, &st.hoverTimer })
+        {
+            if (*timer)
+            {
+                try
+                {
+                    timer->Stop();
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryShutdown: stop a timer");
+                }
+            }
+        }
+    }
+
+    bool TerminalPage::_SidePanelHistoryFactsOf(const std::wstring& id, AgentSidePanelClosedFacts& out) const noexcept
+    {
+        try
+        {
+            if (!_sidePanelHistory || !_sidePanelHistory->result)
+            {
+                return false;
+            }
+            const auto& res = *_sidePanelHistory->result;
+            const auto it = res.indexById.find(id);
+            if (it == res.indexById.end() || it->second >= res.candidates.size())
+            {
+                return false;
+            }
+            const auto& row = res.candidates[it->second];
+            out.dir = row.dir;
+            out.title = row.title;
+            out.hasMessages = row.hasMessages;
+            out.known = row.known;
+            return true;
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryFactsOf"); // the gesture reads the registry alone
+            return false;
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryClick(const std::wstring& id) noexcept
+    {
+        try
+        {
+            // The registry is asked NOW: the session may have been resumed (or closed in another window) since its card was drawn.
+            const auto lean = _sessionRegistry ? _sessionRegistry->GetForCards(id) : std::nullopt;
+            if (lean)
+            {
+                // Like a session card's click: the summary area peeks it until a click into the terminal ends the peek. Only a
+                // session that is OPEN now drives the Manager lens and reveals its tab (a closed one has no card on the board).
+                const bool open = lean->live;
+                _SidePanelSelectSession(id, /*driveManagerLens*/ open);
+                if (open)
+                {
+                    _RevealClickedSessionTab(id);
+                }
+                return;
+            }
+            // Never opened in Agentmaster: no summary record exists, so the click opens its transcript in the reading view — on a
+            // clean tick (an overlay over the window must not be built inside a pointer handler).
+            Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis = get_weak(), id]() {
+                if (const auto self = weakThis.get())
+                {
+                    self->_ShowTranscriptOverlayForSession(id, L"side panel history"); // never throws
+                }
+            });
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryClick");
+        }
+    }
+
+    void TerminalPage::_SidePanelHistoryOpen(const std::wstring& id) noexcept
+    {
+        try
+        {
+            // On a clean tick: a resume opens a tab, and nothing may change the tree inside the pointer handler (or the menu click)
+            // that asked for it.
+            Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis = get_weak(), id]() {
+                const auto self = weakThis.get();
+                if (!self)
+                {
+                    return;
+                }
+                try
+                {
+                    // The registry is read again NOW: the session may have opened or closed since its card was drawn.
+                    const auto lean = self->_sessionRegistry ? self->_sessionRegistry->GetWithoutQueue(id) : std::nullopt;
+                    if (lean && lean->live)
+                    {
+                        ::Agentmaster::LogNav(L"sidepanel history-open " + ::Agentmaster::ShortId(id) + L" -> jump (its tab is open)");
+                        self->_ActivateClaudeSession(winrt::hstring{ id }); // cross-window through the activate sinks
+                        return;
+                    }
+                    AgentSidePanelClosedFacts facts;
+                    const bool listed = self->_SidePanelHistoryFactsOf(id, facts);
+                    const std::wstring dir = lean ? lean->workingDir : (listed ? facts.dir : std::wstring{});
+                    const std::wstring title = lean ? lean->title : (listed ? facts.title : std::wstring{});
+                    if (dir.empty())
+                    {
+                        // The folder is not known: a resume has nowhere to launch, so the transcript is what this can show.
+                        ::Agentmaster::LogNav(L"sidepanel history-open " + ::Agentmaster::ShortId(id) + L" -> transcript (its folder is not known)");
+                        self->_ShowTranscriptOverlayForSession(id, L"side panel history");
+                        return;
+                    }
+                    ::Agentmaster::LogNav(L"sidepanel history-open " + ::Agentmaster::ShortId(id) + L" -> resume here");
+                    // The Sessions page's resume seam: transcript-gated (claude --resume, else a fresh conversation under the same
+                    // id), the "Claude not detected" gate and its notice, an upserted record for a session never opened before.
+                    self->_ResumeSessionFromDisk(id, dir, title);
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"side panel history: open");
+                }
+            });
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelHistoryOpen");
+        }
+    }
+
+    MenuFlyout TerminalPage::_SidePanelMakeClosedSessionMenu(const std::wstring& id,
+                                                             std::function<AgentSidePanelClosedFacts()> factsAt,
+                                                             std::function<void()> openNow,
+                                                             std::wstring logWhere,
+                                                             std::wstring forkOrigin)
+    {
         MenuFlyout menu;
         const auto weakThis = get_weak();
-        // Filled on Opening, from the session's facts AT OPEN TIME (the session may have been resumed elsewhere since the list
-        // was drawn: then the first item jumps instead).
-        menu.Opening([weakThis, id](const IInspectable& sender, const IInspectable&) {
+        // Filled on Opening, from the session's facts AT OPEN TIME (the session may have been resumed elsewhere since the card was
+        // drawn: then the first item jumps instead). Every function the items need is captured by value and holds the page only
+        // weakly (the menu owns these handlers for its life).
+        menu.Opening([weakThis, id, factsAt, openNow, logWhere, forkOrigin](const IInspectable& sender, const IInspectable&) {
             const auto self = weakThis.get();
             auto m = sender.try_as<MenuFlyout>();
             if (!self || !m)
@@ -15524,23 +17389,22 @@ namespace winrt::TerminalApp::implementation
             {
                 m.Items().Clear();
                 const auto lean = self->_sessionRegistry ? self->_sessionRegistry->GetWithoutQueue(id) : std::nullopt;
-                const auto it = self->_sidePanelAiResultViews.find(id);
-                const bool listed = it != self->_sidePanelAiResultViews.end();
-                const std::wstring dir = lean ? lean->workingDir : (listed ? it->second.dir : std::wstring{});
-                const std::wstring title = lean ? lean->title : (listed ? it->second.title : std::wstring{});
+                const AgentSidePanelClosedFacts facts = factsAt ? factsAt() : AgentSidePanelClosedFacts{};
+                const std::wstring dir = lean ? lean->workingDir : facts.dir;
+                const std::wstring title = lean ? lean->title : facts.title;
                 // A never-prompted source lets the fork seam derive a smart name (the Sessions page's rule).
-                const std::wstring forkTitle = (lean || (listed && it->second.hasMessages)) ? title : std::wstring{};
-                const bool openNow = lean && lean->live;
+                const std::wstring forkTitle = (lean || facts.hasMessages) ? title : std::wstring{};
+                const bool openNowLive = lean && lean->live;
 
                 // Resume here (or Jump to Tab, when it opened since): what the double-click does.
                 MenuFlyoutItem resume;
-                resume.Text(openNow ? L"Jump to Tab" : L"Resume here");
-                resume.IsEnabled(openNow || !dir.empty());
-                AgentSetTip(resume, openNow ? L"Switch to this session's tab \x2014 it is open now." : L"Continue this conversation in a new tab in this window (claude --resume), with its whole history.");
-                resume.Click([weakThis, id](const IInspectable&, const RoutedEventArgs&) {
-                    if (const auto s = weakThis.get())
+                resume.Text(openNowLive ? L"Jump to Tab" : L"Resume here");
+                resume.IsEnabled(openNowLive || !dir.empty());
+                AgentSetTip(resume, openNowLive ? L"Switch to this session's tab \x2014 it is open now." : L"Continue this conversation in a new tab in this window (claude --resume), with its whole history.");
+                resume.Click([openNow](const IInspectable&, const RoutedEventArgs&) {
+                    if (openNow)
                     {
-                        s->_SidePanelAiOpenResult(id); // re-reads the registry and defers itself
+                        openNow(); // the surface's double-click: it re-reads the registry and defers itself
                     }
                 });
                 m.Items().Append(resume);
@@ -15552,10 +17416,10 @@ namespace winrt::TerminalApp::implementation
                 fork.Text(L"Fork here");
                 fork.IsEnabled(!dir.empty());
                 AgentSetTip(fork, winrt::hstring{ L"Branch a new conversation off this one in a new tab here \x2014 the original is left exactly as it is. Pick the model the fork starts on, or Default. " } + AgentModelEditHint());
-                AgentFillModelPickItems(fork.Items(), models, [weakThis, id, dir, forkTitle](winrt::hstring model) {
+                AgentFillModelPickItems(fork.Items(), models, [weakThis, id, dir, forkTitle, forkOrigin](winrt::hstring model) {
                     if (const auto s = weakThis.get())
                     {
-                        s->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, id, dir, forkTitle, model]() {
+                        s->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, id, dir, forkTitle, forkOrigin, model]() {
                             if (const auto page = weakThis.get())
                             {
                                 // The fork question first when the source is mid-turn (HOOKS.md "Interrupted turns"), then the fork
@@ -15566,7 +17430,7 @@ namespace winrt::TerminalApp::implementation
                                 request.title = forkTitle;
                                 request.model = std::wstring{ model };
                                 request.background = false;
-                                request.origin = L"sidepanel-ai";
+                                request.origin = forkOrigin;
                                 page->_ForkAskingAboutRunningTurn(std::move(request));
                             }
                         });
@@ -15596,13 +17460,13 @@ namespace winrt::TerminalApp::implementation
                 MenuFlyoutItem show;
                 show.Text(L"Show Transcript");
                 AgentSetTip(show, L"Read the whole conversation in a view over the window, at the level you pick.");
-                show.Click([weakThis, id](const IInspectable&, const RoutedEventArgs&) {
+                show.Click([weakThis, id, logWhere](const IInspectable&, const RoutedEventArgs&) {
                     if (const auto s = weakThis.get())
                     {
-                        s->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, id]() {
+                        s->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, id, logWhere]() {
                             if (const auto page = weakThis.get())
                             {
-                                page->_ShowTranscriptOverlayForSession(id, L"side panel AI search"); // never throws
+                                page->_ShowTranscriptOverlayForSession(id, logWhere); // never throws
                             }
                         });
                     }
@@ -15612,16 +17476,16 @@ namespace winrt::TerminalApp::implementation
                 copy.Text(L"Copy");
                 MenuFlyoutItem copyId;
                 copyId.Text(L"Session Id");
-                copyId.Click([id](const IInspectable&, const RoutedEventArgs&) {
-                    ::Agentmaster::LogNav(L"copy session-id " + ::Agentmaster::ShortId(id) + L" (side panel AI search)");
+                copyId.Click([id, logWhere](const IInspectable&, const RoutedEventArgs&) {
+                    ::Agentmaster::LogNav(L"copy session-id " + ::Agentmaster::ShortId(id) + L" (" + logWhere + L")");
                     CopyTextToClipboard(id);
                 });
                 copy.Items().Append(copyId);
                 MenuFlyoutItem copyPath;
                 copyPath.Text(L"Folder Path");
                 copyPath.IsEnabled(!dir.empty());
-                copyPath.Click([id, dir](const IInspectable&, const RoutedEventArgs&) {
-                    ::Agentmaster::LogNav(L"copy path " + ::Agentmaster::ShortId(id) + L" (side panel AI search)");
+                copyPath.Click([id, dir, logWhere](const IInspectable&, const RoutedEventArgs&) {
+                    ::Agentmaster::LogNav(L"copy path " + ::Agentmaster::ShortId(id) + L" (" + logWhere + L")");
                     CopyTextToClipboard(dir);
                 });
                 copy.Items().Append(copyPath);
@@ -15629,9 +17493,566 @@ namespace winrt::TerminalApp::implementation
             }
             catch (...)
             {
-                ::Agentmaster::AgentLogCaughtException(L"side panel AI result: closed-session menu"); // an empty menu rather than a dead card
+                ::Agentmaster::AgentLogCaughtException(L"side panel closed-session menu"); // an empty menu rather than a dead card
             }
         });
         return menu;
+    }
+
+    // ===== The Sess hover panel (the user's "When Sess is hovered, show a modal"; their pick "Count, then scopes") =====
+
+    void TerminalPage::_SidePanelSessHover(bool overButton, bool entered) noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            (overButton ? st.overButton : st.overCard) = entered;
+            const bool open = _SidePanelSessPanelOpen();
+            // Arm the one-shot timer for `intent`: created on first use (its tick stops it through the sender, so a page that died
+            // meanwhile leaves no running timer), restarted from zero.
+            const auto arm = [this, &st](AgentSidePanelSessIntent intent, std::chrono::milliseconds delay) {
+                if (!st.hoverTimer)
+                {
+                    st.hoverTimer = DispatcherTimer{};
+                    st.hoverTimer.Tick([weak = get_weak()](const IInspectable& sender, const IInspectable&) {
+                        try
+                        {
+                            if (const auto timer = sender.try_as<DispatcherTimer>())
+                            {
+                                timer.Stop(); // one-shot
+                            }
+                        }
+                        catch (...)
+                        {
+                            ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: stop the hover timer"); // the intent check below still holds
+                        }
+                        if (const auto page = weak.get())
+                        {
+                            page->_SidePanelOnSessTimer(); // noexcept
+                        }
+                    });
+                }
+                st.intent = intent;
+                st.hoverTimer.Stop();
+                st.hoverTimer.Interval(delay);
+                st.hoverTimer.Start();
+            };
+            const auto cancel = [&st]() {
+                st.intent = AgentSidePanelSessIntent::None;
+                if (st.hoverTimer)
+                {
+                    st.hoverTimer.Stop();
+                }
+            };
+            if (entered)
+            {
+                if (open)
+                {
+                    cancel(); // back over the button or the panel: a pending close is dropped
+                }
+                else if (overButton && !_sidePanelCollapsed)
+                {
+                    arm(AgentSidePanelSessIntent::Open, SidePanelFolderMenuDelay()); // Windows' menu delay, like By Folder's submenu
+                }
+                return;
+            }
+            // Left the button or the panel.
+            if (!open)
+            {
+                if (st.intent == AgentSidePanelSessIntent::Open && !st.overButton)
+                {
+                    cancel(); // left before the delay: no panel
+                }
+                return;
+            }
+            if (!st.overButton && !st.overCard)
+            {
+                arm(AgentSidePanelSessIntent::Close, std::chrono::milliseconds{ kSidePanelSessCloseGraceMs }); // the gap between the two is crossed in time
+            }
+        }
+        catch (...)
+        {
+            // The hover is lost (the panel opens on the next rest). Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelSessHover");
+        }
+    }
+
+    void TerminalPage::_SidePanelOnSessTimer() noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        const auto intent = st.intent;
+        st.intent = AgentSidePanelSessIntent::None; // one-shot: consumed whatever happens below
+        // Each intent is judged again against the state NOW: the pointer may have come back, the panel may have collapsed.
+        if (intent == AgentSidePanelSessIntent::Open)
+        {
+            if (st.overButton && !_sidePanelCollapsed && !_SidePanelSessPanelOpen())
+            {
+                _SidePanelOpenSessPanel(); // noexcept
+            }
+        }
+        else if (intent == AgentSidePanelSessIntent::Close)
+        {
+            if (!st.overButton && !st.overCard)
+            {
+                _SidePanelCloseSessPanel(L"hover left"); // noexcept
+            }
+        }
+    }
+
+    bool TerminalPage::_SidePanelEnsureSessPanel() noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return false;
+        }
+        auto& st = *_sidePanelHistory;
+        if (st.popup && st.card)
+        {
+            return true;
+        }
+        try
+        {
+            const auto root = Root();
+            if (!root)
+            {
+                return false; // no page root to parent into (never after the first layout)
+            }
+            const auto weakThis = get_weak();
+            // The card: a menu's dark look (every Agentmaster surface is dark, whatever the app theme), 7 DIP corners — the funnel
+            // panel's card, so the two panels of the header read as one family.
+            Border card{};
+            card.RequestedTheme(ElementTheme::Dark);
+            card.Background(Fill(0xFF, 0x2B, 0x2B, 0x2B));
+            card.BorderBrush(Fill(0xFF, 0x47, 0x47, 0x47));
+            card.BorderThickness(ThicknessHelper::FromUniformLength(1));
+            card.CornerRadius(CornerRadiusHelper::FromUniformRadius(7));
+            card.Padding(ThicknessHelper::FromLengths(0, 6, 0, 6));
+            // The rows are Buttons: the Agent Manager's six Button state brushes, or under the forced-Dark theme their hover and
+            // press fills resolve to null (a row would take a click only on its text and never light up under the pointer).
+            AgentLaunchBar::SeedButtonStateBrushes(card.Resources());
+            StackPanel rows{};
+            rows.Width(kSidePanelSessPanelWidth);
+            const auto heading = [](const wchar_t* words) {
+                auto t = Text(winrt::hstring{ words }, 10, false, 0.55);
+                t.CharacterSpacing(60);
+                t.Margin(ThicknessHelper::FromLengths(12, 2, 12, 4));
+                return t;
+            };
+            // On top, the history's COUNT (the user's pick "Count, then scopes").
+            rows.Children().Append(heading(L"SESS \x00B7 CLOSED SESSIONS"));
+            st.countLine = Text(L"", 12, false, 0.92);
+            st.countLine.TextWrapping(TextWrapping::Wrap);
+            st.countLine.Margin(ThicknessHelper::FromLengths(12, 0, 12, 2));
+            AgentSetAutomationId(st.countLine, L"am.side.sess.count");
+            rows.Children().Append(st.countLine);
+            st.indexLine = Text(L"", 11, false, 0.6);
+            st.indexLine.TextWrapping(TextWrapping::Wrap);
+            st.indexLine.Margin(ThicknessHelper::FromLengths(12, 0, 12, 2));
+            AgentSetAutomationId(st.indexLine, L"am.side.sess.index");
+            rows.Children().Append(st.indexLine);
+            Border rule{};
+            rule.Height(1);
+            rule.Margin(ThicknessHelper::FromLengths(0, 6, 0, 6));
+            rule.Background(Fill(0xFF, 0x44, 0x44, 0x44));
+            rows.Children().Append(rule);
+            // Under it, the SCOPES: what the typed text also matches while Sess is on (the Sessions page's toggles as rows).
+            rows.Children().Append(heading(L"THE TEXT ALSO MATCHES"));
+            st.scopeRows.clear();
+            for (const auto& choice : ::Agentmaster::kSidePanelHistoryScopeChoices)
+            {
+                Button row{};
+                row.HorizontalAlignment(HorizontalAlignment::Stretch);
+                row.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+                row.Background(SolidColorBrush{ Colors::Transparent() });
+                row.BorderThickness(ThicknessHelper::FromUniformLength(0));
+                row.Padding(ThicknessHelper::FromLengths(12, 5, 12, 5));
+                row.IsTabStop(false); // like the header's buttons: a click never pulls the keyboard out of the terminal
+                Grid face{};
+                {
+                    ColumnDefinition checkCol{};
+                    checkCol.Width(GridLengthHelper::FromPixels(18));
+                    ColumnDefinition labelCol{};
+                    labelCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+                    ColumnDefinition hintCol{};
+                    hintCol.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+                    face.ColumnDefinitions().Append(checkCol);
+                    face.ColumnDefinitions().Append(labelCol);
+                    face.ColumnDefinitions().Append(hintCol);
+                }
+                auto check = Text(L"", 12, true, 1.0);
+                check.Foreground(Fill(0xFF, 0x6F, 0xB3, 0xFF)); // the accent of a checked row
+                Grid::SetColumn(check, 0);
+                face.Children().Append(check);
+                auto label = Text(winrt::hstring{ choice.label }, 12, false, 0.92);
+                label.TextTrimming(TextTrimming::CharacterEllipsis);
+                Grid::SetColumn(label, 1);
+                face.Children().Append(label);
+                auto hint = Text(winrt::hstring{ choice.hint }, 10, false, 0.5);
+                hint.VerticalAlignment(VerticalAlignment::Center);
+                hint.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+                Grid::SetColumn(hint, 2);
+                face.Children().Append(hint);
+                row.Content(face);
+                AgentSetTitledTip(row, winrt::hstring{ choice.label }, winrt::hstring{ choice.tip }, kSidePanelButtonTipDelay);
+                winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(row, winrt::hstring{ choice.label });
+                AgentSetAutomationId(row, std::wstring{ L"am.side.sess.scope." } + choice.token);
+                const uint32_t bit = choice.bit;
+                // The click flips the scope IN PLACE: the panel stays open while you pick (the user's rule for multi-select
+                // panels), its rows' checks and the count rewritten by _SidePanelToggleHistoryScope.
+                row.Click([weakThis, bit](const IInspectable&, const RoutedEventArgs&) {
+                    if (const auto page = weakThis.get())
+                    {
+                        page->_SidePanelToggleHistoryScope(bit); // noexcept
+                    }
+                });
+                rows.Children().Append(row);
+                st.scopeRows.push_back(AgentSidePanelSessScopeRow{ bit, row, check });
+            }
+            card.Child(rows);
+            // The pointer over the panel keeps it open (its exit arms the close when it is over the button neither). A bubbled
+            // exit from a child (crossing between rows) is not a real exit.
+            card.PointerEntered([weakThis](const IInspectable&, const PointerRoutedEventArgs&) {
+                if (const auto page = weakThis.get())
+                {
+                    page->_SidePanelSessHover(/*overButton*/ false, /*entered*/ true);
+                }
+            });
+            card.PointerExited([weakThis](const IInspectable& sender, const PointerRoutedEventArgs& e) {
+                if (PointerStillWithin(sender, e))
+                {
+                    return;
+                }
+                if (const auto page = weakThis.get())
+                {
+                    page->_SidePanelSessHover(/*overButton*/ false, /*entered*/ false);
+                }
+            });
+            // A count line that wraps differently changes the card's height: re-place it on a later tick (SizeChanged is a layout
+            // pass, and moving a parented Popup inside one is the E_LAYOUTCYCLE fail-fast).
+            card.SizeChanged([weakThis](const IInspectable&, const SizeChangedEventArgs&) {
+                if (const auto page = weakThis.get())
+                {
+                    try
+                    {
+                        page->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [weakThis]() {
+                            if (const auto p = weakThis.get(); p && p->_SidePanelSessPanelOpen())
+                            {
+                                p->_SidePanelPlaceSessPanel(); // noexcept
+                            }
+                        });
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: queue the placement"); // it keeps its place
+                    }
+                }
+            });
+
+            // The Popup: Root()-parented across its three rows, top/left aligned, so its offsets are Root-relative (the funnel
+            // panel's recipe). Not light-dismiss: the hover rules and the outside-press hook below decide when it closes.
+            winrt::Windows::UI::Xaml::Controls::Primitives::Popup popup{};
+            popup.Child(card);
+            popup.HorizontalAlignment(HorizontalAlignment::Left);
+            popup.VerticalAlignment(VerticalAlignment::Top);
+            Grid::SetRow(popup, 0);
+            Grid::SetRowSpan(popup, 3);
+            root.Children().Append(popup);
+
+            if (!st.hooked)
+            {
+                st.hooked = true;
+                // The outside-press close: ONE handledEventsToo hook on Root() (inert while the panel is closed). A press inside the
+                // panel or on the Sess button keeps it; anything else closes it. Popup open / close is no tree mutation, so closing
+                // inside a pointer handler is safe.
+                root.AddHandler(
+                    UIElement::PointerPressedEvent(),
+                    winrt::box_value(PointerEventHandler{ [weakThis](const IInspectable&, const PointerRoutedEventArgs& e) {
+                        const auto self = weakThis.get();
+                        if (!self || !self->_SidePanelSessPanelOpen())
+                        {
+                            return;
+                        }
+                        try
+                        {
+                            const auto source = e.OriginalSource().try_as<DependencyObject>();
+                            const auto& s = *self->_sidePanelHistory;
+                            const std::vector<void*> own{ SidePanelLaunchIdentity(s.popup) };
+                            if (!SidePanelPressInside(source, { SidePanelLaunchIdentity(s.card), SidePanelLaunchIdentity(self->_sidePanelSessBtn) }, self->Root().XamlRoot(), own))
+                            {
+                                self->_SidePanelCloseSessPanel(L"outside press"); // noexcept
+                            }
+                        }
+                        catch (...)
+                        {
+                            // The press goes on to its own target either way; only the close was lost (logged).
+                            ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: outside press");
+                        }
+                    } }),
+                    true /* handledEventsToo */);
+            }
+
+            st.popup = popup;
+            st.card = card;
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[sidepanel] sess panel built (window " + ::Agentmaster::ShortId(_windowId) + L")\n");
+            return true;
+        }
+        catch (...)
+        {
+            // Nothing was kept (the members are set only at the end), so the next rest on Sess builds from scratch.
+            ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: build");
+            return false;
+        }
+    }
+
+    void TerminalPage::_SidePanelOpenSessPanel() noexcept
+    {
+        if (!_sidePanelBuilt || _sidePanelCollapsed || _SidePanelSessPanelOpen() || !_SidePanelEnsureSessPanel())
+        {
+            return;
+        }
+        try
+        {
+            _SidePanelRefreshSessPanel();
+            _sidePanelHistory->popup.IsOpen(true);
+            // Placed NOW, in this tick, at its real size (a panel placed a tick later would show for a frame at the previous spot).
+            _SidePanelPlaceSessPanel();
+            ::Agentmaster::LogNav(L"sidepanel sess panel open (hover)");
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: open");
+            _SidePanelCloseSessPanel(L"open failed"); // noexcept: a half-opened panel must not stay up unplaced
+        }
+    }
+
+    void TerminalPage::_SidePanelCloseSessPanel(std::wstring_view reason) noexcept
+    {
+        if (!_sidePanelHistory)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        st.intent = AgentSidePanelSessIntent::None;
+        try
+        {
+            if (st.hoverTimer)
+            {
+                st.hoverTimer.Stop();
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: stop the hover timer at close");
+        }
+        if (!_SidePanelSessPanelOpen())
+        {
+            return;
+        }
+        st.overCard = false; // the panel goes from under the pointer
+        try
+        {
+            st.popup.IsOpen(false);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: close");
+        }
+        try
+        {
+            ::Agentmaster::LogNav(L"sidepanel sess panel close (" + std::wstring{ reason } + L")");
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"side panel sess panel: close log"); // the log line is lost, nothing else
+        }
+    }
+
+    bool TerminalPage::_SidePanelSessPanelOpen() const noexcept
+    {
+        try
+        {
+            return _sidePanelHistory && _sidePanelHistory->popup && _sidePanelHistory->popup.IsOpen();
+        }
+        catch (...)
+        {
+            return false; // a popup being torn down reads as closed
+        }
+    }
+
+    void TerminalPage::_SidePanelPlaceSessPanel() noexcept
+    {
+        if (!_SidePanelSessPanelOpen() || !_sidePanelSessBtn)
+        {
+            return;
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            const auto root = Root();
+            const bool left = _appSettings.sidePanelOnLeft;
+            // Under the button, aligned on its OUTER edge (the window's edge side, as the ⋯ menu hangs): docked left it spreads
+            // right over the panel, docked right it spreads left — never out past the window's edge.
+            const auto corner = _sidePanelSessBtn.TransformToVisual(root).TransformPoint(winrt::Windows::Foundation::Point{ left ? 0.0f : static_cast<float>(_sidePanelSessBtn.ActualWidth()),
+                                                                                                                           static_cast<float>(_sidePanelSessBtn.ActualHeight()) });
+            st.card.Measure(winrt::Windows::Foundation::Size{ std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity() });
+            const auto size = st.card.DesiredSize();
+            constexpr double kMargin = 4.0;
+            double x = left ? corner.X : corner.X - size.Width;
+            double y = corner.Y + 4.0;
+            const double rootWidth = root.ActualWidth();
+            const double rootHeight = root.ActualHeight();
+            if (rootWidth > 0.0)
+            {
+                x = (std::max)(kMargin, (std::min)(x, rootWidth - size.Width - kMargin));
+            }
+            if (rootHeight > 0.0)
+            {
+                y = (std::max)(kMargin, (std::min)(y, rootHeight - size.Height - kMargin));
+            }
+            if (std::abs(st.popup.HorizontalOffset() - x) > 0.5)
+            {
+                st.popup.HorizontalOffset(x);
+            }
+            if (std::abs(st.popup.VerticalOffset() - y) > 0.5)
+            {
+                st.popup.VerticalOffset(y);
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelPlaceSessPanel"); // it keeps its last place
+        }
+    }
+
+    void TerminalPage::_SidePanelRefreshSessPanel() noexcept
+    {
+        if (!_sidePanelHistory || !_sidePanelHistory->card)
+        {
+            return; // never opened: the first open fills it
+        }
+        auto& st = *_sidePanelHistory;
+        try
+        {
+            using ::Agentmaster::SidePanelHistoryCountText;
+            std::wstring count;
+            std::wstring index;
+            if (!_sidePanelHistoryOn)
+            {
+                count = L"Off \x2014 click Sess to list the closed sessions below the open cards, newest activity first. The filter box and the funnel's filters apply to them too.";
+            }
+            else if (!st.result)
+            {
+                count = L"Reading the closed sessions\x2026";
+            }
+            else
+            {
+                const auto& res = *st.result;
+                const size_t total = res.order.size();
+                count = SidePanelHistoryCountText(total) + (res.truncated ? L"+" : L"") + (total == 1 ? L" closed session" : L" closed sessions") + L" \x00B7 " +
+                        SidePanelHistoryCountText((std::min)(st.loaded, total)) + L" loaded";
+                if (total != res.inScope)
+                {
+                    count += L" \x00B7 of " + SidePanelHistoryCountText(res.inScope) + L" on this computer"; // the text or a filter narrows them
+                }
+                if (!res.catalogReady)
+                {
+                    index = L"The session index is being read: meanwhile the list holds the sessions Agentmaster had as tabs.";
+                }
+                else if (!res.catalogComplete)
+                {
+                    index = L"The session index is still being read (" + SidePanelHistoryCountText(res.catalogSessions) + L" sessions so far): older ones join as it gets there.";
+                }
+                else
+                {
+                    index = L"The session index is complete (" + SidePanelHistoryCountText(res.catalogSessions) + L" sessions).";
+                }
+            }
+            if (_sidePanelHistoryOn && st.contentRunning)
+            {
+                index += (index.empty() ? L"" : L"\n") + std::wstring{ L"Searching the conversations\x2026 " } + SidePanelHistoryCountText(st.contentIds.size()) + L" found so far.";
+            }
+            else if (_sidePanelHistoryOn && !st.contentKey.empty())
+            {
+                index += (index.empty() ? L"" : L"\n") + SidePanelHistoryCountText(st.contentIds.size()) + L" found in the conversations.";
+            }
+            if (std::wstring_view{ st.countLine.Text() } != count)
+            {
+                st.countLine.Text(winrt::hstring{ count });
+            }
+            if (std::wstring_view{ st.indexLine.Text() } != index)
+            {
+                st.indexLine.Text(winrt::hstring{ index });
+            }
+            const auto indexVisibility = index.empty() ? Visibility::Collapsed : Visibility::Visible;
+            if (st.indexLine.Visibility() != indexVisibility)
+            {
+                st.indexLine.Visibility(indexVisibility);
+            }
+            for (const auto& row : st.scopeRows)
+            {
+                const bool on = (_sidePanelHistoryScopes & row.bit) != 0;
+                const wchar_t* const mark = on ? L"\x2713" : L"";
+                if (row.check && std::wstring_view{ row.check.Text() } != mark)
+                {
+                    row.check.Text(winrt::hstring{ mark });
+                }
+                if (row.button)
+                {
+                    AgentSetItemStatus(row.button, on ? L"checked" : L"unchecked");
+                }
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelRefreshSessPanel"); // the panel keeps its last words
+        }
+    }
+
+    void TerminalPage::_SidePanelToggleHistoryScope(uint32_t bit) noexcept
+    {
+        try
+        {
+            bit &= ::Agentmaster::kSidePanelHistoryAllScopes;
+            if (bit == 0)
+            {
+                return;
+            }
+            _sidePanelHistoryScopes ^= bit;
+            const bool on = (_sidePanelHistoryScopes & bit) != 0;
+            ::Agentmaster::LogNav(L"sidepanel sess scope " + ::Agentmaster::SidePanelHistoryScopeTokens(bit) + (on ? L" on" : L" off") + L" -> scopes: " +
+                                  (_sidePanelHistoryScopes ? ::Agentmaster::SidePanelHistoryScopeTokens(_sidePanelHistoryScopes) : std::wstring{ L"names only" }));
+            _SidePanelRefreshSessPanel();
+            if (_sidePanelHistoryOn)
+            {
+                // Fuzzy changes the open cards' names rule too: their update now; the history's on a worker, and a content scope
+                // starts (or stops) its search once the query landed (_SidePanelHistoryApplyResult).
+                _SidePanelScheduleRebuild(/*force*/ true);
+                _SidePanelHistoryMaybeStartContentSearch();
+                _SidePanelHistoryRequery(/*debounce*/ false);
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleHistoryScope");
+        }
+        // Persisted like the toggle: this window's record and the new-window default (each contained: a save that fails never
+        // undoes the pick).
+        try
+        {
+            _ScheduleWindowRecordSave();
+            _SidePanelPersistDefaults(/*width*/ false, /*split*/ false, /*collapsed*/ false, /*summaryHidden*/ false, /*aiMode*/ false, /*history*/ false, /*historyScopes*/ true);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleHistoryScope: persist");
+        }
     }
 }

@@ -588,6 +588,10 @@ namespace winrt::TerminalApp::implementation
             }
             CATCH_LOG();
         }
+        // Agentmaster (the side panel's "Sess" history, SIDE_PANEL.md §2r): stop its two timers (the typing debounce, the hover
+        // panel's) and cancel a content search still reading transcripts (its worker sees the generation move and stops before
+        // its next range). Noexcept, each UI-affine call guarded inside; harmless when the panel never built.
+        _SidePanelHistoryShutdown();
         // Agentmaster (the collapsed side panel's self-hiding strip, SIDE_PANEL.md §2m): stop its cursor watch (UI-affine — the
         // same guard as the timers above). Unstopped would be harmless too: its tick reaches the page only through a weak
         // reference and stops itself through the sender once the page is gone.
@@ -2780,6 +2784,8 @@ namespace winrt::TerminalApp::implementation
                     s.sidePanelCollapsed = disk.sidePanelCollapsed;
                     s.sidePanelSummaryHidden = disk.sidePanelSummaryHidden; // the header "Sum" toggle — written by its own RMW, never by this form
                     s.sidePanelAiMode = disk.sidePanelAiMode; // the filter box's "AI" toggle (SIDE_PANEL.md §2h) — its own RMW too
+                    s.sidePanelHistory = disk.sidePanelHistory; // the header's "Sess" toggle (SIDE_PANEL.md §2r) — its own RMW
+                    s.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Sess hover panel's scopes — their own RMW
                     // ...and the header's ⌖ scroll-to-tab toggle, written by its own RMW. It matters most
                     // HERE: the board-sort cycle reaches this sink too, carrying the Manager content's
                     // _appSettings, which never learns of THIS window's own flip (the toggle lives on the
