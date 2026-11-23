@@ -148,7 +148,8 @@ resolves HEAD and takes uncommitted work in that checkout, and it names a worktr
 ### A.3 Install it here: `amb install` downloads the layout and swaps it in
 
 ```bash
-"$AMB" list | grep Deploy                                 # never install a build the instance already runs
+"$AMB" --site home list | grep Deploy                     # never install a build the instance already runs (installs
+                                                          # run at home: a bare `list` shows the worker's, no Deploy rows)
 "$AMB" install w<id> --instance dev --dry-run --wait      # stage, check, the swap's plan; the slot goes back
 "$AMB" install w<id> --instance dev --wait                # the install (ask first); production: --instance production
 ```
