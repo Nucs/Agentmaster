@@ -111,6 +111,9 @@ void TestTabRowAutoHide()
     static_assert(kTabRowSlideMs == 150, "the slide lasts 0.15 s");
     static_assert(kTabRowPeekMs == 1500, "a keyboard tab switch peeks for 1.5 s");
     static_assert(kTabRowWatchMs > 0 && kTabRowWatchMs < kTabRowHideDelayMs, "the watch looks several times inside one hide delay");
+    // The away row is parked beyond its own height (the 2026-11-23 report: a sliver stayed at the top): a positive margin,
+    // at least the strip's 1-px border + a status dot's -1 margin, and small enough to be no second "row" of travel.
+    static_assert(kTabRowAwayExtraDip >= 2.0 && kTabRowAwayExtraDip <= 16.0, "the away row is parked a few DIPs beyond its own height");
 
     // --- DIPs to pixels -------------------------------------------------------------------------------------------------
     CHECK(TabRowDipToPixels(4.0, 1.0, 1) == 4, "dip: 4 DIPs at 100% are 4 pixels");

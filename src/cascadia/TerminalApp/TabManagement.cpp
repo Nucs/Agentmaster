@@ -262,6 +262,9 @@ namespace winrt::TerminalApp::implementation
         // first lays out (a default-valued setting leaves the style's own value in place). The strip's first
         // layout pass with this tab is the settle at the end of this function (_ApplyTabDragPolicy).
         _ApplyTabSizingToTab(tabViewItem);
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): a tab born while this window's auto-hidden row is away keeps
+        // its tag ribbons closed until the row is back (popups cannot follow the row's slide).
+        _ApplyTabRowAwayToHeader(tabViewItem);
         // Agentmaster: [tab-new] timestamps the strip INSERTION exactly — the v0.6.7 MUX AV lived in
         // the insert->drag window, so the gap between this line and a [nav] tab-drag-begin is the
         // forensic measurement. Covers every tab kind (managed launches also log [spawn]/[rehome]).

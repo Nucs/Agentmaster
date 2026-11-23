@@ -411,6 +411,7 @@ namespace winrt::TerminalApp::implementation
         bool TabRowAutoHideHold() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hidden row is held out — this window shows its Agent Manager page (the user's pick, "Stay out on the Manager page"). Only with TabRowAutoHide(); re-read on every TabRowAutoHideChanged
         uint32_t TabRowPeekMs() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the last peek's length, ms (TabRowAutoHide.h kTabRowPeekMs for a keyboard tab switch); re-read on every TabRowPeekRequested
         bool TabRowPeekInstant() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the last peek places the row at once, no slide (the launcher measures + right after); re-read on every TabRowPeekRequested
+        void TabRowAwayChanged(bool away) noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's auto-hiding row left (true) or is fully back (false), relayed by TerminalWindow — every tab header keeps its tag ribbons closed while away (TabHeaderControl::SetTagRibbonsAway: popups cannot follow the row's slide)
 
         void ShowKeyboardServiceWarning() const;
         winrt::hstring KeyboardServiceDisabledText();
@@ -543,6 +544,9 @@ namespace winrt::TerminalApp::implementation
         bool _tabRowAutoHideHoldApplied{ false };
         uint32_t _tabRowPeekMs{ 0 };
         bool _tabRowPeekInstant{ false };
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's row is away (TabRowAwayChanged) — pushed to
+        // every tab header, and to each new one (_ApplyTabRowAwayToHeader from _InitializeTab), so the tag ribbons stay closed.
+        bool _tabRowAway{ false };
         Windows::UI::Xaml::Controls::ScrollViewer _tabStripScrollViewer{ nullptr };
         // Agentmaster: the POINTER-OWNED tab reorder/tear-out gesture's state (native MUX drag is
         // permanently OFF — the drag-AV resolution; TerminalPage.AgentEngine.cpp). One gesture at a
@@ -4319,6 +4323,10 @@ namespace winrt::TerminalApp::implementation
         // keyboard tab switch; kTabRowLauncherPeekMs, `instant`, before the launcher anchors under +). A no-op while this
         // window does not auto-hide its row. The window host logs the reveal ("[tabrow] reveal (peek)"). Never throws.
         void _PeekTabRow(uint32_t durationMs, bool instant) noexcept;
+        // Hand one tab's header the window's _tabRowAway (TabHeaderControl::SetTagRibbonsAway), so its tag ribbons close
+        // while the auto-hidden row is away and come back with it. Called for every tab by TabRowAwayChanged and for each new
+        // tab by _InitializeTab. A null item, or a header of another kind, is skipped. Never throws (logged).
+        void _ApplyTabRowAwayToHeader(const winrt::Microsoft::UI::Xaml::Controls::TabViewItem& tabViewItem) noexcept;
         // Dress the strip's ▾ menu button (called once, right after the page takes it from the tab row): its AutomationId
         // (am.strip.menu), its tooltip, and its MenuFlyout, emptied and refilled by _TabRowMenuFill at every open. Never throws.
         void _TabRowMenuDecorate() noexcept;

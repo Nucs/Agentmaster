@@ -1183,6 +1183,19 @@ namespace winrt::TerminalApp::implementation
         return _root ? _root->TabRowPeekInstant() : false;
     }
 
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's report that its auto-hiding row left or came
+    // fully back, relayed by the AppHost. Ignoring it before the page exists loses nothing: auto-hide is turned on BY the
+    // page (TabRowAutoHideChanged, at its first layout), so the row cannot be away before there is a page — and the page
+    // starts in the state of a row that is back (every ribbon's "away" flag false).
+    //   away - true when the row left, false once it is fully back.
+    void TerminalWindow::TabRowAwayChanged(bool away)
+    {
+        if (_root)
+        {
+            _root->TabRowAwayChanged(away);
+        }
+    }
+
     winrt::Windows::UI::Xaml::Media::Brush TerminalWindow::TitlebarBrush()
     {
         return _root ? _root->TitlebarBrush() : nullptr;

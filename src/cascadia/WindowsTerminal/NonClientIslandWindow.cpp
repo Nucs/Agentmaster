@@ -451,6 +451,9 @@ void NonClientIslandWindow::_ResizeDragBarWindow() noexcept
     {
         SetWindowPos(_dragBarWindow.get(), HWND_BOTTOM, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE);
     }
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): every change of the row's away state passes through here (the
+    // drag bar window follows it), so this is where the page hears of it — it closes the tabs' tag ribbons while away.
+    _AutoHideNotifyAway();
 }
 
 // Method Description:
@@ -472,7 +475,7 @@ void NonClientIslandWindow::_OnDragBarSizeChanged(winrt::Windows::Foundation::II
     {
         try
         {
-            _titlebar.Translation(float3{ 0.0f, -static_cast<float>(_titlebar.ActualHeight()), 0.0f });
+            _titlebar.Translation(float3{ 0.0f, _AutoHideAwayY(), 0.0f });
         }
         catch (...)
         {
@@ -1564,6 +1567,15 @@ bool NonClientIslandWindow::_AutoHideRowAway() const noexcept
     return _autoHideEnabled && (!_autoHide.shown || _autoHideSliding);
 }
 
+// Where the away row is parked: its own height plus kTabRowAwayExtraDip above the island's top (a Translation Y, DIPs),
+// so nothing the bar draws a little past its bottom edge stays on screen as a sliver at the window's top. Read fresh at
+// each use: the bar's height changes with the DPI and the cog's tab height (_OnDragBarSizeChanged re-parks it).
+// Throws what the XAML height read throws (the callers contain it).
+float NonClientIslandWindow::_AutoHideAwayY() const
+{
+    return -static_cast<float>(_titlebar.ActualHeight() + ::Agentmaster::kTabRowAwayExtraDip);
+}
+
 // Put the bar in the grid row its mode wants. FLOATING (auto-hide on, no hold): the content row, above the page by
 // ZIndex — the terminal keeps the whole height and the bar comes and goes over it. DOCKED (auto-hide off, or the page holds
 // the row out because its Agent Manager page is on screen): its own row above the content, exactly as without the setting,
@@ -1787,8 +1799,7 @@ void NonClientIslandWindow::_AutoHideApply(const ::Agentmaster::TabRowAutoHideSt
 // Throws what the XAML calls throw (the callers contain it). A refused animation falls back to the instant placement.
 void NonClientIslandWindow::_AutoHideSlide(const bool show, const bool animate)
 {
-    const float height = static_cast<float>(_titlebar.ActualHeight());
-    const float3 away{ 0.0f, -height, 0.0f };
+    const float3 away{ 0.0f, _AutoHideAwayY(), 0.0f };
     const float3 home{ 0.0f, 0.0f, 0.0f };
     const float3 target = show ? home : away;
     _titlebar.IsHitTestVisible(show);
@@ -1853,8 +1864,7 @@ void NonClientIslandWindow::_AutoHideSlideFinished() noexcept
     }
     try
     {
-        const float height = static_cast<float>(_titlebar.ActualHeight());
-        _titlebar.Translation(float3{ 0.0f, _autoHide.shown ? 0.0f : -height, 0.0f });
+        _titlebar.Translation(float3{ 0.0f, _autoHide.shown ? 0.0f : _AutoHideAwayY(), 0.0f });
     }
     catch (...)
     {
@@ -1896,6 +1906,28 @@ void NonClientIslandWindow::_AutoHideArmWatch(const uint64_t wakeAtMs, const uin
     _autoHideWatchArmed = ::SetTimer(hwnd, kTabRowWatchTimerId, period, nullptr) != 0;
 }
 
+// Tell the page (through the AppHost) when the row's away state changed: away = hidden or sliding (_AutoHideRowAway), back =
+// fully out, docked, or auto-hide off. Called by _ResizeDragBarWindow, which every change of that state runs (and which
+// also runs on every size change: a compare and nothing more then). The page keeps the tabs' tag ribbons closed while away.
+// Never throws: a handler's failure is logged and the next change raises again.
+void NonClientIslandWindow::_AutoHideNotifyAway() noexcept
+{
+    const bool away = _AutoHideRowAway();
+    if (away == _autoHideAwayRaised)
+    {
+        return;
+    }
+    _autoHideAwayRaised = away;
+    try
+    {
+        TitlebarAwayChanged.raise(away);
+    }
+    catch (...)
+    {
+        LogTabRowCaught(away ? L"telling the page the row is away" : L"telling the page the row is back");
+    }
+}
+
 // Kill both auto-hide timers. Never throws (KillTimer on a gone window just fails).
 void NonClientIslandWindow::_AutoHideStopTimers() noexcept
 {
@@ -1923,6 +1955,9 @@ void NonClientIslandWindow::_AutoHideShutdown() noexcept
     _autoHide = ::Agentmaster::TabRowAutoHideState{};
     _autoHideSliding = false;
     _autoHidePress = AutoHidePress::None;
+    // Forgotten WITHOUT a raise: Close is tearing the page down, and a re-Initialize's page starts with its ribbons out
+    // (the state this flag means).
+    _autoHideAwayRaised = false;
 }
 
 // Register the pointer and focus handlers the rule's events come from, once per root grid (a later call is a no-op while

@@ -121,9 +121,23 @@ settings too, default false. synced to the V menu item. It should bo toggleable 
 maximize / close buttons: Windows Terminal's `TitlebarControl`, owned by the window host (`NonClientIslandWindow`,
 WindowsTerminal.exe). With the setting on, the bar leaves its own grid row and lies OVER the top of the content (the
 content row, `Canvas.ZIndex` 1): the content gains the row's height once, and the terminal never resizes for the row again
-(a resize would make every Claude Code session redraw). Away, the bar is parked exactly its own height above the island
-(its `Translation`), where the island clips it, and takes no input (`IsHitTestVisible` false) — never `Visibility`, which
-would re-measure the whole tab strip at every reveal. Nothing of it stays on screen (the user's "no 2px line").
+(a resize would make every Claude Code session redraw). Away, the bar is parked its own height PLUS `kTabRowAwayExtraDip`
+(8 DIPs) above the island (its `Translation`), where the island clips it, and takes no input (`IsHitTestVisible` false) —
+never `Visibility`, which would re-measure the whole tab strip at every reveal. Nothing of it stays on screen (the user's
+"no 2px line"): the 8-DIP margin takes along what the bar draws a little past its bottom edge (the strip's 1-px line, a
+status dot's -1 margin).
+
+**The tag ribbons** (the user's report of 2026-11-23: "When we hide and a tab has tags then the tag shows at the top (we
+didnt hide far enough for tag to not show)"): a tagged tab's ribbons are a parented popup (`HeaderTagBookmarksPopup`)
+drawn in the island's popup root at the spot it was OPENED — XAML does not move an open parented popup with its tab (the
+header re-places it by closing and reopening it, TAGS.md *Popup rules*), and the bar's `Translation` re-places nothing —
+so the ribbons stayed open over the terminal at the tab's old bottom edge. Now the window host reports the row's AWAY
+state (`TitlebarAwayChanged`: true when its slide away starts or it is placed away, false once it is fully back — the
+moments the drag bar window goes and returns, raised from `_ResizeDragBarWindow`) → AppHost → `TerminalWindow::
+TabRowAwayChanged` → the page → every tab header's `SetTagRibbonsAway` (`_PositionTagBadgesNow` keeps the popup closed
+while away, like a tab scrolled out of the strip, and the row's return schedules one placement that reopens it where the
+tab now is). A tab born while the row is away gets the state from `_InitializeTab`. The ribbons therefore vanish as the
+row starts to leave and come back the moment it has landed.
 
 **The rule** (pure: `AgentMaster/TabRowAutoHide.h`; pinned by `TestTabRowAutoHide`, `tests_tabrow.cpp`):
 
@@ -173,7 +187,8 @@ Translation is pinned, which ends the animation for good.
 - **An opaque bar:** floating over the terminal, the bar wears `TabRowOpaqueBrush` of the app's brush — a translucent solid
   gets full alpha, a fully transparent one (Mica) or none gets the theme's tab-row color (`#2E2E2E` dark, `#F3F3F3`
   light); acrylic and other brushes stay. Turning the setting off gives back the app's brush unchanged.
-- A hidden row re-parks at its new height when its height changes (a DPI change, the cog's tab height).
+- A hidden row re-parks at its new height when its height changes (a DPI change, the cog's tab height); every away
+  position comes from one helper, `_AutoHideAwayY` (-(height + `kTabRowAwayExtraDip`)).
 - **Logs** (hooks.log, through the EXE-safe `Startup::Note`): `[tabrow] auto-hide on` / `off`, `held out` / `hold
   released`, `reveal (<why>)`, `hide`, and every caught failure as `[tabrow] <context> threw (0x…)`.
 

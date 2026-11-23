@@ -28,6 +28,12 @@
 //     (re-read TabRowAutoHide + TabRowAutoHideHold) and TabRowPeekRequested (re-read TabRowPeekMs + TabRowPeekInstant).
 //   - The setting needs tabs in the title bar (Windows Terminal's showTabsInTitlebar, its default): with the system title
 //     bar there is no row the window could slide, so this page tells the host "off" and the ▾ item is disabled with why.
+//   - THE TAG RIBBONS (the user's report of 2026-11-23: "When we hide and a tab has tags then the tag shows at the top"):
+//     each tagged tab's ribbons are a parented popup drawn in the island's popup root, which does not follow its tab when
+//     the window host slides the bar away by a render transform — it stayed open at the tab's old bottom edge, over the
+//     terminal. The window host now reports the row's away state (NonClientIslandWindow::TitlebarAwayChanged → AppHost →
+//     TerminalWindow → TabRowAwayChanged), and every tab header keeps its ribbons closed while away and re-places them
+//     once the row is fully back (TabHeaderControl::SetTagRibbonsAway).
 
 #include "pch.h"
 #include "TerminalPage.h"
@@ -35,6 +41,7 @@
 #include "AgentAutomation.h" // AgentSetAutomationId — am.strip.menu, am.strip.menu.autoHide (E2E_TESTING.md §6.3)
 #include "AgentCatchLog.h" // AgentLogCaughtException (Rule #18)
 #include "AgentManagerContent.h" // ShowSettingsOverlay, SyncTabRowAutoHideSwitch — the cog's matching switch
+#include "TabHeaderControl.h" // get_self -> SetTagRibbonsAway: the tabs' tag ribbons stay closed while the row is away
 #include "AgentTipHelpers.h" // AgentSetTip / AgentSetTitledTip — the shared tooltip host (never a per-element ToolTip)
 #include "AgentMaster/ClaudeSpawn.h" // LogNav
 #include "AgentMaster/Engine.h" // BroadcastSettingsChanged
@@ -186,6 +193,61 @@ namespace winrt::TerminalApp::implementation
         {
             // The row simply does not peek this time (Rule #18: logged).
             ::Agentmaster::AgentLogCaughtException(L"_PeekTabRow");
+        }
+    }
+
+    // ---- The tag ribbons while the row is away ------------------------------------------------------------------------
+
+    // See TerminalPage.h. Every tab, not only the tagged ones: an untagged header must know the state too, so a tag added
+    // while the row is away does not open its ribbons over the terminal. A header acts only on a change and only when tagged
+    // (SetTagRibbonsAway), so a hide / reveal costs one flag write per tab.
+    //   away - true when the row left, false once it is fully back.
+    void TerminalPage::TabRowAwayChanged(const bool away) noexcept
+    {
+        if (_tabRowAway == away)
+        {
+            return;
+        }
+        _tabRowAway = away;
+        try
+        {
+            for (const auto& tab : _tabs)
+            {
+                if (tab)
+                {
+                    _ApplyTabRowAwayToHeader(tab.TabViewItem());
+                }
+            }
+        }
+        catch (...)
+        {
+            // A tab whose header the walk did not reach keeps its ribbons as they were until the next change (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"TabRowAwayChanged");
+        }
+    }
+
+    // See TerminalPage.h.
+    //   tabViewItem - the tab's item; its Header is the tab's TabHeaderControl.
+    void TerminalPage::_ApplyTabRowAwayToHeader(const winrt::Microsoft::UI::Xaml::Controls::TabViewItem& tabViewItem) noexcept
+    {
+        if (!tabViewItem)
+        {
+            return;
+        }
+        try
+        {
+            if (const auto header = tabViewItem.Header().try_as<winrt::TerminalApp::TabHeaderControl>())
+            {
+                if (const auto impl = winrt::get_self<implementation::TabHeaderControl>(header))
+                {
+                    impl->SetTagRibbonsAway(_tabRowAway);
+                }
+            }
+        }
+        catch (...)
+        {
+            // This tab's ribbons keep their state until the next change (Rule #18: logged).
+            ::Agentmaster::AgentLogCaughtException(L"_ApplyTabRowAwayToHeader");
         }
     }
 

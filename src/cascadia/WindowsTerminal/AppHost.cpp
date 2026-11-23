@@ -299,6 +299,19 @@ void AppHost::Initialize()
         }
     });
 
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hiding row went away or came fully back — the page
+    // closes (or re-places) the tabs' tag ribbons, popups that cannot follow the row's slide. Only a window with tabs in
+    // the title bar has such a row. Revoked in _revokeWindowCallbacks like every window callback.
+    if (_useNonClientArea)
+    {
+        _windowCallbacks.TitlebarAwayChanged = static_cast<NonClientIslandWindow*>(_window.get())->TitlebarAwayChanged([this](bool away) {
+            if (_windowLogic)
+            {
+                _windowLogic.TabRowAwayChanged(away);
+            }
+        });
+    }
+
     // Load bearing: make sure the PropertyChanged handler is added before we
     // call Create, so that when the app sets up the titlebar brush, we're
     // already prepared to listen for the change notification
@@ -456,6 +469,11 @@ void AppHost::_revokeWindowCallbacks()
     _window->DragRegionClicked(_windowCallbacks.DragRegionClicked);
     _window->WindowVisibilityChanged(_windowCallbacks.WindowVisibilityChanged);
     _window->MaximizeChanged(_windowCallbacks.MaximizeChanged);
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): registered only on a window with tabs in the title bar.
+    if (_useNonClientArea)
+    {
+        static_cast<NonClientIslandWindow*>(_window.get())->TitlebarAwayChanged(_windowCallbacks.TitlebarAwayChanged);
+    }
 }
 
 // Method Description:

@@ -467,6 +467,12 @@ Ctrl+Shift+Tab / Ctrl+Alt+1…9 bring it out for 1.5 s; a selection pulled to th
 - **E6 The system title bar** (Windows Terminal's `showTabsInTitlebar` off) → nothing auto-hides; `▾`'s item is disabled
   and its tooltip says why.
 - **E7 A finger** → a tap in the top 16 px brings the row out; a tap in the terminal lets it go.
+- **E8 Tagged tabs** (NOT BUILT, 2026-11-23; the user's report: "When we hide and a tab has tags then the tag shows at the
+  top") → with the row away, nothing of any tab's tag ribbons stays at the window's top: the ribbons close as the row starts
+  to leave and hang under their tab again once it has landed (a slide in shows them only at its end); a tag added while
+  the row is away first shows when the row comes out. *Check:* [UI] a crop of the window's top 16 px with the row away
+  holds only the terminal's pixels (no ribbon color), and after a reveal each ribbon hangs below its own tab;
+  [LOG] no `[tabrow] telling the page the row is … threw`.
 
 ---
 

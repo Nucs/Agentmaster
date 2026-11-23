@@ -75,6 +75,13 @@ namespace Agentmaster
     // The slide's length each way, ms. The window host plays it only while Windows' "Animation effects" are on.
     inline constexpr uint64_t kTabRowSlideMs = 150;
 
+    // How far BEYOND its own height the away row is parked above the island, in DIPs: anything the bar draws a little past
+    // its bottom edge (the strip's 1-px border line, a status dot's negative margin, a selected tab's edge) is then out of
+    // view too, not a sliver at the window's top (the user's report of 2026-11-23, "we didnt hide far enough"). The tag
+    // ribbons, which hang ~7 DIPs below a tab, are popups and do not move with the bar at all: the page closes them while
+    // the row is away (TabHeaderControl::SetTagRibbonsAway) — this margin is for what does move with it.
+    inline constexpr double kTabRowAwayExtraDip = 8.0;
+
     // How long a keyboard tab switch's peek keeps the row out, ms (the user's pick, "Peek on keyboard tab switch").
     inline constexpr uint64_t kTabRowPeekMs = 1500;
 

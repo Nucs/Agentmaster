@@ -142,5 +142,9 @@ session appears. Code: `AgentMaster/SessionStore.{h,cpp}` (storage, the scan cac
   `LayoutUpdated`, `ViewChanged`): that re-enters the layout pass and trips XAML's layout-cycle detector
   (`E_LAYOUTCYCLE`, `0x88000FA8`). The triggers schedule one coalesced tick; a `CATCH_LOG` guards the
   popup tail.
+- While the window's AUTO-HIDDEN tab row is away (TAB_STRIP.md *Auto-hiding the tab row*), every tab's ribbon popup
+  stays CLOSED (`TabHeaderControl::SetTagRibbonsAway`, pushed by the page from the window host's
+  `TitlebarAwayChanged`): the popup cannot follow the bar's slide, so an open one would float over the terminal at the
+  tab's old bottom edge. The row's return schedules one placement, which reopens it at the tab.
 - Painting is instant in the window that made the edit; another window catches up on its next bind,
   launch or gather (the panel, the editor and the chips always read the store fresh).

@@ -198,6 +198,7 @@ private:
         winrt::event_token DragRegionClicked;
         winrt::event_token WindowVisibilityChanged;
         winrt::event_token MaximizeChanged;
+        winrt::event_token TitlebarAwayChanged; // Agentmaster (the auto-hiding tab row): NonClientIslandWindow only, registered when _useNonClientArea
         // LOAD BEARING!!
         //If you add events here, make sure they're revoked in AppHost::_revokeWindowCallbacks
     } _windowCallbacks{};

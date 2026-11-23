@@ -70,6 +70,14 @@ public:
     // title bar (focus mode, full screen without tabs, minimized). UI thread. Never throws (logged like SetTitlebarAutoHide).
     void PeekTitlebar(const uint32_t durationMs, const bool instant);
 
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): raised with `true` the moment the auto-hiding row leaves (its
+    // slide away starts, or it is placed away at once) and with `false` once it is fully back (a slide in has finished, it
+    // was placed out at once or docked, or auto-hide was turned off while it was away) — the moments the drag bar window
+    // goes and comes back (_ResizeDragBarWindow raises it, through _AutoHideNotifyAway). The AppHost hands it to the page,
+    // which keeps the tabs' tag ribbons closed meanwhile: they are popups, and cannot follow the row's slide. Raised on the
+    // UI thread, only on a change; never raised by Close.
+    til::event<winrt::delegate<void(bool)>> TitlebarAwayChanged;
+
 private:
     std::optional<til::point> _oldIslandPos;
 
@@ -99,6 +107,7 @@ private:
     bool _autoHideHold{ false }; // the page holds the row out (its Agent Manager page is on screen): the bar is DOCKED in its own row meanwhile (_AutoHidePlace); only with _autoHideEnabled
     ::Agentmaster::TabRowAutoHideState _autoHide{}; // the rule's memory (shown, the rest, the hide clock, a peek, a dismissal)
     bool _autoHideSliding{ false }; // a slide is running: the drag bar window waits for its end (kTabRowSlideEndTimerId)
+    bool _autoHideAwayRaised{ false }; // the value TitlebarAwayChanged last carried (false = back, the state without auto-hide)
     bool _autoHideWatchArmed{ false }; // the watch timer (kTabRowWatchTimerId) is set
     // Where the mouse button now held went down: the row (a tab drag keeps the row out), the content (a selection pulled to
     // the top never brings it), or not seen (a press on the drag bar window or in a popup, or an OLE drag from another app).
@@ -127,6 +136,7 @@ private:
 
     [[nodiscard]] bool _AutoHideRowAway() const noexcept; // the row is not fully out: hidden, or still sliding (no drag bar window, no caption band in the hit test)
     void _AutoHidePlace(); // the bar's grid row for its mode: floating over the content (row 1) or docked in its own row (row 0: auto-hide off, or held out by the Agent Manager page)
+    [[nodiscard]] float _AutoHideAwayY() const; // the away row's Translation Y: -(its height + kTabRowAwayExtraDip) DIPs, nothing of it left on screen
     [[nodiscard]] ::Agentmaster::TabRowAutoHideInputs _AutoHideSample() const; // one look at the cursor, the buttons, the keyboard focus and the popups
     void _AutoHideEvaluate(const std::wstring_view reason) noexcept; // sample + the rule + act + re-arm the watch
     void _AutoHideApply(const ::Agentmaster::TabRowAutoHideStep& step, const ::Agentmaster::TabRowAutoHideInputs& in, const std::wstring_view reason, const bool animate); // adopt the rule's step: slide, log, re-arm
@@ -134,6 +144,7 @@ private:
     void _AutoHideSlideFinished() noexcept; // the slide's end: pin the final place, show the drag bar window when out
     void _AutoHideArmWatch(const uint64_t wakeAtMs, const uint64_t nowMs) noexcept; // set or kill the watch timer
     void _AutoHideStopTimers() noexcept; // kill the watch and the slide-end timers (turning auto-hide off, a failed look)
+    void _AutoHideNotifyAway() noexcept; // raise TitlebarAwayChanged when _AutoHideRowAway() differs from what it last carried
     void _AutoHideAttachInput(); // register the pointer / focus handlers on _rootGrid and the title bar (once per _rootGrid)
     void _AutoHideShutdown() noexcept; // kill the timers and cut the handlers' link (Close, a re-Initialize)
     void _AutoHideOnPointerMoved(const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e); // a move over the island: start or cancel a rest at the top

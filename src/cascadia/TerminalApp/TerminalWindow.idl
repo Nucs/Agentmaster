@@ -111,6 +111,10 @@ namespace TerminalApp
         Boolean TabRowAutoHideHold { get; };
         UInt32 TabRowPeekMs { get; };
         Boolean TabRowPeekInstant { get; };
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the AppHost reports NonClientIslandWindow's
+        // TitlebarAwayChanged here — true when the auto-hiding row leaves, false once it is fully back — and the page keeps
+        // the tabs' tag ribbons (popups that cannot follow the row's slide) closed meanwhile.
+        void TabRowAwayChanged(Boolean away);
         Windows.UI.Xaml.Media.Brush TitlebarBrush { get; };
         Windows.UI.Xaml.Media.Brush FrameBrush { get; };
         void WindowActivated(Boolean activated);
