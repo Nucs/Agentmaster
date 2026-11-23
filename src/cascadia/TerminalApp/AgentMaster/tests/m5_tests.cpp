@@ -93,6 +93,7 @@ int wmain(int argc, wchar_t** argv)
     TestSupersedeStaleTabSiblings();
     TestSpawnBuilders();
     TestProfileBootstrap();
+    TestInstanceGuard(); // PROFILES.md §2e: one live instance per profile - what a launch that lost its profile does on its way out (tests_spawn_sched.cpp)
     TestWorkspaceTrust();
     TestTranscriptLookupLongPath(); // PERSISTENCE.md §16: a transcript past MAX_PATH is found, so its tab resumes (tests_spawn_sched.cpp)
     TestScheduler();

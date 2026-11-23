@@ -378,9 +378,11 @@ def test_just_for_you_over_the_0_7_0_package_keeps_the_profile(lane, kit, machin
                describe=lambda: (_tab_names(app.pid), _record_titles(profile)[:1500]))
 
 
-PROFILE_IN_USE = r"is already in use by another running Agentmaster instance"
-"""The text of the warning a second instance shows on a profile another instance holds (ProfileBootstrap.h
-EnsureProfileResolvedAtStartup: "Agentmaster — profile in use", Yes = continue anyway, No = exit)."""
+PROFILE_HELD = r"Only one Agentmaster runs on a profile at a time"
+"""The text of the box a later INTERACTIVE launch shows when another live instance holds its profile and it could not bring
+that instance forward (InstanceGuard.h HeldProfileNoticeText, "Agentmaster is already running", one OK button). Since
+2026-11-23 there is no "Continue anyway?": the later launch always exits (PROFILES.md §2e), so this box is the installed
+copy's whole start here — the shared copy is another install, whose window the installed copy cannot find by its class."""
 
 
 @pytest.mark.p0
@@ -388,8 +390,9 @@ EnsureProfileResolvedAtStartup: "Agentmaster — profile in use", Yes = continue
 @pytest.mark.install("IS-102")
 def test_just_for_you_while_the_all_users_copy_runs_keeps_the_profile(lane, kit, machine):
     """The same install while the all-users copy RUNS on the profile (the user worked in it, and installed from a
-    download without closing it): the installed copy starts on that very profile, a second instance — and still every
-    file of the profile is there afterwards, with every session and title.
+    download without closing it): the installed copy's first start finds the profile held by the shared copy, says so
+    ("Agentmaster is already running") and exits — never a second instance on the profile (PROFILES.md §2e, since
+    2026-11-23) — and every file of the profile is there afterwards, with every session and title.
 
     Promise (Rule #16, PROFILES.md §2b): nothing an install or a first start does removes the user's data, whatever else
     runs on the profile.
@@ -422,31 +425,33 @@ def test_just_for_you_while_the_all_users_copy_runs_keeps_the_profile(lane, kit,
     install.answer_leftover_question(exe.parent, delete=False)
 
     def installed_copy_state() -> str:
-        """What the installed copy shows: its profile-in-use warning, its window, or nothing yet.
+        """What the installed copy shows: the "already running" box, a window (a second instance: the regression), or
+        nothing yet.
 
         Returns:
-            "warning", "window" or "".
+            "notice", "window" or "".
         """
         for p in install.app_processes(install.user_install_dir()):
             if p.created < started:
                 continue
-            if install.MessageBox.find(p.pid, text_re=PROFILE_IN_USE) is not None:
-                return "warning"
+            if install.MessageBox.find(p.pid, text_re=PROFILE_HELD) is not None:
+                return "notice"
             if any(w.cls == install.MAIN_CLASS and w.visible for w in install.win32.top_windows(p.pid)):
                 return "window"
         return ""
 
-    seen = wait_until(installed_copy_state, 180, interval_s=0.5, what="the installed copy's warning or window")
+    seen = wait_until(installed_copy_state, 180, interval_s=0.5, what="the installed copy's 'already running' box or window")
     after_install = _snapshot(profile)
     gone_at_install = sorted(rel for rel in before if rel not in after_install)
-    if seen == "warning":
-        # A user who wants their Agentmaster goes on: two instances on one profile from here.
-        for p in install.app_processes(install.user_install_dir()):
-            box = install.MessageBox.find(p.pid, text_re=PROFILE_IN_USE)
-            if box is not None:
-                box.press("Yes")
-        install.wait_app(install.user_install_dir(), timeout_s=120, newer_than=started)
-    time.sleep(5)  # the installed copy's engine loads the fleet and writes its first records right after its window
+    assert seen == "notice", "the installed copy opened a window on a profile the shared copy holds: a second instance (PROFILES.md §2e)"
+    for p in install.app_processes(install.user_install_dir()):
+        box = install.MessageBox.find(p.pid, text_re=PROFILE_HELD)
+        if box is not None:
+            box.press("OK")
+    # The box was the installed copy's whole start: it exits with it, and only the shared copy runs on the profile.
+    wait_until(lambda: not [p for p in install.app_processes(install.user_install_dir()) if p.created >= started], 60,
+               interval_s=0.5, what="the installed copy's exit after its box")
+    time.sleep(5)  # the shared copy goes on writing its records meanwhile; the snapshot below is after both
     after_start = _snapshot(profile)
     gone_at_start = sorted(rel for rel in before if rel not in after_start)
     install.end_agentmaster()

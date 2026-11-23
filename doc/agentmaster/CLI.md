@@ -693,14 +693,16 @@ on both installs. Each item says how it is known: **measured** (run on the live 
 - **An unpackaged install's `agentmaster` was the app itself.** (measured 2026-10-23; FIXED in code,
   NOT BUILT) Where an unpackaged install's folder is on PATH, `agentmaster <verb>` ran
   `Agentmaster.exe <verb>`: a second app on the user's profile, stopped by "profile in use" while
-  the package ran (§2a has the incident and the fix). Until a build with the fix is in that folder,
+  the package ran (§2a has the incident and the fix; since 2026-11-23 such a second app exits at
+  the profile's guard without a question, PROFILES.md §2e). Until a build with the fix is in that folder,
   type `agentmaster-cli <verb>` there, or the CLI's full path; `type -a agentmaster` (bash) or
   `where agentmaster` (cmd) shows which file the name finds. On the user's PC that folder got v0.8.1,
   which has the fix, on 2026-10-31 (§2c), and stays first on PATH. A bare `agentmaster <verb>` there
   runs that copy's UNPACKAGED CLI, which reads the profile of the inherited `AGENTMASTER_PROFILE` (in a
   dev tab: the dev profile), not the release package's by identity (§7 steps 2-3): pass `--instance
   release|dev` to choose. Any first token that is not the CLI's (a launch, `--profile`, a typo) starts
-  that copy as a second app, stopped by "profile in use" while the package holds the profile.
+  that copy as a second app, which exits at the profile's guard while the package holds the profile
+  (PROFILES.md §2e; "profile in use — Continue anyway?" in builds before 2026-11-23).
 - **`show` reads only the last 512 KiB for the conversation.** (measured) `conversation`,
   `lastUserPrompt` and `lastAssistantReply` come from the text blocks inside that window. A long
   turn made of tool calls leaves none there: the studying session's own `show --self` had 0

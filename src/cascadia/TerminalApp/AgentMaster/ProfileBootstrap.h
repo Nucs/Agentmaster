@@ -55,10 +55,15 @@
 // auto-selects by identity (above), no prompt. It is pure Win32 — in XAML Islands a Win32 modal
 // gets its keyboard input directly (no ContentDialog input trap).
 //
-// SAFETY: EnsureProfileResolvedAtStartup also takes a kernel mutex named after the resolved
-// profile dir. Two live instances (e.g. release + dev pointed at one folder via Browse…) would
-// corrupt the profile; the second instance gets a warn-and-confirm. The mutex dies with the
-// process, so it can never go stale.
+// SAFETY: EnsureProfileResolvedAtStartup also takes the profile's INSTANCE MUTEX, named after the
+// resolved profile dir, in the machine-wide namespace (Global\Agentmaster.profile.<hash>, plus the
+// session-local Local\ name older builds take). Two live instances on one profile corrupt it
+// (sessions, window records, settings — and each reopens every window and wakes a second claude on
+// the other's conversations: the 2026-11-23 incident), so the LATER launch always exits — with or
+// without administrator rights, interactive or a COM activation (InstanceGuard.h says what it does
+// on its way out). The kernel decides which launch was first, so a race leaves exactly one. The
+// mutex dies with the process, so it can never go stale. Release and dev keep separate mutexes
+// because they keep separate profiles.
 
 #pragma once
 
@@ -77,7 +82,7 @@
 #include <vector>
 
 #include "Json.h" // Agentmaster::json — read the persisted "Enable Debug Mode" setting (PersistedDebugModeEnabled); tiny + header-only
-#include "DialogEcho.h" // every dialog of this header (the picker, its folder browser, "profile in use") is echoed to the caller's console (CLI.md §2b)
+#include "DialogEcho.h" // every dialog of this header (the picker, its folder browser) is echoed to the caller's console (CLI.md §2b)
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -1792,39 +1797,168 @@ namespace Agentmaster::Profiles
             return lastError == ERROR_ACCESS_DENIED ? ProfileMutexState::HeldElsewhere : ProfileMutexState::Unknown;
         }
 
-        // One live instance per profile: a kernel mutex named after the normalized dir. The
-        // handle is deliberately leaked (process lifetime); the OS releases it on ANY exit, so
-        // it can never go stale.
-        //   profileDir — the resolved profile folder (normalized for the name).
-        //   returns    — false when another live process already holds the profile (ProfileMutexVerdict
-        //                says HeldElsewhere); true when we hold it, or when it cannot be told.
-        //   throws     — std::bad_alloc only (the name's normalization allocates).
+        /// <summary>
+        /// The two names of a profile's INSTANCE MUTEX (one live instance per profile, 2026-11-23). The machine-wide name decides
+        /// which launch runs: Global\ objects are one namespace for every Windows session and both elevations, so an instance in
+        /// another session, or one with other rights, is seen. The session-local name is the one every build before 2026-11-23
+        /// takes (and the only one it reads): kept, so an older copy still sees this instance and this instance sees it.
+        /// </summary>
+        struct ProfileMutexNames
+        {
+            /// <summary>Global\Agentmaster.profile.&lt;fnv1a64(normalized profile dir)&gt; — the machine-wide name.</summary>
+            std::wstring global;
+            /// <summary>Local\Agentmaster.profile.&lt;the same hash&gt; — the name older builds take.</summary>
+            std::wstring local;
+        };
+
+        /// <summary>
+        /// PURE: a profile folder's instance mutex names. One hash for both, of the folder normalized the way every profile
+        /// comparison is (NormPathKey: case-folded, one slash style, no trailing separator), so two spellings of one folder share a
+        /// mutex and two folders never do — which is also why a release and a dev install, on their own profiles, never block
+        /// each other. The local name is byte for byte the name builds before 2026-11-23 used.
+        /// </summary>
+        /// <param name="profileDir">The resolved profile folder.</param>
+        /// <returns>Both names.</returns>
+        /// <exception cref="std::bad_alloc">The normalization or a name could not be allocated.</exception>
+        inline ProfileMutexNames ProfileMutexNamesFor(const std::wstring& profileDir)
+        {
+            wchar_t hash[20];
+            ::swprintf_s(hash, L"%016llx", static_cast<unsigned long long>(Fnv1a64(NormPathKey(profileDir))));
+            return ProfileMutexNames{ std::wstring{ L"Global\\Agentmaster.profile." } + hash, std::wstring{ L"Local\\Agentmaster.profile." } + hash };
+        }
+
+        /// <summary>
+        /// PURE: the verdict for one CreateMutexW on the MACHINE-WIDE name — ProfileMutexVerdict's, except for a refused create
+        /// whose follow-up probe (OpenMutexW on the same name) found NO such mutex: then nothing holds the profile there, but this
+        /// process may not create in the machine-wide namespace (a policy no Windows default sets for mutexes), and the name cannot
+        /// decide — Unknown, so the session-local name alone decides, exactly as before 2026-11-23. A refused create whose probe
+        /// opened the name, or was refused it too, is a mutex that exists: an instance with administrator rights made it (its
+        /// default DACL names Administrators and SYSTEM, which a normal token holds only deny-only) — held elsewhere.
+        /// </summary>
+        /// <param name="gotHandle">CreateMutexW returned a handle.</param>
+        /// <param name="lastError">GetLastError() right after CreateMutexW.</param>
+        /// <param name="probeError">GetLastError() after the OpenMutexW probe when it failed; ERROR_SUCCESS when it opened the
+        /// name, or when no probe ran (only a refused create is probed).</param>
+        /// <returns>The state of the machine-wide name.</returns>
+        inline ProfileMutexState GlobalProfileMutexVerdict(bool gotHandle, DWORD lastError, DWORD probeError) noexcept
+        {
+            if (!gotHandle && lastError == ERROR_ACCESS_DENIED && probeError == ERROR_FILE_NOT_FOUND)
+            {
+                return ProfileMutexState::Unknown;
+            }
+            return ProfileMutexVerdict(gotHandle, lastError);
+        }
+
+        /// <summary>
+        /// PURE: one answer from the two names. Held elsewhere when EITHER says so: an older build holds only the local name, and
+        /// an instance in another session or with other rights is seen only through the machine-wide one. Acquired when this
+        /// process created at least one and neither is held. Unknown when neither could be read (startup is never blocked on that).
+        /// </summary>
+        /// <param name="global">The machine-wide name's state (GlobalProfileMutexVerdict).</param>
+        /// <param name="local">The session-local name's state (ProfileMutexVerdict).</param>
+        /// <returns>The profile's state for this launch.</returns>
+        inline ProfileMutexState CombineProfileMutexStates(ProfileMutexState global, ProfileMutexState local) noexcept
+        {
+            if (global == ProfileMutexState::HeldElsewhere || local == ProfileMutexState::HeldElsewhere)
+            {
+                return ProfileMutexState::HeldElsewhere;
+            }
+            if (global == ProfileMutexState::Acquired || local == ProfileMutexState::Acquired)
+            {
+                return ProfileMutexState::Acquired;
+            }
+            return ProfileMutexState::Unknown;
+        }
+
+        /// <summary>
+        /// Takes ONE instance mutex name: CreateMutexW, read through ProfileMutexVerdict — through GlobalProfileMutexVerdict for the
+        /// machine-wide name, whose refused create is probed with OpenMutexW to tell "it exists" from "may not create there".
+        /// </summary>
+        /// <param name="name">The mutex name.</param>
+        /// <param name="probeRefusedCreate">True for the machine-wide name (probe a refused create); false for the local one.</param>
+        /// <param name="created">Receives the handle when THIS process created the mutex (the caller keeps it for the process's life,
+        /// or closes it when the launch loses on the other name); null otherwise — a handle to a mutex that already existed is closed
+        /// here, so a launch that lost holds nothing.</param>
+        /// <returns>The name's state.</returns>
+        /// <remarks>Never throws: plain Win32 calls. The last error is cleared before the create, because a NEW mutex is not
+        /// documented to reset it, and a stale ERROR_ALREADY_EXISTS from an earlier call must not read as "held elsewhere".</remarks>
+        inline ProfileMutexState TakeProfileMutexName(const std::wstring& name, bool probeRefusedCreate, HANDLE& created) noexcept
+        {
+            created = nullptr;
+            ::SetLastError(ERROR_SUCCESS);
+            const HANDLE h = ::CreateMutexW(nullptr, TRUE, name.c_str());
+            const DWORD lastError = ::GetLastError(); // read at once: the probe and CloseHandle below overwrite it
+            DWORD probeError = ERROR_SUCCESS;
+            if (!h && lastError == ERROR_ACCESS_DENIED && probeRefusedCreate)
+            {
+                // SYNCHRONIZE is the least a probe can ask: an existing mutex whose DACL grants it opens, one that grants nothing is
+                // refused (ERROR_ACCESS_DENIED) — both prove it exists; only ERROR_FILE_NOT_FOUND proves it does not.
+                ::SetLastError(ERROR_SUCCESS);
+                if (const HANDLE probe = ::OpenMutexW(SYNCHRONIZE, FALSE, name.c_str()))
+                {
+                    ::CloseHandle(probe);
+                }
+                else
+                {
+                    probeError = ::GetLastError();
+                }
+            }
+            const ProfileMutexState state = probeRefusedCreate ? GlobalProfileMutexVerdict(h != nullptr, lastError, probeError) :
+                                                                 ProfileMutexVerdict(h != nullptr, lastError);
+            if (state == ProfileMutexState::Acquired)
+            {
+                created = h;
+            }
+            else if (h)
+            {
+                ::CloseHandle(h); // it already existed: a launch that lost must hold nothing of the winner's
+            }
+            return state;
+        }
+
+        // One live instance per profile, MACHINE-WIDE (2026-11-23): the machine-wide name first — the one that sees an instance in
+        // another session or with other rights, and the one the race between two new launches is decided on — then the local name
+        // older builds take. Both handles of a launch that won are deliberately leaked (process lifetime); the OS releases them on
+        // ANY exit, so they can never go stale.
+        //   profileDir — the resolved profile folder (normalized for the names).
+        //   returns    — false when another live process already holds the profile (CombineProfileMutexStates says HeldElsewhere);
+        //                true when this process holds it, or when it cannot be told (neither name readable: startup goes on).
+        //   throws     — std::bad_alloc only (the names' normalization allocates).
         inline bool AcquireProfileMutex(const std::wstring& profileDir)
         {
-            static HANDLE held = nullptr;
+            static bool held = false;
             if (held)
             {
                 return true;
             }
-            wchar_t name[64];
-            ::swprintf_s(name, L"Local\\Agentmaster.profile.%016llx",
-                         static_cast<unsigned long long>(Fnv1a64(NormPathKey(profileDir))));
-            // Clear the slot first: a NEW mutex is not documented to reset the last error, and a stale
-            // ERROR_ALREADY_EXISTS from an earlier call must not read as "held elsewhere".
-            ::SetLastError(ERROR_SUCCESS);
-            const HANDLE h = ::CreateMutexW(nullptr, TRUE, name);
-            const DWORD lastError = ::GetLastError(); // read at once: CloseHandle below may overwrite it
-            switch (ProfileMutexVerdict(h != nullptr, lastError))
+            const ProfileMutexNames names = ProfileMutexNamesFor(profileDir);
+            HANDLE global = nullptr;
+            const ProfileMutexState globalState = TakeProfileMutexName(names.global, /*probeRefusedCreate*/ true, global);
+            if (globalState == ProfileMutexState::HeldElsewhere)
             {
-            case ProfileMutexState::Acquired:
-                held = h;
-                return true;
+                // Lost on the machine-wide name: the local one is never touched, so an older build that started meanwhile does not
+                // see a mutex this launch is about to drop.
+                return false;
+            }
+            HANDLE local = nullptr;
+            const ProfileMutexState localState = TakeProfileMutexName(names.local, /*probeRefusedCreate*/ false, local);
+            switch (CombineProfileMutexStates(globalState, localState))
+            {
             case ProfileMutexState::HeldElsewhere:
-                if (h)
+                // An older build holds the local name: give the machine-wide one back, so a new launch after this one is decided
+                // against the instance that really runs (the old build), not against this exiting process.
+                if (global)
                 {
-                    ::CloseHandle(h);
+                    ::CloseHandle(global);
+                }
+                if (local)
+                {
+                    ::CloseHandle(local);
                 }
                 return false;
+            case ProfileMutexState::Acquired:
+                held = true; // the handles stay open for the process's life (leaked on purpose, above)
+                return true;
             default:
                 return true; // can't tell -> don't block startup
             }
@@ -1841,20 +1975,25 @@ namespace Agentmaster::Profiles
     // answer in the exe-side pointer file; Cancel — and `allowUi == false` (a `-Embedding` COM
     // activation / defterm handoff must never block on a dialog) — lands on the self-contained
     // <exedir>\profile WITHOUT persisting, so the next interactive launch asks again. `allowUi`
-    // therefore gates that portable prompt AND the "profile already in use by another instance"
-    // warning below; the installed auto-pick needs no UI either way. `deferPortablePicker` (the
+    // therefore gates that portable prompt; the installed auto-pick needs no UI either way. A
+    // profile another live instance holds (detail::AcquireProfileMutex — machine-wide, any rights)
+    // is never opened a second time: the function returns false and the caller exits, with or
+    // without UI (2026-11-23: an -Embedding notification click used to proceed silently, as a
+    // second instance on the same profile). `deferPortablePicker` (the
     // portable INSTALL question's "Ask me later" — PortableInstall.h) skips the portable picker
     // for THIS launch only: the copy runs on the self-contained <exedir>\profile without
     // persisting a choice (exactly the Cancel path), so one "later" defers every first-launch
-    // question at once instead of trading one dialog for another; the in-use warning still shows.
+    // question at once instead of trading one dialog for another.
     // A MACHINE COPY (IsMachineCopy: the all-users install, or a portable folder this process cannot
     // write) takes the INSTALLED path — saved choice, else the Default profile, silently — because
     // nothing can be stored next to its exe and its folder is shared by every user of the PC.
     //   allowUi             — false for a `-Embedding` activation: no dialog may block it.
     //   deferPortablePicker — the install question's "Ask me later": skip the portable picker once.
-    //   returns — false ONLY when the profile is held by another live instance (an elevated one
-    //             included — detail::ProfileMutexVerdict) and the user chose not to continue: the
-    //             caller exits; true otherwise (AGENTMASTER_PROFILE is then exported).
+    //   returns — false ONLY when the profile is held by another live instance (in any Windows
+    //             session, with any rights — detail::CombineProfileMutexStates): the caller EXITS
+    //             before touching any state (InstanceGuard.h: it brings that instance forward and
+    //             says why in hooks.log); true otherwise. AGENTMASTER_PROFILE is exported either
+    //             way, so the exiting launch's log line lands in the profile both launches share.
     //   throws  — std::bad_alloc only.
     // A home map that exists but cannot be read (PROFILES.md §2d) is NOT a first launch: this install's choice is unknown,
     // so the run opens the per-identity default and changes nothing, and StartupProfileNote() says so for the log.
@@ -1972,21 +2111,13 @@ namespace Agentmaster::Profiles
 
         if (!detail::AcquireProfileMutex(dir))
         {
-            if (!allowUi)
-            {
-                return true; // headless: proceed (the defterm window is better than a hang)
-            }
-            const std::wstring warn =
-                L"The profile\n\n    " + dir +
-                L"\n\nis already in use by another running Agentmaster instance (it may be one started with "
-                L"administrator rights, which runs separately from a normal one). Running two instances "
-                L"on one profile can corrupt its data (sessions, window records, settings).\n\nContinue anyway?";
-            // Echoed to the command's console (DialogEcho.h): the 2026-10-23 incident's dialog, opened by a command
-            // (`agentmaster show ...` finding an all-users copy) whose console then said nothing about it.
-            if (DialogEcho::ShowMessageBox(nullptr, warn.c_str(), L"Agentmaster \x2014 profile in use", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
-            {
-                return false;
-            }
+            // ONE LIVE INSTANCE PER PROFILE, the later launch exits (2026-11-23, PROFILES.md §2e). There is no "Continue anyway?"
+            // any more, and an -Embedding launch no longer proceeds silently: on 2026-11-23 two notification clicks on an instance
+            // with administrator rights each started a normal-rights copy that took this very path headless, reopened every window
+            // on the same profile and woke a second claude on conversations the first one ran. No caller of this function can run
+            // safely beside a live instance — the engine, the window records, settings.json and the Telegram bot are per profile —
+            // so `allowUi` plays no part here: the caller exits, and InstanceGuard.h decides what it shows on its way out.
+            return false;
         }
         return true;
     }

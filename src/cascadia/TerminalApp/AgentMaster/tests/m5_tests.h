@@ -166,6 +166,7 @@ void TestSupersedeStaleTabSiblings();
 // tests_spawn_sched.cpp
 void TestSpawnBuilders();
 void TestProfileBootstrap();
+void TestInstanceGuard(); // PROFILES.md §2e (one live instance per profile, machine-wide; InstanceGuard.h): the other-elevation class name (toggled only at the branding's end, unchanged on a bad measure), BringProfileHolderForward's "nothing found" answers, the exiting launch's hooks.log line for every kind of launch and holder outcome, the interactive box's text and the elevated start's [startup] line
 void TestTranscriptLookupLongPath(); // PERSISTENCE.md §16 (the 2026-10-28 audit): ResolveClaudeTranscriptPathIn finds a transcript whose path passes MAX_PATH (a deep working folder's project name), returning the plain form; short paths, missing ids, empty inputs and a missing projects folder as before
 void TestWorkspaceTrust(); // workspace-trust seed: ClaudeWorkspaceTrustKey normalization + the SURGICAL SpliceWorkspaceTrust (already-trusted no-op, flip-in-place, insert-member, insert-projects, byte-preservation, no-clobber refusals)
 void TestBridgeRoundTrip();

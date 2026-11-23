@@ -36,6 +36,7 @@
 #include <set> // the forbidden direct dialog calls (TestDialogEchoCoverage)
 #include "../DialogEcho.h" // the dialog echo + caller sink + hand-off reply (TestDialogEcho, TestDialogEchoCoverage; CLI.md §2b)
 #include "../ConnectionLostRestart.h" // ShouldGiveRunnerBackAfterRestart — the stop-on-error pause's record (TestInterruptHold; HOOKS.md "Connection lost mid-response — the automatic restart")
+#include "../InstanceGuard.h" // one live instance per profile: what a launch that lost its profile does on its way out (TestInstanceGuard; PROFILES.md §2e)
 
 // The updater tests odr-use RunStartupUpdateCheck (the fresh-launch latch-clear check), which pulls
 // ShowUpdatePrompt -> TaskDialogIndirect — imported from comctl32 BY ORDINAL (345), which only
@@ -1276,6 +1277,60 @@ void TestProfileBootstrap()
         CHECK(P::detail::ProfileMutexVerdict(true, ERROR_ALREADY_EXISTS) == S::HeldElsewhere, "mutex: it existed -> held by another instance");
         CHECK(P::detail::ProfileMutexVerdict(false, ERROR_ACCESS_DENIED) == S::HeldElsewhere, "mutex: access denied -> held by an ELEVATED instance (before 2026-10-21 this was ignored)");
         CHECK(P::detail::ProfileMutexVerdict(false, ERROR_INVALID_NAME) == S::Unknown, "mutex: any other failure -> unknown (never block startup)");
+
+        // One live instance per profile, MACHINE-WIDE (2026-11-23, PROFILES.md §2e). The machine-wide name's refused create is
+        // probed: a probe that finds no such mutex means this process may not create there (Unknown: the local name decides);
+        // a probe that opens it, or is refused it too, proves it exists (an instance with administrator rights made it).
+        CHECK(P::detail::GlobalProfileMutexVerdict(true, ERROR_SUCCESS, ERROR_SUCCESS) == S::Acquired, "global mutex: a new mutex -> acquired");
+        CHECK(P::detail::GlobalProfileMutexVerdict(true, ERROR_ALREADY_EXISTS, ERROR_SUCCESS) == S::HeldElsewhere, "global mutex: it existed -> held elsewhere");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_ACCESS_DENIED, ERROR_ACCESS_DENIED) == S::HeldElsewhere, "global mutex: refused create + refused probe -> it exists: held by an instance with other rights");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_ACCESS_DENIED, ERROR_SUCCESS) == S::HeldElsewhere, "global mutex: refused create + a probe that opened it -> it exists: held elsewhere");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND) == S::Unknown, "global mutex: refused create + no such name -> unknown (the local name decides)");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_INVALID_NAME, ERROR_SUCCESS) == S::Unknown, "global mutex: any other failure -> unknown");
+        // Either name held -> held: an older build holds only the local name, another session / other rights only the global one.
+        CHECK(P::detail::CombineProfileMutexStates(S::HeldElsewhere, S::Acquired) == S::HeldElsewhere, "combine: global held -> held");
+        CHECK(P::detail::CombineProfileMutexStates(S::Acquired, S::HeldElsewhere) == S::HeldElsewhere, "combine: local held (an older build) -> held");
+        CHECK(P::detail::CombineProfileMutexStates(S::Unknown, S::HeldElsewhere) == S::HeldElsewhere, "combine: an unreadable global + a held local -> held");
+        CHECK(P::detail::CombineProfileMutexStates(S::Acquired, S::Acquired) == S::Acquired, "combine: both created here -> acquired");
+        CHECK(P::detail::CombineProfileMutexStates(S::Unknown, S::Acquired) == S::Acquired, "combine: global unreadable, local created -> acquired (as before 2026-11-23)");
+        CHECK(P::detail::CombineProfileMutexStates(S::Acquired, S::Unknown) == S::Acquired, "combine: global created, local unreadable -> acquired");
+        CHECK(P::detail::CombineProfileMutexStates(S::Unknown, S::Unknown) == S::Unknown, "combine: neither readable -> unknown (never block startup)");
+        // The names: one hash, of the NORMALIZED folder — two spellings of one folder share both names, two folders never do, and
+        // the local name is byte for byte what builds before 2026-11-23 took (so an older copy and this one still see each other).
+        const auto names = P::detail::ProfileMutexNamesFor(L"C:\\Users\\x\\.agentmaster");
+        const auto spelled = P::detail::ProfileMutexNamesFor(L"c:/users/X/.agentmaster/");
+        const auto devNames = P::detail::ProfileMutexNamesFor(L"C:\\Users\\x\\.agentmaster-dev");
+        CHECK(names.global.rfind(L"Global\\Agentmaster.profile.", 0) == 0 && names.local.rfind(L"Local\\Agentmaster.profile.", 0) == 0, "names: Global\\ + Local\\ prefixes");
+        CHECK(names.global.substr(std::wstring_view{ L"Global\\" }.size()) == names.local.substr(std::wstring_view{ L"Local\\" }.size()), "names: one hash for both");
+        CHECK(names.global == spelled.global && names.local == spelled.local, "names: two spellings of one folder share the mutex");
+        CHECK(names.global != devNames.global && names.local != devNames.local, "names: release and dev profiles keep separate mutexes");
+        {
+            wchar_t legacy[64];
+            ::swprintf_s(legacy, L"Local\\Agentmaster.profile.%016llx", static_cast<unsigned long long>(P::detail::Fnv1a64(P::detail::NormPathKey(L"C:\\Users\\x\\.agentmaster"))));
+            CHECK(names.local == legacy, "names: the local name is the pre-2026-11-23 name, byte for byte");
+        }
+        // The real kernel: a Global\ mutex created by this (normal-rights) process, then met again — the second take reads held
+        // elsewhere and holds nothing, which is what a later launch of the same profile sees. A test-only name, never a profile's.
+        {
+            const std::wstring testName = L"Global\\Agentmaster.m5test." + std::to_wstring(::GetCurrentProcessId()) + L"." + std::to_wstring(::GetTickCount64());
+            HANDLE first = nullptr;
+            HANDLE second = nullptr;
+            const auto firstState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, first);
+            const auto secondState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, second);
+            CHECK(firstState == S::Acquired && first != nullptr, "kernel: the first take of a machine-wide name creates it (a normal process may create in Global\\)");
+            CHECK(secondState == S::HeldElsewhere && second == nullptr, "kernel: the second take reads held elsewhere and keeps no handle");
+            if (first)
+            {
+                ::CloseHandle(first);
+            }
+            HANDLE third = nullptr;
+            const auto thirdState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, third);
+            CHECK(thirdState == S::Acquired && third != nullptr, "kernel: once its holder closed it, the name is free again (it can never go stale)");
+            if (third)
+            {
+                ::CloseHandle(third);
+            }
+        }
     }
 
     // PersistedDebugModeEnabled reads the ENGINE ENVELOPE — {version, settings:{debugMode}} — the
@@ -7939,4 +7994,65 @@ void TestTranscriptLookupLongPath()
 
     // The extended-length form removes the whole tree, the long names included.
     std::filesystem::remove_all(std::filesystem::path{ L"\\\\?\\" + root }, ec);
+}
+
+// One live instance per profile, machine-wide (2026-11-23, PROFILES.md §2e; InstanceGuard.h): what a launch that lost its profile
+// to a running instance does on its way out — the pure parts. BringProfileHolderForward raises other processes' windows and is
+// checked by hand; here, only its "nothing to find" answers (they touch no window).
+void TestInstanceGuard()
+{
+    namespace G = ::Agentmaster::InstanceGuard;
+
+    // ElevationVariantClassName: " Admin" toggled at the branding's end, and only there.
+    const std::wstring normal = L"Windows Terminal Dev Agentmaster_56k4f06dsfp9r 0123456789abcdef";
+    const std::wstring admin = L"Windows Terminal Dev Admin Agentmaster_56k4f06dsfp9r 0123456789abcdef";
+    const size_t brandingEnd = std::wstring_view{ L"Windows Terminal Dev" }.size();
+    CHECK(G::ElevationVariantClassName(normal, brandingEnd, /*elevated*/ false) == admin, "variant: a normal process finds the ADMIN instance's class");
+    CHECK(G::ElevationVariantClassName(admin, brandingEnd, /*elevated*/ true) == normal, "variant: an elevated process finds the NORMAL instance's class");
+    CHECK(G::ElevationVariantClassName(G::ElevationVariantClassName(normal, brandingEnd, false), brandingEnd, true) == normal, "variant: toggling twice is the identity");
+    CHECK(G::ElevationVariantClassName(normal, brandingEnd, /*elevated*/ true) == normal, "variant: an 'elevated' name without the segment at the branding's end is left unchanged");
+    CHECK(G::ElevationVariantClassName(normal, normal.size() + 5, false) == normal, "variant: a branding end past the name is left unchanged (never a wrong window)");
+    const std::wstring brandingHolds = L"Windows Terminal Dev Admin Admin X";
+    CHECK(G::ElevationVariantClassName(brandingHolds, brandingEnd, true) == L"Windows Terminal Dev Admin X", "variant: only the segment AT the branding's end is removed");
+
+    // BringProfileHolderForward: an empty name and a class nobody registered find nothing and touch nothing.
+    {
+        const auto none = G::BringProfileHolderForward(L"");
+        CHECK(none.holderPid == 0 && none.window == nullptr && !none.foreground && !none.restored, "surface: an empty class name finds nothing");
+        const auto missing = G::BringProfileHolderForward(L"Agentmaster m5 no such class " + std::to_wstring(::GetTickCount64()));
+        CHECK(missing.holderPid == 0 && missing.window == nullptr, "surface: a class nobody registered finds nothing");
+    }
+
+    // DescribeHeldProfileExit: the rule, the profile, the kind of launch, its rights, and what became of the holder's window.
+    {
+        G::HolderSurfaceResult raised;
+        raised.holderPid = 30056;
+        raised.window = reinterpret_cast<HWND>(static_cast<intptr_t>(0x206C4));
+        raised.foreground = true;
+        const auto toast = G::DescribeHeldProfileExit(L"C:\\Users\\x\\.agentmaster", G::LaunchKind::ToastClick, /*elevated*/ false, raised);
+        CHECK(toast.rfind(L"[instance] this launch exits: ", 0) == 0, "exit line: the [instance] tag first");
+        CHECK(toast.find(L"C:\\Users\\x\\.agentmaster") != std::wstring::npos && toast.find(L"one live instance per profile, machine-wide") != std::wstring::npos, "exit line: names the profile and the rule");
+        CHECK(toast.find(L"a notification click (-ToastActivated -Embedding)") != std::wstring::npos && toast.find(L"with normal rights") != std::wstring::npos, "exit line: a toast click with normal rights");
+        CHECK(toast.find(L"(pid 30056) was brought to the front") != std::wstring::npos, "exit line: the holder's pid and the raise");
+        G::HolderSurfaceResult flashed = raised;
+        flashed.foreground = false;
+        flashed.restored = true;
+        const auto normalLaunch = G::DescribeHeldProfileExit(L"D:\\p", G::LaunchKind::Normal, /*elevated*/ true, flashed);
+        CHECK(normalLaunch.find(L"a normal launch, with administrator rights") != std::wstring::npos, "exit line: a normal launch with administrator rights");
+        CHECK(normalLaunch.find(L"taskbar button flashes") != std::wstring::npos && normalLaunch.find(L"(restored from minimized)") != std::wstring::npos, "exit line: a refused foreground flashes, a minimized window restored");
+        G::HolderSurfaceResult starting;
+        starting.holderPid = 77;
+        const auto noWindow = G::DescribeHeldProfileExit(L"D:\\p", G::LaunchKind::Embedding, false, starting);
+        CHECK(noWindow.find(L"a COM activation (-Embedding)") != std::wstring::npos && noWindow.find(L"(pid 77) has no window yet") != std::wstring::npos, "exit line: an -Embedding launch, a holder with no window yet");
+        const auto notFound = G::DescribeHeldProfileExit(L"D:\\p", G::LaunchKind::Normal, false, G::HolderSurfaceResult{});
+        CHECK(notFound.find(L"was not found in this desktop") != std::wstring::npos, "exit line: a holder in another session / another install");
+    }
+
+    // The interactive box and the elevated start's line name what the user needs to know.
+    {
+        const auto notice = G::HeldProfileNoticeText(L"C:\\Users\\x\\.agentmaster");
+        CHECK(notice.find(L"C:\\Users\\x\\.agentmaster") != std::wstring::npos && notice.find(L"Only one Agentmaster runs on a profile at a time") != std::wstring::npos, "notice: the profile and the rule");
+        const auto note = G::ElevatedStartNote();
+        CHECK(note.rfind(L"[startup] running with administrator rights", 0) == 0 && note.find(L"brings it to the front and exits") != std::wstring::npos, "elevated note: the tag and what a normal launch does");
+    }
 }

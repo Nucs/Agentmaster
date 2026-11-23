@@ -62,6 +62,10 @@
 // choice" check box, and the remembered choice (AppSettings::reopenWindowsAtStart) read and written in settings.json.
 // Header-only, plain Win32, for the same reason as Updater.h: the exe cannot reach the engine's settings code.
 #include "../TerminalApp/AgentMaster/ReopenWindowsPrompt.h"
+// Agentmaster (one live instance per profile, 2026-11-23; PROFILES.md §2e): what a launch that lost its profile to a running
+// instance does on its way out — bring that instance forward, say why in hooks.log, and (an interactive launch whose holder it
+// could not show) say so in a box. Header-only, plain Win32.
+#include "../TerminalApp/AgentMaster/InstanceGuard.h"
 
 using namespace winrt;
 using namespace winrt::Microsoft::Terminal;
@@ -604,6 +608,10 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     windowClassName.append(L"Windows Terminal Dev");
     unpackagedAumid = L"WindowsTerminalDev";
 #endif
+    // Agentmaster (one live instance per profile; InstanceGuard.h): where the branding ends — the place " Admin" goes for an
+    // elevated process. A launch that loses its profile to this install's instance at the OTHER elevation finds that instance's
+    // Emperor window by the class name with the segment toggled there (ElevationVariantClassName), to bring it forward.
+    const size_t amBrandingEnd = windowClassName.size();
     if (Utils::IsRunningElevated())
     {
         windowClassName.append(L" Admin");
@@ -662,6 +670,12 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
         }
     }
 
+    // Agentmaster (one live instance per profile; InstanceGuard.h, PROFILES.md §2e): this install's Emperor class at the OTHER
+    // elevation, computed now that the whole name is built. The single-instance handoff below never crosses elevations (Windows
+    // refuses a normal process's message to an administrator window), so an instance with the other rights is met only at the
+    // profile's guard further down — and a launch that loses there brings that instance's window forward by this name.
+    const std::wstring amOtherElevationClass = ::Agentmaster::InstanceGuard::ElevationVariantClassName(windowClassName, amBrandingEnd, Utils::IsRunningElevated());
+
     // Agentmaster (PortableInstall.h): `Agentmaster.exe --uninstall-portable` — the Apps & Features
     // UninstallString of an INSTALLED PORTABLE copy (and the cog's Uninstall button). Handled BEFORE
     // the single-instance handoff below: a running instance would otherwise receive the flag as a
@@ -705,11 +719,11 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     // `profile.path` pointer yet) instead PROMPTS (Portable <exedir>\profile / Default /
     // Development / Browse…) and remembers the answer next to the exe. The `embedding` flag
     // suppresses that portable prompt (falls to the self-contained <exedir>\profile,
-    // un-persisted, so the next interactive launch asks) AND the "profile in use by another
-    // instance" warning (a defterm handoff must never block on UI). Everyone changes it later
-    // from the cog's "Change profile folder…". A false return means the profile is live in
-    // ANOTHER instance (release+dev pointed at one folder) and the user declined to continue —
-    // exit like a handoff, before any state is touched.
+    // un-persisted, so the next interactive launch asks). Everyone changes it later from the
+    // cog's "Change profile folder…". A false return means the profile is live in ANOTHER
+    // instance — in any Windows session, with any rights (an instance started as administrator,
+    // release+dev pointed at one folder): this launch exits, interactive or not, before any state
+    // is touched (one live instance per profile, the later launch exits: PROFILES.md §2e).
     {
         const std::wstring_view cmdline{ GetCommandLineW() };
         const bool embedding = cmdline.find(L"-Embedding") != std::wstring_view::npos;
@@ -739,6 +753,40 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
 
         if (!::Agentmaster::Profiles::EnsureProfileResolvedAtStartup(!embedding, deferPortablePicker))
         {
+            // Agentmaster (one live instance per profile, machine-wide — the 2026-11-23 duplicate workspaces; PROFILES.md §2e):
+            // another live instance holds this profile, so THIS launch exits before touching any state. A notification click on
+            // an instance with administrator rights lands here (Windows starts a normal-rights copy for it), as does a Start-menu
+            // click while that instance runs, or a release and a dev install pointed at one folder. On the way out: bring the
+            // running instance forward (the visible answer to the click), say why in the shared hooks.log (the profile was
+            // exported before the guard, so Startup::Note writes where the running instance logs), and — an interactive launch
+            // whose holder could not be shown — say so in a box, or the click would seem to do nothing. A COM launch never shows
+            // the box: nobody watches it.
+            const bool toastClick = cmdline.find(L"-ToastActivated") != std::wstring_view::npos;
+            const auto launchKind = toastClick ? ::Agentmaster::InstanceGuard::LaunchKind::ToastClick :
+                                                 (embedding ? ::Agentmaster::InstanceGuard::LaunchKind::Embedding : ::Agentmaster::InstanceGuard::LaunchKind::Normal);
+            const auto surfaced = ::Agentmaster::InstanceGuard::BringProfileHolderForward(amOtherElevationClass);
+            // Built with the log line, inside its catch: the box itself (DialogEcho's MessageBoxW) never throws.
+            std::wstring heldNotice;
+            try
+            {
+                const auto& heldDir = ::Agentmaster::Profiles::ResolveProfileDir();
+                ::Agentmaster::Startup::Note(::Agentmaster::InstanceGuard::DescribeHeldProfileExit(heldDir, launchKind, Utils::IsRunningElevated(), surfaced));
+                if (!embedding && !surfaced.window)
+                {
+                    heldNotice = ::Agentmaster::InstanceGuard::HeldProfileNoticeText(heldDir);
+                }
+            }
+            catch (...)
+            {
+                // ⚠ DELIBERATELY BARE (Rule #18's logging-path exemption): only the log line's and the notice's own allocations can
+                // throw here (bad_alloc), and the logger that would report it needs the same allocation. Degradation: the
+                // [instance] line or the box is missing; the launch still exits below, which is all that matters for the profile.
+            }
+            if (!heldNotice.empty())
+            {
+                // Echoed to the console of a command that started this launch (DialogEcho.h, CLI.md §2b).
+                ::Agentmaster::DialogEcho::ShowMessageBox(nullptr, heldNotice.c_str(), L"Agentmaster is already running", MB_OK | MB_ICONINFORMATION);
+            }
             TerminateProcess(GetCurrentProcess(), gsl::narrow_cast<UINT>(0));
             __assume(false);
         }
@@ -801,6 +849,24 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
         // ⚠ DELIBERATELY BARE (Rule #18's logging-path exemption): only the log line's own copy (bad_alloc) can throw
         // here, and the logger that would report it needs the same allocation. Degradation: the [profile] line is missing;
         // the resolution itself already happened.
+    }
+
+    // Agentmaster (one live instance per profile; InstanceGuard.h ElevatedStartNote): an instance that runs WITH ADMINISTRATOR
+    // RIGHTS says so once, right after the profile resolved (Rule #15: no line before it). It is the first thing to look for when
+    // notification clicks "do nothing" or Open in Agentmaster only raises the window: those launches run with normal rights, so
+    // they exit at the profile's guard and cannot hand their command line to this instance (the 2026-11-23 investigation had to
+    // read the process token to learn it).
+    if (Utils::IsRunningElevated())
+    {
+        try
+        {
+            ::Agentmaster::Startup::Note(::Agentmaster::InstanceGuard::ElevatedStartNote());
+        }
+        catch (...)
+        {
+            // ⚠ DELIBERATELY BARE (Rule #18's logging-path exemption): only the line's own allocation (bad_alloc) can throw, and
+            // the logger that would report it needs the same allocation. Degradation: the elevation line is missing; nothing else.
+        }
     }
 
     // Agentmaster (StateBackups.h; PERSISTENCE.md §17): THE VERSION-CHANGE SNAPSHOT. With the profile resolved and BEFORE

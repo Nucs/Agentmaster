@@ -33,7 +33,7 @@ a release ships (`.am-manifest`); the scenario matrix and its test-desktop evide
 | 5 | **`bridge.json` discovery** | The generated PowerShell forwarder hardcoded `$env:USERPROFILE\.agentmaster\bridge.json` — a no-env hook from one instance's session could route to the OTHER instance's pipe. | `BuildForwarderScript(stateDir)` bakes the **per-profile** `<profile>\bridge.json` path in (PS-single-quoted; unit-tested). The shim already embedded the per-profile `--settings` path. |
 | 6 | **Terminal's own settings.json / state.json** | Per-package `LocalState` — isolated, but OUTSIDE the profile (violates "everything in the profile"). | `GetBaseSettingsPath()` honors **`AGENTMASTER_PROFILE`** → `<profile>\terminal\` (exported by the bootstrap before any settings load). Headless hosts (tests/tools) that never ran the bootstrap keep stock paths. |
 | 7 | **The "portable" zip** | Built WITHOUT the `.portable` marker — it shared the global unpackaged WT settings dir, and its Agentmaster state went to `~/.agentmaster`. Then (first cut): the marker hard-wired the profile to `<unzip>\profile` — self-contained, but the user never got to say "use my Default (installed) data", and the cog's Change… was a DEAD write (resolution never read the home map for portables). | `release.yml` passes `-PortableMode:$true` (the `.portable` marker). **First launch PROMPTS** — Portable (`<unzip>\profile`, the default) / Default / Development / Browse… — and the answer persists in the exe-side **`profile.path` pointer** (§2a): relative when the profile lives inside the unzip (movable), absolute otherwise. Terminal's own settings ride the CHOSEN profile (`<profile>\terminal\`, seam #6 — the redirect now outranks upstream portable mode's `<unzip>\settings`, which is seeded in on first choice). |
-| 8 | **Same profile, two instances** (user points both installs at one folder via Browse…) | n/a (new failure mode the picker introduces) | A kernel **profile mutex** (`Local\Agentmaster.profile.<fnv1a64(dir)>`, auto-released on process death — can't go stale): the second instance gets a warn-and-confirm before touching anything. An `ERROR_ACCESS_DENIED` from `CreateMutex` counts as held (`ProfileMutexVerdict`, 2026-10-21): an ELEVATED instance's mutex cannot be opened by an unelevated one, which used to read as "free". |
+| 8 | **Same profile, two instances** (user points both installs at one folder via Browse…; an instance with administrator rights next to a normal one; a notification click on an elevated instance) | n/a (new failure mode the picker introduces) | A kernel **profile mutex**, MACHINE-WIDE (`Global\Agentmaster.profile.<fnv1a64(dir)>`, plus the `Local\` name of builds before 2026-11-23; auto-released on process death — can't go stale): **the later launch exits** before touching anything, with any rights, interactive or not, bringing the running instance to the front (§2e). An `ERROR_ACCESS_DENIED` from `CreateMutex` counts as held (`ProfileMutexVerdict`, 2026-10-21): an ELEVATED instance's mutex cannot be opened by an unelevated one, which used to read as "free". |
 | 9 | **The icon** | Both identities wore Windows Terminal Dev's icon, the green DEV pill (`res\terminal\images-Dev`, chosen by the shared Dev branding): the taskbar, Start, Alt+Tab and the toasts showed the two installs alike. | The **release** identity wears the project's logo, the README's picture (`res\terminal\images-Agentmaster`): `tools\release-icon\release_icon.py gen` draws it from `doc\agentmaster\img\logo.png` with images-Dev as the template — every file of it under the same name and canvas, the logo in the place images-Dev's own pixels give its icon box (checked against `Generate-TerminalAssets.ps1`'s size table), `terminal.ico` rebuilt frame by frame in the same layout, the high-contrast variants copied as they are; `check` compares the committed set (decoded pixels). The **dev** identity wears Windows Terminal Dev's icon with an **orange** pill, `#FF8C00` (`res\terminal\images-AgentmasterDev`). `tools\dev-icon\dev_icon.py gen` writes that set from images-Dev: the pill is the icon's only color, so each colored pixel is read as a blend of the green with a gray and given the same blend of the orange; the anti-aliasing, the hand-hinted small sizes and every non-pixel byte stay, and the high-contrast variants (no color) are copied as they are. `check` compares the committed set (decoded pixels). `AgentmasterPackageIdentity` picks the package's set (`WindowsTerminalAssetSuffix` in the wapproj) and the exes' icon (`AGENTMASTER_DEV_IDENTITY`, a resource define from `build\rules\Branding.targets`, read by `WindowsTerminal.rc` and `WindowsTerminalShim.rc`, whose other Dev-branding branch is the release set). A regenerated images-Dev needs both `gen`s again, and a new README logo the release one. |
 
 **Known shared seam (deliberate, documented):** the defterm/handoff CLSIDs
@@ -591,9 +591,9 @@ v0.7.10 release.
 - **Another account at the keyboard** (an administrator typing UAC credentials for a standard user,
   remote support, a deployment agent as SYSTEM) never installs for the wrong person: the installer and
   the first launch install for the signed-in user, or say how.
-- **The profile mutex** (`Local\Agentmaster.profile.<hash>`) treats `ERROR_ACCESS_DENIED` as "held
-  elsewhere": an elevated instance's mutex is not openable by an unelevated one, which used to read as
-  "free".
+- **The profile mutex** (`Global\Agentmaster.profile.<hash>` since 2026-11-23, plus the older `Local\` name)
+  treats `ERROR_ACCESS_DENIED` as "held elsewhere": an elevated instance's mutex is not openable by an
+  unelevated one, which used to read as "free". A launch that finds it held exits (§2e).
 
 **The real app (the same evening).** A Release build of these sources, made into the portable zip by
 `New-UnpackagedTerminalDistribution.ps1`, in a CLEAN Windows 11 25H2 test desktop (4 GB) with UAC at
@@ -875,6 +875,71 @@ launch installs into `.agentmaster\bin`, and gives a picked folder that holds fi
 - Removing a package through Settings ▸ Apps runs no Agentmaster code, so its storage is not kept first (it is normally
   empty; a v0.1.x package's `LocalState` is the known exception).
 
+### §2e One live instance per profile, machine-wide — the later launch exits (2026-11-23)
+
+**The incident.** Production 0.8.0.17 was started **with administrator rights** at 06:31. At 06:40:28 and 07:04:26, 6–9 s
+after a toast, the user clicked an Agentmaster notification. Each click made Windows start `Agentmaster.exe -ToastActivated
+-Embedding` **with normal rights**: a second Emperor on the same profile, which reopened all 4 windows (~1,075 tab refs). Its
+restore wake then started a second `claude --resume` on conversations the first instance was running. The user quit each copy
+("close ALL windows", 06:49 and 07:11). The transcripts show the second claudes' side branches: "Continue from where you left
+off.", a re-sent unanswered "go ahead and push to master" (killed while still thinking), a re-asked AskUserHtmlQuestion. No
+action ran twice.
+
+**Why every guard missed it.**
+- **Single instance:** an elevated Emperor's window class and mutex carry ` Admin` (upstream's rule: an elevated Windows
+  Terminal never takes command lines from a normal one), so a normal-rights launch neither sees it nor hands off.
+- **Toast activator:** the elevated instance had registered its class object (`[notify] toast activator registered`), but
+  COM never hands a normal client's activation to a class object an elevated process registered. It started the ExeServer
+  instead, and later clicks went to the copy's own registration.
+- **Profile mutex:** it DID read "held elsewhere" (`ERROR_ACCESS_DENIED`). But an `-Embedding` launch passed `allowUi =
+  false`, and that path returned "headless: proceed" — no question, no exit. WindowEmperor then runs a toast cold start as
+  a full restore, and the remembered `reopenWindowsAtStart = reopen` reopened every window.
+
+**The rule** (the owner's: "machine-wide guards, race-condition safe, where the latest dies; prod and dev keep separate
+mutexes"). `EnsureProfileResolvedAtStartup` takes the profile's instance mutex as TWO names, and a launch that finds either
+held **exits**: interactive or a COM activation, with any rights. There is no "Continue anyway?" any more.
+- **`Global\Agentmaster.profile.<fnv1a64(normalized dir)>`** is one namespace for every Windows session and both
+  elevations. It is taken first and decides any race between two new launches: the kernel creates it once, so exactly one
+  launch survives.
+- **`Local\Agentmaster.profile.<the same hash>`** is the name builds before 2026-11-23 take, byte for byte. Kept, so an
+  older copy still sees a new instance and the reverse.
+
+Release and dev keep separate mutexes because they keep separate profiles. Two installs pointed at one folder are exactly
+the case the rule exists for. A refused `Global\` create is probed with `OpenMutexW`: "no such name" means this process may
+not create there, and the local name alone decides, as before (`GlobalProfileMutexVerdict`). Pure parts:
+`ProfileMutexNamesFor`, `GlobalProfileMutexVerdict`, `CombineProfileMutexStates`, tested with a real `Global\` mutex in
+`TestProfileBootstrap`.
+
+**What the later launch does on its way out** (`InstanceGuard.h`, WindowEmperor.cpp):
+- It brings the running instance's topmost app window to the front (`BringProfileHolderForward`). It finds the instance by
+  its Emperor window class at the other elevation (`ElevationVariantClassName` toggles ` Admin` at the branding's end),
+  restores the window if minimized, then calls `SetForegroundWindow`; when Windows keeps the focus, the taskbar button
+  flashes.
+- It writes one `[instance] this launch exits: …` line into the shared hooks.log (`DescribeHeldProfileExit`: the profile,
+  the kind of launch, its rights, what became of the holder's window).
+- Only an interactive launch whose holder it could not show (another Windows session, another install) shows a box,
+  "Agentmaster is already running" (`HeldProfileNoticeText`). A COM launch never shows one.
+- It never hands its command line over. Windows refuses a normal-rights process's message to an administrator window (UIPI),
+  and allowing it would let any normal process type commands into an elevated terminal. So while an instance runs as
+  administrator, Open in Agentmaster or a CLI open verb from a normal shell only raises it.
+
+**An instance with administrator rights:**
+- It writes `[startup] running with administrator rights (elevated): …` once (`ElevatedStartNote`).
+- It wires the toast's in-process `Activated` handler as well as the COM activator (TerminalPage.AgentObserver.cpp). A click
+  still makes Windows start a normal-rights copy, which exits at the guard after raising this window; the jump to the
+  clicked session can only come from the in-process handler.
+
+Same-rights launches are unchanged: they hand their command line to the running Emperor (a second window, Reopen Windows,
+Open in Agentmaster). The UI-stall auto-restart, the updater and the swap script relaunch only after the old process ended,
+so they never meet the guard.
+
+**Checks.**
+- Done: the isolated m5 run (14,749 checks; the 3 known TaskbarBadge failures only). `cl /Zs` with the release flags
+  against a PCH rebuilt with today's MSVC: WindowEmperor.cpp (through a shadow of the worktree's EXE folder, with a negative
+  control), TerminalPage.AgentObserver.cpp, Engine.cpp, ClaudeSpawn.cpp, and the CLI's units at `/W4 /WX`.
+- Owed after a build: an elevated instance plus a toast click (the copy exits, the window comes forward, the jump), a normal
+  Start-menu click while an elevated instance runs, and two launches at the same instant.
+
 ### First launch — installed auto-selects by identity (no prompt); portable asks
 
 `WindowEmperor::HandleCommandlineArgs` calls `EnsureProfileResolvedAtStartup(allowUi)` **after**
@@ -896,8 +961,8 @@ It then **seeds `<profile>\terminal\`** with the install's current Terminal sett
 `LocalState` / the unpackaged dir / a portable's `<unzip>\settings`) so the first redirected launch
 looks identical instead of resetting to defaults. The installed auto-pick needs no UI, so it runs
 identically for a real launch and a `-Embedding` COM activation (defterm handoff) — `allowUi`
-governs the portable first-launch prompt (§2a) and the "profile in use by another instance"
-warning, never the installed choice.
+governs the portable first-launch prompt (§2a), never the installed choice, and never the
+profile's guard: a profile another live instance holds makes every launch exit (§2e).
 
 > Earlier builds showed a one-time **Default / Development / Browse…** `TaskDialogIndirect`
 > picker (with a "Copy existing data from `~/.agentmaster`" migrate checkbox). That UI still exists

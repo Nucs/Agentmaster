@@ -947,9 +947,10 @@ the install scripts and Windows Terminal's own settings code.
   also still fail open (§15). Nothing in this build can change an older build's code. **Covered by §17:** every save keeps
   what it does not understand, a newer format is never written, and the next start of a §17 build puts back from its
   shadows what an older build dropped (after a snapshot).
-- **Two instances on one profile.** The second start asks "profile in use — Continue anyway?" (default No). Answering Yes,
-  or a headless `-Embedding` start (which never asks), runs both, and each saves its own fleet and window records over the
-  other's.
+- **Two instances on one profile.** Closed on 2026-11-23 (PROFILES.md §2e): the profile's instance mutex is machine-wide,
+  and the later launch always exits — there is no "Continue anyway?" any more, and an `-Embedding` start (a notification
+  click on an instance with administrator rights) no longer runs as a second instance that saves its own fleet and window
+  records over the other's. An OLDER build still has the old dialog, and a Yes there still runs both.
 - **Held refs of an unknown session last one run.** After a failed fleet load, the run's saves write the run's own fleet,
   so the next start knows the fleet again and lets those refs go. The §15 recovery folder holds the copy.
 - **`settings.json` read-modify-writes and the engine-init seeders** still replace `settings.json` when it read as defaults.

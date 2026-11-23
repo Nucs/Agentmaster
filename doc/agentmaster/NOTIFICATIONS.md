@@ -205,6 +205,17 @@ answer when nothing was open), and the activation still pending in the SCM compl
 object the engine registers at init — jumping to the clicked session on top of the restored workspace,
 if it beats the SCM's activation timeout. Either way the user gets their app back.
 
+**An instance running WITH ADMINISTRATOR RIGHTS** (2026-11-23, PROFILES.md §2e). The shell clicks a toast with normal
+rights, and COM never hands a normal client's activation to a class object an elevated process registered (the instance
+had logged `[notify] toast activator registered`; the clicks still started new processes). So every click "cold-starts" a
+normal-rights `Agentmaster.exe -ToastActivated -Embedding` beside the running instance. Before 2026-11-23 that copy became a
+second instance on the same profile: it reopened every window and woke a second claude on the running conversations, twice
+on that day. Now it meets the profile's machine-wide guard and exits, raising the elevated instance's topmost window
+(`InstanceGuard.h`) and writing an `[instance] this launch exits: … a notification click …` line into hooks.log. The jump
+to the clicked session comes from the elevated instance itself: it wires the legacy in-process `Activated` handler as
+well, whenever it runs elevated (`_ShowAgentSessionToast`). Live check owed after a build: that the platform raises
+`Activated` in an elevated process, and that the jump lands.
+
 ## 5. Stale-track hardening (where the cleanup runs, and why)
 
 The toast tracker must **forget** a session when it closes, or a state recorded in a previous life

@@ -4600,6 +4600,11 @@ namespace winrt::TerminalApp::implementation
     //     register (unpackaged, or a package registered before the manifests carried the CLSID — i.e.
     //     the loose layout hasn't been re-registered since). The jump then works exactly as it did —
     //     stray window and all — so a stale registration is never a regression, just un-fixed.
+    //     Agentmaster (2026-11-23, PROFILES.md §2e): ALSO when this instance runs WITH ADMINISTRATOR
+    //     RIGHTS. The shell clicks with normal rights, and COM never hands a normal client's activation to
+    //     a class object an elevated process registered: it starts the ExeServer instead — a normal-rights
+    //     copy, which now exits at the profile's guard (InstanceGuard.h) after raising this instance's
+    //     front window. The jump to the clicked session can then only come from this in-process handler.
     // Wiring BOTH would double-jump (harmless — same tab, idempotent) and log two [nav] lines, so the
     // handler is wired only as the fallback. With the process gone the OS launches the ExeServer the
     // manifest names (`-ToastActivated`), which starts Agentmaster normally — a fresh window IS right
@@ -4647,7 +4652,9 @@ namespace winrt::TerminalApp::implementation
             winrt::Windows::UI::Notifications::ToastNotification toast{ doc };
             toast.Tag(winrt::hstring{ ::Agentmaster::ShortId(sessionId) });
             toast.Group(L"agentmaster");
-            if (!::Agentmaster::ToastActivator::IsRegistered())
+            // Elevated (see above): the COM activator registered, but no click can reach it from the shell's normal rights, so the
+            // in-process handler is the click's only way to this window. Never both for a normal instance: they would double-jump.
+            if (!::Agentmaster::ToastActivator::IsRegistered() || IsRunningElevated())
             {
                 // FALLBACK ONLY (see above): no COM activator, so the shell will activate the AUMID
                 // (launching a second process -> the stray window we can't stop from here). At least
