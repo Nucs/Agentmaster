@@ -345,6 +345,13 @@ namespace
     // the items above (U+2699 ⚙ there is a different drawing, and can turn into a color emoji by font fallback). Drawn with
     // SidePanelMenuIconGlyph, which names the icon font.
     constexpr const wchar_t* kSidePanelSettingsGlyph = L"\xE713";
+    // The item right above Settings, Sessions… (2026-11-24, the user's "Sessions button in drop menu, please copy it to the
+    // side menu 3 dots menu, right above Settings"): the ICON font's History (U+E81C in Segoe Fluent Icons and Segoe MDL2
+    // Assets alike) — the very glyph of the item it copies, the tab row ▾ menu's Sessions… (kTabRowMenuSessionsGlyph), and of
+    // the launcher footer's. A code point of the ICON font's private range, like Settings' beside it, so it is drawn by
+    // SidePanelMenuIconGlyph too, which names that font — never by SidePanelMenuGlyph, whose Segoe UI Symbol is the text
+    // symbols' font (⚠ a glyph drawn in a family that lacks it falls back to whatever font has that code point, if any).
+    constexpr const wchar_t* kSidePanelSessionsGlyph = L"\xE81C";
 
     // One entry of the ⋯ ▸ Card order submenu.
     struct SidePanelOrderChoice
@@ -609,9 +616,10 @@ namespace
 
     // A ⋯ menu item's icon from the ICON font (Segoe Fluent Icons; Segoe MDL2 Assets on a Windows 10 without it) — the
     // twin of SidePanelMenuGlyph for an item whose picture is an icon, not a text symbol: Settings' cog, drawn exactly
-    // like the Agent Manager page's ⚙. The family is named (rather than left to the FontIcon's theme default) so the
-    // cog never depends on what the theme resources resolve to.
-    //   glyph   - the icon font's code point (kSidePanelSettingsGlyph).
+    // like the Agent Manager page's ⚙, and Sessions…' clock, drawn exactly like the tab row ▾ menu's Sessions…. The family
+    // is named (rather than left to the FontIcon's theme default) so the icons never depend on what the theme resources
+    // resolve to.
+    //   glyph   - the icon font's code point (kSidePanelSettingsGlyph, kSidePanelSessionsGlyph).
     //   returns - a new FontIcon for MenuFlyoutItem::Icon (the item's 16 DIP icon box scales it to fit).
     //   throws  - hresult_error / bad_alloc from creating the element; the menu's Opening handler contains it.
     FontIcon SidePanelMenuIconGlyph(const wchar_t* glyph)
@@ -2874,10 +2882,11 @@ namespace winrt::TerminalApp::implementation
         // line mirrors with the dock, the user's layout of 2026-11-04 — _SidePanelApplyHeaderOrder). Its menu holds the
         // five controls that were buttons on this line: Scroll to the selected tab (⌖) · Card scope ▸ · Card order ▸ · a
         // separator · Dock on the left / right (⇄) · Collapse the side panel (« / »), so the line stays four buttons wide
-        // ("+ ⏷ Sum ⋯" or "⋯ Sum ⏷ +") and fits a narrow panel. An ICON button (the "+" font size and padding; its "⋯" is
-        // text, so it stands as tall as the icon buttons' faces); IsTabStop false like its siblings:
-        // a click must never pull keyboard focus out of the terminal by itself (the open menu holds the keyboard while it
-        // shows and hands it back as it closes).
+        // ("+ ⏷ Sum ⋯" or "⋯ Sum ⏷ +") and fits a narrow panel — and, after a second separator, the two ways out to the app's
+        // own pages: Sessions… (the Sessions browser, 2026-11-24) and Settings (the cog over this tab, 2026-11-20). An ICON
+        // button (the "+" font size and padding; its "⋯" is text, so it stands as tall as the icon buttons' faces);
+        // IsTabStop false like its siblings: a click must never pull keyboard focus out of the terminal by itself (the open
+        // menu holds the keyboard while it shows and hands it back as it closes).
         // The menu is an EMPTY MenuFlyout that fills itself at every open (_SidePanelFillMoreMenu; the Agent Manager's
         // lazy session menus' idiom): its checks and labels are read from the live settings at that moment, so a change
         // made in another window (the order, ⌖, the dock) never leaves it stale, and a window that never opens it builds
@@ -2893,7 +2902,7 @@ namespace winrt::TerminalApp::implementation
         _sidePanelMoreBtn.VerticalAlignment(VerticalAlignment::Center);
         _sidePanelMoreBtn.IsTabStop(false);
         _sidePanelMoreBtn.Content(winrt::box_value(kSidePanelMoreGlyph)); // ⋯
-        AgentSetTitledTip(_sidePanelMoreBtn, L"More options", winrt::hstring{ L"Scroll the cards to the selected tab's card, choose which sessions the cards list (Card scope) and their order (Card order), dock the panel on the other side, collapse it to a thin strip, or open Agentmaster's settings over this tab." }, kSidePanelButtonTipDelay); // opens after 3 s of rest
+        AgentSetTitledTip(_sidePanelMoreBtn, L"More options", winrt::hstring{ L"Scroll the cards to the selected tab's card, choose which sessions the cards list (Card scope) and their order (Card order), dock the panel on the other side, collapse it to a thin strip, open the Sessions browser, or open Agentmaster's settings over this tab." }, kSidePanelButtonTipDelay); // opens after 3 s of rest
         {
             MenuFlyout moreMenu{};
             // The docked-right placement; _SidePanelApplyHeaderOrder sets the one for the dock in effect before any open.
@@ -3312,7 +3321,8 @@ namespace winrt::TerminalApp::implementation
         // text at all (the e2e driver finds them by these ids); "Sum" keeps the name its content gives it, and the filter box keeps its
         // placeholder as its name. "+" was named before ("Launch a session"). The ⋯ menu's items keep the ids the header
         // buttons they replaced had (am.side.dock / scrollToTab / scope / sort / collapse — ids are added, never renamed)
-        // and are set where the menu builds them, at every open (_SidePanelFillMoreMenu); their texts name them.
+        // and are set where the menu builds them, at every open (_SidePanelFillMoreMenu), like the ids of the two items that
+        // replaced no button (am.side.sessions, am.side.settings); their texts name them.
         AgentSetAutomationId(_sidePanelLaunchBtn, L"am.side.launch");
         AgentSetAutomationId(_sidePanelSearchBox, L"am.side.filter");
         AgentSetAutomationId(_sidePanelAiBtn, L"am.side.ai"); // the filter box's "AI" toggle (SIDE_PANEL.md §2h); its content "AI" names it
@@ -4497,18 +4507,24 @@ namespace winrt::TerminalApp::implementation
     //   ⇄ Dock on the right / left   — the dock flip, worded as where the panel goes;
     //   « Collapse the side panel    — the glyph points toward the docked edge, like the chevron it replaced;
     //   ─────
+    //   ⟲ Sessions…                  — the Sessions browser, a copy of the tab row ▾ menu's item (2026-11-24, the user's
+    //                                  request: "Sessions button in drop menu, please copy it to the side menu 3 dots
+    //                                  menu, right above Settings"); its icon is that item's own glyph (the icon font's
+    //                                  History, a clock with a back arrow: ⟲ stands in for it here);
     //   ⚙ Settings                   — the Agent Manager's cog, over the tab on screen (2026-11-20, the user's request:
     //                                  "put last a Settings with cog icon like in agent manager tab. this will open
     //                                  settings in the tab we are at"); its icon is the ⚙ button's own glyph.
     // Above the first separator: what the cards show (all three only change the list). Between the two: where the panel
     // itself goes (both move or shrink the whole panel, and the header this menu hangs from). Below the second: the app's
-    // settings — not about the panel at all, so a group of its own, and last, where the user asked for it.
+    // own pages — not about the panel at all, so a group of their own, and last, where the user asked for them.
     // The submenu headers carry the current scope and order in their text, because the line no longer shows them. Every
     // item keeps the AutomationId of the button it replaced (am.side.dock / scrollToTab / scope / sort / collapse — ids
-    // are added, never renamed: the e2e driver knows them), and the submenus' entries add am.side.scope.<local|global> and
-    // am.side.sort.<the order's settings.json token>.
-    // Every command runs one dispatcher tick later (_SidePanelRunMenuCommand) and first re-checks the state its item was
-    // built for, so a menu left open while another window changed the setting acts on what it showed and never inverts it.
+    // are added, never renamed: the e2e driver knows them), the submenus' entries add am.side.scope.<local|global> and
+    // am.side.sort.<the order's settings.json token>, and the two items that replaced no button have ids of their own
+    // (am.side.sessions, am.side.settings).
+    // Every command runs one dispatcher tick later (_SidePanelRunMenuCommand); each one that acts on a setting first
+    // re-checks the state its item was built for, so a menu left open while another window changed the setting acts on
+    // what it showed and never inverts it (Sessions… and Settings keep no state: theirs decide at the tick).
     //   menu    - the ⋯ button's MenuFlyout, empty.
     //   returns - nothing.
     //   throws  - what creating and wiring the XAML elements throws (hresult_error, bad_alloc); the Opening handler
@@ -4643,11 +4659,41 @@ namespace winrt::TerminalApp::implementation
 
         menu.Items().Append(MenuFlyoutSeparator{});
 
-        // ⚙ — Agentmaster's settings over the tab on screen (SIDE_PANEL.md §2i "Settings over the tab"). The LAST item, after a
-        // separator of its own: the user's place for it, and the one item that is about the app rather than this panel. Its
-        // icon is the Agent Manager page's ⚙ itself (the icon font's cog — SidePanelMenuIconGlyph), and its words are that
-        // button's own name, "Settings". It keeps no state, so it is the same at every open; the command re-checks nothing:
-        // _SidePanelOpenSettings decides at the tick from what is on screen then (a tab, or the Agent Manager page).
+        // ⟲ — Sessions…, the Sessions browser (SIDE_PANEL.md §2i "Sessions…"): a COPY of the tab row ▾ menu's item
+        // (_TabRowMenuFill), right above Settings — the user's place for it (2026-11-24: "Sessions button in drop menu, please
+        // copy it to the side menu 3 dots menu, right above Settings"), and like Settings about the app, not this panel, so
+        // below the separator with it. Copied whole, so the three ways to the browser (the ▾ menu, the "+" launcher's footer
+        // and this) read and act as one: the words "Sessions…", the icon (the icon font's History, drawn by
+        // SidePanelMenuIconGlyph like Settings' cog), the tooltip's sentence word for word, and the action, _ShowSessionsPage.
+        // Its own are only what this menu's rules ask of every item: an id of its own (am.side.sessions — an id names one
+        // control), a titled tip, and the panel's 3 s wait for it (kSidePanelButtonTipDelay). The browser opens over the whole
+        // window, this panel included (a Root child above ContentArea), from a tab and from the Agent Manager page alike; its
+        // Back returns to the tab you came from. It keeps no state, so the item is the same at every open and the command
+        // re-checks nothing.
+        // ⚠ Not the header's "Sess" toggle (am.side.sess, §2r): that one lists the closed sessions below these cards, inside
+        // the panel; this one opens the full-window page (its search, filters, Resume here / Fork here).
+        MenuFlyoutItem sessions{};
+        sessions.Text(L"Sessions\x2026");
+        sessions.Icon(SidePanelMenuIconGlyph(kSidePanelSessionsGlyph));
+        AgentSetTitledTip(sessions, L"Sessions", winrt::hstring{ L"Open the Sessions browser: every Claude Code session on disk, to resume or fork a closed one." }, kSidePanelButtonTipDelay); // opens after 3 s of rest
+        AgentSetAutomationId(sessions, L"am.side.sessions");
+        sessions.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weakThis.get())
+            {
+                // One tick later, like every item here: the menu is still closing inside this Click and hands the focus back as
+                // it goes. _ShowSessionsPage then defers its own build and show once more (the page-open crash class), so the
+                // page's search box takes the keyboard only after that hand-back, never to lose it to it.
+                self->_SidePanelRunMenuCommand(L"sessions", [](TerminalPage& page) { page._ShowSessionsPage(); });
+            }
+        });
+        menu.Items().Append(sessions);
+
+        // ⚙ — Agentmaster's settings over the tab on screen (SIDE_PANEL.md §2i "Settings over the tab"). The LAST item, below
+        // the separator that opens the app's group (Sessions… right above it): the user's place for it, and like Sessions…
+        // about the app rather than this panel. Its icon is the Agent Manager page's ⚙ itself (the icon font's cog —
+        // SidePanelMenuIconGlyph), and its words are that button's own name, "Settings". It keeps no state, so it is the same
+        // at every open; the command re-checks nothing: _SidePanelOpenSettings decides at the tick from what is on screen then
+        // (a tab, or the Agent Manager page).
         MenuFlyoutItem settings{};
         settings.Text(L"Settings");
         settings.Icon(SidePanelMenuIconGlyph(kSidePanelSettingsGlyph));

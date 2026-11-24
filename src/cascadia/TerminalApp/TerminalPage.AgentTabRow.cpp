@@ -445,7 +445,9 @@ namespace winrt::TerminalApp::implementation
         menu.Items().Append(autoHide);
         menu.Items().Append(MenuFlyoutSeparator{});
 
-        // Sessions… — the Sessions browser (the launcher footer's first link).
+        // Sessions… — the Sessions browser (the launcher footer's first link). ⚠ The side panel's ⋯ menu carries a COPY of
+        // this item right above its Settings (_SidePanelFillMoreMenu, am.side.sessions; SIDE_PANEL.md §2i "Sessions…"): the same
+        // words, glyph, tip sentence and action — change both together.
         MenuFlyoutItem sessions{};
         sessions.Text(L"Sessions\x2026");
         sessions.Icon(TabRowMenuGlyph(kTabRowMenuSessionsGlyph));

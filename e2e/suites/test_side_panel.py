@@ -11,6 +11,7 @@ import pytest
 from amdriver import inputs, uia
 from amdriver.session import wait_new_session
 from amdriver.ui.menus import Menu
+from amdriver.ui.sessions import SEARCH_BOX
 from amdriver.ui.sidepanel import HEADER_ORDER, MORE_ITEM_IDS, MORE_ITEM_ORDER, ORDER_TOKENS, SETTINGS_TAB_NAMES
 from amdriver.waits import hold_true, wait_until
 
@@ -373,9 +374,11 @@ def test_more_menu_holds_the_header_controls(am, s2):
     first): docked left the header line is ⋯, Sum and + from the window's edge, docked right its mirror +, Sum, ⋯; the
     ⋯ menu hangs from ⋯'s outer edge and lists ⌖, Card scope ▸, Card order ▸, the dock and the collapse, in that order,
     then Settings last (a build of 2026-11-20 or later: SP-F5 — an older build fails phase 2 on it; SP-19 tests what it
-    does), each showing the current state in its text or its check; Esc closes it and changes nothing; each item does what
-    its button did — the scope (the count line), the order (the cards and settings.json), ⌖ (settings.json and the check),
-    the dock (the panel's side, the line's mirror, the menu's edge and the item's words), the collapse (the strip).
+    does) with Sessions… right above it (a build of 2026-11-24 or later: SP-F7 — an older build fails phase 2 on it too;
+    SP-20 tests what it does), each showing the current state in its text or its check; Esc closes it and changes nothing;
+    each item does what its button did — the scope (the count line), the order (the cards and settings.json), ⌖
+    (settings.json and the check), the dock (the panel's side, the line's mirror, the menu's edge and the item's words),
+    the collapse (the strip).
 
     Args:
         am: The app.
@@ -393,8 +396,8 @@ def test_more_menu_holds_the_header_controls(am, s2):
     #    above the filter box (the AI toggle sits inside the box).
     _assert_header_line(panel, "left")
 
-    # 2. The menu: below ⋯, hanging from its left edge over the panel; six items in the user's order (Settings last since
-    #    2026-11-20), the state in their texts and checks.
+    # 2. The menu: below ⋯, hanging from its left edge over the panel; seven items in the user's order (Settings last since
+    #    2026-11-20, Sessions… right above it since 2026-11-24), the state in their texts and checks.
     menu = panel.open_more_menu()
     _assert_menu_hangs_from_the_outer_edge(panel, menu, "left")
     items = menu.stable_items()
@@ -407,6 +410,7 @@ def test_more_menu_holds_the_header_controls(am, s2):
     assert by_id[MORE_ITEM_IDS["scope"]].is_sub and by_id[MORE_ITEM_IDS["scope"]].name == "Card scope: LOCAL"
     assert by_id[MORE_ITEM_IDS["order"]].is_sub and by_id[MORE_ITEM_IDS["order"]].name == f"Card order: {order_word}"
     assert by_id[MORE_ITEM_IDS["collapse"]].name == "Collapse the side panel"
+    assert by_id[MORE_ITEM_IDS["sessions"]].name == "Sessions…"  # the tab row ▾ menu's item, copied (SP-20)
     assert by_id[MORE_ITEM_IDS["settings"]].name == "Settings"  # the Agent Manager's cog, last (SP-19)
     # 3. Card scope ▸: LOCAL checked, GLOBAL not; Esc on every level changes nothing.
     sub = menu.submenu(by_id[MORE_ITEM_IDS["scope"]].name)
@@ -557,6 +561,56 @@ def test_more_menu_settings_opens_over_the_tab(am, s2):
               describe=lambda: (panel.settings_card(), w.page_showing()))
     panel.settings_button("Cancel").invoke()
     wait_until(lambda: panel.settings_card() is None, 5, what="Cancel closes it on the page")
+
+
+def _focus_in_sessions_search() -> bool:
+    """Whether the keyboard focus is in the Sessions page's search box (where the page puts it each time it opens).
+
+    Returns:
+        True when the focused element is the edit named by the box's placeholder (SEARCH_BOX).
+    """
+    focused = uia.focused()
+    return focused is not None and focused.role == "edit" and focused.name == SEARCH_BOX
+
+
+@pytest.mark.p1
+@pytest.mark.flow("SP-20")
+@pytest.mark.needs_fix("SP-F7")
+def test_more_menu_sessions_opens_the_browser(am, s2):
+    """SP-20 phases 1–3 (SP-F7, the user's request of 2026-11-24: "Sessions button in drop menu, please copy it to the side
+    menu 3 dots menu, right above Settings"; SIDE_PANEL.md §2i "Sessions…"; written 2026-11-24, never run): ⋯ ▸ Sessions…,
+    right above Settings, is the tab row ▾ menu's Sessions… copied. From the tab on screen it opens the Sessions browser
+    over the window: the tab stays selected under it, the Agent Manager page never shows, the page lists the session, and
+    the keyboard is in the page's search box (the menu's own focus hand-back runs before it, so it never takes the keyboard
+    back). The page's Back returns to that tab.
+
+    Args:
+        am: The app.
+        s2: F-S2 (t1 and t2, each with a finished turn: both have a transcript, so both have a row).
+    """
+    a, _b = s2
+    w = am.window
+    panel = w.side_panel
+    w.tabs.select(a.title)
+
+    # 1. The item: right above Settings, below the separator the two share, named "Sessions…".
+    menu = panel.open_more_menu()
+    items = menu.stable_items()
+    assert [i.el.automation_id for i in items[-2:]] == [MORE_ITEM_IDS["sessions"], MORE_ITEM_IDS["settings"]], \
+        [(i.name, i.el.automation_id) for i in items]
+    assert items[-2].name == "Sessions…", items[-2].name
+    menu.close()
+
+    # 2. Over the tab: the page shows and lists t1; t1 is still the selected tab, the Agent Manager page never showed, and
+    #    the keyboard is in the page's search box.
+    page = panel.open_sessions()
+    page.wait_row(a.title)
+    assert not w.page_showing() and w.tabs.selected().title == a.title
+    wait_until(_focus_in_sessions_search, 5, what="the keyboard in the Sessions page's search box", describe=uia.focused)
+
+    # 3. Back: the page closes over t1, still the selected tab, and the Agent Manager page still not shown.
+    page.back()
+    assert not w.page_showing() and w.tabs.selected().title == a.title
 
 
 @pytest.mark.p1

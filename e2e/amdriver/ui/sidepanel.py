@@ -40,7 +40,11 @@ methods (scope, toggle_scope, set_scope, flip_dock, collapse) work on both heade
 build has it, through the old buttons otherwise. A build of 2026-11-20 or later (NOT BUILT on that day) ends the menu with
 a second separator and 'Settings' (am.side.settings): the Agent Manager's settings card shown OVER the tab on screen
 (SIDE_PANEL.md §2i "Settings over the tab") — the tab stays selected, the card's controls join the window's content tree
-(its title text "Agentmaster Settings", its "Cancel" / "Save" buttons), and the keyboard goes into its first top tab.
+(its title text "Agentmaster Settings", its "Cancel" / "Save" buttons), and the keyboard goes into its first top tab. A
+build of 2026-11-24 or later (NOT BUILT on that day) has 'Sessions…' (am.side.sessions) right above Settings, after the
+same separator: the tab row ▾ menu's item, copied — the Sessions browser over the whole window (the page the Agent
+Manager toolbar's "Sessions" opens, sessions.SessionsPage), the tab still selected under it, the keyboard in its search
+box; its Back returns to the tab. ⚠ Not the header's "Sess" toggle (SESS_ID, am.side.sess).
 
 The line MIRRORS with the dock (the user's layout of 2026-11-04, a build of that day or later): ⋯ sits at the window's
 edge, so docked right the line reads '+' · 'Sum' · '⋯' (right-aligned) and docked left '⋯' · 'Sum' · '+' (left-aligned),
@@ -127,13 +131,15 @@ strip hides itself and shows while the pointer is near; the status is empty whil
 MORE_ID = "am.side.more"
 """The header's ⋯ button (a build with the ⋯ menu, SIDE_PANEL.md §2i) by AutomationId."""
 MORE_ITEM_IDS = {"dock": "am.side.dock", "scroll": "am.side.scrollToTab", "scope": "am.side.scope",
-                 "order": "am.side.sort", "collapse": "am.side.collapse", "settings": "am.side.settings"}
+                 "order": "am.side.sort", "collapse": "am.side.collapse", "sessions": "am.side.sessions",
+                 "settings": "am.side.settings"}
 """The ⋯ menu's items by what they do -> their AutomationIds (the ids of the header buttons they replaced; Settings' is new,
-2026-11-20)."""
-MORE_ITEM_ORDER = ["scroll", "scope", "order", "dock", "collapse", "settings"]
+2026-11-20, and Sessions…' 2026-11-24)."""
+MORE_ITEM_ORDER = ["scroll", "scope", "order", "dock", "collapse", "sessions", "settings"]
 """The ⋯ menu's items top to bottom (the user's order of 2026-11-04: the dock moved below the separator, before the
-collapse; Settings last, below a second separator, since 2026-11-20 — a build before that ends with the collapse; the
-separators are not reported). The 2026-11-03 build listed the dock first."""
+collapse; Settings last, below a second separator, since 2026-11-20 — a build before that ends with the collapse; Sessions…
+right above Settings, below the same separator, since 2026-11-24 — a build from 2026-11-20 to 2026-11-23 has Settings
+alone there; the separators are not reported). The 2026-11-03 build listed the dock first."""
 SETTINGS_CARD_TITLE = "Agentmaster Settings"
 """The settings card's title text (a text element in the window's content tree while the card shows — over the Agent
 Manager page from its ⚙, or over the tab on screen from ⋯ ▸ Settings; a closed card is out of the tree)."""
@@ -570,6 +576,27 @@ class SidePanel:
         """
         self.choose_more(MORE_ITEM_IDS["settings"])
         return wait_until(self.settings_card, 10.0, what="the settings card")
+
+    def open_sessions(self, timeout_s: float = 20.0):
+        """⋯ ▸ Sessions… (a build of 2026-11-24 or later): the Sessions browser over the whole window — the tab row ▾ menu's
+        item, copied right above Settings (SIDE_PANEL.md §2i "Sessions…"). Unlike SessionsPage.open (the Agent Manager
+        toolbar's "Sessions"), it opens the page from where the window is: over a tab, the tab stays selected under it.
+
+        Args:
+            timeout_s: How long the page may take to show (its build is deferred; its rows render after a gather).
+        Returns:
+            The window's SessionsPage, once its Back button shows.
+        Raises:
+            LookupError: As choose_more (a build without the item: no 'am.side.sessions' in the menu).
+            WaitTimeout: When the app never logged `[nav] sessions-page shown`, or the page never showed.
+        """
+        page = self.window.sessions
+        mark = self.window.app.profile.hooks.mark()
+        self.choose_more(MORE_ITEM_IDS["sessions"])
+        # The nav line pairs the open with this choice (a page already shown before the mark would not satisfy it).
+        self.window.app.profile.hooks.wait(r"\[nav\] sessions-page shown", since=mark, timeout_s=timeout_s)
+        wait_until(page.showing, timeout_s, what="the Sessions page")
+        return page
 
     def sum_on(self) -> bool:
         """Whether Sum is on (the summary shows under the cards).

@@ -537,7 +537,8 @@ differs from the plan above, and why:
   `am.mgr.queue.row.<promptKey>`, `am.tab.<key>` (the `TabViewItem`; cleared when the tab stops hosting a session),
   `am.badge.<key>.{mode,up,down,folder,mail,copy,pencil}`,
   `am.side.{launch,filter,sum,scope,sort,scrollToTab,dock,collapse,expand}`, `am.side.settings` (the `⋯` menu's last item,
-  2026-11-20, NOT BUILT), `am.side.card.<key>` (the card's title);
+  2026-11-20, NOT BUILT), `am.side.sessions` (the `⋯` menu's "Sessions…", right above Settings: the Sessions browser,
+  2026-11-24, NOT BUILT — ⚠ not `am.side.sess`, the header's "Sess" toggle), `am.side.card.<key>` (the card's title);
   the launcher (TAB_STRIP.md *The + button: the launcher*, 2026-11-14, NOT BUILT): `am.strip.new` (the tab strip's `+`),
   `am.launcher.kind` (the kind chip, named "What to launch: <kind>"), `am.launcher.{models,presets}` (the pill rows),
   `am.launcher.model.{default,specify,custom,<model id>}`, `am.launcher.preset.{add,<preset id>}` (the lit pill's ItemStatus
@@ -563,7 +564,10 @@ differs from the plan above, and why:
   `header_buttons`). From 2026-11-20 (NOT BUILT) the menu ends with a separator and `am.side.settings` ("Settings"): the
   Agent Manager's settings card over the tab on screen (SIDE_PANEL.md §2i *Settings over the tab*) — its controls then sit
   in the window's content tree (the title text "Agentmaster Settings", the "Cancel" / "Save" buttons, the top tabs named
-  by their words), the keyboard on its first top tab;
+  by their words), the keyboard on its first top tab. From 2026-11-24 (NOT BUILT) `am.side.sessions` ("Sessions…") stands
+  right above it, after the same separator: the Sessions browser over the window (the tab row `▾` menu's
+  `am.strip.menu.sessions`, copied), its controls in the window's content tree like the page's from the Agent Manager
+  toolbar (the "←  Back" button, the search box named "search for sessions"), the keyboard in that box;
   the side panel's AI search (SIDE_PANEL.md §2h; in dev 0.0.1.42 and production 0.8.0.9): `am.side.ai` (the filter box's
   AI toggle, named by its "AI"; with its view off, its ItemStatus is the toggle's signal — "request running", "answer
   waiting", "failure waiting", none at rest — 2026-11-19, NOT BUILT; the Sessions page's AI toggle carries the same words),

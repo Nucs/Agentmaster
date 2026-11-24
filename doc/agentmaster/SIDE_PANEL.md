@@ -87,7 +87,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   **Collapse the side panel**, which gives the panel's whole column back to the terminal. What is left is a
   small LEATHER CARD (12 × 40 DIPs, 80 DIPs below the terminal's top, Cognac & Cream or Charcoal & Silver) that FLOATS
   over the terminal's docked edge and hides itself: it shows while the pointer is within 25 DIPs of it, and a click on
-  it brings the panel back (§2m, §2q). Last, below a second separator,
+  it brings the panel back (§2m, §2q). Last, below a second separator, **Sessions…** (the Sessions browser, the tab row
+  `▾` menu's item copied — §2i *Sessions…*) and
   **Settings** (the Agent Manager's cog): Agentmaster's settings card over the tab on screen (§2i *Settings over the tab*).
 - The header is **two lines** (one 2-row grid): the buttons, at the panel's OUTER end (the window's
   edge) and in a line that mirrors with the dock — `⋯ Sum ⏷ +` left-aligned docked left, `+ ⏷ Sum ⋯`
@@ -1373,6 +1374,7 @@ Docked LEFT (the default):
  │     ⇄  Dock on the right          │    Card order ›: ✓ MOST ACTIVE · MOST RECENT · NEWEST · OLDEST · A–Z
  │     «  Collapse the side panel    │
  │ ───────────────────────────────── │
+ │     ⟲  Sessions…                  │    (2026-11-24, NOT BUILT: the Sessions browser, the tab row ▾ menu's item — below)
  │     ⚙  Settings                   │    (2026-11-20, NOT BUILT: the Agent Manager's cog over this tab — below)
  └───────────────────────────────────┘
 ```
@@ -1389,6 +1391,7 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
  │     ⇄  Dock on the left           │
  │     »  Collapse the side panel    │
  │ ───────────────────────────────── │
+ │     ⟲  Sessions…                  │
  │     ⚙  Settings                   │
  └───────────────────────────────────┘
 ```
@@ -1406,12 +1409,16 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
      worded as where the panel goes.
   5. **Collapse the side panel** (`«` docked left, `»` docked right — toward the docked edge, like the chevron it
      replaced); the strip's chevron brings the panel back.
-  6. a second separator, then **Settings** (`⚙`, 2026-11-20, NOT BUILT) — the Agent Manager's settings card over the tab
+  6. a second separator, then **Sessions…** (2026-11-24, NOT BUILT) — the Sessions browser, the tab row `▾` menu's item
+     copied (*Sessions…*, below). Its icon is that item's own (the icon font's History, U+E81C, `SidePanelMenuIconGlyph`;
+     `⟲` stands in for it in the sketches above).
+  7. **Settings** (`⚙`, 2026-11-20, NOT BUILT) — the Agent Manager's settings card over the tab
      on screen (*Settings over the tab*, below). Its icon is the Agent Manager page's own `⚙` (the icon font's Setting,
      U+E713, `SidePanelMenuIconGlyph` — not a Segoe UI Symbol text symbol like the five above).
 
   Above the first separator, the three items that change the card list; between the two, the two that move or shrink the
-  panel itself (and the header the menu hangs from); below the second, the app's settings — not about the panel at all.
+  panel itself (and the header the menu hangs from); below the second, the app's own pages — the Sessions browser and the
+  settings, not about the panel at all.
 - **The line mirrors with the dock** (`_SidePanelApplyHeaderOrder`, run by every `_SidePanelApplyDock`: the panel's
   build — before its first frame, so a left-docked panel is never drawn with the build's docked-right seed —, a dock flip
   here and a settings broadcast that moved the dock): docked right `[ spacer * ][ + ][ Sum ][ ⋯ ]`, docked left
@@ -1445,17 +1452,21 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
 - **UI Automation** (E2E_TESTING.md §6.3): `⋯` is `am.side.more`, named "More options"; the items keep the ids of the buttons
   they replaced (`am.side.dock`, `am.side.scrollToTab`, `am.side.scope`, `am.side.sort`, `am.side.collapse` — ids are added,
   never renamed), the entries add `am.side.scope.<local|global>` and `am.side.sort.<active|recent|newest|oldest|alpha>`
-  (the settings.json tokens), and Settings is `am.side.settings` (2026-11-20). The e2e driver
+  (the settings.json tokens), Settings is `am.side.settings` (2026-11-20) and Sessions… is `am.side.sessions` (2026-11-24;
+  ⚠ not `am.side.sess`, the header's Sess toggle). The e2e driver
   (`e2e/amdriver/ui/sidepanel.py`) drives both header shapes — the menu when `am.side.more` exists, the 0.8.x buttons
   otherwise — and reads the line's order by screen position (`header_buttons`, `HEADER_ORDER`), since the tree order does
   not mirror; the flow is SP-10, its test `test_side_panel.py::test_more_menu_holds_the_header_controls`
   (`needs_fix("SP-F1")`: it checks the 2026-11-04 shape — the mirrored line in both docks, the menu's outer edge, the new
   item order — so a 2026-11-03 build fails it by design; since 2026-11-20 its list ends with Settings, SP-F5, so a build
-  before that fails phase 2 too). Settings itself is SP-19 (below).
+  before that fails phase 2 too; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that
+  fails phase 2 as well). Settings itself is SP-19 and Sessions… SP-20 (below).
 - **Files:** `TerminalPage.AgentSidePanel.cpp` (the button, `_SidePanelFillMoreMenu`, `_SidePanelRunMenuCommand`,
   `_SidePanelApplyHeaderOrder`, `_SidePanelSetScope`, `_SidePanelSetSort`, the `kSidePanel*Glyph` symbols,
   `kSidePanelOrderChoices`; Settings: `_SidePanelOpenSettings`, `_SidePanelParkSettings`, the terminal column's focus
-  guard in `_InitAgentSidePanel`, `SidePanelMenuIconGlyph`), `TerminalPage.h` (`_sidePanelMoreBtn` replaced four button
+  guard in `_InitAgentSidePanel`, `SidePanelMenuIconGlyph`; Sessions…: `kSidePanelSessionsGlyph`, its item in
+  `_SidePanelFillMoreMenu`, and the item it copies in `TerminalPage.AgentTabRow.cpp`'s `_TabRowMenuFill`; the page itself
+  is `TerminalPage.AgentSessionsPage.cpp`'s `_ShowSessionsPage`), `TerminalPage.h` (`_sidePanelMoreBtn` replaced four button
   members on 2026-11-03, and `_sidePanelHeader` — the header grid, kept for the mirror — is new on 2026-11-04: TerminalPage
   layout changes, so the next build must purge), `AgentManagerContent.{h,Tree.cpp}` (`SetBoardSort`; Settings: the cog's
   move, `AgentManagerContent.Settings.cpp`), `TerminalPage.AgentEngine.cpp` (the park, in `_ApplyAgentTabSelection`).
@@ -1465,7 +1476,8 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
   whole on a panel at its narrowest; `⋯`'s tip ("More options") opens after 3 s.
 - `⋯` opens the menu below it, hanging from its outer edge (the left edges aligned docked left, the right edges docked
   right), inside the panel; the items read `⌖` · Card scope › · Card order › · a separator · Dock on the right / left ·
-  Collapse; each item's symbol sits left of its text; the `⌖` item is checked while scroll-to-tab is on.
+  Collapse · a separator · Sessions… · Settings; each item's symbol sits left of its text; the `⌖` item is checked while
+  scroll-to-tab is on.
 - Card scope ▸ GLOBAL: the count line reads `… across all windows` and the header text `Card scope: GLOBAL`; a new window
   still starts LOCAL.
 - Card order ▸ NEWEST / OLDEST / A–Z: the cards re-sort at once, the Triage Board follows, settings.json `boardSort` changes,
@@ -1478,6 +1490,40 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
 - Collapse the side panel: the 20px strip; its chevron restores the panel.
 - Esc closes the menu (and its submenu) without a change; no keystroke reaches the terminal; no
   `[exc] side panel more menu` line in hooks.log.
+
+#### Sessions… (2026-11-24, NOT BUILT)
+
+The user's request: "\"Sessions\" button in drop menu, please copy it to the side menu 3 dots menu, right above
+Settings." The item is the tab row `▾` menu's **Sessions…** (`_TabRowMenuFill`; TAB_STRIP.md *Auto-hiding the tab row*),
+copied right above Settings, below the separator the two share: like Settings, it is about the app, not the panel.
+
+- **Copied whole**, so the three ways to the browser outside the Agent Manager page — the `▾` menu, the `+` launcher's
+  footer and this one — read and act as one: the words `Sessions…`; the icon, the icon font's History (U+E81C, the `▾`
+  item's and the footer's glyph: `kSidePanelSessionsGlyph`, drawn by `SidePanelMenuIconGlyph` like Settings' cog); the
+  tip's sentence word for word ("Open the Sessions browser: every Claude Code session on disk, to resume or fork a closed
+  one."); and the action, `_ShowSessionsPage`. ⚠ Change both items together (the `▾` item's comment says so too).
+- **Its own** are only what this menu asks of every item: the id `am.side.sessions`, a titled tip ("Sessions") that waits
+  the panel's 3 s (`kSidePanelButtonTipDelay`), and the one-tick defer (`_SidePanelRunMenuCommand(L"sessions", …)`; a
+  failure logs `[exc] side panel more menu: sessions`). It keeps no state: the item is the same at every open.
+- **What it opens:** the Sessions browser (SESSIONS.md), one per window, a `Root` child above `ContentArea` — so it covers
+  the side panel and the terminal and leaves the tab row showing — from a tab and from the Agent Manager page alike. Over a
+  tab, the tab stays selected under it (Home not lit, the window title the tab's), and its Back returns to the tab ("Close
+  the Sessions browser and return to the tab you came from"). The page's own rules hold, unchanged: it builds and shows one
+  tick after the call (the page-open crash class) and puts the keyboard in its search box; every tab switch collapses it,
+  and, still logically open, it comes back the next time the Agent Manager page shows (`_DismissAgentPageOverlays` /
+  `_RestoreAgentPageOverlays`).
+- **The keyboard:** two hops — the menu's command tick, then the page's own deferred show — so the search box takes the
+  keyboard only after the closing menu has handed the focus back (a menu returns the focus as it closes, right after the
+  item's Click).
+- **Not Sess:** the header's **Sess** toggle (§2r, `am.side.sess`) lists the closed sessions below the cards, inside the
+  panel; this item opens the full-window page, with its search, filters and Resume here / Fork here.
+- **Tests:** flow SP-20, `test_side_panel.py::test_more_menu_sessions_opens_the_browser` (`needs_fix("SP-F7")`; written
+  2026-11-24, never run), and SP-10's item list (the driver's `MORE_ITEM_ORDER`).
+
+**Check after the build:** `⋯` shows Sessions… right above Settings, the History clock left of its words, its tip after
+3 s; from a tab it opens the Sessions browser over the window, the tab still selected and the keyboard in its search box (a
+typed letter filters the rows); Back returns to the tab; from the Agent Manager page it opens over the page, as the
+toolbar's "Sessions" does; no `[exc] side panel more menu: sessions` line in hooks.log.
 
 #### Settings over the tab (2026-11-20, NOT BUILT)
 

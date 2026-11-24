@@ -225,6 +225,10 @@ Each command runs one dispatcher tick after its click (`_TabRowRunMenuCommand`),
 its item showed (a menu left open while another window flipped the setting never inverts it); Windows Terminal's Settings
 runs at the click, because it reads the click's Alt / Shift.
 
+**Sessions… has a copy** in the side panel's `⋯` menu, right above its Settings (2026-11-24, NOT BUILT; SIDE_PANEL.md §2i
+*Sessions…*, `#am.side.sessions`): the same words, glyph, tip sentence and action (`_ShowSessionsPage`). ⚠ Change both
+together.
+
 **Open:** with the system title bar nothing auto-hides (a page-side overlay of the tab row alone is not built); Windows' own
 auto-hide taskbar at the top edge keeps its 2-pixel strip above a maximized window (`_OnNcCalcSize`), so the row's band
 starts below it; whether the slide reads as smooth on the user's machine, and the timings, are owed to a build (live checks

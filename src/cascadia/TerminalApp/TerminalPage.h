@@ -851,7 +851,8 @@ namespace winrt::TerminalApp::implementation
         // _SidePanelApplyHeaderOrder). Its MenuFlyout (held by the button's Flyout property) carries what the header's other
         // buttons did: Scroll to the selected tab (⌖, a check) · Card scope ▸ (LOCAL / GLOBAL) · Card order ▸ (the five
         // board orders) · a separator · Dock on the left / right (⇄) · Collapse the side panel (« / ») — then, after a second
-        // separator, Settings (the Agent Manager's cog over the tab on screen, 2026-11-20: _SidePanelOpenSettings). The menu keeps no
+        // separator, Sessions… (the Sessions browser, a copy of the tab row ▾ menu's item, 2026-11-24: _ShowSessionsPage) and
+        // Settings (the Agent Manager's cog over the tab on screen, 2026-11-20: _SidePanelOpenSettings). The menu keeps no
         // state: _SidePanelFillMoreMenu rebuilds its items from the live settings at every open; only its placement
         // (aligned on ⋯'s outer edge) is set ahead, by the dock apply. A member (not a local, like ⇄ was) so the one
         // AutomationId block names it with the panel's other controls.
@@ -4310,10 +4311,13 @@ namespace winrt::TerminalApp::implementation
         // Fill the ⋯ button's MenuFlyout from the live state, at every open (the caller emptied it): Scroll to the selected
         // tab (⌖, checked while on) · Card scope ▸ (LOCAL / GLOBAL, the current one checked) · Card order ▸ (MOST ACTIVE ·
         // MOST RECENT · NEWEST · OLDEST · A–Z, the current one checked) · a separator · Dock on the left / right (⇄) ·
-        // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Settings (the Agent Manager's
-        // cog, over the tab on screen: _SidePanelOpenSettings). Each icon is a Segoe UI Symbol glyph left of its text —
-        // Settings' is the icon font's cog, the ⚙ button's own; each item carries the old button's AutomationId (Settings:
-        // am.side.settings) and tooltip (3 s, kSidePanelButtonTipDelay); every command runs through _SidePanelRunMenuCommand.
+        // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Sessions… (the Sessions browser:
+        // _ShowSessionsPage — the tab row ▾ menu's item, copied whole) · Settings (the Agent Manager's cog, over the tab on
+        // screen: _SidePanelOpenSettings). Each icon is a Segoe UI Symbol glyph left of its text — Sessions…' and Settings'
+        // are the icon font's History and cog, the glyphs of the ▾ item and the ⚙ button; each item carries the old button's
+        // AutomationId and tooltip, or — for the two that replaced no button — an id of its own (Sessions…: am.side.sessions,
+        // Settings: am.side.settings); every tip waits 3 s (kSidePanelButtonTipDelay); every command runs through
+        // _SidePanelRunMenuCommand.
         //   menu    - the ⋯ button's MenuFlyout, already emptied.
         //   returns - nothing.
         //   throws  - what building XAML elements throws (hresult_error, bad_alloc); the Opening handler contains and logs it,

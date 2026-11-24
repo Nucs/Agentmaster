@@ -20,7 +20,8 @@ tip waits 3 s like the buttons'. 2026-11-07 (NOT BUILT): a card's Open New Sessi
 right after the card's tab, in that tab's window (SP-12). 2026-11-18 (NOT BUILT): a card's Rename opens a floating rename
 card under the card, and its rename reaches the tab, every window and the Telegram topic (SP-18; it did nothing visible
 before: SP-K4). 2026-11-20 (NOT BUILT): the ⋯ menu ends with **Settings**, the Agent Manager's settings card over the tab
-on screen — the tab stays, the keyboard goes into the card and back (SP-19).
+on screen — the tab stays, the keyboard goes into the card and back (SP-19). 2026-11-24 (NOT BUILT): **Sessions…** right
+above it, the tab row ▾ menu's item copied — the Sessions browser over the window (SP-20).
 
 ## Lifecycle model
 
@@ -418,7 +419,8 @@ of its text and the current state in its text or its check; each item does exact
    named "More options" (`am.side.more`); its tip opens after 3 s.
 2. **The menu.** *Do:* click ⋯. *Expect:* below the button, its left edge on ⋯'s, inside the panel: `Scroll to the
    selected tab` (checked: ⌖ is on by default) · `Card scope: LOCAL ›` · `Card order: MOST ACTIVE ›` · a separator · `Dock
-   on the right` · `Collapse the side panel` · (2026-11-20, NOT BUILT) a separator · `Settings` (SP-19). *Do:* Esc.
+   on the right` · `Collapse the side panel` · (2026-11-20, NOT BUILT) a separator · (2026-11-24, NOT BUILT) `Sessions…`
+   (SP-20) · `Settings` (SP-19). *Do:* Esc.
    *Expect:* the menu closes and nothing changed (no keystroke reached the terminal).
 3. **Card scope.** *Do:* ⋯ ▸ Card scope ▸ GLOBAL. *Expect:* the count line `… across all windows`; the next open reads
    `Card scope: GLOBAL` with GLOBAL checked. LOCAL again restores the count line.
@@ -842,6 +844,41 @@ the page's own `⚙`.
 - **E5 On the Agent Manager page** → ⋯ ▸ Settings is the page's `⚙`: the card over the page only (the side panel stays
   bright and usable).
 - **E6 No hooks.log `[exc]` line** for any of it.
+
+---
+
+### SP-20 · ⋯ ▸ Sessions… opens the Sessions browser
+
+> **Since** 2026-11-24 (NOT BUILT) · **P1** · **Needs** F-S2 · **Spec** SIDE_PANEL.md §2i *Sessions…*
+
+**Promise.** Right above Settings, below the separator the two share, the ⋯ menu holds **Sessions…** — the tab row `▾`
+menu's item, copied: the same words, the same clock icon (the icon font's History), the same tip sentence after the
+panel's 3 s, the same action. It opens the Sessions browser over the whole window from wherever the window is: over a
+tab, the tab stays selected under it (the Agent Manager page never shows); on the Agent Manager page, over the page, as
+the page's own "Sessions" does. The keyboard goes into the page's search box; its Back returns to the tab you came from.
+
+**Phases**
+1. **The item.** *Do:* with t1 shown, open ⋯. *Expect:* the last two items, after a separator, are `Sessions…`
+   (`am.side.sessions`) and `Settings`, each with its icon left of its text; the Sessions… tip ("Open the Sessions browser:
+   every Claude Code session on disk, to resume or fork a closed one.") opens after 3 s. *Do:* Esc.
+2. **Over the tab.** *Do:* ⋯ ▸ Sessions…. *Expect:* the Sessions browser over the window — the side panel and the
+   terminal covered, the tab row still showing above it —, t1 and t2 among its rows; t1 still the selected tab, the window
+   title t1's, Home not lit; the keyboard in its search box (a typed letter filters the rows); `[nav] sessions-page
+   open-begin`, then `[nav] sessions-page shown` in hooks.log.
+3. **Back.** *Do:* click `←  Back`. *Expect:* the page is gone and t1 is on screen, still the selected tab;
+   `[nav] sessions-page close (back)`.
+
+**Edge cases**
+- **E1 On the Agent Manager page** → ⋯ ▸ Sessions… opens the page over the Agent Manager page, as its toolbar's "Sessions"
+  does; Back returns to the Agent Manager page.
+- **E2 The same page as the other ways in** → the tab row `▾` ▸ Sessions…, the + launcher's footer and the Agent Manager
+  toolbar open the very same page (one per window, built at its first open).
+- **E3 Not Sess** → the header's **Sess** toggle (§2r) still only lists the closed sessions below the cards; ⋯ ▸
+  Sessions… never touches it.
+- **E4 A tab switch while the page shows** (Ctrl+Tab) → the page goes with the switch (every tab switch collapses it,
+  `_DismissAgentPageOverlays`); still logically open, it comes back the next time the Agent Manager page shows
+  (`_RestoreAgentPageOverlays`) — the page's own rule, the same when it was opened from the `▾` menu.
+- **E5 No hooks.log `[exc]` line** for any of it.
 
 ---
 
