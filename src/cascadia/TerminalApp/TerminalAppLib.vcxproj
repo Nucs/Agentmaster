@@ -473,6 +473,13 @@
       <DependentUpon>TerminalPage.xaml</DependentUpon>
       <SubType>Code</SubType>
     </ClCompile>
+    <!-- Agentmaster (TAB_TRAIL.md): the TAB TRAIL - Back / Forward through the tabs visited across every window: the process-wide
+         trail's hub, the recording, the tab row's ‹ › buttons and their lists, Tab history…, the closed-session dialog, the
+         agentTabTrail* actions. The pure model is AgentMaster/TabTrail.h. -->
+    <ClCompile Include="TerminalPage.AgentTabTrail.cpp">
+      <DependentUpon>TerminalPage.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </ClCompile>
     <ClCompile Include="ActionPreviewHandlers.cpp">
       <DependentUpon>TerminalPage.xaml</DependentUpon>
       <SubType>Code</SubType>

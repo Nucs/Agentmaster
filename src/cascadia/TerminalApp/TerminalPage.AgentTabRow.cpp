@@ -60,6 +60,7 @@ namespace
     constexpr const wchar_t* kTabRowMenuSessionsGlyph = L"\xE81C"; // History — the launcher footer's Sessions… glyph
     constexpr const wchar_t* kTabRowMenuSettingsGlyph = L"\xE713"; // Setting — the launcher footer's Agentmaster settings glyph
     constexpr const wchar_t* kTabRowMenuTerminalGlyph = L"\xE756"; // CommandPrompt — the launcher footer's Windows Terminal glyph
+    constexpr const wchar_t* kTabRowMenuTabHistoryGlyph = L"\xE823"; // Recent — Tab history… (TAB_TRAIL.md), apart from Sessions…'s History
 
     // A ▾ menu item's icon: `glyph` in the strip's icon font.
     //   glyph   - one of the kTabRowMenu*Glyph code points.
@@ -444,6 +445,29 @@ namespace winrt::TerminalApp::implementation
         });
         menu.Items().Append(autoHide);
         menu.Items().Append(MenuFlyoutSeparator{});
+
+        // Tab history… (TAB_TRAIL.md, the user's pick of 2026-11-25 "History list"): every tab visited in every window, newest
+        // first, with "you are here", what lies ahead and behind, and closed sessions to reopen — opened under this ▾ button.
+        // Its key (none by default) shows on the right when the user binds one (agentTabTrailList).
+        MenuFlyoutItem tabHistory{};
+        tabHistory.Text(L"Tab history\x2026");
+        tabHistory.Icon(TabRowMenuGlyph(kTabRowMenuTabHistoryGlyph));
+        AgentSetAutomationId(tabHistory, L"am.strip.menu.tabHistory");
+        AgentSetTip(tabHistory, L"Every tab you visited, in every window, newest first: where you are, what lies ahead and behind (Back and Forward walk it), and closed sessions to reopen.");
+        if (_settings)
+        {
+            if (const auto chord = _settings.ActionMap().GetKeyBindingForAction(L"Agentmaster.TabTrailList"))
+            {
+                _SetAcceleratorForMenuItem(tabHistory, chord);
+            }
+        }
+        tabHistory.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weakThis.get())
+            {
+                self->_TabRowRunMenuCommand(L"tab row menu: tab history", [](TerminalPage& page) { page._TabTrailOpenList(0, page._tabRowMenuButton, L"tab row menu"); });
+            }
+        });
+        menu.Items().Append(tabHistory);
 
         // Sessions… — the Sessions browser (the launcher footer's first link). ⚠ The side panel's ⋯ menu carries a COPY of
         // this item right above its Settings (_SidePanelFillMoreMenu, am.side.sessions; SIDE_PANEL.md §2i "Sessions…"): the same

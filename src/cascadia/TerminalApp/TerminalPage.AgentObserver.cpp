@@ -5149,6 +5149,9 @@ namespace winrt::TerminalApp::implementation
                 _StopAgentFlash(id);
             }
         }
+        // Agentmaster (TAB_TRAIL.md): one tab trail across windows — coming to this window is arriving at the tab it shows (a
+        // quick Alt+Tab through windows only passes through). Never throws.
+        _TabTrailNoteWindowActivated();
     }
 
     // Agentmaster (tab status-dot red flash): lazily build the ONE shared per-window flash timer and
@@ -9172,6 +9175,18 @@ namespace winrt::TerminalApp::implementation
             {
                 ::Agentmaster::AgentLogCaughtException(L"_BindClaudeSessionToTab: the note carry");
             }
+        }
+
+        // Agentmaster (TAB_TRAIL.md — the tab trail): a stop is a TAB the user looked at, so when the tab switches conversation
+        // its stops follow it to the new id; and a shell tab whose claude is bound for the first time (an adopted `claude`)
+        // turns its shell stops into this session's. Both noexcept.
+        if (reHomedFromOtherId && !supersededForLog.empty())
+        {
+            _TabTrailNoteSessionRekey(supersededForLog, id);
+        }
+        else if (!reHomedFromOtherId)
+        {
+            _TabTrailNoteShellAdopted(hostTab, id);
         }
 
         // Give the card a readable title from its working dir if it has none.

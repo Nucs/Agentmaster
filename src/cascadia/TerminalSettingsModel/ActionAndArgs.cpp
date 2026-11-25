@@ -106,6 +106,11 @@ static constexpr std::string_view AgentScrollToPrevPromptKey{ "agentScrollToPrev
 static constexpr std::string_view AgentScrollToNextPromptKey{ "agentScrollToNextPrompt" };
 // Agentmaster (SESSION_NOTES.md §3b): open the note editor of the focused tab's session (F3, beside F2's rename).
 static constexpr std::string_view AgentOpenSessionNoteKey{ "agentOpenSessionNote" };
+// Agentmaster (TAB_TRAIL.md): Back / Forward through the tabs visited, across every window (alt+[ / alt+] by default), and
+// the whole trail as a list (unbound; the tab row's ▾ menu and the command palette open it too).
+static constexpr std::string_view AgentTabTrailBackKey{ "agentTabTrailBack" };
+static constexpr std::string_view AgentTabTrailForwardKey{ "agentTabTrailForward" };
+static constexpr std::string_view AgentTabTrailListKey{ "agentTabTrailList" };
 
 static constexpr std::string_view ActionKey{ "action" };
 

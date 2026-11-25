@@ -2098,6 +2098,13 @@ namespace Agentmaster
         return FilterFoldersDocument(FilterFoldersFromDocument(disk));
     }
 
+    json::Value TabTrailRoundTrip(const json::Value& disk)
+    {
+        // No shell lookup: a document read from disk names every shell by its saved place (pending), which the writer keeps
+        // as it is, so nothing here needs a live tab — and a round trip runs where no window exists (the start's repair).
+        return TabTrailDocument(TabTrailFromDocument(disk), {});
+    }
+
     namespace
     {
         // Trim a model id the way PushModelListEntry does (' ', '\t', '\r', '\n' at both ends), so
@@ -3672,6 +3679,9 @@ namespace Agentmaster
                 { profileDir + L"\\dir-colors.json", L"dir-colors.json", &DirColorsRoundTrip, true, nullptr },
                 { profileDir + L"\\dir-env.json", L"dir-env.json", &DirEnvRoundTrip, true, nullptr },
                 { profileDir + L"\\launch-presets.json", L"launch-presets.json", &LaunchPresetsRoundTrip, false, nullptr },
+                // keepDropped false, as filter-folders.json: the trail's loader drops stops on purpose (the cap, a merged
+                // neighbor, a gone shell). TAB_TRAIL.md.
+                { profileDir + L"\\tab-trail.json", L"tab-trail.json", &TabTrailRoundTrip, false, nullptr },
             };
             // Every window record (the windows the older build saved; a record it deleted stays deleted).
             WIN32_FIND_DATAW fd{};
@@ -4024,6 +4034,37 @@ namespace Agentmaster
     std::vector<SidePanelFolderFilter> RememberFilterFolderPicks(const std::vector<SidePanelFolderFilter>& picks, bool onlyMissing)
     {
         return RememberFilterFolderPicksIn(AgentmasterStateDir(), picks, onlyMissing);
+    }
+
+    TabTrail LoadTabTrailIn(const std::wstring& profileDir)
+    {
+        // ReadStateFileUtf8, not ReadAllUtf8: an Unreadable read marks the file, so the trail's next save copies it aside before
+        // replacing it (PERSISTENCE.md §15) — the in-memory trail that save writes started empty BECAUSE the file could not
+        // be read, and it must not silently take the old one's place.
+        const StateFileRead read = ReadStateFileUtf8(profileDir + L"\\tab-trail.json");
+        if (read.status != StateFileStatus::Read)
+        {
+            return {};
+        }
+        const auto parsed = json::Parse(read.text);
+        if (!parsed)
+        {
+            return {}; // text that does not parse: no trail (the writer's guard copies such a file aside at the next save)
+        }
+        return TabTrailFromDocument(*parsed);
+    }
+    TabTrail LoadTabTrail()
+    {
+        return LoadTabTrailIn(AgentmasterStateDir());
+    }
+    bool SaveTabTrailIn(const std::wstring& profileDir, json::Value document)
+    {
+        // keepDropped false: the loader drops stops on purpose (see the declaration), so a dropped stop stays dropped.
+        return WriteStateDocumentIn(profileDir, profileDir + L"\\tab-trail.json", std::move(document), &TabTrailRoundTrip, /*keepDroppedElements*/ false);
+    }
+    bool SaveTabTrail(json::Value document)
+    {
+        return SaveTabTrailIn(AgentmasterStateDir(), std::move(document));
     }
 
     void SaveModelList(const std::vector<std::wstring>& models)

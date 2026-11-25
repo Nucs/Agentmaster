@@ -51,6 +51,7 @@ namespace winrt::Microsoft::Terminal::Settings
 #include "AgentMaster/RestoreWake.h" // Agentmaster (PERSISTENCE.md §14): RestoreWakeWindowJob — the restore wake's per-window job (by-value member)
 #include "AgentMaster/SessionModels.h"
 #include "AgentMaster/SessionStore.h" // Agentmaster (bookmark tags): GlobalTagInfo (by-value member — the Tag panel's cached universe)
+#include "AgentMaster/TabTrail.h" // Agentmaster (TAB_TRAIL.md): TabTrailStop / TabTrailStopFacts — the tab trail's stops, in the page's trail members' signatures
 #include "AgentMaster/TranscriptStore.h" // Agentmaster (Sessions page): SessionIndexEntry (by-value member)
 #include "AgentMaster/WindowTabTools.h" // Agentmaster (SESSIONS.md §9.14): WindowToolRequest / WindowToolOutcome — the AI search's window and tab tools
 #include "AgentLocalTooltip.h" // Agentmaster (LocalTooltip): the Sessions page's designated-area tooltip panel (by-value member)
@@ -577,6 +578,48 @@ namespace winrt::TerminalApp::implementation
         // setting), Sessions…, Agentmaster settings, Windows Terminal ▸ (Settings, Command palette, About). Wired once by
         // _TabRowMenuDecorate; null when the XAML has no such button (never in this build).
         Windows::UI::Xaml::Controls::Button _tabRowMenuButton{ nullptr };
+        // Agentmaster (TAB_TRAIL.md — THE TAB TRAIL, Back / Forward through the tabs visited, across every window; the user's
+        // picks of 2026-11-25): this window's half of the one process-wide trail (TerminalPage.AgentTabTrail.cpp).
+        //   ‹ › — the tab row's Back / Forward buttons left of Home (TabRowControl.xaml TabTrailBackButton / TabTrailForwardButton),
+        //     wired once by _TabTrailWireButtons; null when the XAML has none (never in this build).
+        Windows::UI::Xaml::Controls::Button _tabTrailBackButton{ nullptr };
+        Windows::UI::Xaml::Controls::Button _tabTrailForwardButton{ nullptr };
+        //   Each button's face as last applied (tooltip + state), the change gates of _TabTrailRefreshButtons, which runs at
+        //     every trail change in every window: an unchanged face writes nothing (a tooltip write re-measures nothing, but an
+        //     Opacity or IsEnabled write invalidates the strip's layout). Empty == never applied.
+        std::wstring _tabTrailBackFace;
+        std::wstring _tabTrailForwardFace;
+        //   This window's registration with the trail (0 = none): made at engine init (_TabTrailRegisterWindow), released in
+        //     ~TerminalPage (_TabTrailUnregisterWindow, thread-safe: the destructor can run on a pool thread).
+        uint64_t _tabTrailToken{ 0 };
+        //   A tab came on screen while the tab switcher (the command palette's tab-switch mode) previewed it: the visit is
+        //     recorded once, when the palette closes (_TabTrailNotePaletteClosed), so stepping through the switcher's list
+        //     leaves one stop.
+        bool _tabTrailVisitOwedAfterPalette{ false };
+        //   The closed-session dialog is up in this window (one at a time: a second click on a closed row while it shows does
+        //     nothing).
+        bool _tabTrailReopenPromptShowing{ false };
+        //   This window's SHELL tabs the trail has met, by their key (the first terminal's WT_SESSION, lowercased) → the tab
+        //     (weak). Filled when a shell tab is visited or restored; an entry leaves with its tab (_TabTrailNoteTabRemoved). The
+        //     trail's "does this window hold that shell?" is one lookup here, never a scan of the strip.
+        std::unordered_map<std::wstring, winrt::weak_ref<winrt::TerminalApp::Tab>> _tabTrailShellTabs;
+        //   The restore's shell batch (ProcessStartupActions started by _RestoreWindowTabs) hands this window's restored shells to
+        //     the trail's pending shell stops when it ends; consumed in the batch's synchronous prologue, like
+        //     _showManagerPageAfterStartupBatch, so no other batch can take it.
+        bool _tabTrailShellsAfterStartupBatch{ false };
+        //   Press-and-hold on ‹ / › (a mouse has no Holding event): armed by the press, it opens that button's list after
+        //     kTabTrailHoldMs; _tabTrailHoldDirection says which button (-1 ‹, +1 ›, 0 none), and _tabTrailHoldOpened tells the
+        //     release's Click that the hold already acted (no step on top of the list).
+        Windows::UI::Xaml::DispatcherTimer _tabTrailHoldTimer{ nullptr };
+        int _tabTrailHoldDirection{ 0 };
+        bool _tabTrailHoldOpened{ false };
+        //   The debounced save of tab-trail.json (one-shot, kTabTrailSaveDelayMs after the latest change this window made).
+        Windows::UI::Xaml::DispatcherTimer _tabTrailSaveTimer{ nullptr };
+        //   The stop this window shows (identity only: kind + key), or nothing while its Agent Manager page shows — set at every
+        //     selection (_TabTrailNoteSelection, active or not) and every page show, and followed by a re-key. ‹ › and Back /
+        //     Forward read it instead of resolving the focused tab's session at every trail change (_ClaudeSessionForTab scans
+        //     _claudeTabs: UI_THREAD.md §19).
+        std::optional<::Agentmaster::TabTrailStop> _tabTrailOnScreen;
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): what this window last told the AppHost through
         // TabRowAutoHideChanged — auto-hide on (AppSettings::autoHideTabRow with tabs in the title bar) and the hold (the Agent
         // Manager page on screen) — so _ApplyTabRowAutoHide raises only on a real change. And the last peek's length / placement,
@@ -4602,6 +4645,103 @@ namespace winrt::TerminalApp::implementation
         // page or moves the keyboard must not run inside the click — on this page if it still exists, its failure logged
         // under `what` (Rule #18). Never throws (a refused hop loses the click, logged).
         void _TabRowRunMenuCommand(std::wstring_view what, std::function<void(TerminalPage&)> command) noexcept;
+
+        // ---- Agentmaster: THE TAB TRAIL (TerminalPage.AgentTabTrail.cpp; TAB_TRAIL.md) — Back / Forward through the tabs
+        // visited, across every window. The trail itself is one per process (the file-local hub); these are this window's half:
+        // what it records, what it answers about the tabs it holds, and its ‹ › buttons, lists and dialog. UI thread, all
+        // (every window runs on the Emperor's one UI thread), except _TabTrailUnregisterWindow.
+        // Register this window with the trail (engine init, once): the hub reads tab-trail.json at the first registration and
+        // calls this window back — does it hold a stop's tab, that tab's live facts, show it here, the trail changed, its shell
+        // tabs' places — through functions that hold the page WEAKLY. Never throws (logged: the window then takes no part).
+        void _TabTrailRegisterWindow() noexcept;
+        // Leave the trail (~TerminalPage): the window's functions are dropped, so a stop it held reads as gone. Thread-safe —
+        // the destructor can run on a pool thread (CLAUDE.md, "A fire_and_forget coroutine can drop the LAST page reference").
+        // Never throws.
+        void _TabTrailUnregisterWindow() noexcept;
+        // Take ‹ › from the tab row (TabRowControl's TabTrailBackButton / TabTrailForwardButton) and wire them: Click steps,
+        // ContextRequested (right-click, Shift+F10, the Menu key, a finger's hold) and a mouse press held kTabTrailHoldMs open
+        // the list of that direction. Their ids are am.strip.back / am.strip.forward. Never throws (logged).
+        void _TabTrailWireButtons() noexcept;
+        // Record what just came on screen in this window (_ApplyAgentTabSelection, a tab only: the Agent Manager page is no
+        // stop). Only in the ACTIVE window — a background window's selection is not where the user looks; the activation
+        // records it when the user comes to that window. A selection while the tab switcher previews is recorded at the
+        // switcher's close. During a tab's removal (_removing) the successor is a close's successor (TabTrailVisitAfterClose).
+        // Never throws (logged).
+        void _TabTrailNoteSelection(const winrt::TerminalApp::Tab& tab) noexcept;
+        // Record a visit of `tab` (this window is active): a trail jump's own arrival is only absorbed (the trail moved there
+        // already); anything else is TabTrailVisit, or TabTrailVisitAfterClose for a close's successor (`afterClose`). Then
+        // every window's ‹ › are repainted and the save is armed. `why` names the cause in a failure's log line. Throws what the
+        // tab's reads throw (callers contain it).
+        void _TabTrailRecordVisit(const winrt::TerminalApp::Tab& tab, bool afterClose, std::wstring_view why);
+        // The jump half of Back / Forward / a list pick: the trail's cursor moves to `index` (TabTrailArrive), the arrival is
+        // expected for kTabTrailArrivalWindowMs (so the selection it causes is not recorded as a new visit), and the window
+        // that holds `stop` shows it (another window comes to the front). Returns whether a window showed it. Throws what a
+        // window's show throws (callers contain it).
+        bool _TabTrailJump(size_t index, ::Agentmaster::TabTrailStop stop, std::wstring_view source);
+        // This window was activated (WindowActivated → _OnAgentWindowActivated): the tab it shows is where the user is now —
+        // one trail across windows, so moving to another window is a stop too (a quick Alt+Tab through windows passes through).
+        // Never throws.
+        void _TabTrailNoteWindowActivated() noexcept;
+        // The command palette closed: record the tab a tab-switcher preview left on screen (_tabTrailVisitOwedAfterPalette).
+        // Never throws.
+        void _TabTrailNotePaletteClosed() noexcept;
+        // A tab switched conversation in place (/clear, /resume, /handover-here; _BindClaudeSessionToTab's re-home): the trail's
+        // stops of `oldId` follow the tab to `newId`. Never throws.
+        void _TabTrailNoteSessionRekey(const std::wstring& oldId, const std::wstring& newId) noexcept;
+        // A shell tab's claude was adopted (its first bind): its shell stops become stops of `sessionId`. Never throws.
+        void _TabTrailNoteShellAdopted(const winrt::TerminalApp::Tab& tab, const std::wstring& sessionId) noexcept;
+        // A tab leaves this window (_RemoveTab: a close, a move to another window): its shell entry goes, and every window's ‹ ›
+        // are repainted (a closed session's stop is stepped over from now on; it stays in the lists). Never throws.
+        void _TabTrailNoteTabRemoved(const winrt::TerminalApp::Tab& tab) noexcept;
+        // The restore re-made this window's shell tabs (the end of _RestoreWindowTabs' batch, or of _RestoreWindowTabs when it
+        // had none): hand their keys, in strip order, to the trail's pending shell stops of this window. Never throws.
+        void _TabTrailNoteRestoredShells() noexcept;
+        // Save tab-trail.json NOW, before this window's teardown archives its sessions and removes its tabs (CloseWindow,
+        // RequestQuit, _QuitForUpdate): with `quitting` the trail is frozen after the save, so the other windows' teardown in
+        // the same quit (closed sessions, gone shells) cannot rewrite what the next start reads. Never throws (logged).
+        void _TabTrailFlushForTeardown(bool quitting) noexcept;
+        // Arm the debounced save of tab-trail.json (one-shot, kTabTrailSaveDelayMs). Never throws.
+        void _TabTrailScheduleSave() noexcept;
+        // BACK (direction < 0) or FORWARD (> 0) from what this window shows: the nearest stop in that direction whose tab exists
+        // (TabTrailStepTarget), shown in the window that holds it — brought to the front when it is another one. Nowhere to go:
+        // the boundary sound. `source` names the gesture in the [nav] line. Never throws (logged).
+        void _TabTrailStep(int direction, std::wstring_view source) noexcept;
+        // Go to `stop` — a row of a list (its index in the trail when the list was built, re-found by identity if the trail moved
+        // since). A tab that exists is shown wherever it is; a CLOSED session asks first (_TabTrailAskReopenSession). Never
+        // throws (logged).
+        void _TabTrailGoToStop(::Agentmaster::TabTrailStop stop, size_t indexWhenListed, std::wstring_view source) noexcept;
+        // Open a list as a menu: direction < 0 = ‹'s stops behind, > 0 = ›'s stops ahead (at most kTabTrailMenuRows), 0 = the
+        // whole trail with "you are here" (Tab history…). Built at the open from the live trail and every window's facts;
+        // closed sessions dimmed. `anchor` places it (a button, the ▾ button, or the tab content's corner when null).
+        // Never throws (logged).
+        void _TabTrailOpenList(int direction, const winrt::Windows::UI::Xaml::FrameworkElement& anchor, std::wstring_view source) noexcept;
+        // Repaint ‹ › from the trail and what THIS window shows: enabled when there is somewhere to go or a row to list, dimmed
+        // when only closed stops lie that way, the tooltip naming where a click goes (with its key). Change-gated. Called by
+        // the hub for every window at every trail change, and when this window's page shows or hides. Never throws.
+        void _TabTrailRefreshButtons() noexcept;
+        // The stop a tab is: a managed session's (its id) or a shell's (its first terminal's WT_SESSION, lowercased — the tab
+        // is then remembered in _tabTrailShellTabs), with the title, folder and window it shows now when `withFacts` (false:
+        // the identity alone, no registry read). Nothing for a tab with neither (no terminal) or the Settings tab. Costs one
+        // _ClaudeSessionForTab (a scan of _claudeTabs). Throws what the tab's reads throw (callers contain it).
+        std::optional<::Agentmaster::TabTrailStop> _TabTrailStopForTab(const winrt::TerminalApp::Tab& tab, bool withFacts = true);
+        // The tab of `stop` in THIS window, or null: a session through _claudeTabs, a shell through _tabTrailShellTabs. Never
+        // throws.
+        winrt::TerminalApp::Tab _TabTrailTabHere(const ::Agentmaster::TabTrailStop& stop) noexcept;
+        // The live facts of `stop` when THIS window holds its tab (title, folder, window, dot, dormant), else nothing. `full`
+        // false reads only the title and the window (a tooltip's needs: no registry read). Never throws (a failed read answers
+        // nothing).
+        std::optional<::Agentmaster::TabTrailStopFacts> _TabTrailFactsHere(const ::Agentmaster::TabTrailStop& stop, bool full) noexcept;
+        // Show `stop`'s tab in THIS window: select it (leaving the Agent Manager page), reveal it in the strip, and bring the
+        // window to the front. False when this window does not hold it. Never throws (logged: false).
+        bool _TabTrailShowHere(const ::Agentmaster::TabTrailStop& stop) noexcept;
+        // This window's shell tabs' places: key → its index among the window's shell tabs, left to right (what tab-trail.json
+        // saves a shell stop as). One pass over the strip with one AgentClaudeTabIndex. Never throws (an empty map on failure).
+        std::unordered_map<std::wstring, int32_t> _TabTrailShellPlaces() noexcept;
+        // A closed session's row was picked: a dialog says what it is — title, folder, branch, state, when it was created and
+        // last active, when you left it, its waiting prompts and its note — with Open (resume it as a tab here), Transcript
+        // (the reading view) and Cancel; buttons only (CLAUDE.md: a text box in a ContentDialog gets no keys under XAML
+        // Islands), agentmaster-dark. One at a time per window. `stop` gives the facts the registry no longer has.
+        winrt::fire_and_forget _TabTrailAskReopenSession(std::wstring sessionId, ::Agentmaster::TabTrailStop stop);
         // True while Alt, Shift or Ctrl is held: a "+" click (or a drop) then keeps Windows Terminal's meaning — Alt splits the
         // focused pane, Shift opens a new window, Ctrl an elevated one (_OpenNewTerminalViaDropdown) — instead of opening the
         // launcher. Never throws (a failed read answers false: the launcher opens).

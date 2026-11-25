@@ -960,6 +960,11 @@ namespace winrt::TerminalApp::implementation
             _rearrangeFrom = std::nullopt;
             _rearrangeTo = std::nullopt;
         }
+
+        // Agentmaster (TAB_TRAIL.md): the tab left this window (a close, or a move to another window): its shell entry goes, and
+        // every window's ‹ › are repainted — a closed session's stop is stepped over from now on (it stays in the lists). After
+        // the successor's selection above, which recorded its own visit. Never throws.
+        _TabTrailNoteTabRemoved(tab);
     }
 
     // Method Description:

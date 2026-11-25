@@ -888,6 +888,8 @@ namespace winrt::TerminalApp::implementation
         // re-shows the page instead of selecting any tab — after the async shells when there are some
         // (each created shell selects itself, so the batch shows the page after its LAST one, via the
         // one-shot latch it consumes in its synchronous prologue), else right now.
+        // Agentmaster (TAB_TRAIL.md): read BEFORE the batch below takes the vector (a moved-from vector says nothing).
+        const bool restoresShells = !shellActions.empty();
         if (!shellActions.empty())
         {
             if (targetAbs >= 0)
@@ -901,6 +903,9 @@ namespace winrt::TerminalApp::implementation
             {
                 _showManagerPageAfterStartupBatch = true; // consumed by exactly the batch started on the next line
             }
+            // Agentmaster (TAB_TRAIL.md): the same batch hands the shells it re-makes to the tab trail's saved shell stops when it
+            // ends (consumed in its synchronous prologue, like the latch above).
+            _tabTrailShellsAfterStartupBatch = true;
             ProcessStartupActions(std::move(shellActions));
         }
         else if (targetAbs >= 0 && targetAbs < static_cast<int>(_tabs.Size()))
@@ -916,6 +921,12 @@ namespace winrt::TerminalApp::implementation
         else if (wantManager)
         {
             _ShowManagerPage(L"reopened on the Manager");
+        }
+        // Agentmaster (TAB_TRAIL.md): no shell to re-make — the trail's saved shell stops of this window find no tab (dropped).
+        // With shells, the batch's end does it (_tabTrailShellsAfterStartupBatch), once they exist.
+        if (!restoresShells)
+        {
+            _TabTrailNoteRestoredShells();
         }
 
         // Agentmaster (PERSISTENCE.md §16): the held refs in RECORD order (pass 1 held managed refs, pass 2 shells), which is

@@ -548,6 +548,10 @@ differs from the plan above, and why:
   auto-hide item is a check item: its toggle state is the setting) and `am.strip.menu.terminal.{settings,palette,about}`
   (a menu item exists only while its menu is open), and the cog's switch `am.settings.autoHideTabRow` (Tabs & Overlay ›
   TAB STRIP);
+  the tab trail (TAB_TRAIL.md, 2026-11-25, NOT BUILT): `am.strip.back` / `am.strip.forward` (the `‹` `›` left of Home,
+  named "Back" / "Forward"; ItemStatus `""` with somewhere to step, `closed sessions only`, or `nothing`), the `▾` menu's
+  `am.strip.menu.tabHistory`, and the lists' rows `am.strip.history.row.<index>` (the stop's index in the trail; ItemStatus
+  `current` or `closed`) with the half lists' footer `am.strip.history.all`;
   a card's session menu adds `am.side.pin` ("Pin to Top", right under Jump to Tab) and `am.side.unpin` ("Unpin", on a
   pinned card only) — SIDE_PANEL.md §2j, 2026-11-06, NOT BUILT; a menu item exists only while its menu is open;
   the session menu's Rename item is `am.sessionmenu.rename` on every surface ("Rename (F2)" on the board and the tree,

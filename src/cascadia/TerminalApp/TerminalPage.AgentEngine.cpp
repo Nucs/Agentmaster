@@ -738,6 +738,10 @@ namespace winrt::TerminalApp::implementation
         {
             _observer->UnpublishWindow(_windowId);
         }
+        // Agentmaster (TAB_TRAIL.md): leave the process-wide tab trail — its stops in this window read as gone (a closed
+        // session's stay listed, reopenable). Thread-safe and noexcept (this destructor may run on a pool thread): BARE, like
+        // the other engine detaches, so a guarded throw above can never skip it.
+        _TabTrailUnregisterWindow();
         // M10 Increment 3 (open-at-exit manifest; PERSISTENCE.md §13.5): this window is gone — drop it
         // from the process-wide live set, which rewrites open-windows.json (skip-empty: the last window
         // out leaves the final snapshot intact). Symmetric to the RegisterLiveWindow in engine init.
@@ -3042,6 +3046,7 @@ namespace winrt::TerminalApp::implementation
     {
         _FlushWindowRecord();
         _windowRecordTeardownFlushed = true; // mirror RequestQuit: don't let ~TerminalPage re-capture post-teardown
+        _TabTrailFlushForTeardown(/*quitting*/ true); // mirror RequestQuit: the tab trail saved as it stands, then frozen (TAB_TRAIL.md)
         QuitRequested.raise(nullptr, nullptr);
     }
 
@@ -3341,6 +3346,10 @@ namespace winrt::TerminalApp::implementation
         {
             laps->afterManagerReveal = std::chrono::steady_clock::now(); // lap 4: selection highlight + bring-into-view
         }
+        // Agentmaster (TAB_TRAIL.md): the tab trail — a tab that came on screen in the ACTIVE window is a visit (a close's
+        // successor during _RemoveTab is handled as such); the Agent Manager page (null) is no stop, only a repaint of ‹ ›.
+        // Last, after the lap stamps: one session lookup and a few map reads, not part of the switch's measured laps.
+        _TabTrailNoteSelection(tab);
     }
 
     // Agentmaster (the GLOBAL PAUSE — DELIVERY.md §17): repaint everything THIS window shows of the shared

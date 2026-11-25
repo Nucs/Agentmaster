@@ -577,6 +577,11 @@
         { "command": "agentScrollToNextPrompt", "id": "Agentmaster.ScrollToNextPrompt" },
         // Agentmaster (SESSION_NOTES.md §3b): open the note editor of the focused tab's session — bound to f3 below.
         { "command": "agentOpenSessionNote", "id": "Agentmaster.OpenSessionNote" },
+        // Agentmaster (TAB_TRAIL.md): Back / Forward through the tabs visited, across every window, like a browser - bound to
+        // alt+[ / alt+] below - and the whole trail as a list (no key by default: the tab row's ▾ menu opens it too).
+        { "command": "agentTabTrailBack", "id": "Agentmaster.TabTrailBack" },
+        { "command": "agentTabTrailForward", "id": "Agentmaster.TabTrailForward" },
+        { "command": "agentTabTrailList", "id": "Agentmaster.TabTrailList" },
         { "command": { "action": "switchToTab", "index": 0 }, "id": "Terminal.SwitchToTab0" },
         { "command": { "action": "switchToTab", "index": 1 }, "id": "Terminal.SwitchToTab1" },
         { "command": { "action": "switchToTab", "index": 2 }, "id": "Terminal.SwitchToTab2" },
@@ -782,6 +787,13 @@
         // Agentmaster (SESSION_NOTES.md §3b): F3 opens the focused tab's session note ("Set Note… (F3)"); on a tab with no
         // managed session the action passes the key through, so a shell keeps its own F3 (cmd.exe repeats the last command).
         { "keys": "f3", "id": "Agentmaster.OpenSessionNote" },
+        // Agentmaster (TAB_TRAIL.md; the user's pick of 2026-11-25): Back / Forward through the tabs visited - keys Windows
+        // Terminal does not bind (the rule of 2026-09-25: Agentmaster takes no key Windows Terminal ships). vk(219) / vk(221)
+        // are the [ and ] KEYS (VK_OEM_4 / VK_OEM_6, shown as Alt+[ / Alt+]): "alt+]" would be resolved through the keyboard
+        // layout active when the settings load (VkKeyScanW), and under the Hebrew layout "]" resolves to the [ key itself
+        // (VkKeyScanEx, checked 2026-11-25) - Forward would land on Back's key.
+        { "keys": "alt+vk(219)", "id": "Agentmaster.TabTrailBack" },
+        { "keys": "alt+vk(221)", "id": "Agentmaster.TabTrailForward" },
 
         // Pane Management
         { "keys": "ctrl+shift+w", "id": "Terminal.ClosePane" },

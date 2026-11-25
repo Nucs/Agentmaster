@@ -22,6 +22,7 @@
 //   tests_markdown.cpp        - the transcript overlay's Markdown flattener (MarkdownBlocks — cmark -> flat render blocks); compiled only when the vcpkg cmark of a full build is present (AM_HAVE_CMARK), else it reports a skip
 //   tests_sidepanel.cpp       - SIDE_PANEL.md §2c: the side panel's in-place card list — the order planner (KeyedListDiff.h): reaches the target, indexes in range, minimal; + the cards' and rows' timing line (SessionTimingText.h); + §2j the cards' Pin to Top (SidePanelPins.h); + §2o the rename card's commit rule (SessionTitleEdit.h)
 //   tests_tabrow.cpp          - TAB_STRIP.md "Auto-hiding the tab row": WHEN the auto-hiding title bar row shows (TabRowAutoHide.h) — the screen bands, the rest at the top edge, the hide delay, drags, the hold, peeks, the keyboard, popups, a finger, an exhaustive sweep against a second statement of the rule
+//   tests_tabtrail.cpp        - TAB_TRAIL.md: THE TAB TRAIL (TabTrail.h) — Back / Forward's history across windows: visits (the browser's rule, the pass-through rule, the cap), a close's successor, the step targets, re-keys, removal, restored shells, the lists, the relative time, tab-trail.json
 //   tests_harness.cpp         - SDK_HARNESS.md + SESSIONS.md section 9: the agent harness's model-free half (AgentHarnessCore — the record, the digest, the --settings text, the child's environment, the readers of Claude Code's lines) and the Sessions page's AI search tools (SessionSearchTools — arguments, one search, the result text, the two tool handlers, the stepwise catalog gather)
 //   tests_presets.cpp         - HARNESSES.md: PRESETS (LaunchPresets.h, pure) — the empty initial list + "Add presets…", the one-click template adds, the 0.6.8.18 cleanup, launch-presets.json, the value tiers, the session snapshot (launchArgs), every OpenRouter template's compile vs its launcher profile (MiMo, Kimi, Qwen, GLM), effort, top_k / require_parameters, refusals, the menus, the /handover hint's preset rule
 //   tests_tabtools.cpp        - SESSIONS.md 9.14: the AI search's window and tab tools (the window choice, list / resume / fork / deactivate on fake windows, the per-request caps, the engine's answered fan-out) and the system prompts' structure
@@ -371,6 +372,14 @@ void TestSessionTitleEdit();
 // combination over the reachable states against a second statement of the rule plus its invariants, and one user's visit
 // event by event (tests_tabrow.cpp)
 void TestTabRowAutoHide();
+// TabTrail.h (TAB_TRAIL.md; the user's request of 2026-11-25, Back / Forward through the tabs visited, like a browser, and their
+// picks: one trail across every window, a tab passed through in under a second is no stop, a closed session stays listed, the
+// trail survives a restart): which stops are the same, an ordinary visit (the browser's rule, the pass-through rule and its
+// memory, the cap), a close's successor, where Back / Forward go (the tab on screen, the Agent Manager page, closed and gone
+// stops), a session's new id and an adopted shell, removal and merged neighbors, a restored window's pending shells, the
+// lists' rows, the relative time, and tab-trail.json (the document, damaged entries, the cap, the round trip, the file in a
+// scratch profile) (tests_tabtrail.cpp)
+void TestTabTrail();
 // LauncherRules.h (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e, AGENT_MANAGER.md "The launch row"): the
 // launcher's persisted kind token both ways (damaged / future values read Claude), the GUID compare, the new-tab menu
 // lookups (a folder searched, the default first), a remembered pick checked against what the host offers now, which card

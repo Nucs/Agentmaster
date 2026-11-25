@@ -69,6 +69,45 @@
                           Glyph="&#xEA18;"
                           Visibility="{x:Bind ShowElevationShield, Mode=OneWay}" />
 
+                <!--  Agentmaster (TAB_TRAIL.md, the user's pick of 2026-11-25: "‹ › in the tab row", left of Home as in a
+                      browser's toolbar): BACK (E72B) and FORWARD (E72A) through the tabs visited, across every window. A click
+                      steps; a right-click, Shift+F10 or a press held half a second opens the list of the stops that way
+                      (TerminalPage::_TabTrailWireButtons). Sized and drawn like Home beside them. TerminalPage sets their
+                      tooltips (AgentSetTip: the text names where a click goes), their AutomationIds (am.strip.back /
+                      am.strip.forward) and their state (_TabTrailRefreshButtons) — never add a ToolTipService.ToolTip here:
+                      the shared tip's open and close REPLACE and then CLEAR whatever tooltip a button carries. Disabled until
+                      the trail has somewhere to go.  -->
+                <Button x:Name="TabTrailBackButton"
+                        Height="24"
+                        MinWidth="0"
+                        Margin="2,4,0,4"
+                        Padding="8,0"
+                        VerticalAlignment="Bottom"
+                        AutomationProperties.Name="Back"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
+                        IsEnabled="False">
+                    <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                              FontSize="14"
+                              Glyph="&#xE72B;" />
+                </Button>
+                <Button x:Name="TabTrailForwardButton"
+                        Height="24"
+                        MinWidth="0"
+                        Margin="0,4,0,4"
+                        Padding="8,0"
+                        VerticalAlignment="Bottom"
+                        AutomationProperties.Name="Forward"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
+                        IsEnabled="False">
+                    <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                              FontSize="14"
+                              Glyph="&#xE72A;" />
+                </Button>
+
                 <!--  Agentmaster: the Agent Manager's button, with TWO FACES (TerminalPage::
                       _ApplyManagerHomeButtonFace). Off the page it is HOME (E80F = the "Home" glyph): a click
                       opens the Agent Manager page. On the page, while a session of this window is selected in

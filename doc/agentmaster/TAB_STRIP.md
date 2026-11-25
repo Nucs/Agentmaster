@@ -7,7 +7,21 @@ scroll arrows and the auto-hiding tab row. Code: `TabHeaderControl.{xaml,h,cpp}`
 `AgentMaster/TabDragMath.h` (the pure placement math), `TabRowControl.xaml` + `TerminalPage.AgentSidePanel.cpp` +
 `AgentLaunchBar.{h,cpp}` + `AgentMaster/LauncherRules.h` (the launcher), `TerminalPage.AgentTabRow.cpp` +
 `AgentMaster/TabRowAutoHide.h` + `src/cascadia/WindowsTerminal/NonClientIslandWindow.{h,cpp}` (the auto-hiding row and
-the `▾` menu).
+the `▾` menu), `TerminalPage.AgentTabTrail.cpp` + `AgentMaster/TabTrail.h` (the `‹` `›` buttons: [`TAB_TRAIL.md`](TAB_TRAIL.md)).
+
+## Back and Forward: the ‹ › buttons
+
+Written 2026-11-25, NOT BUILT (the next build must PURGE). The strip's header holds, from the left: the elevation shield,
+then **‹ ›** (Back and Forward through the tabs visited, across every window), then Home, then the `<` scroll arrow.
+
+- A click steps one stop. A right-click, Shift+F10, the Menu key, a finger's hold, or a mouse press held half a second
+  opens the list of the stops in that direction.
+- The buttons are sized and drawn like Home.
+- The tooltip names where a click goes.
+- The `▾` menu's **Tab history…** item sits between auto-hide and Sessions…. It opens the whole trail under `▾`.
+
+Everything else (the keys Alt+[ / Alt+], the rules, the reopen dialog, `tab-trail.json`) is in
+[`TAB_TRAIL.md`](TAB_TRAIL.md).
 
 ## The + button: the launcher
 

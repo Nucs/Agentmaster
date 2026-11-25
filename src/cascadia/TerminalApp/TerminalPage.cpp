@@ -416,6 +416,9 @@ namespace winrt::TerminalApp::implementation
             _managerHomeButton.Click({ get_weak(), &TerminalPage::_OnManagerHomeButtonClick });
             _managerHomeButton.PointerEntered({ get_weak(), &TerminalPage::_OnManagerHomeButtonPointerEntered });
         }
+        // Agentmaster (TAB_TRAIL.md): the tab row's ‹ › left of Home — Back / Forward through the tabs visited, across every
+        // window (a click steps; a right-click or a held press lists the stops that way). TerminalPage.AgentTabTrail.cpp.
+        _TabTrailWireButtons();
 
         if (_settings.GlobalSettings().ShowTabsInTitlebar())
         {
@@ -791,6 +794,9 @@ namespace winrt::TerminalApp::implementation
             // also runs the process-once SharedEngine wiring — the ResolveClaudeExe/Codex/pwsh PATH
             // scans + file materializations, themselves [startup]-timed inside Engine.cpp.)
             _InitAgentmasterEngine();
+            // Agentmaster (TAB_TRAIL.md): join the one process-wide tab trail (the first window reads tab-trail.json) — before
+            // the restore below, whose selections it records and whose shells it hands their saved stops.
+            _TabTrailRegisterWindow();
             // _windowId is known now — tag every later phase with it so multi-window reopens don't
             // blur together in the shared log.
             const std::wstring _wid = L" [win " + ::Agentmaster::ShortId(_windowId) + L"]";
@@ -997,6 +1003,9 @@ namespace winrt::TerminalApp::implementation
         // synchronous prologue — before the first co_await below — so exactly the batch _RestoreWindowTabs
         // started for a window that was on the Manager at exit owns it; no later batch can steal it.
         const bool agentShowManagerPageAtEnd = std::exchange(_showManagerPageAfterStartupBatch, false);
+        // Agentmaster (TAB_TRAIL.md): the same rule for the tab trail's latch — the batch _RestoreWindowTabs started hands the
+        // shells it re-makes to the trail's saved shell stops when it ends.
+        const bool agentTabTrailShellsAtEnd = std::exchange(_tabTrailShellsAfterStartupBatch, false);
 
         // If the caller provided a CWD, "switch" to that directory, then switch
         // back once we're done.
@@ -1044,6 +1053,13 @@ namespace winrt::TerminalApp::implementation
 
             _actionDispatch->DoAction(actions[i]);
             suspend = true;
+        }
+
+        // Agentmaster (TAB_TRAIL.md): every restored shell exists now — give the trail's saved shell stops their tabs (by place,
+        // the order the record re-made them in). Before the Manager page's show below, which returns early.
+        if (agentTabTrailShellsAtEnd)
+        {
+            _TabTrailNoteRestoredShells();
         }
 
         // Agentmaster (the Agent Manager PAGE): a reopened window that was on the Manager page at exit
@@ -2399,6 +2415,11 @@ namespace winrt::TerminalApp::implementation
         case ShortcutAction::NextTab:
         case ShortcutAction::PrevTab:
         case ShortcutAction::SwitchToTab:
+        // Agentmaster (TAB_TRAIL.md): Back / Forward and the tab history list leave the page for a tab too, so they must beat a
+        // focused Manager box the same way.
+        case ShortcutAction::AgentTabTrailBack:
+        case ShortcutAction::AgentTabTrailForward:
+        case ShortcutAction::AgentTabTrailList:
             break;
         default:
             return;
@@ -3344,6 +3365,8 @@ namespace winrt::TerminalApp::implementation
             if (_commandPaletteIs(Visibility::Collapsed))
             {
                 _FocusActiveControl(nullptr, nullptr);
+                // Agentmaster (TAB_TRAIL.md): the tab switcher's previews are one stop, recorded now that it closed.
+                _TabTrailNotePaletteClosed();
             }
         });
         p.DispatchCommandRequested({ this, &TerminalPage::_OnDispatchCommandRequested });
@@ -3431,6 +3454,9 @@ namespace winrt::TerminalApp::implementation
         // destructor won't re-capture after the teardown-archive clears _claudeTabs (it would clobber).
         _FlushWindowRecord();
         _windowRecordTeardownFlushed = true;
+        // Agentmaster (TAB_TRAIL.md): save the tab trail while every window still holds its tabs, then freeze it — the
+        // teardown of the other windows in this quit (archived sessions, gone shells) must not rewrite what the next start reads.
+        _TabTrailFlushForTeardown(/*quitting*/ true);
 
         QuitRequested.raise(nullptr, nullptr);
     }
@@ -3679,6 +3705,9 @@ namespace winrt::TerminalApp::implementation
         // also pins the final move/resize past the 750ms autosave debounce (the close-flush, §13.5).
         _FlushWindowRecord();
         _windowRecordTeardownFlushed = true; // claimed the deterministic flush — the destructor must NOT re-capture (it would clobber this record after the archive below clears _claudeTabs)
+        // Agentmaster (TAB_TRAIL.md): save the tab trail while this window still holds its tabs (its shells' places are read
+        // now); the archive below then makes its sessions closed stops — dimmed in the lists, reopenable.
+        _TabTrailFlushForTeardown(/*quitting*/ false);
 
         // Agentmaster (lifecycle gap #1): archive this window's live sessions NOW — before the host
         // tears us down — so they don't linger as phantom cards on other windows or orphan claude.exe.
