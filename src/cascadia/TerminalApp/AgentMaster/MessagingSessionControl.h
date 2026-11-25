@@ -157,6 +157,104 @@ namespace Agentmaster::Msg
         return s.live && s.started && !s.external;
     }
 
+    // ===== §21.62: the automatic restart's 🔁 Restart now and ✋ Stop (the user's pick of 2026-11-25, "Telegram card") ==========
+
+    /// <summary>
+    /// Whether the session's hosting window has an automatic restart PLANNED for it (HOOKS.md "Connection lost mid-response — the
+    /// automatic restart", the 2026-11-25 KEEP HEALING design): an open session in Error whose window published a due time or a
+    /// hold (SessionInfo::autoRestartDueUnixMs / autoRestartHold). The card then shows the plan's line and 🔁 Restart now · ✋ Stop.
+    /// </summary>
+    /// <param name="s">The session (a lean record is enough).</param>
+    /// <returns>True while an automatic restart waits for its time or a hold.</returns>
+    inline bool SessionHasAutoRestartPlan(const SessionInfo& s) noexcept
+    {
+        return s.live && s.state == SessionState::Error && (s.autoRestartDueUnixMs > 0 || !s.autoRestartHold.empty());
+    }
+
+    /// <summary>
+    /// The session action that runs the session's planned automatic restart NOW, skipping the rest of its wait (no argument; the
+    /// answer is an AutoRestartControlResultWord). The hosting window acts (TerminalPage::_AutoRestartNow): the gate's other
+    /// checks and the transcript gate still apply, a hold still holds. Distinct from every other action word.
+    /// </summary>
+    inline constexpr std::wstring_view kAutoRestartNowAction = L"auto-restart-now";
+
+    /// <summary>
+    /// The session action that STOPS the session's automatic restart for its current error (no argument; the answer is an
+    /// AutoRestartControlResultWord): the window declines the Error episode ("you stopped the automatic restart of this error"),
+    /// forgets the series and shows no toast; the session waits for the user (TerminalPage::_AutoRestartStop).
+    /// </summary>
+    inline constexpr std::wstring_view kAutoRestartStopAction = L"auto-restart-stop";
+
+    /// <summary>The hosting window's answer to kAutoRestartNowAction / kAutoRestartStopAction.</summary>
+    enum class AutoRestartControlResult
+    {
+        Restarting, // Restart now: the restart is under way (the transcript gate reads the tail, then the session restarts)
+        Held, // Restart now: a hold keeps it (the user typing at the PC, a delivery owning the box, background work) - nothing ran
+        Stopped, // Stop: this error is the user's now; no automatic restart, no toast
+        NothingPlanned, // no automatic restart is planned for the session in this window now (it ran, healed, or was never planned)
+        Failed, // the answer was not understood (an older window, an exception) - nothing is claimed
+    };
+
+    /// <summary>The word of an automatic-restart control result, as the window replies it and the log prints it.</summary>
+    /// <param name="r">The result.</param>
+    /// <returns>restarting / held / stopped / nothing-planned / failed (an unknown value reads as failed).</returns>
+    inline std::wstring_view AutoRestartControlResultWord(AutoRestartControlResult r) noexcept
+    {
+        switch (r)
+        {
+        case AutoRestartControlResult::Restarting:
+            return L"restarting";
+        case AutoRestartControlResult::Held:
+            return L"held";
+        case AutoRestartControlResult::Stopped:
+            return L"stopped";
+        case AutoRestartControlResult::NothingPlanned:
+            return L"nothing-planned";
+        case AutoRestartControlResult::Failed:
+        default:
+            return L"failed";
+        }
+    }
+
+    /// <summary>
+    /// Reads a window's answer (AutoRestartControlResultWord's words). Anything else - an empty reply, a window of an older build
+    /// that does not know the action - reads as Failed, never as a success the window did not confirm.
+    /// </summary>
+    /// <param name="word">The reply.</param>
+    /// <returns>The result.</returns>
+    inline AutoRestartControlResult ParseAutoRestartControlResult(std::wstring_view word) noexcept
+    {
+        for (const AutoRestartControlResult r : { AutoRestartControlResult::Restarting, AutoRestartControlResult::Held, AutoRestartControlResult::Stopped, AutoRestartControlResult::NothingPlanned })
+        {
+            if (word == AutoRestartControlResultWord(r))
+            {
+                return r;
+            }
+        }
+        return AutoRestartControlResult::Failed;
+    }
+
+    /// <summary>The toast a tapped 🔁 Restart now / ✋ Stop shows for the window's answer (Telegram caps a toast at 200 characters).</summary>
+    /// <param name="r">The window's answer (ParseAutoRestartControlResult).</param>
+    /// <returns>The toast text.</returns>
+    inline std::wstring_view AutoRestartControlToast(AutoRestartControlResult r) noexcept
+    {
+        switch (r)
+        {
+        case AutoRestartControlResult::Restarting:
+            return L"\U0001F501 Restarting it now, uninterrupted - the card shows how it goes.";
+        case AutoRestartControlResult::Held:
+            return L"\x23F8 Not yet: something at the PC holds the restart (the card says what). It runs once that passes.";
+        case AutoRestartControlResult::Stopped:
+            return L"\x270B Stopped: the automatic restart leaves this error to you.";
+        case AutoRestartControlResult::NothingPlanned:
+            return L"Nothing to do: no automatic restart is planned for it now.";
+        case AutoRestartControlResult::Failed:
+        default:
+            return L"\x26A0 The PC did not answer - try again in a moment.";
+        }
+    }
+
     // ===== ⎋ Esc: the window's decision and its answer =================================================================
 
     /// <summary>The hosting window's answer to kPressEscAction (and the service's own early verdict on a tap it can refuse alone).</summary>

@@ -1973,6 +1973,28 @@ namespace Agentmaster
         // SessionRegistry::OnHookEvent. Empty/0 whenever the session is not in Error.
         std::wstring errorMessage;
         int errorStatus{ 0 };
+        // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart", the 2026-11-25 KEEP HEALING design —
+        // Transient, NOT persisted; Persistence.cpp must not write them): the window hosting the tab PUBLISHES its automatic
+        // restart's plan here, so the tab badge's restart row and the Telegram card can show it (the user's picks: "Tab badge
+        // countdown", "Telegram card"). Written by TerminalPage::_PublishAutoRestartPlan through the NOTIFYING Update, and ONLY
+        // when the plan changes (once per step, never per tick: the badge counts down from the due time on its own), cleared when
+        // the automatic restart is no longer planned (restarted, healed, declined, given up, the episode over).
+        //   autoRestartDueUnixMs       — when the next automatic restart runs (wall clock); 0 = none waits for its time.
+        //   autoRestartTry             — that restart's number in its series (1 = the first); 0 = no plan.
+        //   autoRestartSeriesEndUnixMs — when the series gives up (its first error + kAutoRestartSeriesMs, 6 hours): the card's
+        //                                "until 12:54"; 0 = unknown.
+        //   autoRestartHold            — why a planned restart is HELD ("you are typing in its input box", background work, …: the
+        //                                gate's Hold reason); "" when it only waits for its time (or no plan).
+        int64_t autoRestartDueUnixMs{ 0 };
+        int autoRestartTry{ 0 };
+        int64_t autoRestartSeriesEndUnixMs{ 0 };
+        std::wstring autoRestartHold;
+        // Agentmaster (the same design — Transient, NOT persisted; Persistence.cpp must not write it): the transcript timestamp
+        // (unix ms) of the session's newest REAL reply — an assistant row with usage, never the synthetic API-error row
+        // ("<synthetic>") — mirrored QUIETLY by the SessionScanner as it tails the transcript. It is how the automatic restart
+        // tells "the API answered the continuation" (healed: the heal that wakes every other waiting session) from "the
+        // continuation runs" (Running proves only that the restart started it). 0 until the scanner reads such a row.
+        int64_t lastRealReplyUnixMs{ 0 };
         // Agentmaster (Error triage dismissal — Transient, NOT persisted; Persistence.cpp must not
         // write it): the user manually moved this session's Error card to Idle/Done (the triage
         // "Move to Idle/Done", offered on an Error session like on a Waiting-for-you one). Error is

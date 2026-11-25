@@ -5769,6 +5769,12 @@ namespace Agentmaster::Msg
         // §21.59: a NOTE PROMPT waits for this session's text (MessagingNote.h's window: the next message or a reply to the prompt
         // becomes the note) - the NOTE page shows ✖ Cancel the prompt on top. Set by the service like hasNote.
         bool notePromptOpen{ false };
+        // §21.62 (the user's pick of 2026-11-25, "Telegram card": the automatic restart's plan with 🔁 Restart now and ✋ Stop): the
+        // hosting window plans an automatic restart of this session in Error (SessionInfo::autoRestartDueUnixMs or
+        // autoRestartHold set). Main then shows 🔁 Restart now · ✋ Stop in place of 🔄 Restart Session (Restart now does what it
+        // would, without its question: "uninterrupted", the automatic restart's own answer).
+        // ⚠ A member added to a struct every card-rendering unit shares: a build over older intermediates must purge.
+        bool autoRestartPlanned{ false };
     };
 
     /// <summary>Reads the card's button facts from a session: its pin, its runner's mode, whether its state has an action of its own (an error, an exit, a parked tab), and whether ⎋ Esc and 🌙 Deactivate apply (§21.41).</summary>
@@ -5785,7 +5791,38 @@ namespace Agentmaster::Msg
         f.turnInFlight = SessionTurnInFlight(s);
         f.takesEsc = SessionTakesEsc(s);
         f.deactivatable = SessionIsDeactivatable(s);
+        f.autoRestartPlanned = SessionHasAutoRestartPlan(s);
         return f;
+    }
+
+    /// <summary>
+    /// §21.62: the card's line for the automatic restart a session in Error waits on, from the plan its hosting window publishes
+    /// (SessionInfo::autoRestart*): "🔁 Restarts by itself at 07:00 · try 2 · until 12:54" while it waits for its time, "⏸ The
+    /// automatic restart waits: you are typing in its input box · try 2" while a hold keeps it. A CLOCK time, never a countdown:
+    /// the card is compared and edited by its text, and a text that changed every second would edit every card of the chat every
+    /// second (the 2026-10-16 flood TgClockText exists for).
+    /// </summary>
+    /// <param name="s">The session.</param>
+    /// <param name="nowMs">The clock (Unix ms) TgClockText's "same day" test is made against.</param>
+    /// <returns>The line, HTML-escaped; empty when no automatic restart is planned (or the session is not in Error).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring CardAutoRestartLine(const SessionInfo& s, int64_t nowMs)
+    {
+        if (!SessionHasAutoRestartPlan(s))
+        {
+            return {};
+        }
+        const std::wstring tryWords = L" \x00B7 try " + std::to_wstring(s.autoRestartTry > 0 ? s.autoRestartTry : 1);
+        if (!s.autoRestartHold.empty())
+        {
+            return L"\x23F8 The automatic restart waits: " + TgEscapeHtml(TgFirstLine(s.autoRestartHold, 120)) + tryWords;
+        }
+        std::wstring line = L"\U0001F501 Restarts by itself at " + TgClockText(s.autoRestartDueUnixMs, nowMs) + tryWords;
+        if (s.autoRestartSeriesEndUnixMs > 0)
+        {
+            line += L" \x00B7 until " + TgClockText(s.autoRestartSeriesEndUnixMs, nowMs);
+        }
+        return line;
     }
 
     // The card's callback verbs. A card button's data is "c:<verb>:<session id>" - STABLE data, no token: the verb acts on the
@@ -5845,6 +5882,22 @@ namespace Agentmaster::Msg
     /// key met, and kRemoteEnterKeyGapMs keeps a double tap from pressing twice.
     /// </remarks>
     inline constexpr std::wstring_view kCardVerbEnterKey = L"enterkey";
+    /// <summary>
+    /// 🔁 Restart now (§21.62; Main, in place of 🔄 Restart Session while the hosting window plans an automatic restart of the
+    /// session - CardButtonFacts::autoRestartPlanned): the planned automatic restart runs NOW, skipping the rest of its wait
+    /// (kAutoRestartNowAction, MessagingSessionControl.h). "Uninterrupted", with no question: the automatic restart's own answer.
+    /// "c:arnow:" with a 36-character id is 44 bytes of Telegram's 64.
+    /// </summary>
+    /// <remarks>
+    /// Stable data like every card verb: a stale 🔁 Restart now on a card the next edit has not reached yet acts on the session's
+    /// CURRENT plan - the window answers "nothing planned" when the restart ran meanwhile, and the toast says so.
+    /// </remarks>
+    inline constexpr std::wstring_view kCardVerbAutoRestartNow = L"arnow";
+    /// <summary>
+    /// ✋ Stop (§21.62; beside 🔁 Restart now): the automatic restart leaves this error to the user (kAutoRestartStopAction) - no
+    /// restart, no toast; the card goes back to 🔄 Restart Session. "c:arstop:" with a 36-character id is 45 bytes of Telegram's 64.
+    /// </summary>
+    inline constexpr std::wstring_view kCardVerbAutoRestartStop = L"arstop";
     /// <summary>
     /// 🌙 Deactivate (§21.41; the Session page while claude runs in a tab Agentmaster launched): parks the tab as the tab menu's
     /// "Deactivate ▸ Deactivate Tab" does - claude stops, the tab keeps its place. At rest it goes at once; while a turn is in flight
@@ -6082,6 +6135,16 @@ namespace Agentmaster::Msg
             {
                 row.push_back({ L"\U0001F5BC\xFE0F", CardCallbackData(kCardVerbCardPicture, sessionId) });
             }
+            // §21.62: while the hosting window plans an automatic restart, the state's action IS that restart - 🔁 Restart now and
+            // ✋ Stop on a row of their own under the cog (two a row, the rows' rule), in place of 🔄 Restart Session: Restart now
+            // does what it would, without its question, and the card goes back to 🔄 Restart Session once the plan ends.
+            if (facts.error && facts.autoRestartPlanned)
+            {
+                rows.push_back(std::move(row));
+                rows.push_back({ { L"\U0001F501 Restart now", CardCallbackData(kCardVerbAutoRestartNow, sessionId) },
+                                 { L"\x270B Stop", CardCallbackData(kCardVerbAutoRestartStop, sessionId) } });
+                return rows;
+            }
             // The state's own action: beside the cog when the row has room, else on a row of its own under it - three buttons in
             // one row would cut "Restart Session" short on a phone (two a row at most, the rows' rule).
             std::optional<std::pair<std::wstring, std::wstring>> action;
@@ -6294,8 +6357,13 @@ namespace Agentmaster::Msg
         // restart refuses a connection that never started), so the parked line is as true as the restarted one.
         if (s.live && s.state == SessionState::Error)
         {
-            out += (!s.started && !s.external) ? L"\n\U0001F504 Restart Session starts it in its tab (a cut-off turn goes on by itself)" :
-                                                 L"\n\U0001F504 Restart Session restarts it (the same conversation goes on)";
+            // §21.62: while the hosting window plans an automatic restart, Main shows 🔁 Restart now · ✋ Stop instead of 🔄 Restart
+            // Session, and the plan's own line (under the error, below) says what happens - so this line names no button then.
+            if (!SessionHasAutoRestartPlan(s))
+            {
+                out += (!s.started && !s.external) ? L"\n\U0001F504 Restart Session starts it in its tab (a cut-off turn goes on by itself)" :
+                                                     L"\n\U0001F504 Restart Session restarts it (the same conversation goes on)";
+            }
         }
         else if (s.live && !s.started && !s.external)
         {
@@ -6385,6 +6453,13 @@ namespace Agentmaster::Msg
         if (s.state == SessionState::Error && !s.errorMessage.empty())
         {
             out += L"\n⚠ " + TgEscapeHtml(TgFirstLine(s.errorMessage, 160));
+        }
+        // §21.62 (the user's pick of 2026-11-25, "Telegram card"): the automatic restart's plan, under the error, from the hosting
+        // window's published fields — a clock time, never a countdown (a card re-rendered every second would flood the chat:
+        // the 2026-10-16 lesson of TgClockText), so the card is edited once per step.
+        if (const std::wstring plan = CardAutoRestartLine(s, nowMs); !plan.empty())
+        {
+            out += L"\n" + plan;
         }
         // Claude Code's own recap (its away_summary), while it is fresh: newer than every message of the
         // conversation, so it says where things stand and repeats nothing the thread shows. Capped so the card

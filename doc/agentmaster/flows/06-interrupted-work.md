@@ -25,6 +25,12 @@ mid-response", the "… before a response was produced. Try again." ones (INT-12
 and 15 minutes, every temporary API failure that outlived Claude Code's own retries: "500 Internal server error … a
 server-side issue, usually temporary", "Repeated 529 Overloaded errors", "Connection error.", "Request timed out", … (INT-12
 phase 7, E3, E11).
+**2026-11-25 (NOT BUILT):** the automatic restart keeps healing until it works (the user's report of session `bd8f5806`, "API
+Error: Overloaded … did not self recover"): one series of restarts per stretch of trouble — 30 s, 1, 2, 4, 8, then every 10
+minutes, each up to 10 % shorter — for 6 hours, then ONE give-up toast (throttled: one per error type per 5 minutes, app-wide);
+the first session the API answers again wakes every other waiting one, 10 s apart; an unsent draft is carried across the restart
+instead of holding it; the tab badge counts down to the next try with ⟳ Restart now / ✕ Stop, and the Telegram card shows the
+plan with 🔁 Restart now / ✋ Stop (INT-12 phases 3, 4, 7, 8, E12).
 
 **Test environment rule.** These flows need `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` in the test machine's
 Claude settings (Appendix A of E2E_TESTING.md) unless a flow says otherwise: without it Claude Code only
@@ -44,7 +50,8 @@ env by itself (INT-11), so the settings line is then needed only by a flow that 
  API error before any output                    Claude Code alone: continues on a resume (nothing to take back)
                                                 → a stream cut ("… Try again."): restarted by itself (NOT BUILT, INT-12)
  API error after Claude Code's own retries      Claude Code alone: sits at the error (it retried minutes first)
- (a 5xx, "Overloaded", "Connection error.")     → restarted by itself after 1 / 5 / 15 minutes, 3 per hour (NOT BUILT, INT-12)
+ (a 5xx, "Overloaded", "Connection error.")     → restarted by itself after 30 s, 1, 2, 4, 8, then every 10 min, for up to
+                                                  6 hours, then one toast (NOT BUILT, INT-12)
  API error that needs the user (a limit,        sits at the error; never restarted by Agentmaster
  /login, /model, a prompt too long)
  cut off by a shutdown / crash                  Claude Code alone: continues (interruptedByShutdown)
@@ -446,38 +453,60 @@ after a restart without the user's own Claude Code settings; a user who removes 
 
 ### INT-12 · A cut-off response or a temporary API failure restarts the session by itself
 
-> **Since** production 0.8.0.12 / v0.8.2-prerelease for "Connection lost mid-response"; **NOT BUILT** (2026-11-10) for the rest of the cut-off family (phase 6, E3) and the temporary API failures (phase 7, E3, E11) · **P0** · **Needs** mock (`say` + `drop`; `hold` for phase 6; a 5xx `error` past Claude Code's retries for phase 7), a second tab · **Spec** HOOKS.md *Connection lost mid-response — the automatic restart*
+> **Since** production 0.8.0.12 / v0.8.2-prerelease for "Connection lost mid-response"; **NOT BUILT** (2026-11-10) for the rest of the cut-off family (phase 6, E3) and the temporary API failures (phase 7, E3, E11); **NOT BUILT** (2026-11-25) for the series that keeps healing, the carried draft, the badge's countdown and buttons, the Telegram card's buttons, the wake and the give-up toast (phases 3, 4, 7, 8, E12) · **P0** · **Needs** mock (`say` + `drop`; `hold` for phase 6; a 5xx `error` past Claude Code's retries for phases 7 and 8), a second tab; Telegram for phase 8's card · **Spec** HOOKS.md *Connection lost mid-response — the automatic restart*, its *Keep healing until it works*
 
 **Promise.** A turn that dies on a response Claude Code cut off — "API Error: Connection lost mid-response. The response above
 may be incomplete.", "The response stopped arriving", every other "… The response above may be incomplete." and the "… before a
 response was produced. Try again." ones — goes on by itself: the window that hosts the tab restarts the session as "Restart
 uninterrupted" — no question, no tab switch — and the restarted Claude continues the turn. A turn that dies on a TEMPORARY API
 failure after Claude Code's own retries ("… This is a server-side issue, usually temporary …", "Repeated 529 Overloaded errors",
-"Connection error.", "Request timed out", …) goes on the same way after a back-off of 1, 5 and 15 minutes, at most 3 times per
-hour. An error that needs the user (a limit, credits, /login, /model, a refusal, a prompt too long) is never restarted. Nothing
-in the input box and nothing running in the background is lost to it, and the Error toast shows only when the restart does not
-heal the session.
+"Connection error.", "Request timed out", …) goes on the same way after a wait. Either kind keeps being restarted while the API
+keeps failing — one series per stretch of trouble: 30 s, 1, 2, 4, 8, then every 10 minutes (each wait up to 10 % shorter per
+session and step), for 6 hours after the series' first error (a cut-off response's first restart runs at once) — and the first
+session the API answers again wakes every other waiting one, 10 s apart. An error that needs the user (a limit, credits, /login,
+/model, a refusal, a prompt too long) is never restarted. An unsent draft in the input box is carried across the restart and
+typed back into the new box, and nothing running in the background is lost to it. The tab badge counts down to the next try
+(⟳ Restart now, ✕ Stop), the Telegram card shows the plan (🔁 Restart now, ✋ Stop), and the Error toast shows only when the
+series gives up — once per error type per 5 minutes across the app.
 
 **Phases**
 1. **The failure in a background tab.** *Do:* F-S in tab A; `fix it [[mock bash "echo step1"; say "I will now"; drop]]`;
    select tab B at once. *Expect:* tab A reads Error for a moment, then restarts in place — Idle → (Error) → Waiting → Running
    → Waiting; tab B stays selected; no dialog; no Error toast. *Check:* [LOG] `[auto-restart] <sid8> a cut-off response: … —
-   reading its transcript to restart it uninterrupted`, `[notify-hold] <sid8> running -> error (an API error …)`,
-   `[nav] auto-restart-begin <sid8> (… automatic restart 1 of at most 3 in 30 min)`, `[api-error-rewind] <sid8> restart:
-   rewound past "API Error: Connection lost mid-response…"`, `[nav] auto-restart-done <sid8> (restarted in place,
-   uninterrupted …)`, `[auto-restart] <sid8> healed: …; its held Error toast is dropped`; [TR] ONE `last-prompt` line
+   reading its transcript to restart it uninterrupted (try 1 of its series)`, `[notify-hold] <sid8> running -> error (an API
+   error …)`, `[nav] auto-restart-begin <sid8> (a cut-off response: error row <uuid8>, taken back to the … <uuid8>; automatic
+   restart 1 of its series)`, `[api-error-rewind] <sid8> restart: rewound past "API Error: Connection lost mid-response…"`,
+   `[nav] auto-restart-done <sid8> (restarted in place, uninterrupted …)`, `[auto-restart] <sid8> healed: the API answered the
+   continuation (…) N s after the automatic restart; its held Error toast is dropped (held N s)`; [TR] ONE `last-prompt` line
    (`explicit:true`), then `Continue from where you left off.`; [MOCK] the continuation request. A continuation the mock answers
-   at once reads `healed: the continued turn already ended` (INT-01's measurement: no scan sees it run).
+   at once reads `healed: the continued turn already ended` when no scan saw it run (INT-01's measurement), or `healed: the API
+   answered the continuation` when the scanner saw its reply line first.
 2. **The queue goes on.** *Do:* queue two prompts in tab A with its runner on Auto, then phase 1's failure. *Expect:*
    stop-on-error pauses the runner at the error, the heal gives Auto back, and the next prompt is sent after the healed turn
    (and the 40 s settle). *Check:* autorunner.log `[stop-on-error] paused <sid>`, then `[auto-restart] <sid> runner back to
    Full`.
-3. **A draft holds it.** *Do:* type an unsent message into tab A's box while its turn runs, then let it fail. *Expect:* no
-   restart; the Error toast shows; [LOG] `[auto-restart] <sid8> waiting before the restart: an unsent draft is in the input
-   box`. *Do:* empty the box (End, Ctrl+U). *Expect:* `no longer waiting (…)`, then the restart of phase 1 (no second toast).
-4. **The budget.** *Do:* fail the same session four times within 30 minutes (a new error row each time). *Expect:* three
-   restarts; the fourth logs `not restarted (over-budget): 3 automatic restarts of this session in the last 30 minutes — the
-   session waits at the error for you`, and its toast shows.
+3. **A draft is carried** (2026-11-25, NOT BUILT; until then a draft HELD the restart, with no end — session `3c9c2455`).
+   *Do:* type an unsent message into tab A's box while its turn runs (`fix it [[mock bash "echo step1"; say "I will now";
+   drop]]`, the continuation answered with a few seconds of `think` before its reply), then let it fail; stop typing. *Expect:*
+   the restart of phase 1 at once, the box empty while the continuation runs (the tab's 3 dots stay), then, once the continued
+   turn rests, the draft typed back into the new box — not sent; no toast. *Check:* [LOG] `[nav] auto-restart-begin <sid8> (…;
+   carrying an unsent draft of N chars)`, `[auto-restart] <sid8> carries the unsent draft across the restart (read from the live
+   box, chars=N, journal=0 paste(s))`, `[draft-restore] <sid8> armed: the unsent draft the automatic restart carried will be
+   typed back once the continued turn comes to rest`, then — after the healed line — `remembered draft typed back into the input
+   box (…) - NOT submitted, verifying` and `draft RESTORED + VERIFIED in the input box (…)`; [SCR] the box holds the draft after
+   the reply. *Then:* repeat with a pasted multi-line block in the draft (Ctrl+V of 20 lines). *Expect:* the block comes back
+   (claude's own `[Pasted text #N +20 lines]` in the new box; Copy Current Prompt gives the 20 lines). *Then:* repeat, typing
+   without pause through the failure. *Expect:* `waiting before the restart: you are typing in its input box`, the restart once
+   the box stops changing (at most 30 s), the draft — with what was typed — carried.
+4. **The series** (2026-11-25, NOT BUILT; the 3-in-30-minutes budget is gone). *Do:* fail the same session again after each
+   restart (a new error row each time, each continuation dying within a minute). *Expect:* restart 1 at once (a cut-off
+   response), then restart 2 after ~1 minute, 3 after ~2, 4 after ~4, 5 after ~8, and every later one after ~10 minutes, each
+   wait counted from its error and up to 10 % shorter (a temporary failure's series starts with ~30 s instead of at once:
+   phase 7); no toast at any of them. *Check:* [LOG] `waiting 5N s before the restart: the wait before the next automatic restart
+   (the API failed again just now) — automatic restart 2 of its series (it keeps trying for 6 h after the series' first error, at
+   most 10 min apart)` (the seconds vary with the session's share), `NOT healed: the continued turn ended in Error again … — the
+   series' next try follows`; [UI] the badge counts down each wait (phase 8). *Then:* let it heal, wait 11 minutes, fail it again.
+   *Expect:* a NEW series (`try 1 of its series`, at once).
 5. **Off.** *Do:* cog → Sessions → "Restart a session by itself after a cut-off response or a temporary API failure" off,
    Save; fail. *Expect:* `not restarted: the automatic restart is off (Settings > Sessions)`, Error as before, the toast at
    once.
@@ -490,15 +519,48 @@ heal the session.
    2026-11-10). *Do:* in tab A, a turn whose request the mock fails with a 5xx (`error 529 overloaded_error`, or `error 500`)
    on every attempt until Claude Code's own retries give up (minutes: up to 15 attempts), then answers normally; select tab B.
    *Expect:* tab A shows "API Error: 529 Overloaded. This is a server-side issue, usually temporary …" (or "Repeated 529
-   Overloaded errors …") and stays in Error ~1 minute (60–72 s: its own share); no toast; then phase 1's restart, onto the
-   prompt (nothing was produced), and the turn goes on. *Check:* [LOG] `[auto-restart] <sid8> waiting 1 min N s before the
-   restart: the back-off after a temporary API failure (Claude Code's own retries have just given up) — automatic restart 1 of
-   at most 3 in 60 min`, `[notify-hold] <sid8> running -> error (an API error …)`, then `no longer waiting (…)`, `[auto-restart]
-   <sid8> a temporary API failure: … reading its transcript`, `[nav] auto-restart-begin <sid8> (a temporary API failure: error row
-   <uuid8>, taken back to the prompt <uuid8>; automatic restart 1 of at most 3 in 60 min)`, `healed …`. *Then:* fail it twice
-   more (the mock failing past the retries again each time). *Expect:* the second restart after ~5 minutes, the third after ~15,
-   and a fourth error within the hour `not restarted (over-budget): 3 automatic restarts of this session in the last 60 minutes,
-   and the API keeps failing`, with one toast.
+   Overloaded errors …", or "API Error: Overloaded") and stays in Error ~30 s (27–30 s: its own share; 2026-11-25 — it was
+   ~1 minute); no toast; then phase 1's restart, onto the prompt (nothing was produced), and the turn goes on. *Check:* [LOG]
+   `[auto-restart] <sid8> waiting 2N s before the restart: the wait before the next automatic restart (the API failed again just
+   now) — automatic restart 1 of its series (…)`, `[notify-hold] <sid8> running -> error (an API error …)`, then `no longer
+   waiting (…)`, `[auto-restart] <sid8> a temporary API failure: … reading its transcript to restart it uninterrupted (try 1 of its
+   series)`, `[nav] auto-restart-begin <sid8> (a temporary API failure: error row <uuid8>, taken back to the prompt <uuid8>;
+   automatic restart 1 of its series)`, `healed …`. *Then:* fail it again and again (the mock failing past the retries each time).
+   *Expect:* phase 4's steps — 1, 2, 4, 8, then every 10 minutes — no over-budget, no toast; the 2026-11-25 shape of session
+   `bd8f5806` (Overloaded on the first restart's continuation 36 s later, healed on the second) heals on restart 2 with no toast
+   at all.
+8. **The plan on screen, its buttons, the wake and the give-up** (2026-11-25, NOT BUILT). *Do:* phase 7's failure in tab A,
+   tab A selected. *Expect:* the badge shows a rose row under its second line, at rest too: `⟳ restarts by itself in 0:2N · try 1
+   · Overloaded (529)` counting down each second, then `⟳ restarting now · try 1`, gone after the restart; its tooltip names the
+   series. *Check:* [UIA] `am.badge.<key8>.restartnow`, `am.badge.<key8>.restartstop`. *Then:* a second failure; press ⟳ Restart
+   now during its wait. *Expect:* the restart at once; [LOG] `Restart now: the user skips the rest of the wait`, `no longer
+   waiting (…) — you pressed Restart now`, `[nav] auto-restart-now (tab badge) <sid8> -> restarting`. *Then:* a third failure;
+   press ✕ Stop. *Expect:* the row goes away, the session waits at the error, NO toast; [LOG] `Stop: the user takes this error
+   over — no automatic restart, no toast`, `not restarted: you stopped the automatic restart of this error`, `[notify-drop] …`.
+   *Then:* type a prompt (the episode ends), fail it again. *Expect:* a new series (`try 1 of its series`).
+   - **Held:** during a wait, type into tab A's box without pause. *Expect:* `⏸ restart waits: you are typing in its input box
+     · try N · Overloaded (529)`, no countdown; the restart within 30 s even while typing goes on (phase 3).
+   - **Telegram** (messaging on, tab A's topic): *Expect:* the card's `⚠` line, then `🔁 Restarts by itself at HH:MM · try N ·
+     until HH:MM` (or `⏸ The automatic restart waits: you are typing in its input box · try N`), no "🔄 Restart Session restarts
+     it" line, and on Main the row [🔁 Restart now] [✋ Stop] in place of 🔄 Restart Session. *Do:* tap 🔁 Restart now. *Expect:*
+     the toast "🔁 Restarting it now, uninterrupted - the card shows how it goes.", the restart, the card back to its working
+     form; [LOG] `[auto-restart] <sid8> Telegram's Restart now -> restarting`. *Do:* on the next failure tap ✋ Stop. *Expect:*
+     "✋ Stopped: the automatic restart leaves this error to you.", the plan line and the buttons gone, 🔄 Restart Session back.
+     A tap while something holds the restart answers "⏸ Not yet: something at the PC holds the restart (the card says what).
+     It runs once that passes."
+   - **The wake:** *Do:* fail tabs A, B and C on the same outage (the mock failing everything), let each reach a wait of 4
+     minutes or more (its 4th try), then let the mock answer again. *Expect:* the first session whose restart is answered heals
+     (`healed: the API answered the continuation … every other session waiting on an API error restarts now, 10 s apart`); the
+     other two restart within ~10 s and ~20 s of that heal instead of at their own steps; [LOG] their `waiting …` lines are
+     followed by `no longer waiting` well before their step would end.
+   - **The give-up:** *Do:* keep the mock failing past 6 hours of one series (or run a build whose `kAutoRestartSeriesMs` is
+     cut to minutes). *Expect:* `gives up: the automatic restarts have gone on for 6 hours and the API still fails — after N
+     automatic restart(s) the session waits at the error for you`, ONE toast "Stopped restarting by itself after N tries:
+     Overloaded (529). It waits for you." (none while tab A is the focused tab of the active window, as every completion toast);
+     a second session giving up within 5 minutes on the same error type shows NO toast: `[notify-throttle] <sid8> give-up toast
+     not shown: a toast of the same error type (http 529) showed within the last 5 min`. The classic Error toast follows the same
+     throttle (`[notify-throttle] <sid8> running -> error not shown: a toast of the same error type (…) showed within the last 5
+     min`).
 
 **Edge cases**
 - **E1 A split tab** (tab A split, a shell in the focused pane) → only Claude's pane (its `WT_SESSION`) is restarted; the
@@ -510,10 +572,11 @@ heal the session.
   529 overloaded_error` with retries exhausted) is a TEMPORARY failure since 2026-11-10 → restarted after its back-off (phase
   7), not at once.
 - **E4 The take-back skipped** (the same conversation runs in a second tab, OBSERVER.md §20) → one restart; the error stays;
-  the re-asserted Error reads `not restarted (already-restarted)`; `NOT healed … 120 s after the automatic restart`, then the
-  held toast (`[notify-release]`).
-- **E5 A preset session whose key is gone** → no "This preset can't start" dialog; `not restarted: the restart was refused:
-  …`; the toast shows.
+  `NOT healed: still Error 120 s after the automatic restart — the series' next try follows`; the re-asserted Error waits its
+  step, then `gives up: not restarted (already-restarted): … — after 1 automatic restart(s) the session waits at the error for
+  you` and the give-up toast ("Stopped restarting by itself after 1 try: …").
+- **E5 A preset session whose key is gone** → no "This preset can't start" dialog; `gives up: not restarted: the restart was
+  refused: …`; the give-up toast shows.
 - **E6 An adopted session** (`claude` typed into a `+` tab) → `not restarted: an adopted session …`.
 - **E7 "Fork interrupted" / "Restart interrupted" recorded on the session** → `not restarted: the user chose to keep this
   session's turn stopped …`.
@@ -526,5 +589,13 @@ heal the session.
 - **E11 An error that needs the user** (the mock's `error 429` shaped as a usage limit — "You've hit your session limit ·
   resets …" —, "Prompt is too long", "Opus is experiencing high load, please use /model to switch to Sonnet", a 401 "Please run
   /login") → no `[auto-restart]` line at all (the gate ignores it), Error and the toast at once, as before the feature.
-- **E12 A draft typed during a temporary failure's back-off** → `waiting before the restart: an unsent draft …` and the held
-  toast shows now; emptying the box restarts it at once if the back-off has passed meanwhile.
+- **E12 A draft typed during a wait** (2026-11-25, NOT BUILT; before, an unsent draft held the restart and showed the toast)
+  → the restart comes at its step once the typing has stopped (at most 30 s of `you are typing in its input box` while it goes
+  on); the draft is carried and typed back once the continued turn rests (phase 3); no toast.
+- **E13 A carried draft the user replaces** (2026-11-25, NOT BUILT): type into the box while the continuation runs →
+  `[draft-restore] <sid8> box already holds text - the live draft wins, re-fill dropped`; the user's text stays, the carried
+  draft is not typed over it. Send a message during the continuation, then let it rest → the carried draft is still typed back
+  into the empty box (it was never sent).
+- **E14 A continuation that dies again before the type-back** → the next restart waits `a delivery, a draft fill or the fork
+  stop watch owns the input box` for a few seconds while the draft is typed into the box at the error, then captures it there
+  (`read from the live box`).

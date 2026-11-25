@@ -396,14 +396,18 @@ namespace Agentmaster
         // "handover") + the <command-args> body verbatim (outer-trimmed; "" when absent).
         std::wstring commandName;
         std::wstring commandArgs;
-        // Command + UserPrompt: the transcript line's own `timestamp` -> Unix ms (0 when absent).
+        // Command + UserPrompt + a REAL Assistant reply: the transcript line's own `timestamp` -> Unix ms (0 when absent).
         // Command: the CommandWatch's replay guard — only a fresh stamp arms a sighting, so a
         // history replay (a restored/adopted session's initial read, a truncation rewind) can never
         // re-fire an old command. UserPrompt: the PULL echo-consume's staleness filter
         // (DELIVERY_PLAN.md R1 — NoteExternalPrompt's observedUnixMs): a replayed OLD user line
         // whose text matches a NEW Sent prompt must not vouch for that send, while a late-READ
-        // fresh line still consumes — the line's own time decides, not our read time. Deliberately
-        // NOT filled for the remaining kinds (per-line parse cost for nothing).
+        // fresh line still consumes — the line's own time decides, not our read time. Assistant (since
+        // 2026-11-25): only a line with usage that is neither an API-error row nor the "<synthetic>"
+        // pseudo-model — SessionInfo::lastRealReplyUnixMs, the automatic restart's "the API answered"
+        // (the line's own time, so a history replay never reads as a fresh reply). Deliberately NOT
+        // filled for the remaining kinds, nor for error / synthetic assistant lines (per-line parse
+        // cost for nothing).
         int64_t lineTsMs{ 0 };
         // Assistant only (COMMANDS.md): the file-WRITING tool_use paths of this message — each
         // Write/Edit (and legacy MultiEdit) block's input.file_path, in block order. Feeds the
@@ -1898,6 +1902,10 @@ namespace Agentmaster
             // change is rare — first reply / a `/model` switch — and the card/overlay/tooltip should
             // repaint when it lands, unlike the per-line contextTokens churn above).
             std::wstring currentModel;
+            // The transcript timestamp of the newest REAL reply read (an assistant line with usage, not an API-error row and not
+            // the "<synthetic>" pseudo-model) — mirrored QUIETLY onto SessionInfo::lastRealReplyUnixMs when it grows, so the
+            // automatic restart can tell "the API answered the continuation" (HOOKS.md, the 2026-11-25 KEEP HEALING design).
+            int64_t lastRealReplyUnixMs{ 0 };
         };
 
         void _worker() noexcept;

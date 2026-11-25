@@ -3104,6 +3104,16 @@ namespace Agentmaster::Msg
                 }
                 return;
             }
+            else if (verb == kCardVerbAutoRestartNow || verb == kCardVerbAutoRestartStop)
+            {
+                // §21.62: 🔁 Restart now / ✋ Stop - the hosting window runs or stops its planned automatic restart, and its answer is
+                // the toast (as for ⎋ Esc: no answer here then, or an answer("") after the window's reply would wipe its toast).
+                if (const std::wstring toast = _autoRestartFromCard(sid, threadId, verb == kCardVerbAutoRestartNow); !toast.empty())
+                {
+                    answer(toast);
+                }
+                return;
+            }
             else if (verb == kCardVerbDeactivate)
             {
                 // §21.41: 🌙 Deactivate - at rest the hosting window parks the tab and its answer is the toast (so, as for ⎋ Esc, no
@@ -4083,6 +4093,86 @@ namespace Agentmaster::Msg
             // wrote stands - nothing is retried (a second Enter could press into whatever the first one opened).
             LogSwallowedException(L"MessagingService::_onEnterKeyAnswered");
         }
+    }
+
+    // ===== §21.62: the card's 🔁 Restart now and ✋ Stop - the automatic restart's plan, from the phone (2026-11-25) ===========
+
+    std::wstring MessagingService::_autoRestartFromCard(const std::wstring& sessionId, int64_t threadId, bool now)
+    {
+        // A static literal: the lambdas below capture the pointer, never a view into a temporary.
+        const wchar_t* const verbWord = now ? L"auto-restart-now" : L"auto-restart-stop";
+        // The lean read: nothing here needs the queue.
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s || !s->live)
+        {
+            LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> closed");
+            return L"This session is closed. Resume it from the \U0001F50E Search topic.";
+        }
+        // A stale card (the restart ran, healed or was stopped since the card was drawn): the record has no plan any more, so the
+        // service answers alone - the window would answer the same, after a round trip.
+        if (!SessionHasAutoRestartPlan(*s))
+        {
+            LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> nothing-planned (the record has no plan)");
+            return std::wstring{ AutoRestartControlToast(AutoRestartControlResult::NothingPlanned) };
+        }
+        if (!_hooks.sessionAction)
+        {
+            return L"Not available here."; // a host without the window round trip (the m5 harness): the plan lives in a window
+        }
+        const auto self = weak_from_this();
+        // §21.28: the tapped button stays busy until the window answered: the reply and its guard carry the holds, which go with the
+        // last copy of the reply (every window's sink copies it once).
+        const std::vector<TapHoldRef> taps = _holdTaps();
+        // The guard reports "no window answered" when every copy of the reply goes without a call (no window hosts the tab).
+        const auto once = std::make_shared<SessionActionAnswer>([self, sessionId, threadId, taps, verbWord]() {
+            if (const auto me = self.lock())
+            {
+                try
+                {
+                    const TapScope tapScope{ taps };
+                    me->_tellRemoteOutcome(threadId, /*fromCard*/ true, std::wstring{ AutoRestartControlToast(AutoRestartControlResult::Failed) }, taps);
+                    LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> no-answer (no window hosts its tab)");
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the tap is answered by its hold's limit; nothing ran.
+                    LogSwallowedException(L"MessagingService::_autoRestartFromCard guard");
+                }
+            }
+        });
+        LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> asked the hosting window");
+        _hooks.sessionAction(sessionId, std::wstring{ now ? kAutoRestartNowAction : kAutoRestartStopAction }, std::wstring{},
+                             [self, sessionId, threadId, taps, once, verbWord](std::wstring word) {
+                                 // The hosting window's UI thread. The claim comes first, so the guard stays silent once a window answered.
+                                 if (!once->Claim())
+                                 {
+                                     return;
+                                 }
+                                 if (const auto me = self.lock())
+                                 {
+                                     try
+                                     {
+                                         const TapScope tapScope{ taps }; // _awaitCardChange holds the tap from this scope
+                                         const AutoRestartControlResult result = ParseAutoRestartControlResult(word);
+                                         me->_tellRemoteOutcome(threadId, /*fromCard*/ true, std::wstring{ AutoRestartControlToast(result) }, taps);
+                                         if (result == AutoRestartControlResult::Restarting || result == AutoRestartControlResult::Stopped)
+                                         {
+                                             // The plan's line goes from the card (and 🔄 Restart Session comes back): the button stays
+                                             // busy until that edit is in, or until the hold's limit, which then carries the toast.
+                                             me->_awaitCardChange(sessionId);
+                                         }
+                                         LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> " +
+                                                std::wstring{ AutoRestartControlResultWord(result) });
+                                     }
+                                     catch (...)
+                                     {
+                                         // Rule #18. Recovery: the tap is answered with what was set so far (its hold's limit at worst);
+                                         // what the window did stands.
+                                         LogSwallowedException(L"MessagingService::_autoRestartFromCard answer");
+                                     }
+                                 }
+                             });
+        return {}; // the window's answer sets the toast, and the caller must leave the tap alone
     }
 
     void MessagingService::_deactivateRemote(const std::wstring& sessionId, int64_t threadId, bool cutOffTurn, bool fromCard)

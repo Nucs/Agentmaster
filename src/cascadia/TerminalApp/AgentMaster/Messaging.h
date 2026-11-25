@@ -2500,6 +2500,26 @@ namespace Agentmaster::Msg
         /// <param name="taps">The request's tap holds (each tap's toast is set through them).</param>
         void _onEnterKeyAnswered(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap, const RemoteEnterKeyAnswer& answer, const std::vector<TapHoldRef>& taps) noexcept;
         /// <summary>
+        /// §21.62 (the user's pick of 2026-11-25, "Telegram card"): the card's 🔁 Restart now (`now` true) and ✋ Stop (`now` false) -
+        /// sends kAutoRestartNowAction / kAutoRestartStopAction to the windows; the one that hosts the tab runs its planned automatic
+        /// restart at once (the wait skipped; a hold still holds) or stops it for this error (no restart, no toast at the PC), and
+        /// answers with an AutoRestartControlResultWord that becomes the tapped button's toast. A tap the service can answer alone
+        /// (a closed session, no plan on the record any more: a stale card) is answered here, with no round trip.
+        /// </summary>
+        /// <remarks>
+        /// §21.28: the reply and its guard carry the holds of the tap, so the button stays busy until the window answered - and,
+        /// when it acted, until the card's edit (the plan's line goes) is in. When no window answers at all (none hosts the tab),
+        /// the guard sets the Failed toast. Stateless like every card verb: the window judges the session's CURRENT plan.
+        /// </remarks>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The topic (passed to the outcome's teller; a toast needs none).</param>
+        /// <param name="now">True for 🔁 Restart now, false for ✋ Stop.</param>
+        /// <returns>The toast when the service answered alone; empty when the window's answer sets it (the caller must then leave
+        /// the tap alone: an answer("") after the window's reply would wipe its toast).</returns>
+        /// <exception cref="std::bad_alloc">If the request, its reply or its guard cannot be allocated.</exception>
+        /// <exception cref="std::system_error">If a mutex cannot be locked.</exception>
+        std::wstring _autoRestartFromCard(const std::wstring& sessionId, int64_t threadId, bool now);
+        /// <summary>
         /// §21.41: the shared park of the card's 🌙 Deactivate and /deactivate (typed at rest, or its "Park now") - sends
         /// kDeactivateAction to the windows (with kDeactivateCutOffTurnArg only when the user confirmed cutting a turn off); the one
         /// that hosts the tab judges it (DecideRemotePark), parks through the tab menu's own path and answers, and _onParkAnswered

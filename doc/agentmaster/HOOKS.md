@@ -960,7 +960,7 @@ continue them by itself.
 | "Deactivate" (`_DeactivateManagedTab`, resume only, state `Error` or `midTurnAtRestore`) | Plans before the swap, then `_RewindApiErrorAfterExit` waits for the parked claude's exit and appends. A tab woken before that has a live claude, and the append refuses rather than race it. |
 | A restored resume (`_LaunchClaudeSession` with a `restored` record: window restore, Sessions-page "Resume here", a reopened closed session) | `_RewindApiErrorBeforeRestore` appends synchronously before the connection is built, only for a record whose state is `Error` or whose `midTurnAtRestore` is set, so a 600-tab window restore reads no transcript for a healthy tab. |
 | A fork answered "Fork uninterrupted" or "Fork interrupted" (2026-11-06, NOT BUILT: `ForkTurnChoice::TakeBackAndContinue` / `TakeBackAndInterrupt`, `_TakeBackStopForFork`) | Appends to the SOURCE's transcript right before the fork's launch, a live source claude ALLOWED (`RewindApiErrorTailForForkSource`), launches the fork with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` and starts it in place one Low-priority tick later (`_StartForkSoonAfterTakeBack`); "Fork interrupted" also arms the fork stop watch, whose ONE Esc leaves a regular interrupt where the error was. HOOKS.md *Interrupted turns*, situation B. |
-| The automatic restart after a cut-off response or a temporary API failure (2026-11-08, in production 0.8.0.12; the whole cut-off family and the temporary failures 2026-11-10, NOT BUILT: `_RestartAfterConnectionLost`) | A session whose turn died on a response Claude Code cut off — "Connection lost mid-response", "The response stopped arriving", every "… The response above may be incomplete." and "… Try again." stream cut — or on a temporary API failure that outlived Claude Code's own retries ("… This is a server-side issue, usually temporary …", "Repeated 529 Overloaded errors", "Connection error.", …) is restarted by its hosting window as "Restart uninterrupted" — the Restart row above with `LetTurnContinue` — with no question and no tab switch, once the transcript gate agrees (a temporary failure after a back-off of 1, 5, 15 minutes). *Connection lost mid-response — the automatic restart*, below. |
+| The automatic restart after a cut-off response or a temporary API failure (2026-11-08, in production 0.8.0.12; the whole cut-off family and the temporary failures 2026-11-10; one series for 6 hours, the heal that wakes the rest, the carried draft, the badge and the card 2026-11-25, NOT BUILT: `_RestartAfterConnectionLost`) | A session whose turn died on a response Claude Code cut off — "Connection lost mid-response", "The response stopped arriving", every "… The response above may be incomplete." and "… Try again." stream cut — or on a temporary API failure that outlived Claude Code's own retries ("… This is a server-side issue, usually temporary …", "API Error: Overloaded", "Repeated 529 Overloaded errors", "Connection error.", …) is restarted by its hosting window as "Restart uninterrupted" — the Restart row above with `LetTurnContinue` — with no question and no tab switch, once the transcript gate agrees: a series of restarts after 30 s, 1, 2, 4, 8, then every 10 minutes, for 6 hours. *Connection lost mid-response — the automatic restart*, below. |
 
 Since 2026-11-06 (NOT BUILT) the restart's rewind is ASKED about when the restart is interactive: the restart question
 (situation B, *Interrupted turns*). BOTH answers take the error back as above and add `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`
@@ -1282,7 +1282,7 @@ one cut result; the resume wrote `Continue from where you left off.` and finishe
 live source inside `sleep 40` as `ContinuesTurn`, dropped `Bash`. The app's dialogs, the fan-out and the stop watch are
 not yet run live.
 
-### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10, NOT BUILT)
+### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10; keep healing until it works 2026-11-25, NOT BUILT)
 
 **The request** (the user, 2026-11-08): "Lets add self healing for error "● API Error: Connection lost mid-response. The
 response above may be incomplete." by restarting session as uninterrupted automatically. As soon as this error state is
@@ -1364,15 +1364,92 @@ every 5xx are temporary whatever the words (`IsTransientHttpStatus`); a bare 429
 The rule order is `ClassifyAutoRestartError`'s: never-phrases and a user-action status → None; a cut-off response → CutOff; a
 temporary phrase or status → Transient; anything else → None.
 
-**The back-off** (`TransientRestartBackoffMs`). Claude Code has just spent minutes on the same failure, so an outage gets time
-to pass before the restart sends the request again. The steps are `/goal`'s: 1 minute before the first restart, 5 before the
-second, 15 before the third (`kTransientRestartBackoffMs`), by the restarts the ledger counts in the last hour. Each step is
-lengthened by a share fixed per session (0–20 %, an FNV-1a hash of its id, not a random draw: the gate is pure and re-judged
-every tick), so one outage that hits a whole fleet does not restart every tab in the same second. The back-off runs from the
-Error episode's start (`SessionInfo::stateChangedAtUnixMs`). **The budget:** at most 3 restarts for temporary failures per
-session within 60 minutes (`kTransientRestartBudget`, `kTransientRestartWindowMs`). The hour holds the whole ladder (1 + 5 + 15
-minutes, plus Claude Code's own retries before each new row), so a server that stays down sees three restarts, and the fourth
-error is the user's. A cut-off response keeps its own budget (3 in 30 minutes). Restarts of either kind count against both.
+**Keep healing until it works (2026-11-25, NOT BUILT).** Production session `bd8f5806` ("AsmSdk comfort", KvNode) stopped on
+`API Error: Overloaded` (`apiErrorStatus` 529, `error:"unknown"`) at 06:54:04. Claude Code 2.1.322 gave up after 3 tries in 13 s:
+it obeys the API's `x-should-retry: false` (its SDK's `shouldRetry`), which the API sets on Overloaded while it sheds load, so
+even `CLAUDE_CODE_RETRY_WATCHDOG=1` — set in the user's own `~/.claude/settings.json` — did not keep it retrying in place (2.1.322's
+changelog: "Fixed Claude Code retrying requests the API marked not to retry … in unattended retry mode … indefinitely"). The
+1-minute restart (06:55:08) met Overloaded again 36 s later, the held Error toast was shown, and the 5-minute one (07:00:11)
+healed it — while nothing on screen said a restart was coming: the user opened the tab at 06:59:32, saw only the error, and
+reported "This session got stuck at this error but did not self recover". Session `3c9c2455` ("asmfoundation wasm") hit the same
+error 31 s later and was never restarted: an unsent draft (`TODO: release`) held it with no end. The user asked for a design
+"that will self heal from this error by restarting" and picked, in an AskUserHtmlQuestion of that day:
+
+| Question | The user's pick |
+|---|---|
+| How long to keep restarting | "Doubling, for 6 h" — "Like you said but every 10 min is the max we wait between tries and also 10% jitter to not overload machine if many tabs are" |
+| Where a waiting restart shows | "Tab badge countdown", "Telegram card", "Toast only at give-up" — "BUT only one toast of the same error type can be created in 5m (others are no-op if was within recent 5m)" (not chosen: the side-panel and board card line, the tab dot's orbit) |
+| An unsent draft | "Carry the draft" — "Always, safely" |
+| Many sessions, one outage | "Heal wakes the rest" |
+
+**The schedule — one SERIES per stretch of trouble** (`ConnectionLostRestart.h`, `AutoRestartBackoffMs`): 30 s, 1, 2, 4 and
+8 minutes, then 10 minutes for every later restart (`kAutoRestartStepsMs`; the last step is the cap, `kAutoRestartMaxWaitMs`).
+Each wait is SHORTENED by the session's own share for that step, 0–10 % (`AutoRestartJitterPercent`: an FNV-1a hash of the id
+and the step, never a random draw — the gate is pure and re-judged every tick), so 10 minutes stays the longest wait and a
+fleet's restarts spread over up to a minute at the cap. A cut-off response's FIRST restart of a series still runs at once; every
+later one, of either kind, waits its step. The wait runs from the Error episode's start (`SessionInfo::stateChangedAtUnixMs`).
+- **The series** (`AutoRestartSeriesFor`, the ledger's `NoteRestart`): a new Error episode CONTINUES the series of the
+  session's newest automatic restart when it began less than 10 minutes after it (`kAutoRestartSeriesGapMs`: a continuation
+  that met the outage again 36 s later continues it; a session that worked longer than the longest step has recovered, and
+  its next error starts a new series at 30 s). The step is the restarts the series already made.
+- **The ceiling:** no restart starts later than 6 hours after the series' first error (`kAutoRestartSeriesMs` — the ceiling of
+  Claude Code's own unattended retry mode). Then the registry gate GIVES UP (`ConnectionLostRestartGate::GiveUp`), and the
+  session waits in Error for the user with one toast. This replaces the budgets of 2026-11-08 (3 in 30 minutes for a cut-off
+  response) and 2026-11-10 (3 in 60 minutes, after 1, 5, 15 minutes, for a temporary failure); "never twice for one error row"
+  stays.
+- **A heal wakes the rest** (`ConnectionLostRestartLedger::NoteHeal`, `FleetHealUnixMs`, `ClaimWakeSlot`): when a session the
+  automatic restart restarted gets a REAL reply back — a transcript assistant row with usage, newer than its restart
+  (`SessionInfo::lastRealReplyUnixMs`, the scanner's quiet mirror; never the synthetic error row) — every other session waiting
+  on an API error the restart heals, whose Error episode began before that reply, restarts at its slot of the app's wake queue
+  instead of at its own step: one by one, 10 s apart (`kAutoRestartWakeGapMs`), in the order the gates claim slots. A woken
+  restart is a step of its series. Simulated over 61 outage lengths (20 sessions, a 2-hour outage): 235 restarts as with own
+  steps only, and every session back +3:50 after the API answers on average (+4:42 at worst) instead of +16:46 (+18:24); one
+  probe per step would have cost 31 restarts but +13:25 (+21:13) — the design pages of that day.
+- **The draft is carried, always** (`_CaptureDraftForAutoRestart`): an unsent draft no longer holds the restart. Right before
+  the restart the box is read LIVE (`_ReadInputBoxProbeForSession`, 1,000 rows: a readable empty box carries nothing; an
+  unreadable one, no box drawn or a menu over it falls back to the draft the last scan recorded); after the swap the draft goes
+  back on the record (the restart seam's one eager clear undone) and into the session store, and the type-back types it into
+  the new box once the continued turn has come to rest (`_ArmDraftRestore`'s **AutoRestart lane**, `DraftFillOrigin::AutoRestart`:
+  its pasted text from the paste journal, a LIVE resolve like a fork's; ONE fill, Resume's recipe, never sent, read back to
+  check; a placeholder it cannot resolve is never re-typed as a label). Regardless of `restoreDraftOnResume` (the user's
+  "Always"). The lane exists because the Resume lane's hands-off latch (`RestoredDraftSessionTakenOver`: a turn in flight, or
+  transcript activity after the arm) reads the continuation the restart itself starts as "someone drives the session" and would
+  drop the draft for good. Instead it WAITS: while the restart's outcome is watched (until the new claude draws, the pane still
+  shows the OLD screen with the old box and its draft, which a read would take for the user's own text), while the session
+  works (Running, an approval dialog), and while a delivery or a draft swap owns the box; its settle (1.5 s) and its 10-minute
+  cap count only the time at rest. A turn that ran over the fill marks it (`PendingDraftRestore::ranAfterInject`): an empty box
+  at rest then means the text was sent or cleared, and it is never typed again. While the entry is armed the scan holds the
+  memory (the 3 dots stay), and the restart gate holds the series' next restart ("a draft fill … owns the input box"): a
+  continuation that dies again gets the draft typed back into its box at the error first, and the next capture reads it there.
+  **Safely:** a box whose live text differs from the last scan's draft means the user is typing right now
+  (`_AutoRestartBoxChanging`, both through `NormalizePromptTextForCompare`): the gate HOLDS ("you are typing in its input box")
+  until it settles, at most 30 s an episode (`kAutoRestartTypingHoldMaxMs`, so a box the scan reads differently from the probe
+  can never hold it forever).
+- **The plan is published on the record** (`_PublishAutoRestartPlan`; transient `SessionInfo::autoRestartDueUnixMs`,
+  `autoRestartTry`, `autoRestartSeriesEndUnixMs`, `autoRestartHold`): written through the notifying Update only when it changes
+  (once per step, never per tick), cleared when no restart waits. The tab badge's restart row (TAB_OVERLAY.md) and the Telegram
+  card (MESSAGING.md §21.62) render it.
+- **Restart now and Stop** (`_AutoRestartNow` / `_AutoRestartStop`; the badge's ⟳ / ✕, Telegram's 🔁 / ✋ through
+  `kAutoRestartNowAction` / `kAutoRestartStopAction`): Restart now skips the rest of the wait once
+  (`ConnectionLostRestartFacts::restartNow`; a hold still holds, the transcript gate still reads); Stop declines this Error
+  episode (`userStopped`: "you stopped the automatic restart of this error"), forgets the series (`EndSeries`) and shows no
+  toast; a later error, after the user's own action, starts a new series.
+- **Toasts** (the user's "toast only at give-up"): no Error toast while a restart is planned — the Running → Error toast is held
+  in every phase that will still restart (Judging, Waiting, Held, Restarted) and DROPPED when the restart heals or the series'
+  next try follows; the one toast comes when the automatic restart gives up (`_AutoRestartGiveUp`: the 6 hours, a transcript-
+  gate refusal, a refused restart, a lost read): "Stopped restarting by itself after N tries: Overloaded (529). It waits for
+  you." (`AutoRestartGiveUpToastText`). A decline (the switch off, an adopted tab, …) shows the held toast as before; the user's
+  own Stop shows none. **The throttle** (the user's "only one toast of the same error type can be created in 5m"): every Error
+  toast — a give-up, a released one, a plain Running → Error — passes the app-wide `ErrorToastThrottle` by error type
+  (`ErrorToastTypeKey`: "http 529" for the row's or the text's status, else the first line lowered with its digits folded);
+  another of the same type within 5 minutes (`kErrorToastThrottleMs`) is a no-op (`[notify-throttle]`).
+- **The runner give-back** follows the series (`ShouldGiveRunnerBackAfterSeries`): the stop-on-error pause is recorded at the
+  series' first error, but a series often heals on a later episode (`bd8f5806` healed on its second restart), so a pause of any
+  episode of the healed series comes back. Until 2026-11-25 only the healed episode's own pause did, so a runner paused by the
+  first error stayed paused after a heal on the second restart.
+- **Why a restart, not Claude Code's own retries:** its in-place retry cannot heal this error (the API says not to retry, and
+  2.1.322 obeys — even in its unattended mode), and its fallback model (`--fallback-model`) would change the session's model. A
+  later, fresh request is what heals: the restart's continuation is exactly that.
 
 **What happens now.** The window that hosts the session's tab answers the restart question itself — "Restart uninterrupted",
 `RestartTurnChoice::LetTurnContinue` (situation B of *Interrupted turns*: the take-back line once the old claude exited, plus
@@ -1387,13 +1464,14 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
    | Verdict | When | What happens |
    |---|---|---|
    | Ignore | not a live Claude session hosted here; not in an unacknowledged Error; an error the restart does not heal (`ClassifyAutoRestartError` → None: it needs the user, or its words are unknown); a DORMANT tab (its own start takes the error back: the restore and Deactivate seams do, and the shipped switch continues it) | nothing, nothing logged |
-   | Decline | the switch is off (`autoRestartOnConnectionLost`); an ADOPTED session (its ConPTY is the user's shell: a restart would replay the shell); `resumeApiErrorTurns` off (a restart could not take the error back); a recorded stop intent (`SessionInfo::stopForkedTurn` — "Fork interrupted" / "Restart interrupted": "uninterrupted" is the answer the user did not give) | logged once per Error episode; the session waits for the user, as before (a toast a back-off held shows now) |
-   | Hold | an unsent draft in the box (a restart wipes it — the restart seam's one eager clear); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) that a restart would end | logged once per reason; restarted once the reason passes (a toast a back-off held shows now) |
-   | Wait | a TEMPORARY failure whose back-off (`ConnectionLostRestartFacts::backoffMs`: `TransientRestartBackoffMs` of the ledger's count in the last hour) has not passed since the Error episode began (`errorAgeMs`) | the track is `Waiting`, logged once with the time left; the liveness sweep re-judges it every tick and restarts it once the back-off passed; the Running → Error toast stays held |
-   | Go | anything else | the transcript gate |
+   | Decline | the switch is off (`autoRestartOnConnectionLost`); an ADOPTED session (its ConPTY is the user's shell: a restart would replay the shell); `resumeApiErrorTurns` off (a restart could not take the error back); a recorded stop intent (`SessionInfo::stopForkedTurn` — "Fork interrupted" / "Restart interrupted": "uninterrupted" is the answer the user did not give); the user's own Stop (2026-11-25: the badge's ✕, Telegram's ✋ — `userStopped`) | logged once per Error episode; the session waits for the user, as before (a toast a wait held shows now — none after the user's own Stop) |
+   | GiveUp (2026-11-25) | the series has gone on for 6 hours since its first error (`seriesOver`) | `_AutoRestartGiveUp`: the track settles, the plan is cleared, the one give-up toast (throttled) |
+   | Hold | the user TYPING in the box right now (2026-11-25: `draftTyping`, at most 30 s an episode — an unsent draft itself is carried, no longer a hold); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) that a restart would end | logged once per reason; restarted once the reason passes; the plan shows the hold; the toast stays held |
+   | Wait | the series' step (`ConnectionLostRestartFacts::backoffMs`: `AutoRestartBackoffMs` of the series' count, or an earlier wake slot) has not passed since the Error episode began (`errorAgeMs`) — skipped once by Restart now (`restartNow`) | the track is `Waiting`, logged once with the time left and the try's number; the plan shows its due time; the liveness sweep re-judges it every tick and restarts it once the step passed; the Running → Error toast stays held |
+   | Go | anything else | the transcript gate (the plan reads "restarting now") |
 
-   The checks run in that order: a decline stays a decline whatever holds, a hold or a decline comes before the back-off (the
-   restart's own pacing), and a session out of Error is never logged.
+   The checks run in that order: a decline stays a decline whatever holds, a series past its 6 hours gives up whatever holds, a
+   hold or a decline comes before the wait (the restart's own pacing), and a session out of Error is never logged.
    An Error EPISODE is identified by `SessionInfo::stateChangedAtUnixMs` (the registry's stamp of the Error entry), so the
    window reads the transcript at most once per episode.
 2. **The transcript gate** (`DecideConnectionLostRestartFromPlan`), on one tail read off the UI thread
@@ -1408,11 +1486,14 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
    | `not-this-error` | the transcript's active error is one the restart does not heal |
    | `would-not-continue` | the take-back lands on a meta row or a compaction summary |
    | `already-restarted` | the previous automatic restart of this session was made for this very error row — it did not take it back (another tab's claude runs the conversation, the old claude outlived the 15 s wait), so a second one would fail alike |
-   | `over-budget` | a cut-off response: 3 automatic restarts of this session within 30 minutes (`kConnectionLostRestartBudget`, `kConnectionLostRestartWindowMs`) — a connection that keeps dropping leaves the session in Error; a temporary failure: 3 within 60 minutes (`kTransientRestartBudget`, `kTransientRestartWindowMs`) — a server that stays down does too |
 
-   The memory of restarts is one process-wide ledger (`SharedConnectionLostRestartLedger`: per session, the last error row
-   and the restart times, kept for the longest window; in memory only), noted BEFORE each restart runs. `Look` counts them in
-   both windows (`AutoRestartHistory::restartsInWindow` / `restartsInTransientWindow`).
+   (`over-budget` — 3 restarts in 30 or 60 minutes — is gone since 2026-11-25: how many restarts a stretch of trouble gets is
+   the series' 6 hours, the registry gate's GiveUp, judged on a fresh record right before this gate.) Every refusal but
+   `nothing-to-take-back` (the session moved on by itself: no toast) is a give-up (`_AutoRestartGiveUp`, its one toast).
+
+   The memory of restarts is one process-wide ledger (`SharedConnectionLostRestartLedger`, wall clock, in memory only): per
+   session the last error row and its series (`AutoRestartHistory`: the newest restart's time, the series' first error and
+   its count), noted BEFORE each restart runs (`NoteRestart`); for the app the newest heal and the wake queue.
 3. **The restart** (`_RestartAfterConnectionLost`): the session's OWN pane — the one whose connection's `WT_SESSION` is the
    record's `tabToken`; without a match only a tab with a single terminal pane — then `_RestartManagedSession(pane,
    LetTurnContinue)`. ⚠ Never `_RestartClaudeSessionLocal`: it restarts the tab's ACTIVE pane and falls through to the upstream
@@ -1424,23 +1505,26 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
 4. **The watch** (`_CheckConnectionLostRestartOutcome`, `DecideConnectionLostRestartOutcome`): after the restart the session
    passes through Idle (the restart's normalization), maybe Error again (the error stays the active leaf until the take-back
    line is written, and the scanner asserts it anew — expected, never a failure), Waiting (`[recon-error-release]`) and Running
-   (the continuation). **Healed** = Running / NeedsApproval, or a turn ended after the restart out of Error
-   (`SessionInfo::turnEndUnixMs` newer than the restart: only a real Stop or a terminal reply line stamps it, and the old
-   claude's hooks are dropped once retired — a continuation answered faster than a scan, measured with the e2e mock in
-   flows/06 INT-01). **Not healed** = 2 minutes (`kConnectionLostRestartConfirmMs`) without either, or a turn that ended with
-   the session in Error again (the continuation failed; a new error then starts a new track — a temporary failure on the
-   next back-off step). ⚠ For a temporary failure "healed" can come early: while the server is still down, the continued
-   claude retries the request in place (flows/05 STA-04 E6: "running the whole time"), and only its next error row shows that
-   the outage went on. The ladder and the hour's budget bound that case, not the watch.
+   (the continuation). Since 2026-11-25 (`DecideConnectionLostRestartOutcome(live, state, turnEnded, ran, realReply, since)`):
+   **Healed** = a REAL reply came back after the restart (`SessionInfo::lastRealReplyUnixMs`), or a turn ended after the
+   restart out of Error (`SessionInfo::turnEndUnixMs` newer than the restart: only a real Stop or a terminal reply line stamps
+   it, and the old claude's hooks are dropped once retired — a continuation answered faster than a scan, measured with the e2e
+   mock in flows/06 INT-01); a heal wakes the rest. **Continuing** = Running / NeedsApproval with no reply yet (a request in
+   flight, or Claude Code retrying in place — flows/05 STA-04 E6's "running the whole time"): watched on, no confirm window
+   while it runs. **Not healed** = the continuation ran and the session is in Error again (`ranSinceRestart`: decided at
+   once), a turn that ended in Error, or 2 minutes (`kConnectionLostRestartConfirmMs`) with nothing running; the window then
+   opens the NEW episode's track at once (so the same drain's Running → Error toast is held by it) — the series' next step.
+   **Ended** = it ran and came to rest out of Error with no reply (the user's Esc): the track goes, nothing failed, nobody is
+   woken. Until 2026-11-25 Running alone counted as healed, so a continuation whose request met Overloaded again was "healed"
+   and its next error read as a new stretch of trouble.
 
-**The Error toast waits for the outcome.** The Running → Error completion toast of a session whose track is judging — or
-waiting out a temporary failure's back-off — is HELD on the track (`_HoldToastForConnectionLostRestart`, called by
-`_EvaluateAgentNotification` right before it would fire): dropped when the restart heals the session, shown — with the
-session's state at that moment, through `_FireAgentCompletionToast` and its cog switches, focused-tab skip and duplicate guard —
-when the gate declines or holds (after the read, or while a back-off runs), when the transcript gate says no, when the restart
-is refused, or when the watch says not healed. A session held from the start (a draft) toasts at once, as before. During a
-long outage this usually means one toast per session, when the automatic restarts stop (the last one did not heal, or the
-budget is spent), instead of one per error.
+**The Error toast waits for the outcome.** The Running → Error completion toast of a session whose track will still restart —
+judging, waiting for its step, held, or restarted (2026-11-25) — is HELD on the track (`_HoldToastForConnectionLostRestart`,
+called by `_EvaluateAgentNotification` right before it would fire): dropped when the restart heals the session and when the
+series' next try follows; replaced by the give-up toast when the automatic restart gives up; shown — with the session's state at
+that moment, through `_FireAgentCompletionToast` and its cog switches, focused-tab skip, duplicate guard and the Error toast
+throttle — only when the gate declines (not after the user's own Stop). So a long outage shows one toast, when the series gives
+up, and an outage that stops a whole fleet one per 5 minutes (the throttle).
 
 **The queue is given back.** The scheduler's stop-on-error backstop paused an Auto runner when the API error put the session
 in Error. It now records what it took and in which Error episode (`AutorunnerState::stopOnErrorPausedMode` /
@@ -1452,20 +1536,31 @@ give-back never undoes a choice made after the pause. An interrupt hold's Off is
 **The setting.** `AppSettings::autoRestartOnConnectionLost` (default ON; the cog's Sessions tab, under "Continue a turn that
 ended in an API error"), read live from each window's settings copy. Off: the session waits at the error, as before.
 
-**Logs** (hooks.log): `[auto-restart] <sid8> a cut-off response: "<title>" stopped on "API Error: Connection lost mid-response…"
-— reading its transcript to restart it uninterrupted` (`a temporary API failure: …` for the other kind); for a temporary
-failure first `[auto-restart] <sid8> waiting 1 min 7 s before the restart: the back-off after a temporary API failure (Claude
-Code's own retries have just given up) — automatic restart 1 of at most 3 in 60 min ("<title>" stopped on "API Error: 529
-Overloaded…")`, then `no longer waiting (…)`; `[notify-hold] <sid8> running -> error (an API error that this window restarts by
-itself …)`; `[nav] auto-restart-begin <sid8> (a cut-off response: error row <uuid8>, taken back to the tool result <target8>;
-automatic restart 1 of at most 3 in 30 min)` (`a temporary API failure: … of at most 3 in 60 min`), the restart's own `[restart]
-claude <id> (resume)` and `[api-error-rewind] <sid8> restart: rewound past …`, `[nav] auto-restart-done <sid8> (restarted in place,
-uninterrupted …)`; `[auto-restart] <sid8> healed: the turn runs again (running) N s after the automatic restart; its held Error
-toast is dropped (held N s); the Prompt Queue Runner is back to Full (stop-on-error had paused it for the API error)` (and
-autorunner.log's `[auto-restart] <sid> runner back to Full`). Refusals: `[auto-restart] <sid8> not restarted: <why>`, `waiting
-before the restart: <why>`, `no longer waiting (<why>)`, `not restarted yet: <the back-off> (N s left)`, `not restarted
-(<verdict>): <reason> — the session waits at the error for you`, `NOT healed: …`, `let go: the Error episode ended …`, and
-`[notify-release] <sid8> the held running -> error toast is shown as <state> after N s: <why>`.
+**Logs** (hooks.log; the wording since 2026-11-25): `[auto-restart] <sid8> waiting 30 s before the restart: the wait before
+the next automatic restart (the API failed again just now) — automatic restart 1 of its series (it keeps trying for 6 h after the
+series' first error, at most 10 min apart) ("<title>" stopped on "API Error: Overloaded")`, then `no longer waiting (…)` (`— you
+pressed Restart now`), `[auto-restart] <sid8> a temporary API failure: "<title>" stopped on "…" — reading its transcript to
+restart it uninterrupted (try 1 of its series)` (`a cut-off response: …` for the other kind); `[notify-hold] <sid8> running ->
+error (… no toast unless the automatic restart gives up)`; `[nav] auto-restart-begin <sid8> (a temporary API failure: error row
+<uuid8>, taken back to the tool result <target8>; automatic restart 1 of its series; carrying an unsent draft of N chars)`, the
+restart's own `[restart] claude <id> (resume)` and `[api-error-rewind] <sid8> restart: rewound past …`, `[auto-restart] <sid8>
+carries the unsent draft across the restart (read from the live box, chars=N, journal=N paste(s))` and the type-back's
+`[draft-restore] <sid8> armed: the unsent draft the automatic restart carried will be typed back once the continued turn comes to
+rest (chars=N)` (later, once that turn rests: `remembered draft typed back into the input box (…) - NOT submitted, verifying`
+and `draft RESTORED + VERIFIED in the input box (…)`, or `the box is empty after a turn ran over the carried draft (it was sent,
+or cleared) - not typed again`), `[nav] auto-restart-done <sid8> (restarted in place, uninterrupted …)`; `[auto-restart] <sid8>
+healed: the API answered the continuation (running) N s after the automatic restart; its held Error toast is dropped (held N s);
+every other session waiting on an API error restarts now, 10 s apart; the Prompt Queue Runner is back to Full (…)` (and
+autorunner.log's `[auto-restart] <sid> runner back to Full`); `NOT healed: … — the series' next try follows; its held Error toast
+is dropped`; `let go: the continued turn came to rest (…) N s after the automatic restart, with no reply`; `[auto-restart] <sid8>
+gives up: the automatic restarts have gone on for 6 hours and the API still fails — after N automatic restart(s) the session
+waits at the error for you (…)` and `[notify] <sid8> the automatic restart gave up (http 529)`, or `[notify-throttle] <sid8> …
+not shown: a toast of the same error type (http 529) showed within the last 5 min`; the buttons: `[auto-restart] <sid8> Restart
+now: the user skips the rest of the wait`, `… Stop: the user takes this error over — no automatic restart, no toast`, `…
+Telegram's Restart now -> restarting`, `[nav] auto-restart-now (tab badge) <sid8> -> held`. Refusals: `[auto-restart] <sid8> not
+restarted: <why>`, `waiting before the restart: <why>`, `not restarted yet: <the wait> (N s left)`, `not restarted now: <why>`,
+`not restarted (nothing-to-take-back): …`, `let go: the Error episode ended …`, and `[notify-release] <sid8> the held running ->
+error toast is shown as <state> after N s: <why>` (a decline).
 
 **Tests.** `TestConnectionLostRestart` (`tests_rewind.cpp`): the cut-off family's match (every text above, an older wording,
 "mid-response" without the sentence; HTTP errors, usage limits, refusals and unrelated "may be incomplete" messages not
@@ -1487,6 +1582,24 @@ a decline turned into a hold, the outcome rule, the record, the forgetting, the 
 transcript of `d42f0aea`, read by the compiled planner (a probe linked from the harness objects; nothing written): `Rewind`
 onto the tool result `3df489fc` past a 2-row half-response, `restart`, then `already-restarted` for a second attempt. The app's
 seams (the drain, the restart, the toast, the watch) are not run live yet: flows/06 INT-12 lists the checks.
+**The 2026-11-25 checks** (the same suite, which those of the budgets and the 1/5/15 ladder gave way to): the schedule (30 s, 1,
+2, 4, 8, 10 minutes; every wait its step at most 10 % shorter, never longer than 10 minutes; a share per session and step that
+differs between sessions and between steps; a cut-off response's first restart at once, a later one paced); the series (an error
+36 s after a restart continues it, one at 10 minutes starts a new one, its count and first error), the 6-hour ceiling to the
+millisecond; the gate's new verdicts and their order (the user's Stop before the give-up and every hold, the give-up before a hold
+and a wait, typing holds while a draft alone no longer does, Restart now skips only the wait); this morning's `bd8f5806` shape
+through the transcript gate (`API Error: Overloaded` after a tool result, with and without the row's 529) and a 26th restart not
+refused there; the outcome (Continuing while it runs without a reply, Healed on a reply even when a new error follows, NotHealed
+at once when it ran and is in Error again, Ended for an Esc); the series' runner give-back; the ledger (the series continued and
+started over, the user's Stop forgetting it, one heal per restart and never one older than it, the wake queue 10 s apart,
+idempotent per heal, never in the past, a slot spent by the restart, a new heal's new slot); the toast throttle (the type by status,
+digits folded, 5 minutes to the millisecond, a clock that went back, a full map forgetting only expired types) and the words (the
+label, the countdown, the badge's two lines, the give-up toast). `TestTranscriptScan` (`tests_transcript.cpp`): a real reply's
+own timestamp, never an error row's, a `<synthetic>` line's or a usage-less one's. `TestAutoRestartTelegram`
+(`tests_messaging_card.cpp`): who has a plan, the card's line (a clock time that a second later reads the same, the hold escaped),
+its place under the error, 🔁 Restart now · ✋ Stop in place of 🔄 Restart Session (with the picture button too), the verbs' data
+within 64 bytes, the window actions' words, every answer's toast. Not run live yet: the badge's row and countdown, the carried
+draft's type-back, the give-up and throttled toasts, the wake across windows, Telegram's buttons (flows/06 INT-12 phase 8).
 
 ### Transcript watcher — the scanner's change feed (ReadDirectoryChangesW)
 

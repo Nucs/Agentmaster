@@ -24,6 +24,7 @@
 #include "AgentTipHelpers.h" // AgentSetTip — the Dark-pinned, fast-open, stuck-proof hover tooltip recipe (vs raw ToolTipService)
 #include "AgentAutomation.h" // the mode button's AutomationId (E2E_TESTING.md §6.3)
 #include "AgentMaster/Scheduler.h" // kAnswersQuestionOk — row 3 marks a queue HELD by the question-guard (DELIVERY.md §8)
+#include "AgentMaster/ConnectionLostRestart.h" // AutoRestartErrorLabel / AutoRestartBadgeLine / AutoRestartHoldLine — the automatic restart's row (2026-11-25)
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/ClaudeSpawn.h" // ResolveClaudeTranscriptPath / BuildClaude|CodexCommandline (row 3 CLI + transcript)
 #include "AgentMaster/ProcessInspect.h" // ReadProcessCommandLine / ReadConversationText / Codex rollout resolve (row 3)
@@ -119,10 +120,31 @@ namespace winrt::TerminalApp::implementation
         _promptLine.Margin(ThicknessHelper::FromLengths(0, 1, 0, 0)); // a 1px gap below row 2
         _promptLine.Visibility(Visibility::Collapsed);
 
+        // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart"; the user's pick of 2026-11-25, "Tab badge
+        // countdown"): the RESTART ROW, between row 2 and the queued-prompt preview — shown only while the hosting window plans an
+        // automatic restart of this session ("⟳ restarts by itself in 4:26 · try 2 · Overloaded (529)", or why it is held), so a
+        // session that waits for its restart no longer looks stuck (this morning's bd8f5806 sat 4½ minutes on "API Error:
+        // Overloaded" with its second restart already planned). Its buttons are added by _BuildRestartRow for a linked session.
+        _restartText = TextBlock{};
+        _restartText.FontSize(11);
+        _restartText.Foreground(Fill(0xFF, 0xFF, 0xC8, 0xD0)); // a soft rose: the Error family, calmer than the crimson dot (it is being handled)
+        _restartText.IsTextSelectionEnabled(false);
+        _restartText.TextWrapping(TextWrapping::NoWrap);
+        _restartText.TextTrimming(TextTrimming::CharacterEllipsis);
+        _restartText.MaxWidth(420);
+        _restartText.VerticalAlignment(VerticalAlignment::Center);
+        _restartRow = StackPanel{};
+        _restartRow.Orientation(Orientation::Horizontal);
+        _restartRow.HorizontalAlignment(HorizontalAlignment::Right);
+        _restartRow.Margin(ThicknessHelper::FromLengths(0, 1, 0, 0)); // a 1px gap below row 2
+        _restartRow.Children().Append(_restartText);
+        _restartRow.Visibility(Visibility::Collapsed);
+
         _stack = StackPanel{};
         _stack.Orientation(Orientation::Vertical);
         _stack.Children().Append(_row1);
         _stack.Children().Append(_row2);
+        _stack.Children().Append(_restartRow); // the automatic restart's plan (collapsed without one)
         _stack.Children().Append(_promptLine); // row 3: the next-queued-prompt preview
 
         _root = Border{};
@@ -191,6 +213,7 @@ namespace winrt::TerminalApp::implementation
         }
         _WireHover(); // pointer-over brighten (opacity)
         _BuildActionsRow(); // row-2 actions: folder + copy menu + pencil (linked sessions only), left of the dir/branch label
+        _BuildRestartRow(); // the automatic restart row's ⟳ Restart now / ✕ Stop (linked sessions only; the row shows only with a plan)
         _BuildSummaryPanel(); // the 2nd slot (summary panel), collapsed until the pencil toggles it on
         // No single line-wide tooltip here: _Refresh builds row 1 as DISCRETE parts, each with its OWN
         // concise tooltip (status / model·effort / Autorunner / queue / link); the row-2 label + action
@@ -640,6 +663,9 @@ namespace winrt::TerminalApp::implementation
             }
         }
 
+        // The automatic restart's row (2026-11-25): its plan as the hosting window published it.
+        _RefreshRestartRow(s);
+
         // Summary panel (2nd slot): show/hide per the persisted toggle + (re)load when the transcript grew.
         // Skipped for a repaint whose cause cannot change anything the panel shows (updateSummary false —
         // the global pause): while the panel is on, each _UpdateSummary starts an off-thread growth check
@@ -648,6 +674,192 @@ namespace winrt::TerminalApp::implementation
         if (updateSummary)
         {
             _UpdateSummary(s);
+        }
+    }
+
+    // See AgentTabOverlay.h.
+    void AgentTabOverlay::SetAutoRestartHandlers(std::function<void()> restartNow, std::function<void()> stop)
+    {
+        _onAutoRestartNow = std::move(restartNow);
+        _onAutoRestartStop = std::move(stop);
+    }
+
+    // See AgentTabOverlay.h.
+    void AgentTabOverlay::_BuildRestartRow()
+    {
+        try
+        {
+            if (!_restartRow || _restartNowBtn || _sessionId.empty())
+            {
+                return; // built once, and only for a LINKED session (an observe badge has no session to restart)
+            }
+            // A small text button in the badge's own style: no chrome at rest (the default template still highlights on hover),
+            // never a tab stop (a keyboard focus must never leave the ConPTY for the badge). The handlers reach the overlay through
+            // a WEAK reference and the button through nothing (the gotcha "a handler that captures its own element is never freed").
+            const auto mkTextBtn = [this](const wchar_t* text, const wchar_t* tip, std::wstring_view name, std::wstring_view element) {
+                Button b{};
+                b.Background(Fill(0x00, 0, 0, 0)); // transparent (alpha 0) — still hit-testable, unlike null
+                b.BorderThickness(ThicknessHelper::FromUniformLength(0));
+                b.Padding(ThicknessHelper::FromLengths(5, 0, 5, 0));
+                b.Margin(ThicknessHelper::FromLengths(4, 0, 0, 0));
+                b.MinWidth(0);
+                b.MinHeight(0);
+                b.IsTabStop(false);
+                b.FontSize(11);
+                b.Foreground(Fill(0xFF, 0xEC, 0xEC, 0xEC));
+                b.Content(winrt::box_value(winrt::hstring{ text }));
+                AgentSetTip(b, winrt::hstring{ tip });
+                AgentSetAccessibleName(b, name);
+                AgentSetAutomationId(b, AgentAutomationIdFor(L"am.badge.", _sessionId) + L"." + std::wstring{ element });
+                return b;
+            };
+            auto weak = get_weak();
+            _restartNowBtn = mkTextBtn(L"\x27F3 Restart now",
+                                       L"Restart this session now instead of waiting \x2014 uninterrupted, the turn goes on (the automatic restart's own answer). "
+                                       L"Anything that holds it (you typing in its box, background work) still holds it.",
+                                       L"Restart now", L"restartnow");
+            _restartNowBtn.Click([weak](const IInspectable&, const RoutedEventArgs&) {
+                try
+                {
+                    if (const auto self = weak.get(); self && self->_onAutoRestartNow)
+                    {
+                        self->_onAutoRestartNow();
+                    }
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"AgentTabOverlay restart-now click");
+                }
+            });
+            _restartStopBtn = mkTextBtn(L"\x2715 Stop",
+                                        L"Stop the automatic restart for this error: the session waits for you, as without it. No toast follows. "
+                                        L"A later error (after you act on this one) is restarted by itself again.",
+                                        L"Stop automatic restart", L"restartstop");
+            _restartStopBtn.Click([weak](const IInspectable&, const RoutedEventArgs&) {
+                try
+                {
+                    if (const auto self = weak.get(); self && self->_onAutoRestartStop)
+                    {
+                        self->_onAutoRestartStop();
+                    }
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"AgentTabOverlay restart-stop click");
+                }
+            });
+            _restartRow.Children().Append(_restartNowBtn);
+            _restartRow.Children().Append(_restartStopBtn);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the row's text still shows the plan; only its buttons are missing.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTabOverlay::_BuildRestartRow");
+        }
+    }
+
+    // See AgentTabOverlay.h.
+    void AgentTabOverlay::_RefreshRestartRow(const SessionInfo& s)
+    {
+        try
+        {
+            if (!_restartRow)
+            {
+                return;
+            }
+            const bool planned = s.live && s.state == SessionState::Error && (s.autoRestartDueUnixMs > 0 || !s.autoRestartHold.empty());
+            if (!planned)
+            {
+                if (_restartTimer)
+                {
+                    _restartTimer.Stop(); // nothing to count down (UI thread, so Stop is safe)
+                }
+                _restartDueUnixMs = 0;
+                if (_restartRow.Visibility() != Visibility::Collapsed)
+                {
+                    _restartRow.Visibility(Visibility::Collapsed);
+                }
+                return;
+            }
+            _restartDueUnixMs = s.autoRestartDueUnixMs;
+            _restartTry = s.autoRestartTry;
+            _restartHold = s.autoRestartHold;
+            _restartLabel = ::Agentmaster::AutoRestartErrorLabel(s.errorMessage, s.errorStatus);
+            _UpdateRestartText();
+            AgentSetTip(_restartText, winrt::hstring{
+                                          L"The automatic restart: this session stopped on an API error that a restart heals (\"" + _restartLabel +
+                                          L"\"), so Agentmaster restarts it by itself, uninterrupted \x2014 the turn goes on. It tries after 30 s, 1, 2, 4, 8, "
+                                          L"then every 10 minutes, for 6 hours after the first error; one toast tells you if it gives up. "
+                                          L"An unsent draft in its box is typed back after the restart." });
+            if (_restartRow.Visibility() != Visibility::Visible)
+            {
+                _restartRow.Visibility(Visibility::Visible);
+            }
+            // The countdown ticks once a second only while the row waits for a TIME (a hold has no countdown): one element's text,
+            // on the one tab whose restart waits — never a storyboard (the gotcha "a running storyboard walks the whole tree").
+            if (_restartHold.empty() && _restartDueUnixMs > 0)
+            {
+                if (!_restartTimer)
+                {
+                    _restartTimer = DispatcherTimer{};
+                    _restartTimer.Interval(std::chrono::seconds(1));
+                    // Weak capture (the _settleTimer idiom): a closed tab's overlay must not be kept alive by its countdown, and a
+                    // Tick that finds it gone stops the timer itself — so the destructor never has to Stop() it.
+                    _restartTimer.Tick([weak = get_weak()](const IInspectable& sender, const IInspectable&) {
+                        try
+                        {
+                            if (auto self = weak.get())
+                            {
+                                self->_UpdateRestartText();
+                            }
+                            else if (const auto t = sender.try_as<DispatcherTimer>())
+                            {
+                                t.Stop();
+                            }
+                        }
+                        catch (...)
+                        {
+                            ::Agentmaster::AgentLogCaughtException(L"AgentTabOverlay restart countdown tick");
+                        }
+                    });
+                }
+                if (!_restartTimer.IsEnabled())
+                {
+                    _restartTimer.Start();
+                }
+            }
+            else if (_restartTimer)
+            {
+                _restartTimer.Stop();
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the row keeps its previous text until the next refresh.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTabOverlay::_RefreshRestartRow");
+        }
+    }
+
+    // See AgentTabOverlay.h.
+    void AgentTabOverlay::_UpdateRestartText()
+    {
+        try
+        {
+            if (!_restartText)
+            {
+                return;
+            }
+            const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            const std::wstring text = _restartHold.empty() ? ::Agentmaster::AutoRestartBadgeLine(_restartDueUnixMs, nowMs, _restartTry, _restartLabel) :
+                                                             ::Agentmaster::AutoRestartHoldLine(_restartHold, _restartTry, _restartLabel);
+            if (std::wstring_view{ _restartText.Text() } != text)
+            {
+                _restartText.Text(winrt::hstring{ text }); // change-gated: an unchanged second costs no text layout
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"AgentTabOverlay::_UpdateRestartText");
         }
     }
 

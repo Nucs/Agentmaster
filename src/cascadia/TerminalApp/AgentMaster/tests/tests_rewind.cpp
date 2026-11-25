@@ -1418,20 +1418,62 @@ namespace
         CHECK(SameApiErrorText(L"API Error: 500 Internal server error and a very long tail", L"API Error: 500 Internal server\x2026"), "same row: the planner's cut line, its ellipsis dropped");
         CHECK(!SameApiErrorText(L"API Error: 500 Internal server error", L"Prompt is too long") && !SameApiErrorText(L"", L"x") && !SameApiErrorText(L"x", L"") && !SameApiErrorText(L"abc", L"\x2026"),
               "same row: another text, or an empty side, is not the same row");
-        // The back-off ladder: Claude Code's /goal steps, lengthened by a fixed 0-20 % share per session.
-        CHECK(kTransientRestartBudget == 3 && kTransientRestartWindowMs == 60LL * 60 * 1000, "back-off: three steps, counted over an hour");
-        const wchar_t* const ids[] = { L"0c947da9-4a4b-4bed-b303-6ffafac36195", L"d42f0aea-61a4-43be-93bc-9785cb87a406", L"s1", L"s2", L"s3", L"" };
-        bool spread = false;
-        const int64_t first = TransientRestartBackoffMs(0, ids[0]);
+        // The schedule (2026-11-25, the user's "Doubling, for 6 h" with "every 10 min is the max we wait between tries and also
+        // 10% jitter"): 30 s, 1, 2, 4, 8, then 10 minutes, each step SHORTENED by a 0-10 % share per session and step.
+        CHECK(std::size(kAutoRestartStepsMs) == 6 && kAutoRestartStepsMs[0] == 30000 && kAutoRestartStepsMs[1] == 60000 && kAutoRestartStepsMs[2] == 120000 &&
+                  kAutoRestartStepsMs[3] == 240000 && kAutoRestartStepsMs[4] == 480000 && kAutoRestartStepsMs[5] == 600000,
+              "schedule: 30 s, 1, 2, 4, 8, then 10 minutes");
+        CHECK(kAutoRestartMaxWaitMs == 600000 && kAutoRestartSeriesGapMs == kAutoRestartMaxWaitMs && kAutoRestartSeriesMs == 6LL * 60 * 60 * 1000 && kAutoRestartJitterPercent == 10 &&
+                  kAutoRestartWakeGapMs == 10000,
+              "schedule: a 10-minute cap (which is also the series' gap), 6 hours, 10 % jitter, woken restarts 10 s apart");
+        const wchar_t* const ids[] = { L"0c947da9-4a4b-4bed-b303-6ffafac36195", L"d42f0aea-61a4-43be-93bc-9785cb87a406", L"bd8f5806-dd80-4d2e-8cf4-2354aaf81699", L"s1", L"s2", L"s3", L"" };
+        bool spreadSessions = false, spreadSteps = false;
+        const int64_t first = AutoRestartBackoffMs(AutoRestartErrorKind::Transient, 5, ids[0]);
         for (const auto* id : ids)
         {
-            const int64_t a = TransientRestartBackoffMs(0, id), b = TransientRestartBackoffMs(1, id), c = TransientRestartBackoffMs(2, id);
-            CHECK(a >= 60000 && a <= 72000 && b >= 300000 && b <= 360000 && c >= 900000 && c <= 1080000, "back-off: 1, 5 and 15 minutes, each at most 20 % longer");
-            CHECK(TransientRestartBackoffMs(9, id) == c && TransientRestartBackoffMs(0, id) == a, "back-off: past the last step it stays there, and a session's share never changes");
-            CHECK(a * 5 == b && a * 15 == c, "back-off: one share per session, the same for every step");
-            spread = spread || a != first;
+            for (size_t step = 0; step < 12; ++step)
+            {
+                const int64_t base = kAutoRestartStepsMs[step < std::size(kAutoRestartStepsMs) ? step : std::size(kAutoRestartStepsMs) - 1];
+                const int64_t w = AutoRestartBackoffMs(AutoRestartErrorKind::Transient, step, id);
+                CHECK(w <= base && w >= base - base * kAutoRestartJitterPercent / 100, "schedule: every wait is its step, at most 10 % shorter, never longer");
+                CHECK(w <= kAutoRestartMaxWaitMs, "schedule: no wait is longer than the 10-minute cap (the user's \"10 min is the max\")");
+                CHECK(AutoRestartJitterPercent(id, step) >= 0 && AutoRestartJitterPercent(id, step) <= kAutoRestartJitterPercent, "jitter: a share of 0 to 10 %");
+                CHECK(AutoRestartBackoffMs(AutoRestartErrorKind::Transient, step, id) == w, "schedule: a session's wait for a step never changes (the gate is re-judged every tick)");
+                if (step > 0 && step < 6)
+                {
+                    spreadSteps = spreadSteps || AutoRestartJitterPercent(id, step) != AutoRestartJitterPercent(id, step - 1);
+                }
+            }
+            spreadSessions = spreadSessions || AutoRestartBackoffMs(AutoRestartErrorKind::Transient, 5, id) != first;
+            CHECK(AutoRestartBackoffMs(AutoRestartErrorKind::Transient, 99, id) <= kAutoRestartMaxWaitMs && AutoRestartBackoffMs(AutoRestartErrorKind::Transient, 99, id) >= 540000,
+                  "schedule: past the last step it stays at 9-10 minutes");
+            CHECK(AutoRestartBackoffMs(AutoRestartErrorKind::CutOff, 0, id) == 0, "schedule: a cut-off response's FIRST restart of a series runs at once (as since 2026-11-08)");
+            CHECK(AutoRestartBackoffMs(AutoRestartErrorKind::CutOff, 1, id) == AutoRestartBackoffMs(AutoRestartErrorKind::Transient, 1, id) &&
+                      AutoRestartBackoffMs(AutoRestartErrorKind::CutOff, 1, id) >= 54000,
+                  "schedule: ...a later one waits its step like a temporary failure (a stream that keeps dropping is paced too)");
+            CHECK(AutoRestartBackoffMs(AutoRestartErrorKind::None, 3, id) == 0, "schedule: None waits nothing (the gate ignores it first)");
         }
-        CHECK(spread, "back-off: different sessions get different shares (a fleet hit by one outage does not restart in the same second)");
+        CHECK(spreadSessions, "jitter: different sessions get different waits at the cap (a fleet hit by one outage does not restart in the same second)");
+        CHECK(spreadSteps, "jitter: a session's share changes from step to step");
+        // The series: a new Error episode continues the newest restart's series when it began less than 10 minutes after it.
+        constexpr int64_t kMin = 60 * 1000;
+        CHECK(!AutoRestartSeriesContinues(0, 5 * kMin), "series: a session never restarted has no series to continue");
+        CHECK(AutoRestartSeriesContinues(100 * kMin, 100 * kMin + 36000), "series: the continuation that met Overloaded again 36 s later continues it (this morning's bd8f5806)");
+        CHECK(AutoRestartSeriesContinues(100 * kMin, 110 * kMin - 1) && !AutoRestartSeriesContinues(100 * kMin, 110 * kMin),
+              "series: ...up to a millisecond before 10 minutes; at 10 minutes the session had recovered - a new series");
+        CHECK(AutoRestartSeriesContinues(100 * kMin, 99 * kMin), "series: an episode that began before the restart (the same one, judged again) continues it");
+        AutoRestartHistory h;
+        h.lastRestartUnixMs = 100 * kMin;
+        h.seriesStartUnixMs = 80 * kMin;
+        h.seriesRestarts = 4;
+        auto v = AutoRestartSeriesFor(h, 101 * kMin);
+        CHECK(v.restarts == 4 && v.startUnixMs == 80 * kMin, "series: a continuing episode takes the series' restarts (the next step) and its first error (the 6 hours)");
+        v = AutoRestartSeriesFor(h, 130 * kMin);
+        CHECK(v.restarts == 0 && v.startUnixMs == 130 * kMin, "series: a later episode starts a new series at itself, at the first step");
+        h.seriesStartUnixMs = 0;
+        CHECK(AutoRestartSeriesFor(h, 101 * kMin).startUnixMs == 101 * kMin, "series: an unknown start reads as the episode's");
+        CHECK(!AutoRestartSeriesOver(0, 999 * kMin) && !AutoRestartSeriesOver(10 * kMin, 10 * kMin + kAutoRestartSeriesMs - 1) && AutoRestartSeriesOver(10 * kMin, 10 * kMin + kAutoRestartSeriesMs),
+              "series: over exactly 6 hours after its first error (an unknown start is never over)");
     }
 
     void TestConnectionLostRegistryGate()
@@ -1475,7 +1517,11 @@ namespace
             f.backoffMs = 60000;
             f.errorAgeMs = 0;
             const auto waiting = DecideConnectionLostRestart(f);
-            CHECK(waiting.gate == G::Wait && waiting.reason.find(L"back-off") != std::wstring_view::npos, "gate: a temporary failure (529 Overloaded) waits for its back-off first, and says so");
+            CHECK(waiting.gate == G::Wait && waiting.reason.find(L"wait before the next automatic restart") != std::wstring_view::npos,
+                  "gate: a temporary failure (529 Overloaded) waits for its step first, and says so");
+            f.restartNow = true;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "gate: the user's Restart now skips the wait");
+            f.restartNow = false;
             f.errorAgeMs = 59999;
             CHECK(DecideConnectionLostRestart(f).gate == G::Wait, "gate: ...still waiting a millisecond before the back-off ends");
             f.errorAgeMs = 60000;
@@ -1532,15 +1578,43 @@ namespace
             const auto r = DecideConnectionLostRestart(f);
             CHECK(r.gate == G::Decline && r.reason.find(L"interrupted") != std::wstring_view::npos,
                   "gate: a recorded stop intent (Fork / Restart interrupted) declines - \"uninterrupted\" is the answer the user did not give");
-            f.draftInBox = true;
+            f.draftTyping = true;
             CHECK(DecideConnectionLostRestart(f).gate == G::Decline, "gate order: a stop intent stays a decline whatever holds");
+        }
+        // 2026-11-25: the user's own Stop (the badge's, Telegram's) declines this Error episode - before the 6 hours and every hold.
+        {
+            auto f = GoFacts();
+            f.userStopped = true;
+            f.seriesOver = true;
+            f.backgroundWork = true;
+            const auto r = DecideConnectionLostRestart(f);
+            CHECK(r.gate == G::Decline && r.reason.find(L"you stopped") != std::wstring_view::npos, "gate: the user's Stop declines (no toast follows), before a give-up and a hold");
+            f.settingOn = false;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Decline && DecideConnectionLostRestart(f).reason.find(L"Settings") != std::wstring_view::npos,
+                  "gate order: the switch off is named first");
+        }
+        // 2026-11-25: a series past its 6 hours gives up (one toast), whatever holds or waits.
+        {
+            auto f = GoFacts();
+            f.seriesOver = true;
+            f.draftTyping = true;
+            f.backoffMs = 600000;
+            const auto r = DecideConnectionLostRestart(f);
+            CHECK(r.gate == G::GiveUp && r.reason.find(L"6 hours") != std::wstring_view::npos, "gate: a series past its 6 hours gives up, whatever holds or waits");
+            f.started = false;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Ignore, "gate order: a dormant tab is ignored before any give-up");
+            f.started = true;
+            f.external = true;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Decline, "gate order: a decline comes before a give-up");
         }
         // Hold: restarted once the reason passes.
         {
             auto f = GoFacts();
-            f.draftInBox = true;
+            f.draftTyping = true;
             const auto r = DecideConnectionLostRestart(f);
-            CHECK(r.gate == G::Hold && r.reason.find(L"draft") != std::wstring_view::npos, "gate: an unsent draft holds the restart (it would wipe the draft)");
+            CHECK(r.gate == G::Hold && r.reason.find(L"typing") != std::wstring_view::npos, "gate: the user typing in the box right now holds the restart (their next keys would be lost)");
+            f.draftTyping = false;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "gate: an unsent draft alone no longer holds the restart (2026-11-25: it is carried across, \"Always, safely\")");
         }
         {
             auto f = GoFacts();
@@ -1556,7 +1630,7 @@ namespace
         {
             auto f = GoFacts();
             f.settingOn = false;
-            f.draftInBox = true;
+            f.draftTyping = true;
             CHECK(DecideConnectionLostRestart(f).gate == G::Decline, "gate order: a declined restart stays declined whatever holds");
         }
         {
@@ -1575,18 +1649,23 @@ namespace
         {
             auto f = GoFacts();
             f.errorMessage = L"Prompt is too long";
-            f.draftInBox = true;
+            f.draftTyping = true;
             CHECK(DecideConnectionLostRestart(f).gate == G::Ignore, "gate order: an error the restart does not heal never holds");
         }
         // The order around the back-off: it is the restart's own pacing, so a decline and a hold come first.
         {
             auto f = GoFacts();
             f.errorMessage = L"API Error: Overloaded";
+            f.errorStatus = 529;
             f.backoffMs = 60000;
-            f.draftInBox = true;
+            f.draftTyping = true;
             const auto r = DecideConnectionLostRestart(f);
-            CHECK(r.gate == G::Hold && r.reason.find(L"draft") != std::wstring_view::npos, "gate order: a temporary failure with a draft in the box is a hold, not a back-off");
-            f.draftInBox = false;
+            CHECK(r.gate == G::Hold && r.reason.find(L"typing") != std::wstring_view::npos, "gate order: a temporary failure with the user typing in its box is a hold, not a back-off");
+            f.restartNow = true;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Hold, "gate order: Restart now skips the wait, never a hold");
+            f.restartNow = false;
+            f.draftTyping = false;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Wait, "gate: \"API Error: Overloaded\" (529, this morning's bd8f5806) waits for its step");
             f.settingOn = false;
             CHECK(DecideConnectionLostRestart(f).gate == G::Decline, "gate order: ...and the switch off declines it before any back-off");
             f.settingOn = true;
@@ -1595,8 +1674,10 @@ namespace
         }
         {
             auto f = GoFacts(); // a cut-off response
-            f.backoffMs = 60000; // never set for one by the window; even so a cut-off response restarts at once
-            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "gate: a cut-off response never waits for a back-off");
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "gate: a cut-off response with no wait (its series' first restart) restarts at once");
+            f.backoffMs = 60000; // a later restart of its series: the window passes its step
+            f.errorAgeMs = 1000;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Wait, "gate: ...a later restart of its series waits its step like any other (2026-11-25)");
         }
     }
 
@@ -1606,17 +1687,24 @@ namespace
         const auto plan = PlanApiErrorRewind(ConnectionLostTail310(), true, sid);
         CHECK(plan.verdict == ApiErrorRewindVerdict::Rewind && plan.targetUuid == L"r0000001" && plan.targetKind == L"tool result" && plan.partialRows == 2 && plan.errorUuid == L"e0000001",
               "transcript gate: the 2.1.310 shape (streamCutCause, a non-explicit marker before the reply, an away_summary) plans the take-back onto the tool result");
-        const auto go = DecideConnectionLostRestartFromPlan(plan, L"", 0);
-        CHECK(go.verdict == ConnectionLostPlanVerdict::Restart && go.reason.empty(), "transcript gate: a new error row with budget left restarts");
-        CHECK(DecideConnectionLostRestartFromPlan(plan, L"e0000001", 1).verdict == ConnectionLostPlanVerdict::AlreadyRestarted,
+        const auto go = DecideConnectionLostRestartFromPlan(plan, L"");
+        CHECK(go.verdict == ConnectionLostPlanVerdict::Restart && go.reason.empty(), "transcript gate: a new error row restarts");
+        CHECK(DecideConnectionLostRestartFromPlan(plan, L"e0000001").verdict == ConnectionLostPlanVerdict::AlreadyRestarted,
               "transcript gate: the error row a restart was already made for is never restarted again (that restart did not take it back)");
-        CHECK(DecideConnectionLostRestartFromPlan(plan, L"e0000000", kConnectionLostRestartBudget - 1).verdict == ConnectionLostPlanVerdict::Restart,
-              "transcript gate: another error row restarts while under the budget");
-        const auto over = DecideConnectionLostRestartFromPlan(plan, L"e0000000", kConnectionLostRestartBudget);
-        CHECK(over.verdict == ConnectionLostPlanVerdict::OverBudget && over.reason.find(L"30 minutes") != std::wstring::npos, "transcript gate: the budget caps the restarts and says over which time");
+        CHECK(DecideConnectionLostRestartFromPlan(plan, L"e0000000").verdict == ConnectionLostPlanVerdict::Restart,
+              "transcript gate: another error row restarts (how many a stretch of trouble gets is the series' business since 2026-11-25)");
+        {
+            // A long series no longer meets a budget here: the registry gate's GiveUp ends it after 6 hours.
+            AutoRestartHistory many;
+            many.lastErrorUuid = L"e0000000";
+            many.seriesRestarts = 25;
+            many.lastRestartUnixMs = 1;
+            many.seriesStartUnixMs = 1;
+            CHECK(DecideConnectionLostRestartFromPlan(plan, 0, many).verdict == ConnectionLostPlanVerdict::Restart, "transcript gate: a 26th restart of a series is not refused here");
+        }
         // Already taken back (the line is in the file): nothing left to heal.
         const auto rewound = PlanApiErrorRewind(ConnectionLostTail310() + plan.markerLine + "\n", true, sid);
-        CHECK(DecideConnectionLostRestartFromPlan(rewound, L"", 0).verdict == ConnectionLostPlanVerdict::NothingToTakeBack, "transcript gate: a transcript already taken back has nothing to heal");
+        CHECK(DecideConnectionLostRestartFromPlan(rewound, L"").verdict == ConnectionLostPlanVerdict::NothingToTakeBack, "transcript gate: a transcript already taken back has nothing to heal");
         // A TEMPORARY failure at the active leaf (2026-11-10): an HTTP error that outlived Claude Code's retries, its first
         // response to a prompt — the take-back lands on the prompt, which the resume sends again.
         {
@@ -1630,20 +1718,27 @@ namespace
                   "transcript gate: a 529 after Claude Code's retries plans the take-back onto the prompt");
             AutoRestartHistory none;
             CHECK(DecideConnectionLostRestartFromPlan(p, 529, none).verdict == ConnectionLostPlanVerdict::Restart, "transcript gate: a temporary failure (529 Overloaded) restarts");
-            AutoRestartHistory two;
-            two.lastErrorUuid = L"e0";
-            two.restartsInWindow = 0; // the cut-off window may have forgotten them already...
-            two.restartsInTransientWindow = kTransientRestartBudget - 1;
-            CHECK(DecideConnectionLostRestartFromPlan(p, 529, two).verdict == ConnectionLostPlanVerdict::Restart, "transcript gate: ...while under the temporary-failure budget");
-            two.restartsInTransientWindow = kTransientRestartBudget;
-            const auto over = DecideConnectionLostRestartFromPlan(p, 529, two);
-            CHECK(over.verdict == ConnectionLostPlanVerdict::OverBudget && over.reason.find(L"60 minutes") != std::wstring::npos,
-                  "transcript gate: ...and its own 60-minute budget caps it (counted even when the 30-minute window forgot the restarts)");
             AutoRestartHistory again;
             again.lastErrorUuid = L"e1";
             CHECK(DecideConnectionLostRestartFromPlan(p, 529, again).verdict == ConnectionLostPlanVerdict::AlreadyRestarted, "transcript gate: a temporary failure's row is never restarted twice either");
-            CHECK(DecideConnectionLostRestartFromPlan(p, L"", kTransientRestartBudget).verdict == ConnectionLostPlanVerdict::OverBudget,
-                  "transcript gate: the original call shape counts its one number against the temporary-failure budget too");
+            CHECK(DecideConnectionLostRestartFromPlan(p, L"e1").verdict == ConnectionLostPlanVerdict::AlreadyRestarted, "transcript gate: ...in the original call shape too");
+        }
+        // This morning's shape (bd8f5806, 2026-11-25, dummy text): a tool result, then "API Error: Overloaded" with its 529 and
+        // error "unknown", then its turn_duration — the take-back lands on the tool result, which the continuation goes on from.
+        {
+            const auto bytes = Join({
+                UserPrompt("u1", "", "go"),
+                ToolUse("a1", "u1", "msg_1", "toolu_1"),
+                ToolResult("r1", "a1", "toolu_1"),
+                ApiError("e1", "r1", "API Error: Overloaded", false, "stop_sequence", ",\"error\":\"unknown\",\"apiErrorStatus\":529,\"failedResponseHadNoToolCall\":true"),
+                TurnDuration("t1", "e1"),
+            });
+            const auto p = PlanApiErrorRewind(bytes, true, sid);
+            CHECK(p.verdict == ApiErrorRewindVerdict::Rewind && p.targetUuid == L"r1" && p.targetKind == L"tool result",
+                  "transcript gate: \"API Error: Overloaded\" after a tool result plans the take-back onto the tool result");
+            CHECK(DecideConnectionLostRestartFromPlan(p, 529, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart &&
+                      DecideConnectionLostRestartFromPlan(p, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart,
+                  "transcript gate: ...and restarts it, its words alone (\"overloaded\") enough without the row's 529");
         }
         // A wording neither list knows: only the registry's HTTP status makes it a temporary failure.
         {
@@ -1677,7 +1772,7 @@ namespace
             const auto p = PlanApiErrorRewind(bytes, true, sid);
             CHECK(p.verdict == ApiErrorRewindVerdict::Rewind && p.targetUuid == L"r1" && p.targetKind == L"tool result" && p.partialRows == 1,
                   "transcript gate: the watchdog's cut after a thinking-only half-response plans the take-back onto the tool result");
-            CHECK(DecideConnectionLostRestartFromPlan(p, L"", 0).verdict == ConnectionLostPlanVerdict::Restart, "transcript gate: \"The response stopped arriving\" restarts");
+            CHECK(DecideConnectionLostRestartFromPlan(p, L"").verdict == ConnectionLostPlanVerdict::Restart, "transcript gate: \"The response stopped arriving\" restarts");
         }
         // A stream cut before any output: no half-response, the take-back lands on the tool result all the same.
         {
@@ -1689,16 +1784,16 @@ namespace
                 TurnDuration("t1", "e1"),
             });
             const auto p = PlanApiErrorRewind(bytes, true, sid);
-            CHECK(p.verdict == ApiErrorRewindVerdict::Rewind && p.targetUuid == L"r1" && p.partialRows == 0 && DecideConnectionLostRestartFromPlan(p, L"", 0).verdict == ConnectionLostPlanVerdict::Restart,
+            CHECK(p.verdict == ApiErrorRewindVerdict::Rewind && p.targetUuid == L"r1" && p.partialRows == 0 && DecideConnectionLostRestartFromPlan(p, L"").verdict == ConnectionLostPlanVerdict::Restart,
                   "transcript gate: a stream cut before any output restarts (nothing to step over, the tool result is the target)");
         }
         // The planner leaves the error alone: a refusal, a torn last line, two responses above the error.
         {
             const auto refusal = Join({ UserPrompt("u1", "", "x"), Partial("p1", "u1", "msg_1", false), ApiError("e1", "p1", "API Error: Connection lost mid-response.", true, "refusal"), TurnDuration("t1", "e1") });
-            CHECK(DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(refusal, true, sid), L"", 0).verdict == ConnectionLostPlanVerdict::NotTakenBack, "transcript gate: a refused response is never taken back, so never restarted");
+            CHECK(DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(refusal, true, sid), L"").verdict == ConnectionLostPlanVerdict::NotTakenBack, "transcript gate: a refused response is never taken back, so never restarted");
             auto torn = ConnectionLostTail310();
             torn.pop_back();
-            CHECK(DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(torn, true, sid), L"", 0).verdict == ConnectionLostPlanVerdict::NotTakenBack, "transcript gate: a torn last line is not restarted");
+            CHECK(DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(torn, true, sid), L"").verdict == ConnectionLostPlanVerdict::NotTakenBack, "transcript gate: a torn last line is not restarted");
             const auto two = Join({
                 UserPrompt("u1", "", "x"),
                 Reply("a1", "u1", "msg_A", "complete answer"),
@@ -1706,7 +1801,7 @@ namespace
                 ApiError("e1", "p1", "API Error: Connection lost mid-response.", true),
                 TurnDuration("t1", "e1"),
             });
-            const auto r = DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(two, true, sid), L"", 0);
+            const auto r = DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(two, true, sid), L"");
             CHECK(r.verdict == ConnectionLostPlanVerdict::NotTakenBack && !r.reason.empty(), "transcript gate: an unknown shape is not restarted, and the planner's reason is logged");
         }
         // The take-back lands on a row Claude Code would not continue by itself (a slash command's skill text).
@@ -1718,16 +1813,16 @@ namespace
                 ApiError("e1", "p1", "API Error: Connection lost mid-response. The response above may be incomplete.", true),
                 TurnDuration("t1", "e1"),
             });
-            const auto r = DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(bytes, true, sid), L"", 0);
+            const auto r = DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(bytes, true, sid), L"");
             CHECK(r.verdict == ConnectionLostPlanVerdict::WouldNotContinue && r.reason.find(L"meta") != std::wstring::npos, "transcript gate: a meta target would not continue - not restarted");
         }
         // A healthy transcript (the race where the user retried meanwhile).
         {
             const auto healthy = Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "m", "ok"), TurnDuration("t1", "a1") });
-            CHECK(DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(healthy, true, sid), L"", 0).verdict == ConnectionLostPlanVerdict::NothingToTakeBack, "transcript gate: no error at the leaf - nothing to heal");
+            CHECK(DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(healthy, true, sid), L"").verdict == ConnectionLostPlanVerdict::NothingToTakeBack, "transcript gate: no error at the leaf - nothing to heal");
         }
         CHECK(std::wstring{ ConnectionLostPlanVerdictName(ConnectionLostPlanVerdict::Restart) } == L"restart" &&
-                  std::wstring{ ConnectionLostPlanVerdictName(ConnectionLostPlanVerdict::OverBudget) } == L"over-budget" &&
+                  std::wstring{ ConnectionLostPlanVerdictName(ConnectionLostPlanVerdict::AlreadyRestarted) } == L"already-restarted" &&
                   std::wstring{ ConnectionLostPlanVerdictName(static_cast<ConnectionLostPlanVerdict>(99)) } == L"unknown",
               "transcript gate: the verdicts' log words (a stray value reads unknown)");
     }
@@ -1735,24 +1830,36 @@ namespace
     void TestConnectionLostOutcome()
     {
         using O = ConnectionLostRestartOutcome;
-        CHECK(DecideConnectionLostRestartOutcome(false, SessionState::Running, true, 0) == O::Gone, "outcome: a closed session is gone, whatever its state");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Running, false, 4000) == O::Healed, "outcome: the turn runs again - healed");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::NeedsApproval, false, 9000) == O::Healed, "outcome: the continuation asks for a permission - healed too");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, false, 5000) == O::Waiting,
+        // DecideConnectionLostRestartOutcome(live, state, turnEndedSinceRestart, ranSinceRestart, realReplySinceRestart, sinceRestartMs)
+        CHECK(DecideConnectionLostRestartOutcome(false, SessionState::Running, true, true, true, 0) == O::Gone, "outcome: a closed session is gone, whatever its state");
+        // 2026-11-25: only a real reply heals; a turn that runs is only Continuing.
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Running, false, true, false, 4000) == O::Continuing,
+              "outcome: the turn runs again but no reply came back yet - continuing (its request may still meet Overloaded)");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Running, false, true, false, 3 * kConnectionLostRestartConfirmMs) == O::Continuing,
+              "outcome: ...for as long as it runs (Claude Code may retry in place for minutes): no confirm window while it runs");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::NeedsApproval, false, true, false, 9000) == O::Continuing, "outcome: the continuation asks for a permission - continuing too");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Running, false, true, true, 4000) == O::Healed, "outcome: a real reply came back - healed (this one wakes the rest)");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, false, true, true, 4000) == O::Healed,
+              "outcome: a reply came back and then a NEW error - the restart healed; the new error is an episode of its own");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, false, false, false, 5000) == O::Waiting,
               "outcome: Error again during the held start (the error stays the leaf until the take-back line is written) is not a failure");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Idle, false, kConnectionLostRestartConfirmMs - 1) == O::Waiting, "outcome: still waiting a millisecond before the confirm window ends");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Idle, false, kConnectionLostRestartConfirmMs) == O::NotHealed, "outcome: the confirm window passed without the turn going on - not healed");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, false, kConnectionLostRestartConfirmMs) == O::NotHealed, "outcome: still in Error after the window - not healed");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::WaitingForInput, false, 3 * kConnectionLostRestartConfirmMs) == O::NotHealed,
-              "outcome: the error taken back but nothing continued (a settings file turned the switch off) - not healed, the user is told");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Done, false, -5) == O::Waiting, "outcome: a negative clock reads as no time passed");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, false, true, false, 5000) == O::NotHealed,
+              "outcome: the continuation ran, got no reply and the session is in Error again (Overloaded once more) - not healed, at once");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Idle, false, false, false, kConnectionLostRestartConfirmMs - 1) == O::Waiting, "outcome: still waiting a millisecond before the confirm window ends");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Idle, false, false, false, kConnectionLostRestartConfirmMs) == O::NotHealed, "outcome: the confirm window passed without the turn going on - not healed");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, false, false, false, kConnectionLostRestartConfirmMs) == O::NotHealed, "outcome: still in Error after the window - not healed");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::WaitingForInput, false, false, false, 3 * kConnectionLostRestartConfirmMs) == O::NotHealed,
+              "outcome: the error taken back but nothing continued (a settings file turned the switch off) - not healed");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Done, false, false, false, -5) == O::Waiting, "outcome: a negative clock reads as no time passed");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::WaitingForInput, false, true, false, 30000) == O::Ended,
+              "outcome: it ran and came to rest out of Error with no reply (the user's Esc) - ended: no failure, no heal, no wake");
         // A turn the new claude ENDED after the restart (a real Stop / a terminal reply line).
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::WaitingForInput, true, 3000) == O::Healed,
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::WaitingForInput, true, false, false, 3000) == O::Healed,
               "outcome: a continuation answered so fast that no scan saw it run still counts as healed (the e2e mock's case, flows/06 INT-01)");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Idle, true, 3000) == O::Healed, "outcome: ...in Idle too");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, true, 3000) == O::NotHealed,
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Idle, true, false, false, 3000) == O::Healed, "outcome: ...in Idle too");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Error, true, false, false, 3000) == O::NotHealed,
               "outcome: a turn that ended with the session in Error again - the continuation failed, not healed (and decided at once, not after the window)");
-        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Running, true, 3000) == O::Healed, "outcome: running again outranks an older turn end");
+        CHECK(DecideConnectionLostRestartOutcome(true, SessionState::Running, true, true, false, 3000) == O::Continuing, "outcome: running again outranks an older turn end");
     }
 
     void TestConnectionLostRunnerGiveBack()
@@ -1784,52 +1891,123 @@ namespace
             CHECK(!ShouldGiveRunnerBackAfterRestart(b, 1000) && b.stopOnErrorPausedMode == AutorunnerMode::Off && b.stopOnErrorPausedEpisodeMs == 0 && b.mode == AutorunnerMode::Off,
                   "give-back: every mode decision (ClearInterruptHold) forgets the pause and leaves the mode alone");
         }
+        // 2026-11-25: a series heals on a LATER episode than the one whose error paused the runner (this morning's bd8f5806 healed on
+        // its second restart): any episode of the healed series counts.
+        CHECK(ShouldGiveRunnerBackAfterSeries(a, 1000, 5000), "give-back: the pause of the series' first error comes back when a later episode of it heals");
+        CHECK(ShouldGiveRunnerBackAfterSeries(a, 900, 1000) && !ShouldGiveRunnerBackAfterSeries(a, 1100, 5000) && !ShouldGiveRunnerBackAfterSeries(a, 500, 900),
+              "give-back: ...only a pause inside the series (from its first error to the healed episode)");
+        CHECK(ShouldGiveRunnerBackAfterSeries(a, 0, 1000) && !ShouldGiveRunnerBackAfterSeries(a, 0, 5000), "give-back: an unknown series start is the original rule (the healed episode itself)");
+        {
+            auto b = a;
+            b.mode = AutorunnerMode::Full;
+            CHECK(!ShouldGiveRunnerBackAfterSeries(b, 1000, 5000), "give-back: in a series too, a runner that runs already is left as it is");
+        }
     }
 
     void TestConnectionLostLedger()
     {
         constexpr int64_t kMin = 60 * 1000;
         ConnectionLostRestartLedger ledger;
-        auto e = ledger.Look(L"s1", 0);
-        CHECK(e.lastErrorUuid.empty() && e.restartsInWindow == 0, "ledger: a session never restarted has no history");
-        ledger.Note(L"s1", L"e1", 1000);
-        e = ledger.Look(L"s1", 2000);
-        CHECK(e.lastErrorUuid == L"e1" && e.restartsInWindow == 1, "ledger: a restart is remembered with its error row");
-        CHECK(ledger.Look(L"s2", 2000).restartsInWindow == 0 && ledger.Look(L"s2", 2000).lastErrorUuid.empty(), "ledger: sessions are counted apart");
-        ledger.Note(L"s1", L"e2", 10 * kMin);
-        ledger.Note(L"s1", L"e3", 20 * kMin);
-        e = ledger.Look(L"s1", 25 * kMin);
-        CHECK(e.restartsInWindow == 3 && e.lastErrorUuid == L"e3", "ledger: three restarts in the window, the newest error row last");
-        CHECK(ledger.Look(L"s1", 1000 + kConnectionLostRestartWindowMs - 1).restartsInWindow == 3, "ledger: a restart still counts a millisecond before its window ends");
-        CHECK(ledger.Look(L"s1", 1000 + kConnectionLostRestartWindowMs).restartsInWindow == 2, "ledger: ...and leaves the count when it does");
-        ledger.Note(L"s1", L"e4", 60 * kMin);
-        e = ledger.Look(L"s1", 60 * kMin);
-        CHECK(e.restartsInWindow == 1 && e.lastErrorUuid == L"e4", "ledger: an old stretch of restarts no longer counts against a new one");
-        ConnectionLostRestartLedger back;
-        back.Note(L"s", L"e", 10 * kMin);
-        CHECK(back.Look(L"s", 5 * kMin).restartsInWindow == 1, "ledger: a restart stamped after the asked time (a clock that went back) still counts - the budget only gets stricter");
-        CHECK(back.Look(L"s", 5 * kMin).restartsInTransientWindow == 1, "ledger: ...in the temporary-failure window too");
+        auto e = ledger.Look(L"s1");
+        CHECK(e.lastErrorUuid.empty() && e.lastRestartUnixMs == 0 && e.seriesRestarts == 0, "ledger: a session never restarted has no history");
+        // This morning's bd8f5806, replayed in minutes: Overloaded at 10 s, the first restart, Overloaded again 36 s after it.
+        auto s = ledger.NoteRestart(L"s1", L"e1", 10000, 1 * kMin);
+        CHECK(s.restarts == 1 && s.startUnixMs == 10000, "ledger: the first restart starts a series at its error");
+        e = ledger.Look(L"s1");
+        CHECK(e.lastErrorUuid == L"e1" && e.lastRestartUnixMs == 1 * kMin && e.seriesRestarts == 1 && e.seriesStartUnixMs == 10000, "ledger: a restart is remembered with its row and its series");
+        CHECK(ledger.Look(L"s2").seriesRestarts == 0 && ledger.Look(L"s2").lastErrorUuid.empty(), "ledger: sessions are counted apart");
+        s = ledger.NoteRestart(L"s1", L"e2", 1 * kMin + 36000, 3 * kMin);
+        CHECK(s.restarts == 2 && s.startUnixMs == 10000, "ledger: an error 36 s after the restart continues the series (its second restart, the same 6 hours)");
+        CHECK(AutoRestartSeriesFor(ledger.Look(L"s1"), 3 * kMin + 40000).restarts == 2, "ledger: the next episode's step is the series' count (the third step: 2 minutes)");
+        // An error long after the restart (the session worked for half an hour): a new series.
+        s = ledger.NoteRestart(L"s1", L"e3", 40 * kMin, 41 * kMin);
+        CHECK(s.restarts == 1 && s.startUnixMs == 40 * kMin, "ledger: an error 37 minutes after the last restart starts a new series at the first step");
+        // The user's Stop forgets the series.
+        ledger.EndSeries(L"s1");
+        CHECK(ledger.Look(L"s1").lastRestartUnixMs == 0 && ledger.Look(L"s1").lastErrorUuid.empty(), "ledger: the user's Stop forgets the series and its row");
         CHECK(&SharedConnectionLostRestartLedger() == &SharedConnectionLostRestartLedger(), "ledger: one shared ledger per process");
-        // The temporary-failure window (60 minutes) beside the cut-off one (30): the back-off ladder's restarts.
+        // A heal wakes the rest (the user's pick): once per restart, never for a reply older than it.
         {
             ConnectionLostRestartLedger t;
-            t.Note(L"t", L"e1", 1 * kMin); // the first step's restart
-            t.Note(L"t", L"e2", 12 * kMin); // the second's
-            t.Note(L"t", L"e3", 33 * kMin); // the third's
-            auto h = t.Look(L"t", 40 * kMin);
-            CHECK(h.restartsInTransientWindow == 3 && h.restartsInWindow == 2 && h.lastErrorUuid == L"e3",
-                  "ledger: 40 minutes into an outage the hour still counts all three restarts while the half hour has forgotten the first");
-            CHECK(t.Look(L"t", 1 * kMin + kTransientRestartWindowMs - 1).restartsInTransientWindow == 3, "ledger: a restart counts in the hour until its last millisecond");
-            CHECK(t.Look(L"t", 1 * kMin + kTransientRestartWindowMs).restartsInTransientWindow == 2, "ledger: ...and leaves it after");
-            // Note keeps every restart the LONGER window still counts: a note 45 minutes after the first restart must not drop
-            // it, as a prune by the 30-minute window would.
-            t.Note(L"t", L"e4", 46 * kMin);
-            h = t.Look(L"t", 46 * kMin);
-            CHECK(h.restartsInTransientWindow == 4 && h.restartsInWindow == 2, "ledger: a new note keeps the restarts the hour still counts (only the half hour forgets the old ones)");
-            t.Note(L"t", L"e5", 200 * kMin);
-            h = t.Look(L"t", 200 * kMin);
-            CHECK(h.restartsInTransientWindow == 1 && h.restartsInWindow == 1 && h.lastErrorUuid == L"e5", "ledger: hours later only the new restart counts in either window");
+            CHECK(!t.NoteHeal(L"a", 5 * kMin) && t.FleetHealUnixMs() == 0, "heal: a session never restarted heals nothing (its replies are its own business)");
+            t.NoteRestart(L"a", L"ea", 0, 1 * kMin);
+            CHECK(!t.NoteHeal(L"a", 1 * kMin) && !t.NoteHeal(L"a", 30000), "heal: a reply from before (or at) the restart is not a heal");
+            CHECK(t.NoteHeal(L"a", 1 * kMin + 40000) && t.FleetHealUnixMs() == 1 * kMin + 40000, "heal: a reply after the restart is the fleet's heal");
+            CHECK(!t.NoteHeal(L"a", 2 * kMin), "heal: ...noted once per restart (the next reply wakes nobody again)");
+            t.NoteRestart(L"a", L"ea2", 3 * kMin, 4 * kMin);
+            CHECK(t.NoteHeal(L"a", 5 * kMin) && t.FleetHealUnixMs() == 5 * kMin, "heal: a later restart's heal is noted again, and moves the fleet's heal");
+            CHECK(!t.NoteHeal(L"b", 9 * kMin) && t.FleetHealUnixMs() == 5 * kMin, "heal: another session's own reply never counts");
+            // The wake queue: 10 s apart in the order the sessions claim; idempotent per heal.
+            const int64_t heal = t.FleetHealUnixMs();
+            const int64_t w1 = t.ClaimWakeSlot(L"w1", heal, 6 * kMin);
+            const int64_t w2 = t.ClaimWakeSlot(L"w2", heal, 6 * kMin);
+            const int64_t w3 = t.ClaimWakeSlot(L"w3", heal, 6 * kMin + 1000);
+            CHECK(w1 == 6 * kMin && w2 == w1 + kAutoRestartWakeGapMs && w3 == w2 + kAutoRestartWakeGapMs, "wake: the woken sessions restart one by one, 10 s apart");
+            CHECK(t.ClaimWakeSlot(L"w2", heal, 6 * kMin + 5000) == w2, "wake: a session asking again (the next tick) keeps its slot");
+            CHECK(t.ClaimWakeSlot(L"w4", heal, 20 * kMin) == 20 * kMin, "wake: a slot is never in the past (a session that claims late restarts at once)");
+            t.NoteRestart(L"w2", L"ew2", 2 * kMin, w2);
+            CHECK(t.ClaimWakeSlot(L"w2", heal, 21 * kMin) == 21 * kMin, "wake: the restart spends the slot (a later claim takes a new one, never the spent one)");
+            CHECK(t.ClaimWakeSlot(L"w3", heal, 21 * kMin) == w3, "wake: ...while a session that has not restarted yet keeps its own");
+            CHECK(t.ClaimWakeSlot(L"w1", heal + 1, 21 * kMin) == 21 * kMin + kAutoRestartWakeGapMs, "wake: a newer heal gives a new slot, after the ones handed out");
         }
+    }
+
+    // 2026-11-25: at most one Error toast per error type per 5 minutes (the user's "only one toast of the same error type can be
+    // created in 5m (others are no-op if was within recent 5m)").
+    void TestErrorToastThrottle()
+    {
+        CHECK(ErrorToastTypeKey(L"API Error: Overloaded", 529) == L"http 529" && ErrorToastTypeKey(L"API Error: 529 Overloaded. This is a server-side issue", 0) == L"http 529",
+              "toast type: the row's status, else the one the text names (bd8f5806's and 3c9c2455's errors are one type)");
+        CHECK(ErrorToastTypeKey(L"Prompt is too long \x00B7 the request is ~123456 tokens", 0) == ErrorToastTypeKey(L"Prompt is too long \x00B7 the request is ~98765 tokens", 0),
+              "toast type: digits fold, so the same error with another count is one type");
+        CHECK(ErrorToastTypeKey(L"  API Error: Connection lost mid-response. The response above may be incomplete.\nmore", 0) ==
+                  L"api error: connection lost mid-response. the response above may be incomplete.",
+              "toast type: the first line, trimmed, lowered");
+        CHECK(ErrorToastTypeKey(L"", 0) == L"error" && ErrorToastTypeKey(std::wstring(300, L'x'), 0).size() == 120, "toast type: an empty text is \"error\"; a long one is cut at 120");
+        CHECK(ErrorToastTypeKey(L"Connection error.", 0) != ErrorToastTypeKey(L"Request timed out", 0), "toast type: different words are different types");
+        constexpr int64_t kMin = 60 * 1000;
+        ErrorToastThrottle t;
+        CHECK(t.Allow(L"http 529", 10 * kMin), "throttle: the first toast of a type shows");
+        CHECK(!t.Allow(L"http 529", 10 * kMin + 1000) && !t.Allow(L"http 529", 15 * kMin - 1), "throttle: another of the same type within 5 minutes is a no-op");
+        CHECK(t.Allow(L"http 500", 11 * kMin), "throttle: another type is its own");
+        CHECK(t.Allow(L"http 529", 15 * kMin) && t.LastShownMs(L"http 529") == 15 * kMin, "throttle: 5 minutes after the last shown, the type shows again");
+        CHECK(!t.Allow(L"http 529", 14 * kMin), "throttle: a time before the last toast (a clock that went back) is a no-op");
+        CHECK(t.LastShownMs(L"never") == 0, "throttle: an unseen type has no last toast");
+        for (int i = 0; i < 70; ++i)
+        {
+            (void)t.Allow(L"type " + std::to_wstring(i), 20 * kMin + i);
+        }
+        CHECK(t.Allow(L"type 3", 25 * kMin + 10) && !t.Allow(L"type 69", 25 * kMin), "throttle: a full map forgets only the types whose window passed");
+        CHECK(&SharedErrorToastThrottle() == &SharedErrorToastThrottle(), "throttle: one shared throttle per process");
+    }
+
+    // 2026-11-25: the words the badge, the Telegram card and the toast show.
+    void TestAutoRestartWords()
+    {
+        CHECK(AutoRestartErrorLabel(L"API Error: Overloaded", 529) == L"Overloaded (529)", "label: this morning's error, with its status");
+        CHECK(AutoRestartErrorLabel(L"API Error: 529 Overloaded. This is a server-side issue, usually temporary.", 529) == L"529 Overloaded",
+              "label: the first sentence; a status the words name is not repeated");
+        CHECK(AutoRestartErrorLabel(L"API Error: Connection lost mid-response. The response above may be incomplete.", 0) == L"Connection lost mid-response",
+              "label: a cut-off response, without its tail");
+        CHECK(AutoRestartErrorLabel(L"API Error: Server is temporarily limiting requests (not your usage limit) \x00B7 Rate limited", 429) ==
+                  L"Server is temporarily limiting requests (not yo\x2026 (429)",
+              "label: cut at \" · \", at most 48 characters with an ellipsis, then the status");
+        CHECK(AutoRestartErrorLabel(L"Request timed out.", 0) == L"Request timed out" && AutoRestartErrorLabel(L"", 0) == L"an API error" &&
+                  AutoRestartErrorLabel(L"api error:   ", 0) == L"an API error",
+              "label: a final period dropped; an empty error reads \"an API error\"");
+        CHECK(AutoRestartCountdownWords(266000) == L"4:26" && AutoRestartCountdownWords(5000) == L"0:05" && AutoRestartCountdownWords(400) == L"0:01" &&
+                  AutoRestartCountdownWords(0) == L"0:00" && AutoRestartCountdownWords(-5) == L"0:00" && AutoRestartCountdownWords(3723000) == L"1:02:03",
+              "countdown: m:ss, rounded up, h:mm:ss past an hour");
+        CHECK(AutoRestartBadgeLine(1000 + 266000, 1000, 2, L"Overloaded (529)") == L"\x27F3 restarts by itself in 4:26 \x00B7 try 2 \x00B7 Overloaded (529)",
+              "badge: the countdown, the try and the error");
+        CHECK(AutoRestartBadgeLine(1000, 1000, 0, L"") == L"\x27F3 restarting now \x00B7 try 1", "badge: once the time has come, \"restarting now\"; try 0 reads 1");
+        CHECK(AutoRestartHoldLine(L"you are typing in its input box", 3, L"Overloaded (529)") ==
+                  L"\x23F8 restart waits: you are typing in its input box \x00B7 try 3 \x00B7 Overloaded (529)",
+              "badge: a held restart says why");
+        CHECK(AutoRestartGiveUpToastText(26, L"Overloaded (529)") == L"Stopped restarting by itself after 26 tries: Overloaded (529). It waits for you." &&
+                  AutoRestartGiveUpToastText(1, L"x") == L"Stopped restarting by itself after 1 try: x. It waits for you." &&
+                  AutoRestartGiveUpToastText(0, L"") == L"Could not restart by itself: an API error. It waits for you.",
+              "toast: the give-up line, its count, singular, and the never-restarted case");
     }
 }
 
@@ -1842,4 +2020,6 @@ void TestConnectionLostRestart()
     TestConnectionLostOutcome();
     TestConnectionLostRunnerGiveBack();
     TestConnectionLostLedger();
+    TestErrorToastThrottle();
+    TestAutoRestartWords();
 }

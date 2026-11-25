@@ -56,6 +56,7 @@
 #include "AgentMaster/ProfileBootstrap.h" // Profiles:: profile-aware state paths (engine)
 #include "AgentMaster/Scheduler.h" // GlobalPaused — seed a new tab badge with the process-wide pause state (_AttachClaudeOverlay, DELIVERY.md §17.3)
 #include "AgentMaster/SessionRegistry.h"
+#include "AgentMaster/ConnectionLostRestart.h" // ErrorToastTypeKey, SharedErrorToastThrottle — one Error toast per error type per 5 minutes (2026-11-25)
 #include "AgentMaster/SessionScanner.h" // PresenceIsWorking + the toast HOLD gates (ShouldHoldCompletionToast / DecideHeldToast / ShouldSuppressDuplicateToast) — System notifications
 #include "AgentMaster/SessionStore.h" // IsSessionFavorite (the FAVORITE crown on a managed tab's status dot)
 #include "AgentMaster/SidePanelPins.h" // SidePanelPinAfterRehome / IsSidePanelPinStamp — a pinned side panel card stays pinned when its tab switches conversation (SIDE_PANEL.md §2j)
@@ -4433,6 +4434,28 @@ namespace winrt::TerminalApp::implementation
                                               L" suppressed (last toast " + std::to_wstring((now - lastIt->second) / 1000) + L"s ago)\n");
             return;
         }
+        // 2026-11-25 (the user's "only one toast of the same error type can be created in 5m (others are no-op if was within recent
+        // 5m)"; ConnectionLostRestart.h ErrorToastThrottle): an Error toast passes the APP-WIDE throttle by error type — the row's
+        // HTTP status, else its first line with the digits folded — so an outage that stops a whole fleet on "API Error:
+        // Overloaded" toasts once, not once per session. Checked last, right before the toast shows: a toast the switches above
+        // would not show must not spend the type's five minutes. The automatic restart's give-up toast passes the same throttle.
+        if (state == SessionState::Error && _sessionRegistry)
+        {
+            std::wstring errorText;
+            int errorStatus = 0;
+            if (const auto errInfo = _sessionRegistry->GetWithoutQueue(sessionId))
+            {
+                errorText = errInfo->errorMessage;
+                errorStatus = errInfo->errorStatus;
+            }
+            const std::wstring typeKey = ::Agentmaster::ErrorToastTypeKey(errorText, errorStatus);
+            if (!::Agentmaster::SharedErrorToastThrottle().Allow(typeKey, now))
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify-throttle] " + ::Agentmaster::ShortId(sessionId) + L" running -> " + TtStateLabel(state) +
+                                                                L" not shown: a toast of the same error type (" + typeKey + L") showed within the last 5 min\n");
+                return;
+            }
+        }
 
         // Line 1: the session title (ONE value, Rule #11) — read fresh from the registry, falling back
         // to the tab's text (an unbound rename edge), then a generic label (a title is never empty in
@@ -6153,6 +6176,22 @@ namespace winrt::TerminalApp::implementation
                     self->_ShowTranscriptOverlayForSession(sessionId, L"tab badge");
                 }
             });
+            // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart"; the user's pick of 2026-11-25, "Tab badge
+            // countdown"): the restart row's ⟳ Restart now / ✕ Stop act on THIS window's track for the session (the window hosting
+            // the tab plans its restart), the same entry points Telegram's 🔁 / ✋ reach through the session-action fan-out.
+            overlay->SetAutoRestartHandlers(
+                [weakThis, sessionId]() {
+                    if (auto self = weakThis.get())
+                    {
+                        ::Agentmaster::LogNav(L"auto-restart-now (tab badge) " + ::Agentmaster::ShortId(sessionId) + L" -> " + self->_AutoRestartNow(sessionId));
+                    }
+                },
+                [weakThis, sessionId]() {
+                    if (auto self = weakThis.get())
+                    {
+                        ::Agentmaster::LogNav(L"auto-restart-stop (tab badge) " + ::Agentmaster::ShortId(sessionId) + L" -> " + self->_AutoRestartStop(sessionId));
+                    }
+                });
         }
         if (const auto impl = winrt::get_self<implementation::TerminalPaneContent>(termContent))
         {
@@ -10395,7 +10434,7 @@ namespace winrt::TerminalApp::implementation
     // resolve still reads as "after arming" and hands the session off. Placeholder-free drafts (the
     // common case) never leave the UI thread: the arm completes synchronously inside the launch.
     //
-    // The two lanes (DraftFillOrigin):
+    // The three lanes (DraftFillOrigin):
     //   * Resume (§10) — STRICT resolve (an unresolved placeholder refuses: after a restart the journal
     //     is gone, so it is most likely a real paste whose content the fill would lose), ONE fill of
     //     the expanded text (the historical, proven recipe). The memory is already on the record.
@@ -10405,6 +10444,10 @@ namespace winrt::TerminalApp::implementation
     //     the memory persists — a fork never visited before an app restart re-arms through §10 on
     //     reopen), JOURNAL each block under the fork (its box will show claude's own placeholders for
     //     them, which a later copy / fork-of-the-fork must resolve), and arm the PIECEWISE plan.
+    //   * AutoRestart (HOOKS.md "Keep healing until it works") — the automatic restart's carry: LIVE
+    //     resolve (a capture of this run's box against this run's journal, as a fork's), ONE fill of the
+    //     expanded text (Resume's recipe). The restart already put the memory back on the record and in
+    //     the store; the pump types it once the continued turn came to rest (TerminalPage.h, the enum).
     winrt::fire_and_forget TerminalPage::_ArmDraftRestore(std::wstring sessionId, std::wstring draft, std::vector<::Agentmaster::PasteJournalEntry> journal, DraftFillOrigin origin, std::wstring sourceId)
     {
         // Terminate-net (the _ResolvePendingPasteRefsFor idiom): the whole body is inside the try.
@@ -10413,6 +10456,7 @@ namespace winrt::TerminalApp::implementation
         {
             const int64_t armedUnixMs = TtNowMs();
             const bool isFork = origin == DraftFillOrigin::Fork;
+            const bool isAutoRestart = origin == DraftFillOrigin::AutoRestart;
             const auto sid8 = ::Agentmaster::ShortId(sessionId);
             ::Agentmaster::DraftCarryPlan plan;
             if (::Agentmaster::FindDraftPlaceholders(draft).empty())
@@ -10424,7 +10468,10 @@ namespace winrt::TerminalApp::implementation
             else
             {
                 co_await winrt::resume_background();
-                plan = ::Agentmaster::ResolvePendingDraftCarry(draft, journal, /*unresolvedMidLineIsLiteral*/ isFork);
+                // The automatic restart's carry is a LIVE capture like a fork's (this run's box, this run's paste journal, which
+                // holds every paste the session was given): an unresolved MID-LINE placeholder there is a typed quote, kept as
+                // text. Only a restore across an app restart is strict (its journal is gone).
+                plan = ::Agentmaster::ResolvePendingDraftCarry(draft, journal, /*unresolvedMidLineIsLiteral*/ isFork || isAutoRestart);
                 co_await wil::resume_foreground(Dispatcher());
                 if (!plan.complete)
                 {
@@ -10464,9 +10511,17 @@ namespace winrt::TerminalApp::implementation
 
             if (!isFork)
             {
-                _pendingDraftRestores[sessionId] = PendingDraftRestore{ std::move(expanded), armedUnixMs, 0, 0, 0 };
+                PendingDraftRestore entry{ std::move(expanded), armedUnixMs, 0, 0, 0 };
+                // Resume or AutoRestart: the same single strict fill of the expanded text; the pump's wait differs (the
+                // DraftFillOrigin comment in TerminalPage.h). Assigning replaces an older entry of the session — a second
+                // automatic restart re-arms with what its capture read.
+                entry.origin = origin;
+                _pendingDraftRestores[sessionId] = std::move(entry);
                 const auto& armed = _pendingDraftRestores[sessionId];
-                ::Agentmaster::AppendStateLog(L"hooks.log", L"[draft-restore] " + sid8 + L" armed: remembered unsent draft will be typed back once the tab starts (chars=" + std::to_wstring(armed.draftText.size()) + (expandedCount ? (L", " + std::to_wstring(expandedCount) + L" paste placeholder(s) expanded") : std::wstring{}) + L")\n");
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[draft-restore] " + sid8 +
+                                                                (isAutoRestart ? L" armed: the unsent draft the automatic restart carried will be typed back once the continued turn comes to rest (chars=" :
+                                                                                 L" armed: remembered unsent draft will be typed back once the tab starts (chars=") +
+                                                                std::to_wstring(armed.draftText.size()) + (expandedCount ? (L", " + std::to_wstring(expandedCount) + L" paste placeholder(s) expanded") : std::wstring{}) + L")\n");
                 co_return;
             }
 
@@ -10681,6 +10736,7 @@ namespace winrt::TerminalApp::implementation
                 continue;
             }
             const bool isFork = entry.origin == DraftFillOrigin::Fork;
+            const bool isAutoRestart = entry.origin == DraftFillOrigin::AutoRestart;
             const auto s = _sessionRegistry->Get(id);
             if (!s || !s->live || s->kind != ::Agentmaster::AgentKind::Claude)
             {
@@ -10692,7 +10748,9 @@ namespace winrt::TerminalApp::implementation
                 it = _pendingDraftRestores.erase(it);
                 continue;
             }
-            if (!(isFork ? _appSettings.carryDraftOnFork : _appSettings.restoreDraftOnResume))
+            // The automatic restart's carry answers to no switch (the user's "Always, safely", 2026-11-25): the restart was not
+            // the user's doing, and the draft it took out of the box must come back whatever the reopen setting says.
+            if (!isAutoRestart && !(isFork ? _appSettings.carryDraftOnFork : _appSettings.restoreDraftOnResume))
             {
                 ::Agentmaster::AppendStateLog(L"hooks.log", isFork ? (L"[draft-fork] " + ::Agentmaster::ShortId(id) + L" copy disabled in settings while waiting - dropped (the seeded memory stays display-only)\n") :
                                                                      (L"[draft-restore] " + ::Agentmaster::ShortId(id) + L" re-fill disabled in settings while waiting - dropped (memory stays display-only)\n"));
@@ -10722,6 +10780,36 @@ namespace winrt::TerminalApp::implementation
                 ++it;
                 continue;
             }
+            if (isAutoRestart)
+            {
+                // THE AUTOMATIC RESTART'S WAIT (HOOKS.md "Keep healing until it works"; the DraftFillOrigin comment in
+                // TerminalPage.h), in place of the hands-off latch below, which would read the continuation the restart itself
+                // started as "someone drives the session" and drop the draft for good:
+                //  * while the restart's outcome is watched (Restarted) or its transcript read runs (Judging) — until the new
+                //    claude has drawn, the pane still shows the OLD screen, whose box holds the very draft being carried, and a
+                //    read then would take it for the user's own text ("the live draft wins") and drop the carry;
+                //  * while the session works — the continued turn (Running) or an approval dialog: a fill typed into a running
+                //    turn sits under claude's work, and an Enter there would queue it as a message;
+                //  * while a delivery or a draft swap owns the box (a prompt the runner sends after the heal swaps around it).
+                // The settle and the 10-minute cap restart at every such tick, so they count only the time at rest: a long
+                // continuation never reads as a wedged box. A tick that finds the session working after the fill went in marks
+                // the entry, so an empty box at rest is never typed into a second time (ranAfterInject).
+                const auto track = _connectionLostRestarts.find(id);
+                const bool watched = track != _connectionLostRestarts.end() &&
+                                     (track->second.phase == ConnectionLostRestartPhase::Restarted || track->second.phase == ConnectionLostRestartPhase::Judging);
+                const bool working = s->state == ::Agentmaster::SessionState::Running || s->state == ::Agentmaster::SessionState::NeedsApproval;
+                const bool boxOwned = _sessionRegistry->DeliveryGateHeld(id) || _draftSwapsInFlight.count(id) != 0;
+                if (watched || working || boxOwned)
+                {
+                    if (entry.injectedAtMs != 0 && (working || boxOwned))
+                    {
+                        entry.ranAfterInject = true;
+                    }
+                    entry.startedSeenMs = now;
+                    ++it;
+                    continue;
+                }
+            }
             if (entry.startedSeenMs == 0)
             {
                 entry.startedSeenMs = now; // first tick with the session started — begin the settle
@@ -10748,7 +10836,10 @@ namespace winrt::TerminalApp::implementation
             // live box actually holds text).
             // (A FORK is the latch's easy case: a fresh record — no prompt stamp — whose own transcript
             // does not exist until its first turn, so nothing but a real submit after the fork trips it.)
-            if (::Agentmaster::RestoredDraftSessionTakenOver(s->state, s->turns.lastPromptUnixMs, s->convLastActivityUnixMs, entry.armedUnixMs))
+            // (The AUTOMATIC RESTART's carry never takes this latch: its restart always starts a turn, so the
+            // latch would always trip. Its own wait above stands in for it, and "the live draft wins" below
+            // still gives the user's own text the box.)
+            if (!isAutoRestart && ::Agentmaster::RestoredDraftSessionTakenOver(s->state, s->turns.lastPromptUnixMs, s->convLastActivityUnixMs, entry.armedUnixMs))
             {
                 ::Agentmaster::AppendStateLog(L"hooks.log", isFork ? (L"[draft-fork] " + ::Agentmaster::ShortId(id) + (entry.injectedAtMs == 0 ? L" fork in use before the copy" : L" fork took over before verification") + L" (a prompt ran since the fork) - hands off, memory left to revalidation\n") :
                                                                      (L"[draft-restore] " + ::Agentmaster::ShortId(id) + (entry.injectedAtMs == 0 ? L" session in use before the re-fill" : L" session took over before verification") + L" (a prompt ran since the resume) - hands off, memory left to revalidation\n"));
@@ -10886,6 +10977,15 @@ namespace winrt::TerminalApp::implementation
                     // content. Never re-fill onto it; leave the memory to the scan's honest
                     // revalidation (which will record whatever the box actually holds).
                     ::Agentmaster::AppendStateLog(L"hooks.log", L"[draft-restore] " + ::Agentmaster::ShortId(id) + L" box holds text that does not verify as the remembered draft (chars=" + std::to_wstring(draft.size()) + L") - giving up, memory left to revalidation\n");
+                    it = _pendingDraftRestores.erase(it);
+                    continue;
+                }
+                if (isAutoRestart && entry.ranAfterInject)
+                {
+                    // The automatic restart's carry: a turn ran (or a delivery / draft swap owned the box) after the fill went
+                    // in, so an empty box now means the text was taken — sent, or cleared by the user — not eaten by a
+                    // starting TUI. Typing it again could put a message the session already received back in its box.
+                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[draft-restore] " + ::Agentmaster::ShortId(id) + L" the box is empty after a turn ran over the carried draft (it was sent, or cleared) - not typed again\n");
                     it = _pendingDraftRestores.erase(it);
                     continue;
                 }

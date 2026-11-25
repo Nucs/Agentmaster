@@ -9357,6 +9357,59 @@ the key anyway (it picks that option)." The topic's `/help` names both keys.
 6. A held tab (§21.60's check 1): ⏎ Enter → the hold toast; the tab keeps waiting (no `tab start released: enter` line).
 7. `/enter` on an open dialog: its line names ⏎ Enter; ⏎ Enter then picks the option.
 
+### 21.62 🔁 Restart now and ✋ Stop on the card: the automatic restart's plan (2026-11-25; NOT BUILT — the next build must purge: `MessagingModels.h`'s `CardButtonFacts` gained a member, `SessionModels.h`'s `SessionInfo` and `TerminalPage.h` changed)
+
+> The user's report (2026-11-25): "bd8f5806-dd80-4d2e-8cf4-2354aaf81699 ● API Error: Overloaded — This session got stuck at
+> this error but did not self recover, suggest design (use ask html questions) that will self heal from this error by
+> restarting". The session had been restarted by itself and healed, but nothing said a restart was coming. Their picks for where
+> a waiting restart shows: "Tab badge countdown" (TAB_OVERLAY.md §13l), "Telegram card" (this section), "Toast only at give-up"
+> (NOTIFICATIONS.md §10). The restart itself: HOOKS.md *Connection lost mid-response — the automatic restart*, its *Keep healing
+> until it works*.
+
+**What the user sees.** While the hosting window plans an automatic restart of a session in Error (the record's transient
+`autoRestartDueUnixMs` / `autoRestartHold`, published by `_PublishAutoRestartPlan`; `SessionHasAutoRestartPlan`):
+- **the card's text**, under its `⚠ <error>` line (`CardAutoRestartLine`): `🔁 Restarts by itself at 07:00 · try 2 · until
+  12:54` (the restart's due time and the series' 6-hour end) while it waits for its time, or `⏸ The automatic restart waits: you
+  are typing in its input box · try 2` while a hold keeps it. The line "🔄 Restart Session restarts it …" is left out;
+- **Main's keyboard**: the cog row, then `[🔁 Restart now] [✋ Stop]` on a row of their own, in place of 🔄 Restart Session
+  (`BuildCardButtonRows`, `CardButtonFacts::autoRestartPlanned`). ⚙️ Session's page is unchanged.
+
+Once the plan ends (the restart ran, it healed, the user stopped it, it gave up) the card goes back to 🔄 Restart Session.
+
+**A clock time, never a countdown.** The card is compared and edited by its text, and a countdown would edit every waiting
+card of the chat every second (the 2026-10-16 flood `TgClockText` exists for). The plan changes once per step, so the card is
+edited once per step.
+
+**A tap.** `c:arnow:<id>` / `c:arstop:<id>` (`kCardVerbAutoRestartNow` / `kCardVerbAutoRestartStop`; 44 and 45 bytes of
+Telegram's 64). They are stable data like every card verb: a stale button acts on the CURRENT plan.
+1. The service answers alone for a closed session ("This session is closed. …") and for a record with no plan any more ("Nothing
+   to do: no automatic restart is planned for it now.").
+2. Otherwise it asks the hosting window (`_autoRestartFromCard`, Messaging.Inbound.cpp). The request goes through the
+   session-action fan-out (`kAutoRestartNowAction` / `kAutoRestartStopAction`) to `_RemoteSessionAction`, which calls
+   `_AutoRestartNow` / `_AutoRestartStop`: the tab badge's own entry points.
+3. The window's `AutoRestartControlResultWord` becomes the toast (`AutoRestartControlToast`):
+   - 🔁 Restart now: "🔁 Restarting it now, uninterrupted - the card shows how it goes." It skips the rest of the wait. A hold
+     still holds the restart: "⏸ Not yet: something at the PC holds the restart (the card says what). It runs once that passes."
+   - ✋ Stop: "✋ Stopped: the automatic restart leaves this error to you." Nothing restarts, and the PC shows no toast.
+   - No window answered: "⚠ The PC did not answer - try again in a moment."
+
+After a Restarting or Stopped answer the tap stays busy until the card's edit is in (`_awaitCardChange`).
+
+Logs:
+- `[nav] remote telegram auto-restart-now (card) <sid8> -> asked the hosting window`, then `-> restarting`;
+- hooks.log's `[auto-restart] <sid8> Telegram's Restart now -> restarting` (or `Stop -> stopped`).
+
+**Tests.** `TestAutoRestartTelegram` (`tests_messaging_card.cpp`) covers:
+- the plan (a due time, a hold, nothing, out of Error, closed);
+- the line (the card's clock text, unchanged a second later, a hold's reason, HTML escaping);
+- the card (the line under the error, no 🔄 Restart Session line);
+- the callback data's bytes;
+- Main's rows (the cog row, then 🔁 · ✋; the picture's row too; 🔄 Restart Session without a plan);
+- the Session page unchanged;
+- the actions' names, the words' round trip and the toasts.
+
+**Check after the build:** flows/06 INT-12 phase 8, its Telegram bullet.
+
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 
 > The user's questions (2026-10-17, session 0b1f8635): "Lets discover how can we make forums/groups to: Can you make groups

@@ -1352,6 +1352,51 @@ delivery + pump are WinRT (verified live on the next deploy).
 - **Explorer-tree row** + the per-tab overlay HUD could carry the same pulse (the board + tab cover the
   primary surfaces).
 
+## 11a. The AUTOMATIC RESTART's carry — the draft survives a restart nobody asked for (2026-11-25, NOT BUILT)
+
+**Why.** A session that dies on an API error the restart heals is restarted by Agentmaster itself (HOOKS.md
+*Connection lost mid-response — the automatic restart*, its *Keep healing until it works*). Until 2026-11-25 an
+unsent draft in its box HELD that restart, with no end: session `3c9c2455` sat at "API Error: Overloaded" behind a
+draft (`TODO: release`) the user never came back to. The user's pick: "Carry the draft — Always, safely".
+
+**How.** `_RestartAfterConnectionLost` reads the box LIVE right before the restart (`_CaptureDraftForAutoRestart`:
+the deep probe, 1,000 rows; a readable empty box carries nothing, an unreadable one falls back to the scan's
+remembered draft; the session's paste journal travels with it). The restart seam's one eager clear (§10) then
+empties the record and the store; the carry puts the draft back on both at once (`SetPendingInput`,
+`_PersistSessionDraft`: the 3 dots stay, and an app that dies before the type-back still holds it) and arms the
+pump with a third origin, **`DraftFillOrigin::AutoRestart`**: a LIVE resolve like §11's (this run's journal holds
+every paste the session was given, so an unresolved mid-line placeholder is a typed quote) and ONE fill of the
+expanded text like §10's, never submitted, verified by reading the box back.
+
+**Its wait replaces the hands-off latch.** §10's latch (`RestoredDraftSessionTakenOver`) hands off for good on a
+turn in flight or on transcript activity after the arm — and the automatic restart always starts a turn (the
+continuation it restarts the session for), so the latch would drop every carry. The AutoRestart lane waits
+instead:
+- while the restart's outcome is watched (`ConnectionLostRestartPhase::Restarted`, or its transcript read
+  `Judging`): until the new claude draws, the pane still shows the OLD screen (`HardResetWithoutErase`), whose box
+  holds the very draft being carried — a read then would take it for the user's own text and drop the carry;
+- while the session works (Running, an approval dialog);
+- while a delivery or a draft swap owns the box.
+Its settle (1.5 s) and its 10-minute cap restart at every such tick, so they count only the time at rest. Once
+the continued turn rests, the box gets the draft (a box holding text already — the user typed during the
+continuation — keeps the user's text, as in §10). A tick that finds the session working after the fill marks the
+entry (`ranAfterInject`): an empty box at rest then means the text was sent or cleared, and it is never typed
+again. `restoreDraftOnResume` does not gate it (the user's "Always").
+
+**With the restart's series.** While the entry is armed, the scan holds the memory (§10's rule) and the restart
+gate counts the box as owned ("a delivery, a draft fill or the fork stop watch owns the input box"): a
+continuation that dies on the API again first gets the draft typed into its box at the error (an Error is at
+rest), and the series' next restart captures it from there.
+
+**Logs.** `[nav] auto-restart-begin <sid8> (…; carrying an unsent draft of N chars)`, `[auto-restart] <sid8> carries
+the unsent draft across the restart (read from the live box | the remembered draft, chars=N, journal=N paste(s))`,
+`[draft-restore] <sid8> armed: the unsent draft the automatic restart carried will be typed back once the continued
+turn comes to rest (chars=N)`, then §10's `typed back … - NOT submitted, verifying` / `RESTORED + VERIFIED`, or
+`the box is empty after a turn ran over the carried draft (it was sent, or cleared) - not typed again`.
+
+**Coverage.** The capture, the wait and the pump are WinRT (not in the engine harness); flows/06 INT-12 phases 3
+and 8 check them live.
+
 ## 12. Claude Code's FULLSCREEN renderer — the alt buffer is Claude's OWN screen (fixed 2026-09-26)
 
 ### What broke

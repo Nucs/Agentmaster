@@ -257,6 +257,16 @@ namespace winrt::TerminalApp::implementation
         // both items are simply inert. Set by _AttachClaudeOverlay and the side panel's summary host.
         void SetShowTranscriptHandler(std::function<void()> handler);
 
+        // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart"; the user's pick of 2026-11-25, "Tab
+        // badge countdown"): the restart row's two buttons. While the hosting window plans an automatic restart of this session
+        // (SessionInfo::autoRestartDueUnixMs / autoRestartHold), the badge shows "⟳ restarts by itself in 4:26 · try 2 ·
+        // Overloaded (529)" (or why it is held) with ⟳ Restart now and ✕ Stop auto-restart; the plan lives in the PAGE's track
+        // (TerminalPage::_AutoRestartNow / _AutoRestartStop), so the page wires both. Unwired => the buttons are inert. Set by
+        // _AttachClaudeOverlay. Call on the UI thread.
+        //   restartNow — run the planned restart now (the wait skipped; a hold still holds).
+        //   stop       — stop the automatic restart for this error (the error is the user's; no toast).
+        void SetAutoRestartHandlers(std::function<void()> restartNow, std::function<void()> stop);
+
         // Agentmaster (SUMMARY_JUMP.md): highlight the summary row for the message we just jumped to —
         // via the ▸ button OR alt+up / alt+down nav (the page passes the landed 0-based message index). A
         // translucent band behind the row; it persists across panel re-renders and moves to the new
@@ -317,6 +327,18 @@ namespace winrt::TerminalApp::implementation
         // only costs the cue's self-clear and is logged).
         //   remainingMs — the settle time left for the next prompt (StateSettleRemainingMs), or 0.
         void _ArmSettleRefresh(int64_t remainingMs);
+        // Agentmaster (the automatic restart's row, 2026-11-25): build the row's two buttons once, for a LINKED session (Initialize),
+        // with weak-captured handlers that call the page's wired ones. Never throws past a logged catch (a failure only loses
+        // the buttons; the row's text still shows the plan).
+        void _BuildRestartRow();
+        // Show, update or hide the restart row from the session's published plan (_Refresh-driven): visible while the session is
+        // in Error with a due time or a hold; its countdown ticks once a second (_restartTimer) only while it waits for a time.
+        //   s — the session's record.
+        // Never throws past a logged catch.
+        void _RefreshRestartRow(const ::Agentmaster::SessionInfo& s);
+        // Write the row's text for NOW from the stored plan (the countdown's tick, and _RefreshRestartRow). Never throws past a
+        // logged catch.
+        void _UpdateRestartText();
         void _CopyField(int which); // row 3 copy menu: 0=Session Id 1=Copy Path 2=Copy Branch 3=Claude CLI 4=Codex CLI 5=Transcript 6=Summary (full textual box)
         void _BuildSummaryPanel(); // build the summary panel element (the 2nd slot), collapsed
         void _SetSummaryContent(const std::wstring& text); // fill the panel StackPanel: text runs -> TextBlocks (wrapping; the "* item" file/skill lists NoWrap + clipped), separator sentinels -> full-width Border rules, each numbered conversation line -> a row matched IN ORDER to _summaryPromptRows (▸ jump button when its headIndex >= 0), each session-separator line -> the clickable id rule matched in order to _summarySeparatorRows
@@ -487,6 +509,18 @@ namespace winrt::TerminalApp::implementation
         std::function<std::wstring()> _onReadLiveDraft; // copy menu "Copy Current Prompt" -> page (read this session's input box out of the live buffer; "" when unreadable — the remembered draft then wins)
         std::function<void()> _onClearDraft; // MAIL button (plain click) -> page (_ClearLiveDraftForSession: remove the draft from the input box after queueing — a move; Shift+Click skips this)
         std::function<void()> _onShowTranscript; // copy menu "Transcript ▸ Show" + summary panel "Show Transcript" -> page (_ShowTranscriptOverlayForSession: the window-level transcript reading view)
+        // Agentmaster (the automatic restart's row, 2026-11-25 — the user's "Tab badge countdown"):
+        winrt::Windows::UI::Xaml::Controls::StackPanel _restartRow{ nullptr }; // the row: its text, then (a linked session) ⟳ Restart now · ✕ Stop; collapsed without a plan
+        winrt::Windows::UI::Xaml::Controls::TextBlock _restartText{ nullptr }; // "⟳ restarts by itself in 4:26 · try 2 · Overloaded (529)" / "⏸ restart waits: …"
+        winrt::Windows::UI::Xaml::Controls::Button _restartNowBtn{ nullptr }; // ⟳ Restart now -> _onAutoRestartNow (built by _BuildRestartRow)
+        winrt::Windows::UI::Xaml::Controls::Button _restartStopBtn{ nullptr }; // ✕ Stop auto-restart -> _onAutoRestartStop
+        winrt::Windows::UI::Xaml::DispatcherTimer _restartTimer{ nullptr }; // the 1-s countdown, running ONLY while the row waits for a time (one tab at a time in practice); its Tick holds this overlay weakly and stops itself once the overlay is gone
+        int64_t _restartDueUnixMs{ 0 }; // the published due time the countdown counts to (0 = none)
+        int _restartTry{ 0 }; // the restart's number in its series
+        std::wstring _restartHold; // why it is held ("" = waits for its time)
+        std::wstring _restartLabel; // AutoRestartErrorLabel of the error ("Overloaded (529)")
+        std::function<void()> _onAutoRestartNow; // ⟳ Restart now -> page (TerminalPage::_AutoRestartNow)
+        std::function<void()> _onAutoRestartStop; // ✕ Stop auto-restart -> page (TerminalPage::_AutoRestartStop)
         // The jump buttons of the currently-rendered panel, paired with their prompt's index in _summaryUserMsgs
         // (a row's headIndex), so _RefreshJumpEligibility can dim the ones whose prompt no longer resolves.
         // Rebuilt each _SetSummaryContent.

@@ -620,3 +620,32 @@ live|remembered chars=N`.
   registered on. Use `sender`, or a weak reference (`winrt::make_weak`). The same rule fixed the "Specify a
   model" prompt's Fetch button (`AgentModelPrompt.h`) and the Commands tab's successor-model combos
   (`AgentManagerContent::_WireSuccessorModelCombo`).
+
+### 13l. The automatic restart's row — a countdown with ⟳ Restart now and ✕ Stop (2026-11-25, NOT BUILT)
+
+- **Why:** production session `bd8f5806` stopped on "API Error: Overloaded"; the automatic restart (HOOKS.md
+  *Connection lost mid-response — the automatic restart*) waited a minute, then five, and healed it, while nothing
+  on screen said a restart was coming: the user opened the tab, saw only the error and reported "This session got
+  stuck at this error but did not self recover". The user's pick that day: "Tab badge countdown".
+- **What it shows:** a rose row (`_restartRow`) under the badge's second line, at rest as well as on hover, for a
+  LINKED session in Error whose hosting window plans an automatic restart (the record's transient
+  `autoRestartDueUnixMs` / `autoRestartHold`, published by `_PublishAutoRestartPlan`):
+  - `⟳ restarts by itself in 4:26 · try 2 · Overloaded (529)` while it waits for its time — a countdown,
+    `m:ss` (`h:mm:ss` past an hour), from `AutoRestartBadgeLine`;
+  - `⟳ restarting now · try 2` once its time has come (the transcript read, the restart);
+  - `⏸ restart waits: you are typing in its input box · try 2 · Overloaded (529)` while a hold keeps it
+    (`AutoRestartHoldLine`; no countdown);
+  - nothing once the plan ends (the restart ran, it healed, the user stopped it, it gave up).
+  The text's tooltip names the series (30 s, 1, 2, 4, 8, then every 10 minutes, for 6 hours; one toast if it gives up;
+  the unsent draft typed back).
+- **Its buttons** (built once, `_BuildRestartRow`, only for a linked session; text buttons in the badge's style,
+  never tab stops): **⟳ Restart now** (`am.badge.<key8>.restartnow`) runs the planned restart now, skipping the rest
+  of its wait — a hold still holds it; **✕ Stop** (`am.badge.<key8>.restartstop`) leaves this error to the user: no
+  restart, no toast, the series forgotten (the next error starts a new one). Both go through
+  `SetAutoRestartHandlers` to the hosting page's `_AutoRestartNow` / `_AutoRestartStop` (the same entry points as
+  Telegram's 🔁 / ✋, MESSAGING.md §21.62), with a `[nav] auto-restart-now (tab badge) <sid8> -> <answer>` line.
+- **Cost:** one `DispatcherTimer` per badge, ticking once a second ONLY while its row counts down (never a
+  storyboard: the gotcha "a running storyboard walks the whole tree"), stopped when the plan ends; its Tick reaches
+  the overlay through a weak reference and stops itself when the overlay is gone, so no destructor touches it. The
+  text is written only when it changes (`_UpdateRestartText`). The row costs nothing on the ~700 other tabs: it is
+  collapsed, and `_RefreshRestartRow` reads four fields of the record each repaint.

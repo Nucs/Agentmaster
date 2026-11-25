@@ -576,6 +576,36 @@ TerminalPage (UI thread): _PublishAgentUnreadSessions — after every change of 
   the cog switch OFF unframes every window; a new flash-ring color recolors the frame; at 150% scaling the log shows
   a new box; no `rejected` line after the first DWM request.
 
+## 10. The automatic restart's toast, and one Error toast per error type per 5 minutes (2026-11-25, NOT BUILT)
+
+**Why.** On 2026-11-25 production session `bd8f5806` stopped on "API Error: Overloaded". Its automatic restart (HOOKS.md
+*Connection lost mid-response — the automatic restart*) healed it on the second try, but the held Running → Error toast was
+shown after the first try failed, as if the session were stuck. The user's picks: "Toast only at give-up" — "BUT only one toast
+of the same error type can be created in 5m (others are no-op if was within recent 5m)".
+
+**The give-up toast.** While a session's automatic restart may still heal it, its Running → Error toast is HELD — while the
+restart waits for its step, while something holds it, while the transcript is read, and through the 2-minute watch after a
+restart. A heal drops the held toast. A continuation that fails again also drops it (the series' next try follows). The ONE toast
+comes when the series gives up (`_AutoRestartGiveUp`: 6 hours after the series' first error, or a restart the transcript gate or
+the restart seam refused):
+- line 1, the session title;
+- line 2, `Stopped restarting by itself after N tries: Overloaded (529). It waits for you.`, or `Could not restart by itself:
+  …` when no restart was made (`AutoRestartGiveUpToastText`).
+
+It goes through every switch a completion toast does: the master switch, the cog's Error switch, the focused-tab skip and
+the sound setting. It replaces the held toast, so there are never two. The user's own ✕ Stop (the badge) or ✋ Stop (Telegram)
+shows no toast: they know. A decline (the switch off, an adopted tab, a stop intent) releases the classic held toast, as
+before.
+
+**The throttle** (`ErrorToastThrottle`, one per process: `SharedErrorToastThrottle()`; `ConnectionLostRestart.h`). At most
+ONE Error toast per error TYPE per 5 minutes, across every window (`kErrorToastThrottleMs`). An outage that ends a whole
+fleet's series at once toasts once, not once per session. The type is `ErrorToastTypeKey`: `http <status>` when the error has a
+status, else the message's first line with its digits folded (so "retry in 12 s" and "retry in 40 s" are one type). It applies
+to the give-up toast and to every completion toast that lands in Error (`_FireAgentCompletionToast`). A suppressed toast is a
+no-op, logged `[notify-throttle] <sid8> give-up toast not shown: a toast of the same error type (http 529) showed within the
+last 5 min` or `[notify-throttle] <sid8> running -> error not shown: …`. Toasts of other states are never throttled. Tests:
+`TestErrorToastThrottle` (`tests_rewind.cpp`).
+
 ## Follow-ups (non-blocking)
 
 - ~~Toast COM activator~~ — **shipped** (§4a): it was the fix for the stray-window-on-click bug, and it

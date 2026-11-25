@@ -311,6 +311,14 @@ namespace Agentmaster
                 {
                     out.compactPostTokens = 0;
                 }
+                // Agentmaster (HOOKS.md, the automatic restart's 2026-11-25 KEEP HEALING design): a REAL reply — usage, not an
+                // API-error row, not the "<synthetic>" pseudo-model (the error rows and the resume placeholder carry it) —
+                // carries its own timestamp, the fold's SessionInfo::lastRealReplyUnixMs ("the API answered"). Only for such
+                // lines: the parse is per line, and every other assistant line has no use for it.
+                if (ev.tokens > 0 && !ev.apiError && ev.model != L"<synthetic>")
+                {
+                    ev.lineTsMs = ParseTranscriptTimestamp(obj.StrAt(L"timestamp"));
+                }
                 out.events.push_back(std::move(ev));
             }
             else if (type == L"user")
@@ -2127,6 +2135,21 @@ namespace Agentmaster
                     st.currentModel = ev.model;
                     const std::wstring mdl = ev.model;
                     _registry->Update(s.id, [&mdl](SessionInfo& ss) { ss.currentModel = mdl; });
+                }
+                // Agentmaster (HOOKS.md, the automatic restart's 2026-11-25 KEEP HEALING design): the newest REAL reply's own
+                // time (the parser stamps lineTsMs only on such lines). QUIET, like the per-line mirrors above: the restart's
+                // watch reads it on its own clock (every registry change and liveness tick), so it needs no notify of its own,
+                // and a streaming turn must not raise one per line. Grows only — an older line replayed later never lowers it.
+                if (ev.lineTsMs > st.lastRealReplyUnixMs)
+                {
+                    st.lastRealReplyUnixMs = ev.lineTsMs;
+                    const int64_t replyMs = ev.lineTsMs;
+                    _registry->UpdateQuiet(s.id, [replyMs](SessionInfo& ss) {
+                        if (replyMs > ss.lastRealReplyUnixMs)
+                        {
+                            ss.lastRealReplyUnixMs = replyMs;
+                        }
+                    });
                 }
                 // COMMANDS.md feeds: this message's file-writing tool_use paths (the markdown
                 // await's match signal) and — when its stop_reason is TERMINAL — a turn boundary

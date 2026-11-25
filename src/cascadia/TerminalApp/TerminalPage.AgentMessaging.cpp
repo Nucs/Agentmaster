@@ -118,6 +118,15 @@ namespace winrt::TerminalApp::implementation
                 }
                 answer = std::wstring{ ::Agentmaster::Msg::MenuAnswerResultWord(result) };
             }
+            else if (action == ::Agentmaster::Msg::kAutoRestartNowAction || action == ::Agentmaster::Msg::kAutoRestartStopAction)
+            {
+                // MESSAGING.md §21.62 (the card's 🔁 Restart now / ✋ Stop; the user's pick of 2026-11-25): the automatic restart's plan
+                // lives in THIS window's track (it hosts the tab), so this window runs it now or stops it — the same entry points as
+                // the tab badge's ⟳ Restart now and ✕ Stop. No argument; the answer is an AutoRestartControlResultWord.
+                answer = action == ::Agentmaster::Msg::kAutoRestartNowAction ? _AutoRestartNow(sessionId) : _AutoRestartStop(sessionId);
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + ::Agentmaster::ShortId(sessionId) + L" Telegram's " +
+                                                                (action == ::Agentmaster::Msg::kAutoRestartNowAction ? L"Restart now" : L"Stop") + L" -> " + answer + L"\n");
+            }
             else if (action == ::Agentmaster::Msg::kPressEscAction)
             {
                 // MESSAGING.md §21.41 (the card's ⎋ Esc, a confirmed /interrupt): ONE Esc into the session's terminal, judged HERE, at

@@ -1507,3 +1507,90 @@ void TestConversationHoldTelegram()
         CHECK(ConversationHoldStartAnywayToast(r).size() <= kTapToastMaxChars, "hold toast: every toast fits Telegram's toast");
     }
 }
+
+// MESSAGING.md §21.62 (the user's pick of 2026-11-25, "Telegram card"): the automatic restart's plan on the card - its line under
+// the error, 🔁 Restart now and ✋ Stop in place of 🔄 Restart Session, the verbs' data, the window actions' words and the toasts
+// (MessagingModels.h CardAutoRestartLine / BuildCardButtonRows, MessagingSessionControl.h SessionHasAutoRestartPlan).
+void TestAutoRestartTelegram()
+{
+    // Who has a plan: an open session in Error whose window published a due time or a hold.
+    SessionInfo waiting = CardSession(SessionState::Error);
+    waiting.errorMessage = L"API Error: Overloaded";
+    waiting.errorStatus = 529;
+    waiting.autoRestartDueUnixMs = 1795582811000LL; // 07:00:11 local this morning (05:00:11Z)
+    waiting.autoRestartTry = 2;
+    waiting.autoRestartSeriesEndUnixMs = waiting.autoRestartDueUnixMs + 6LL * 60 * 60 * 1000;
+    CHECK(SessionHasAutoRestartPlan(waiting), "plan: an open session in Error with a published due time has one");
+    SessionInfo held = waiting;
+    held.autoRestartDueUnixMs = 0;
+    held.autoRestartHold = L"you are typing in its input box";
+    CHECK(SessionHasAutoRestartPlan(held), "plan: ...or with a published hold");
+    SessionInfo none = waiting;
+    none.autoRestartDueUnixMs = 0;
+    CHECK(!SessionHasAutoRestartPlan(none), "plan: nothing published, no plan");
+    SessionInfo healed = waiting;
+    healed.state = SessionState::Running;
+    CHECK(!SessionHasAutoRestartPlan(healed), "plan: a session out of Error has none, whatever is still on the record");
+    SessionInfo closed = waiting;
+    closed.live = false;
+    CHECK(!SessionHasAutoRestartPlan(closed), "plan: a closed session has none");
+
+    // The line: a clock time (never a countdown: the card is compared by its text), the try, the series' end; a hold says why.
+    const int64_t now = waiting.autoRestartDueUnixMs - 266000;
+    const std::wstring line = CardAutoRestartLine(waiting, now);
+    CHECK(line.rfind(L"\U0001F501 Restarts by itself at ", 0) == 0 && line.find(L" \x00B7 try 2") != std::wstring::npos && line.find(L" \x00B7 until ") != std::wstring::npos,
+          "line: \U0001F501 Restarts by itself at <clock> · try 2 · until <clock>");
+    CHECK(line.find(TgClockText(waiting.autoRestartDueUnixMs, now)) != std::wstring::npos, "line: the due time as the card's own clock text");
+    CHECK(CardAutoRestartLine(waiting, now + 1000) == line, "line: a second later the text is the same (no per-second edits)");
+    CHECK(CardAutoRestartLine(held, now) == L"\x23F8 The automatic restart waits: you are typing in its input box \x00B7 try 2", "line: a held restart says why");
+    SessionInfo hostile = held;
+    hostile.autoRestartHold = L"<b>x</b> & y";
+    CHECK(CardAutoRestartLine(hostile, now).find(L"&lt;b&gt;x&lt;/b&gt; &amp; y") != std::wstring::npos, "line: the hold's words are HTML-escaped");
+    CHECK(CardAutoRestartLine(none, now).empty() && CardAutoRestartLine(healed, now).empty(), "line: no plan, no line");
+    const std::wstring card = TgRenderTitleTokensClassic(BuildCardText(waiting, now, 0, false));
+    CHECK(card.find(L"API Error: Overloaded") != std::wstring::npos && card.find(L"\U0001F501 Restarts by itself at") > card.find(L"API Error: Overloaded"),
+          "card: the plan's line sits under the error");
+    CHECK(TgRenderTitleTokensClassic(BuildCardText(none, now, 0, false)).find(L"Restarts by itself") == std::wstring::npos, "card: no plan, no line");
+    CHECK(card.find(L"\U0001F504 Restart Session restarts it") == std::wstring::npos &&
+              TgRenderTitleTokensClassic(BuildCardText(none, now, 0, false)).find(L"\U0001F504 Restart Session restarts it") != std::wstring::npos,
+          "card: while a restart is planned the Error line names no 🔄 Restart Session (Main shows Restart now / Stop); without a plan it does, as before");
+
+    // The buttons: 🔁 Restart now · ✋ Stop on their own row under the cog, in place of 🔄 Restart Session.
+    const std::wstring nowData = CardCallbackData(kCardVerbAutoRestartNow, kCardSid);
+    const std::wstring stopData = CardCallbackData(kCardVerbAutoRestartStop, kCardSid);
+    CHECK(nowData == L"c:arnow:" + kCardSid && nowData.size() == 44 && Utf8Length(nowData) == 44 && stopData == L"c:arstop:" + kCardSid && stopData.size() == 45,
+          "verbs: c:arnow: and c:arstop: + a 36-character id, 44 and 45 ASCII bytes of Telegram's 64");
+    CHECK(kCardVerbAutoRestartNow != kCardVerbRestart && kCardVerbAutoRestartStop != kCardVerbRestart && kCardVerbAutoRestartNow != kCardVerbAutoRestartStop,
+          "verbs: their own, distinct from 🔄 Restart Session's");
+    const auto facts = CardButtonFactsFor(waiting);
+    CHECK(facts.error && facts.autoRestartPlanned, "facts: a planned restart in Error");
+    const Rows mainRows = BuildCardButtonRows(kCardSid, facts, CardPage::Main);
+    CHECK(mainRows.size() == 2 && mainRows[1].size() == 2 && mainRows[1][0].second == nowData && mainRows[1][1].second == stopData &&
+              mainRows[1][0].first == L"\U0001F501 Restart now" && mainRows[1][1].first == L"\x270B Stop",
+          "Main: the cog's row, then \U0001F501 Restart now · ✋ Stop on a row of their own");
+    CHECK(!HasData(mainRows, CardCallbackData(kCardVerbRestart, kCardSid)), "Main: no \U0001F504 Restart Session while the automatic restart is planned");
+    auto withPicture = facts;
+    withPicture.pictureButton = true;
+    const Rows pictureRows = BuildCardButtonRows(kCardSid, withPicture, CardPage::Main);
+    CHECK(pictureRows.size() == 2 && pictureRows[0].size() == 2 && HasData(pictureRows, nowData) && HasData(pictureRows, stopData),
+          "Main with the picture button: the cog and \U0001F5BC️ keep their row, the restart's two buttons below");
+    CHECK(HasData(BuildCardButtonRows(kCardSid, CardButtonFactsFor(none), CardPage::Main), CardCallbackData(kCardVerbRestart, kCardSid)) &&
+              !HasData(BuildCardButtonRows(kCardSid, CardButtonFactsFor(none), CardPage::Main), nowData),
+          "Main: no plan - \U0001F504 Restart Session as before, no Restart now");
+    CHECK(!HasData(BuildCardButtonRows(kCardSid, facts, CardPage::Session), nowData), "Session page: unchanged (the plan's buttons are Main's)");
+
+    // The window actions, their answers and the toasts.
+    CHECK(kAutoRestartNowAction == L"auto-restart-now" && kAutoRestartStopAction == L"auto-restart-stop" && kAutoRestartNowAction != kPressEscAction &&
+              kAutoRestartStopAction != kDeactivateAction && kAutoRestartNowAction != kPressEnterKeyAction,
+          "actions: words of their own, distinct from every other window action");
+    using R = AutoRestartControlResult;
+    for (const R r : { R::Restarting, R::Held, R::Stopped, R::NothingPlanned, R::Failed })
+    {
+        CHECK(ParseAutoRestartControlResult(AutoRestartControlResultWord(r)) == r, "answers: every word reads back as its result");
+        CHECK(!AutoRestartControlToast(r).empty() && AutoRestartControlToast(r).size() <= kTapToastMaxChars, "toasts: every answer has a toast that fits Telegram's");
+    }
+    CHECK(ParseAutoRestartControlResult(L"") == R::Failed && ParseAutoRestartControlResult(L"restarted") == R::Failed && ParseAutoRestartControlResult(L"failed") == R::Failed,
+          "answers: an empty or unknown reply (an older window) reads as Failed, never as a success");
+    CHECK(AutoRestartControlToast(R::Stopped).find(L"leaves this error to you") != std::wstring::npos && AutoRestartControlToast(R::Restarting).find(L"uninterrupted") != std::wstring::npos,
+          "toasts: Stop and Restart now say what they did");
+}

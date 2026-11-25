@@ -692,6 +692,20 @@ void TestCurrentModel()
         const auto r = ParseTranscriptDelta(line);
         CHECK(r.events.size() == 1 && r.events[0].model == L"<synthetic>" && r.events[0].apiError, "delta: the error line's pseudo-model rides WITH the apiError flag (the fold's skip signal)");
     }
+    // 2026-11-25 (HOOKS.md, the automatic restart's KEEP HEALING design): a REAL reply carries its own timestamp
+    // (SessionInfo::lastRealReplyUnixMs, "the API answered the continuation"); an API-error row, a usage-less line and the
+    // "<synthetic>" pseudo-model never do — even with a usage block of zeros, as this morning's bd8f5806 rows carry.
+    {
+        const std::wstring real = LR"j({"type":"assistant","timestamp":"2026-11-25T05:00:40.634Z","message":{"model":"claude-opus-5-5","stop_reason":"tool_use","usage":{"input_tokens":3,"cache_read_input_tokens":200000,"output_tokens":12},"content":[{"type":"text","text":"ok"}]}})j" L"\n";
+        const auto r = ParseTranscriptDelta(real);
+        CHECK(r.events.size() == 1 && r.events[0].lineTsMs == 1795582840634LL, "delta: a real reply carries its own timestamp (unix ms)");
+        const std::wstring error = LR"j({"type":"assistant","timestamp":"2026-11-25T04:54:04.580Z","isApiErrorMessage":true,"apiErrorStatus":529,"message":{"model":"<synthetic>","stop_reason":"stop_sequence","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"API Error: Overloaded"}]}})j" L"\n";
+        CHECK(ParseTranscriptDelta(error).events.size() == 1 && ParseTranscriptDelta(error).events[0].lineTsMs == 0, "delta: an API-error row never reads as a reply");
+        const std::wstring synthetic = LR"j({"type":"assistant","timestamp":"2026-11-25T05:00:41.000Z","message":{"model":"<synthetic>","stop_reason":"stop_sequence","usage":{"input_tokens":5,"output_tokens":1},"content":[{"type":"text","text":"No response requested."}]}})j" L"\n";
+        CHECK(ParseTranscriptDelta(synthetic).events[0].lineTsMs == 0, "delta: the <synthetic> pseudo-model (the resume placeholder) never reads as a reply, usage or not");
+        const std::wstring noUsage = LR"j({"type":"assistant","timestamp":"2026-11-25T05:00:42.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"x"}]}})j" L"\n";
+        CHECK(ParseTranscriptDelta(noUsage).events[0].lineTsMs == 0, "delta: a line without usage carries no stamp (the parse is only for real replies)");
+    }
 
     // --- TailFactsFromTranscriptChunk: ONE pass -> recap + current model (the observer's external read) ---
     {

@@ -2166,10 +2166,21 @@ namespace winrt::TerminalApp::implementation
         // the fill shape (a restore types ONE paste — its historical, proven recipe; a fork types the
         // PIECEWISE plan so the new box reads like the source box). Everything else — the started wait,
         // the settle, the hands-off latch, the scan hold, the deadlines — is shared.
+        // Agentmaster (HOOKS.md "Keep healing until it works", 2026-11-25 — the AUTOMATIC RESTART'S CARRY rides it too): a
+        // third origin, the Resume lane's single strict fill with its own WAIT instead of the hands-off latch. The latch reads a
+        // turn in flight (or any transcript activity after the arm) as "someone drives the session — hands off for good", and
+        // the automatic restart ALWAYS starts a turn: the continuation it restarts the session for. So this lane waits while the
+        // restart's outcome is watched (the pane shows the OLD screen, the old box with the draft, until the new claude draws —
+        // a read then would take the old box for the user's own text and drop the carry) and while the session works
+        // (Running, or an approval dialog), and types the draft back once the continued turn came to rest: an Error the series
+        // restarts again included, so the next capture reads it from the live box again (the restart gate holds while an entry
+        // is armed). It is not gated by restoreDraftOnResume (the user's "Always, safely"), and it never types again over a turn
+        // that ran after its fill (PendingDraftRestore::ranAfterInject).
         enum class DraftFillOrigin : uint8_t
         {
             Resume, // §10: a reopened session's own persisted draft memory, typed back
             Fork, // §11: the SOURCE session's live/remembered draft, copied into a brand-new fork
+            AutoRestart, // HOOKS.md "Keep healing until it works": the draft the automatic restart carried, typed back at rest
         };
         struct PendingDraftRestore
         {
@@ -2187,6 +2198,11 @@ namespace winrt::TerminalApp::implementation
             // pre-raw-mode (re-type from piece 1 — the box is empty and the cursor at its start); an empty or
             // shortened box AFTER pieces were seen means the USER cleared/edited it — never re-type over that.
             size_t observedPieces{ 0 };
+            // AutoRestart only: the session worked (Running, an approval dialog, a delivery or a draft swap owned the box) AFTER
+            // the fill went in. An empty box at rest then means the turn took the text, or the user cleared it — never a fill
+            // claude ate — so the lane gives up instead of typing the draft a second time (a duplicate in the box is the one
+            // way a carried draft could be sent twice).
+            bool ranAfterInject{ false };
         };
         std::unordered_map<std::wstring, PendingDraftRestore> _pendingDraftRestores;
         // Agentmaster (PENDING_INPUT.md §10 + §11): resolve `draft`'s paste placeholders (journal first, the
@@ -2196,8 +2212,10 @@ namespace winrt::TerminalApp::implementation
         //   draft     — the RENDERED draft (the memory, or the fork source's box).
         //   journal   — the paste journal that backs `draft` (the session's own, or the fork SOURCE's).
         //   origin    — Resume (strict, single fill) or Fork (live, piecewise; also SEEDS the fork's memory +
-        //               journals its blocks into the fork so the dots show and a later copy/restore resolves).
-        //   sourceId  — Fork: the source session id (logs); "" for Resume.
+        //               journals its blocks into the fork so the dots show and a later copy/restore resolves), or
+        //               AutoRestart (Resume's strict single fill, armed by the automatic restart after it put the
+        //               draft back on the record; the pump waits for the continued turn's rest — see the enum).
+        //   sourceId  — Fork: the source session id (logs); "" for Resume and AutoRestart.
         // Terminate-net: never throws (fire_and_forget); UI-thread state only touched on the dispatcher.
         winrt::fire_and_forget _ArmDraftRestore(std::wstring sessionId, std::wstring draft, std::vector<::Agentmaster::PasteJournalEntry> journal, DraftFillOrigin origin, std::wstring sourceId);
         // Agentmaster (PENDING_INPUT.md §11 — the FORK CARRY): what a fork copies from its source, captured
@@ -3602,18 +3620,22 @@ namespace winrt::TerminalApp::implementation
         // back-off of 1, 5 and 15 minutes — is restarted by the window that hosts its tab as "Restart uninterrupted"
         // (RestartTurnChoice::LetTurnContinue), with no question and no tab switch, so the turn simply goes on. One TRACK per
         // session this window is dealing with, from the first sight of its Error episode until the episode ends (the session
-        // leaves Error) or, after a restart, until the turn runs again or the confirm window passes.
+        // leaves Error) or, after a restart, until the API answers again, the continuation fails again, or the confirm window
+        // passes. Since 2026-11-25 (the user's picks; ConnectionLostRestart.h "KEEP HEALING UNTIL IT WORKS"): one SERIES of
+        // restarts per stretch of trouble, 30 s, 1, 2, 4, 8, then every 10 minutes (each up to 10 % shorter), for 6 hours; the
+        // first heal wakes every other waiting session; an unsent draft is carried across; the plan shows on the tab badge and
+        // the Telegram card (SessionInfo::autoRestart*), with Restart now and Stop; one toast, when it gives up.
 
         // Where a track stands. Every phase is re-judged on each registry change of the session and on each liveness tick
         // (_SweepConnectionLostRestarts), except Judging (its tail read is in flight) and Settled (final for the episode).
         enum class ConnectionLostRestartPhase : uint8_t
         {
-            Declined, // the registry gate declined this Error episode (logged once): the switch is off, an adopted tab, no take-back, a stop intent the user recorded. A change (a setting turned on) re-judges it.
-            Held, // the registry gate waits for a hold to pass: an unsent draft, a delivery / draft fill / stop watch owning the box, background work.
+            Declined, // the registry gate declined this Error episode (logged once): the switch is off, an adopted tab, no take-back, a stop intent the user recorded, the user's own Stop. A change (a setting turned on) re-judges it.
+            Held, // the registry gate waits for a hold to pass: the user typing in the box, a delivery / draft fill / stop watch owning it, background work. No toast meanwhile.
             Judging, // the transcript gate's tail read (PlanApiErrorRewindForSession) runs off the UI thread (_JudgeConnectionLostRestart).
-            Waiting, // a temporary API failure's back-off runs (the registry gate's Wait; logged once with its length): the sweep restarts it once the back-off passed. The Running -> Error toast stays held meanwhile.
-            Settled, // the transcript gate said no for this episode (or the session's own pane could not be found): nothing more until the episode ends.
-            Restarted, // the restart ran; DecideConnectionLostRestartOutcome watches for the turn to run again.
+            Waiting, // the series' step (or a wake slot) has not come yet (the registry gate's Wait; logged once with its length): the sweep restarts it once it has. The plan is published (the badge's countdown, the card's line).
+            Settled, // the transcript gate said no for this episode, the series gave up after its 6 hours, or the session's own pane could not be found: nothing more until the episode ends (the give-up toast was shown).
+            Restarted, // the restart ran; DecideConnectionLostRestartOutcome watches for the API to answer the continuation.
         };
         // One session's track.
         struct ConnectionLostRestartTrack
@@ -3624,10 +3646,15 @@ namespace winrt::TerminalApp::implementation
             std::wstring errorUuid; // the transcript's error row the restart was made for (Restarted; the log)
             int64_t judgingSinceTickMs{ 0 }; // GetTickCount64 when the tail read started (Judging) — a read that never comes back is settled by the sweep
             int64_t restartedTickMs{ 0 }; // GetTickCount64 when the restart ran (Restarted) — DecideConnectionLostRestartOutcome's clock
-            int64_t restartedUnixMs{ 0 }; // the wall clock at the restart (Restarted) — compared with SessionInfo::turnEndUnixMs: a turn the new claude ended
-            bool toastOwed{ false }; // the Running -> Error completion toast was HELD for this track: shown if the restart does not heal, dropped if it does
+            int64_t restartedUnixMs{ 0 }; // the wall clock at the restart (Restarted) — compared with SessionInfo::turnEndUnixMs and lastRealReplyUnixMs: what the new claude did since
+            bool toastOwed{ false }; // the Running -> Error completion toast was HELD for this track: dropped when the restart heals AND when another try follows (the user's "toast only when it gives up"); shown only when the gate declines
             int64_t toastRunningSinceMs{ 0 }; // the Running-entry stamp the held toast carries (its "after <span>" clause; 0 = unseen)
             int64_t toastHeldTickMs{ 0 }; // GetTickCount64 when the toast was held (the "held N s" of the toast's log line)
+            // 2026-11-25 (the KEEP HEALING design):
+            bool userStopped{ false }; // the user pressed Stop (the badge's ✕, Telegram's ✋): the gate declines this episode, no toast (ConnectionLostRestartFacts::userStopped)
+            bool restartNow{ false }; // the user pressed Restart now (the badge's ⟳, Telegram's 🔁): the gate skips the wait once (ConnectionLostRestartFacts::restartNow)
+            bool ranSinceRestart{ false }; // Restarted: the watch saw the session Running / Needs approval since the restart (an Error after that is the continuation's own)
+            int64_t typingHoldSinceTickMs{ 0 }; // GetTickCount64 when the "you are typing" hold began (0 = none): it holds kAutoRestartTypingHoldMaxMs at most, so a box the scan reads differently from the probe never holds the restart forever
         };
         std::unordered_map<std::wstring, ConnectionLostRestartTrack> _connectionLostRestarts; // session id -> its track (UI thread only)
         // True only while _RestartAfterConnectionLost runs _RestartManagedSession (set and restored around that ONE synchronous
@@ -3715,6 +3742,53 @@ namespace winrt::TerminalApp::implementation
         // Judging track whose read never came back (2 minutes) is settled. A no-op with no tracks.
         // Self-marshals to the UI thread. fire_and_forget with a terminate-net (Rule #18).
         winrt::fire_and_forget _SweepConnectionLostRestarts();
+        // ---- 2026-11-25: the KEEP HEALING design's window half (ConnectionLostRestart.h; HOOKS.md) ----
+        // PUBLISH the automatic restart's plan on the session's record (SessionInfo::autoRestartDueUnixMs / autoRestartTry /
+        // autoRestartSeriesEndUnixMs / autoRestartHold), so the tab badge's restart row and the Telegram card show it. Writes
+        // through the NOTIFYING Update only when a field changes (once per step: the badge counts down from the due time itself),
+        // so a plan re-judged every tick costs no registry churn. A zeroed plan (all 0 / "") clears it. UI thread.
+        //   sessionId      — the session.
+        //   dueUnixMs      — when the restart runs (wall clock; 0 = it does not wait for a time).
+        //   tryNumber      — its number in the series (0 = no plan).
+        //   seriesEndUnixMs — when the series gives up (0 = unknown).
+        //   hold           — why it is held ("" = not held).
+        // Never throws past a logged catch (Rule #18; the badge then shows the previous plan until the next change).
+        void _PublishAutoRestartPlan(const std::wstring& sessionId, int64_t dueUnixMs, int tryNumber, int64_t seriesEndUnixMs, std::wstring_view hold) noexcept;
+        // The automatic restart GIVES UP on this episode (the series' 6 hours, a transcript-gate refusal, a refused restart, the
+        // judge's read lost): logs why, settles the track, clears the published plan, drops a held completion toast and shows the
+        // ONE give-up toast instead ("Stopped restarting by itself after N tries: <error>. It waits for you.") through the cog's
+        // Error switch, the focused-tab skip and the Error toast throttle (one per error type per 5 minutes, app-wide). UI thread.
+        //   sessionId — the session; track — its track (left Settled); info — its fresh record; why — the log's reason.
+        // Never throws past a logged catch.
+        void _AutoRestartGiveUp(const std::wstring& sessionId, ConnectionLostRestartTrack& track, const ::Agentmaster::SessionInfo& info, std::wstring_view why) noexcept;
+        // The badge's ⟳ Restart now and Telegram's 🔁 Restart now (kAutoRestartNowAction): the planned automatic restart runs now
+        // — the track's wait is skipped once (ConnectionLostRestartTrack::restartNow) and the gate re-judged at once; every other
+        // check and the transcript gate still apply, a hold still holds. UI thread of the hosting window.
+        //   sessionId — the session.
+        // Returns the answer's word (MessagingSessionControl.h AutoRestartControlResultWord): "restarting", "held",
+        // "nothing-planned" (no track waits in this window), "failed". Never throws (a failure is logged and answers "failed").
+        std::wstring _AutoRestartNow(const std::wstring& sessionId) noexcept;
+        // The badge's ✕ Stop auto-restart and Telegram's ✋ Stop (kAutoRestartStopAction): this Error episode becomes the user's —
+        // the track declines it ("you stopped the automatic restart of this error"), the series is forgotten (the next error after
+        // the user's own action starts a new one), the published plan is cleared, and a held toast is dropped (no toast: the
+        // user knows). UI thread of the hosting window.
+        //   sessionId — the session.
+        // Returns "stopped", "nothing-planned" (no track waits in this window) or "failed". Never throws.
+        std::wstring _AutoRestartStop(const std::wstring& sessionId) noexcept;
+        // The unsent draft an automatic restart carries across (the user's "Always, safely"): the box read LIVE right before the
+        // restart (_ReadInputBoxProbeForSession: a box read as empty carries nothing), else — an unreadable box — the draft the
+        // last scan recorded, with the session's paste journal so its placeholders resolve. Regardless of carryDraftOnFork and
+        // restoreDraftOnResume (the user's "Always"). UI thread.
+        //   sessionId — the session.
+        // Returns the capture (empty `rendered` = nothing to carry). Never throws (a failure is logged and carries nothing — the
+        // draft then stays the remembered one on the record, never lost).
+        ForkDraftCapture _CaptureDraftForAutoRestart(const std::wstring& sessionId) noexcept;
+        // Is the user TYPING in the session's box right now? A readable box whose text differs from the draft the last scan
+        // recorded (both through NormalizePromptTextForCompare). The automatic restart's one draft hold (the draft itself is
+        // carried). UI thread; reads the buffer — only for a session the gate would restart now.
+        //   info — the session's fresh record.
+        // Returns true while the box is changing. Never throws (a failure reads as "not typing": the draft is carried anyway).
+        bool _AutoRestartBoxChanging(const ::Agentmaster::SessionInfo& info) noexcept;
         void _DetachClaudeTabForMove(const winrt::com_ptr<Tab>& tab); // Agentmaster (cross-window move): a Claude tab is moving to ANOTHER window (tear-out / moveTab) — evict this window's per-window binding (NOT the injector/live) so teardown can't archive a session now alive elsewhere; the destination re-homes it
         void _DetachClaudePaneForMove(const winrt::com_ptr<Tab>& tab, const std::shared_ptr<Pane>& movingPane); // Agentmaster (cross-window move, pane-level): the movePane-to-window case — evict only if the LEAVING pane is the session's bound (first-terminal) pane; the tab may survive with its other panes
         void _RenameClaudeSession(winrt::hstring sessionId, winrt::hstring title); // Agentmaster: Explorer-tree rename -> registry title (persist) + retitle the session's tab
