@@ -5498,11 +5498,13 @@ namespace Agentmaster::Msg
     /// §21.41: ⎋ Esc and 🌙 Deactivate (the user's request of 2026-10-27) are a row of the Session page, above ◀ Back, while the
     /// session's claude runs — and ⎋ Esc ONLY there (the user's rule of 2026-10-28: "The ESC button should be only inside Sessions
     /// menu"; it had sat beside ⚙ Session on Main while a turn ran) (MessagingSessionControl.h).
+    /// §21.61 (the user's request and picks of 2026-11-25): ⏎ Enter, the raw key, joins ⎋ Esc on that row ("Esc + Enter,
+    /// Deactivate below"), and 🌙 Deactivate moves to a row of its own under them, still right above ◀ Back.
     /// </remarks>
     enum class CardPage
     {
-        Main, // ⚙ Session (+ 🖼️ while the cards carry pictures, §21.49; + 🔄 Restart Session in Error / after an exit, or ▶ Reactivate for a parked tab); never ⎋ Esc (the Session page's alone)
-        Session, // ⑂ Fork · 🆕 New Session · 🔄 Restart Session (+ 🔧 Resume Session in Error) · the runner · Queue · Pin · Transcript · 🖥 Screen Text · 🖼 Screen Image · 📜 All Screen ▸ · ⎋ Esc · 🌙 Deactivate (while claude runs) · ◀ Back
+        Main, // ⚙ Session (+ 🖼️ while the cards carry pictures, §21.49; + 🔄 Restart Session in Error / after an exit, or ▶ Reactivate for a parked tab); never ⎋ Esc or ⏎ Enter (the Session page's alone)
+        Session, // ⑂ Fork · 🆕 New Session · 🔄 Restart Session (+ 🔧 Resume Session in Error) · the runner · Queue · Pin · Transcript · 🖥 Screen Text · 🖼 Screen Image · 📜 All Screen ▸ · ⎋ Esc · ⏎ Enter · 🌙 Deactivate (while claude runs) · ◀ Back
         AllScreen, // §21.39: ⬜ File Diffs · ⬜ Last Turn (both unchecked) · one button per transcript level (Minimal · Compact · Default · Full · Max; the default level wears ⭐) · ◀ Back (to Session); a picked level takes the card back to Main
         AllScreenDiffs, // §21.39: the same picker with ☑️ File Diffs checked - its levels draw every file change as a diff, whatever the level
         AllScreenLast, // §21.39: the same picker with ☑️ Last Turn checked (the user's request of 2026-10-29) - its levels draw the newest turn only
@@ -5751,7 +5753,7 @@ namespace Agentmaster::Msg
         // the Session page, never beside ⚙ Session on Main): kept so the facts still say what the session is doing, and so this
         // struct, which every unit that renders a card shares, keeps its layout (a removed member forces a purged build).
         bool turnInFlight{ false };
-        bool takesEsc{ false }; // SessionTakesEsc: a Claude session whose claude reads keys - ⎋ Esc on the Session page
+        bool takesEsc{ false }; // SessionTakesEsc: a Claude session whose claude reads keys - ⎋ Esc on the Session page, and ⏎ Enter beside it (§21.61: the same rule, so no fact of its own)
         bool deactivatable{ false }; // SessionIsDeactivatable: a started tab Agentmaster launched - 🌙 Deactivate on the Session page
         // §21.49 (the user's request of 2026-11-10): 🖼️ right of ⚙️ Session on Main - the card's screenshot, taken only when it is
         // tapped. A setting of the service, not a fact of the session (like allScreenLevel): CardButtonFactsFor leaves it false,
@@ -5830,6 +5832,19 @@ namespace Agentmaster::Msg
     /// the double Esc that opens Claude Code's Rewind menu.
     /// </remarks>
     inline constexpr std::wstring_view kCardVerbEsc = L"esc";
+    /// <summary>
+    /// ⏎ Enter (§21.61; the Session page, right of ⎋ Esc, wherever Esc is): ONE Enter key into the session's terminal, pressed by the
+    /// hosting window at once - the RAW key (the user's pick of 2026-11-25, "The raw key, exactly like Esc"): a prompt in the box is
+    /// submitted, an open menu or dialog gets its highlighted option picked. The tap's toast is the window's answer, saying what
+    /// the key met (MessagingSessionControl.h). "c:enterkey:" with a 36-character id is 47 bytes of Telegram's 64.
+    /// </summary>
+    /// <remarks>
+    /// ⚠ Not the typed /enter (§21.47), which presses only on a prompt in the box: the verb is "enterkey", not "enter", so nobody
+    /// reading a callback takes it for the guarded command. Stable data like every card verb: a stale ⏎ Enter acts on the session's
+    /// CURRENT screen - a tap on a seconds-old card picks whatever a dialog highlights NOW, which is why the toast names what the
+    /// key met, and kRemoteEnterKeyGapMs keeps a double tap from pressing twice.
+    /// </remarks>
+    inline constexpr std::wstring_view kCardVerbEnterKey = L"enterkey";
     /// <summary>
     /// 🌙 Deactivate (§21.41; the Session page while claude runs in a tab Agentmaster launched): parks the tab as the tab menu's
     /// "Deactivate ▸ Deactivate Tab" does - claude stops, the tab keeps its place. At rest it goes at once; while a turn is in flight
@@ -6014,6 +6029,9 @@ namespace Agentmaster::Msg
     /// session's claude runs (each button only where it applies: no Esc for Codex or an exited claude, no Deactivate for an adopted
     /// shell tab; no row at all for a parked tab, whose ▶ Reactivate is on Main). ⎋ Esc is ONLY there (the user's rule of
     /// 2026-10-28, "The ESC button should be only inside Sessions menu"): MAIN never shows it, a turn in flight included.
+    /// §21.61 (the user's request of 2026-11-25, and their picks: "The raw key, exactly like Esc"; "Esc + Enter, Deactivate
+    /// below"): that row becomes the KEYS row, ⎋ Esc · ⏎ Enter (Enter wherever Esc is: facts.takesEsc), and 🌙 Deactivate moves to
+    /// a row of its own under it, still right above ◀ Back. Neither key is ever on MAIN.
     /// §21.59 (the user's request of 2026-11-18): SESSION's All Screen row gets 🗒️ Note ▸ in its free half, which opens NOTE:
     /// ✖ Cancel the prompt first while a note prompt waits (facts.notePromptOpen), then ✏️ Edit note · ➕ Add a line and 🗑 Remove
     /// note for a session with a note (facts.hasNote), or ✏️ Write a note alone, then ◀ Back (to Session). NOTE REMOVE is 🗑 Remove
@@ -6027,6 +6045,9 @@ namespace Agentmaster::Msg
     /// The §21.41 row sits LAST, above ◀ Back, so every button the Session page had keeps its row (the rule §21.39's All Screen
     /// row followed), and the two stopping buttons are the farthest from the ones tapped most - a stray tap on the page's top rows
     /// never parks a tab or stops a turn.
+    /// §21.61 splits it in two rather than putting three buttons in one: Telegram gives each button of a row an equal share, and a
+    /// third of a phone's width would cut "🌙 Deactivate" short (the two-a-row rule below). The keys stay together, and the one
+    /// button that parks the tab no longer sits right beside a key the user taps to answer a dialog.
     /// §21.49's 🖼️ is an emoji alone, right of the cog where the user placed it. Telegram gives every button of a row an equal
     /// share (the Bot API has no width), so it takes half the row, not the 10-20% the user would have liked; a third button there
     /// would cut "Restart Session" short, so in Error or after an exit 🔄 Restart Session moves to a row of its own under the two
@@ -6179,22 +6200,23 @@ namespace Agentmaster::Msg
         // U+FE0F, the spiral notepad drawn as the emoji.
         rows.push_back({ { L"\U0001F4DC All Screen \x25B8", CardCallbackData(kCardVerbAllScreen, sessionId) },
                          { L"\U0001F5D2\xFE0F Note \x25B8", CardCallbackData(kCardVerbNotePage, sessionId) } });
-        // §21.41: the session's stopping buttons, on their own row above ◀ Back (the remarks say why there). Each is offered only
-        // where it can act; the row goes when neither can (a parked tab, a closed session), so a card never shows a button whose
-        // only answer would be "nothing to do".
-        std::vector<std::pair<std::wstring, std::wstring>> stopping;
+        // §21.41: the session's stopping buttons, above ◀ Back (the remarks say why there). Each is offered only where it can act,
+        // and a row goes when none of its buttons can (a parked tab, a closed session), so a card never shows a button whose only
+        // answer would be "nothing to do".
+        // §21.61 (the user's picks of 2026-11-25: "The raw key, exactly like Esc"; "Esc + Enter, Deactivate below"): the KEYS row,
+        // ⎋ Esc then ⏎ Enter - Enter beside Esc wherever Esc shows (the same rule: a raw key needs a claude that reads keys, so it
+        // is facts.takesEsc for both). ⏎ = U+23CE, the return symbol /enter's lines already wear; a text glyph like ⎋, so the two
+        // keys look alike.
         if (facts.takesEsc)
         {
-            stopping.push_back({ L"\x238B Esc", CardCallbackData(kCardVerbEsc, sessionId) });
+            rows.push_back({ { L"\x238B Esc", CardCallbackData(kCardVerbEsc, sessionId) },
+                             { L"\x23CE Enter", CardCallbackData(kCardVerbEnterKey, sessionId) } });
         }
         if (facts.deactivatable)
         {
-            // The moon: the bot's sign of a deactivated tab (SearchPickStateGlyph), the state this button leaves the tab in.
-            stopping.push_back({ L"\U0001F319 Deactivate", CardCallbackData(kCardVerbDeactivate, sessionId) });
-        }
-        if (!stopping.empty())
-        {
-            rows.push_back(std::move(stopping));
+            // On a row of its own since §21.61 (the remarks say why). The moon: the bot's sign of a deactivated tab
+            // (SearchPickStateGlyph), the state this button leaves the tab in.
+            rows.push_back({ { L"\U0001F319 Deactivate", CardCallbackData(kCardVerbDeactivate, sessionId) } });
         }
         rows.push_back({ { L"\x25C0 Back", CardCallbackData(kCardVerbMainPage, sessionId) } });
         return rows;

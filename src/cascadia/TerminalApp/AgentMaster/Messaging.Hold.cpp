@@ -10,12 +10,14 @@
 // session sees nothing happen otherwise — the tab never starts its claude, so the prompt only waits.
 //
 // What lives here: the tick's hold pass (_holdTick — one notice per waiting gate, posted in the session's topic with ▶ Start anyway;
-// a HELD file whose gate process is gone, left by a tab closed mid-wait, is removed) and the button's action (_startHeldAnyway —
-// the GO file naming the waiting gate). The words are MessagingHold.h. Nothing here talks to a window: the gate and the bot meet
-// only through the two files, so the button works whichever window hosts the tab, and even while that window's UI thread is busy.
+// a HELD file whose gate process is gone, left by a tab closed mid-wait, is removed), the button's action (_startHeldAnyway —
+// the GO file naming the waiting gate), and the question the card's ⏎ Enter asks first (_conversationHoldWaiting, §21.61: the gate
+// reads keys, and an Enter there would start the tab anyway). The words are MessagingHold.h. Nothing here talks to a window: the
+// gate and the bot meet only through the two files, so the button works whichever window hosts the tab, and even while that
+// window's UI thread is busy.
 //
-// Threads and locks: _holdTick runs on the tick thread and owns `_holdNoticesPosted` (no lock). _startHeldAnyway runs on the poll
-// thread (a tap) and reads only the files. Neither takes a service lock around file I/O.
+// Threads and locks: _holdTick runs on the tick thread and owns `_holdNoticesPosted` (no lock). _startHeldAnyway and
+// _conversationHoldWaiting run on the poll thread (a tap) and read only the files. None takes a service lock around file I/O.
 
 #include "Messaging.h"
 
@@ -227,5 +229,20 @@ namespace Agentmaster::Msg
             result = HoldStartAnywayResult::Failed;
         }
         return ConversationHoldStartAnywayToast(result);
+    }
+
+    bool MessagingService::_conversationHoldWaiting(const std::wstring& sessionId) const
+    {
+        // §21.61: the card's ⏎ Enter asks this before it writes anything. An id not in claude's own form names no HELD file (the gate
+        // gets one only for such an id), so it cannot be waiting - and it must never be spliced into a path.
+        if (!IsConversationHoldId(sessionId))
+        {
+            return false;
+        }
+        // _startHeldAnyway's own test, so the two never disagree about a hold: the file parses (a torn or half-written one does not,
+        // and reads as not waiting - the gate writes it in one call, so that lasts an instant) and its gate process lives (a gate
+        // killed with its tab leaves the file behind, which the tick's hold pass removes).
+        const auto file = ParseConversationHoldFile(ReadSmallUtf8File(ConversationHoldHeldPathIn(_profile, sessionId)));
+        return file && ProcessAlive(file->gatePid);
     }
 }

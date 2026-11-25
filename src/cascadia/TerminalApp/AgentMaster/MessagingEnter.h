@@ -462,8 +462,10 @@ namespace Agentmaster::Msg
         case RemoteEnterResult::Empty:
             return L"Its input box is empty: there is no prompt to submit, so nothing was pressed. (A dim suggestion in the box is not a prompt.)";
         case RemoteEnterResult::MenuOpen:
+            // §21.61: the card's ⏎ Enter is the way to press anyway - the raw key, which picks the highlighted option as at the PC
+            // (the user's pick of 2026-11-25). /enter itself stays guarded; this line only names the button that is not.
             return L"A menu or dialog is open on its screen, and Enter would pick the option it highlights" + (quoted.empty() ? std::wstring{} : L" (" + quoted + L")") +
-                   L", so nothing was pressed. A question has its own card here; \x238B Esc on \x2699\xFE0F Session's page closes a dialog.";
+                   L", so nothing was pressed. A question has its own card here; on the card's \x2699\xFE0F Session page \x238B Esc closes a dialog, and \x23CE Enter presses the key anyway (it picks that option).";
         case RemoteEnterResult::NoBox:
             return L"Its screen shows no input box right now (a dialog over it, or claude still drawing), so nothing was pressed \x2014 /screenimage shows what is there.";
         case RemoteEnterResult::Busy:

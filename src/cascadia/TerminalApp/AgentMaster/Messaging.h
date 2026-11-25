@@ -65,7 +65,7 @@
 #include "MessagingNewThreadWizard.h" // §21.25: the new-thread wizard (create a folder, a model, a window; records + persistence)
 #include "MessagingTaps.h" // §21.28: a tapped button's answer, held while its work runs (TapAnswer, TapHold, TapScope)
 #include "MessagingSteer.h" // §21.33: /steer, the words sent NOW (the decision, the texts, the prompt, the watch's verdict)
-#include "MessagingSessionControl.h" // §21.41: the card's ⎋ Esc and 🌙 Deactivate (the window actions, its decisions, the answers' words and texts)
+#include "MessagingSessionControl.h" // §21.41 + §21.61: the card's ⎋ Esc, ⏎ Enter and 🌙 Deactivate (the window actions, its decisions, the answers' words and texts)
 #include "MessagingEnter.h" // §21.47: /enter, ONE Enter in the terminal (the window action, its decision, the read-back, the answers and texts)
 #include "MessagingFromQueue.h" // §21.44: a topic message that waited in the queue (when it waits, the mirror's test, its 🫡)
 #include "MessagingQueueTickets.h" // §21.57: queue management from a topic (the tickets, their buttons, the ❌ / ➕ replies, an edit's reading)
@@ -2436,6 +2436,70 @@ namespace Agentmaster::Msg
         /// <param name="taps">The request's tap holds (each tap's toast is set through them).</param>
         void _onEscAnswered(const std::wstring& sessionId, int64_t threadId, bool fromCard, SessionState stateAtTap, RemoteEscResult result, const std::vector<TapHoldRef>& taps) noexcept;
         /// <summary>
+        /// The card's ⏎ Enter (§21.61; the user's pick of 2026-11-25, "The raw key, exactly like Esc"): ONE Enter key into the
+        /// session's terminal, at once - no question, whatever the screen shows (a prompt is submitted, an open menu or dialog gets
+        /// its highlighted option picked). What the service can refuse alone is answered here as the toast: a closed session, a
+        /// parked tab, an exited claude, a Codex session, a tab waiting at the conversation hold's gate (an Enter there would start
+        /// a second claude: _conversationHoldWaiting), a second Enter within kRemoteEnterKeyGapMs. Everything else goes to the
+        /// hosting window (_pressEnterKeyRemote), which judges it again on its UI thread, reads what the key meets, presses, and
+        /// answers - its answer becomes the toast.
+        /// </summary>
+        /// <remarks>
+        /// ⚠ An empty return means "the window's answer sets the toast": the caller must NOT answer the tap itself then - the
+        /// window's reply runs on its own UI thread, possibly before this returns, and an answer("") after it would wipe its toast.
+        /// §21.28: the button stays busy until the window answered, and - when the key met a prompt or a Needs-approval dialog -
+        /// until the card shows what came of it (RemoteEnterKeyAwaitsCard, _awaitCardChange). Not /enter (§21.47, _enterRemote):
+        /// that typed command presses only on a prompt in the box; this card button has no typed twin.
+        /// </remarks>
+        /// <param name="sessionId">The card's session.</param>
+        /// <param name="threadId">The topic (unused by the outcome, which is a toast; passed on like ⎋ Esc's).</param>
+        /// <returns>The toast of a refusal decided here; "" when the request went to the window.</returns>
+        /// <exception cref="std::bad_alloc">If the record, the hold file's read, the toast or the request cannot be allocated.</exception>
+        /// <exception cref="std::system_error">If the stamp's mutex cannot be locked (_claimEnterKeyPress).</exception>
+        std::wstring _enterKeyFromCard(const std::wstring& sessionId, int64_t threadId);
+        /// <summary>
+        /// §21.61: claims the session's next ⏎ Enter against kRemoteEnterKeyGapMs (RemoteEnterKeyTooSoon on the monotonic clock) and
+        /// stamps it, so a double tap stays ONE key - a second Enter right behind the first would press into whatever the first one
+        /// opened (a multi-step dialog's next step). The stamp goes in BEFORE the request leaves (a second tap can arrive before the
+        /// window's answer) and is taken back when the window wrote nothing (_releaseEnterKeyPress), so a refused Enter never blocks
+        /// the retry it invites. Its own stamp, apart from ⎋ Esc's: an Esc then an Enter are two keys the user chose.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <returns>True when the Enter may be asked for now; false inside the previous one's window (nothing stamped).</returns>
+        /// <exception cref="std::bad_alloc">If the stamp's entry cannot be allocated.</exception>
+        /// <exception cref="std::system_error">If the mutex cannot be locked.</exception>
+        bool _claimEnterKeyPress(const std::wstring& sessionId);
+        /// <summary>§21.61: takes a claimed ⏎ Enter's stamp back (the window wrote nothing, or nobody answered). Never throws: a failure is logged and the stamp then expires by itself after kRemoteEnterKeyGapMs.</summary>
+        /// <param name="sessionId">The session.</param>
+        void _releaseEnterKeyPress(const std::wstring& sessionId) noexcept;
+        /// <summary>
+        /// §21.61: sends kPressEnterKeyAction to the windows; the one that hosts the tab judges it (DecideRemoteEnterKey), reads what
+        /// the key meets (only for the toast), writes ONE Enter and answers, and _onEnterKeyAnswered sets the tapped button's toast.
+        /// When no window answers at all (every window's copy of the reply goes without a call: no window hosts the tab), the reply's
+        /// guard sets kRemoteEnterKeyUnansweredText and takes the stamp back. The caller has claimed the press (_claimEnterKeyPress).
+        /// </summary>
+        /// <remarks>
+        /// §21.28: the reply and its guard carry the holds of the calling scope's tap (the card's ⏎ Enter), so the button stays busy
+        /// until the outcome is in.
+        /// </remarks>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The topic (passed to the outcome's teller; a toast needs none).</param>
+        /// <param name="stateAtTap">The session's state when the user tapped (the toast's wording, and whether the card is awaited).</param>
+        /// <exception cref="std::bad_alloc">If the request, its reply or its guard cannot be allocated.</exception>
+        void _pressEnterKeyRemote(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap);
+        /// <summary>
+        /// §21.61: the window's answer to a ⏎ Enter request, on THAT window's UI thread (inside a scope of the request's taps): the toast
+        /// (RemoteEnterKeyOutcomeText - what the key met, or why nothing was pressed), the stamp taken back when nothing was written,
+        /// the card awaited when the key met something the card will show (RemoteEnterKeyAwaitsCard, §21.28), and the [nav] line.
+        /// Never throws: a failure is logged (Rule #18), and the tap is then answered with what was set so far.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <param name="stateAtTap">As _pressEnterKeyRemote's.</param>
+        /// <param name="answer">What the window did and what the key met (ParseRemoteEnterKeyReply of its reply).</param>
+        /// <param name="taps">The request's tap holds (each tap's toast is set through them).</param>
+        void _onEnterKeyAnswered(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap, const RemoteEnterKeyAnswer& answer, const std::vector<TapHoldRef>& taps) noexcept;
+        /// <summary>
         /// §21.41: the shared park of the card's 🌙 Deactivate and /deactivate (typed at rest, or its "Park now") - sends
         /// kDeactivateAction to the windows (with kDeactivateCutOffTurnArg only when the user confirmed cutting a turn off); the one
         /// that hosts the tab judges it (DecideRemotePark), parks through the tab menu's own path and answers, and _onParkAnswered
@@ -3813,6 +3877,12 @@ namespace Agentmaster::Msg
         // land within kRemoteEscGapMs - a quick double Esc on an empty box opens Claude Code's Rewind menu. An entry is taken back
         // when the window wrote nothing (_releaseEscPress); at most one per session ever escaped, like _screenImageTapMs.
         std::unordered_map<std::wstring, int64_t> _escPressMs;
+        // §21.61, under `_mtx`: when each session's last ⏎ Enter (the card's raw key) was asked for (GetTickCount64, monotonic;
+        // _claimEnterKeyPress), so two never land within kRemoteEnterKeyGapMs - a double tap's second Enter would press into
+        // whatever the first one opened. Taken back when the window wrote nothing (_releaseEnterKeyPress), like _escPressMs, and
+        // kept apart from it (an Esc then an Enter are two keys the user chose).
+        // ⚠ A data member of MessagingService: a build over older intermediates must purge (Building FAST #5).
+        std::unordered_map<std::wstring, int64_t> _enterKeyPressMs;
         // §21.42: the cards' screenshots - the cog's switch (AppSettings::messagingCardScreenshots, set by Apply), the refusals of a
         // card WITH a picture in a row (a picture that goes through resets it), and the stop for the rest of the run after
         // kCardPictureRefusalsToStop of them (_noteCardPictureRefused).
@@ -4814,6 +4884,25 @@ namespace Agentmaster::Msg
         /// <returns>The tap's toast (ConversationHoldStartAnywayToast): started, not waiting any more, or could not.</returns>
         /// <exception cref="std::bad_alloc">The toast could not be built (everything else is contained and logged).</exception>
         std::wstring _startHeldAnyway(const std::wstring& sessionId);
+
+        /// <summary>
+        /// Whether the session's tab waits at the conversation hold's gate right now (§21.60): its HELD file parses and names a live
+        /// gate process - the same test as ▶ Start anyway's (_startHeldAnyway), so the two never disagree about a hold. §21.61's ⏎ Enter
+        /// asks it before it writes anything: the gate reads keys while it waits, and an Enter there means "start a second claude on
+        /// this conversation anyway" - a choice only the hold notice's ▶ Start anyway (or the PC, with the notice in front of the user)
+        /// may make. Reads the file only (no lock, no window); a HELD file whose gate process is gone reads as not waiting (the tick's
+        /// hold pass removes it).
+        /// </summary>
+        /// <remarks>
+        /// ⚠ The read happens right before the request leaves, a dispatcher hop before the window writes the key, and it sees only a
+        /// gate that already waits: a gate that STARTS in that gap, or a tab whose gate script is still starting (its HELD file not
+        /// written yet), is not seen, and an Enter typed then waits in the console's input and reaches the gate's key loop as Start
+        /// anyway. A tap can meet that only within a second or two of the tab's own start (MESSAGING.md §21.61, still open).
+        /// </remarks>
+        /// <param name="sessionId">The session (its id names its HELD file; an id not in claude's own form has none).</param>
+        /// <returns>True while a live gate waits for the session's conversation.</returns>
+        /// <exception cref="std::bad_alloc">If the file's path or text cannot be allocated.</exception>
+        bool _conversationHoldWaiting(const std::wstring& sessionId) const;
 
         // §21.60's state: session id -> the waiting gate process whose notice was posted. The tick thread's own (no lock): only _holdTick
         // reads and writes it; the button reads the files, never this map.

@@ -3093,6 +3093,17 @@ namespace Agentmaster::Msg
                 }
                 return;
             }
+            else if (verb == kCardVerbEnterKey)
+            {
+                // §21.61: ⏎ Enter - ONE Enter, the raw key, pressed by the hosting window at once whatever its screen shows. As for
+                // ⎋ Esc: a refusal decided here is the toast; otherwise the WINDOW's answer sets it from its own UI thread, possibly
+                // before _enterKeyFromCard returns, so the tap is not answered here at all (an answer("") after it would wipe it).
+                if (const std::wstring toast = _enterKeyFromCard(sid, threadId); !toast.empty())
+                {
+                    answer(toast);
+                }
+                return;
+            }
             else if (verb == kCardVerbDeactivate)
             {
                 // §21.41: 🌙 Deactivate - at rest the hosting window parks the tab and its answer is the toast (so, as for ⎋ Esc, no
@@ -3941,6 +3952,136 @@ namespace Agentmaster::Msg
             // Rule #18. Recovery: the tap is answered with what was set so far (its hold's limit at worst), and an Esc the window
             // wrote stands - nothing is retried.
             LogSwallowedException(L"MessagingService::_onEscAnswered");
+        }
+    }
+
+    // ===== §21.61: the card's ⏎ Enter - the RAW Enter key, beside ⎋ Esc (the user's picks of 2026-11-25) =================
+
+    std::wstring MessagingService::_enterKeyFromCard(const std::wstring& sessionId, int64_t threadId)
+    {
+        // The lean read: nothing here needs the queue.
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s || !s->live)
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> closed");
+            return L"This session is closed. Resume it from the \U0001F50E Search topic.";
+        }
+        // The service's own reading first, with the box counted as free (only the hosting window can see it): a tap that can press
+        // nothing - a parked tab, an exited claude, a Codex session - is answered at once, with no round trip to a window.
+        if (const RemoteEnterKeyResult early = DecideRemoteEnterKey(*s, /*boxHeld*/ false); early != RemoteEnterKeyResult::Pressed)
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> " + std::wstring{ RemoteEnterKeyResultWord(early) });
+            return RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ early, RemoteEnterKeyScreen::Unknown, {} }, s->state);
+        }
+        if (!_hooks.sessionAction)
+        {
+            // A host without the window round trip (the m5 harness): no fallback write through the registry's injector - the window
+            // is where the box's owner is judged, and a blind Enter past a delivery would submit its half-typed prompt.
+            return L"Not available here.";
+        }
+        // The conversation hold's gate (§21.60, OBSERVER.md §22) reads keys while it waits, and an Enter there means "start a second
+        // claude on this conversation anyway". That is ▶ Start anyway's to decide, on the notice that says what it does - never a
+        // key tapped on a card that may not show the hold at all. Read before the stamp, so this refusal costs no retry.
+        if (_conversationHoldWaiting(sessionId))
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> held (its tab waits at the conversation hold's gate: nothing typed)");
+            return RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ RemoteEnterKeyResult::Held, RemoteEnterKeyScreen::Unknown, {} }, s->state);
+        }
+        // One Enter per kRemoteEnterKeyGapMs: a double tap must stay one key, not a second press into whatever the first opened.
+        if (!_claimEnterKeyPress(sessionId))
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> repeated (within " + std::to_wstring(kRemoteEnterKeyGapMs / 1000) + L" s of the last Enter)");
+            return std::wstring{ kRemoteEnterKeyRepeatedText };
+        }
+        _pressEnterKeyRemote(sessionId, threadId, s->state);
+        return {}; // the window's answer sets the toast (_onEnterKeyAnswered), and the caller must leave the tap alone
+    }
+
+    bool MessagingService::_claimEnterKeyPress(const std::wstring& sessionId)
+    {
+        // The MONOTONIC clock, as _claimEscPress: a wall-clock step (a time sync, a manual change) must neither block an Enter for
+        // minutes nor let two through at once.
+        const int64_t now = static_cast<int64_t>(::GetTickCount64());
+        std::lock_guard lk{ _mtx };
+        auto& last = _enterKeyPressMs[sessionId];
+        if (RemoteEnterKeyTooSoon(last, now))
+        {
+            return false;
+        }
+        last = now;
+        return true;
+    }
+
+    void MessagingService::_releaseEnterKeyPress(const std::wstring& sessionId) noexcept
+    {
+        try
+        {
+            std::lock_guard lk{ _mtx };
+            _enterKeyPressMs.erase(sessionId);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the stamp stays and expires by itself after kRemoteEnterKeyGapMs; a retry inside that window is
+            // answered with kRemoteEnterKeyRepeatedText, which says to tap again in a moment.
+            LogSwallowedException(L"MessagingService::_releaseEnterKeyPress");
+        }
+    }
+
+    void MessagingService::_pressEnterKeyRemote(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap)
+    {
+        const auto self = weak_from_this();
+        // §21.28: the tapped ⏎ Enter stays busy until the window answered: the reply and its guard carry the holds, which go with
+        // the last copy of the reply (every window's sink copies it once).
+        const std::vector<TapHoldRef> taps = _holdTaps();
+        // The guard reports "no window answered" when every copy of the reply goes without a call (no window hosts the tab): the
+        // stamp is taken back (nothing confirmed a press), and the user is told rather than left with a button that just stops.
+        const auto once = std::make_shared<SessionActionAnswer>([self, sessionId, threadId, taps]() {
+            if (const auto me = self.lock())
+            {
+                const TapScope tapScope{ taps };
+                me->_releaseEnterKeyPress(sessionId);
+                me->_tellRemoteOutcome(threadId, /*fromCard*/ true, std::wstring{ kRemoteEnterKeyUnansweredText }, taps);
+                LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> no-answer (no window hosts its tab)");
+            }
+        });
+        LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> asked the hosting window");
+        _hooks.sessionAction(sessionId, std::wstring{ kPressEnterKeyAction }, std::wstring{}, [self, sessionId, threadId, stateAtTap, taps, once](std::wstring reply) {
+            // The hosting window's UI thread. The claim comes first, so the guard stays silent once a window has answered.
+            if (!once->Claim())
+            {
+                return;
+            }
+            if (const auto me = self.lock())
+            {
+                const TapScope tapScope{ taps }; // _awaitCardChange holds the tap from this scope
+                me->_onEnterKeyAnswered(sessionId, threadId, stateAtTap, ParseRemoteEnterKeyReply(reply), taps);
+            }
+        });
+    }
+
+    void MessagingService::_onEnterKeyAnswered(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap, const RemoteEnterKeyAnswer& answer, const std::vector<TapHoldRef>& taps) noexcept
+    {
+        try
+        {
+            if (answer.result != RemoteEnterKeyResult::Pressed)
+            {
+                _releaseEnterKeyPress(sessionId); // nothing was written: the retry the toast invites (a busy box) may go at once
+            }
+            _tellRemoteOutcome(threadId, /*fromCard*/ true, RemoteEnterKeyOutcomeText(answer, stateAtTap), taps);
+            if (RemoteEnterKeyAwaitsCard(answer, stateAtTap))
+            {
+                // §21.28: the key met something whose outcome the card shows (a turn that starts, an approval answered): the button
+                // stays busy until that edit is in, or until the hold's limit, which then carries the toast above.
+                _awaitCardChange(sessionId);
+            }
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> " + std::wstring{ RemoteEnterKeyResultWord(answer.result) } +
+                   (answer.result == RemoteEnterKeyResult::Pressed ? L" (it met: " + std::wstring{ RemoteEnterKeyScreenWord(answer.screen) } + L")" : std::wstring{}));
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the tap is answered with what was set so far (its hold's limit at worst), and an Enter the window
+            // wrote stands - nothing is retried (a second Enter could press into whatever the first one opened).
+            LogSwallowedException(L"MessagingService::_onEnterKeyAnswered");
         }
     }
 
@@ -7353,8 +7494,9 @@ namespace Agentmaster::Msg
                    // (the cog's default level, Full), "diffs" for every file change as a diff, and "last" for the newest turn only.
                    L"/allscreen [level] [diffs] [last] \x2014 the whole conversation as tall pictures, drawn like Claude Code draws it (bare: the default level, full unless set in the cog; diffs: every file change as a diff; last: the last turn only)\n/activate \x00B7 /restartsession \x00B7 /deactivate \x00B7 /interrupt\n"
                    // §21.41: the card's two stopping buttons, the typed commands' twins (one path each, so they behave alike). Both
-                   // live on the Session page only (the user's rule of 2026-10-28 for Esc: "only inside Sessions menu").
-                   L"On \x2699\xFE0F Session's page the card has \x238B Esc (one Esc at once, as at the PC) and \U0001F319 Deactivate (claude stops, the tab keeps its place)\n"
+                   // live on the Session page only (the user's rule of 2026-10-28 for Esc: "only inside Sessions menu"). §21.61: ⏎ Enter
+                   // beside ⎋ Esc, the RAW key (the user's pick of 2026-11-25) - unlike /enter above, it also picks a dialog's option.
+                   L"On \x2699\xFE0F Session's page the card has \x238B Esc and \x23CE Enter (one key at once, as at the PC: Enter submits the prompt in the box, or picks the highlighted option of an open menu or dialog) and \U0001F319 Deactivate (claude stops, the tab keeps its place)\n"
                    // §21.49: the card's 🖼️ (the user's request of 2026-11-10); §21.55 (2026-11-14): the card also takes a picture by
                    // itself after a turn's end, an error and an approval request.
                    L"The card's \U0001F5BC\xFE0F (beside \x2699\xFE0F Session) puts the terminal's screen on the card as it is now; the card also takes one by itself a few seconds after a turn ends, an error or an approval request\n"

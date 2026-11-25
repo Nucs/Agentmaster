@@ -6493,6 +6493,9 @@ TerminalAppLib: a build over older intermediates must PURGE (the build-install s
 > The user's request (2026-10-27): "Telegram bot needs to be able to also per session: a. interrupt via sending esc onto the
 > screen via esc button b. deactivate tab (and by that also claude stops running)".
 
+> **Since §21.61 (2026-11-25):** ⏎ Enter, the raw key, sits right of ⎋ Esc, and 🌙 Deactivate is on a row of its own under the
+> two, still right above ◀ Back. The layout table below shows the row as 2026-10-28 left it; everything else here still holds.
+
 Both existed only as typed commands, `/interrupt` (one Esc, asked first) and `/deactivate` (asked while Running), and both
 were fire-and-forget from the bot's thread: `/interrupt` wrote its Esc through the registry's injector without a look at the
 input box, and `/deactivate`'s line said "Parked" whatever the window did. They now share one path with two new card buttons
@@ -7306,9 +7309,10 @@ line, 100 characters, escaped):
 - "⏎ Enter pressed, but the box still holds «…» — Claude Code did not submit it. An Enter can also pick from a list it shows (a
   file, a command), start a new line after a \, or only clean out invisible characters: send /enter again to submit it as it is
   now."
-- The refusals name their reason and the way out: the empty box, the highlighted option ("… ⎋ Esc on ⚙️ Session's page closes a
-  dialog"), no box ("/screenimage shows what is there"), busy, "Its claude is not running (a parked tab, or claude exited), so
-  there is no input box to press Enter in — /activate starts a parked tab.", Codex, no injector.
+- The refusals name their reason and the way out: the empty box, the highlighted option ("… on the card's ⚙️ Session page ⎋ Esc
+  closes a dialog, and ⏎ Enter presses the key anyway (it picks that option)." — the second half since §21.61, which made the
+  card's ⏎ Enter the raw key), no box ("/screenimage shows what is there"), busy, "Its claude is not running (a parked tab, or
+  claude exited), so there is no input box to press Enter in — /activate starts a parked tab.", Codex, no injector.
 - No window answered (every window's copy of the reply went uncalled): "⏎ No window answered for its tab (it is closing, or the
   PC is busy) — the Enter may not have been pressed." (`SessionActionAnswer`, §21.41's guard; the hosting window keeps its copy
   until its read-back ends, so the guard never fires while it reads.)
@@ -7373,10 +7377,10 @@ logs only its `[nav]` line (`usage`, `refused:backlog`, `refused:closed`, `not-r
   its own; the next build purges anyway (§21.43, §21.46, SIDE_PANEL.md §2i).
 
 **Not changed, still open.**
-- No card button: `/enter` is typed only (a ⏎ beside ⎋ Esc on the Session page would share the path, the window's answer then
-  being the toast).
-- An Enter into a menu or a dialog cannot be forced from the phone (by design here; a "press anyway" would answer plans and
-  permission prompts, which SPEC.md §12.4 keeps at the PC).
+- No card button for THIS press: `/enter` stays typed only. The card's ⏎ Enter (§21.61, 2026-11-25) is the RAW key the user
+  picked over this guarded press ("The raw key, exactly like Esc"), a window action of its own (`press-enter-key`).
+- `/enter` itself never presses into a menu or a dialog; since §21.61 the card's ⏎ Enter does (it picks the highlighted option,
+  plans and permission prompts included — the user's choice), and `/enter`'s menu line names it.
 - The mirror's `👤 You` line of the submitted prompt reads "typed at the PC" (its source comes from the queue, and this prompt
   never was in it).
 
@@ -9218,6 +9222,140 @@ gate's own `[conv-hold]` lines are OBSERVER.md §22f.
 2. ▶ Start anyway: the tab's claude starts within a second; the toast says so. A second tap: "not waiting any more".
 3. Close the waiting tab: its HELD file goes at the next tick (`a stale HELD file removed`).
 4. A prompt sent to the waiting session waits, and goes once the plain claude is closed (the tab starts by itself).
+
+### 21.61 ⏎ Enter on the card: the raw Enter key beside ⎋ Esc (2026-11-25; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained a member)
+
+> The user's request (2026-11-25): "On telegram, we have Esc integration that clicking sends Esc to the terminal window. Can we
+> also have Enter next to Esc that does same but for enter".
+>
+> The user's picks the same day, from a page that showed each choice on the card with what a tap would do:
+> - **"The raw key, exactly like Esc".** The other three choices were guarded: `/enter`'s path (press only on a prompt in the
+>   box, §21.47), the same shown only while the card shows an unsent prompt, and a press that picked a dialog's option only on a
+>   second tap.
+> - **"Esc + Enter, Deactivate below".** The other choice was one row of three.
+
+**What the user sees.** ⚙️ Session's page ends with `[⎋ Esc] [⏎ Enter]`, then `[🌙 Deactivate]` on a row of its own, then `[◀
+Back]`. ⏎ Enter shows wherever ⎋ Esc does: a Claude session whose claude reads keys, an adopted one included. It never shows on
+Main, on a parked tab, on an exited claude or on Codex. A tap writes ONE Enter at once, with no question, whatever the screen
+shows, exactly as the key at the PC:
+- a prompt sitting in the box is submitted; while a turn runs, Claude Code takes it in at the turn's next step;
+- an open menu or dialog gets its HIGHLIGHTED option picked. That includes a permission prompt, a plan, an `AskUserQuestion`
+  and a picker: the user's choice, which answers them from the phone (SPEC.md §12.4 and its gap G7 now say so);
+- an empty box gets whatever Claude Code's own Enter does there.
+
+**The toast says what the key met**, because the user cannot see the PC's screen when tapping, and a card can be seconds old.
+The window reads the input box right before it writes, ONLY for the toast; the read never decides whether the key goes. The
+prompt or the option is quoted by its first line, cut to 60 characters without splitting a surrogate pair
+(`RemoteEnterKeyQuote`):
+- "⏎ Enter pressed on the prompt in its box: «fix the drag crash»." — and while a turn ran: "… — a turn was running, so Claude
+  Code takes it in at its next step.";
+- "⏎ Enter pressed into the menu or dialog on its screen: as at the PC, it picks the highlighted option «1. Yes, allow
+  once»." (the option read by `/enter`'s `FocusedMenuOption`; "… it picks the option it highlights." when none could be read);
+- "⏎ Enter pressed. Its input box held no typed prompt." (a dim suggestion reads as empty; the toast claims nothing about it);
+- no input box on the screen, and a screen that could not be read first ("… 🖼 Screen Image shows the screen now.").
+
+Each refusal writes nothing and names its reason. The toasts are `RemoteEnterKeyOutcomeText`, all within 190 units:
+- **Esc's own refusals:** a closed session, a parked tab or an exited claude, a Codex session, and a box a delivery or a draft
+  swap holds ("tap ⏎ Enter again in a few seconds").
+- **The conversation hold** (below).
+- **The 3 s gap:** "⏎ Enter went a moment ago — one per 3 s, so a double tap never presses twice …".
+- **No injector**, and **no window answering** ("… the Enter may not have been pressed.").
+
+**Esc's rules, exactly.** `DecideRemoteEnterKey` repeats `DecideRemoteEsc`'s checks; the m5 suite pins that the two agree on
+eleven kinds of session, with the box free and held. Two of those checks matter more for Enter than for Esc:
+- **An exited claude (Done) reads not-running.** Its tab may hold the shell that hosted claude, where an Enter would RUN
+  whatever the shell's line holds.
+- **A held box reads busy.** An Enter between a delivery's keystrokes would submit a half-typed prompt, or the prompt before
+  the delivery's own Enter, which the delivery's read-back would then take for its own work.
+- The key goes through the session's own injector, never a split's active pane.
+- It takes no delivery gate: like Esc it is one key, with no read-back to protect.
+
+**Never into the conversation hold's gate** (§21.60, OBSERVER.md §22). While a held tab waits, its PowerShell gate reads keys,
+and an Enter there means "start a second claude on this conversation anyway". That choice belongs to the hold notice's ▶ Start
+anyway, or to the PC with the notice on screen, never to a key tapped on a card that may not show the hold at all. So before
+it asks any window, the service reads the session's HELD file (`_conversationHoldWaiting`, the test `_startHeldAnyway` uses: the
+file parses and its gate process lives). A waiting gate is answered with "Its tab waits while another claude runs this
+conversation, and Enter there would start a second claude anyway: ▶ Start anyway on the hold notice does that." Nothing is
+written, and the 3 s stamp is not taken.
+
+**Not `/enter`.** `/enter` (§21.47) stays the guarded, typed press: only on a prompt, read back, never into a menu. The card's
+key is a separate window action, `press-enter-key` (`kPressEnterKeyAction`), so neither path can run the other's rules. Its card
+verb is `enterkey` (`c:enterkey:<id>`, 47 bytes), never `enter`, so nothing reading a callback takes it for the command.
+`/enter`'s refusal on a menu now names the button: "… on the card's ⚙️ Session page ⎋ Esc closes a dialog, and ⏎ Enter presses
+the key anyway (it picks that option)." The topic's `/help` names both keys.
+
+**The answer** (`BuildRemoteEnterKeyReply` / `ParseRemoteEnterKeyReply`):
+- **The format:** `pressed` + LF + what the key met (`prompt` · `empty` · `menu` · `no-box` · `unknown`), then for a prompt or
+  a menu one more LF and its text whole; or one of `not-running` · `not-claude` · `busy` alone.
+- **Read safely:** an empty, unknown or differently cased word reads as failed with nothing quoted, never as a press. So does
+  `held`, the service's own word, which no window sends. A `pressed` whose screen word is missing or unknown stays pressed,
+  with what it met unknown: the window did write the key.
+- **The button stays busy** until the card shows the outcome, when the key met a prompt (a turn starts, or the unsent line goes)
+  or the dialog of a session that Needs approval (it leaves that state): `RemoteEnterKeyAwaitsCard`, §21.28, ≤ 9 s. Otherwise it
+  answers at once: on an empty box, a picker at rest or an unread screen nothing on the card changes.
+
+**Where:**
+- **The pure half** is `AgentMaster/MessagingSessionControl.h`, ⎋ Esc's and 🌙 Deactivate's header: the action word, the gap,
+  the decision, what the key met, the answer and its format, the quote, the toasts, the card's wait.
+- **The card** is `MessagingModels.h`: `kCardVerbEnterKey`, and `BuildCardButtonRows`, whose keys row is shown on
+  `facts.takesEsc` (no fact of its own, so `CardButtonFacts` keeps its layout).
+- **The service** is `Messaging.Inbound.cpp`: `_enterKeyFromCard` (the refusals it can make alone), `_claimEnterKeyPress` /
+  `_releaseEnterKeyPress` (the stamp, `MessagingService::_enterKeyPressMs`: a NEW DATA MEMBER, hence the purge),
+  `_pressEnterKeyRemote` (the round trip and its no-window guard) and `_onEnterKeyAnswered` (the toast, the card's wait, the
+  `[nav]` line). `Messaging.Hold.cpp` has `_conversationHoldWaiting`.
+- **The window** is `TerminalPage.AgentMessaging.cpp`: `_RemoteSessionAction`'s `kPressEnterKeyAction` branch (the decision,
+  the box read for the toast, the press, the `[enter-key]` line).
+
+**Logs:**
+- the service: `[nav] remote telegram enter-key (card) <sid8> -> asked the hosting window`, then `… -> pressed (it met:
+  prompt)` (or `menu`, `empty`, `no-box`, `unknown`), `busy`, `not-running`, `not-claude`, `held (its tab waits at the
+  conversation hold's gate: nothing typed)`, `repeated (within 3 s of the last Enter)`, `closed`, `no-answer (no window hosts
+  its tab)`;
+- the window: `[nav] remote session-action press-enter-key <sid8>`, and in hooks.log `[enter-key] <sid8> Telegram's Enter key
+  -> pressed (it met a prompt in the input box, chars=N: submitted as at the PC)`, `… (it met a menu or dialog: it picks the
+  highlighted option "1. Yes")`, `… -> busy (a delivery or a draft swap holds the input box: nothing typed)`. A prompt's length
+  is logged, never its words; a menu's option is named, as `/enter`'s refusal names it.
+
+**Checked without a build** (2026-11-25):
+- **m5:** `TestMessagingCard`'s new section 1e (tests_messaging_card.cpp) covers:
+  - Enter right of Esc wherever Esc is, on eleven kinds of session, never on Main, with or without 🖼️;
+  - the word and the verb, and the 47-byte data;
+  - Esc's decision pinned on every kind, the box free and held;
+  - what the key met, for every box read;
+  - the reply's round trip, the refusals' bare words, the failed readings;
+  - the quote: first line, the cap, a surrogate pair at the cut;
+  - every toast within 190 units and free of markup, and no refusal claiming a press;
+  - the card's wait, and the gap.
+  Sections 1 and 1c now pin nine Session rows for a started claude (the keys row, then 🌙 Deactivate alone), and eight for an
+  exited claude, a Codex session and an adopted claude. `TestMessagingEnter` adds `/enter`'s word against the new one and the
+  menu line's pointer.
+- **The harness, isolated:** a `git archive` copy of HEAD plus this change on Q:, with its own scratch profile and TEMP. 14,954
+  checks; the only failures are the 3 known `TestTaskbarBadge` ones. HEAD alone, run the same way: 14,924 checks, the same 3.
+- **`cl /Zs`** with the Release worktree's recorded lines (`/W3 /WX` + the `/we` list; a PCH rebuilt into scratch, since MSVC
+  was updated in place) passes for all 16 units the change reaches: `Messaging.cpp` and its 10 `Messaging.*.cpp` siblings,
+  `Engine.cpp`, `MessagingSearchBridge.cpp`, `TerminalPage.AgentEngine.cpp`, `TerminalPage.AgentMessaging.cpp` and
+  `AgentManagerContent.Settings.cpp`.
+- **Negative controls:** three planted defects fail at exactly their lines — a `static_assert` on the new action word in
+  `Messaging.Inbound.cpp` and on the new gap in `Messaging.Hold.cpp` (C2338), and an unknown member in the window's new branch
+  (C2039).
+- No unit of the CLI (`/W4 /WX`), the EXE or the shim includes a changed header.
+
+**Not changed, still open:**
+- **A held tab's first seconds.** A tap within them, before its gate writes the HELD file, is not caught. The gate waits a 3 s
+  grace first, and PowerShell takes a moment to start; an Enter written then waits in the console's input, and the gate's key
+  loop reads it as Start anyway. A gate that flushed the keys typed before its notice would close this (SPEC.md G21).
+- **A key, not a verified action.** The window confirms it WROTE the key; what Claude Code did with it shows on the card (G8).
+- **Only the highlighted option.** A dialog's other options need the PC: there is no arrow key on the card.
+
+**Check after the build** (dev, the bot):
+1. ⚙️ Session on a waiting session: `[⎋ Esc] [⏎ Enter]`, then `[🌙 Deactivate]` alone, then `[◀ Back]`; on Main no key.
+2. Type a prompt into the box at the PC without Enter; ⏎ Enter → the toast quotes it, the turn starts at the PC, the button
+   spins until the card shows Running. hooks.log: `[enter-key] <sid8> … it met a prompt in the input box, chars=N`.
+3. A permission prompt (Needs approval): ⏎ Enter → "… it picks the highlighted option «1. Yes …»", the tool runs at the PC.
+4. A double tap: one Enter only; the second toast is "⏎ Enter went a moment ago …".
+5. An empty box: "⏎ Enter pressed. Its input box held no typed prompt."; nothing else happens at the PC.
+6. A held tab (§21.60's check 1): ⏎ Enter → the hold toast; the tab keeps waiting (no `tab start released: enter` line).
+7. `/enter` on an open dialog: its line names ⏎ Enter; ⏎ Enter then picks the option.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

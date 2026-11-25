@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Eli Belash <elibelash@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Agentmaster — the sticky card's ⎋ Esc and 🌙 Deactivate (MESSAGING.md §21.41). The user's request (2026-10-27): "Telegram bot
-// needs to be able to also per session: a. interrupt via sending esc onto the screen via esc button b. deactivate tab (and by
-// that also claude stops running)".
+// Agentmaster — the sticky card's ⎋ Esc and 🌙 Deactivate (MESSAGING.md §21.41), and ⏎ Enter beside ⎋ Esc (§21.61). The user's
+// request (2026-10-27): "Telegram bot needs to be able to also per session: a. interrupt via sending esc onto the screen via esc
+// button b. deactivate tab (and by that also claude stops running)". And (2026-11-25): "we have Esc integration that clicking
+// sends Esc to the terminal window. Can we also have Enter next to Esc that does same but for enter" - with the user's picks of
+// that day: "The raw key, exactly like Esc" (of four ways it could behave) and "Esc + Enter, Deactivate below" (the layout).
 //
 // What each one does:
 //   ⎋ Esc          ONE Esc key written into the session's terminal, exactly as the user would press it at the PC. A running turn
@@ -13,22 +15,33 @@
 //                  what it does is undone by the next message ("go on"). Only the card's Session page shows it (⚙ Session, the
 //                  row above ◀ Back), whenever the session's claude reads keys — the user's rule of 2026-10-28, "The ESC button
 //                  should be only inside Sessions menu": it no longer sits beside ⚙ Session on Main while a turn runs.
+//   ⏎ Enter        ONE Enter key ("\r") written into the session's terminal, exactly as the user would press it at the PC - the RAW
+//                  key, with ⎋ Esc's rules: a prompt sitting in the input box is submitted (while a turn runs, Claude Code takes it
+//                  in at its next step), an open menu or dialog - a permission prompt, a plan, a question, a picker - gets its
+//                  HIGHLIGHTED option picked, and an empty box gets whatever Claude Code's own Enter does there. It asks nothing
+//                  first. Beside ⎋ Esc on the Session page, on a row of their own (🌙 Deactivate moved to the row under them).
+//                  ⚠ Not /enter (MessagingEnter.h, §21.47), which reads the box first and presses ONLY on a prompt in it: the two
+//                  are separate window actions with separate rules. The window reads the box right before the key goes, but only
+//                  so the toast can say what the key met (the user cannot see the PC's screen when tapping) - never to decide.
+//                  One refusal of its own: while the tab waits at the conversation hold's gate (OBSERVER.md §22) an Enter there
+//                  would start a second claude on the conversation, so the service refuses and points at ▶ Start anyway.
 //   🌙 Deactivate   the tab menu's "Deactivate ▸ Deactivate Tab": claude stops (its ConPTY closes with a graceful CTRL_CLOSE), the
 //                  tab keeps its place, title, color, tags, queue and runner mode, and the conversation resumes when the tab is
 //                  entered or activated, or when a message arrives in its topic. At rest it goes at once; while a turn is in
 //                  flight the service first asks in the topic (/deactivate's own question): the cut-off turn would read Error on
 //                  its resume (HOOKS.md "Cut-off turns").
 //
-// Both are carried out by the window that HOSTS the session's tab, on its UI thread (the session-action sink, Engine.h
+// All three are carried out by the window that HOSTS the session's tab, on its UI thread (the session-action sink, Engine.h
 // RequestSessionActionInWindows; TerminalPage::_RemoteSessionAction). That thread is the one every keystroke of the tab goes
 // through, the one that owns the draft swap's box lock (_draftSwapsInFlight), and the only one that may swap the pane's control
-// for a park. The window judges the request AGAIN there, with what it sees at that moment (DecideRemoteEsc / DecideRemotePark),
-// and answers with a word; the service turns the word into the tapped button's toast (a card button) or into a line in the
-// topic (a typed /interrupt or /deactivate, which share these paths so the button and the command can never differ).
+// for a park. The window judges the request AGAIN there, with what it sees at that moment (DecideRemoteEsc / DecideRemoteEnterKey
+// / DecideRemotePark), and answers with a word; the service turns the word into the tapped button's toast (a card button) or
+// into a line in the topic (a typed /interrupt or /deactivate, which share these paths so the button and the command can never
+// differ). ⏎ Enter has no typed twin: /enter is the guarded press, and the raw key is the card's alone.
 //
-// This header is the pure half (no window, no Telegram call, no service): the two action words, who may get which button, the
+// This header is the pure half (no window, no Telegram call, no service): the three action words, who may get which button, the
 // window's decisions, the answer's words and the texts that report them. The m5 suite pins every rule (tests_messaging_card.cpp,
-// section 1c).
+// sections 1c and 1e).
 
 #pragma once
 
@@ -36,7 +49,8 @@
 #include <string>
 #include <string_view>
 
-#include "SessionModels.h"
+#include "SessionModels.h" // SessionInfo, SessionState, AgentKind; InputBoxState (PendingInput.h: what ⏎ Enter's toast says it met)
+#include "TelegramFormat.h" // TgFirstLine, detail::TgPrefixUnits: the prompt or option a ⏎ Enter toast quotes
 
 namespace Agentmaster::Msg
 {
@@ -120,9 +134,12 @@ namespace Agentmaster::Msg
     /// An ADOPTED session (`external`: a claude the user typed into a shell tab) counts as running although its `started` flag is
     /// false - that flag is meaningless for it (SessionInfo::started) - because the injector bound at the adoption writes into
     /// that very tab, so the Esc reaches its claude the way a key pressed in the tab would.
+    /// §21.61: ⏎ Enter is offered by this same rule (BuildCardButtonRows puts it beside ⎋ Esc whenever Esc shows), because both are
+    /// raw keys that need a claude reading them; DecideRemoteEnterKey repeats DecideRemoteEsc's checks, and the m5 suite pins that
+    /// the two agree on every kind of session.
     /// </remarks>
     /// <param name="s">The session (a lean record is enough).</param>
-    /// <returns>True when ⎋ Esc may be offered for it.</returns>
+    /// <returns>True when ⎋ Esc (and ⏎ Enter beside it) may be offered for it.</returns>
     inline bool SessionTakesEsc(const SessionInfo& s) noexcept
     {
         return s.live && s.kind == AgentKind::Claude && (s.started || s.external) && s.state != SessionState::Done;
@@ -271,6 +288,388 @@ namespace Agentmaster::Msg
     /// </summary>
     inline constexpr std::wstring_view kRemoteEscUnansweredText =
         L"\x238B No window answered for its tab (it is closing, or the PC is busy) \x2014 the Esc may not have been pressed.";
+
+    // ===== ⏎ Enter: the card's RAW Enter key (§21.61; the user's picks of 2026-11-25) =================================
+
+    /// <summary>
+    /// The session action that writes ONE Enter ("\r", the key Claude Code submits on) into the session's terminal - the RAW key, as
+    /// the user would press it at the PC: the card's ⏎ Enter, beside ⎋ Esc on the Session page. No argument; the answer is in
+    /// BuildRemoteEnterKeyReply's format. Only the window that hosts the session's tab acts; every other window ignores it.
+    /// </summary>
+    /// <remarks>
+    /// ⚠ NOT /enter's kPressEnterAction ("press-enter", MessagingEnter.h). That one reads the box first and presses ONLY on a prompt
+    /// in it - never into a menu, a dialog or an empty box. This one presses whatever the screen shows, so on an open permission
+    /// prompt, plan or question it PICKS the highlighted option, exactly as the key does at the PC (the user's pick of 2026-11-25:
+    /// "The raw key, exactly like Esc" - over a guarded button, a guarded one shown only with a prompt, and one that confirmed a
+    /// dialog's option on a second tap). The two words stay distinct so neither path can ever run the other's rules, and a window
+    /// that did not know this word answers "", which reads as Failed, never as a press.
+    /// </remarks>
+    inline constexpr std::wstring_view kPressEnterKeyAction = L"press-enter-key";
+
+    /// <summary>
+    /// One ⏎ Enter per session per this many ms (monotonic), as ⎋ Esc's kRemoteEscGapMs: a second tap within it is refused before
+    /// anything is written. A phone's double tap must stay ONE key - the first Enter submits the prompt or picks a dialog's option,
+    /// and a second one right behind it would press into whatever that opened (the next step of a multi-step dialog would take its
+    /// highlighted option too). 3 s is longer than a double tap and than the window's answer, short enough that a deliberate second
+    /// Enter still goes. Kept apart from Esc's stamp: an Esc then an Enter are two different keys the user chose, not a double tap.
+    /// </summary>
+    inline constexpr int64_t kRemoteEnterKeyGapMs = 3 * 1000;
+
+    /// <summary>Whether a session's ⏎ Enter request at `nowMs` is too soon after the one at `lastPressMs` (kRemoteEnterKeyGapMs).</summary>
+    /// <param name="lastPressMs">When the session's previous ⏎ Enter was asked for (monotonic ms); 0 = never.</param>
+    /// <param name="nowMs">Now, on the same clock.</param>
+    /// <returns>True when the request must be refused (it would land inside the previous one's window).</returns>
+    inline bool RemoteEnterKeyTooSoon(int64_t lastPressMs, int64_t nowMs) noexcept
+    {
+        // A clock that went backwards (nowMs < lastPressMs) reads as "too soon" too, RemoteEscTooSoon's safe side: the monotonic
+        // clock never does, and a refusal costs one retry, where a second Enter would press into whatever the first one opened.
+        return lastPressMs > 0 && nowMs - lastPressMs < kRemoteEnterKeyGapMs;
+    }
+
+    /// <summary>
+    /// How many UTF-16 units of the prompt or the option a ⏎ Enter toast quotes (its first line, RemoteEnterKeyQuote): enough to
+    /// recognize a prompt or an option by, and short enough that the longest toast with a quote stays within Telegram's toast
+    /// (kTapToastMaxChars, 190; the m5 suite checks the longest).
+    /// </summary>
+    inline constexpr size_t kRemoteEnterKeyQuoteChars = 60;
+
+    /// <summary>The hosting window's answer to kPressEnterKeyAction, and the service's own early verdicts on a tap it can refuse alone.</summary>
+    enum class RemoteEnterKeyResult
+    {
+        Pressed, // one Enter was written into the session's terminal (as DecideRemoteEnterKey's verdict: it may be written now)
+        NotRunning, // nothing reads the key: the tab is parked, its claude exited, or the session is closed - nothing was written
+        NotClaude, // a Codex session: Agentmaster types nothing into Codex - nothing was written
+        Busy, // a delivery or a draft operation owns the input box right now - nothing was written (ask again in a moment)
+        Held, // the SERVICE's verdict alone (no window answers it): the tab's resume waits at the conversation hold's gate (OBSERVER.md
+              // §22), where an Enter means "start a second claude on the conversation anyway" - nothing was written
+        Failed, // the write itself failed (no injector bound: the tab is closing or parking) or the answer was not understood
+    };
+
+    /// <summary>
+    /// What the session's screen showed right BEFORE a pressed ⏎ Enter (the window's read of the input box, ReadInputBoxProbe) - ONLY
+    /// what the toast tells the user the key met. It never decides whether the key goes: that is DecideRemoteEnterKey's, which reads
+    /// no screen (the raw key presses whatever is there). The user cannot see the PC's screen when tapping, and a card can be
+    /// seconds old, so the toast says what the key met: a prompt it submitted, a menu whose highlighted option it picked, an empty box.
+    /// </summary>
+    enum class RemoteEnterKeyScreen
+    {
+        Unknown, // the screen could not be read (a terminal not up yet, a window mid-teardown): what the key met is not known
+        Prompt, // a prompt (an unsent draft) sat in the input box: the Enter submits it, as at the PC
+        Empty, // the input box held no typed text (a dim suggestion reads as empty, PENDING_INPUT.md §2d)
+        Menu, // a menu or dialog was drawn in the box's place (a permission prompt, a plan, a question, a picker): Enter picks its highlighted option
+        NoBox, // no input box on the screen (a modal over it, claude still drawing, a box taller than the read window)
+    };
+
+    /// <summary>The word of a ⏎ Enter result, as the window replies it and the logs print it.</summary>
+    /// <param name="r">The result.</param>
+    /// <returns>pressed / not-running / not-claude / busy / held / failed (an unknown value reads as failed).</returns>
+    inline std::wstring_view RemoteEnterKeyResultWord(RemoteEnterKeyResult r) noexcept
+    {
+        switch (r)
+        {
+        case RemoteEnterKeyResult::Pressed:
+            return L"pressed";
+        case RemoteEnterKeyResult::NotRunning:
+            return L"not-running";
+        case RemoteEnterKeyResult::NotClaude:
+            return L"not-claude";
+        case RemoteEnterKeyResult::Busy:
+            return L"busy";
+        case RemoteEnterKeyResult::Held:
+            return L"held";
+        case RemoteEnterKeyResult::Failed:
+        default:
+            return L"failed";
+        }
+    }
+
+    /// <summary>The word of what a pressed ⏎ Enter met, as the window replies it (the second line of a "pressed" reply) and the logs print it.</summary>
+    /// <param name="s">What the screen showed.</param>
+    /// <returns>prompt / empty / menu / no-box / unknown (an unknown value reads as unknown).</returns>
+    inline std::wstring_view RemoteEnterKeyScreenWord(RemoteEnterKeyScreen s) noexcept
+    {
+        switch (s)
+        {
+        case RemoteEnterKeyScreen::Prompt:
+            return L"prompt";
+        case RemoteEnterKeyScreen::Empty:
+            return L"empty";
+        case RemoteEnterKeyScreen::Menu:
+            return L"menu";
+        case RemoteEnterKeyScreen::NoBox:
+            return L"no-box";
+        case RemoteEnterKeyScreen::Unknown:
+        default:
+            return L"unknown";
+        }
+    }
+
+    /// <summary>
+    /// What a box read says the ⏎ Enter meets (the window calls it on the read it makes right before the key goes). A Draft of blanks
+    /// alone is Empty - DecideRemoteEnter's rule for /enter, so the two features never call the same box two different things.
+    /// </summary>
+    /// <param name="box">The tri-state read (TermControl::ReadInputBoxProbe).</param>
+    /// <param name="boxText">The prompt that read found (a Draft's text; ignored otherwise).</param>
+    /// <returns>What the toast will say the key met.</returns>
+    inline RemoteEnterKeyScreen RemoteEnterKeyScreenOf(InputBoxState box, std::wstring_view boxText) noexcept
+    {
+        switch (box)
+        {
+        case InputBoxState::Draft:
+            return boxText.find_first_not_of(L" \t\r\n") != std::wstring_view::npos ? RemoteEnterKeyScreen::Prompt : RemoteEnterKeyScreen::Empty;
+        case InputBoxState::Empty:
+            return RemoteEnterKeyScreen::Empty;
+        case InputBoxState::MenuOpen:
+            return RemoteEnterKeyScreen::Menu;
+        case InputBoxState::NoBox:
+            return RemoteEnterKeyScreen::NoBox;
+        case InputBoxState::Unknown:
+        default:
+            return RemoteEnterKeyScreen::Unknown;
+        }
+    }
+
+    /// <summary>
+    /// One ⏎ Enter answer: the result, what the key met (Pressed only), and the text it met - the prompt in the box (Prompt) or the
+    /// option a menu highlights (Menu; "" when none could be read). "" and Unknown for every result but Pressed.
+    /// </summary>
+    struct RemoteEnterKeyAnswer
+    {
+        RemoteEnterKeyResult result{ RemoteEnterKeyResult::Failed }; // Failed until a decision says otherwise: nothing claims a press unasked
+        RemoteEnterKeyScreen screen{ RemoteEnterKeyScreen::Unknown }; // what the key met (Pressed only); Unknown claims nothing about the screen
+        std::wstring detail; // the prompt (Prompt) or the highlighted option (Menu); never sent anywhere but a plain-text toast, cut by RemoteEnterKeyQuote
+    };
+
+    /// <summary>
+    /// The window's reply for kPressEnterKeyAction: the result's word; for Pressed, one LF and the screen's word; and for a Prompt or
+    /// a Menu with a detail, one more LF and the detail exactly as it is (it may hold line breaks of its own: a multi-line prompt).
+    /// Neither word holds an LF, so the first two LFs always end them. A refusal is its word alone: it pressed nothing, so it says
+    /// nothing about a screen.
+    /// </summary>
+    /// <param name="a">The answer.</param>
+    /// <returns>"&lt;word&gt;", "pressed\n&lt;screen&gt;" or "pressed\n&lt;screen&gt;\n&lt;detail&gt;".</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring BuildRemoteEnterKeyReply(const RemoteEnterKeyAnswer& a)
+    {
+        std::wstring out{ RemoteEnterKeyResultWord(a.result) };
+        if (a.result != RemoteEnterKeyResult::Pressed)
+        {
+            return out;
+        }
+        out += L'\n';
+        out += RemoteEnterKeyScreenWord(a.screen);
+        // Only the two screens whose toast quotes something carry a detail: a stray detail beside "empty" would be text the reply
+        // carries for nobody (and a prompt's text has no business in a reply that does not quote it).
+        if (!a.detail.empty() && (a.screen == RemoteEnterKeyScreen::Prompt || a.screen == RemoteEnterKeyScreen::Menu))
+        {
+            out += L'\n';
+            out += a.detail;
+        }
+        return out;
+    }
+
+    /// <summary>
+    /// Reads a window's reply to kPressEnterKeyAction (BuildRemoteEnterKeyReply's format). A first word that is not one a WINDOW
+    /// answers - an empty reply, a window that does not know the action, a garbled word, and "held" (the service's verdict, never a
+    /// window's) - reads as Failed with nothing else, never as a press: the toast must not claim a key went that nobody confirmed.
+    /// A "pressed" whose screen word is missing or unknown stays Pressed with an Unknown screen: the window DID write the key, and
+    /// only what it met is not known.
+    /// </summary>
+    /// <param name="reply">The window's reply.</param>
+    /// <returns>The answer.</returns>
+    /// <exception cref="std::bad_alloc">If the detail cannot be allocated.</exception>
+    inline RemoteEnterKeyAnswer ParseRemoteEnterKeyReply(std::wstring_view reply)
+    {
+        RemoteEnterKeyAnswer a;
+        const size_t nl = reply.find(L'\n');
+        const std::wstring_view word = reply.substr(0, nl);
+        for (const RemoteEnterKeyResult r : { RemoteEnterKeyResult::Pressed, RemoteEnterKeyResult::NotRunning, RemoteEnterKeyResult::NotClaude, RemoteEnterKeyResult::Busy })
+        {
+            if (word != RemoteEnterKeyResultWord(r))
+            {
+                continue;
+            }
+            a.result = r;
+            if (r != RemoteEnterKeyResult::Pressed || nl == std::wstring_view::npos)
+            {
+                return a; // a refusal carries nothing; a bare "pressed" met a screen nobody read (Unknown)
+            }
+            const std::wstring_view rest = reply.substr(nl + 1);
+            const size_t nl2 = rest.find(L'\n');
+            const std::wstring_view screenWord = rest.substr(0, nl2);
+            for (const RemoteEnterKeyScreen s : { RemoteEnterKeyScreen::Prompt, RemoteEnterKeyScreen::Empty, RemoteEnterKeyScreen::Menu, RemoteEnterKeyScreen::NoBox,
+                                                  RemoteEnterKeyScreen::Unknown })
+            {
+                if (screenWord == RemoteEnterKeyScreenWord(s))
+                {
+                    a.screen = s;
+                    break;
+                }
+            }
+            // The detail only where the toast quotes one: whatever follows another screen's word is dropped, as the builder never
+            // writes it.
+            if (nl2 != std::wstring_view::npos && (a.screen == RemoteEnterKeyScreen::Prompt || a.screen == RemoteEnterKeyScreen::Menu))
+            {
+                a.detail.assign(rest.substr(nl2 + 1));
+            }
+            return a;
+        }
+        return a; // Failed, and a detail it might carry is dropped: a failure quotes nothing
+    }
+
+    /// <summary>
+    /// The hosting window's decision before it writes the ⏎ Enter (TerminalPage::_RemoteSessionAction, kPressEnterKeyAction), made on
+    /// its UI thread at the moment of the write - and the service's early verdict on a tap (with `boxHeld` false: only the window can
+    /// see the box). Pressed means "write it now"; anything else says why not, and nothing is written. It reads NO screen: the raw
+    /// key goes whatever the screen shows (the window's box read only words the toast).
+    /// </summary>
+    /// <remarks>
+    /// The checks are DecideRemoteEsc's, on purpose (the user's pick: "exactly like Esc"); the m5 suite pins that the two agree on
+    /// every kind of session, so a change to one without the other fails there. Two of them matter more for Enter than for Esc:
+    /// - an exited claude (Done) reads NotRunning: its tab may hold the shell that hosted claude, where an Enter would RUN whatever
+    ///   the shell's line holds;
+    /// - a held box reads Busy: while a delivery types a prompt into the box (the delivery gate) or a draft swap / mail move owns it
+    ///   (_draftSwapsInFlight), an Enter would submit a half-typed prompt, or the prompt before the delivery's own Enter - which the
+    ///   delivery's read-back and its Enter-retry watch would then take for their own work.
+    /// The conversation hold's gate is NOT judged here: the window cannot see it from the record. The service reads the gate's HELD
+    /// file right before it asks the window (MessagingService::_conversationHoldWaiting) and answers Held itself.
+    /// </remarks>
+    /// <param name="s">The session as the registry has it now (a lean record is enough).</param>
+    /// <param name="boxHeld">True while the session's delivery gate is held or a draft swap owns its input box.</param>
+    /// <returns>Pressed when one Enter may be written now; else why not.</returns>
+    inline RemoteEnterKeyResult DecideRemoteEnterKey(const SessionInfo& s, bool boxHeld) noexcept
+    {
+        // "Nothing reads the key" first: a parked Codex tab is better told it is parked than that it is Codex.
+        if (!s.live || (!s.started && !s.external) || s.state == SessionState::Done)
+        {
+            return RemoteEnterKeyResult::NotRunning;
+        }
+        if (s.kind != AgentKind::Claude)
+        {
+            return RemoteEnterKeyResult::NotClaude; // no stdin injector is bound to Codex: lifecycle and state only
+        }
+        return boxHeld ? RemoteEnterKeyResult::Busy : RemoteEnterKeyResult::Pressed;
+    }
+
+    /// <summary>
+    /// The prompt or the option a ⏎ Enter toast quotes: «its first non-blank line», trimmed, cut to kRemoteEnterKeyQuoteChars units
+    /// with an ellipsis and never between the two halves of a surrogate pair (a lone half makes the toast invalid UTF-16, which
+    /// Telegram refuses). Plain text: a toast shows no markup, so nothing is escaped.
+    /// </summary>
+    /// <param name="text">The prompt or the option (any line breaks).</param>
+    /// <returns>The quote with its guillemets; "" for a blank text (the caller then names the thing instead of quoting it).</returns>
+    /// <exception cref="std::bad_alloc">If the quote cannot be allocated.</exception>
+    inline std::wstring RemoteEnterKeyQuote(std::wstring_view text)
+    {
+        const std::wstring line = TgFirstLine(text, 0); // 0 = uncut: the cut below is the surrogate-safe one
+        if (line.empty())
+        {
+            return {};
+        }
+        std::wstring out{ L"\x00AB" };
+        if (line.size() > kRemoteEnterKeyQuoteChars)
+        {
+            // One unit short of the cap (two when the cut would split a pair), so the ellipsis keeps the quote within it.
+            out += detail::TgPrefixUnits(line, kRemoteEnterKeyQuoteChars - 1);
+            out += L'\x2026';
+        }
+        else
+        {
+            out += line;
+        }
+        out += L'\x00BB';
+        return out;
+    }
+
+    /// <summary>
+    /// What the user is told about a ⏎ Enter: the tapped button's toast. A pressed key says what it MET (the window's read right
+    /// before it) - the user cannot see the PC's screen when tapping, and a card can be seconds old, so the toast is how a tap that
+    /// picked a dialog's option is noticed at all. One plain sentence within Telegram's toast (MessagingTaps.h kTapToastMaxChars,
+    /// 190), no HTML (a toast shows none).
+    /// </summary>
+    /// <remarks>
+    /// The wording claims only what is known. A pressed key never claims what Claude Code did with it beyond what the key does at the
+    /// PC: a prompt's Enter submits it (or, in a running turn, Claude Code takes it in at its next step), a menu's Enter picks the
+    /// highlighted option. An empty box says only that no typed prompt was in it (what Claude Code's own Enter does to a dim
+    /// suggestion is not this toast's claim). A refusal claims no press.
+    /// </remarks>
+    /// <param name="a">The answer (ParseRemoteEnterKeyReply of the window's reply, or the service's own verdict).</param>
+    /// <param name="stateAtTap">The session's state when the user tapped: a prompt submitted into a RUNNING turn is taken in at the
+    /// turn's next step, and the toast says so.</param>
+    /// <returns>The text.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring RemoteEnterKeyOutcomeText(const RemoteEnterKeyAnswer& a, SessionState stateAtTap)
+    {
+        switch (a.result)
+        {
+        case RemoteEnterKeyResult::Pressed:
+        {
+            const std::wstring quoted = RemoteEnterKeyQuote(a.detail);
+            switch (a.screen)
+            {
+            case RemoteEnterKeyScreen::Prompt:
+                return L"\x23CE Enter pressed on the prompt in its box" + (quoted.empty() ? std::wstring{} : L": " + quoted) +
+                       (stateAtTap == SessionState::Running ? std::wstring{ L" \x2014 a turn was running, so Claude Code takes it in at its next step." } : std::wstring{ L"." });
+            case RemoteEnterKeyScreen::Menu:
+                return L"\x23CE Enter pressed into the menu or dialog on its screen: as at the PC, it picks " +
+                       (quoted.empty() ? std::wstring{ L"the option it highlights." } : L"the highlighted option " + quoted + L".");
+            case RemoteEnterKeyScreen::Empty:
+                return L"\x23CE Enter pressed. Its input box held no typed prompt.";
+            case RemoteEnterKeyScreen::NoBox:
+                return L"\x23CE Enter pressed. Its screen showed no input box (a dialog over it, or claude still drawing), so the key went to whatever was there.";
+            case RemoteEnterKeyScreen::Unknown:
+            default:
+                return L"\x23CE Enter pressed. Its screen could not be read first, so what the key met is not known \x2014 \U0001F5BC Screen Image shows the screen now.";
+            }
+        }
+        case RemoteEnterKeyResult::NotRunning:
+            return L"Its claude is not running (a parked tab, or claude exited), so there is nothing to press Enter into.";
+        case RemoteEnterKeyResult::NotClaude:
+            return L"Enter goes to Claude Code sessions only \x2014 Agentmaster types nothing into a Codex session.";
+        case RemoteEnterKeyResult::Busy:
+            return L"A prompt is being typed into its input box right now \x2014 tap \x23CE Enter again in a few seconds.";
+        case RemoteEnterKeyResult::Held:
+            return L"Its tab waits while another claude runs this conversation, and Enter there would start a second claude anyway: \x25B6 Start anyway on the hold notice does that.";
+        case RemoteEnterKeyResult::Failed:
+        default:
+            return L"The Enter could not be written (no input is bound to the session) \x2014 hooks.log says why.";
+        }
+    }
+
+    /// <summary>
+    /// Whether the tapped ⏎ Enter's button stays busy until the card changes (§21.28, MessagingService::_awaitCardChange): only when
+    /// the key met something whose outcome the card shows - a prompt (the turn starts, or the card's "unsent at the PC" line goes)
+    /// or the dialog of a session that Needs approval (answering it moves the session out of that state). An Enter on an empty box,
+    /// a picker at rest or a screen nobody read changes nothing the card shows, and its button would only spin until the hold's
+    /// limit (MessagingTaps.h kTapAnswerHoldMaxMs, 9 s) before its toast showed.
+    /// </summary>
+    /// <param name="a">The window's answer.</param>
+    /// <param name="stateAtTap">The session's state when the user tapped.</param>
+    /// <returns>True when the card is awaited.</returns>
+    inline bool RemoteEnterKeyAwaitsCard(const RemoteEnterKeyAnswer& a, SessionState stateAtTap) noexcept
+    {
+        if (a.result != RemoteEnterKeyResult::Pressed)
+        {
+            return false;
+        }
+        return a.screen == RemoteEnterKeyScreen::Prompt || (a.screen == RemoteEnterKeyScreen::Menu && stateAtTap == SessionState::NeedsApproval);
+    }
+
+    /// <summary>
+    /// The toast of a ⏎ Enter refused because the session's previous one went less than kRemoteEnterKeyGapMs ago
+    /// (RemoteEnterKeyTooSoon). It names the reason, so a user whose first tap seemed to do nothing knows a second one in a moment
+    /// will go.
+    /// </summary>
+    inline constexpr std::wstring_view kRemoteEnterKeyRepeatedText =
+        L"\x23CE Enter went a moment ago \x2014 one per 3 s, so a double tap never presses twice. Tap again in a moment if you meant a second one.";
+
+    /// <summary>
+    /// The toast when NO window answered a ⏎ Enter request: no window hosts the session's tab (it closed, or a claude outside
+    /// Agentmaster's tabs), or the hosting window's UI thread did not get to it. Worded so it is true either way - the key may or
+    /// may not have gone.
+    /// </summary>
+    inline constexpr std::wstring_view kRemoteEnterKeyUnansweredText =
+        L"\x23CE No window answered for its tab (it is closing, or the PC is busy) \x2014 the Enter may not have been pressed.";
 
     // ===== 🌙 Deactivate: the window's decision and its answer =========================================================
 

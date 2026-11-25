@@ -381,6 +381,7 @@ parked tab.
 | `restart` | restarts the tab's claude in the same conversation; carries the interrupted-turn choice (§12.3) | — |
 | `deactivate` | parks the tab (claude stops gracefully; the tab keeps place, title, color, tags, queue, runner mode); arg `cut-off-turn` allows cutting a running turn | `parked` · `already-parked` · `adopted` · `turn-running` · `busy` · `closed` · `failed` |
 | `press-esc` | ONE Esc into the session's own injector, only when no delivery or draft swap holds the box | `pressed` · `not-running` · `not-claude` · `busy` · `failed` |
+| `press-enter-key` | ONE raw Enter (`\r`) into the session's own injector by `press-esc`'s rules, whatever the screen shows; the box is read first only to say what the key met (§13.3a) | `pressed` + LF + what it met (`prompt` · `empty` · `menu` · `no-box` · `unknown`) [+ LF + the prompt or the highlighted option] · `not-running` · `not-claude` · `busy` · `failed` |
 | `screen-text` | the visible terminal text | the text, or "" |
 | `screen-snapshot` | the visible screen as styled cells (§17.1) | the snapshot, or "" (dormant tab, window not up) |
 | `menu-screen` | the terminal's last 40 rows | the rows |
@@ -1044,7 +1045,7 @@ Two buttons a row at most (a phone shows every label whole).
 | Page | Rows |
 |---|---|
 | **Main** (every card's default) | `[⚙️ Session]`, then `[🖼️]` (the card's screenshot, taken only when tapped, §17.2) while the cards carry pictures and the tab shows a screen (a tab the host started, or an adopted claude — never a parked tab or a closed session); the state's action — `[🔄 Restart Session]` for a session in Error or one whose claude exited, `[▶ Reactivate]` for a parked tab — beside the cog when the row has room, else on a row of its own under it. The cog alone otherwise. The cog and 🖼️ never move under the thumb. |
-| **Session** | `[⑂ Fork] [🆕 New Session]` · `[🔄 Restart Session]` (with `[🔧 Resume Session]` beside it in Error) · `[⏸ Pause runner]` or `[▶ Runner auto]` `[📋 Queue]` · `[📌 Pin]` or `[Unpin]` `[📄 Transcript]` · `[🖥 Screen Text] [🖼 Screen Image]` · `[📜 All Screen ▸]` · `[⎋ Esc] [🌙 Deactivate]` (while the session's claude runs: Esc only for a Claude session whose claude reads keys — not an exited one; Deactivate only for a started tab the host launched — not an adopted shell; no row for a parked tab or a closed session) · `[◀ Back]` |
+| **Session** | `[⑂ Fork] [🆕 New Session]` · `[🔄 Restart Session]` (with `[🔧 Resume Session]` beside it in Error) · `[⏸ Pause runner]` or `[▶ Runner auto]` `[📋 Queue]` · `[📌 Pin]` or `[Unpin]` `[📄 Transcript]` · `[🖥 Screen Text] [🖼 Screen Image]` · `[📜 All Screen ▸]` · `[⎋ Esc] [⏎ Enter]` (the keys, §13.3 and §13.3a: only for a Claude session whose claude reads keys — not an exited one) · `[🌙 Deactivate]` (on a row of its own: only for a started tab the host launched — not an adopted shell) — no keys row and no Deactivate row for a parked tab or a closed session · `[◀ Back]` |
 | **All Screen** (four variants, §17.3) | `[⬜ File Diffs · the level's default]` / `[☑️ File Diffs · at every level]` · `[⬜ Last Turn · the whole conversation]` / `[☑️ Last Turn · the newest turn only]` · one row each: `[📜 Minimal · prompts & replies]` `[📜 Compact · + call reasons & answers]` `[📜 Default · + every tool call]` `[⭐ Full · + commands & output]` `[📜 Max · + written files]` (⭐ marks the default level) · `[◀ Back]` (to the Session page) |
 
 - Every mark is an EMOJI (⬜ U+2B1C, ☑️ U+2611 U+FE0F, ⭐ U+2B50, ⚙️ U+2699 U+FE0F): a text glyph next to emoji looks out of place
@@ -1622,9 +1623,11 @@ the same words, with "interrupted" as the default.
 
 ### 12.4 Plans and permission prompts
 
-Not answered from Telegram. A plan is posted as the turn's final message ("📋 **Plan ready for approval**" + the plan, rich);
+No card of their own. A plan is posted as the turn's final message ("📋 **Plan ready for approval**" + the plan, rich);
 a permission prompt shows as Needs approval: the card rings (§10.3). (A hook can approve or reject `ExitPlanMode` too —
-measured — but plan approval is outside this design.)
+measured — but plan approval is outside this design.) The card's ⏎ Enter (§13.3a) is the raw key: on an open plan or
+permission prompt it picks the HIGHLIGHTED option, exactly as Enter at the PC — the user's choice (2026-11-25); any other
+option still needs the PC, and ⎋ Esc turns the prompt down.
 
 ---
 
@@ -1670,6 +1673,30 @@ measured — but plan approval is outside this design.)
 - **`/interrupt`** asks first — "Interrupt **<title>** while a turn is running? The turn is cut off." (or "… while it waits for
   your answer at the PC? …" for a permission or question wait) `[Interrupt now] [Cancel]` — then takes the same path; its line in
   the thread is the window's answer. With nothing in flight: "Nothing is running." Another agent's topic refuses it at once.
+
+### 13.3a ⏎ Enter (the raw key)
+
+- **⏎ Enter** (the card's Session page, right of ⎋ Esc, wherever Esc is; the user's request of 2026-11-25 and its picks: "The
+  raw key, exactly like Esc", "Esc + Enter, Deactivate below"): ONE Enter key at once, no question, WHATEVER the screen shows. A
+  prompt in the box is submitted (in a running turn Claude Code takes it in at its next step); an open menu or dialog — a
+  permission prompt, a plan, a question, a picker — gets its HIGHLIGHTED option picked; an empty box gets what Claude Code's own
+  Enter does there. Not `/enter` (§13.8), which presses only on a prompt: a separate window action (`press-enter-key`) with
+  Esc's rules.
+- **Judged again by the hosting window at the write**, by Esc's checks: a claude that reads keys (started or adopted, not exited
+  — an exited claude's tab may hold the shell, where an Enter RUNS the line; not Codex) and no delivery or draft swap holding the
+  box (an Enter would submit a half-typed prompt). Through the session's own injector, never a split's active pane. The window
+  reads the box right before it writes, only so the toast can say what the key met.
+- **Never into the conversation hold's gate** (§22 of the host's OBSERVER.md): while a held tab waits, its gate reads keys and an
+  Enter there would start a second claude; the bot refuses and points at the hold notice's ▶ Start anyway. A tap within the
+  first seconds of a held tab's start, before its gate writes the HELD file, is not caught (G21).
+- **One Enter per session per 3 s** (its own stamp, apart from Esc's): a double tap stays one key, never a second press into
+  whatever the first opened. The stamp goes in before the request leaves and is taken back when nothing was written.
+- Toasts (the window's answer, saying what the key met, the prompt or option quoted to 60 characters): "⏎ Enter pressed on the
+  prompt in its box: «…»." (in a running turn: "… — a turn was running, so Claude Code takes it in at its next step."); "⏎ Enter
+  pressed into the menu or dialog on its screen: as at the PC, it picks the highlighted option «1. Yes».", "⏎ Enter pressed. Its
+  input box held no typed prompt.", no box, an unread screen; refusals name their reason (parked or exited, Codex, a held box,
+  the hold's gate, the 3 s gap, no injector). The button stays busy until the card shows the outcome when the key met a prompt
+  or a Needs-approval dialog (≤ 9 s); otherwise it answers at once.
 
 ### 13.4 🌙 Deactivate · `/deactivate`
 
@@ -1728,7 +1755,7 @@ window does not know (an older host) reads as a failure.
   |---|---|
   | a prompt | presses, then reads the box back (below) |
   | empty | nothing — "there is no prompt to submit" (a dim suggestion is not a prompt) |
-  | a menu or a dialog | nothing — Enter would PICK the option it highlights (named in the line); plans and permission prompts are not answered from Telegram (§12.4) |
+  | a menu or a dialog | nothing — Enter would PICK the option it highlights (named in the line, which also names the card's ⏎ Enter: the raw key, §13.3a, presses it anyway) |
   | no box (a dialog over it, claude still drawing) | nothing |
   | held by a delivery, a swap, a mail move or a fill | nothing — "send /enter again in a few seconds" |
 
@@ -2738,8 +2765,8 @@ the user id hashed where a user is named.
 | G4 | The topic's `/newsession [model]` / `/forksession [model]` and Search's `/newsession <folder> [model]` take ANY text as the model (the wizard checks its typed ids; these do not), and a `/newsession <folder>` typed into a new thread BEFORE its folder pick replays as the new topic's own command at the bind. |
 | G5 | The window-hosted `start` (a Reactivate, a queued message that starts a parked tab) reports no refusal. |
 | G6 | No redaction (§24.2) — text, pictures and `/status` go out as they are. |
-| G7 | Plans and permission prompts are not answerable from Telegram. |
-| G8 | ⎋ Esc confirms the key was WRITTEN, not that the turn stopped (the card's next state shows it). |
+| G7 | Plans and permission prompts have no card of their own: the card's ⏎ Enter picks the highlighted option (§13.3a) and ⎋ Esc turns them down, but any other option needs the PC. |
+| G8 | ⎋ Esc and ⏎ Enter confirm the key was WRITTEN, not what Claude Code did with it (the card's next state shows it). |
 | G9 | A tab closed while its dying claude is re-adopted by the host's observer can come back live and get a new topic (a host-side bind race). |
 | G10 | A never-prompted session restores under a NEW id, so a launch restored from the state file can time out and return its thread to the wizard. |
 | G11 | The wizard's window step counts other agents' tabs like any tab. |
@@ -2752,6 +2779,7 @@ the user id hashed where a user is named.
 | G18 | A `/status` for a session started from another claude executable reports the bridge's claude's account and usage. |
 | G19 | The idle notice still pending at a quit (≤ 60 s) is lost. |
 | G20 | The question helper costs ~93 MB per open question (a PowerShell host); a native helper would hold a few MB. |
+| G21 | ⏎ Enter tapped within the first seconds of a held tab's start (before its gate writes the HELD file) waits in the console and reaches the gate as Start anyway; a gate that flushed the keys typed before its notice would close it (§13.3a). |
 
 ---
 
@@ -2806,6 +2834,7 @@ the user id hashed where a user is named.
 | Command echo skew | 2 s | §12.2.6 |
 | Launch timeout | 3 min | §13.6 |
 | Esc gap | 3 s | §13.3 |
+| Enter key gap / toast quote | 3 s / 60 characters | §13.3a |
 | `/enter` read-back: poll / limit / gone reads / box rows | 100 ms / 4 s / 2 in a row / 1,000 | §13.8 |
 | Search cards / rest pack | 10 / 3,500 chars | §14.4 |
 | Search action TTL | 2 h | §14.5 |
@@ -2833,7 +2862,7 @@ All ≤ 64 bytes; every parser refuses anything that does not match exactly.
 
 | Data | Meaning |
 |---|---|
-| `c:<verb>:<session id>` | the card. Verbs: `panel` (⚙️ Session), `main` (◀ Back), `cardpic` (🖼️: the card's picture, §17.2), `runner`, `queue`, `pin` (toggles), `transcript`, `screen`, `screenimg`, `sendnow`, `reactivate`, `resume`, `fork`, `newsession`, `restart`, `esc`, `deactivate`, `allscreen` (the picker), `allscreen+d` · `allscreen+l` · `allscreen+dl` (the picker with its boxes), `allscreen-<level>[+d\|+l\|+dl]` (draw). Longest 59 bytes. Older verbs stay understood until a card's next edit. |
+| `c:<verb>:<session id>` | the card. Verbs: `panel` (⚙️ Session), `main` (◀ Back), `cardpic` (🖼️: the card's picture, §17.2), `runner`, `queue`, `pin` (toggles), `transcript`, `screen`, `screenimg`, `sendnow`, `reactivate`, `resume`, `fork`, `newsession`, `restart`, `esc`, `enterkey` (⏎ Enter, the raw key, §13.3a), `deactivate`, `allscreen` (the picker), `allscreen+d` · `allscreen+l` · `allscreen+dl` (the picker with its boxes), `allscreen-<level>[+d\|+l\|+dl]` (draw). Longest 59 bytes. Older verbs stay understood until a card's next edit. |
 | `p:<n>:<session id>` | a Search answer's pick (`n` 1–2 digits; the id 8–40 hex digits and dashes) |
 | `s:clear` | Search's ⊘ Clear |
 | `d:front:<thread>` | a directory dot (1–18 digits) |
@@ -2907,7 +2936,8 @@ All ≤ 64 bytes; every parser refuses anything that does not match exactly.
 > /allscreen [level] [diffs] [last] — the whole conversation as tall pictures, drawn like Claude Code draws it (bare: the default
 > level, full unless set; diffs: every file change as a diff; last: the last turn only)
 > /activate · /restartsession · /deactivate · /interrupt
-> On ⚙️ Session's page the card has ⎋ Esc (one Esc at once, as at the PC) and 🌙 Deactivate (claude stops, the tab keeps its place)
+> On ⚙️ Session's page the card has ⎋ Esc and ⏎ Enter (one key at once, as at the PC: Enter submits the prompt in the box, or picks
+> the highlighted option of an open menu or dialog) and 🌙 Deactivate (claude stops, the tab keeps its place)
 > The card's 🖼️ (beside ⚙️ Session) puts the terminal's screen on the card as it is now; the card takes no picture by itself
 > /forksession [model] · /newsession [model]
 > /takedraft — queue the unsent draft at the PC

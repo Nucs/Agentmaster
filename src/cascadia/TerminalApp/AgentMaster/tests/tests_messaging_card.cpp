@@ -26,6 +26,11 @@
 //      closed session's card); and since §21.55 (the user's request of 2026-11-14: a picture when a turn ends, errs or asks for
 //      approval) the whole edge table (CardPictureEdgeFor over all 36 changes), whether the state still holds at the read, the
 //      settle, the chat-wide gap, the read's start bound, the ring's wait for its picture and the re-post the picture rides;
+//   1e. §21.61's ⏎ Enter (MessagingSessionControl.h, the user's request of 2026-11-25 and picks "The raw key, exactly like Esc" and
+//      "Esc + Enter, Deactivate below"): Enter right of Esc wherever Esc is and never on Main, its own action word and card verb,
+//      the window's decision (Esc's, pinned on every kind of session), what the key met (the box read, for the toast only), the
+//      reply's wire format, the quote (cut without splitting a surrogate pair), every toast, when the card is awaited, and the gap
+//      (sections 1 and 1c pin the new rows: the keys row, then 🌙 Deactivate alone under it);
 //   2. 🖼 Screen Image: the terminal's live screen drawn as a picture — the styled snapshot's format (ScreenSnapshot.h, shared
 //      with ControlCore.cpp) and the renderer (ScreenImage.h), which draws a REAL PNG here with Direct2D + DirectWrite + WIC; the
 //      test decodes it again and reads its pixels.
@@ -45,7 +50,7 @@
 
 #include "../MessagingModels.h"
 #include "../MessagingCardPicture.h" // 21.42: the card's screenshot (the plan, the rich block, the media list, the answer's photo)
-#include "../MessagingSessionControl.h" // 21.41: the card's Esc and Deactivate (the window's decisions, the answers' words and texts)
+#include "../MessagingSessionControl.h" // 21.41 + 21.61: the card's Esc, Enter and Deactivate (the window's decisions, the answers' words and texts)
 #include "../MessagingTaps.h" // kTapToastMaxChars: every 21.41 text must fit a toast
 #include "../MessagingHold.h" // 21.60: the conversation hold's notice, button and toasts (TestConversationHoldTelegram)
 #include "../ScreenImage.h"
@@ -216,7 +221,7 @@ namespace
 void TestMessagingCard()
 {
     // ASCII only, like the other groups' headers: the console's code page would garble a section sign.
-    std::wprintf(L"== TestMessagingCard (MESSAGING.md 21.24: the card's two pages, the Error line, the screen snapshot and its picture; 21.41: Esc and Deactivate; 21.49: the card's picture on a tap) ==\n");
+    std::wprintf(L"== TestMessagingCard (MESSAGING.md 21.24: the card's two pages, the Error line, the screen snapshot and its picture; 21.41: Esc and Deactivate; 21.49: the card's picture on a tap; 21.61: the Enter key) ==\n");
 
     // ===== 1. the card's two pages =====
     {
@@ -234,11 +239,11 @@ void TestMessagingCard()
         CHECK(!HasData(main, L"c:queue:" + kCardSid) && !HasData(main, L"c:screen:" + kCardSid), "Main: the session's own buttons are on the other page");
 
         const Rows page = BuildCardButtonRows(kCardSid, f, CardPage::Session);
-        CHECK(page.size() == 8, "Session: eight rows while claude runs (21.39 added All Screen's own row, 21.41 the Esc / Deactivate row)");
-        CHECK(page.size() == 8 && page[0].size() == 2 && page[0][0].second == L"c:fork:" + kCardSid && page[0][0].first.find(L"Fork") != std::wstring::npos &&
+        CHECK(page.size() == 9, "Session: nine rows while claude runs (21.39 added All Screen's own row, 21.41 the Esc / Deactivate row, 21.61 split it into the keys row and Deactivate's)");
+        CHECK(page.size() == 9 && page[0].size() == 2 && page[0][0].second == L"c:fork:" + kCardSid && page[0][0].first.find(L"Fork") != std::wstring::npos &&
                   page[0][1].second == L"c:newsession:" + kCardSid && page[0][1].first.find(L"New Session") != std::wstring::npos,
               "Session: Fork and New Session first, side by side (right after the cog's tap)");
-        CHECK(page.size() == 8 && page[1].size() == 1 && page[1][0].second == L"c:restart:" + kCardSid && page[1][0].first.find(L"Restart Session") != std::wstring::npos,
+        CHECK(page.size() == 9 && page[1].size() == 1 && page[1][0].second == L"c:restart:" + kCardSid && page[1][0].first.find(L"Restart Session") != std::wstring::npos,
               "Session: Restart Session next, alone while the session is not in Error");
         CHECK(HasData(page, L"c:runner:" + kCardSid) && HasLabel(page, L"Pause runner"), "Session: the runner button (Auto -> Pause runner)");
         CHECK(HasData(page, L"c:queue:" + kCardSid), "Session: Queue");
@@ -246,16 +251,19 @@ void TestMessagingCard()
         CHECK(HasData(page, L"c:transcript:" + kCardSid), "Session: Transcript");
         CHECK(HasData(page, L"c:screen:" + kCardSid) && HasLabel(page, L"Screen Text"), "Session: Screen Text (the old Screen's verb)");
         CHECK(HasData(page, L"c:screenimg:" + kCardSid) && HasLabel(page, L"Screen Image"), "Session: Screen Image");
-        CHECK(page.size() == 8 && page[4].size() == 2 && page[4][0].second == L"c:screen:" + kCardSid && page[4][1].second == L"c:screenimg:" + kCardSid,
-              "Session: Screen Text and Screen Image keep their row (21.39 and 21.41 moved no existing button)");
+        CHECK(page.size() == 9 && page[4].size() == 2 && page[4][0].second == L"c:screen:" + kCardSid && page[4][1].second == L"c:screenimg:" + kCardSid,
+              "Session: Screen Text and Screen Image keep their row (21.39, 21.41 and 21.61 moved no button above the keys)");
         // 21.59 (the user's pick of 2026-11-18): Note takes the free half of All Screen's row - All Screen keeps its place, first.
-        CHECK(page.size() == 8 && page[5].size() == 2 && page[5][0].second == L"c:allscreen:" + kCardSid && page[5][0].first.find(L"All Screen") != std::wstring::npos &&
+        CHECK(page.size() == 9 && page[5].size() == 2 && page[5][0].second == L"c:allscreen:" + kCardSid && page[5][0].first.find(L"All Screen") != std::wstring::npos &&
                   page[5][0].first.rfind(L"\U0001F4DC", 0) == 0 && page[5][1].second == L"c:note:" + kCardSid,
               "Session: All Screen first on its row under the screen buttons, with the scroll emoji (21.39), and Note beside it (21.59)");
-        CHECK(page.size() == 8 && page[6].size() == 2 && page[6][0].second == L"c:esc:" + kCardSid && page[6][0].first == L"\x238B Esc" &&
-                  page[6][1].second == L"c:deactivate:" + kCardSid && page[6][1].first == L"\U0001F319 Deactivate",
-              "Session: the Esc and Deactivate row right above Back, Esc first (21.41)");
-        CHECK(page.size() == 8 && page[7].size() == 1 && page[7][0].second == L"c:main:" + kCardSid && page[7][0].first.find(L"Back") != std::wstring::npos, "Session: Back alone on the last row");
+        // 21.61 (the user's picks of 2026-11-25: "The raw key, exactly like Esc"; "Esc + Enter, Deactivate below").
+        CHECK(page.size() == 9 && page[6].size() == 2 && page[6][0].second == L"c:esc:" + kCardSid && page[6][0].first == L"\x238B Esc" &&
+                  page[6][1].second == L"c:enterkey:" + kCardSid && page[6][1].first == L"\x23CE Enter",
+              "Session: the keys row - Esc, then Enter right of it (21.41, 21.61)");
+        CHECK(page.size() == 9 && page[7].size() == 1 && page[7][0].second == L"c:deactivate:" + kCardSid && page[7][0].first == L"\U0001F319 Deactivate",
+              "Session: Deactivate alone on the row under the keys, right above Back (21.61 moved it there)");
+        CHECK(page.size() == 9 && page[8].size() == 1 && page[8][0].second == L"c:main:" + kCardSid && page[8][0].first.find(L"Back") != std::wstring::npos, "Session: Back alone on the last row");
         CHECK(!HasData(main, L"c:allscreen:" + kCardSid), "Main: no All Screen (it is a Session-page button)");
         CHECK(!HasData(page, L"c:panel:" + kCardSid) && !HasData(page, L"c:resume:" + kCardSid) && !HasData(page, L"c:reactivate:" + kCardSid),
               "Session of a waiting session: no cog, no Resume, no Reactivate");
@@ -277,7 +285,7 @@ void TestMessagingCard()
               "Error, Main: the cog, then Restart Session");
         CHECK(!HasData(errMain, L"c:resume:" + kCardSid) && !HasData(errMain, L"c:reactivate:" + kCardSid), "Error, Main: no Resume Session (it is on the Session page), no Reactivate");
         const Rows errPage = BuildCardButtonRows(kCardSid, ef, CardPage::Session);
-        CHECK(errPage.size() == 8 && errPage[1].size() == 2 && errPage[1][0].second == L"c:restart:" + kCardSid && errPage[1][1].second == L"c:resume:" + kCardSid &&
+        CHECK(errPage.size() == 9 && errPage[1].size() == 2 && errPage[1][0].second == L"c:restart:" + kCardSid && errPage[1][1].second == L"c:resume:" + kCardSid &&
                   errPage[1][1].first.find(L"Resume Session") != std::wstring::npos,
               "Error, Session: Restart Session and Resume Session side by side");
         CHECK(!HasData(errPage, L"c:reactivate:" + kCardSid), "Error, Session: no Reactivate");
@@ -483,7 +491,7 @@ void TestMessagingCard()
         // same row (Note opens a page too, so its label ends with the arrow as well); All Screen keeps the row's first place.
         const SessionInfo waiting = CardSession(SessionState::WaitingForInput);
         const Rows session = BuildCardButtonRows(kCardSid, CardButtonFactsFor(waiting), CardPage::Session);
-        CHECK(session.size() == 8 && session[5].size() == 2 && session[5][0].second == L"c:allscreen:" + kCardSid && session[5][0].first.size() > 1 &&
+        CHECK(session.size() == 9 && session[5].size() == 2 && session[5][0].second == L"c:allscreen:" + kCardSid && session[5][0].first.size() > 1 &&
                   session[5][0].first.back() == L'\x25B8' && session[5][1].second == L"c:note:" + kCardSid && session[5][1].first.back() == L'\x25B8',
               "All Screen: the Session page's button opens the picker (its label ends with the page arrow), Note beside it (21.59) likewise");
 
@@ -650,28 +658,32 @@ void TestMessagingCard()
                   HasData(BuildCardButtonRows(kCardSid, CardButtonFactsFor(adopted), CardPage::Session), L"c:esc:" + kCardSid),
               "a turn in flight (Running, Needs approval, an adopted claude) still has Esc on its Session page");
 
-        // The Session page: the stopping row right above Back, each button only where it applies, no row when neither does.
+        // The Session page: above Back the keys row (Esc, and since 21.61 Enter beside it) and Deactivate's own row under it (21.61
+        // split the one 21.41 row in two), each button only where it applies, no row when none of its buttons does.
         const Rows runPage = BuildCardButtonRows(kCardSid, rf, CardPage::Session);
-        CHECK(runPage.size() == 8 && runPage[6].size() == 2 && runPage[6][0].second == L"c:esc:" + kCardSid && runPage[6][1].second == L"c:deactivate:" + kCardSid &&
-                  runPage[7][0].second == L"c:main:" + kCardSid,
-              "Running, Session: Esc and Deactivate side by side, then Back");
+        CHECK(runPage.size() == 9 && runPage[6].size() == 2 && runPage[6][0].second == L"c:esc:" + kCardSid && runPage[6][1].second == L"c:enterkey:" + kCardSid &&
+                  runPage[7].size() == 1 && runPage[7][0].second == L"c:deactivate:" + kCardSid && runPage[8][0].second == L"c:main:" + kCardSid,
+              "Running, Session: Esc and Enter side by side, Deactivate under them, then Back");
         const Rows errPage = BuildCardButtonRows(kCardSid, CardButtonFactsFor(error), CardPage::Session);
-        CHECK(errPage.size() == 8 && errPage[6].size() == 2 && errPage[6][0].second == L"c:esc:" + kCardSid && errPage[6][1].second == L"c:deactivate:" + kCardSid,
-              "Error, Session: Esc and Deactivate (its claude is up)");
+        CHECK(errPage.size() == 9 && errPage[6].size() == 2 && errPage[6][0].second == L"c:esc:" + kCardSid && errPage[6][1].second == L"c:enterkey:" + kCardSid &&
+                  errPage[7].size() == 1 && errPage[7][0].second == L"c:deactivate:" + kCardSid,
+              "Error, Session: Esc and Enter, then Deactivate (its claude is up)");
         const Rows donePage = BuildCardButtonRows(kCardSid, CardButtonFactsFor(exited), CardPage::Session);
-        CHECK(donePage.size() == 8 && donePage[6].size() == 1 && donePage[6][0].second == L"c:deactivate:" + kCardSid && donePage[6][0].first == L"\U0001F319 Deactivate",
-              "Done, Session: Deactivate alone on the row (no Esc into an exited claude)");
+        CHECK(donePage.size() == 8 && donePage[6].size() == 1 && donePage[6][0].second == L"c:deactivate:" + kCardSid && donePage[6][0].first == L"\U0001F319 Deactivate" &&
+                  !HasData(donePage, L"c:enterkey:" + kCardSid),
+              "Done, Session: Deactivate alone on the row (no Esc, no Enter into an exited claude - its tab may hold the shell that hosted it)");
         const Rows parkedPage = BuildCardButtonRows(kCardSid, CardButtonFactsFor(parked), CardPage::Session);
-        CHECK(parkedPage.size() == 7 && !HasData(parkedPage, L"c:esc:" + kCardSid) && !HasData(parkedPage, L"c:deactivate:" + kCardSid) &&
-                  parkedPage[6][0].second == L"c:main:" + kCardSid,
-              "parked, Session: no Esc / Deactivate row (nothing runs, it is parked already); Back stays the last row");
+        CHECK(parkedPage.size() == 7 && !HasData(parkedPage, L"c:esc:" + kCardSid) && !HasData(parkedPage, L"c:enterkey:" + kCardSid) &&
+                  !HasData(parkedPage, L"c:deactivate:" + kCardSid) && parkedPage[6][0].second == L"c:main:" + kCardSid,
+              "parked, Session: no keys row, no Deactivate row (nothing runs, it is parked already); Back stays the last row");
         const Rows codexPage = BuildCardButtonRows(kCardSid, CardButtonFactsFor(codex), CardPage::Session);
-        CHECK(codexPage.size() == 8 && codexPage[6].size() == 1 && codexPage[6][0].second == L"c:deactivate:" + kCardSid,
-              "a running Codex session, Session: Deactivate alone (the park handles Codex, Esc does not reach it)");
+        CHECK(codexPage.size() == 8 && codexPage[6].size() == 1 && codexPage[6][0].second == L"c:deactivate:" + kCardSid && !HasData(codexPage, L"c:enterkey:" + kCardSid),
+              "a running Codex session, Session: Deactivate alone (the park handles Codex, no key reaches it)");
         const Rows adoptedPage = BuildCardButtonRows(kCardSid, CardButtonFactsFor(adopted), CardPage::Session);
-        CHECK(adoptedPage.size() == 8 && adoptedPage[6].size() == 1 && adoptedPage[6][0].second == L"c:esc:" + kCardSid,
-              "an adopted claude, Session: Esc alone (Deactivate never parks the user's own shell)");
-        CHECK(BuildCardButtonRows(kCardSid, CardButtonFactsFor(closed), CardPage::Session).size() == 7, "a closed session, Session: no Esc / Deactivate row");
+        CHECK(adoptedPage.size() == 8 && adoptedPage[6].size() == 2 && adoptedPage[6][0].second == L"c:esc:" + kCardSid && adoptedPage[6][1].second == L"c:enterkey:" + kCardSid &&
+                  !HasData(adoptedPage, L"c:deactivate:" + kCardSid),
+              "an adopted claude, Session: the keys row alone (Deactivate never parks the user's own shell)");
+        CHECK(BuildCardButtonRows(kCardSid, CardButtonFactsFor(closed), CardPage::Session).size() == 7, "a closed session, Session: no keys row, no Deactivate row");
         CHECK(!HasData(BuildCardButtonRows(kCardSid, rf, CardPage::AllScreen), L"c:esc:" + kCardSid) &&
                   !HasData(BuildCardButtonRows(kCardSid, rf, CardPage::AllScreenDiffs), L"c:deactivate:" + kCardSid),
               "the All Screen picker carries neither (it is a level picker)");
@@ -1066,6 +1078,212 @@ void TestMessagingCard()
             CHECK(!CardEdgePictureWaitsForRepost(false, t, t + 1'000) && !CardEdgePictureWaitsForRepost(true, 0, t),
                   "re-post: no re-post coming (or no ready moment) means an edit of its own now");
         }
+    }
+
+    // ===== 1e. MESSAGING.md 21.61 - the card's Enter: the RAW key beside Esc (MessagingSessionControl.h) =====
+    // The user's request of 2026-11-25 ("Can we also have Enter next to Esc that does same but for enter") and picks: "The raw key,
+    // exactly like Esc"; "Esc + Enter, Deactivate below".
+    {
+        using K = RemoteEnterKeyResult;
+        using S = RemoteEnterKeyScreen;
+        const SessionInfo running = CardSession(SessionState::Running);
+        const SessionInfo asking = CardSession(SessionState::NeedsApproval);
+        const SessionInfo waiting = CardSession(SessionState::WaitingForInput);
+        const SessionInfo idle = CardSession(SessionState::Idle);
+        const SessionInfo error = CardSession(SessionState::Error);
+        const SessionInfo exited = CardSession(SessionState::Done);
+        const SessionInfo parked = CardSession(SessionState::WaitingForInput, false);
+        SessionInfo codex = CardSession(SessionState::Running);
+        codex.kind = AgentKind::Codex;
+        SessionInfo parkedCodex = codex;
+        parkedCodex.started = false;
+        // An adopted claude: its started flag stays false (meaningless for it, SessionInfo::started) while its claude runs.
+        SessionInfo adopted = CardSession(SessionState::Running, false);
+        adopted.external = true;
+        SessionInfo closed = running;
+        closed.live = false;
+        // A typed array: the list mixes const records and the adjusted (non-const) ones, which a braced list cannot deduce.
+        const SessionInfo* const everyKind[] = { &running, &asking, &waiting, &idle, &error, &exited, &parked, &codex, &parkedCodex, &adopted, &closed };
+        const std::wstring enterData = L"c:enterkey:" + kCardSid;
+        const std::wstring escData = L"c:esc:" + kCardSid;
+
+        // Where it is: beside Esc, wherever Esc is (a claude that reads keys), never on Main.
+        bool enterWithEsc = true;
+        bool enterRightOfEsc = true;
+        bool enterOnMain = false;
+        for (const SessionInfo* sp : everyKind)
+        {
+            const CardButtonFacts facts = CardButtonFactsFor(*sp);
+            const Rows page = BuildCardButtonRows(kCardSid, facts, CardPage::Session);
+            enterWithEsc = enterWithEsc && HasData(page, enterData) == HasData(page, escData) && HasData(page, enterData) == SessionTakesEsc(*sp);
+            for (const auto& row : page)
+            {
+                for (size_t i = 0; i < row.size(); ++i)
+                {
+                    if (row[i].second == enterData)
+                    {
+                        enterRightOfEsc = enterRightOfEsc && i == 1 && row.size() == 2 && row[0].second == escData && row[1].first == L"\x23CE Enter";
+                    }
+                }
+            }
+            CardButtonFacts withPicture = facts;
+            withPicture.pictureButton = true; // Main's other layout (the cog and the picture button): Enter must stay off it too
+            enterOnMain = enterOnMain || HasData(BuildCardButtonRows(kCardSid, facts, CardPage::Main), enterData) ||
+                          HasData(BuildCardButtonRows(kCardSid, withPicture, CardPage::Main), enterData);
+        }
+        CHECK(enterWithEsc, "Enter: on the Session page exactly where Esc is, on none of the eleven kinds of session where Esc is not");
+        CHECK(enterRightOfEsc, "Enter: always right of Esc, the two keys alone on their row");
+        CHECK(!enterOnMain, "Enter: never on Main, in any state, with the picture button or without");
+        CHECK(!HasData(BuildCardButtonRows(kCardSid, CardButtonFactsFor(running), CardPage::AllScreen), enterData) &&
+                  !HasData(BuildCardButtonRows(kCardSid, CardButtonFactsFor(running), CardPage::Note), enterData),
+              "Enter: not on the All Screen picker nor the Note page (the Session page's alone)");
+
+        // The words and the data.
+        CHECK(kPressEnterKeyAction == L"press-enter-key" && kPressEnterKeyAction != kPressEscAction && kPressEnterKeyAction != kDeactivateAction,
+              "Enter: a window action word of its own, distinct from Esc's and Deactivate's (and from /enter's, tests_messaging_enter.cpp)");
+        CHECK(kCardVerbEnterKey == L"enterkey" && kCardVerbEnterKey != kCardVerbEsc && CardCallbackData(kCardVerbEnterKey, kCardSid).size() == 47 &&
+                  Utf8Length(CardCallbackData(kCardVerbEnterKey, kCardSid)) == 47,
+              "Enter: the card verb is enterkey (never the typed /enter's word); c:enterkey: + a 36-character id is 47 ASCII bytes of 64");
+
+        // The window's decision: Esc's rules, exactly (the user's pick), on every kind of session with the box free and held.
+        bool sameAsEsc = true;
+        for (const SessionInfo* sp : everyKind)
+        {
+            for (const bool held : { false, true })
+            {
+                const RemoteEscResult esc = DecideRemoteEsc(*sp, held);
+                const K key = DecideRemoteEnterKey(*sp, held);
+                sameAsEsc = sameAsEsc && ((esc == RemoteEscResult::Pressed && key == K::Pressed) || (esc == RemoteEscResult::NotRunning && key == K::NotRunning) ||
+                                          (esc == RemoteEscResult::NotClaude && key == K::NotClaude) || (esc == RemoteEscResult::Busy && key == K::Busy));
+            }
+        }
+        CHECK(sameAsEsc, "Enter: the window decides by Esc's rules on all eleven kinds of session, box free or held (exactly like Esc)");
+        CHECK(DecideRemoteEnterKey(asking, false) == K::Pressed && DecideRemoteEnterKey(running, false) == K::Pressed && DecideRemoteEnterKey(waiting, false) == K::Pressed &&
+                  DecideRemoteEnterKey(idle, false) == K::Pressed && DecideRemoteEnterKey(error, false) == K::Pressed && DecideRemoteEnterKey(adopted, false) == K::Pressed,
+              "Enter: the raw key goes wherever a claude reads keys - a waiting dialog included (it picks the highlighted option)");
+        CHECK(DecideRemoteEnterKey(exited, false) == K::NotRunning && DecideRemoteEnterKey(parked, false) == K::NotRunning &&
+                  DecideRemoteEnterKey(closed, false) == K::NotRunning && DecideRemoteEnterKey(parkedCodex, true) == K::NotRunning,
+              "Enter: never into an exited claude's tab (its shell would run the line), a parked tab or a closed session, whatever the box");
+        CHECK(DecideRemoteEnterKey(codex, false) == K::NotClaude && DecideRemoteEnterKey(running, true) == K::Busy && DecideRemoteEnterKey(asking, true) == K::Busy,
+              "Enter: a Codex session is refused as Codex; a box a delivery or a draft swap holds answers busy (never a half-typed prompt submitted)");
+
+        // What the key met: the box read's verdict, for the toast only.
+        CHECK(RemoteEnterKeyScreenOf(InputBoxState::Draft, L"fix it") == S::Prompt && RemoteEnterKeyScreenOf(InputBoxState::Draft, L" \t\r\n") == S::Empty &&
+                  RemoteEnterKeyScreenOf(InputBoxState::Empty, L"") == S::Empty && RemoteEnterKeyScreenOf(InputBoxState::MenuOpen, L"") == S::Menu &&
+                  RemoteEnterKeyScreenOf(InputBoxState::NoBox, L"") == S::NoBox && RemoteEnterKeyScreenOf(InputBoxState::Unknown, L"x") == S::Unknown,
+              "Enter: a prompt, a blank draft (empty: /enter's rule), an empty box, a menu, no box and an unread screen each read as themselves");
+
+        // The reply: every window word round-trips; a pressed key carries what it met and its text; a refusal carries nothing.
+        bool keyWords = true;
+        for (const K r : { K::NotRunning, K::NotClaude, K::Busy })
+        {
+            const RemoteEnterKeyAnswer stray{ r, S::Prompt, L"stray" };
+            const RemoteEnterKeyAnswer back = ParseRemoteEnterKeyReply(BuildRemoteEnterKeyReply(stray));
+            keyWords = keyWords && back.result == r && back.screen == S::Unknown && back.detail.empty() && BuildRemoteEnterKeyReply(stray) == RemoteEnterKeyResultWord(r);
+        }
+        for (const S sc : { S::Prompt, S::Empty, S::Menu, S::NoBox, S::Unknown })
+        {
+            const bool quotes = sc == S::Prompt || sc == S::Menu;
+            const RemoteEnterKeyAnswer back = ParseRemoteEnterKeyReply(BuildRemoteEnterKeyReply(RemoteEnterKeyAnswer{ K::Pressed, sc, L"fix it\nthen push" }));
+            keyWords = keyWords && back.result == K::Pressed && back.screen == sc && back.detail == (quotes ? std::wstring{ L"fix it\nthen push" } : std::wstring{});
+        }
+        CHECK(keyWords, "Enter reply: every window word reads back; a pressed key keeps what it met and a multi-line prompt or option whole; a refusal is its word alone");
+        CHECK(BuildRemoteEnterKeyReply(RemoteEnterKeyAnswer{ K::Pressed, S::Menu, L"1. Yes" }) == L"pressed\nmenu\n1. Yes" &&
+                  BuildRemoteEnterKeyReply(RemoteEnterKeyAnswer{ K::Pressed, S::Empty, L"stray" }) == L"pressed\nempty" &&
+                  BuildRemoteEnterKeyReply(RemoteEnterKeyAnswer{ K::Busy, S::Unknown, {} }) == L"busy",
+              "Enter reply: the wire format - word, screen, detail - and no detail beside a screen that quotes none");
+        const RemoteEnterKeyAnswer bare = ParseRemoteEnterKeyReply(L"pressed");
+        const RemoteEnterKeyAnswer oddScreen = ParseRemoteEnterKeyReply(L"pressed\nsomething-new\nx");
+        CHECK(bare.result == K::Pressed && bare.screen == S::Unknown && oddScreen.result == K::Pressed && oddScreen.screen == S::Unknown && oddScreen.detail.empty(),
+              "Enter reply: a pressed key whose screen word is missing or unknown stays pressed (the window wrote it), what it met unknown, nothing quoted");
+        CHECK(ParseRemoteEnterKeyReply(L"").result == K::Failed && ParseRemoteEnterKeyReply(L"Pressed\nprompt\nx").result == K::Failed &&
+                  ParseRemoteEnterKeyReply(L"pressed \nprompt\nx").result == K::Failed && ParseRemoteEnterKeyReply(L"held").result == K::Failed &&
+                  ParseRemoteEnterKeyReply(L"failed\nprompt\nx").detail.empty(),
+              "Enter reply: an empty, differently cased, padded or unknown word - and held, which no window sends - reads as failed, nothing quoted");
+        CHECK(RemoteEnterKeyResultWord(K::Held) == L"held" && RemoteEnterKeyScreenWord(S::NoBox) == L"no-box", "Enter: the service's own word, and the screens' words, for the logs");
+
+        // The quote: the first non-blank line, cut without splitting a surrogate pair.
+        CHECK(RemoteEnterKeyQuote(L"").empty() && RemoteEnterKeyQuote(L" \n\t").empty() && RemoteEnterKeyQuote(L"\n  fix it  \nthen push") == L"\x00AB" L"fix it\x00BB",
+              "Enter quote: a blank text quotes nothing; otherwise the first non-blank line, trimmed, in guillemets");
+        const std::wstring cap(kRemoteEnterKeyQuoteChars, L'z');
+        CHECK(RemoteEnterKeyQuote(cap) == L"\x00AB" + cap + L"\x00BB" &&
+                  RemoteEnterKeyQuote(cap + L"z") == L"\x00AB" + std::wstring(kRemoteEnterKeyQuoteChars - 1, L'z') + L"\x2026\x00BB",
+              "Enter quote: up to the cap it is whole; longer, it is cut one short of the cap and ends with an ellipsis");
+        // An emoji whose LOW half would be the first unit past the cut: the whole pair stays out.
+        const std::wstring cutPair = RemoteEnterKeyQuote(std::wstring(kRemoteEnterKeyQuoteChars - 2, L'z') + L"\U0001F600tail");
+        bool loneHalf = false;
+        for (size_t i = 0; i < cutPair.size(); ++i)
+        {
+            const bool high = cutPair[i] >= 0xD800 && cutPair[i] <= 0xDBFF;
+            const bool low = cutPair[i] >= 0xDC00 && cutPair[i] <= 0xDFFF;
+            const bool nextLow = i + 1 < cutPair.size() && cutPair[i + 1] >= 0xDC00 && cutPair[i + 1] <= 0xDFFF;
+            const bool prevHigh = i > 0 && cutPair[i - 1] >= 0xD800 && cutPair[i - 1] <= 0xDBFF;
+            loneHalf = loneHalf || (high && !nextLow) || (low && !prevHigh);
+        }
+        CHECK(!loneHalf && cutPair == L"\x00AB" + std::wstring(kRemoteEnterKeyQuoteChars - 2, L'z') + L"\x2026\x00BB",
+              "Enter quote: a cut never leaves half of a surrogate pair (Telegram refuses invalid UTF-16)");
+
+        // The toasts: within Telegram's toast, no markup; a pressed key says what it met, a refusal claims no press.
+        std::vector<std::wstring> keyTexts;
+        const std::wstring longPrompt(200, L'p');
+        for (const SessionState st : { SessionState::Running, SessionState::NeedsApproval, SessionState::WaitingForInput, SessionState::Idle })
+        {
+            for (const S sc : { S::Prompt, S::Empty, S::Menu, S::NoBox, S::Unknown })
+            {
+                keyTexts.push_back(RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ K::Pressed, sc, longPrompt }, st));
+                keyTexts.push_back(RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ K::Pressed, sc, {} }, st));
+            }
+            for (const K r : { K::NotRunning, K::NotClaude, K::Busy, K::Held, K::Failed })
+            {
+                keyTexts.push_back(RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ r, S::Unknown, {} }, st));
+            }
+        }
+        keyTexts.emplace_back(kRemoteEnterKeyRepeatedText);
+        keyTexts.emplace_back(kRemoteEnterKeyUnansweredText);
+        bool keyTextsFit = true;
+        for (const auto& t : keyTexts)
+        {
+            keyTextsFit = keyTextsFit && !t.empty() && t.size() <= kTapToastMaxChars && t.find_first_of(L"<>&") == std::wstring::npos;
+        }
+        CHECK(keyTextsFit, "Enter: every toast - the longest quote included - is non-empty, within the 190-unit toast, and free of markup");
+        const std::wstring atRest = RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ K::Pressed, S::Prompt, L"fix the drag crash" }, SessionState::WaitingForInput);
+        const std::wstring inTurn = RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ K::Pressed, S::Prompt, L"fix the drag crash" }, SessionState::Running);
+        CHECK(atRest.find(L"\x00AB" L"fix the drag crash\x00BB") != std::wstring::npos && inTurn.find(L"next step") != std::wstring::npos &&
+                  atRest.find(L"next step") == std::wstring::npos,
+              "Enter toast: the prompt is quoted; only in a running turn does it say Claude Code takes it in at its next step");
+        const std::wstring menuNamed = RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ K::Pressed, S::Menu, L"1. Yes, allow once" }, SessionState::NeedsApproval);
+        const std::wstring menuBare = RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ K::Pressed, S::Menu, {} }, SessionState::NeedsApproval);
+        CHECK(menuNamed.find(L"\x00AB" L"1. Yes, allow once\x00BB") != std::wstring::npos && menuNamed.find(L"picks") != std::wstring::npos &&
+                  menuBare.find(L"\x00AB") == std::wstring::npos && menuBare.find(L"picks") != std::wstring::npos,
+              "Enter toast: the menu's highlighted option is named when it was read (never an empty quote), and the toast says the key picked it");
+        bool refusalsClaimNoPress = true;
+        for (const K r : { K::NotRunning, K::NotClaude, K::Busy, K::Held, K::Failed })
+        {
+            const std::wstring t = RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ r, S::Prompt, L"x" }, SessionState::WaitingForInput);
+            refusalsClaimNoPress = refusalsClaimNoPress && t.find(L"Enter pressed") == std::wstring::npos && t.find(L"\x00AB") == std::wstring::npos;
+        }
+        CHECK(refusalsClaimNoPress, "Enter toast: no refusal claims a press or quotes a prompt");
+        CHECK(RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ K::Held, S::Unknown, {} }, SessionState::WaitingForInput).find(L"Start anyway") != std::wstring::npos &&
+                  std::wstring{ kRemoteEnterKeyUnansweredText }.find(L"may not have been pressed") != std::wstring::npos,
+              "Enter toast: a held tab points at the hold notice's Start anyway; no window answering claims no press");
+
+        // The card awaited: only where the key met something the card will show.
+        CHECK(RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Pressed, S::Prompt, L"x" }, SessionState::WaitingForInput) &&
+                  RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Pressed, S::Prompt, L"x" }, SessionState::Running) &&
+                  RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Pressed, S::Menu, {} }, SessionState::NeedsApproval),
+              "Enter: a submitted prompt and an answered approval keep the button busy until the card shows them");
+        CHECK(!RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Pressed, S::Menu, {} }, SessionState::WaitingForInput) &&
+                  !RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Pressed, S::Empty, {} }, SessionState::WaitingForInput) &&
+                  !RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Pressed, S::NoBox, {} }, SessionState::Running) &&
+                  !RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Pressed, S::Unknown, {} }, SessionState::NeedsApproval) &&
+                  !RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Busy, S::Prompt, L"x" }, SessionState::WaitingForInput) &&
+                  !RemoteEnterKeyAwaitsCard(RemoteEnterKeyAnswer{ K::Failed, S::Menu, {} }, SessionState::NeedsApproval),
+              "Enter: a picker at rest, an empty box, no box, an unread screen or a refusal answers at once (nothing on the card changes)");
+
+        // The gap: one Enter per 3 s, as Esc.
+        CHECK(!RemoteEnterKeyTooSoon(0, 5000) && RemoteEnterKeyTooSoon(5000, 5000) && RemoteEnterKeyTooSoon(5000, 7999) && !RemoteEnterKeyTooSoon(5000, 8000) &&
+                  RemoteEnterKeyTooSoon(9000, 5000) && kRemoteEnterKeyGapMs == 3000,
+              "Enter gap: never pressed goes; within 3 s refused; 3 s after it goes; a clock that went backwards refuses (the safe side)");
     }
 
     // ===== 2. the card's line for the state's action =====
