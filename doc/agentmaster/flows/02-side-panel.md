@@ -21,7 +21,9 @@ right after the card's tab, in that tab's window (SP-12). 2026-11-18 (NOT BUILT)
 card under the card, and its rename reaches the tab, every window and the Telegram topic (SP-18; it did nothing visible
 before: SP-K4). 2026-11-20 (NOT BUILT): the ⋯ menu ends with **Settings**, the Agent Manager's settings card over the tab
 on screen — the tab stays, the keyboard goes into the card and back (SP-19). 2026-11-24 (NOT BUILT): **Sessions…** right
-above it, the tab row ▾ menu's item copied — the Sessions browser over the window (SP-20).
+above it, the tab row ▾ menu's item copied — the Sessions browser over the window (SP-20). 2026-11-26 (NOT BUILT): a STATS
+ROW under the filter box, always in card mode — a circle per state with its count, a click toggling that state's filter —
+over the chips; the header's Sess reads **Closed** (SP-21).
 
 ## Lifecycle model
 
@@ -527,8 +529,9 @@ filters across a restart; a new window starts unfiltered. With no filter there i
 **Phases**
 1. **No filter, no row.** *Expect:* the header line `⋯ Sum ⏷ +` (docked left; `am.side.launch` innermost, `am.side.funnel`
    beside it — the swap of 2026-11-10; `⋯ Sum + ⏷` on a build before it), the `+` and funnel buttons one size; no chips row
-   (`am.side.filterRow.count` absent from the tree); the count words read from the filter box's ItemStatus (`count_line`) —
-   "2 sessions in this window".
+   (`am.side.filterRow.count` absent from the tree — on a build of 2026-11-26 or later it is the STATS LINE's count, always
+   there, reading "2 sessions": SP-21; read `filter_chips()` empty instead); the count words read from the filter box's
+   ItemStatus (`count_line`) — "2 sessions in this window".
 2. **The panel stays open.** *Do:* click the funnel; expand By State; check Running, then Waiting for you. *Expect:* the
    panel (its rows, `am.side.filter.*`) is still open after each click; each row's ItemStatus reads "checked"; the cards list only
    those states; the funnel's ItemStatus "1 filter on"; the chips row shows "N of 2" and one chip "Running or Waiting for
@@ -894,6 +897,41 @@ the page's own "Sessions" does. The keyboard goes into the page's search box; it
   `_DismissAgentPageOverlays`); still logically open, it comes back the next time the Agent Manager page shows
   (`_RestoreAgentPageOverlays`) — the page's own rule, the same when it was opened from the `▾` menu.
 - **E5 No hooks.log `[exc]` line** for any of it.
+
+### SP-21 · The stats row: a circle per state, a click toggles the state filter
+
+> **Since** 2026-11-26 (NOT BUILT) · **P1** · **Needs** F-S2 (two sessions in two folders A and B; one Running, one Waiting
+> for you is best) · **Spec** SIDE_PANEL.md §2s
+
+**Promise.** Under the filter box, in card mode, ALWAYS: a circle per state that has sessions — the tab's own state dot in
+the state's color — with its count, the closed sessions' half-filled dot while Closed lists them, then "N sessions" (or "N of
+M" while a filter is picked or text typed). A click on a state's circle picks or drops that state in the funnel's By State,
+exactly as the funnel's row would: picked circles ringed, the others dimmed but still counted (a click adds them). The chips,
+Pause filter and Clear sit on their own line below it, only while a filter is picked or text typed. The header's Sess
+toggle reads **Closed**.
+
+**Phases**
+1. **No filter.** *Expect:* `stats_count()` reads "2 sessions"; `stats_circles()` holds one circle per state of the two
+   sessions (e.g. `running` 1, `waiting` 1), status '' each; no chip (`filter_chips()` empty); the header's `am.side.sess`
+   shows "Closed".
+2. **Click a circle.** *Do:* click `stats_circle("running")`. *Expect:* only the Running card is listed; `stats_count()` "1 of
+   2"; `running` ItemStatus "checked", `waiting` "not listed" with its count kept; the chips line shows the state chip
+   (`am.side.chip.state`, "Running"); the funnel's ItemStatus "1 filter on"; `[nav] sidepanel filter stats state -> 1 filter
+   on` in hooks.log.
+3. **Add a state.** *Do:* wait past the double-click time, click `stats_circle("waiting")`. *Expect:* both cards listed, both
+   circles "checked", the chip "Running or Waiting for you"; the funnel's By State rows checked alike.
+4. **Pause.** *Do:* Pause filter. *Expect:* both circles "checked; paused", none "not listed"; every card listed; the count
+   "2 of 2".
+5. **Drop and clear.** *Do:* Clear. *Expect:* no ring, nothing dimmed, no chips line; the count "2 sessions".
+
+**Edge cases**
+- **E1 A picked state with no session** → it keeps its circle at 0 (still "checked"), so a click drops it.
+- **E2 Closed** → with Closed on, a `closed` circle (a text, no button) counts the closed rows; a state pick hides every closed
+  session and the closed circle with them.
+- **E3 AI mode** → AI on: the row hides (the AI view's count line); AI off: the stats line is back.
+- **E4 A double-click on a circle** toggles once (the row's double-click guard).
+- **E5 The narrowest panel** → the header line `⋯ Sum Closed ⏷ +` is whole at the panel's 192 DIP floor.
+- **E6 No hooks.log `[exc]` line** for any of it.
 
 ---
 

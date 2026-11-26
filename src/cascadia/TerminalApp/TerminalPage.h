@@ -81,6 +81,7 @@ namespace Agentmaster
     struct SidePanelFilterFacts; // Agentmaster (SIDE_PANEL.md §2l): SidePanelFilters.h — what the filters read of one session (the return type of _SidePanelFilterFactsOf; complete in TerminalPage.AgentSidePanel.cpp)
     struct SidePanelFilterChip; // Agentmaster (SIDE_PANEL.md §2l): SidePanelFilters.h — one chip of the chips row (the parameter of _SidePanelToggleFilterChip; complete in TerminalPage.AgentSidePanel.cpp)
     struct SidePanelCardPick; // Agentmaster (SIDE_PANEL.md §2l "The card's Filter menu"): SidePanelFilters.h — one line of a card's Filter menu (the parameter of _SidePanelApplyCardFilterPick; complete in TerminalPage.AgentSidePanel.cpp)
+    struct SidePanelStatsCounts; // Agentmaster (SIDE_PANEL.md §2s): SidePanelStats.h — what one card list update counts per state for the stats row (the parameter of _SidePanelUpdateFilterRow / _SidePanelUpdateStatsLine; complete in TerminalPage.AgentSidePanel.cpp)
     // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"): SidePanelFilters.h — which menu a Filter line sits in, a side
     // panel card's or a tab's (a by-value parameter of the Filter menu's members). OPAQUE like SidePanelFacet above: its
     // underlying type is fixed, so the type is complete; only TerminalPage.AgentSidePanel.cpp, which includes the header,
@@ -356,6 +357,33 @@ namespace winrt::TerminalApp::implementation
         size_t pinned{ 0 };
         size_t favorite{ 0 };
         size_t active[5]{}; // index 0 = any time, then per kSidePanelActiveChoices entry
+    };
+
+    // Agentmaster (SIDE_PANEL.md §2s — the user's request of 2026-11-26, "a whole row dedicated to stats … each o is a circle
+    // colored like in the card's status, colored by the status and numbered how many"): ONE circle of the STATS ROW under the
+    // filter box — a state's (a click toggles that state in By State) or the closed sessions' (the tab's half-filled dot; no
+    // click). The row holds one cell per place (AgentMaster/SidePanelStats.h: the six states in the board's order, then
+    // closed), built ONCE with the panel and edited IN PLACE by every list update — shown or collapsed, its number, its ring,
+    // its dimming, its texts — never made or dropped per update: the list updates up to twice a second while the fleet
+    // changes, and an element with handlers that enters or leaves the tree walks XAML's process-wide event table
+    // (UI_THREAD.md §15). The written values below are the left side of every comparison, so an update that changed nothing
+    // writes nothing.
+    // ⚠ The ROUNDED shape is CHILDLESS (UI_THREAD.md §10h): `back` and the hover tint are Borders with no child drawn BEHIND the
+    // dot and the number, which sit beside them in the cell's one Grid cell; never give either a child, and never put a
+    // CornerRadius on `cell` or `body`.
+    struct AgentSidePanelStatsCellView
+    {
+        winrt::Windows::UI::Xaml::Controls::Grid cell{ nullptr }; // the stats line's child: [back][hover tint (state circles)][face] in one cell; Collapsed while the circle is not shown
+        winrt::Windows::UI::Xaml::Controls::Border back{ nullptr }; // CHILDLESS, rounded: the pick's ring (bright = applied, faint = paused / chip off) and its fill; transparent while not picked
+        winrt::Windows::UI::Xaml::Controls::Button body{ nullptr }; // a STATE circle's flat, square, transparent button: the click toggles the state; null for the closed circle (not clickable)
+        winrt::Windows::UI::Xaml::Controls::TextBlock number{ nullptr }; // the count beside the dot (the closed circle's carries its AutomationId and name: it has no button)
+        bool closed{ false }; // the closed sessions' circle
+        uint32_t stateBit{ 0 }; // a state circle's By State bit (what its click toggles); 0 for the closed circle
+        bool shown{ false }; // as written: Visible
+        size_t count{ SIZE_MAX }; // as written; SIZE_MAX = never written yet
+        uint8_t pick{ 0xFF }; // as written: the SidePanelStatsPick value; 0xFF = never written yet
+        bool dimmed{ false }; // as written: the cell at the dimmed opacity
+        std::wstring tip; // as written: the tooltip (also the button's help text)
     };
 
     // Agentmaster (SIDE_PANEL.md §2l "The By Folder submenu" — the user's request of 2026-11-10: "keep By Folder AS IS,
@@ -1184,14 +1212,23 @@ namespace winrt::TerminalApp::implementation
         // and whether its key-up picks (true) or closes (false) — the KEY-UP rule again.
         winrt::Windows::System::VirtualKey _sidePanelFolderArmedKey{ winrt::Windows::System::VirtualKey::None };
         bool _sidePanelFolderArmedPick{ false };
-        // The CHIPS ROW: row 1 of the expanded root, in the count line's place — shown in card mode only while a filter is
-        // picked or text is typed (a PAUSED row still shows: its chips are dimmed, and it holds the way back), and then
-        // holding "N of M", one chip per filter (a click on it switches that filter off and on, its ✕ drops it), the
-        // "Pause filter" / "Resume filter" link and Clear. The count line itself (_sidePanelCountText) now speaks for the
-        // AI view alone.
+        // ROW 1 of the expanded root, in the count line's place, in card mode (the AI view's count line has it in AI mode): a
+        // Grid of TWO lines (SIDE_PANEL.md §2s, the user's request of 2026-11-26: "a whole row dedicated to stats … the 1119 of
+        // 1119 stays, rest moves to newline"):
+        //   - the STATS LINE (always shown in card mode, the user's pick): a circle per state in the card's status color with
+        //     its count — a click toggles that state in By State —, the closed sessions' half-filled dot while the Closed
+        //     toggle lists them, then "N sessions" / "N of M";
+        //   - the CHIPS LINE (SIDE_PANEL.md §2l), shown only while a filter is picked or text is typed (a PAUSED row still
+        //     shows: its chips are dimmed, and it holds the way back): one chip per filter (a click on it switches that
+        //     filter off and on, its ✕ drops it), the "Pause filter" / "Resume filter" link and Clear.
+        // The count line itself (_sidePanelCountText) speaks for the AI view alone.
         winrt::Windows::UI::Xaml::Controls::Grid _sidePanelFilterRow{ nullptr };
-        winrt::Windows::UI::Xaml::Controls::Panel _sidePanelFilterChips{ nullptr }; // the row's wrapping panel (a code-only wrap layout): [N of M][chips…][Pause filter | Resume filter][Clear]
-        std::wstring _sidePanelFilterRowSig; // the row's content as last built (count, chips and which are dimmed, the link's words, scope) — rebuilt only when it changes
+        winrt::Windows::UI::Xaml::Controls::Panel _sidePanelFilterChips{ nullptr }; // the CHIPS LINE (row 1 of _sidePanelFilterRow; a code-only wrap layout): [chips…][Pause filter | Resume filter][Clear]
+        std::wstring _sidePanelFilterRowSig; // the chips line's content as last built (the chips and which are dimmed, the link's words) — rebuilt only when it changes
+        winrt::Windows::UI::Xaml::Controls::Panel _sidePanelStatsLine{ nullptr }; // the STATS LINE (row 0 of _sidePanelFilterRow; the same wrap layout, which skips collapsed children): [circle cells…][count]
+        winrt::Windows::UI::Xaml::Controls::TextBlock _sidePanelStatsCount{ nullptr }; // the stats line's count, "12 sessions" / "7 of 12" (am.side.filterRow.count: the chips row's old id, kept)
+        std::vector<AgentSidePanelStatsCellView> _sidePanelStatsCells; // one per place, in SidePanelStatsCircles' order (the six states, then closed); empty until the panel is built
+        std::wstring _sidePanelStatsCountTip; // the count's tooltip as last written (written again only when it changes)
         // --- Pause filter / Resume filter and a chip's click (SIDE_PANEL.md §2l "Pause filter, Resume filter and a chip's click") ---
         // The user's request of 2026-11-12: "Next to the clear button add clickable 'pause filter' and 'resume filter' which
         // disables toggles the filter", and "clicking each filter item with x toggle it". The pause and each menu chip's
@@ -4885,21 +4922,46 @@ namespace winrt::TerminalApp::implementation
         // window, AI mode turning on. Never throws.
         //   reason - why, for both [nav] lines.
         void _SidePanelCloseFilterSurfaces(std::wstring_view reason);
-        // Bring the CHIPS ROW up to date (card mode): hidden while nothing is picked and nothing is typed; else "N of M", one
-        // chip per filter (SidePanelFilterChips; a chip whose filter is off — switched off by a click, or the whole row
-        // paused — is dimmed and stays in the row), then "Pause filter" / "Resume filter" and Clear. A chip's body is a
-        // button that switches that filter off and on (_SidePanelToggleFilterChip); its ✕ drops it. Rebuilt only when its
-        // content changed (_sidePanelFilterRowSig). The count words of the old count line ("2 sessions in this window",
-        // "1 of 3 sessions across all windows") are kept as the filter box's UI Automation ItemStatus in every case, so a
-        // screen reader and the e2e driver still read them; they say "N of M" only while something NARROWS the list (a
-        // paused row lists every session, so it reads "M sessions").
-        //   shown      - the cards listed.
-        //   total      - the sessions of the scope.
+        // Bring ROW 1 up to date (card mode; SIDE_PANEL.md §2l, §2s): the row shows in card mode always, its STATS LINE
+        // always (_SidePanelUpdateStatsLine: the circles and "N sessions" / "N of M"), its CHIPS LINE only while a filter is
+        // picked or text is typed — one chip per filter (SidePanelFilterChips; a chip whose filter is off — switched off by a
+        // click, or the whole row paused — is dimmed and stays in the line), then "Pause filter" / "Resume filter" and Clear.
+        // A chip's body is a button that switches that filter off and on (_SidePanelToggleFilterChip); its ✕ drops it. The
+        // chips line is rebuilt only when its content changed (_sidePanelFilterRowSig: never for a count, which lives in the
+        // stats line now). The count words of the old count line ("2 sessions in this window", "1 of 3 sessions across all
+        // windows") are kept as the filter box's UI Automation ItemStatus in every case, so a screen reader and the e2e driver
+        // still read them; they say "N of M" only while something NARROWS the list (a paused row lists every session, so it
+        // reads "M sessions").
+        //   shown      - the cards listed (open + the closed ones the Closed toggle lists).
+        //   total      - the sessions of the scope (open + closed while the Closed toggle is on).
         //   textActive - the filter box holds a query (its chip shows; whether it narrows is SidePanelTextInEffect's).
+        //   stats      - what the update counted per state for the circles (and the closed rows listed).
         //   returns    - nothing. Throws what building XAML throws (the list update contains it).
-        void _SidePanelUpdateFilterRow(size_t shown, size_t total, bool textActive);
-        // Show the row 1 element of the mode in effect: the AI view's count line in AI mode, else the chips row (whose own
-        // update decides whether it shows). Never throws (logged).
+        void _SidePanelUpdateFilterRow(size_t shown, size_t total, bool textActive, const ::Agentmaster::SidePanelStatsCounts& stats);
+        // Build the STATS LINE's cells (SIDE_PANEL.md §2s) into _sidePanelStatsLine: one cell per circle place (the six states in
+        // the board's order, then the closed sessions' half-filled dot) and the count, every cell collapsed until the first
+        // list update shows the ones with sessions. Called once, from _InitAgentSidePanel's build of row 1. A state cell's click
+        // queues _SidePanelToggleStatsState on a clean tick, behind the chips row's double-click guard.
+        //   returns - nothing. Throws what building XAML throws (the panel's build contains it).
+        void _SidePanelBuildStatsLine();
+        // Write the stats line (SIDE_PANEL.md §2s) from one list update's counts: each cell shown or collapsed, its number, its
+        // ring, its dimming, its tooltip / name / item status — each written only when it changed — and the count's words and
+        // tooltip. Cheap by design: it runs at every list update (up to twice a second) and writes nothing when nothing moved.
+        //   shown    - the cards listed.
+        //   total    - the sessions of the scope.
+        //   filtered - a filter is picked or text is typed (the count reads "N of M"; else "N sessions").
+        //   where    - the scope's words for the count's tooltip (" in this window" …, ", closed ones included").
+        //   stats    - the update's counts.
+        //   returns  - nothing. Throws what a XAML write throws (the list update contains it).
+        void _SidePanelUpdateStatsLine(size_t shown, size_t total, bool filtered, const std::wstring& where, const ::Agentmaster::SidePanelStatsCounts& stats);
+        // A state circle's click (SIDE_PANEL.md §2s, the user's pick "Toggle that state filter"): toggles that state in the
+        // record's By State exactly like the funnel's state row (SidePanelToggleState through the one writer,
+        // _SidePanelSetFilters — which switches the state chip on and resumes a paused row when the click ADDS a state, and
+        // leaves both alone when it drops one). Never throws (logged).
+        //   stateBit - the circle's SidePanelStateChoice bit.
+        void _SidePanelToggleStatsState(uint32_t stateBit) noexcept;
+        // Show the row 1 element of the mode in effect: the AI view's count line in AI mode, else the stats + chips row (whose
+        // own update shows it, and decides whether its chips line shows). Never throws (logged).
         void _SidePanelShowRowForMode() noexcept;
         // Empty the filter box (a Text chip's ✕, Clear): the box's own TextChanged then filters the cards again. The text
         // chip's switch (_sidePanelFilterTextOff) is cleared with the text. Never throws.

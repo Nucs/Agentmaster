@@ -117,6 +117,7 @@
 #include "AgentMaster/SidePanelPins.h" // CompareSidePanelPins / NextSidePanelPinStamp / IsSidePanelPinStamp — Pin to Top: pinned cards first, the newest pin on top (SIDE_PANEL.md §2j)
 #include "AgentMaster/SidePanelFilters.h" // the funnel's FILTERS: the facets, the matcher, the chips, the record's edits (SIDE_PANEL.md §2l)
 #include "AgentMaster/SidePanelHistory.h" // the "Sess" history: its scopes, text rule, closed facts, order, ranges and divider geometry (SIDE_PANEL.md §2r)
+#include "AgentMaster/SidePanelStats.h" // the STATS ROW under the filter box: the per-state counts, the circles and how each looks, the count's words, every circle's texts (SIDE_PANEL.md §2s)
 #include "AgentMaster/SidePanelStripReveal.h" // SidePanelStripPointerNear / NextSidePanelStripReveal — when the collapsed panel's floating card shows (SIDE_PANEL.md §2m)
 #include "AgentMaster/TabRowAutoHide.h" // kTabRowLauncherPeekMs — the auto-hidden tab row comes out before the launcher anchors under + (TAB_STRIP.md "Auto-hiding the tab row")
 #include "AgentMaster/SessionFolderFilter.h" // CollectSessionFolders / SortFoldersByUse — the folder card's "folders of the sessions" section (SIDE_PANEL.md §2l)
@@ -186,7 +187,12 @@ namespace
     // The card's UI Automation item status while it is hidden (empty while it shows): UI Automation reports no opacity,
     // so this word is how the e2e driver and a screen reader tell a hidden card from a shown one.
     constexpr std::wstring_view kSidePanelStripHiddenStatus = L"hidden";
-    constexpr double kSidePanelMinPx = 180.0; // the panel never renders thinner than this (fractions aside) — the header row stays usable
+    // The panel never renders thinner than this (fractions aside), so the header's button line stays whole. 192, measured from
+    // the font files (SIDE_PANEL.md §2s): `⋯` 25.4 + Sum 39.5 + "Closed" 50.8 + the funnel 26 + `+` 26 DIPs (each face's
+    // advance width + its padding + the 1 DIP border on each side), five 3 DIP column gaps and the header's 4 + 4 padding =
+    // 190.7 DIPs at Windows' default text size. It was 180 while the toggle read "Sess" (178.8); at 180 the renamed line
+    // would clip its innermost button by ~11 DIPs.
+    constexpr double kSidePanelMinPx = 192.0;
     constexpr double kSidePanelMinWidthFrac = 0.10; // drag clamp — mirrors the Persistence load band
     constexpr double kSidePanelMaxWidthFrac = 0.50; // never more than half the content area
     constexpr double kSidePanelMinSplitFrac = 0.15; // cards area never squeezed below 15% of the panel
@@ -513,6 +519,34 @@ namespace
     // The link beside Clear, in its two states (the user's words of 2026-11-12: 'pause filter' and 'resume filter').
     constexpr const wchar_t* kSidePanelPauseWords = L"Pause filter";
     constexpr const wchar_t* kSidePanelResumeWords = L"Resume filter";
+    // THE STATS ROW (SIDE_PANEL.md §2s, the user's request of 2026-11-26): one circle per state with its count, then the count.
+    // The dot is the TAB'S status dot to the pixel (TabHeaderControl.xaml HeaderAgentStatusDot, AgentStatusGlyph's
+    // kDotDiameter): 10 DIPs with a 1 DIP black stroke in the state's color — the user's "colored like in the card's status";
+    // the closed circle is the tab's dormant half-filled dot ("Same as in the tab status indicator") at the same size.
+    constexpr double kSidePanelStatsDotPx = 10.0;
+    constexpr double kSidePanelStatsDotStrokePx = 1.0;
+    // A circle cell's pill: its corners (a cell is ~16 DIPs tall: fully round ends) and the air around its dot and number,
+    // which is the state button's padding — so the whole pill takes the click — and the closed cell's margin (it has no
+    // button), so both kinds line up. Two cells sit the wrap panel's 4 DIP gap apart: 4 + 4 + 3 = 11 DIPs from one number to
+    // the next dot, the mockup's spacing.
+    constexpr double kSidePanelStatsCellRadius = 8.0;
+    constexpr double kSidePanelStatsPadLeftPx = 3.0;
+    constexpr double kSidePanelStatsPadRightPx = 4.0;
+    // The gap between a circle's dot and its number (DIPs).
+    constexpr double kSidePanelStatsDotGapPx = 4.0;
+    // The extra air before the count after the last circle (on top of the wrap panel's 4 DIP gap): the user's two spaces in
+    // "o4 o1 o5 o2  1119 of 1119".
+    constexpr double kSidePanelStatsCountGapPx = 6.0;
+    // A PICKED circle's ring — bright while the state filter applies, faint while it is held but off (the row paused, or the
+    // state chip switched off) — and its fill: the chips' own fill, so a picked circle reads as a chip-like "on" token. The
+    // bright ring is the panel's link blue (Clear, Pause filter): the one "selected / actionable" accent of the row.
+    constexpr Color kSidePanelStatsRingApplied = kSidePanelLinkColor;
+    constexpr Color kSidePanelStatsRingOff{ 0x66, 0x7F, 0xB5, 0xFF };
+    constexpr Color kSidePanelStatsPickedFill = kSidePanelChipFill;
+    // The pointer over a state circle tints its pill — the cue that it is clickable. A translucent white over whatever the
+    // back shows (the panel's #2E2E2E, or the picked fill), so one tint works on both; written to the cell's childless tint
+    // Border by the cell's pointer handlers (a Button's own hover fill would be a square sticking out of the round pill).
+    constexpr Color kSidePanelStatsHoverTint{ 0x1C, 0xFF, 0xFF, 0xFF };
     // By Folder's hover SUBMENU (SIDE_PANEL.md §2l "The By Folder submenu"): its width (DIPs). A folder line holds the leaf,
     // "(exactly)", the dim whole path and a count; a longer path ends in "…" (the line's tooltip has it whole). Fixed, so a
     // click that changes a count never resizes the card under the pointer.
@@ -666,10 +700,12 @@ namespace
         return face;
     }
 
-    // The CHIPS ROW's layout: a code-only Panel that lays its children out left to right and WRAPS onto a new line when the
-    // next one does not fit — UWP XAML has no WrapPanel, and a horizontal StackPanel would cut the last chips off on a narrow
-    // panel. Every child keeps its desired size (a chip is as wide as its words, a long folder chip ends in "…" by its own
-    // MaxWidth); a child wider than the whole line gets a line of its own at the line's width.
+    // The CHIPS ROW's layout — both of its lines, the stats line and the chips line (SIDE_PANEL.md §2s): a code-only Panel that
+    // lays its children out left to right and WRAPS onto a new line when the next one does not fit — UWP XAML has no WrapPanel,
+    // and a horizontal StackPanel would cut the last chips off on a narrow panel. Every child keeps its desired size (a chip is
+    // as wide as its words, a long folder chip ends in "…" by its own MaxWidth); a child wider than the whole line gets a line
+    // of its own at the line's width. A COLLAPSED child takes no place and no gap: the stats line keeps a cell per circle and
+    // collapses the circles with no session, and a collapsed cell must not leave a double gap where it would have been.
     // Code-only (no IDL, never named in markup — the AgentTranscriptChunkPanel idiom): winrt::make returns it as a Panel.
     struct AgentSidePanelWrapPanel : winrt::Windows::UI::Xaml::Controls::PanelT<AgentSidePanelWrapPanel>
     {
@@ -687,6 +723,10 @@ namespace
             float widest = 0.0f;
             for (const auto& child : Children())
             {
+                if (child.Visibility() == winrt::Windows::UI::Xaml::Visibility::Collapsed)
+                {
+                    continue; // no place and no gap (its DesiredSize is 0 x 0 anyway: only the gap would be wrong)
+                }
                 child.Measure(childAvailable);
                 const auto desired = child.DesiredSize();
                 const float w = std::min(desired.Width, lineWidth);
@@ -731,6 +771,10 @@ namespace
             };
             for (const auto& child : Children())
             {
+                if (child.Visibility() == winrt::Windows::UI::Xaml::Visibility::Collapsed)
+                {
+                    continue; // MeasureOverride gave it no place: it joins no line (XAML arranges nothing of a collapsed element)
+                }
                 const auto desired = child.DesiredSize();
                 const float w = std::min(desired.Width, lineWidth);
                 if (x > 0.0f && x + w > lineWidth)
@@ -2992,20 +3036,24 @@ namespace winrt::TerminalApp::implementation
         Grid::SetColumn(_sidePanelFilterBtn, 2); // the docked-right seed; docked left it is column 3, between "Sess" and "+" (_SidePanelApplyHeaderOrder)
         header.Children().Append(_sidePanelFilterBtn);
 
-        // The "Sess" toggle (SIDE_PANEL.md §2r — the user's "To the right to Sum, add Sess for Session"): checked = the CLOSED
-        // sessions are listed below the open cards (no open tab anywhere; the typed text and the funnel's filters judge them
-        // too), loaded in ranges as the list scrolls. A real ToggleButton in "Sum"'s worded look (11 px, its padding), whose
-        // IsChecked the member pins (_SidePanelUpdateSessButton — a click flips it before Click fires). Resting on it opens its
-        // HOVER PANEL (the user's "When Sess is hovered, show a modal": the history's count, then the text's extra scopes),
-        // after Windows' menu delay; its own tip is therefore left out (the panel says more, and a tip would open over it).
-        // IsTabStop false like its siblings. Appended LAST, after the funnel: the header's children keep the order the e2e
-        // driver walked before it (+ · Sum · ⋯ · funnel), and the line's order on screen is the columns' business.
+        // The "Sess" toggle (SIDE_PANEL.md §2r — the user's "To the right to Sum, add Sess for Session"), whose face reads
+        // "Closed" (SIDE_PANEL.md §2s — the user's 2026-11-26 "rename Sess button to 'Closed' as it shows closed tabs"; the code
+        // keeps the "Sess" names, and its id am.side.sess and its accessible name "Closed sessions" are unchanged): checked =
+        // the CLOSED sessions are listed below the open cards (no open tab anywhere; the typed text and the funnel's filters
+        // judge them too), loaded in ranges as the list scrolls. A real ToggleButton in "Sum"'s worded look (11 px, its
+        // padding), whose IsChecked the member pins (_SidePanelUpdateSessButton — a click flips it before Click fires). Resting
+        // on it opens its HOVER PANEL (the user's "When Sess is hovered, show a modal": the history's count, then the text's
+        // extra scopes), after Windows' menu delay; its own tip is therefore left out (the panel says more, and a tip would
+        // open over it). IsTabStop false like its siblings. Appended LAST, after the funnel: the header's children keep the
+        // order the e2e driver walked before it (+ · Sum · ⋯ · funnel), and the line's order on screen is the columns' business.
+        // ⚠ "Closed" is ~12 DIPs wider than "Sess" was: the panel's width floor (kSidePanelMinPx, 192) was raised for it, and
+        // it leaves ~1 DIP to spare — a wider face here, or a sixth button, must raise the floor again or the line clips.
         _sidePanelSessBtn = winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton{};
         _sidePanelSessBtn.FontSize(11);
         _sidePanelSessBtn.Padding(ThicknessHelper::FromLengths(8, 1, 8, 1));
         _sidePanelSessBtn.VerticalAlignment(VerticalAlignment::Center);
         _sidePanelSessBtn.IsTabStop(false);
-        _sidePanelSessBtn.Content(winrt::box_value(L"Sess"));
+        _sidePanelSessBtn.Content(winrt::box_value(L"Closed"));
         winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(_sidePanelSessBtn, winrt::hstring{ L"Closed sessions" });
         winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetHelpText(
             _sidePanelSessBtn,
@@ -3046,7 +3094,12 @@ namespace winrt::TerminalApp::implementation
         //     searching…"): the cards' "N of M sessions in this window" is gone from the screen (the user's 2026-11-08 "The row
         //     below the filter with N sessions across all window, shall be replaced by a row only shown when filter is on"),
         //     and its words live on as the filter box's UI Automation ItemStatus (_SidePanelUpdateFilterRow);
-        //   - the CHIPS ROW, in card mode, shown only while a filter narrows the list: "N of M", a chip per filter, Clear.
+        //   - in card mode, the STATS + CHIPS ROW (SIDE_PANEL.md §2s — the user's 2026-11-26 "a whole row dedicated to stats:
+        //     the 1119 of 1119 stays, rest moves to newline"): two lines in one Grid —
+        //       row 0, the STATS LINE, always shown in card mode (their pick "Always, in card mode"): a circle per state in the
+        //              card's status color with its count, the closed sessions' half-filled dot, then "N sessions" / "N of M";
+        //       row 1, the CHIPS LINE, shown only while a filter is picked or text is typed: a chip per filter, Pause filter /
+        //              Resume filter, Clear.
         _sidePanelCountText = Text(L"", 10, false, 0.5);
         _sidePanelCountText.Margin(ThicknessHelper::FromLengths(8, 0, 8, 2));
         _sidePanelCountText.Visibility(Visibility::Collapsed); // card mode at the build; an AI-mode window shows it at the end of the build
@@ -3054,11 +3107,29 @@ namespace winrt::TerminalApp::implementation
         _sidePanelExpandedRoot.Children().Append(_sidePanelCountText);
         _sidePanelFilterRow = Grid{};
         _sidePanelFilterRow.Margin(ThicknessHelper::FromLengths(6, 0, 6, 3));
-        _sidePanelFilterRow.Visibility(Visibility::Collapsed); // nothing filters yet: the first list update shows it when one does
+        _sidePanelFilterRow.Visibility(Visibility::Collapsed); // the first card-mode list update shows it (the stats line is always there in card mode)
+        {
+            // Two Auto rows; NO RowSpacing: a Grid keeps its spacing between rows even when a row's only child is collapsed,
+            // which would leave a gap under the stats line with no chips. The chips line's top margin is the gap instead (a
+            // collapsed element's margin takes no room).
+            RowDefinition statsRow{};
+            statsRow.Height(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+            RowDefinition chipsRow{};
+            chipsRow.Height(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+            _sidePanelFilterRow.RowDefinitions().Append(statsRow);
+            _sidePanelFilterRow.RowDefinitions().Append(chipsRow);
+        }
+        _sidePanelStatsLine = winrt::make<AgentSidePanelWrapPanel>();
+        Grid::SetRow(_sidePanelStatsLine, 0);
+        _sidePanelFilterRow.Children().Append(_sidePanelStatsLine);
+        _SidePanelBuildStatsLine(); // its cells, built once and edited in place by every list update
         _sidePanelFilterChips = winrt::make<AgentSidePanelWrapPanel>();
+        _sidePanelFilterChips.Margin(ThicknessHelper::FromLengths(0, kSidePanelChipGapY, 0, 0)); // the gap under the stats line (the chips' own line gap)
+        _sidePanelFilterChips.Visibility(Visibility::Collapsed); // nothing filters yet: the first list update shows it when one does
+        Grid::SetRow(_sidePanelFilterChips, 1);
         _sidePanelFilterRow.Children().Append(_sidePanelFilterChips);
-        // The chips' ✕ and Clear are Buttons: the Agent Manager's six Button state brushes, or under the forced-Dark theme
-        // their hover and press fills resolve to null (a click lands only on the glyph).
+        // The chips' bodies and ✕, Clear and the state circles are Buttons: the Agent Manager's six Button state brushes, or
+        // under the forced-Dark theme their hover and press fills resolve to null (a click lands only on the glyph).
         AgentLaunchBar::SeedButtonStateBrushes(_sidePanelFilterRow.Resources());
         Grid::SetRow(_sidePanelFilterRow, 1);
         _sidePanelExpandedRoot.Children().Append(_sidePanelFilterRow);
@@ -5610,6 +5681,11 @@ namespace winrt::TerminalApp::implementation
             // The sessions the TAG filter read tags for: their cache entries are kept below like the listed rows', so a tag
             // filter over a big scope does not re-read every unlisted session's tags at every update.
             std::unordered_set<std::wstring_view> tagJudged;
+            // The STATS ROW's counts (SIDE_PANEL.md §2s): per state, the in-scope sessions the typed text and every filter BUT
+            // By State keep — the funnel's own By State count (faceted). With no state picked that is exactly the cards listed
+            // (the circles add up to the list); with states picked, an unpicked circle says how many cards a click on it
+            // would add. Gathered here, in the one pass that judges every session anyway: no second walk, no extra read.
+            ::Agentmaster::SidePanelStatsCounts stats;
             for (const auto& s : snap)
             {
                 if (!s.live)
@@ -5641,10 +5717,21 @@ namespace winrt::TerminalApp::implementation
                     {
                         tagJudged.insert(s.id);
                     }
-                    if (!matcher->Matches(facts, /*textOk*/ true))
+                    // The facet mask rather than a yes / no (Matches is exactly "every bit"): the stats row needs to know whether
+                    // By State ALONE hides the session — then its state's circle still counts it, dimmed, as a click's worth.
+                    const uint32_t passed = matcher->Passed(facts, /*textOk*/ true);
+                    if (::Agentmaster::SidePanelPassesAllBut(passed, ::Agentmaster::SidePanelFacet::State))
+                    {
+                        stats.Note(s.state);
+                    }
+                    if (passed != ::Agentmaster::kSidePanelAllFacets)
                     {
                         continue; // a filter hides it
                     }
+                }
+                else
+                {
+                    stats.Note(s.state); // nothing narrows past the typed text (judged above): listed, so counted
                 }
                 rows.push_back(CardRow{ MakeSortKey(s), &s });
             }
@@ -5894,12 +5981,14 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
 
-            // The row under the filter box (SIDE_PANEL.md §2l): the count line's words are gone from the screen (the user's
-            // 2026-11-08 "replaced by a row only shown when filter is on") — the chips row says what narrows the list while
-            // something does; the count words live on as the filter box's ItemStatus.
-            // With "Sess" on the counts include the closed sessions (SIDE_PANEL.md §2r): the open cards listed + every closed one
-            // the result lists (loaded or not), of the open ones in scope + every closed one on this computer.
-            _SidePanelUpdateFilterRow(_sidePanelOpenRowCount + historyListed, liveTotal + historyInScope, !terms.empty());
+            // The row under the filter box (SIDE_PANEL.md §2l, §2s): its STATS LINE — always, in card mode — counts the cards by
+            // state and says "N sessions" / "N of M"; its CHIPS LINE says what narrows the list while something is picked or
+            // typed; the old count line's words live on as the filter box's ItemStatus.
+            // With "Sess" (the Closed toggle) on the counts include the closed sessions (SIDE_PANEL.md §2r): the open cards listed
+            // + every closed one the result lists (loaded or not), of the open ones in scope + every closed one on this computer;
+            // the closed ones listed are the stats line's half-filled "closed" circle.
+            stats.closed = historyListed;
+            _SidePanelUpdateFilterRow(_sidePanelOpenRowCount + historyListed, liveTotal + historyInScope, !terms.empty(), stats);
         }
         catch (...)
         {
@@ -10761,7 +10850,9 @@ namespace winrt::TerminalApp::implementation
     //     the "+" card's outside-press close and the KEY-UP Escape, because a MenuFlyout closes at every click and a
     //     light-dismiss Flyout eats the press that closes it and closes on Escape's key-down (its ESC would reach claude);
     //   - the FOLDER CARD (_sidePanelFolderPopup): the "+" card's own launch row, AgentLaunchBar in folder-pick mode;
-    //   - the CHIPS ROW (_sidePanelFilterRow): in the count line's place, shown only while a filter is picked or text is typed;
+    //   - the CHIPS ROW (_sidePanelFilterRow): in the count line's place; its second line, the chips (_sidePanelFilterChips),
+    //     shown only while a filter is picked or text is typed, under the STATS LINE (SIDE_PANEL.md §2s: always shown in card
+    //     mode, its state circles a click-to-filter By State);
     //   - PAUSE FILTER / RESUME FILTER and a chip's click (the user's request of 2026-11-12, its own block further down): a
     //     pick can be OFF without being dropped — its chip dimmed —, one chip at a time or the whole row.
     // THE ONE RECORD (_sidePanelFilters, AgentMaster/SidePanelFilters.h's rules): every surface reads it, _SidePanelSetFilters
@@ -14288,7 +14379,8 @@ namespace winrt::TerminalApp::implementation
                     AgentSetItemStatus(_sidePanelSearchBox, L"");
                 }
             }
-            // Card mode: the chips row is shown by the list update that follows (_SidePanelUpdateFilterRow decides).
+            // Card mode: the stats + chips row is shown by the list update that follows (_SidePanelUpdateFilterRow: the stats line
+            // always, the chips line while a filter is picked or text is typed) — never here, so it never shows a stale count.
         }
         catch (...)
         {
@@ -14296,7 +14388,7 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void TerminalPage::_SidePanelUpdateFilterRow(size_t shown, size_t total, bool textActive)
+    void TerminalPage::_SidePanelUpdateFilterRow(size_t shown, size_t total, bool textActive, const ::Agentmaster::SidePanelStatsCounts& stats)
     {
         if (!_sidePanelFilterRow || !_sidePanelFilterChips)
         {
@@ -14317,9 +14409,9 @@ namespace winrt::TerminalApp::implementation
         {
             AgentSetItemStatus(_sidePanelSearchBox, countWords);
         }
-        // The row shows while a filter is PICKED or text is typed (the user's "a row only shown when filter is on") — applied
-        // or not: a pick that is off keeps its chip, dimmed, so a paused row stays on screen with the way back in it.
-        // The fork family chip names the session the family is OF by its title AS IT IS NOW (a rename shows at the next
+        // The CHIPS LINE shows while a filter is PICKED or text is typed (the user's "a row only shown when filter is on", now
+        // the second line of the row) — applied or not: a pick that is off keeps its chip, dimmed, so a paused row stays on
+        // screen with the way back in it. The fork family chip names the session the family is OF by its title AS IT IS NOW (a rename shows at the next
         // update; the words are part of the row's signature below): one lean registry read, only while a family is picked.
         // A session the registry does not know (its record gone) leaves the chip reading "fork family".
         // On ONE line (OneLine): a title may hold line breaks (the rename boxes accept Return), and a chip is one line —
@@ -14333,22 +14425,33 @@ namespace winrt::TerminalApp::implementation
             }
         }
         const auto chips = ::Agentmaster::SidePanelFilterChips(_sidePanelFilters, textActive ? SidePanelAiTrim(_sidePanelSearchText) : std::wstring{}, _sidePanelFilterTextOff, familyName);
+        // THE STATS LINE (SIDE_PANEL.md §2s — the user's "a whole row dedicated to stats", shown "Always, in card mode"): the
+        // circles and the count, edited in place (cheap when nothing moved). Its count reads "N of M" exactly while the
+        // chips line below shows (a filter picked or text typed — the old chips row's "N of M", which "stays"), else "N
+        // sessions". Written first, so the row never shows with a stale count.
+        _SidePanelUpdateStatsLine(shown, total, !chips.empty(), where, stats);
+        if (_sidePanelFilterRow.Visibility() != Visibility::Visible)
+        {
+            _sidePanelFilterRow.Visibility(Visibility::Visible); // card mode: the stats line is always on screen
+        }
         if (chips.empty())
         {
-            if (_sidePanelFilterRow.Visibility() != Visibility::Collapsed)
+            if (_sidePanelFilterChips.Visibility() != Visibility::Collapsed)
             {
-                _sidePanelFilterRow.Visibility(Visibility::Collapsed);
+                _sidePanelFilterChips.Visibility(Visibility::Collapsed);
             }
             if (!_sidePanelFilterRowSig.empty())
             {
-                _sidePanelFilterChips.Children().Clear(); // a hidden row keeps no elements (the next filter builds afresh)
+                _sidePanelFilterChips.Children().Clear(); // a hidden chips line keeps no elements (the next filter builds afresh)
                 _sidePanelFilterRowSig.clear();
             }
             return;
         }
-        // The row's content as one string: the count, the scope, the link's state and every chip's words and switch. Equal to
-        // the last build = nothing to write (the list updates up to twice a second, and the chips change only with a pick).
-        std::wstring sig = std::to_wstring(shown) + L"/" + std::to_wstring(total) + where + (narrowed ? L"|pause" : L"|resume");
+        // The chips line's content as one string: the link's state and every chip's words and switch. Equal to the last build
+        // = nothing to write (the list updates up to twice a second, and the chips change only with a pick). The counts are
+        // NOT in it any more: they live in the stats line, edited in place, so a session changing state no longer rebuilds
+        // the chips.
+        std::wstring sig = narrowed ? L"pause" : L"resume";
         for (const auto& chip : chips)
         {
             sig += L"\x1F" + std::to_wstring(static_cast<int>(chip.kind)) + (chip.off ? L"-:" : L"+:") + chip.text;
@@ -14359,15 +14462,7 @@ namespace winrt::TerminalApp::implementation
             auto children = _sidePanelFilterChips.Children();
             children.Clear();
             const auto weakThis = get_weak();
-            // "N of M": dim, its tooltip naming the scope (the count line's old cue that a short list is "this window").
-            {
-                auto count = Text(winrt::hstring{ std::to_wstring(shown) + L" of " + std::to_wstring(total) }, kSidePanelChipFontSize, false, 0.6);
-                count.VerticalAlignment(VerticalAlignment::Center);
-                count.Margin(ThicknessHelper::FromLengths(2, 0, 2, 0));
-                AgentSetTip(count, winrt::hstring{ L"Cards listed of the sessions" + where + L" (Card scope in the \x22EF menu)." }, kSidePanelButtonTipDelay);
-                AgentSetAutomationId(count, L"am.side.filterRow.count");
-                children.Append(count);
-            }
+            // (The count, "N of M", is the stats line's, right above this line: _SidePanelUpdateStatsLine.)
             // One chip per filter: [ [glyph][words] ][✕]. Its rounded background is a CHILDLESS Border behind the content in the
             // same Grid cell (a rounded element with children is a composition node every frame walks — UI_THREAD.md §10h).
             // The glyph and the words are the face of ONE BUTTON, the chip's body (the user's "clicking each filter item with
@@ -14776,9 +14871,345 @@ namespace winrt::TerminalApp::implementation
                 children.Append(clear);
             }
         }
-        if (_sidePanelFilterRow.Visibility() != Visibility::Visible)
+        if (_sidePanelFilterChips.Visibility() != Visibility::Visible)
         {
-            _sidePanelFilterRow.Visibility(Visibility::Visible);
+            _sidePanelFilterChips.Visibility(Visibility::Visible);
+        }
+    }
+
+    // ======================================================================================
+    // The STATS LINE (SIDE_PANEL.md §2s)
+    // ======================================================================================
+    // WHAT (the user's request of 2026-11-26): "In side menu, below the filter sessions text box, I would like to have a whole
+    // row dedicated to stats: the 1119 of 1119 stays, rest moves to newline. '1119 of 1119' -> 'o4 o1 o5 o2  1119 of 1119', each
+    // o is a circle colored like in the card's status, colored by the status and numbered how many. suggest how and
+    // implement." Their picks the same day (design-ask with mockups): "Always, in card mode" · "Toggle that state filter" · "A
+    // gray 'closed' circle" ("Same as in the tab status indicator") · "Only states with sessions".
+    // HOW: one cell per circle place, built once (_SidePanelBuildStatsLine) and edited in place by every list update
+    // (_SidePanelUpdateStatsLine) — every rule (the counts' meaning, which circle shows, its ring and dimming, every text) is
+    // pure in AgentMaster/SidePanelStats.h; these methods only draw it. A state circle's click is the funnel's By State row
+    // click (_SidePanelToggleStatsState), so the two can never disagree about what a state pick does.
+
+    void TerminalPage::_SidePanelBuildStatsLine()
+    {
+        if (!_sidePanelStatsLine)
+        {
+            return;
+        }
+        auto children = _sidePanelStatsLine.Children();
+        children.Clear();
+        _sidePanelStatsCells.clear();
+        _sidePanelStatsCells.reserve(::Agentmaster::kSidePanelStatsCircleCount);
+        _sidePanelStatsCountTip.clear();
+        const auto weakThis = get_weak();
+        // Every place's identity (state, bit, token, closed or not) from the pure rule itself, with nothing counted: the cells
+        // are made in exactly the order and for exactly the circles SidePanelStatsCircles answers with, so an update can pair
+        // circle i with cell i. Their counts, rings and visibility are the first list update's to write.
+        const auto places = ::Agentmaster::SidePanelStatsCircles(::Agentmaster::SidePanelStatsCounts{}, ::Agentmaster::SidePanelFilters{});
+        // The hover tint, written to the cell's SECOND child (the childless tint Border) through `sender`: no element is
+        // captured, so the cell owns no cycle through its own handlers (UI_THREAD.md §12).
+        const auto tint = [](const IInspectable& sender, const Color& color) {
+            try
+            {
+                if (const auto grid = sender.try_as<Grid>(); grid && grid.Children().Size() > 1)
+                {
+                    if (const auto border = grid.Children().GetAt(1).try_as<Border>())
+                    {
+                        border.Background(SolidColorBrush{ color });
+                    }
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"side panel stats circle: hover tint"); // the tint stays as it was
+            }
+        };
+        for (const auto& place : places)
+        {
+            AgentSidePanelStatsCellView view;
+            view.closed = place.closed;
+            view.stateBit = place.bit;
+            view.cell = Grid{};
+            view.cell.VerticalAlignment(VerticalAlignment::Center);
+            view.cell.Visibility(Visibility::Collapsed); // shown by the first update that counts a session in it (or a pick)
+            // Transparent, not null: a null background is not hit-testable, and the closed circle (no button; its dot not
+            // hit-testable) would then open its tooltip only over its number. A state circle's button covers its pill anyway.
+            view.cell.Background(SolidColorBrush{ Colors::Transparent() });
+            // 1. The pill: CHILDLESS and rounded, behind everything (a rounded element WITH children is a composition node every
+            //    frame walks — UI_THREAD.md §10h). Transparent until the state is picked; its 1 DIP border is the pick's ring.
+            view.back = Border{};
+            view.back.CornerRadius(CornerRadiusHelper::FromUniformRadius(kSidePanelStatsCellRadius));
+            view.back.BorderThickness(ThicknessHelper::FromUniformLength(1));
+            view.back.Background(SolidColorBrush{ Colors::Transparent() });
+            view.back.BorderBrush(SolidColorBrush{ Colors::Transparent() });
+            view.back.IsHitTestVisible(false);
+            view.cell.Children().Append(view.back);
+            // 2. The dot — the TAB'S status dot (TabHeaderControl.xaml): a state's full 10 DIP dot with its black stroke in the
+            //    state's color (the user's "colored like in the card's status": the card wears the tab's icon), or, for the
+            //    closed sessions, the tab's DORMANT half-filled dot (HeaderAgentStatusDotHalfFill + HeaderAgentStatusDotRing:
+            //    a ring in the color, its right half filled) — the user's "Same as in the tab status indicator": the tab's own
+            //    sign of a session whose claude is not running — in the closed cards' gray.
+            Grid dot{};
+            dot.Width(kSidePanelStatsDotPx);
+            dot.Height(kSidePanelStatsDotPx);
+            dot.VerticalAlignment(VerticalAlignment::Center);
+            dot.IsHitTestVisible(false);
+            if (place.closed)
+            {
+                winrt::Windows::UI::Xaml::Shapes::Ellipse halfFill{};
+                halfFill.Width(kSidePanelStatsDotPx);
+                halfFill.Height(kSidePanelStatsDotPx);
+                halfFill.Fill(SolidColorBrush{ kSidePanelAiClosedColor });
+                RectangleGeometry rightHalf{};
+                rightHalf.Rect(Rect{ static_cast<float>(kSidePanelStatsDotPx / 2.0), 0.0f, static_cast<float>(kSidePanelStatsDotPx / 2.0), static_cast<float>(kSidePanelStatsDotPx) });
+                halfFill.Clip(rightHalf);
+                dot.Children().Append(halfFill);
+                winrt::Windows::UI::Xaml::Shapes::Ellipse ring{};
+                ring.Width(kSidePanelStatsDotPx);
+                ring.Height(kSidePanelStatsDotPx);
+                ring.Fill(SolidColorBrush{ Colors::Transparent() });
+                ring.Stroke(SolidColorBrush{ kSidePanelAiClosedColor });
+                ring.StrokeThickness(kSidePanelStatsDotStrokePx);
+                dot.Children().Append(ring);
+            }
+            else
+            {
+                winrt::Windows::UI::Xaml::Shapes::Ellipse full{};
+                full.Width(kSidePanelStatsDotPx);
+                full.Height(kSidePanelStatsDotPx);
+                full.Fill(SolidColorBrush{ StateColor(place.state) }); // the board's / tab's palette (AgentStatusColors.h's twin)
+                full.Stroke(SolidColorBrush{ Colors::Black() });
+                full.StrokeThickness(kSidePanelStatsDotStrokePx);
+                dot.Children().Append(full);
+            }
+            // 3. The number beside the dot — the chips' font, bright (it is the row's content, not a hint).
+            view.number = Text(L"", kSidePanelChipFontSize, false, 0.95);
+            view.number.VerticalAlignment(VerticalAlignment::Center);
+            StackPanel face{};
+            face.Orientation(Orientation::Horizontal);
+            face.Spacing(kSidePanelStatsDotGapPx);
+            face.VerticalAlignment(VerticalAlignment::Center);
+            face.Children().Append(dot);
+            face.Children().Append(view.number);
+            if (place.closed)
+            {
+                // NOT CLICKABLE (the user's design: a closed session is in no state, so no state pick could list it): the face
+                // sits in the cell with the state buttons' padding as its margin, so the two kinds line up, and the cell itself
+                // carries the tooltip. The number carries the id and the name (a Grid has no automation peer).
+                face.Margin(ThicknessHelper::FromLengths(kSidePanelStatsPadLeftPx, 1, kSidePanelStatsPadRightPx, 1));
+                view.cell.Children().Append(face);
+                AgentSetAutomationId(view.number, std::wstring{ L"am.side.stats." } + place.token);
+            }
+            else
+            {
+                // The hover TINT: a second childless rounded Border over the pill (transparent at rest), so the pointer's
+                // tint never fights the pick's fill (the cell's handlers below write only this one).
+                Border hover{};
+                hover.CornerRadius(CornerRadiusHelper::FromUniformRadius(kSidePanelStatsCellRadius));
+                hover.Background(SolidColorBrush{ Colors::Transparent() });
+                hover.IsHitTestVisible(false);
+                view.cell.Children().Append(hover); // ⚠ child 1: the tint lambda above reaches it by this index
+                // THE BODY: a flat, borderless, square, transparent Button over the pill — never a rounded one (a composition
+                // node) — whose padding is the pill's air, so the whole pill takes the click (the chips' body recipe).
+                Button body{};
+                body.Content(face);
+                body.Padding(ThicknessHelper::FromLengths(kSidePanelStatsPadLeftPx, 1, kSidePanelStatsPadRightPx, 1));
+                body.MinWidth(0);
+                body.MinHeight(0);
+                body.VerticalAlignment(VerticalAlignment::Center);
+                body.Background(SolidColorBrush{ Colors::Transparent() });
+                body.BorderThickness(ThicknessHelper::FromUniformLength(0));
+                body.CornerRadius(CornerRadiusHelper::FromUniformRadius(0));
+                body.Foreground(SolidColorBrush{ Colors::White() });
+                body.IsTabStop(false); // like the header's buttons and the chips: a click must not pull the keyboard out of the terminal
+                // No hover or press fill of the Button's own (a square would stick out of the round pill): the tint Border
+                // does the hover. In the button's OWN resources, before it enters the tree, so the template finds them first.
+                body.Resources().Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), SolidColorBrush{ Colors::Transparent() });
+                body.Resources().Insert(winrt::box_value(L"ButtonBackgroundPressed"), SolidColorBrush{ Colors::Transparent() });
+                // The click toggles the state in By State. Captured BY VALUE: the state's bit, never an element; the page weakly.
+                // Behind the chips row's DOUBLE-CLICK GUARD (_SidePanelFilterRowClickAllowed as a toggle): a toggle moves the
+                // circles under the pointer (a count's digits change, a dimmed circle lights, a picked one with no session
+                // leaves), so the second click of a double-click could land on a neighbour — it is ignored, and the first
+                // click toggles once.
+                const uint32_t bit = place.bit;
+                body.Click([weakThis, bit](const IInspectable&, const RoutedEventArgs&) {
+                    const auto self = weakThis.get();
+                    if (!self || !self->_SidePanelFilterRowClickAllowed(/*toggle*/ true))
+                    {
+                        return; // the page is gone, or this is the echo of a double-click (logged by the guard)
+                    }
+                    try
+                    {
+                        // On a clean tick, like every click of the row: the update this triggers rewrites the cells, and the
+                        // clicked button must not be edited inside its own Click.
+                        self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, bit]() {
+                            if (const auto page = weakThis.get())
+                            {
+                                page->_SidePanelToggleStatsState(bit); // noexcept
+                            }
+                        });
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"side panel stats circle: queue the toggle"); // the click is lost
+                    }
+                });
+                view.cell.Children().Append(body);
+                // The pointer over the pill tints it; leaving (or a cancelled pointer) takes the tint back. Through `sender`.
+                view.cell.PointerEntered([tint](const IInspectable& sender, const PointerRoutedEventArgs&) { tint(sender, kSidePanelStatsHoverTint); });
+                view.cell.PointerExited([tint](const IInspectable& sender, const PointerRoutedEventArgs&) { tint(sender, Colors::Transparent()); });
+                view.cell.PointerCanceled([tint](const IInspectable& sender, const PointerRoutedEventArgs&) { tint(sender, Colors::Transparent()); });
+                // Ids: am.side.stats.<By State token> on the BUTTON (what a reader invokes); its name, help text and item
+                // status are the update's (they carry the count).
+                AgentSetAutomationId(body, std::wstring{ L"am.side.stats." } + place.token);
+                view.body = body;
+            }
+            children.Append(view.cell);
+            _sidePanelStatsCells.push_back(std::move(view));
+        }
+        // The count after the circles: "12 sessions" / "7 of 12" — dim (the chips row's count's look), a little more air before
+        // it than between two circles (the user's two spaces). Its id is the chips row's count's, kept: ids are never renamed,
+        // and the e2e driver finds the row by it.
+        _sidePanelStatsCount = Text(L"", kSidePanelChipFontSize, false, 0.6);
+        _sidePanelStatsCount.VerticalAlignment(VerticalAlignment::Center);
+        _sidePanelStatsCount.Margin(ThicknessHelper::FromLengths(kSidePanelStatsCountGapPx, 0, 2, 0));
+        AgentSetAutomationId(_sidePanelStatsCount, L"am.side.filterRow.count");
+        children.Append(_sidePanelStatsCount);
+    }
+
+    void TerminalPage::_SidePanelUpdateStatsLine(size_t shown, size_t total, bool filtered, const std::wstring& where, const ::Agentmaster::SidePanelStatsCounts& stats)
+    {
+        if (!_sidePanelStatsLine || !_sidePanelStatsCount || _sidePanelStatsCells.size() != ::Agentmaster::kSidePanelStatsCircleCount)
+        {
+            return; // not built (or built short: a build that threw half-way is contained by the panel's build and leaves no line)
+        }
+        const auto circles = ::Agentmaster::SidePanelStatsCircles(stats, _sidePanelFilters);
+        for (size_t i = 0; i < circles.size(); ++i)
+        {
+            const auto& circle = circles[i];
+            auto& view = _sidePanelStatsCells[i];
+            // Shown or collapsed. A collapsed cell keeps its other values as written: they are rewritten below only when they
+            // change, and nothing reads them while it is collapsed.
+            if (view.shown != circle.shown)
+            {
+                view.shown = circle.shown;
+                view.cell.Visibility(circle.shown ? Visibility::Visible : Visibility::Collapsed);
+            }
+            if (!circle.shown)
+            {
+                continue; // nothing on screen to keep true; the next update that shows it writes what changed by then
+            }
+            const bool countMoved = view.count != circle.count;
+            if (countMoved)
+            {
+                view.count = circle.count;
+                view.number.Text(winrt::hstring{ std::to_wstring(circle.count) }); // no separator: the user's "1119 of 1119"
+            }
+            const auto pick = static_cast<uint8_t>(circle.pick);
+            const bool pickMoved = view.pick != pick;
+            if (pickMoved)
+            {
+                view.pick = pick;
+                // The RING: bright while the state filter applies to this pick, faint while the pick is held but off (the row
+                // paused, the state chip switched off); a picked pill wears the chips' fill, an unpicked one none.
+                switch (circle.pick)
+                {
+                case ::Agentmaster::SidePanelStatsPick::Applied:
+                    view.back.BorderBrush(SolidColorBrush{ kSidePanelStatsRingApplied });
+                    view.back.Background(SolidColorBrush{ kSidePanelStatsPickedFill });
+                    break;
+                case ::Agentmaster::SidePanelStatsPick::Off:
+                    view.back.BorderBrush(SolidColorBrush{ kSidePanelStatsRingOff });
+                    view.back.Background(SolidColorBrush{ kSidePanelStatsPickedFill });
+                    break;
+                case ::Agentmaster::SidePanelStatsPick::None:
+                default:
+                    view.back.BorderBrush(SolidColorBrush{ Colors::Transparent() });
+                    view.back.Background(SolidColorBrush{ Colors::Transparent() });
+                    break;
+                }
+            }
+            if (view.dimmed != circle.dimmed)
+            {
+                view.dimmed = circle.dimmed;
+                // The whole cell fades as one — dot, number, pill — like a chip whose filter is off (the same opacity, so
+                // "not applied" reads alike across the row). At most six cells, and only while a state filter applies: the
+                // group opacity's composition node is no per-row cost.
+                view.cell.Opacity(circle.dimmed ? kSidePanelChipOffOpacity : 1.0);
+            }
+            // The texts follow the counts and the picks (the record's pause and its other picks change the click's words too,
+            // so the tooltip is compared as a whole rather than gated on the moves above).
+            const std::wstring tip = ::Agentmaster::SidePanelStatsCircleTip(circle, _sidePanelFilters);
+            if (tip != view.tip)
+            {
+                view.tip = tip;
+                if (view.body)
+                {
+                    AgentSetTip(view.body, winrt::hstring{ tip }, kSidePanelButtonTipDelay); // also the button's help text
+                }
+                else
+                {
+                    AgentSetTip(view.cell, winrt::hstring{ tip }, kSidePanelButtonTipDelay); // the closed circle: no button
+                }
+            }
+            if (countMoved)
+            {
+                // Name and status: "Running, 4 sessions" and "checked" / "checked; paused" / "not listed" — the ring and the
+                // dimming are pixels only. The name holds the label and the count alone, so a count write is its only cue
+                // (the first show writes the count: SIZE_MAX never equals one). Both change-gated inside the setters (a
+                // projected class converts to its base, so each element is handed over as itself). The closed circle has no
+                // button: its name sits on its number, and it has no status (it is never picked or dimmed).
+                const std::wstring name = ::Agentmaster::SidePanelStatsCircleName(circle);
+                if (view.body)
+                {
+                    AgentSetAccessibleName(view.body, name);
+                }
+                else
+                {
+                    AgentSetAccessibleName(view.number, name);
+                }
+            }
+            if (view.body)
+            {
+                // Outside the gate above: the dimming moves without the count or the pick (another state picked or dropped).
+                AgentSetItemStatus(view.body, ::Agentmaster::SidePanelStatsCircleStatus(circle)); // change-gated inside
+            }
+        }
+        // The count: "N of M" while the chips line shows, else "N sessions"; its tooltip names the scope (the old count
+        // line's cue that a short list is "this window"). Both change-gated: the text against the element, the tip against
+        // its last write.
+        const std::wstring words = ::Agentmaster::SidePanelStatsCountWords(shown, total, filtered);
+        if (std::wstring_view{ _sidePanelStatsCount.Text() } != words)
+        {
+            _sidePanelStatsCount.Text(winrt::hstring{ words });
+        }
+        const std::wstring countTip = ::Agentmaster::SidePanelStatsCountTip(filtered, where);
+        if (countTip != _sidePanelStatsCountTip)
+        {
+            _sidePanelStatsCountTip = countTip;
+            AgentSetTip(_sidePanelStatsCount, winrt::hstring{ countTip }, kSidePanelButtonTipDelay);
+        }
+    }
+
+    void TerminalPage::_SidePanelToggleStatsState(uint32_t stateBit) noexcept
+    {
+        try
+        {
+            // The funnel's By State row's own edit (_SidePanelOnFilterRowClick, Kind::State): the bit flips in a copy of the
+            // record, and the one writer applies the rest — a state ADDED switches the state chip on and resumes a paused row
+            // (SidePanelFiltersAfterPick), one DROPPED leaves both as they are — then saves the window's record, re-filters the
+            // cards (which rewrites this line) and refreshes an open funnel panel. The nav line says where the pick came from.
+            auto next = _sidePanelFilters;
+            if (!::Agentmaster::SidePanelToggleState(next, stateBit))
+            {
+                return; // a bit no state owns (never from a built cell)
+            }
+            _SidePanelSetFilters(std::move(next), L"stats state");
+        }
+        catch (...)
+        {
+            // The pick is lost; the line shows the record as it is. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleStatsState");
         }
     }
 
@@ -18055,7 +18486,8 @@ namespace winrt::TerminalApp::implementation
             std::wstring index;
             if (!_sidePanelHistoryOn)
             {
-                count = L"Off \x2014 click Sess to list the closed sessions below the open cards, newest activity first. The filter box and the funnel's filters apply to them too.";
+                // The button's face reads "Closed" (SIDE_PANEL.md §2s, the user's rename): the words name it as it reads.
+                count = L"Off \x2014 click Closed to list the closed sessions below the open cards, newest activity first. The filter box and the funnel's filters apply to them too.";
             }
             else if (!st.result)
             {

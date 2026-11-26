@@ -345,6 +345,13 @@ void TestSidePanelFilters();
 // seeded mix; the ranges' rule; the divider band's geometry (uniform offsets, spacers, an extent that never moves); the
 // words (tests_sidepanel.cpp)
 void TestSidePanelHistory();
+// SidePanelStats.h (SIDE_PANEL.md §2s): the side panel's STATS ROW under the filter box — the user's request of 2026-11-26 ("a
+// whole row dedicated to stats … each o is a circle colored like in the card's status, colored by the status and numbered how
+// many") and their picks (always in card mode; a click toggles the state filter; a gray half-filled closed circle; only states
+// with sessions): the places in the board's order, the faceted counts replayed on the matcher (adding up to the list, an
+// unpicked circle counting what a click adds), which circles show and their rings and dimming (applied, paused, chip off),
+// the closed circle, the count's words and tooltip, and every circle's tooltip, name and status (tests_sidepanel.cpp)
+void TestSidePanelStats();
 // SidePanelStripReveal.h (SIDE_PANEL.md §2m, §2q): the collapsed card's AUTO-HIDE — the user's "The strip should autohide. If
 // mouse comes close by 40pixels the strips appears" (2026-11-12), kept for the 12 x 40 DIP leather card of 2026-11-20 with
 // their reach of 25 DIPs: the geometry (25 DIPs from the card = 37 from the docked edge, inclusive, any height, both docks,

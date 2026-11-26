@@ -8,18 +8,19 @@ per-tab overlay's components, so it carries their business logic verbatim instea
 ## 1. Layout
 
 Shown in the DEFAULT dock (LEFT); the header's `⋯` ▸ **Dock on the right** flips it to the mirror image (dock
-RIGHT), which also flips the header's button line (`⋯ Sum Sess ⏷ +` from the left edge here, `+ ⏷ Sess Sum ⋯` against the
-right edge docked right — `⋯` always at the window's edge, §2i; `⏷` is the funnel, the filters' button, §2l; **Sess** lists
-the closed sessions below the open cards, §2r) and the collapse
+RIGHT), which also flips the header's button line (`⋯ Sum Closed ⏷ +` from the left edge here, `+ ⏷ Closed Sum ⋯` against
+the right edge docked right — `⋯` always at the window's edge, §2i; `⏷` is the funnel, the filters' button, §2l; **Closed**
+lists the closed sessions below the open cards, §2r — its face read "Sess" until §2s) and the collapse
 symbols (the menu's `«` here and the collapsed leather card's chevron `›` — the collapse always points toward the docked edge, the card's chevron away from it).
 
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                  │  ← header line 1 (at the window's edge, mirrored with the dock):
+│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │  ← header line 1 (at the window's edge, mirrored with the dock):
 │                               │ ▌│                                  │    ⋯ menu (§2i: ⌖, scope, order, dock, collapse, settings) / summary area (§2d) / + launcher (§2e) / ⏷ filters (§2l)
 │ [filter sessions…]            │ ▌│                                  │  ← header line 2: the filter box, full width
-│ 3 of 12 [📁 x ✕][● Running ✕]  │ ▌│        terminal content          │  ← the chips row: ONLY while a filter narrows the list (§2l)
+│ ● 4 ● 1 ● 5 ● 2   3 of 12      │ ▌│                                  │  ← the STATS LINE: always in card mode — a circle per state + "N of M" / "N sessions" (§2s)
+│ [📁 x ✕][● Running ✕] Clear   │ ▌│        terminal content          │  ← the chips line: ONLY while a filter is picked or text typed (§2l)
 │ ┌───────────────────────────┐ │ ▌│          (TabContent)            │
 │ │ session CARDS             │ │ ▌│                                  │  ← TOP area (own scroll)
 │ └───────────────────────────┘ │ ▌│                                  │
@@ -39,9 +40,10 @@ the panel:
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                  │  ← "Sum" OFF (unchecked)
+│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │  ← "Sum" OFF (unchecked)
 │ [filter sessions…]            │ ▌│                                  │
-│ (the chips row, when filtered)│ ▌│                                  │
+│ ● 4 ● 1 ● 5 ● 2   12 sessions  │ ▌│                                  │  ← the stats line (§2s); the chips line under it when filtered
+│ (the chips line, when filtered)│ ▌│                                  │
 │ ┌───────────────────────────┐ │ ▌│ ┌──────────────────────────────┐ │  ← hover a card: the session's RICH card
 │ │ card                      │ │ ▌│ │ ● title         folder/branch│ │    opens beside the panel (left of it
 │ │ card  (hovered)           │ │ ▌│ │ state · ago · why            │ │    when the panel is docked RIGHT),
@@ -59,9 +61,9 @@ model's answer and its list of sessions instead of the session cards; the summar
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                  │
+│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │
 │ [describe a session, Enter[AI]]│ ▌│                                  │  ← the filter box is the REQUEST line (AI checked)
-│ 3 sessions found              │ ▌│                                  │  ← the count line speaks for the AI view
+│ 3 sessions found              │ ▌│                                  │  ← the count line speaks for the AI view (the stats + chips row hides)
 │ ╭───────────────────────────╮ │ ▌│                                  │
 │ │● ❯ the tab drag crash  [⊘]│ │ ▌│                                  │  ← the strip: request, plan / answer,
 │ │  Three sessions are a… [⎘]│ │ ▌│                                  │    "thinking low  ctx 18K / 200K", ⊘ = start over, ⎘ = copy (§2h)
@@ -81,8 +83,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   0 until `_InitAgentSidePanel` runs, so a build without the panel renders the pre-feature layout.
 - The whole panel forces the Agentmaster DARK theme (explicit fills, `RequestedTheme(Dark)`).
 - The header's line of buttons is the **funnel** (the filters, §2l), **+** (the launcher, §2e), **Sum** (the
-  summary-area toggle, §2d), **Sess** (the closed sessions below the open cards, loaded as the list scrolls, and its hover
-  panel: the history's count and the text's extra scopes — §2r) and **⋯** (§2i), a menu holding **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
+  summary-area toggle, §2d), **Closed** (the closed sessions below the open cards, loaded as the list scrolls, and its hover
+  panel: the history's count and the text's extra scopes — §2r; it read "Sess" until §2s) and **⋯** (§2i), a menu holding **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
   GLOBAL, §2), **Card order ▸** (§2), then below a separator **Dock on the right / left** (`⇄`) and
   **Collapse the side panel**, which gives the panel's whole column back to the terminal. What is left is a
   small LEATHER CARD (12 × 40 DIPs, 80 DIPs below the terminal's top, Cognac & Cream or Charcoal & Silver) that FLOATS
@@ -96,8 +98,12 @@ model's answer and its list of sessions instead of the session cards; the summar
   right-aligned docked right, so `⋯` is always outermost (§2i) and `+` innermost with the funnel beside it (the user's
   swap of 2026-11-10, §2l *The header's swap and one icon size*) — over the filter box,
   which spans every column. Sharing one line with the buttons, the box was squeezed toward its minimum on a narrow panel
-  while the buttons kept their natural widths.
-- **Two font sizes.** The worded buttons (Sum, Sess) are 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
+  while the buttons kept their natural widths. (Since §2r and §2s the line also holds Closed, right of Sum docked left:
+  `⋯ Sum Closed ⏷ +` / `+ ⏷ Closed Sum ⋯`; it needs 190.7 DIPs, so the panel is never narrower than 192, `kSidePanelMinPx`.)
+- **Under the filter box, the stats row** (§2s): a circle per state with sessions — the tab's dot in the state's color —
+  with its count, the closed sessions' half-filled dot, then "N sessions" / "N of M"; always in card mode. A click on a
+  state's circle toggles that state in the funnel's By State. The chips line (§2l) sits under it while a filter is on.
+- **Two font sizes.** The worded buttons (Sum, Closed) are 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
   (the collapsed card draws its chevron as a Path, §2q)
   (`kSidePanelIconFontSize`, 2026-10-05 — they were 11 px, and a symbol reads smaller than a word at
   the same size). `+` and the funnel are Segoe Fluent Icons glyphs (*Add*, *Filter*) on ONE face
@@ -1987,7 +1993,9 @@ Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the 
   "(exactly)"); picking a folder already there in any spelling only changes its choice. A folder keeps a session when it
   covers the session's working folder OR its inferred one (the Sessions page's §10 rule). The card closes like the `+` card
   (an outside press, Escape, a tab switch, a collapse, a dock flip) and after its pick.
-- **The chips row** (`_sidePanelFilterRow`, row 1 of the panel, in the count line's place): shown in card mode ONLY while
+- **The chips row** (`_sidePanelFilterRow`, row 1 of the panel, in the count line's place; since §2s, 2026-11-26, the row is
+  the STATS LINE — always shown in card mode, holding "N of M" after the state circles — over the CHIPS LINE, which keeps the
+  rule below without the count): shown in card mode ONLY while
   something narrows the list — a filter, or text typed in the filter box — and then: **"N of M"** (its tip names the scope),
   **one chip per filter** in the facets' order — each picked folder (its leaf, "(exactly)" when unchecked), the states
   ("Running or Waiting for you"), the tags ("release or untagged"), each flag, the window ("active in 1 h"), the typed text
@@ -3056,8 +3064,9 @@ panel):
 └───────────────────────────────┴──┴─────────────────────────────────┘
 ```
 
-**What it is.** The header's **Sess** (`_sidePanelSessBtn`, `am.side.sess`, named "Closed sessions"; ItemStatus `on` / `off`) is
-a ToggleButton in Sum's worded look (11 px, padding 8,1,8,1), right of Sum: the line is `⋯ Sum Sess ⏷ +` docked left and
+**What it is.** The header's **Sess** (`_sidePanelSessBtn`, `am.side.sess`, named "Closed sessions"; ItemStatus `on` / `off`;
+its face reads **Closed** since §2s, the user's rename of 2026-11-26) is a ToggleButton in Sum's worded look (11 px, padding
+8,1,8,1), right of Sum: the line is `⋯ Sum Sess ⏷ +` docked left and
 `+ ⏷ Sess Sum ⋯` docked right (`_SidePanelApplyHeaderOrder`, six columns now). It is appended to the header's children after
 the funnel, so the order the e2e driver walked before it is kept (it reads the line by position; `HEADER_ORDER` has Sess).
 A click (`_SidePanelToggleHistory`) flips `_sidePanelHistoryOn`, logs `[nav] sidepanel sess -> on (closed sessions below the
@@ -3207,6 +3216,138 @@ scope is LOCAL (the user's pick); GLOBAL lists it above. The 10,000-row cap.
 - Double-click a closed card: it resumes in a new tab here, and its card moves above the divider. Right-click: the closed menu.
 - Close a tab: its session appears at the top of the closed cards within a few seconds.
 - No `[exc] … history` / `[exc] side panel sess panel` lines in hooks.log; `[sidepanel] history query #1` names its size and time.
+
+### 2s. The stats row — a circle per state under the filter box, and "Sess" reads "Closed" (2026-11-26, NOT BUILT yet)
+
+The user's request of 2026-11-26: *"In side menu, below the filter sessions text box, I would like to have a whole row
+dedicated to stats: the 1119 of 1119 stays, rest moves to newline. "1119 of 1119" -> "o4 o1 o5 o2  1119 of 1119", each o is a
+circle colored like in the card's status, colored by the status and numbered how many. suggest how and implement"*. Their
+answers the same day to the four design questions (asked with mockups), and a note on all of them:
+
+| Question | Answer |
+|---|---|
+| When the stats row shows | **Always, in card mode** — also with no filter (over "only while a filter is on", the chips row's rule) |
+| What a click on a state's circle does | **Toggle that state filter** — the funnel's By State pick (over "nothing — stats only") |
+| Closed sessions (Sess on) | **A gray 'closed' circle** — *"Same as in the tab status indicator"* (over "open sessions only") |
+| Which circles show | **Only states with sessions** (over "all six, every time") |
+| (their note) | *"Also, rename Sess button to "Closed" as it shows closed tabs."* |
+
+Docked left (docked right the header line mirrors; the rows below do not):
+
+```
+ [⋯][Sum][Closed][⏷][+]
+ [filter sessions…                [AI]]
+ ● 4  ● 1  ● 5  ● 2  ◐ 1107   1119 of 1119             ← the STATS LINE: always (card mode). ● = the tab's state dot in the
+ [📁 Agentmaster ✕] [“login” ✕]  Pause filter  Clear      state's color, ◐ = the tab's half-filled dot in the closed gray;
+ ┌─ card ─────────────────────┐                           "N of M" while the chips line shows, else "N sessions"
+                                                       ← the CHIPS LINE: only while a filter is picked or text is typed
+ ◉ 4  ● 1  ● 5  ● 2   4 of 12                          ← Running clicked: its circle ringed, the others dimmed with
+ [● Running ✕]  Pause filter  Clear                       their counts (a click adds them); the funnel's own state chip
+```
+
+**What it is.** Row 1 of the panel (`_sidePanelFilterRow`, in the count line's place; the AI view's count line keeps it in AI
+mode, §2h) is a Grid of TWO lines:
+
+- **The stats line** (`_sidePanelStatsLine`, the chips' code-only wrap layout): one circle per state in the board's order —
+  Running · Waiting for you · Needs approval · Error · Idle · Done — then the closed sessions' circle, then the count. Shown in
+  card mode always, from the panel's first list update on.
+- **The chips line** (`_sidePanelFilterChips`, §2l): the chips, Pause filter / Resume filter and Clear, shown only while a filter
+  is picked or text is typed (the chips row's old rule), 3 DIPs under the stats line (the chips' own line gap, a margin: a Grid
+  keeps a row spacing even under a collapsed row).
+
+**A circle** is the TAB's status dot (`TabHeaderControl.xaml` `HeaderAgentStatusDot`, the card's `AgentStatusGlyph` dot): 10
+DIPs, a 1 DIP black stroke, the state's color from the board's palette (`StateColor`, AgentStatusColors.h's twin) — the user's
+"colored like in the card's status" — with its count beside it (10.5 px, the chips' font; no thousands separator, as the user
+wrote "1119 of 1119"). The **closed** circle is the tab's DORMANT half-filled dot (`HeaderAgentStatusDotHalfFill` +
+`HeaderAgentStatusDotRing`: a ring in the color, its right half filled — the tab's sign of a session whose claude is not
+running; the user's "Same as in the tab status indicator") in the closed cards' gray (`kSidePanelAiClosedColor`, §2r). Each
+circle sits in a pill (8 DIP corners): a CHILDLESS rounded back Border, a second childless tint Border, and the face — never a
+rounded element with children (§2f's composition-node rule).
+
+**The counts are faceted** (`SidePanelStats.h`; gathered in `_SidePanelRebuildCards`'s one pass over the sessions, which judges
+each with the list's own matcher anyway): a state's circle counts the in-scope sessions in that state that the typed text and
+every filter BUT By State keep (`SidePanelFilterMatcher::Passed` + `SidePanelPassesAllBut(…, State)` — the funnel's By State
+count). So with no state picked the circles count exactly the cards listed (with the closed circle they add up to the N of "N
+of M"); with states picked, the picked circles count the cards listed and an unpicked circle says how many a click would add —
+under every other filter. Only what APPLIES counts: a paused row and a switched-off chip narrow nothing (§2l). The closed circle
+counts the closed rows the list holds (the Closed toggle's result, loaded or not): a state pick hides every closed session (a
+closed session is in no state), so it then reads 0 and leaves the row rather than promising rows no click can add.
+
+**Which circles show** (the user's "Only states with sessions"): a state circle while it counts a session OR its state is picked
+(a picked state at 0 keeps its circle, so the pick can be dropped from the row); the closed circle while closed rows are listed.
+Every place keeps ONE cell, built with the panel (`_SidePanelBuildStatsLine`) and edited IN PLACE by every list update
+(`_SidePanelUpdateStatsLine`): shown or collapsed, its number, its ring, its dimming and its texts, each written only when it
+changed — never an element made or dropped per update (the list updates up to twice a second while the fleet changes, and an
+element with handlers entering or leaving the tree walks XAML's process-wide event table, UI_THREAD.md §15). The wrap layout
+skips a collapsed child (no place, no gap).
+
+**A click on a state's circle** (the user's "Toggle that state filter"; `_SidePanelToggleStatsState`) is the funnel's By State row
+click: `SidePanelToggleState` on a copy of the record, through the one writer, `_SidePanelSetFilters` — so a click that ADDS a
+state switches the state chip on and resumes a paused row (§2l "A pick resumes"), one that drops a state leaves both alone, the
+window's record is saved, the cards re-filter, an open funnel panel refreshes, and `[nav] sidepanel filter stats state -> N
+filter(s) on` is logged. The circle's look follows the record:
+
+| The circle | Its look | What a click does (its tooltip says so) |
+|---|---|---|
+| No state picked | plain | lists only that state ("click more circles to add their states"; in a paused row the paused filters apply again with it) |
+| Picked, the state filter applies | a bright ring (the link blue) on the chips' fill | drops the state |
+| Not picked, the state filter applies | dimmed (the off chip's 42 %), its count kept | adds the state |
+| Picked, the filter paused or its chip off | a faint ring, nothing dimmed (every state is listed) | drops the state |
+| Not picked beside held picks (paused / chip off) | plain | adds the state — with the held ones, never "only this one" |
+| Closed | the half-filled dot, never ringed or dimmed | nothing: it is not a button (its tooltip says what it counts) |
+
+The clicks go through the chips row's double-click guard as toggles (`_SidePanelFilterRowClickAllowed`): a toggle moves the
+circles under the pointer, so the second click of a double-click is ignored. The circles are not tab stops (a click never takes
+the keyboard from the terminal). The pointer over a state's circle tints its pill (the cell's pointer handlers write the tint
+Border through `sender`: no element captured).
+
+**The count** (`_sidePanelStatsCount`, after the circles with the user's two spaces of air): **"N of M"** while the chips line
+shows — a filter picked or text typed, applied or not, so a paused row still reads "M of M" (the user's "1119 of 1119 stays") —
+else **"N sessions"**. Its tooltip names the scope ("Cards listed of the sessions in this window (Card scope in the ⋯ menu)." /
+"All the sessions across all windows, closed ones included (…)."). The filter box's ItemStatus keeps the old count line's words
+(§2l), unchanged.
+
+**The chips line is rebuilt only when its chips change** (`_sidePanelFilterRowSig`): the counts are no longer in it, so a session
+changing state no longer rebuilds the chips.
+
+**"Sess" reads "Closed"** (the user's note): the header toggle's face (§2r) is **Closed**; its id `am.side.sess`, its accessible
+name "Closed sessions" and every name in the code stay. The hover panel's off line reads "click Closed". "Closed" is ~12 DIPs
+wider than "Sess", so the panel's width floor (`kSidePanelMinPx`) is **192** DIPs (it was 180): measured from the font files, the
+header line needs 190.7 DIPs at Windows' default text size (`⋯` 25.4, Sum 39.5, Closed 50.8, the funnel and `+` 26 each, five 3
+DIP column gaps, 8 DIPs of padding; with "Sess" it was 178.8). The line reads `⋯ Sum Closed ⏷ +` docked left, `+ ⏷ Closed Sum ⋯`
+docked right.
+
+**UI Automation** (E2E_TESTING.md §6.3): a state's circle is a button `am.side.stats.<running | waiting | approval | error | idle |
+done>` (the By State tokens), named "<State>, N sessions", its help text its tooltip, its ItemStatus `checked` (picked, applied),
+`checked; paused` (picked, not applying) or `not listed` (dimmed); the closed circle is its number's text, `am.side.stats.closed`,
+named "closed, N sessions"; the count keeps the chips row's id, `am.side.filterRow.count`. A collapsed circle is absent from UI
+Automation. The e2e driver reads them (`stats_circles`, `stats_count`, `stats_circle`; no flow test yet).
+
+**Cost.** Nothing new is read: the counts come from the one pass that already judges every session (a `Passed` mask instead of
+`Matches`, which is exactly "every bit"). An update writes only the circles and words that moved.
+
+**Tested** (no build): `TestSidePanelStats` (`tests_sidepanel.cpp`, 44 checks): the places; the counts replayed on the pure matcher
+with no filter, a folder, a folder AND a state, a paused row and an off state chip (adding up to the list; a picked circle equal
+to the cards listed; an unpicked one counting what a click adds, under the folder); which circles show (only states with
+sessions; a picked one at 0) and their rings and dimming (applied, paused, chip off, another chip off); the closed circle; the
+count's words and tooltip; every circle's tooltip, name and status. The whole m5 harness isolated (a `git archive` of HEAD with
+this change laid over it, a scratch profile): 15,596 checks, the 3 known TaskbarBadge failures only. `cl /Zs` against the
+Release worktree build's line with a precompiled header rebuilt into scratch by the current compiler (`/WX`, `/we4100 /we4189
+/we4244`): `TerminalPage.AgentSidePanel.cpp` and `TerminalPage.AgentEngine.cpp` pass; two controls planted in the new methods
+failed at their lines (C2338 in `_SidePanelBuildStatsLine`, C2039 on `AgentSidePanelStatsCellView` in `_SidePanelUpdateStatsLine`,
+read from K:'s `TerminalPage.h`). Not seen on screen.
+
+**Check after the build** (PURGE: `TerminalPage.h` gained data members):
+- With no filter, the line under the box reads `● 4  ● 1 …  12 sessions` in the cards' dot colors; a state no session is in has
+  no circle; the closed half-dot shows with Closed on.
+- A click on a circle lists only that state (ringed); the others dim with their counts; a click on a dim one adds it; a click on
+  the ringed one drops it; the funnel's By State rows and the chips line agree each time.
+- Pause filter: the rings go faint and nothing is dimmed; a click on a plain circle resumes the row.
+- A filter on: the count reads "N of M" and the chips are on their own line below; Clear: the chips line goes, the count reads
+  "N sessions".
+- The header reads `⋯ Sum Closed ⏷ +`; at the narrowest panel no button is clipped.
+- AI on: the row is the AI view's count line; AI off: the stats line is back.
+- No `[exc] side panel stats circle …` / `_SidePanelToggleStatsState` line in hooks.log.
 
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 

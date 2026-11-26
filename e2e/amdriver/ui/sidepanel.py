@@ -70,6 +70,14 @@ am.side.filterRow.count 'N of M'; a chip's words am.side.chip.<folder.N | state 
 favorite | active | text>, its ✕ <chip id>.remove, am.side.filterRow.clear). In AI mode the count line still shows the
 AI view's words.
 
+THE STATS ROW (SIDE_PANEL.md §2s; a build of 2026-11-26 or later — NOT BUILT on that day): the row under the filter box
+shows ALWAYS in card mode, as two lines. The first is the stats line: a circle per state with sessions, each a button
+'am.side.stats.<running|waiting|approval|error|idle|done>' named '<State>, N sessions' whose click toggles that state in By
+State (ItemStatus 'checked' / 'checked; paused' / 'not listed' / ''), the closed sessions' half-filled dot while Closed lists
+them (a text, 'am.side.stats.closed', named 'closed, N sessions'), then the count — still 'am.side.filterRow.count' —
+reading 'N sessions', or 'N of M' while a filter is picked or text typed. The chips, Pause filter and Clear are the second
+line, shown only while a filter is picked or text typed. stats_circles / stats_count / stats_circle read them.
+
 PAUSE FILTER / RESUME FILTER and a chip's click (SIDE_PANEL.md §2l; a build of 2026-11-12 or later — NOT BUILT on that
 day): a filter can be OFF without being dropped. Each chip's body is a button, <chip id>.toggle (named 'Pause the filter
 <words>' / 'Resume the filter <words>'; ItemStatus 'paused' while that filter is off), and a link stands before Clear,
@@ -150,7 +158,8 @@ keyboard on it when the card opens over a tab."""
 FUNNEL_ID = "am.side.funnel"
 """The header's filter button (the funnel, SIDE_PANEL.md §2l; a build of 2026-11-08 or later) by AutomationId."""
 SESS_ID = "am.side.sess"
-"""The header's "Sess" toggle (SIDE_PANEL.md §2r; a build of 2026-11-23 or later) by AutomationId: named "Closed sessions", its
+"""The header's "Sess" toggle (SIDE_PANEL.md §2r; a build of 2026-11-23 or later) by AutomationId — its face reads "Closed" on
+a build of 2026-11-26 or later (SIDE_PANEL.md §2s), "Sess" before: named "Closed sessions" either way, its
 ItemStatus "on" / "off". On, the closed sessions follow the open cards below a divider whose words are the element
 'am.side.history.divider' ("CLOSED · N"); each closed card's title ItemStatus starts with "closed"; the list's last line is
 'am.side.history.footer'. Resting on it opens its hover panel: 'am.side.sess.count', 'am.side.sess.index' and the scope rows
@@ -166,6 +175,15 @@ CHIP_ID_PREFIX = "am.side.chip."
 switches the filter off and on; ItemStatus 'paused' while off), `...<kind>.remove` its ✕."""
 CHIP_PART_SUFFIXES = (".remove", ".toggle")
 """The id endings of a chip's BUTTONS: an id that starts with CHIP_ID_PREFIX and ends in none of these is a chip's words."""
+STATS_ID_PREFIX = "am.side.stats."
+"""The stats line's circles (SIDE_PANEL.md §2s; a build of 2026-11-26 or later): `<prefix><By State token>` a state's
+circle (a button: its click toggles the state in By State), `<prefix>closed` the closed sessions' circle (a text: no
+click). A circle with no session is collapsed (absent from UI Automation), unless its state is picked."""
+STATS_COUNT_ID = "am.side.filterRow.count"
+"""The stats line's count after the circles: 'N sessions', or 'N of M' while a filter is picked or text is typed (the chips
+row's own count's id, kept: on a build before 2026-11-26 it shows only while the chips row does, always 'N of M')."""
+STATS_COUNT_RE = re.compile(r", (\d+) sessions?$")
+"""A circle's accessible name ends in its count: 'Running, 4 sessions', 'closed, 1 session'."""
 CARD_FILTER_ID = "am.side.cardFilter"
 """A session card's right-click menu ▸ Filter, under Tags (SIDE_PANEL.md §2l "The card's Filter menu"; a build of
 2026-11-12 or later). Its lines' ids are this plus: '.folder' (the Folder submenu), '.folder.<N>' (N = the level, 0 = the
@@ -694,6 +712,51 @@ class SidePanel:
         """
         toggles = [k for k in self.controls() if k.automation_id.startswith(CHIP_ID_PREFIX) and k.automation_id.endswith(".toggle") and k.item_status == "paused"]
         return [k.automation_id[len(CHIP_ID_PREFIX):-len(".toggle")] for k in sorted(toggles, key=lambda k: (k.rect[1], k.rect[0]))]
+
+    def stats_circles(self) -> dict[str, tuple[int, str]]:
+        """The stats line's circles, left to right (SIDE_PANEL.md §2s): each circle's token -> (its count, its ItemStatus).
+
+        A state's token is its By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done'); its status is
+        'checked' (picked, the state filter applying), 'checked; paused' (picked, the filter paused or its chip off), 'not
+        listed' (dimmed: the state filter applies and does not pick it) or ''. The closed circle's token is 'closed', its status
+        always ''. A state with no session has no circle unless it is picked.
+
+        Returns:
+            The circles in screen order (a dict keeps insertion order); a count that could not be read from the name is -1.
+            {} on a build before the stats row, while the panel is collapsed, and in AI mode (the row is hidden there).
+        """
+        found = [k for k in self.controls() if k.automation_id.startswith(STATS_ID_PREFIX)]
+        circles: dict[str, tuple[int, str]] = {}
+        for k in sorted(found, key=lambda k: (k.rect[1], k.rect[0])):
+            m = STATS_COUNT_RE.search(k.name)
+            circles[k.automation_id[len(STATS_ID_PREFIX):]] = (int(m.group(1)) if m else -1, k.item_status)
+        return circles
+
+    def stats_count(self) -> str:
+        """The stats line's count words (SIDE_PANEL.md §2s): '12 sessions', or '7 of 12' while a filter is picked or typed.
+
+        Returns:
+            The words; "" while the row is hidden (a collapsed panel, AI mode, a panel whose first list update has not run).
+        """
+        return next((k.name for k in self.controls() if k.automation_id == STATS_COUNT_ID), "")
+
+    def stats_circle(self, token: str) -> uia.Element:
+        """One state's circle button, to click (a click toggles that state in By State, after the app's double-click guard:
+        leave more than the system's double-click time between two clicks on the row).
+
+        Args:
+            token: The state's By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done').
+        Returns:
+            The button (its name '<State>, N sessions', its ItemStatus as stats_circles reads it).
+        Raises:
+            LookupError: When the row shows no circle for that state (no session in it and not picked), or on a build before
+                the stats row. The closed circle is not a button: read it through stats_circles.
+        """
+        wanted = f"{STATS_ID_PREFIX}{token}"
+        for k in self.controls():
+            if k.automation_id == wanted and k.role == "button":
+                return k
+        raise LookupError(f"no stats circle {wanted}")
 
     def filter_box(self) -> uia.Element:
         """The filter box.

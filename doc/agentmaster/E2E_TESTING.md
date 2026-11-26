@@ -615,6 +615,15 @@ differs from the plan above, and why:
   Folder line's own click, and the tab menu's Filter*). From the filters' build the card mode
   shows NO count line: its words
   ("2 sessions in this window", "1 of 3 sessions across all windows") are the filter box's (`am.side.filter`) ItemStatus.
+  The STATS ROW (SIDE_PANEL.md §2s, 2026-11-26, NOT BUILT): the row under the filter box shows ALWAYS in card mode — its
+  first line a circle per state with sessions, each a button `am.side.stats.<running|waiting|approval|error|idle|done>`
+  (named "<State>, N sessions"; its click toggles that state in By State; ItemStatus "checked" picked and applying,
+  "checked; paused" picked but not applying, "not listed" dimmed, else nothing; a state with no session has no circle —
+  collapsed, absent from UI Automation — unless picked), the closed sessions' circle `am.side.stats.closed` (a TEXT, its
+  number, named "closed, N sessions"; no click), and the count, still `am.side.filterRow.count`, reading "N sessions" or
+  — while a filter is picked or text typed — "N of M" (so the count's presence no longer says that a filter is on); the
+  chips, `am.side.filterRow.pause` and `am.side.filterRow.clear` are its second line, shown only while a filter is picked
+  or text typed. The header's `am.side.sess` keeps its id and name; its face reads "Closed".
   Home keeps its XAML id `ManagerHomeButton` (an x:Name is never overridden).
 - **Item status built:** the tab — the state word, then not started, unread, unsent draft, favorite, cache warm,
   "selected on the Agent Manager page" (the Linked-Lenses pill, MGR-05 phase 2) and "tags: …", composed by `Tab` from

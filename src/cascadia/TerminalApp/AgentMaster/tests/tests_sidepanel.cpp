@@ -137,6 +137,18 @@
 // tiers, unknown times last, and a strict weak ordering over a seeded mix with equal and unknown keys; the ranges' rule; the
 // divider band's geometry (uniform offsets above, inside and below the band, the spacers on each side, an extent that is the
 // same for every realized range); and the words (the count's separators, the divider, the footer).
+//
+// TestSidePanelStats pins the side panel's STATS ROW (AgentMaster/SidePanelStats.h, SIDE_PANEL.md section 2s; the user's
+// request of 2026-11-26, "a whole row dedicated to stats ... each o is a circle colored like in the card's status", and their
+// picks: always in card mode, a click toggles the state filter, a gray half-filled closed circle, only states with sessions):
+// the places (the six states in the board's order, the closed circle last; an unknown state counted nowhere); the counts as
+// the list update gathers them, replayed on the pure matcher - with no filter, a folder, a paused row or the state chip off
+// they add up to the list, and with a state picked the picked circle counts exactly the cards listed while an unpicked one
+// counts what a click would add, under every other filter; the circles - only states with sessions show, a picked state
+// keeps its circle at 0, an applied pick rings bright and dims the others, a paused row or an off chip holds the picks
+// (faint ring) and dims nothing, another facet's chip leaves it alone, the closed circle shows with closed rows and is never
+// ringed or dimmed; the count's words ("1119 of 1119" filtered, "N sessions" not, singular) and tooltip; and every circle's
+// tooltip (each click case, the paused row's note, the closed circle's words without a click), name and status.
 
 #include "m5_tests.h"
 
@@ -151,6 +163,7 @@
 #include "../SidePanelFilters.h" // the funnel's FILTERS: facets, matcher, edits, chips, the record's JSON (TestSidePanelFilters)
 #include "../SidePanelHistory.h" // the Sess toggle's closed-session history: scopes, text rule, facts, order, ranges, divider geometry (TestSidePanelHistory)
 #include "../SidePanelPins.h" // Pin to Top: pinned cards first, the newest pin on top, the pin stamp, the re-home carry (TestSidePanelPins)
+#include "../SidePanelStats.h" // the stats row under the filter box: the per-state counts, the circles, the count's words, every circle's texts (TestSidePanelStats)
 #include "../SidePanelStripReveal.h" // the collapsed card's auto-hide: when the pointer is near it, and the card's next state (TestSidePanelStripReveal)
 #include "../SidePanelLeatherCard.h" // the collapsed card's look and place: the leathers, the tones, the thread's path, the grain (TestSidePanelLeatherCard)
 #include "../StatusIconMotion.h" // the status icon's motion rule, shared by the tab header and the card icon (TestStatusIconMotion)
@@ -4193,5 +4206,238 @@ void TestSidePanelHistory()
         CHECK(SidePanelHistoryFooterText(false, 120, 1284) == L"Loading 40 more\x2026 (120 of 1,284)", "history words: the footer while a range is due");
         CHECK(SidePanelHistoryFooterText(false, 1270, 1284) == L"Loading 14 more\x2026 (1,270 of 1,284)", "history words: the last range names what is left");
         CHECK(SidePanelHistoryFooterText(false, 1284, 1284).empty(), "history words: no footer once everything is loaded");
+    }
+}
+
+// TestSidePanelStats pins the STATS ROW's rules (AgentMaster/SidePanelStats.h, SIDE_PANEL.md section 2s; the user's request of
+// 2026-11-26 - "a whole row dedicated to stats ... 'o4 o1 o5 o2  1119 of 1119', each o is a circle colored like in the
+// card's status" - and their picks: always in card mode, a click toggles the state filter, a closed circle, only states
+// with sessions). See the file header for what each block proves.
+void TestSidePanelStats()
+{
+    std::wprintf(L"Side panel stats row (SidePanelStats.h, SIDE_PANEL.md section 2s):\n");
+    const uint32_t runningBit = kSidePanelStateChoices[0].bit;
+    const uint32_t errorBit = kSidePanelStateChoices[3].bit;
+
+    // --- the places: the six states in the board's order, the closed circle last ---
+    {
+        CHECK(kSidePanelStatsStateCount == 6 && kSidePanelStatsCircleCount == 7 && kSidePanelStatsClosedIndex == 6, "stats places: six state circles, then the closed one");
+        CHECK(SidePanelStatsStateIndex(SessionState::Running) == 0 && SidePanelStatsStateIndex(SessionState::WaitingForInput) == 1 &&
+                  SidePanelStatsStateIndex(SessionState::NeedsApproval) == 2 && SidePanelStatsStateIndex(SessionState::Error) == 3 &&
+                  SidePanelStatsStateIndex(SessionState::Idle) == 4 && SidePanelStatsStateIndex(SessionState::Done) == 5,
+              "stats places: the states in the board's column order (Running, Waiting for you, Needs approval, Error, Idle, Done)");
+        CHECK(SidePanelStatsStateIndex(static_cast<SessionState>(200)) == kSidePanelStatsStateCount, "stats places: a state no entry owns has no place (never a wrong circle)");
+        SidePanelStatsCounts counts;
+        counts.Note(SessionState::Running);
+        counts.Note(SessionState::Running);
+        counts.Note(SessionState::Idle);
+        counts.Note(static_cast<SessionState>(200));
+        CHECK(counts.states[0] == 2 && counts.states[4] == 1 && counts.states[1] == 0 && counts.states[2] == 0 && counts.states[3] == 0 && counts.states[5] == 0 && counts.closed == 0,
+              "stats counts: Note counts a session in its state's place, an unknown state nowhere, never the closed count");
+    }
+
+    // --- the counts as the list update gathers them: the app's loop replayed on the pure matcher (faceted By State) ---
+    {
+        constexpr int64_t kNow = 1'764'115'200'000; // a fixed clock (2025-11-26)
+        struct Row
+        {
+            const wchar_t* dir;
+            SessionState state;
+        };
+        const Row rows[] = {
+            { L"K:\\src\\app", SessionState::Running },
+            { L"K:\\src\\app", SessionState::Running },
+            { L"K:\\src\\app", SessionState::WaitingForInput },
+            { L"K:\\src\\app", SessionState::Idle },
+            { L"K:\\other", SessionState::Running },
+            { L"K:\\other", SessionState::NeedsApproval },
+        };
+        // TerminalPage::_SidePanelRebuildCards's rule: no matcher while nothing applies (every session listed and counted);
+        // else a session counts in its circle when every facet but State passes, and is listed when every facet passes.
+        const auto gather = [&](const SidePanelFilters& f, size_t& listed) {
+            SidePanelStatsCounts counts;
+            listed = 0;
+            const bool narrows = SidePanelFiltersNarrow(f);
+            const SidePanelFilterMatcher matcher{ f, kNow };
+            for (const auto& row : rows)
+            {
+                if (!narrows)
+                {
+                    counts.Note(row.state);
+                    ++listed;
+                    continue;
+                }
+                const uint32_t passed = matcher.Passed(FilterFacts(row.dir, L"", row.state), /*textOk*/ true);
+                if (SidePanelPassesAllBut(passed, SidePanelFacet::State))
+                {
+                    counts.Note(row.state);
+                }
+                listed += passed == kSidePanelAllFacets ? 1 : 0;
+            }
+            return counts;
+        };
+        const auto sum = [](const SidePanelStatsCounts& c) {
+            size_t n = 0;
+            for (const size_t v : c.states)
+            {
+                n += v;
+            }
+            return n;
+        };
+        size_t listed = 0;
+        const auto all = gather(SidePanelFilters{}, listed);
+        CHECK(listed == 6 && all.states[0] == 3 && all.states[1] == 1 && all.states[2] == 1 && all.states[4] == 1 && sum(all) == listed,
+              "stats gather: no filter - every session counted in its state, the circles add up to the list");
+        SidePanelFilters folder;
+        (void)SidePanelAddFolderFilter(folder, L"K:\\src\\app", /*includeSubfolders*/ true);
+        const auto inApp = gather(folder, listed);
+        CHECK(listed == 4 && inApp.states[0] == 2 && inApp.states[1] == 1 && inApp.states[4] == 1 && inApp.states[2] == 0 && sum(inApp) == listed,
+              "stats gather: a folder filter - only its sessions counted, still adding up to the list");
+        SidePanelFilters running = folder;
+        (void)SidePanelToggleState(running, runningBit);
+        const auto faceted = gather(running, listed);
+        CHECK(listed == 2 && faceted.states[0] == 2, "stats gather: folder AND Running - the Running circle counts exactly the cards listed");
+        CHECK(faceted.states[1] == 1 && faceted.states[4] == 1 && faceted.states[2] == 0,
+              "stats gather: ...and an unpicked circle counts what a click would add - the folder still applies to it (the other folder's Needs approval stays out)");
+        SidePanelFilters paused = running;
+        paused.paused = true;
+        const auto whilePaused = gather(paused, listed);
+        CHECK(listed == 6 && whilePaused.states[0] == 3 && whilePaused.states[2] == 1 && sum(whilePaused) == listed, "stats gather: a paused row - everything listed, everything counted");
+        SidePanelFilters stateOff = running;
+        stateOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        const auto chipOff = gather(stateOff, listed);
+        CHECK(listed == 4 && chipOff.states[0] == 2 && chipOff.states[1] == 1 && sum(chipOff) == listed, "stats gather: the state chip switched off - the folder alone narrows, and the circles add up again");
+    }
+
+    // --- the circles: which show and how each looks ---
+    {
+        SidePanelStatsCounts counts; // the user's "o4 o1 o5 o2": Running 4, Waiting for you 1, Needs approval 5, Idle 2
+        counts.states[0] = 4;
+        counts.states[1] = 1;
+        counts.states[2] = 5;
+        counts.states[4] = 2;
+        const auto plain = SidePanelStatsCircles(counts, SidePanelFilters{});
+        CHECK(plain.size() == kSidePanelStatsCircleCount, "stats circles: one per place, every time (the app keeps a cell per place)");
+        CHECK(plain[0].shown && plain[1].shown && plain[2].shown && !plain[3].shown && plain[4].shown && !plain[5].shown && !plain[6].shown,
+              "stats circles: only the states with sessions show (Error and Done have none), and no closed circle without closed sessions");
+        CHECK(plain[0].count == 4 && plain[1].count == 1 && plain[2].count == 5 && plain[4].count == 2 && plain[3].count == 0, "stats circles: each carries its state's count");
+        bool untouched = true;
+        for (const auto& circle : plain)
+        {
+            untouched = untouched && circle.pick == SidePanelStatsPick::None && !circle.dimmed;
+        }
+        CHECK(untouched, "stats circles: with no filter nothing is ringed or dimmed");
+        CHECK(!plain[0].closed && plain[0].state == SessionState::Running && plain[0].bit == runningBit && std::wstring{ plain[0].token } == L"running" &&
+                  std::wstring{ plain[2].label } == L"Needs approval" && std::wstring{ plain[2].token } == L"approval",
+              "stats circles: a state circle carries its state, its By State bit, its token and its words");
+        CHECK(plain[6].closed && plain[6].bit == 0 && std::wstring{ plain[6].token } == L"closed" && std::wstring{ plain[6].label } == L"closed",
+              "stats circles: the last place is the closed circle, with no state bit");
+
+        SidePanelStatsCounts withClosed = counts;
+        withClosed.closed = 1107; // the user's 1119 = 12 open + 1107 closed
+        const auto sess = SidePanelStatsCircles(withClosed, SidePanelFilters{});
+        CHECK(sess[6].shown && sess[6].count == 1107 && sess[6].pick == SidePanelStatsPick::None && !sess[6].dimmed, "stats circles: closed sessions listed show the closed circle with their count");
+
+        SidePanelFilters picked;
+        (void)SidePanelToggleState(picked, runningBit);
+        (void)SidePanelToggleState(picked, errorBit); // a state with no session
+        const auto applied = SidePanelStatsCircles(withClosed, picked);
+        CHECK(applied[0].pick == SidePanelStatsPick::Applied && !applied[0].dimmed, "stats circles: a picked state that applies - a bright ring, never dimmed");
+        CHECK(applied[3].shown && applied[3].count == 0 && applied[3].pick == SidePanelStatsPick::Applied,
+              "stats circles: a picked state with NO session keeps its circle at 0 (dropping the pick needs no funnel)");
+        CHECK(applied[1].dimmed && applied[2].dimmed && applied[4].dimmed && applied[1].pick == SidePanelStatsPick::None && applied[2].count == 5,
+              "stats circles: the unpicked states dim while the state filter applies, and keep their counts (a click adds them)");
+        CHECK(!applied[5].shown, "stats circles: an unpicked state with no session still takes no room");
+        CHECK(!applied[6].dimmed && applied[6].pick == SidePanelStatsPick::None, "stats circles: the closed circle is never ringed or dimmed (its count is what the list holds)");
+
+        SidePanelFilters paused = picked;
+        paused.paused = true;
+        const auto held = SidePanelStatsCircles(counts, paused);
+        CHECK(held[0].pick == SidePanelStatsPick::Off && held[3].pick == SidePanelStatsPick::Off && held[3].shown,
+              "stats circles: a paused row - the picks are held (a faint ring), a picked empty state still shows");
+        CHECK(!held[0].dimmed && !held[1].dimmed && !held[2].dimmed && !held[4].dimmed, "stats circles: a paused row lists every state - nothing dims");
+        SidePanelFilters chipOff = picked;
+        chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        const auto off = SidePanelStatsCircles(counts, chipOff);
+        CHECK(off[0].pick == SidePanelStatsPick::Off && !off[1].dimmed, "stats circles: the state chip switched off - held, nothing dims");
+        SidePanelFilters otherOff = picked;
+        otherOff.draft = true;
+        otherOff.offFacets = SidePanelFacetBit(SidePanelFacet::Draft);
+        const auto other = SidePanelStatsCircles(counts, otherOff);
+        CHECK(other[0].pick == SidePanelStatsPick::Applied && other[1].dimmed, "stats circles: another chip switched off leaves the state filter applying");
+    }
+
+    // --- the count's words and tooltip ---
+    {
+        CHECK(SidePanelStatsCountWords(1119, 1119, true) == L"1119 of 1119", "stats count: 'N of M' while a filter is picked - the user's '1119 of 1119', no separator");
+        CHECK(SidePanelStatsCountWords(7, 12, true) == L"7 of 12", "stats count: a narrowed list");
+        CHECK(SidePanelStatsCountWords(12, 12, false) == L"12 sessions" && SidePanelStatsCountWords(1, 1, false) == L"1 session" &&
+                  SidePanelStatsCountWords(0, 0, false) == L"0 sessions",
+              "stats count: 'N sessions' with nothing picked or typed (one session singular)");
+        CHECK(SidePanelStatsSessions(1) == L"1 session" && SidePanelStatsSessions(2) == L"2 sessions", "stats count: the noun's number");
+        CHECK(SidePanelStatsCountTip(true, L" in this window") == L"Cards listed of the sessions in this window (Card scope in the \x22EF menu).",
+              "stats count tip: filtered names the cards listed and the scope");
+        CHECK(SidePanelStatsCountTip(false, L" across all windows, closed ones included") ==
+                  L"All the sessions across all windows, closed ones included (Card scope in the \x22EF menu).",
+              "stats count tip: unfiltered, the scope's words (closed ones included) end the phrase");
+    }
+
+    // --- every circle's tooltip, name and status: what a click does NOW ---
+    {
+        SidePanelStatsCounts counts;
+        counts.states[0] = 4;
+        counts.states[1] = 1;
+        counts.closed = 1;
+        const auto none = SidePanelStatsCircles(counts, SidePanelFilters{});
+        CHECK(SidePanelStatsCircleTip(none[0], SidePanelFilters{}) ==
+                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states.",
+              "stats tip: no state picked - a click lists only that state");
+        SidePanelFilters pausedFolder;
+        (void)SidePanelAddFolderFilter(pausedFolder, L"K:\\src", true);
+        pausedFolder.paused = true;
+        const auto pausedNone = SidePanelStatsCircles(counts, pausedFolder);
+        CHECK(SidePanelStatsCircleTip(pausedNone[0], pausedFolder) ==
+                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states. The paused filters apply again with it.",
+              "stats tip: in a paused row the click resumes it (a pick resumes), and the tip says so");
+
+        SidePanelFilters picked;
+        (void)SidePanelToggleState(picked, runningBit);
+        const auto applied = SidePanelStatsCircles(counts, picked);
+        CHECK(SidePanelStatsCircleTip(applied[0], picked) == L"Running \x00B7 4 sessions, listed by the state filter. Click to drop Running from it.",
+              "stats tip: a picked state that applies - a click drops it");
+        CHECK(SidePanelStatsCircleTip(applied[1], picked) ==
+                  L"Waiting for you \x00B7 1 session, not listed now: the state filter lists other states. Click to add Waiting for you to it.",
+              "stats tip: a dimmed state - a click adds it (one session singular)");
+
+        SidePanelFilters paused = picked;
+        paused.paused = true;
+        const auto held = SidePanelStatsCircles(counts, paused);
+        CHECK(SidePanelStatsCircleTip(held[0], paused) == L"Running \x00B7 4 sessions. Running is in the state filter, which is paused. Click to drop it from the filter.",
+              "stats tip: a picked state in a paused row - a click drops it (a removal never resumes)");
+        CHECK(SidePanelStatsCircleTip(held[1], paused) == L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter: the paused filters apply again with it.",
+              "stats tip: an unpicked state beside held picks in a paused row - a click ADDS to them (never 'only this one') and resumes the row");
+        SidePanelFilters chipOff = picked;
+        chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        const auto off = SidePanelStatsCircles(counts, chipOff);
+        CHECK(SidePanelStatsCircleTip(off[0], chipOff) == L"Running \x00B7 4 sessions. Running is in the state filter, whose chip is switched off. Click to drop it from the filter.",
+              "stats tip: a picked state whose chip is off says so");
+        CHECK(SidePanelStatsCircleTip(off[1], chipOff) == L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter, which then applies again.",
+              "stats tip: an unpicked state beside held picks whose chip is off - a click adds it and switches the state filter on");
+
+        const std::wstring closedTip = SidePanelStatsCircleTip(none[6], SidePanelFilters{});
+        CHECK(closedTip == L"1 closed session, open in no tab: listed below the open cards while Closed in the header is on. A state filter hides it: a closed session is in no state.",
+              "stats tip: the closed circle says what it counts, names the header's Closed toggle, and offers no click (one session singular)");
+        SidePanelStatsCounts many;
+        many.closed = 1107;
+        const std::wstring manyTip = SidePanelStatsCircleTip(SidePanelStatsCircles(many, SidePanelFilters{})[6], SidePanelFilters{});
+        CHECK(manyTip.rfind(L"1107 closed sessions, open in no tab:", 0) == 0 && manyTip.find(L"hides them:") != std::wstring::npos && manyTip.find(L"Click") == std::wstring::npos,
+              "stats tip: many closed sessions in the plural, no click offered");
+
+        CHECK(SidePanelStatsCircleName(none[0]) == L"Running, 4 sessions" && SidePanelStatsCircleName(none[1]) == L"Waiting for you, 1 session" &&
+                  SidePanelStatsCircleName(none[6]) == L"closed, 1 session",
+              "stats name: the state's words and the count (the closed circle's too)");
+        CHECK(SidePanelStatsCircleStatus(applied[0]) == L"checked" && SidePanelStatsCircleStatus(held[0]) == L"checked; paused" &&
+                  SidePanelStatsCircleStatus(applied[1]) == L"not listed" && SidePanelStatsCircleStatus(none[0]).empty() && SidePanelStatsCircleStatus(none[6]).empty(),
+              "stats status: checked / checked; paused / not listed / nothing - the ring and the dimming in words");
     }
 }
