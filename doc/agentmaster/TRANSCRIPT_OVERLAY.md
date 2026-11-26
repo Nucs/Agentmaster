@@ -11,6 +11,8 @@ the tabs' cheat-sheet tooltips (§3f, the seventh ask), Compact's reason lines (
 Assistant Only after a separator, with their row of twelve boxes (§3j, the eleventh ask), and the ↑ / ↓ jump buttons
 (§3k) — not built; then the Diff tab after a second separator (§3l, the twelfth ask, same day) — not built.
 2026-11-19: the Diff tab's code wraps, no horizontal scroll bar (§3l, the thirteenth ask) — not built.
+2026-11-26: F4 shows the focused tab's transcript and F4 again closes it; the tab menu's item reads "Show Transcript
+(F4)" (§3m, the fourteenth ask) — not built.
 
 ## 1. The ask (verbatim)
 
@@ -99,6 +101,11 @@ card sideways):
 
 > In transcript tabs, File diff areas must word wrap without horizontal scrollbar
 
+And the fourteenth (2026-11-26):
+
+> Set F4 as default to opening the transcript of current claude tab we are focused on. (same as right click menu context
+> on tab and Show Transcript)
+
 ## 2. Where it opens
 
 Every entry opens the overlay over **whatever is on screen** (a terminal tab, the Agent Manager page, the
@@ -107,7 +114,8 @@ until a first pick):
 
 | Menu | Entry |
 |---|---|
-| WT tab right-click menu | **Show Transcript** directly below **Copy ▸**; **Copy ▸ Transcript ▸ Show** (session tabs only — both follow the Copy submenu's visibility, `Tab::SetAgentCopyMenuVisible`) |
+| WT tab right-click menu | **Show Transcript (F4)** directly below **Copy ▸** (`kShowTranscriptTabMenuLabel`, naming the key as "Rename tab (F2)" names F2); **Copy ▸ Transcript ▸ Show** (session tabs only — both follow the Copy submenu's visibility, `Tab::SetAgentCopyMenuVisible`) |
+| The keyboard | **F4** (the `agentShowSessionTranscript` action, §3m): the FOCUSED tab's session, as its menu item would; the command palette's "Show session transcript" does the same |
 | Agent Manager session menu (board card ⋯ / right-click, Explorer-tree row, side-panel card — one `_PopulateSessionMenu`) | **Show Transcript** directly below **Copy ▸**; **Copy ▸ Transcript ▸ Show** |
 | Explorer-tree EXTERNAL row menu | **Show Transcript** below **Copy Session Id** (disabled with a reason when the row has no id yet) |
 | Per-tab badge copy button | **Transcript ▸ Show** |
@@ -137,7 +145,8 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
   Max, wrapping onto a second line on a narrow window.
 - **Body**: one scroll view per tab (each keeps its own scroll position; switching back is instant), with the
   **↑ / ↓ jump buttons** stacked in its bottom-right corner (§3k).
-- **Keyboard**: Esc closes; 1–9 pick a tab by position; PageUp / PageDown / Home / End / arrows scroll;
+- **Keyboard**: Esc closes, and so does F4, the key that opens it (§3m); 1–9 pick a tab by position; PageUp / PageDown /
+  Home / End / arrows scroll;
   Tab cycles inside the card (through the boxes and the fold rows too — Enter / Space opens a fold, Space
   ticks a box — and the Session chain links, §3d); the app's
   tab-switching chords (Ctrl+Tab, …) still work — and close it.
@@ -646,6 +655,48 @@ conversation with the code it changed.
   `[transcript] <sid8> diff expand read N lines path=…` (or `nothing (the file cannot be read)`). Card clicks, Viewed and
   the outline are unlogged view actions; their failures are `[exc]` lines (`AgentTranscriptOverlay diff …`).
 
+### 3m. F4 — the focused tab's transcript
+
+The fourteenth ask (§1): a key for the tab menu's Show Transcript. F4, after F2's rename and F3's note
+([SESSION_NOTES.md](SESSION_NOTES.md) §3b), whose recipe it follows.
+
+- **The action.** A no-argument Windows Terminal action, **`agentShowSessionTranscript`** (ShortcutAction
+  `AgentShowSessionTranscript`, command id `Agentmaster.ShowSessionTranscript`), bound to **`f4`** in `defaults.json` right
+  after F3's line. Its name in the command palette and the settings UI is "Show session transcript"
+  (`AgentShowSessionTranscriptCommandKey`, en-US only). Registered like `agentOpenSessionNote`: `AllShortcutActions.h`,
+  `ActionAndArgs.cpp` (`AgentShowSessionTranscriptKey`), `ActionMap.cpp` (the name), the resw, `defaults.json`; the
+  dispatcher's event and the `_HandleAgentShowSessionTranscript` declaration come from the X-macros. ⚠ The ShortcutAction
+  enum is an IDL type: the first build after it must be PURGED. Windows Terminal binds no F4 (only `alt+f4`, the window's
+  close), so the key takes nothing it ships (the rule of 2026-09-25).
+- **A toggle** (`TerminalPage::_HandleAgentShowSessionTranscript`, `TerminalPage.AgentTranscript.cpp`):
+  - The view is CLOSED: on a tab that hosts a managed session (Claude or Codex — `_ClaudeSessionForTab`, the tab menu's
+    own lookup), the view opens on that session exactly as the menu item opens it (`_ShowTranscriptOverlayForSession`,
+    one dispatcher tick later, at the tab last picked) and the key is handled. Anywhere else the action is NOT handled
+    and the key goes on: a shell tab keeps its own F4 (cmd.exe asks for a character to delete up to), a claude not yet
+    bound to its tab gets the key, and on the Agent Manager page (no tab is focused there) a focused ComboBox opens its
+    list.
+  - The view is OPEN: F4 closes it — whatever conversation it shows (a menu may have opened it on another session) — and
+    the keyboard goes back to the focused tab (`_FocusCurrentTab`). Closing on the key-DOWN is safe, unlike Esc or Enter:
+    F4 makes no character, so nothing of the keystroke follows the keyboard into claude.
+- **Where the key is seen.** With the view closed, through Windows Terminal's own key-binding paths: the terminal's
+  (`TermControl`), the tab row's (a focused tab header acts on the key's release, Windows Terminal's `TabRow`
+  `KeyUp` wiring), the Agent Manager page root's, and the command palette. With the view OPEN every key lands in its
+  card, which hands none to the app, so the window's tunneling handler on Root, `_ManagerPaneNavPreviewKeyDown`, takes
+  the action there (beside Esc and the tab-switching chords) — only while the view is open, so the page's ComboBoxes
+  keep their F4. The `+` button keeps its own F4 (its PreviewKeyDown opens the launcher, TAB_STRIP.md).
+- **A held key.** A held key repeats its key-down. Both halves of the toggle take only the first press: while the view
+  is open, the tunneling handler swallows the key's repeats (`KeyStatus().WasKeyDown`), so a long press that OPENED it
+  does not close it again; and a press that CLOSED it latches its key (`TerminalPage::_transcriptKeyRepeatLatchVk`): its
+  repeats are swallowed at the top of the same handler, before the terminal under the closed view could take one as a
+  new press and open the view again. Any other key-down, a fresh press of F4 included (its first key-down is no
+  repeat), clears the latch, so it never eats a real press.
+- **The tab menu says it**: "Show Transcript (F4)" (`kShowTranscriptTabMenuLabel`, `AgentCopyActions.h`), as "Rename tab
+  (F2)" and "Set Note… (F3)" name their keys in the same menu. The other menus keep "Show Transcript": F4 would not act
+  on a board card's, a tree row's, a side-panel card's or a summary panel's session.
+- **Logs.** `[nav] transcript-show <sid8> (from agentShowSessionTranscript)` and `[nav] transcript-close <sid8>
+  (agentShowSessionTranscript)`; a failure is an `[exc]` line (`_HandleAgentShowSessionTranscript`). The reason names
+  the action, not the key: the user may rebind it or run it from the palette.
+
 ## 4. Rendering
 
 1. **Off the UI thread** (`AgentTranscriptOverlay::_LoadLevelAsync`, holding only a weak reference): the
@@ -706,6 +757,7 @@ renders to 345 KB / 3.7 k lines at Default and 1.5 MB / 22.6 k lines / 619 code 
 | Click on the backdrop (outside the card) | the backdrop's `PointerPressed` (a sibling of the card, so presses inside never reach it); the close is deferred one tick (no tree mutation inside a pointer handler) |
 | Esc | the card's `KeyDown`, AND page-wide in `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) — an Esc must never fall through to a terminal behind the overlay, where it would interrupt claude's turn. An open command palette / suggestions box keeps its own Esc. An open level guide (§3f) closes first, on either path; the next Esc closes the overlay |
 | ✕ | the header button |
+| F4 (the key that opens it, `agentShowSessionTranscript`, §3m) | `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) dispatches the action while the view is open → `_HandleAgentShowSessionTranscript` → `_CloseTranscriptOverlay`; on the key-down (F4 makes no character); a held key's repeats are swallowed on both sides of the toggle |
 | Any tab switch, close successor, Agent Manager page shown / left | `_ApplyAgentTabSelection` → `_CloseTranscriptOverlay` |
 | Tab move (moveTab action, Move to start/end, a drag's commit) | `_TryMoveTab` — explicit, because moving the already-selected tab raises no SelectionChanged |
 | Tab drag starts | `_TabReorderActivate`; a tab leaving the window: `_sendDraggedTabToWindow` |
@@ -719,12 +771,12 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 ## 6. Logging
 
 - `[nav] transcript-show <sid8> [codex] (from <menu>)` — `tab menu`, `session menu`, `tab badge`,
-  `side panel summary`.
+  `side panel summary`, `agentShowSessionTranscript` (F4 or the command palette, §3m).
 - `[nav] transcript-level <sid8> <name>`, `[nav] transcript-copy <sid8> <name> chars=N`,
   `[nav] transcript-refresh <sid8> <name>` — `<name>` the tab's settings name (`compact`, `user-only`, …) —
   `[nav] transcript-close <sid8> (<reason>)` — reasons
   `esc`, `click outside`, `close button`, `tab switch`, `agent manager page`, `tab move`, `tab drag`,
-  `tab moved to another window`.
+  `tab moved to another window`, `agentShowSessionTranscript` (F4 again, §3m).
 - `[transcript] <sid8> show <name>: chars=N blocks=M rendered in Xms` — a box tab's name followed by
   ` boxes=<its ticked names, or none>`; the Diff tab's line carries its status words before "rendered":
   ` (23 turns · 9 with changes · 14 files · +412 −87)` — (+ `(capped)` /
@@ -784,7 +836,12 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   `TerminalPage::_DismissTranscriptLevelGuide` (`TerminalPage.AgentTranscript.cpp`, called from
   `_ManagerPaneNavPreviewKeyDown`).
 - `src/cascadia/TerminalApp/TerminalPage.AgentTranscript.cpp` — the page side (build, open, close; reads
-  the fork link for §3e).
+  the fork link for §3e; F4's handler `_HandleAgentShowSessionTranscript`, §3m).
+- F4 (§3m): the action's registration in `src/cascadia/TerminalSettingsModel/` (`AllShortcutActions.h`,
+  `ActionAndArgs.cpp`, `ActionMap.cpp`, `Resources/en-US/Resources.resw`, `defaults.json`); its routing while the view
+  is open and the held-key latch in `TerminalPage.cpp` (`_ManagerPaneNavPreviewKeyDown`) + `TerminalPage.h`
+  (`_transcriptKeyRepeatLatchVk`); the tab menu's label `kShowTranscriptTabMenuLabel` (`AgentCopyActions.h`, used by
+  `Tab.cpp`); the e2e suite's two forms of the label (`e2e/suites/test_tab_menu.py`).
 - `src/cascadia/TerminalApp/AgentMaster/ClaudeSpawn.{h,cpp}` — `ResolveClaudeDisplayTranscript` +
   `ForkSourceTranscriptNote` (§3e), shared with the copy actions (`AgentTabOverlay.Actions.cpp`,
   `AgentTabOverlay.Internal.h`), the Manager's Summary pane (`AgentManagerContent.AutoTesting.cpp`) and the
@@ -883,6 +940,14 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 - Each line of an OPEN card is two text blocks and a grid row (the price of wrapping with its numbers kept level): a
   session with thousands of changed lines pays thousands of them while the tab is open; cards over 300 lines start
   closed and pay nothing until opened.
+- F4 (§3m) opens only the FOCUSED tab's transcript. With the keyboard in an Agentmaster surface that does not pass keys
+  to Windows Terminal's bindings — the side panel's boxes, the `+` launcher card, the note editor, the Sessions page — it
+  does nothing, like F2 and F3; on the Agent Manager page it does nothing either (no tab is focused there: the selected
+  card's transcript is its menu's Show Transcript). The Explorer tree's rows answer F2 and F3 themselves but not F4.
+- The tab menu's "(F4)" is static text, like "Rename tab (F2)" and "Set Note… (F3)": a user who binds the action to
+  another key still reads F4 there (the command palette shows the real binding).
+- With keyboard focus inside the open (i) level guide (§3f, a flyout in its own popup), F4 may not reach the window's
+  tunneling handler (not checked): Esc closes the guide, then F4 closes the view.
 
 ## 9. Verification checklist (nothing here has been built)
 
@@ -991,3 +1056,22 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
     - A Codex tab → the Diff tab's message; a session that never edited a file → "No turn changed a file …" in the
       outline and every turn's messages on the page.
     - hooks.log: `[transcript] <sid8> show diff: … (N turns · …) rendered in …`, and a `diff expand read` line per file.
+19. F4 (§3m) — the first build after it is a PURGED one (a new ShortcutAction). No e2e flow yet; `test_tab_menu.py`
+    only accepts the new label.
+    - A Claude tab focused (the keyboard in its terminal): F4 → the view opens at the tab last picked, on that tab's
+      session; F4 again → it closes and the next key typed reaches claude (no "F4" or stray character in its box). The
+      same from a Codex tab. hooks.log: `[nav] transcript-show <sid8> (from agentShowSessionTranscript)`, then
+      `[nav] transcript-close <sid8> (agentShowSessionTranscript)`.
+    - Open the view from a side-panel card's menu on ANOTHER session, press F4 → it closes.
+    - Inside the open view, Tab to a box, a fold row, a chain link, ↑ / ↓: F4 closes it from each. With the (i) guide
+      open: Esc first (the guide), then F4.
+    - Hold F4 for two seconds on a Claude tab → the view opens once and stays open (no blinking); release, hold F4 again
+      for two seconds → it closes once and stays closed; tap F4 → it opens. Same with the keyboard's repeat delay set
+      shortest (Settings ▸ Bluetooth & devices ▸ Keyboard).
+    - A PowerShell tab: F4 → nothing of Agentmaster's (PSReadLine gets the key); a cmd.exe tab: F4 → "Enter char to
+      delete up to:" (cmd's own F4).
+    - The Agent Manager page: F4 opens nothing; with a ComboBox focused there (the cog's), F4 opens its list.
+    - Tab the focus to the `+` button, F4 → the launcher opens (not the transcript).
+    - The tab menu of a session tab reads "Show Transcript (F4)"; a shell tab's has no such item; the command palette
+      lists "Show session transcript" with F4; Settings ▸ Actions shows it and lets it be rebound — rebound to another
+      key, that key toggles the view and F4 no longer does.

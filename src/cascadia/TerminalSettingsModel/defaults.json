@@ -577,6 +577,9 @@
         { "command": "agentScrollToNextPrompt", "id": "Agentmaster.ScrollToNextPrompt" },
         // Agentmaster (SESSION_NOTES.md §3b): open the note editor of the focused tab's session — bound to f3 below.
         { "command": "agentOpenSessionNote", "id": "Agentmaster.OpenSessionNote" },
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): show the focused tab's session transcript in the reading view - the tab
+        // menu's Show Transcript - bound to f4 below; run again while the view is up, it closes it.
+        { "command": "agentShowSessionTranscript", "id": "Agentmaster.ShowSessionTranscript" },
         // Agentmaster (TAB_TRAIL.md): Back / Forward through the tabs visited, across every window, like a browser - bound to
         // alt+[ / alt+] below - and the whole trail as a list (no key by default: the tab row's ▾ menu opens it too).
         { "command": "agentTabTrailBack", "id": "Agentmaster.TabTrailBack" },
@@ -787,6 +790,11 @@
         // Agentmaster (SESSION_NOTES.md §3b): F3 opens the focused tab's session note ("Set Note… (F3)"); on a tab with no
         // managed session the action passes the key through, so a shell keeps its own F3 (cmd.exe repeats the last command).
         { "keys": "f3", "id": "Agentmaster.OpenSessionNote" },
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3m; the user's request of 2026-11-26): F4 shows the focused tab's session transcript
+        // ("Show Transcript (F4)" in the tab menu), and F4 again closes the view. On a tab with no managed session the action
+        // passes the key through, so a shell keeps its own F4 (cmd.exe asks for a character to delete up to). Windows Terminal
+        // binds no F4 (only alt+f4, the window's close), and the + button keeps its own F4 (it opens the launcher there).
+        { "keys": "f4", "id": "Agentmaster.ShowSessionTranscript" },
         // Agentmaster (TAB_TRAIL.md; the user's pick of 2026-11-25): Back / Forward through the tabs visited - keys Windows
         // Terminal does not bind (the rule of 2026-09-25: Agentmaster takes no key Windows Terminal ships). vk(219) / vk(221)
         // are the [ and ] KEYS (VK_OEM_4 / VK_OEM_6, shown as Alt+[ / Alt+]): "alt+]" would be resolved through the keyboard

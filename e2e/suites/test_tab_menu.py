@@ -28,6 +28,12 @@ SESSION_MENU_WITH_FILTER = (SESSION_MENU[:SESSION_MENU.index("Tags") + 1] + ["Fi
 """SESSION_MENU with the tab menu's "Filter ▸" right under Tags — the side panel card menu's Filter lines for the tab's
 session (SIDE_PANEL.md §2l "The Folder line's own click, and the tab menu's Filter"; flows/23 TCM-10). A build of the branch
 since 2026-11-14 (8c7960496) holds it; no published release does yet, so test_menu_fits_the_tab accepts both forms."""
+SHOW_TRANSCRIPT = "Show Transcript"
+"""The tab menu's Show Transcript item as every published release names it (SESSION_MENU holds this form)."""
+SHOW_TRANSCRIPT_F4 = "Show Transcript (F4)"
+"""The same item since 2026-11-26: its label names F4, the agentShowSessionTranscript action's default key, as "Rename tab
+(F2)" names F2 (TRANSCRIPT_OVERLAY.md §3m; flows/23's menu table). No published release holds it yet, so
+test_menu_fits_the_tab folds it back into SHOW_TRANSCRIPT before comparing, and TCM-05 clicks whichever form is shown."""
 SESSION_SUBMENUS = ["Copy", "Move tab", "New Session Here", "Fork session", "Deactivate", "Close"]
 """The session tab menu's lines that open a submenu, in order, on a build without the Filter line."""
 SESSION_SUBMENUS_WITH_FILTER = ["Copy", "Filter", "Move tab", "New Session Here", "Fork session", "Deactivate", "Close"]
@@ -89,8 +95,10 @@ def test_menu_fits_the_tab(am, s1):
     w = am.window
     # 1. The session tab, Waiting for you: every session item, in order.
     menu = w.tabs.context_menu("t1")
-    # A build since 2026-11-14 has Filter ▸ under Tags (SESSION_MENU_WITH_FILTER); an older one has not.
-    names = menu.names()
+    # A build since 2026-11-14 has Filter ▸ under Tags (SESSION_MENU_WITH_FILTER); an older one has not. A build since
+    # 2026-11-26 names F4 in Show Transcript's label (SHOW_TRANSCRIPT_F4): folded back to the plain form, so the same two
+    # lists hold either way.
+    names = [SHOW_TRANSCRIPT if n == SHOW_TRANSCRIPT_F4 else n for n in menu.names()]
     assert names in (SESSION_MENU, SESSION_MENU_WITH_FILTER), names
     subs = [i.name for i in menu.items() if i.is_sub]
     assert subs in (SESSION_SUBMENUS, SESSION_SUBMENUS_WITH_FILTER), subs
@@ -337,7 +345,9 @@ def test_show_transcript_mark_unread_favorite(am, s2):
     a, b = s2
     w = am.window
     mark = am.profile.hooks.mark()
-    w.tabs.context_menu("t1").choose("Show Transcript")
+    # The item's label names F4 on a build since 2026-11-26 (SHOW_TRANSCRIPT_F4); click whichever form this build shows.
+    menu = w.tabs.context_menu("t1")
+    menu.choose(SHOW_TRANSCRIPT_F4 if menu.has(SHOW_TRANSCRIPT_F4) else SHOW_TRANSCRIPT)
     am.profile.hooks.wait(rf"\[nav\] transcript-show {a.short}", since=mark)
     time.sleep(1.0)
     inputs.keys("esc")

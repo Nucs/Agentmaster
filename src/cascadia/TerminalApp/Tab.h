@@ -397,9 +397,10 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (PENDING_INPUT.md): "Copy Current Prompt" — the unsent-draft item, a member for the
         // same reason: SetAgentCopyMenuVisible shows it only for a CLAUDE session (Codex has no input box).
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _copyCurrentPromptItem{ nullptr };
-        // Agentmaster (transcript overlay): "Show Transcript", directly below "Copy >". A member so
+        // Agentmaster (transcript overlay): "Show Transcript (F4)", directly below "Copy >". A member so
         // SetAgentCopyMenuVisible shows / hides it TOGETHER with the Copy submenu — it is session-only for
-        // the same reason (a plain shell tab has no transcript). Raises ShowTranscriptRequested.
+        // the same reason (a plain shell tab has no transcript). Raises ShowTranscriptRequested. The label
+        // names F4, the agentShowSessionTranscript action's default key (TRANSCRIPT_OVERLAY.md §3m).
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _showTranscriptMenuItem{};
         uint32_t _reservedLeadingTabs{ 0 }; // Agentmaster: count of pinned, non-bulk-closable leading tabs — 0 today (the pinned Manager tab it counted is now a page behind the Home button); fed by UpdateTabViewIndex, read by _EnableMenuItems
         winrt::TerminalApp::ShortcutActionDispatch _dispatch;

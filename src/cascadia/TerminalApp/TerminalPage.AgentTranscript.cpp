@@ -16,6 +16,10 @@
 //     the Agent Manager's session / external menus (_WireAgentManagerContent), the per-tab badge and
 //     the summary panels (_AttachClaudeOverlay / the side panel) — resolving a managed session's
 //     facts from the registry (_ShowTranscriptOverlay*);
+//   * F4 (TRANSCRIPT_OVERLAY.md §3m): the agentShowSessionTranscript action's handler — the focused
+//     tab's transcript, the tab menu's Show Transcript without the menu; F4 again closes the view; on
+//     a tab with no managed session the key passes through to the shell (the F3 note action's rule).
+//     Its key routing while the view is open lives in TerminalPage.cpp (_ManagerPaneNavPreviewKeyDown);
 //   * close it when a tab moves or the selection changes (_CloseTranscriptOverlay, called from the
 //     tab-switch funnel, _TryMoveTab and the drag gesture) — the user's "moving a tab closes it".
 
@@ -154,5 +158,68 @@ namespace winrt::TerminalApp::implementation
         // The overlay owns the guide and its open state; DismissLevelGuide is noexcept and answers false
         // when the overlay is closed or no guide is open.
         return _transcriptOverlay && _transcriptOverlay->DismissLevelGuide();
+    }
+
+    // ===== F4: the agentShowSessionTranscript action ========================================================
+
+    // The agentShowSessionTranscript action (F4 by default, after F2's rename and F3's note — the user's
+    // request of 2026-11-26: "Set F4 as default to opening the transcript of current claude tab we are
+    // focused on (same as right click menu context on tab and Show Transcript)"). A TOGGLE:
+    //   * the view is closed — open it on the FOCUSED tab's managed session, exactly as that tab's menu
+    //     item does (_ClaudeSessionForTab, then _ShowTranscriptOverlayForSession: a Claude transcript or a
+    //     Codex rollout, at the level last picked, one dispatcher tick later). Anywhere else — a shell tab, a
+    //     claude not yet bound to its tab, the Agent Manager page (no tab is focused there) — the action is
+    //     NOT handled, so the key goes on to what has the keyboard: a shell keeps its own F4 (cmd.exe asks
+    //     for a character to delete up to), and on the page a focused ComboBox opens its list.
+    //   * the view is open — close it, whatever conversation it shows (a menu may have opened it on another
+    //     session) and wherever it was opened from; the keyboard goes back to the focused tab
+    //     (_FocusCurrentTab, the overlay's closed handler). Closing on the key-DOWN is safe here, unlike Esc
+    //     or Enter: F4 makes no character, so nothing of the keystroke follows the keyboard into claude.
+    //     While the view is up every key lands in its card, so the key reaches this action only through the
+    //     window's tunneling handler (TerminalPage.cpp's _ManagerPaneNavPreviewKeyDown), which also swallows
+    //     a held key's repeats on both sides of the toggle (_transcriptKeyRepeatLatchVk).
+    // The command palette runs it too: its "Show session transcript" entry acts the same way.
+    // Parameters:
+    //   sender — unused (the action dispatcher's sender; the focused tab is read from the page).
+    //   args   — the action's event args: Handled(true) when the view was opened or closed, Handled(false)
+    //            when the key must pass through (see above).
+    // Throws nothing of its own: the work is contained — a failure is an [exc] line (Rule #18), and the key
+    // then passes through unless the view was already asked to open or close — and what is left outside the
+    // try is the plain Handled write on the dispatcher's own args, as in every action handler.
+    void TerminalPage::_HandleAgentShowSessionTranscript(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                                                         const winrt::Microsoft::Terminal::Settings::Model::ActionEventArgs& args)
+    {
+        bool handled = false;
+        try
+        {
+            if (_TranscriptOverlayIsOpen())
+            {
+                // The reason names the action, not the key: the user may have bound it to another key, or run it from
+                // the palette. hooks.log: "[nav] transcript-close <sid8> (agentShowSessionTranscript)".
+                _CloseTranscriptOverlay(L"agentShowSessionTranscript"); // noexcept
+                handled = true;
+            }
+            else if (!_managerPageVisible)
+            {
+                if (const auto tab = _GetFocusedTab())
+                {
+                    // The tab menu's own resolution (TerminalPage.cpp, ShowTranscriptRequested): the session this
+                    // window hosts in that tab, Claude or Codex — "" for a shell tab, which keeps the key.
+                    if (const auto sid = _ClaudeSessionForTab(tab); !sid.empty())
+                    {
+                        // Never throws; logs "[nav] transcript-show <sid8> (from agentShowSessionTranscript)" when it opens.
+                        _ShowTranscriptOverlayForSession(sid, L"agentShowSessionTranscript");
+                        handled = true;
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: `handled` says whether the view was already asked to open or close; when it was not,
+            // the key passes through as it would on a shell tab.
+            ::Agentmaster::AgentLogCaughtException(L"_HandleAgentShowSessionTranscript");
+        }
+        args.Handled(handled);
     }
 }

@@ -36,7 +36,7 @@ command does; the deeper behavior of Deactivate, Close and the strip lives in [0
 | Activate Tab (Shift+Click) | only when DORMANT | — | first item when shown |
 | Rename tab (F2) | ✓ | ✓ | |
 | Copy ▸ | ✓ | — | Session Id · Copy Path · Copy Branch Name · Copy Current Prompt (Claude) · Claude Launch CLI or Codex Launch CLI · Summary · Transcript ▸ (Show, then the levels) |
-| Show Transcript | ✓ | — | |
+| Show Transcript | ✓ | — | 2026-11-26, NOT BUILT: reads "Show Transcript (F4)" — F4, the `agentShowSessionTranscript` action, shows the FOCUSED tab's transcript and closes the view again (TRANSCRIPT_OVERLAY.md §3m); `test_tab_menu.py` accepts both labels |
 | Mark Unread | ✓ | — | |
 | Open In Explorer | ✓ | — | |
 | Move to Idle/Done · Move to Waiting-for-you | by state | — | Waiting / Error → "Move to Idle/Done"; Idle / Done → "Move to Waiting-for-you"; Running / Needs-approval → hidden |

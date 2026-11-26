@@ -744,6 +744,10 @@
     <value>Set session note…</value>
     <comment>Agentmaster (SESSION_NOTES.md): the command that opens the note editor of the focused tab's session (F3 by default).</comment>
   </data>
+  <data name="AgentShowSessionTranscriptCommandKey" xml:space="preserve">
+    <value>Show session transcript</value>
+    <comment>Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the command that shows the focused tab's session transcript in the reading view, like the tab menu's Show Transcript (F4 by default; run again while the view is open, it closes it).</comment>
+  </data>
   <data name="AgentTabTrailBackCommandKey" xml:space="preserve">
     <value>Go back in tab history</value>
     <comment>Agentmaster (TAB_TRAIL.md): back to the tab visited before this one, in any window (Alt+[ by default; the tab row's back button).</comment>

@@ -2340,11 +2340,28 @@ namespace winrt::TerminalApp::implementation
     // tab (_SelectNextTab / _SelectTab), never cycle back onto it; every other key falls through to the
     // focused control, so typing / Enter in the boxes is untouched. Defined here (next to _KeyDownHandler)
     // so it shares the complete ControlKeyStates / KeyChord / ShortcutAction types.
+    // The transcript overlay borrows this root too (TRANSCRIPT_OVERLAY.md §5, §3m): while it is up, Esc and
+    // the transcript's own key (agentShowSessionTranscript, F4 by default) close it here, and the auto-repeat
+    // of a held transcript key is swallowed here on both sides of its toggle (_transcriptKeyRepeatLatchVk).
     void TerminalPage::_ManagerPaneNavPreviewKeyDown(const Windows::Foundation::IInspectable& /*sender*/, const Windows::UI::Xaml::Input::KeyRoutedEventArgs& e)
     {
         if (e.Handled())
         {
             return;
+        }
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the transcript key's press just CLOSED the overlay (the latch is set after
+        // the dispatch at the end of this handler), and the key may still be held down. Its auto-repeat key-downs would
+        // reach the terminal under the closed view, whose key binding opens the view again, so they are swallowed HERE,
+        // before any terminal sees them. Any other key-down ends the latch — a fresh press of the same key included, since
+        // its first key-down is no repeat — so a real press is never eaten. One compare per key while no latch is set.
+        if (_transcriptKeyRepeatLatchVk != 0)
+        {
+            if (e.KeyStatus().WasKeyDown && static_cast<uint16_t>(e.OriginalKey()) == _transcriptKeyRepeatLatchVk)
+            {
+                e.Handled(true);
+                return;
+            }
+            _transcriptKeyRepeatLatchVk = 0;
         }
         // Agentmaster (transcript overlay): while the overlay is up it owns the keyboard, wherever focus
         // happens to sit. Esc closes it HERE, at the tunneling root, so it can never fall through to a
@@ -2410,7 +2427,8 @@ namespace winrt::TerminalApp::implementation
         }
         // Only intercept TAB-SWITCHING actions at the tunneling stage; let everything else reach the
         // focused control so the Manager's text boxes keep their typing / Enter / caret keys.
-        switch (cmd.ActionAndArgs().Action())
+        const auto action = cmd.ActionAndArgs().Action();
+        switch (action)
         {
         case ShortcutAction::NextTab:
         case ShortcutAction::PrevTab:
@@ -2421,12 +2439,39 @@ namespace winrt::TerminalApp::implementation
         case ShortcutAction::AgentTabTrailForward:
         case ShortcutAction::AgentTabTrailList:
             break;
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the transcript's own key (F4 by default) pressed again CLOSES the view it
+        // opened. While the view is up, every key lands in its card, which hands none on to the app — so this tunneling
+        // root is the one place that sees the key in time, wherever focus sits inside the card. Only while the view is
+        // OPEN: with it closed (here that means the Agent Manager page is on screen), the key belongs to the focused control
+        // — a ComboBox opens its list on F4 — and the action would have no tab to act on anyway.
+        case ShortcutAction::AgentShowSessionTranscript:
+            if (!transcriptOpen)
+            {
+                return;
+            }
+            // The OPENING press may still be held: a held key sends its key-down again and again, and only its first press
+            // acts. A repeat taken as a press would close the view, the next repeat would reach the terminal under it and
+            // open the view again (one tick later), and so on — the view would blink for as long as the key is held. So the
+            // repeats are swallowed here, and none reaches the card either. (The CLOSING press's repeats: the latch above.)
+            if (keyStatus.WasKeyDown)
+            {
+                e.Handled(true);
+                return;
+            }
+            break;
         default:
             return;
         }
         if (_actionDispatch->DoAction(cmd.ActionAndArgs()))
         {
             e.Handled(true);
+            // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the transcript key just closed the view (that action is dispatched here only
+            // while the view is open, and its handler then closes it) — latch the key, so its repeats are swallowed at the top of
+            // this handler while it is still held.
+            if (action == ShortcutAction::AgentShowSessionTranscript)
+            {
+                _transcriptKeyRepeatLatchVk = static_cast<uint16_t>(vkey);
+            }
         }
     }
 

@@ -74,6 +74,8 @@ namespace winrt::Microsoft::Terminal::Settings::Model::implementation
                 { ShortcutAction::AddMark, USES_RESOURCE(L"AddMarkCommandKey") },
                 // Agentmaster (SESSION_NOTES.md §3b): the command palette's and the settings UI's name for F3's action.
                 { ShortcutAction::AgentOpenSessionNote, USES_RESOURCE(L"AgentOpenSessionNoteCommandKey") },
+                // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the command palette's and the settings UI's name for F4's action.
+                { ShortcutAction::AgentShowSessionTranscript, USES_RESOURCE(L"AgentShowSessionTranscriptCommandKey") },
                 // Agentmaster (TAB_TRAIL.md): the command palette's and the settings UI's names for the tab trail's actions.
                 { ShortcutAction::AgentTabTrailBack, USES_RESOURCE(L"AgentTabTrailBackCommandKey") },
                 { ShortcutAction::AgentTabTrailForward, USES_RESOURCE(L"AgentTabTrailForwardCommandKey") },

@@ -342,7 +342,9 @@ Agentmaster's items in a tab's context menu (shown for a managed session unless 
 when the flyout opens): Activate Tab and Activate All Tabs (N) for dormant tabs, Set Note… (F3) / Edit Note… (F3) right
 under Rename tab (F2) ([SESSION_NOTES.md](SESSION_NOTES.md) §3a: the note editor card under the tab; F3 is the
 `agentOpenSessionNote` action, which passes the key through on a shell tab), Mark Unread, Open In
-Explorer (`OpenSessionFolder`: the effective folder), Copy ▸ (`CopySessionField`), Show Transcript, Tags,
+Explorer (`OpenSessionFolder`: the effective folder), Copy ▸ (`CopySessionField`), Show Transcript (F4)
+([TRANSCRIPT_OVERLAY.md](TRANSCRIPT_OVERLAY.md) §3m: F4 is the `agentShowSessionTranscript` action — the focused tab's
+transcript, F4 again closes the view; it passes the key through on a shell tab), Tags,
 Filter ▸ right under Tags (the side panel card menu's Filter lines for the tab's session, filled at every open by
 `TerminalPage::_SidePanelFillTabFilterMenu`; a pick narrows this window's side panel and brings its cards on screen —
 [SIDE_PANEL.md](SIDE_PANEL.md) §2l *The Folder line's own click, and the tab menu's Filter*),

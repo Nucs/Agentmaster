@@ -2445,6 +2445,9 @@ namespace winrt::TerminalApp::implementation
             // tab's session transcript in the reading view laid over the window (Default level first, a tab
             // per level). Raises ShowTranscriptRequested; the page resolves THIS tab's session. Built
             // COLLAPSED and shown together with "Copy >" (SetAgentCopyMenuVisible) — session tabs only.
+            // Its label names F4 (kShowTranscriptTabMenuLabel, "Show Transcript (F4)"), the key that shows the
+            // FOCUSED tab's transcript (TRANSCRIPT_OVERLAY.md §3m), as "Rename tab (F2)" and "Set Note… (F3)"
+            // name theirs in this menu.
             Controls::FontIcon showTranscriptSymbol;
             showTranscriptSymbol.FontFamily(Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
             showTranscriptSymbol.Glyph(kShowTranscriptMenuGlyph); // ReadingMode
@@ -2455,7 +2458,7 @@ namespace winrt::TerminalApp::implementation
                     tab->ShowTranscriptRequested.raise();
                 }
             });
-            _showTranscriptMenuItem.Text(kShowTranscriptMenuLabel);
+            _showTranscriptMenuItem.Text(kShowTranscriptTabMenuLabel);
             _showTranscriptMenuItem.Icon(showTranscriptSymbol);
             _showTranscriptMenuItem.Visibility(WUX::Visibility::Collapsed); // shown only on a managed agent-session tab (page-driven, with "Copy >")
             WUX::Controls::ToolTipService::SetToolTip(_showTranscriptMenuItem, box_value(winrt::hstring{ kShowTranscriptMenuTip }));
