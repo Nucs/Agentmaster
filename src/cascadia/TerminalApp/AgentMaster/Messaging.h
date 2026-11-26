@@ -70,6 +70,8 @@
 #include "MessagingFromQueue.h" // §21.44: a topic message that waited in the queue (when it waits, the mirror's test, its 🫡)
 #include "MessagingQueueTickets.h" // §21.57: queue management from a topic (the tickets, their buttons, the ❌ / ➕ replies, an edit's reading)
 #include "MessagingNote.h" // §21.59: the session's note in Telegram (the prompt's window and its verdicts, /note, the texts)
+#include "MessagingRetitle.h" // §21.63: /retitle - the command word, its two reactions and its texts
+#include "SessionTitler.h" // §21.63: RequestAiRetitle and AiRetitleOutcome (the titler's answer to a /retitle, _retitleAnswered)
 #include "MessagingOutbox.h" // §21.50: the durable outbox's pure core (the journal's lines and fold, the answer table, the classes, lanes, probes)
 #include "MessagingOutboxJournal.h" // §21.50: the durable outbox's files (the journal, dead.jsonl, .lock, the flusher)
 #include "TuiMenus.h" // §21.34: a local command's dialog answered from Telegram (/add-dir: the screen parser, the press, the card)
@@ -4804,6 +4806,32 @@ namespace Agentmaster::Msg
         /// <param name="threadId">The topic.</param>
         /// <exception cref="std::bad_alloc">If a text or a reply cannot be allocated.</exception>
         void _runNoteCommand(const std::wstring& sessionId, const std::wstring& args, int64_t messageId, int64_t threadId);
+
+        /// <summary>
+        /// /retitle [wish] in a session's topic (§21.63, AI_TITLES.md §12): asks the AI titler for a new title from the session's
+        /// conversation (RequestAiRetitle; the words after the command are the user's wish, NormalizeAiRetitleWish). Queued: ✍ on
+        /// the command, and the titler's worker answers later through _retitleAnswered. Refused at once, with a reply that quotes
+        /// the command: an unknown session, a Codex one (RetitleNotClaudeHtml), a /retitle of this session still running
+        /// (RetitleBusyHtml), a full queue or no titler (RetitleNotTakenHtml). Works whatever the cog's AI-title switches say. Poll
+        /// thread; never blocks on the model call.
+        /// </summary>
+        /// <param name="sessionId">The topic's session.</param>
+        /// <param name="args">The command's words (RemoteCommand::args): the wish.</param>
+        /// <param name="messageId">The command's message (the reactions go on it, the replies quote it).</param>
+        /// <param name="threadId">The topic.</param>
+        /// <exception cref="std::bad_alloc">If a text or a reply cannot be allocated.</exception>
+        void _retitleFromTopic(const std::wstring& sessionId, const std::wstring& args, int64_t messageId, int64_t threadId);
+
+        /// <summary>
+        /// The titler's answer to a /retitle (§21.63), on the titler's worker thread: renamed = 👌 on the command and nothing posted
+        /// (the topic's change line, which follows every rename of the title, is the answer); kept = the ✍ comes off and
+        /// RetitleKeptHtml says why, quoting the command. Logs `[msg] <sid8> retitle …` and one [nav] line.
+        /// </summary>
+        /// <param name="sessionId">The session the command was for.</param>
+        /// <param name="messageId">The command's message.</param>
+        /// <param name="threadId">The topic it was sent in.</param>
+        /// <param name="outcome">How the titler's job ended.</param>
+        void _retitleAnswered(const std::wstring& sessionId, int64_t messageId, int64_t threadId, const AiRetitleOutcome& outcome) noexcept;
 
         /// <summary>
         /// Opens a NOTE PROMPT for the session (§21.59): a window of kNoteWindowMs - an open one is REPLACED (its prompt message goes)

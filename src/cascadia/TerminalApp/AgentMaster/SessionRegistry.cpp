@@ -560,8 +560,9 @@ namespace Agentmaster
             // The creation stamp says best how new a session is (a new tab the user just opened); a record from before the stamp
             // falls back to its newest activity, so an old but busy session still ranks above a forgotten one. (std::max)
             // parenthesized: windows.h's max macro.
-            const int64_t newest = s.createdUnixMs > 0 ? s.createdUnixMs : (std::max)(s.lastActivityUnixMs, s.convLastActivityUnixMs);
-            out.push_back(SessionTitleSample{ s.id, s.title, s.workingDir, s.inferredWorkingDir, s.live, newest });
+            const int64_t active = (std::max)(s.lastActivityUnixMs, s.convLastActivityUnixMs);
+            const int64_t newest = s.createdUnixMs > 0 ? s.createdUnixMs : active;
+            out.push_back(SessionTitleSample{ s.id, s.title, s.workingDir, s.inferredWorkingDir, s.live, newest, active });
         }
         return out;
     }

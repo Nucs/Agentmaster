@@ -246,6 +246,10 @@
          what it does with a message, /note's reading, the composed note, the texts, the PC-change and expiry verdicts
          (header-only, pure). -->
     <ClInclude Include="AgentMaster\MessagingNote.h" />
+    <!-- Agentmaster (MESSAGING.md section 21.63, AI_TITLES.md section 12): /retitle in a session's topic - AI writes the session a
+         new title from its conversation: the command word, its two reactions and its texts (header-only, pure; the naming itself
+         is AiSessionTitle.h + SessionTitler). -->
+    <ClInclude Include="AgentMaster\MessagingRetitle.h" />
     <!-- Agentmaster (MESSAGING.md section 21.43, VOICE.md): VOICE NOTES - the session vocabulary and the dictionary pass
          (VoiceVocabulary.h, pure), the voice worker protocol (VoiceProtocol.h, pure), the transcriber seam (VoiceBridge.h),
          the worker process, the endpoint client, the spell checker word test, the correction layer (VoiceCorrect.h: its

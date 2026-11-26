@@ -4249,7 +4249,11 @@ namespace Agentmaster::Msg
         L"note",
         // §21.56: /btw <question> — a side question answered in the topic (MessagingBtw.h; the service takes it before this list is
         // read, so these entries matter where a message is classified without it: the 🔎 Search topic refuses them as a session's).
-        L"btw", L"btw_clear", L"clear_btw"
+        L"btw", L"btw_clear", L"clear_btw",
+        // §21.63: /retitle [wish] — AI writes the session a new title from its conversation (kRetitleCommand, MessagingRetitle.h;
+        // AI_TITLES.md §12). Listed here, the main view and the Search topic refuse it as a session's command, and a new thread
+        // refuses it too (_holdForNewThread). Claude Code 2.1.322 has no /retitle, so the name hides nothing of Claude Code's.
+        L"retitle"
     };
 
     // Claude Code commands that leave NO record in the session (§7.2, provisional until P0-19): run at

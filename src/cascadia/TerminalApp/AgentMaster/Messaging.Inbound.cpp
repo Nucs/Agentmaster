@@ -18,6 +18,7 @@
 #include <chrono>
 #include <tuple> // the /idle list's (id, title, color square) rows (§21.13)
 
+#include "AiSessionTitle.h" // §21.63: NormalizeAiRetitleWish, AiTitlesSameName (/retitle's wish and its kept answer)
 #include "ApiErrorRewind.h" // HOOKS.md "Interrupted turns": PlanInterruptRewindForSession, AssessForkContinuation, AssessRestartContinuation (the restart and fork questions)
 #include "ClaudeSpawn.h" // LogNav, ShortId, ResolveClaudeTranscriptPath, NewSessionId, LogSwallowedException, ClaudeConversationExists
 #include "FleetDb.h" // PersistFleetNowDurable — /sendnow's and /steer's Sent mark is on the disk before the words are typed (Rule #4)
@@ -1562,6 +1563,13 @@ namespace Agentmaster::Msg
         {
             // §21.59: /note shows the session's note, /note <text> writes it, /note + <text> adds a line, /note - removes it.
             _runNoteCommand(sessionId, cmd.args, msgId, threadId);
+            return;
+        }
+        if (name == kRetitleCommand)
+        {
+            // §21.63: AI writes the session a new title from its conversation (the words after it: the user's wish); the answer
+            // comes later, from the titler's worker. _retitleFromTopic logs its own outcome.
+            _retitleFromTopic(sessionId, cmd.args, msgId, threadId);
             return;
         }
         if (name == L"status" || name == L"card")
@@ -5649,6 +5657,10 @@ namespace Agentmaster::Msg
         // at the bind as the new topic's own /newsession and opened a SECOND session in the same folder.
         const RemoteCommand command = ParseRemoteCommand(text);
         const bool newSessionCommand = command.kind == RemoteKind::AgentmasterCommand && command.name == L"newsession";
+        // §21.63: /retitle names a session from its CONVERSATION (the user's rule: "only on a thread and not a new thread"): refused
+        // in a new thread, and never held for the session — replayed at the bind, it would rename a session that has not said a
+        // word yet. A thread that became a topic meanwhile runs it as that topic's (below).
+        const bool retitleCommand = command.kind == RemoteKind::AgentmasterCommand && command.name == kRetitleCommand;
         // A thread whose pick is launching, or whose bind is handing its messages over: the message waits for that session too.
         {
             bool bound = false;
@@ -5666,7 +5678,7 @@ namespace Agentmaster::Msg
                     {
                         bound = true;
                         full = b.held.size() >= kNewThreadHeldMax;
-                        if (!full && !newSessionCommand) // §21.48: /newsession is answered below, never handed to the session
+                        if (!full && !newSessionCommand && !retitleCommand) // §21.48 / §21.63: answered below, never handed to the session
                         {
                             b.held.push_back(msg);
                             _stateDirty = true; // §21.25: the binds are persisted
@@ -5694,6 +5706,12 @@ namespace Agentmaster::Msg
                     // (a new session in the same folder).
                     _reply(threadId, L"A new session is already starting in this thread \x2014 it is up in a moment. Then /newsession here opens another one in its folder.", false, json::Value{}, msgId);
                     LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /newsession -> already launching");
+                }
+                else if (retitleCommand)
+                {
+                    // §21.63: the session is coming up but has no conversation yet; once it is up, /retitle in its topic works.
+                    _reply(threadId, RetitleNewThreadHtml(true), false, json::Value{}, msgId);
+                    LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /retitle -> refused:starting");
                 }
                 else if (full)
                 {
@@ -5732,6 +5750,15 @@ namespace Agentmaster::Msg
             }
             LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /newsession");
             _newSessionInThread(threadId, command.args, msgId, true);
+            return;
+        }
+        if (retitleCommand)
+        {
+            // §21.63: a thread no session owns has no conversation to name. Refused here, before the wizard reads the message: it
+            // is no choice and no words for the session. A thread the bot never saw gets no wizard record from it either — its
+            // first real message starts the wizard as before.
+            _reply(threadId, RetitleNewThreadHtml(false), false, json::Value{}, msgId);
+            LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /retitle -> refused:new-thread");
             return;
         }
         // §21.25: the thread's WIZARD reads the message first (ApplyNewThreadText) — a lone folder path at every step, a model id
@@ -7544,6 +7571,90 @@ namespace Agentmaster::Msg
         _sendText(threadId, html, !sound, SendPriority::Final, L"", std::move(markup), nullptr, replyTo);
     }
 
+    void MessagingService::_retitleFromTopic(const std::wstring& sessionId, const std::wstring& args, int64_t messageId, int64_t threadId)
+    {
+        const auto nav = [&](const std::wstring& outcome) { LogNav(L"remote telegram /retitle " + ShortId(sessionId) + L" -> " + outcome); };
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s)
+        {
+            _reply(threadId, L"Unknown session.", false, json::Value{}, messageId);
+            nav(L"refused:unknown");
+            return;
+        }
+        if (s->kind != AgentKind::Claude)
+        {
+            // Refused here, not by the worker: it is a registry fact, and the user hears it at once rather than behind the queue.
+            _reply(threadId, RetitleNotClaudeHtml(), false, json::Value{}, messageId);
+            nav(L"refused:not-claude");
+            return;
+        }
+        const std::wstring wish = AiTitle::NormalizeAiRetitleWish(args);
+        // ✍ BEFORE the job exists. A message's reactions share one outbox key ("react:<id>"), and a newer one replaces a queued
+        // one, so the LAST call wins: set after the queue took the job, a job that fails within milliseconds (no conversation yet)
+        // could take its reaction off first and leave this ✍ behind for good. A refusal below takes it off again.
+        _react(messageId, kRetitleWorkingReaction);
+        // The answer comes on the titler's worker thread. The service is held WEAKLY: an app quit may end it while the model
+        // writes, and a callback that kept it alive would answer into a service already stopped.
+        const AiRetitleStart start = RequestAiRetitle(sessionId, wish, [self = weak_from_this(), sessionId, messageId, threadId](const AiRetitleOutcome& outcome) {
+            if (const auto me = self.lock())
+            {
+                me->_retitleAnswered(sessionId, messageId, threadId, outcome);
+            }
+        });
+        if (start != AiRetitleStart::Queued)
+        {
+            _react(messageId, L""); // no job: nothing is being written
+        }
+        switch (start)
+        {
+        case AiRetitleStart::Queued:
+            nav(wish.empty() ? std::wstring{ L"queued" } : L"queued with a wish (" + std::to_wstring(wish.size()) + L" chars)");
+            return;
+        case AiRetitleStart::AlreadyRunning:
+            _reply(threadId, RetitleBusyHtml(), false, json::Value{}, messageId);
+            nav(L"refused:already-running");
+            return;
+        case AiRetitleStart::QueueFull:
+            _reply(threadId, RetitleNotTakenHtml(true), false, json::Value{}, messageId);
+            nav(L"refused:queue-full");
+            return;
+        case AiRetitleStart::Unavailable:
+        default:
+            _reply(threadId, RetitleNotTakenHtml(false), false, json::Value{}, messageId);
+            nav(L"refused:unavailable");
+            return;
+        }
+    }
+
+    void MessagingService::_retitleAnswered(const std::wstring& sessionId, int64_t messageId, int64_t threadId, const AiRetitleOutcome& outcome) noexcept
+    {
+        try
+        {
+            if (outcome.renamed)
+            {
+                // No reply: the topic's change line ("“🟦 old” changed the title to “🟦 new”", §21.29) follows the registry's new
+                // title within a tick or two, as it does for /rename — one answer per rename. 👌 closes the command.
+                _react(messageId, kRetitleDoneReaction);
+                _log(L"[msg] " + ShortId(sessionId) + L" retitled from topic (message " + std::to_wstring(messageId) + L"): \x201C" + outcome.from + L"\x201D -> \x201C" +
+                     outcome.to + L"\x201D in " + std::to_wstring(outcome.tookMs) + L" ms");
+                LogNav(L"remote telegram /retitle " + ShortId(sessionId) + L" -> renamed");
+                return;
+            }
+            _react(messageId, L""); // the ✍ comes off: nothing is being written any more
+            // The AI's refused answer is shown unless it only repeats the title the tab has (the why says that already).
+            const bool showAnswer = !outcome.to.empty() && !AiTitle::AiTitlesSameName(outcome.to, outcome.from);
+            _reply(threadId, RetitleKeptHtml(outcome.why, showAnswer ? std::wstring_view{ outcome.to } : std::wstring_view{}), false, json::Value{}, messageId);
+            _log(L"[msg] " + ShortId(sessionId) + L" retitle from topic (message " + std::to_wstring(messageId) + L") kept the title: " + outcome.why);
+            LogNav(L"remote telegram /retitle " + ShortId(sessionId) + L" -> kept");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the topic hears nothing more about this /retitle (a rename, when there was one, stands); the log
+            // says why.
+            LogSwallowedException(L"MessagingService::_retitleAnswered");
+        }
+    }
+
     void MessagingService::_sendHelp(int64_t threadId, bool searchTopic)
     {
         std::wstring html;
@@ -7574,7 +7685,10 @@ namespace Agentmaster::Msg
                    L"/enter \x2014 press Enter at the PC: the prompt waiting in the session's input box is submitted (nothing is pressed into a menu, a dialog or an empty box)\n"
                    // §21.57: the ticket under a waiting message, and the two reply gestures.
                    L"A message that has to wait gets a ticket under it (its number, why it waits): \x26A1 Steer sends it now, \U0001F5D1 Delete takes it out (\x21A9 Undo for 2 minutes), \x23EB Move Up, \U0001F517 Merge \x2191 joins it to the one above (after a preview). Reply \x274C to a waiting message (or voice note) to remove it, \x2795 to any earlier message to queue it again; deleting your message drops it before it is sent; an edit changes it\n"
-                   L"/queue \x00B7 /sendnow \x00B7 /steer &lt;text&gt; \x00B7 /unqueue n\n/runner auto|paused\n/pin \x00B7 /unpin \x2014 never idle\n/wake \x00B7 /moveidle \x00B7 /markunread\n/rename &lt;title&gt;\n/favorite \x00B7 /tags \x00B7 /tag x \x00B7 /untag x\n"
+                   L"/queue \x00B7 /sendnow \x00B7 /steer &lt;text&gt; \x00B7 /unqueue n\n/runner auto|paused\n/pin \x00B7 /unpin \x2014 never idle\n/wake \x00B7 /moveidle \x00B7 /markunread\n/rename &lt;title&gt;\n"
+                   // §21.63: the AI's new title from the conversation (never the one it has, never a default one); words steer it.
+                   L"/retitle [wish] \x2014 AI writes the session a new title from its conversation, never the one it has (<code>/retitle shorter</code>: words after it steer the title)\n"
+                   L"/favorite \x00B7 /tags \x00B7 /tag x \x00B7 /untag x\n"
                    // §21.59: the session's note - the card shows it under its title, and its 🗒️ Note ▸ page (in ⚙️ Session) edits it.
                    L"/note \x2014 the session's note \x00B7 /note &lt;text&gt; writes it \x00B7 /note + &lt;text&gt; adds a line \x00B7 /note - removes it (the card shows it under its title; \x2699\xFE0F Session \x2192 \U0001F5D2\xFE0F Note \x25B8 edits it too)\n"
                    L"/sessionid \x00B7 /path \x00B7 /gitbranch \x00B7 /draft\n/summary \x00B7 /transcript [level] \x00B7 /screen \x00B7 /screenimage\n"

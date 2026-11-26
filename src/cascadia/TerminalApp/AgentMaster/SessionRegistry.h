@@ -150,6 +150,10 @@ namespace Agentmaster
         // How new the session is: its creation stamp (createdUnixMs) when it has one, else its newest activity —
         // max(lastActivityUnixMs, convLastActivityUnixMs). 0 = unknown (sorted after every stamped session).
         int64_t newestUnixMs{ 0 };
+        // How recently the user was ACTIVE in it: max(lastActivityUnixMs, convLastActivityUnixMs), whatever its creation stamp
+        // (0 = no recorded activity). /retitle's "latest active" lists (AI_TITLES.md §12) order by it; the first-prompt naming
+        // keeps ordering by newestUnixMs.
+        int64_t lastActivityUnixMs{ 0 };
     };
 
     class SessionRegistry
@@ -266,11 +270,12 @@ namespace Agentmaster
         //   throws  — std::bad_alloc on allocation failure only.
         std::vector<SessionPlaceSample> PlaceSamples() const;
 
-        // Agentmaster (AI_TITLES.md): every session's name, folders, openness and newness (SessionTitleSample) — live and
-        // archived records alike, in insertion order. For the AI title of a new session (SessionTitler.cpp), which lists the
-        // titles of its folder's open tabs and tops them up with closed sessions of that folder: it copies four strings and two
-        // scalars per record, where Snapshot() copied every record with its queue and its transcript texts. Called once per
-        // NAMED session (at its first real prompt), never periodically.
+        // Agentmaster (AI_TITLES.md): every session's name, folders, openness, newness and last activity (SessionTitleSample) —
+        // live and archived records alike, in insertion order. For the AI title of a new session (SessionTitler.cpp), which lists
+        // the titles of its folder's open tabs and tops them up with closed sessions of that folder, and for /retitle (AI_TITLES.md
+        // §12), which lists the folder's tabs and the latest active open tabs: it copies four strings and three scalars per
+        // record, where Snapshot() copied every record with its queue and its transcript texts. Called once per NAMED session (at
+        // its first real prompt) and once per /retitle, never periodically.
         //   returns — one sample per record; empty when the registry is empty.
         //   throws  — std::bad_alloc on allocation failure only; the stored records are left intact.
         std::vector<SessionTitleSample> TitleSamples() const;

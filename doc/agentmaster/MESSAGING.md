@@ -9410,6 +9410,105 @@ Logs:
 
 **Check after the build:** flows/06 INT-12 phase 8, its Telegram bullet.
 
+### 21.63 /retitle — AI writes a running session a new title from its conversation (2026-11-26; NOT BUILT — the next build must purge: `SessionRegistry.h`'s `SessionTitleSample` gained a member)
+
+> The user's request (2026-11-26): "I want you to add a new Telegram command which is /retitle which can be sent only on a
+> thread and not a new thread, and it basically asks AI to change the title and explicitly also include in the prompt which is
+> the title right now, and we shouldn't really be using it or" — the message ended there. Their picks the same day, from a page
+> that showed each choice:
+> - **"Never the current title"**, with the note "and default titles (in retitle AND automated titling)": the model is told the
+>   title the tab has now and must answer another one, and a DEFAULT title (one Agentmaster gives a tab by itself) is never an
+>   answer — in /retitle and in the first-prompt AI titles alike (AI_TITLES.md §6a).
+> - What the model reads: **"am cli transcript on minimal level AND latest active 10 tabs of all kinds and 10 tabs of same
+>   workdir"** — the session's transcript at the Minimal level (the am-agentmaster-cli skill's `transcript --minimal`, which
+>   the app renders with its port, `TranscriptTurns`), the titles of the 10 latest active tabs of any folder, and those of 10
+>   tabs of the session's own folder.
+> - Words after the command: **"A wish for the model"** (`/retitle shorter`).
+
+**What the user sees.** `/retitle [wish]` in a session's topic:
+- the command gets ✍ at once (`kRetitleWorkingReaction`);
+- a few seconds later the tab, the Manager, the side panel and the topic carry the new title, and the topic posts its usual
+  change line (`"🟦 old" changed the title to "🟦 new"`, §21.29) — the answer, as for `/rename`: nothing else is posted. The ✍
+  becomes 👌 (`kRetitleDoneReaction`);
+- a title the AI could not change: the ✍ comes off, and a reply quoting the command says why, with the AI's refused answer
+  when there was one ("✍️ **Title kept:** the model answered the title it already has." · "… a default title." · "… the
+  session has no conversation yet." · "… it was renamed while the model named it." · "… the model did not answer within 2
+  min."), then "Send /retitle again (words after it steer the title: `/retitle shorter`), or /rename <title> to choose it."
+  (`RetitleKeptHtml`).
+
+**Refused at once** (a reply quoting the command, no ✍ left): a Codex session (`RetitleNotClaudeHtml`); a `/retitle` of the
+same session still being written ("A new title for this session is being written already — it comes in a moment.",
+`RetitleBusyHtml`); a full naming queue or no titler (`RetitleNotTakenHtml`).
+
+**Only in a session's thread, never in a new one** (the user's rule). `_holdForNewThread` refuses it before the wizard reads
+the message, and never holds it for the session (replayed at the bind it would rename a session that has not said a word):
+- a thread whose wizard still asks: "/retitle works in a session's topic: it asks AI for a new title from the session's
+  conversation. This thread has no session yet — rename the thread to choose its title yourself." A thread the bot never saw
+  gets no wizard record from it; its first real message starts the wizard as before;
+- a thread whose session is starting (its bind exists): "/retitle works once this thread's session is up — it is starting
+  now: …";
+- a thread that became a topic meanwhile runs it as that topic's;
+- the main view and the 🔎 Search topic refuse it as every session command: it is in `kAgentmasterCommands`, never in
+  `kSearchTopicFleetCommands` ("`/retitle` works in a session's topic. …").
+
+**What the model gets** (AI_TITLES.md §12 has the details):
+- the conversation: the session's Minimal transcript (its fork source's for a fork with no message of its own,
+  `ResolveClaudeDisplayTranscript`), within 80,000 characters: each turn cut to 8,000 (its start and its end), and past the
+  budget the FIRST turn and as many of the NEWEST turns as fit, with one "[... N turns left out here ...]" line
+  (`CutAiRetitleTranscript`);
+- the folder, the title the tab has now ("the new title must differ from it"), the default titles of its folders;
+- up to 10 titles of the folder's tabs (open first, then closed; latest active first) and up to 10 of the latest active OPEN
+  tabs of any folder (`SelectAiRetitleExamples`) — never a default title, never a title listed twice;
+- the wish, inside `<wish>` tags (one line, at most 300 characters, `NormalizeAiRetitleWish`).
+
+**Whatever the switches say.** The cog's two AI-title switches decide only the automatic naming at a new session's first
+prompt; `/retitle` is the user's explicit ask and always runs. The cog's **AI title model** (Sonnet 5.5 by default) is the model
+asked.
+
+**The call** (the titler's worker, one model call at a time behind any first-prompt naming; `RequestAiRetitle`,
+SessionTitler.cpp): a hidden `claude -p` in stream-json mode with the AI titles' clean recipe, the prompt on STANDARD INPUT (a
+transcript is far past the 32,767 characters a command line holds; `BuildAiRetitleArgs`, `BuildAiRetitleInputLine`), the
+answer its stream's result line (`ReadAiRetitleStreamLine`), 2 minutes at the most. The answer is cleaned (`SanitizeAiTitle`),
+judged (`JudgeAiRetitleAnswer`: never the title it has — case, blanks and `_` aside —, never a default title), numbered past a
+listed open tab's equal title (`DedupeAiTitle`), and written ONLY while the session still carries the title the model was
+shown: a rename the user made meanwhile always wins.
+
+**Where:**
+- `AgentMaster/MessagingRetitle.h` (pure): the command word, the two reactions, the texts.
+- `AgentMaster/Messaging.Inbound.cpp`: `_runSessionCommand`'s branch, `_retitleFromTopic` (the refusals, ✍, the request with
+  a callback that holds the service weakly), `_retitleAnswered` (👌, or the ✍ off and the reply; the titler's worker thread),
+  `_holdForNewThread`'s refusal, the topic's `/help` line.
+- `AgentMaster/Messaging.cpp`: the chat's `/` menu (`retitle`, "AI writes a new title from the conversation: /retitle [wish]").
+- `AgentMaster/MessagingModels.h`: `kAgentmasterCommands`.
+- The naming: `AiSessionTitle.h` and `SessionTitler.{h,cpp}` (AI_TITLES.md §12).
+
+**Logs:**
+- `[nav] remote telegram /retitle <sid8> -> queued` (`with a wish (N chars)`), `-> renamed`, `-> kept`, `-> refused:<why>`;
+  a new thread's `[nav] remote telegram new-thread <thread> /retitle -> refused:new-thread` / `refused:starting`;
+- hooks.log: `[ai-title] <sid8> retitle asked …`, then `[ai-title] <sid8> retitle "<old>" -> "<new>" (<model>, <ms> ms, N turns
+  (L left out), C characters of transcript, F folder and R recent example titles[, a wish])` or `[ai-title] <sid8> retitle
+  kept "<title>": <why>`; `[msg] <sid8> retitled from topic …` / `retitle from topic … kept the title: <why>`.
+
+**Tests** (`TestAiSessionTitle`, `tests_ai_title.cpp` sections 7–9): the default titles; both example lists (the order, the
+caps, the duplicates, the defaults); the transcript's budget (whole, the first and newest turns, the marker's count, a session
+heading with its turn, a long turn's start and end, surrogate pairs); the wish; both prompts; the arguments, the input line and
+the result line; the verdict; the Telegram texts; the command's reading in a topic and the Search topic; the titler's queue on a
+real registry (one job per session, the callback called once, a refusal never calls it, no registry = refused) through paths
+that end before any model call. Verified 2026-11-26 without a build: `cl /Zs` (`/W3 /WX`) of SessionTitler.cpp,
+SessionRegistry.cpp, Messaging.cpp and Messaging.Inbound.cpp, with two planted controls failing at their lines, and the m5
+harness run isolated: 15,552 checks, the 3 known `TestTaskbarBadge` failures only. The four precompiled-header units that
+include a changed header (AgentManagerContent.Settings.cpp, TerminalPage.AgentEngine.cpp, TerminalPage.AgentSessions.cpp,
+MessagingSearchBridge.cpp) were left for the build.
+
+**Check after the build** (dev; the bot):
+1. In a session's topic with a few turns, send `/retitle`: ✍, then within ~10 s the change line and 👌; the tab carries the new
+   title, different from the old one and from the folder's name (`[ai-title] … retitle "…" -> "…"` in hooks.log).
+2. `/retitle shorter`: the next title is shorter.
+3. Send `/retitle` twice quickly: the second answers "being written already".
+4. In a new thread (before its folder is picked) send `/retitle`: the refusal, and no folder picker comes from it.
+5. In a Codex session's topic: the Codex refusal. In the main view and in 🔎 Search: "works in a session's topic".
+6. Rename the tab at the PC right after `/retitle`: the PC's name stays ("Title kept: it was renamed while the model named it").
+
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 
 > The user's questions (2026-10-17, session 0b1f8635): "Lets discover how can we make forums/groups to: Can you make groups

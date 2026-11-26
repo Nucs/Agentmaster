@@ -5438,6 +5438,7 @@ namespace Agentmaster::Msg
                     // the user's /search-tab is listed in the form a tap sends; typed, /search-tab works the same.
                     { L"search_tab", L"jump to the \U0001F50E Search topic (from any topic)" },
                     { L"rename", L"rename the tab and the topic" },
+                    { L"retitle", L"AI writes a new title from the conversation: /retitle [wish]" }, // §21.63
                     { L"restartsession", L"restart the session (asks while running)" },
                     { L"deactivate", L"park the tab (asks while running)" },
                     { L"activate", L"start a parked tab's claude" },
