@@ -4205,6 +4205,47 @@ namespace winrt::TerminalApp::implementation
         // UI thread only (set and read by the window's tunneling key handler).
         uint16_t _transcriptKeyRepeatLatchVk{ 0 };
 
+        // --- the transcript's FULL SCREEN (TRANSCRIPT_OVERLAY.md §3n; the user's picks of 2026-11-26) ---
+        // The overlay's ⛶ view covers the whole MONITOR, "like fullscreen does": the overlay fills the page, and the page puts
+        // the WINDOW into Windows Terminal's own full screen (SetFullscreen — F11's) for as long as the transcript holds it,
+        // then restores it exactly as it was. The overlay reports its view through SetFullScreenHandler; these follow it.
+        //
+        // The overlay's hook: record what the transcript wants and queue ONE coalesced tick that makes the window follow
+        // (_ApplyTranscriptWindowFullscreen). Deferred, never applied in the caller's frame: the hook runs inside input
+        // handlers and inside Close — which a tab switch calls from the tab view's SelectionChanged — and SetFullscreen
+        // re-lays the tab row out and restyles the window. Rapid flips coalesce: the tick applies only the latest wish.
+        // Parameters: want — true while the transcript shows its full-screen view.
+        // Never throws (a failed enqueue is logged; the window then keeps its mode until the next flip).
+        void _SetTranscriptWindowFullscreen(bool want) noexcept;
+        // The tick: bring the window to the transcript's wish. Taking it — remember whether the window was ALREADY full
+        // screen (the user's F11: then it is left full screen afterwards) and the window's geometry just before (the record
+        // saves that one meanwhile, _CaptureWindowRecord), then SetFullscreen(true). Giving it back — SetFullscreen(false)
+        // only when the transcript made the window full screen and it still is. One [nav] line per real change of the window.
+        // Never throws (each step is contained and logged, Rule #18).
+        void _ApplyTranscriptWindowFullscreen() noexcept;
+        // Whether the window is full screen ONLY because the transcript holds it — the window record then saves the
+        // geometry from before (mode, size and place), so a quit or crash mid-read never brings the window back full
+        // screen or monitor-sized. False when the user had made it full screen first (that full screen is theirs, saved).
+        bool _TranscriptHoldsWindowFullscreen() const noexcept;
+        // The keys' seams into the overlay for TerminalPage.cpp's tunneling handler (which does not see the overlay's
+        // class): F11 (and any key bound to toggleFullscreen) flips the transcript's full screen and remembers it, like the
+        // ⛶ button; Esc steps back from full screen to the card (true when it did — the key is then used up).
+        // Never throw; no-ops while the overlay is closed (the toggle) / not full screen (the step back answers false).
+        void _ToggleTranscriptFullScreen() noexcept;
+        bool _LeaveTranscriptFullScreen() noexcept;
+        // The state behind them. UI thread only.
+        struct _TranscriptWindowFullscreenState
+        {
+            bool wanted{ false }; // the transcript shows its full-screen view now (the overlay's last report)
+            bool held{ false }; // the window follows that wish (applied by the tick)
+            bool windowWasFullscreen{ false }; // when the transcript took it, the window was already full screen (the user's F11): giving it back leaves it so
+            bool tickQueued{ false }; // one apply tick is queued (coalescing)
+            // The window's record geometry captured just before the transcript made it full screen (empty when it did not):
+            // what _CaptureWindowRecord saves while the transcript holds the window.
+            std::optional<::Agentmaster::WindowGeometry> geometryBefore;
+        };
+        _TranscriptWindowFullscreenState _transcriptWindowFullscreen;
+
         // --- Agentmaster SIDE PANEL (TerminalPage.AgentSidePanel.cpp) ---------------------------------
         // A window-chrome (NOT a terminal pane, NOT per-tab) fleet panel docked beside the tab content:
         // a searchable/sortable vertical list of the LIVE session cards (the Triage-Board integration —

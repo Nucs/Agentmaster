@@ -12,7 +12,8 @@ Assistant Only after a separator, with their row of twelve boxes (§3j, the elev
 (§3k) — not built; then the Diff tab after a second separator (§3l, the twelfth ask, same day) — not built.
 2026-11-19: the Diff tab's code wraps, no horizontal scroll bar (§3l, the thirteenth ask) — not built.
 2026-11-26: F4 shows the focused tab's transcript and F4 again closes it; the tab menu's item reads "Show Transcript
-(F4)" (§3m, the fourteenth ask) — not built.
+(F4)" (§3m, the fourteenth ask) — not built. Same day: the ⛶ full-screen button, the whole monitor like F11 (§3n, the
+fifteenth ask) — not built.
 
 ## 1. The ask (verbatim)
 
@@ -106,6 +107,21 @@ And the fourteenth (2026-11-26):
 > Set F4 as default to opening the transcript of current claude tab we are focused on. (same as right click menu context
 > on tab and Show Transcript)
 
+And the fifteenth (2026-11-26, the same session):
+
+> Add full screen button to transcript page (UI) which opens the page ontop of entire current screen its already at, like
+> fullscreen does.
+
+The user's picks, from one round of mockups (four questions, each option a drawn page):
+
+- **Covers:** "Whole monitor, like F11" — the window enters Windows Terminal's own full screen on the monitor it is on
+  and the transcript fills it edge to edge; leaving or closing restores the window exactly as it was.
+- **Remembered:** "Remembered, like ↵ Wrap" — in settings.json for every window, so every later open opens full screen
+  until the user goes back to the card. With it: *"And F4 also closes when page gets the F4 event"* (it does: §3m).
+- **Esc:** "Esc steps back" — the first Esc returns to the card, the next one closes; F11 toggles full screen while the
+  transcript is open; F4 closes from either.
+- **The button:** "Right before ✕" — ↵ Wrap · Copy · Refresh · ⛶ · ✕, where a window keeps its maximize button.
+
 ## 2. Where it opens
 
 Every entry opens the overlay over **whatever is on screen** (a terminal tab, the Agent Manager page, the
@@ -131,7 +147,7 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
   page (all of Root's rows). The size comes from a 3×3 star grid (1:8:1 rows, 5:90:5 columns) — no size
   code, it follows every resize through layout. (60% wide at first, then 85%, then 90% — the follow-ups.)
 - **Header**: reading-mode icon · "Transcript" · the session line (title · short id · "Codex") · then, at
-  the top-right, **↵ Wrap** (§3c) · Copy · Refresh · Close (✕).
+  the top-right, **↵ Wrap** (§3c) · Copy · Refresh · **⛶ Full screen** (§3n) · Close (✕).
 - **Tabs**, one per level in the Copy menu's order — **Default · Max · Full · Compact · Minimal** — then a
   hairline separator and the three **box tabs — Custom · User Only · Assistant Only** (§3j), then a second separator
   and the **Diff** tab (§3l) — the current one
@@ -145,8 +161,8 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
   Max, wrapping onto a second line on a narrow window.
 - **Body**: one scroll view per tab (each keeps its own scroll position; switching back is instant), with the
   **↑ / ↓ jump buttons** stacked in its bottom-right corner (§3k).
-- **Keyboard**: Esc closes, and so does F4, the key that opens it (§3m); 1–9 pick a tab by position; PageUp / PageDown /
-  Home / End / arrows scroll;
+- **Keyboard**: Esc closes — in full screen it first steps back to the card (§3n) — and so does F4, the key that opens it
+  (§3m); F11 toggles full screen (§3n); 1–9 pick a tab by position; PageUp / PageDown / Home / End / arrows scroll;
   Tab cycles inside the card (through the boxes and the fold rows too — Enter / Space opens a fold, Space
   ticks a box — and the Session chain links, §3d); the app's
   tab-switching chords (Ctrl+Tab, …) still work — and close it.
@@ -697,6 +713,46 @@ The fourteenth ask (§1): a key for the tab menu's Show Transcript. F4, after F2
   (agentShowSessionTranscript)`; a failure is an `[exc]` line (`_HandleAgentShowSessionTranscript`). The reason names
   the action, not the key: the user may rebind it or run it from the palette.
 
+### 3n. Full screen — the whole monitor, like F11
+
+The fifteenth ask (§1, with the user's four picks): a button that puts the transcript over the entire screen the window
+is on, "like fullscreen does".
+
+- **The button**: **⛶** right before ✕ (Segoe Fluent's FullScreen, `\xE740`; tip "Full screen (F11): …"); while full
+  screen it is **BackToWindow** (`\xE73F`, "Leave full screen (F11): …") and ✕'s tip says that Esc steps back first. An
+  icon button like Copy / Refresh: its state is its glyph, not a tinted face (`AgentTranscriptOverlay::_UpdateFullScreenButton`).
+- **The view** (`_ApplyFullScreenLayout`): the card spans every cell of the host's 3×3 grid instead of the middle one —
+  square corners, no border — so it covers the backdrop (in full screen there is no "outside" to click). Layout alone: the
+  window's own switch to full screen a tick later, and every resize, re-lay it out.
+- **The window** (`TerminalPage::_SetTranscriptWindowFullscreen` → `_ApplyTranscriptWindowFullscreen`): the overlay
+  reports every change of its view (`SetFullScreenHandler`, calls in pairs), and the page makes the window follow in ONE
+  coalesced dispatcher tick — never in the caller's frame, which can be an input handler or `Close` from a tab switch's
+  `SelectionChanged`. Taking it: the window's record geometry is captured first, then `SetFullscreen(true)` — F11's own
+  path, which hides the tab row and has the window take its monitor. Giving it back: `SetFullscreen(false)` (the window
+  returns exactly as it was, windowed or maximized), only when the transcript made it full screen. A window the user had
+  made full screen first (F11) is left full screen afterwards.
+- **The window record** (PERSISTENCE.md): while the transcript holds the window, `_CaptureWindowRecord` saves the geometry
+  captured before (`_TranscriptHoldsWindowFullscreen`), so an autosave, a quit or a crash mid-read never brings the window
+  back full screen or at the monitor's size.
+- **Remembered, like ↵ Wrap**: `AppSettings::transcriptOverlayFullScreen` (default false), a freshest-disk RMW by the
+  overlay (`_RememberFullScreen`; both cog-Save preserve blocks keep it), read on every FRESH open (`Show` with the
+  overlay closed — a retarget or a level switch keeps the view it has), before the host shows, so the card never flashes
+  at 90% × 80% first. **Only the ⛶ button and F11 write it**: Esc's step back, a close (✕, F4, a tab switch, the Agent
+  Manager page) and a failed open leave the choice as it was — with it on, every open (F4, a menu, any window) takes the
+  monitor until the button or F11 turns it off.
+- **Keys** (both Esc paths — the card's `KeyDown` and the page's tunneling `_ManagerPaneNavPreviewKeyDown` — keep one
+  order): an open (i) guide closes first; then, in full screen, Esc steps back to the card (`LeaveFullScreen`; the window
+  is given back); then Esc closes. **F11** — Windows Terminal's `toggleFullscreen`, F11 and alt+enter by default — flips
+  the transcript's full screen while it is open (`_ToggleTranscriptFullScreen`), taken in the tunneling handler and never
+  dispatched (the action's own handler would make the window full screen behind a 90% × 80% card); a held key's repeats
+  are swallowed. With the transcript closed the key keeps its own meaning. **F4** closes from either view (§3m), and
+  every close gives the window back.
+- **Logs**: `[nav] transcript-fullscreen <sid8> on (button, remembered)` / `on (remembered)` (a fresh open) / `off (esc)`
+  / `off (close)` / `on (toggleFullscreen, remembered)`; the page's `[nav] transcript-fullscreen window full screen`,
+  `… window restored` and `… window was already full screen (left as it is)`. Failures are `[exc]` lines
+  (`AgentTranscriptOverlay full screen layout` / `… full screen handler` / `… full screen button` / `… remembered full
+  screen` / `… remember full screen`, `_SetTranscriptWindowFullscreen`, `_ApplyTranscriptWindowFullscreen[ geometry]`).
+
 ## 4. Rendering
 
 1. **Off the UI thread** (`AgentTranscriptOverlay::_LoadLevelAsync`, holding only a weak reference): the
@@ -755,12 +811,16 @@ renders to 345 KB / 3.7 k lines at Default and 1.5 MB / 22.6 k lines / 619 code 
 | Trigger | Where |
 |---|---|
 | Click on the backdrop (outside the card) | the backdrop's `PointerPressed` (a sibling of the card, so presses inside never reach it); the close is deferred one tick (no tree mutation inside a pointer handler) |
-| Esc | the card's `KeyDown`, AND page-wide in `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) — an Esc must never fall through to a terminal behind the overlay, where it would interrupt claude's turn. An open command palette / suggestions box keeps its own Esc. An open level guide (§3f) closes first, on either path; the next Esc closes the overlay |
+| Esc | the card's `KeyDown`, AND page-wide in `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) — an Esc must never fall through to a terminal behind the overlay, where it would interrupt claude's turn. An open command palette / suggestions box keeps its own Esc. An open level guide (§3f) closes first, on either path; in full screen (§3n) Esc then steps back to the card (not a close); the next Esc closes the overlay |
 | ✕ | the header button |
 | F4 (the key that opens it, `agentShowSessionTranscript`, §3m) | `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) dispatches the action while the view is open → `_HandleAgentShowSessionTranscript` → `_CloseTranscriptOverlay`; on the key-down (F4 makes no character); a held key's repeats are swallowed on both sides of the toggle |
 | Any tab switch, close successor, Agent Manager page shown / left | `_ApplyAgentTabSelection` → `_CloseTranscriptOverlay` |
 | Tab move (moveTab action, Move to start/end, a drag's commit) | `_TryMoveTab` — explicit, because moving the already-selected tab raises no SelectionChanged |
 | Tab drag starts | `_TabReorderActivate`; a tab leaving the window: `_sendDraggedTabToWindow` |
+
+**Full screen** (§3n): every close — any row above — also gives the window back from the transcript's full screen (one
+dispatcher tick later, the page's `_ApplyTranscriptWindowFullscreen`), and lays the hidden card out as the card again;
+in full screen there is no backdrop left to click.
 
 **Focus**: while open the card refuses a focus move to anything else under the page's Root
 (`LosingFocus` → `TryCancel`) — a Manager refresh re-focusing a card or a terminal grabbing focus would
@@ -777,6 +837,10 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   `[nav] transcript-close <sid8> (<reason>)` — reasons
   `esc`, `click outside`, `close button`, `tab switch`, `agent manager page`, `tab move`, `tab drag`,
   `tab moved to another window`, `agentShowSessionTranscript` (F4 again, §3m).
+- `[nav] transcript-fullscreen <sid8> on|off (<why>[, remembered])` — `button`, `toggleFullscreen` (F11), `esc`,
+  `close`, `remembered` (a fresh open), `failed open`; `, remembered` when the choice was written to settings.json — and
+  the page's `[nav] transcript-fullscreen window full screen` / `window restored` / `window was already full screen (left
+  as it is)` (§3n).
 - `[transcript] <sid8> show <name>: chars=N blocks=M rendered in Xms` — a box tab's name followed by
   ` boxes=<its ticked names, or none>`; the Diff tab's line carries its status words before "rendered":
   ` (23 turns · 9 with changes · 14 files · +412 −87)` — (+ `(capped)` /
@@ -842,6 +906,15 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   is open and the held-key latch in `TerminalPage.cpp` (`_ManagerPaneNavPreviewKeyDown`) + `TerminalPage.h`
   (`_transcriptKeyRepeatLatchVk`); the tab menu's label `kShowTranscriptTabMenuLabel` (`AgentCopyActions.h`, used by
   `Tab.cpp`); the e2e suite's two forms of the label (`e2e/suites/test_tab_menu.py`).
+- Full screen (§3n): the button, the view, the remembered state and the keys' seams in `AgentTranscriptOverlay.{h,cpp}`
+  (`ToggleFullScreen`, `LeaveFullScreen`, `SetFullScreenHandler`, `_SetFullScreen`, `_ApplyFullScreenLayout`,
+  `_UpdateFullScreenButton`, `_RememberedFullScreen` / `_RememberFullScreen`); the window's follow and the keys' page side in
+  `TerminalPage.AgentTranscript.cpp` (`_SetTranscriptWindowFullscreen`, `_ApplyTranscriptWindowFullscreen`,
+  `_TranscriptHoldsWindowFullscreen`, `_ToggleTranscriptFullScreen`, `_LeaveTranscriptFullScreen`) + `TerminalPage.h`
+  (`_transcriptWindowFullscreen`); Esc and F11 in `TerminalPage.cpp` (`_ManagerPaneNavPreviewKeyDown`); the record's
+  geometry in `TerminalPage.AgentWindowRecord.cpp`; the setting `AppSettings::transcriptOverlayFullScreen`
+  (`SessionModels.h`, `Persistence.cpp`, the two cog-Save preserve blocks, `tests/tests_persistence.cpp`'s round trip and
+  default).
 - `src/cascadia/TerminalApp/AgentMaster/ClaudeSpawn.{h,cpp}` — `ResolveClaudeDisplayTranscript` +
   `ForkSourceTranscriptNote` (§3e), shared with the copy actions (`AgentTabOverlay.Actions.cpp`,
   `AgentTabOverlay.Internal.h`), the Manager's Summary pane (`AgentManagerContent.AutoTesting.cpp`) and the
@@ -948,6 +1021,16 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   another key still reads F4 there (the command palette shows the real binding).
 - With keyboard focus inside the open (i) level guide (§3f, a flyout in its own popup), F4 may not reach the window's
   tunneling handler (not checked): Esc closes the guide, then F4 closes the view.
+- Full screen (§3n) is REMEMBERED: once turned on, every transcript opened afterwards — F4, any menu, any window — takes
+  the whole monitor until the ⛶ button or F11 turns it off; Esc's step back is for that one view only (the user's picks).
+- While the transcript is open, F11 (and alt+enter, the same action) is the transcript's: it cannot leave or enter the
+  WINDOW's own full screen alone — close the transcript first. A window already full screen by F11 stays so when the
+  transcript leaves full screen.
+- In full screen the tab row is hidden (Windows Terminal's full screen); Ctrl+Tab and the other tab chords still switch
+  tabs, and a switch closes the transcript and gives the window back.
+- Windows Terminal's OWN window-layout save (`PersistState`, used only with `firstWindowPreference:
+  persistedWindowLayout`, which Agentmaster's DefaultProfile mode does not use) still records a full screen the
+  transcript held at a quit; Agentmaster's window record does not (PERSISTENCE.md).
 
 ## 9. Verification checklist (nothing here has been built)
 
@@ -1075,3 +1158,20 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
     - The tab menu of a session tab reads "Show Transcript (F4)"; a shell tab's has no such item; the command palette
       lists "Show session transcript" with F4; Settings ▸ Actions shows it and lets it be rebound — rebound to another
       key, that key toggles the view and F4 no longer does.
+20. Full screen (§3n) — the first build after it is a PURGED one (`SessionModels.h`, `TerminalPage.h`). No e2e flow yet.
+    - The header reads ↵ · Copy · Refresh · ⛶ · ✕, the ⛶ as tall as its neighbors; hover → "Full screen (F11): …".
+    - A windowed window on a second monitor: ⛶ → the transcript fills THAT monitor edge to edge (no title bar, tab row or
+      taskbar, square corners); the glyph is BackToWindow, its tip "Leave full screen". Click it → the card, and the window
+      back at its place and size. Same from a maximized window (comes back maximized).
+    - Full screen, Esc → the card (window restored); Esc → closed. Full screen, F4 → closed and the window restored; F4
+      again → opens FULL SCREEN (remembered). Turn it off with ⛶ → close → F4 → the card. Another window's next open
+      follows the last choice; a cog Save in between keeps it (`transcriptOverlayFullScreen` in settings.json).
+    - F11 while the transcript is open toggles its full screen (hold F11: no blinking); alt+enter too. With the transcript
+      closed F11 is the window's own again.
+    - Press F11 first (the window full screen), open the transcript, ⛶ on and off → the window stays full screen.
+    - Full screen, Ctrl+Tab → the next tab, the transcript closed, the window restored with its tab row.
+    - Full screen, wait 2 s (going full screen resizes the window, which schedules a record save) → `windows\<id>.json`
+      keeps the launchMode, size and place it had before. Quit while full screen, restart → the window comes back windowed
+      at its old size.
+    - The (i) guide open in full screen: Esc → the guide closes; Esc → the card; Esc → closed.
+    - hooks.log: the `[nav] transcript-fullscreen …` lines of §6.

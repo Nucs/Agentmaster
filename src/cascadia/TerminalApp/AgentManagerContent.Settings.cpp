@@ -5392,6 +5392,7 @@ namespace winrt::TerminalApp::implementation
             _appSettings.tabColorPickerAdvancedOpen = disk.tabColorPickerAdvancedOpen; // ditto for the picker's More/Less "advanced" inputs
             _appSettings.transcriptOverlayLevel = disk.transcriptOverlayLevel; // the transcript overlay's last-picked level, written by the overlay's own RMW
             _appSettings.transcriptOverlayWrapLines = disk.transcriptOverlayWrapLines; // the transcript overlay's ↵ line-wrap toggle, written by the overlay's own RMW
+            _appSettings.transcriptOverlayFullScreen = disk.transcriptOverlayFullScreen; // the transcript overlay's ⛶ full-screen toggle, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3n)
             // The transcript overlay's three box tabs' ticked boxes (TRANSCRIPT_OVERLAY.md §3j), written by the overlay's own RMW on every click.
             _appSettings.transcriptOverlayCustomBoxes = disk.transcriptOverlayCustomBoxes;
             _appSettings.transcriptOverlayUserOnlyBoxes = disk.transcriptOverlayUserOnlyBoxes;

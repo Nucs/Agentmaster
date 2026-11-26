@@ -52,6 +52,14 @@ namespace winrt::TerminalApp::implementation
                 page->_FocusCurrentTab(true);
             }
         });
+        // TRANSCRIPT_OVERLAY.md §3n: the overlay's full-screen view takes the whole MONITOR — the window follows it into
+        // Windows Terminal's own full screen and back. Weak, like the closed handler; the page applies it a tick later.
+        overlay->SetFullScreenHandler([weak = get_weak()](bool on) {
+            if (const auto page = weak.get())
+            {
+                page->_SetTranscriptWindowFullscreen(on); // noexcept
+            }
+        });
         _transcriptOverlay = overlay;
     }
 
@@ -158,6 +166,111 @@ namespace winrt::TerminalApp::implementation
         // The overlay owns the guide and its open state; DismissLevelGuide is noexcept and answers false
         // when the overlay is closed or no guide is open.
         return _transcriptOverlay && _transcriptOverlay->DismissLevelGuide();
+    }
+
+    // ===== the transcript's full screen (TRANSCRIPT_OVERLAY.md §3n) =========================================
+
+    void TerminalPage::_ToggleTranscriptFullScreen() noexcept
+    {
+        // The overlay checks that it is open (ToggleFullScreen is noexcept); the reason names the ACTION, since the key may be
+        // rebound (F11 and alt+enter by default).
+        if (_transcriptOverlay)
+        {
+            _transcriptOverlay->ToggleFullScreen(L"toggleFullscreen");
+        }
+    }
+
+    bool TerminalPage::_LeaveTranscriptFullScreen() noexcept
+    {
+        // noexcept; false when the overlay is closed or shows the card, so the caller's Esc closes it instead.
+        return _transcriptOverlay && _transcriptOverlay->LeaveFullScreen(L"esc");
+    }
+
+    void TerminalPage::_SetTranscriptWindowFullscreen(bool want) noexcept
+    {
+        auto& state = _transcriptWindowFullscreen;
+        state.wanted = want; // the latest wish wins: the tick reads it when it runs, never a value captured now
+        if (state.tickQueued)
+        {
+            return; // a tick is already on its way and will apply this wish too (coalescing rapid flips)
+        }
+        try
+        {
+            // Normal priority, like the overlay's own open tick: after the input or the close that asked, before the next
+            // frame's layout settles, so the transcript and the window change together to the eye.
+            Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weak = get_weak()]() {
+                if (const auto page = weak.get())
+                {
+                    page->_ApplyTranscriptWindowFullscreen(); // noexcept
+                }
+            });
+            state.tickQueued = true; // only once queued: a failed enqueue leaves the next wish free to try again
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the window keeps its mode until the next flip queues a tick (the transcript still fills the
+            // page, or the card, as the overlay shows it).
+            ::Agentmaster::AgentLogCaughtException(L"_SetTranscriptWindowFullscreen");
+        }
+    }
+
+    void TerminalPage::_ApplyTranscriptWindowFullscreen() noexcept
+    {
+        auto& state = _transcriptWindowFullscreen;
+        state.tickQueued = false; // first: a wish arriving during the work below queues a fresh tick
+        try
+        {
+            if (state.wanted && !state.held)
+            {
+                state.held = true;
+                state.windowWasFullscreen = _isFullscreen;
+                if (state.windowWasFullscreen)
+                {
+                    // The user's own full screen (F11 before the transcript): nothing to take, nothing to give back later.
+                    ::Agentmaster::LogNav(L"transcript-fullscreen window was already full screen (left as it is)");
+                    return;
+                }
+                // The window's geometry FIRST, while it still is as the user had it: what its record saves until the window
+                // is given back (_TranscriptHoldsWindowFullscreen). A failed capture keeps the record's last saved geometry
+                // instead (the capture's own fallbacks), never the full-screen one.
+                try
+                {
+                    state.geometryBefore = _CaptureWindowRecord().geometry;
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"_ApplyTranscriptWindowFullscreen geometry");
+                    state.geometryBefore = _windowRecord.geometry;
+                }
+                SetFullscreen(true); // F11's own path: hides the tab row, raises FullscreenChanged -> the window takes its monitor
+                ::Agentmaster::LogNav(L"transcript-fullscreen window full screen");
+            }
+            else if (!state.wanted && state.held)
+            {
+                state.held = false;
+                // Give back only what the transcript took: a window the user had made full screen stays so, and one that left
+                // full screen meanwhile is not touched.
+                const bool restore = !state.windowWasFullscreen && _isFullscreen;
+                state.windowWasFullscreen = false;
+                state.geometryBefore.reset();
+                if (restore)
+                {
+                    SetFullscreen(false); // the window goes back exactly as it was (IslandWindow keeps its pre-full-screen place)
+                    ::Agentmaster::LogNav(L"transcript-fullscreen window restored");
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: `held` says what was reached; the next flip reconciles the window with the transcript again.
+            ::Agentmaster::AgentLogCaughtException(L"_ApplyTranscriptWindowFullscreen");
+        }
+    }
+
+    bool TerminalPage::_TranscriptHoldsWindowFullscreen() const noexcept
+    {
+        // geometryBefore exists only while the transcript made the window full screen (not when the user had first).
+        return _transcriptWindowFullscreen.held && _transcriptWindowFullscreen.geometryBefore.has_value();
     }
 
     // ===== F4: the agentShowSessionTranscript action ========================================================

@@ -201,6 +201,20 @@ namespace
                                            L"(the Copy button still copies every character).\n"
                                            L"Click to turn it on: long lines then continue on the next line.\n"
                                            L"Your choice applies to the transcript in every window.";
+    // The header's FULL-SCREEN toggle (TRANSCRIPT_OVERLAY.md §3n), right before ✕ like a window's maximize button: Segoe
+    // Fluent Icons' FullScreen while the card shows, BackToWindow while full screen — the pair Windows' own media views
+    // use. The tips name F11 (Windows Terminal's full-screen key, which the page routes here while the transcript is open)
+    // and, like ↵ Wrap's, say that the choice follows the user into every window.
+    constexpr const wchar_t* kFullScreenGlyph = L"\xE740";
+    constexpr const wchar_t* kLeaveFullScreenGlyph = L"\xE73F";
+    constexpr const wchar_t* kFullScreenTip = L"Full screen (F11): the transcript covers the whole monitor this window is on, like Windows Terminal's "
+                                              L"own full screen.\nLeaving it (this button, F11 or Esc) or closing the transcript puts the window back as it was.\n"
+                                              L"Your choice applies to the next transcript you open, in every window.";
+    constexpr const wchar_t* kLeaveFullScreenTip = L"Leave full screen (F11): back to the card, and the window back as it was.\n"
+                                                   L"Esc leaves full screen too, without changing your choice for the next transcript.";
+    // ✕'s tip in each view: Esc closes the card, but in full screen it steps back to the card first (the user's pick).
+    constexpr const wchar_t* kCloseTip = L"Close (Esc, or click outside the transcript)";
+    constexpr const wchar_t* kCloseFullScreenTip = L"Close (F4). In full screen Esc first goes back to the card; the next Esc closes.";
     // An ON toggle's face: the accent as a translucent tint (~28%) with a stronger hairline (~70%) — on the
     // dark card that reads as "pressed / on" without a solid accent block next to the plain icon buttons.
     constexpr uint8_t kToggleOnFillAlpha = 0x47;
@@ -903,6 +917,11 @@ namespace winrt::TerminalApp::implementation
         _onClosed = std::move(handler);
     }
 
+    void AgentTranscriptOverlay::SetFullScreenHandler(std::function<void(bool)> handler)
+    {
+        _onFullScreenChanged = std::move(handler);
+    }
+
     void AgentTranscriptOverlay::Attach(const Grid& pageRoot)
     {
         if (_host || !pageRoot)
@@ -1192,14 +1211,27 @@ namespace winrt::TerminalApp::implementation
                 }
             });
             buttons.Children().Append(refreshButton);
-            auto closeButton = makeIconButton(L"\xE711", L"Close (Esc, or click outside the transcript)", L"Close transcript");
-            closeButton.Click([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+            // The ⛶ FULL-SCREEN toggle (TRANSCRIPT_OVERLAY.md §3n), right before ✕ — where a window keeps its maximize
+            // button (the user's pick). An icon button like Copy / Refresh: its state is the glyph (FullScreen / BackToWindow,
+            // _UpdateFullScreenButton), not a tinted face, so it needs no face of its own. The glyph is kept to swap it.
+            _fullScreenButton = makeIconButton(kFullScreenGlyph, kFullScreenTip, L"Full screen");
+            _fullScreenGlyph = _fullScreenButton.Content().as<FontIcon>();
+            _fullScreenButton.Click([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+                if (const auto self = weak.get())
+                {
+                    // noexcept: a failed step is logged inside; a Click handler must never let a throw escape.
+                    self->ToggleFullScreen(L"button");
+                }
+            });
+            buttons.Children().Append(_fullScreenButton);
+            _closeButton = makeIconButton(L"\xE711", kCloseTip, L"Close transcript");
+            _closeButton.Click([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
                 if (const auto self = weak.get())
                 {
                     self->Close(L"close button", true);
                 }
             });
-            buttons.Children().Append(closeButton);
+            buttons.Children().Append(_closeButton);
             Grid::SetColumn(buttons, 3);
             _headerRow.Children().Append(buttons);
         }
@@ -1588,8 +1620,10 @@ namespace winrt::TerminalApp::implementation
                 if (key == VirtualKey::Escape)
                 {
                     e.Handled(true);
-                    // The topmost thing first: an open level guide closes alone, the overlay on the next Esc.
-                    if (!self->DismissLevelGuide())
+                    // The topmost thing first: an open level guide closes alone; then, in full screen, Esc steps back to the
+                    // card (the user's pick "Esc steps back", TRANSCRIPT_OVERLAY.md §3n); the overlay closes on the next Esc.
+                    // The page's tunneling handler (TerminalPage::_ManagerPaneNavPreviewKeyDown) keeps the same order.
+                    if (!self->DismissLevelGuide() && !self->LeaveFullScreen(L"esc"))
                     {
                         self->Close(L"esc", true);
                     }
@@ -1657,6 +1691,9 @@ namespace winrt::TerminalApp::implementation
             }
             const bool sameConversation = _open && source.sessionId == _source.sessionId && source.codex == _source.codex &&
                                           source.codexRolloutId == _source.codexRolloutId;
+            // A FRESH open (the overlay was closed) takes the remembered full-screen choice below; an overlay already open —
+            // retargeted or switched to another level — keeps the view it has (TRANSCRIPT_OVERLAY.md §3n).
+            const bool opening = !_open;
             if (!sameConversation)
             {
                 // A different conversation (or a fresh open): nothing rendered so far applies. Bumping the
@@ -1680,6 +1717,14 @@ namespace winrt::TerminalApp::implementation
             // _SelectLevel, which brings an already-built view of this conversation up to it.
             _wrapLines = _RememberedWrapLines();
             _UpdateWrapButton();
+            // FULL SCREEN (TRANSCRIPT_OVERLAY.md §3n; the user's "Remembered, like ↵ Wrap"): the choice last made in ANY
+            // window, read fresh on a fresh open and applied BEFORE the host shows, so the card never flashes at 90% × 80%
+            // first. On, it also asks the page for the window's full screen (one tick later, the page's own pace). Never
+            // remembered from here: this only follows the choice.
+            if (opening)
+            {
+                _SetFullScreen(_RememberedFullScreen(), false, L"remembered"); // noexcept; a no-op when the choice is the card
+            }
             _host.Visibility(Visibility::Visible);
             // kRememberedLevel (any negative value): the tab last picked in ANY window — a level or a box tab — read
             // fresh from settings.json now; a pick made in another window since this one last opened counts.
@@ -1691,6 +1736,9 @@ namespace winrt::TerminalApp::implementation
             // Rule #18. Recovery: stay closed — a half-built overlay must not sit over the page eating clicks.
             ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay::Show");
             _open = false;
+            // ...and hand the window back: a failed open must not leave the window full screen with nothing over it
+            // (noexcept; a no-op when the open never reached full screen).
+            _SetFullScreen(false, false, L"failed open");
             try
             {
                 if (_host)
@@ -1764,6 +1812,10 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay::Close");
         }
+        // FULL SCREEN (TRANSCRIPT_OVERLAY.md §3n): every close hands the window back — the page restores it as it was — and
+        // lays the hidden card out as the card again. Outside the try above, so a failed collapse step can never keep the
+        // window full screen. Not remembered: a close is no choice about the next open (noexcept; a no-op on the card).
+        _SetFullScreen(false, false, L"close");
         if (restoreFocus && _onClosed)
         {
             try
@@ -1796,6 +1848,75 @@ namespace winrt::TerminalApp::implementation
             // Close hides the guide (or the guide closes with its popup's owner).
             ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay dismiss level guide");
             return false;
+        }
+    }
+
+    void AgentTranscriptOverlay::ToggleFullScreen(std::wstring_view why) noexcept
+    {
+        if (!_open)
+        {
+            return; // a stray F11 after the close, or a click that raced it: nothing to fill the screen with
+        }
+        // The toggle is the CHOICE (the user's "Remembered, like ↵ Wrap"): remembered for every window's next open.
+        _SetFullScreen(!_fullScreen, true, why);
+    }
+
+    bool AgentTranscriptOverlay::LeaveFullScreen(std::wstring_view why) noexcept
+    {
+        if (!_open || !_fullScreen)
+        {
+            return false; // nothing to step back from: the caller closes the overlay
+        }
+        // A step back, not a choice: the remembered state stays, so the next open is full screen again while it says so.
+        _SetFullScreen(false, false, why);
+        return true;
+    }
+
+    void AgentTranscriptOverlay::_SetFullScreen(bool on, bool remember, std::wstring_view why) noexcept
+    {
+        if (_fullScreen == on)
+        {
+            return; // already there: the page's hook is never called twice the same way
+        }
+        // The flag FIRST: every later step may fail on its own, and the page and the overlay must agree on the state.
+        _fullScreen = on;
+        try
+        {
+            _ApplyFullScreenLayout();
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the card keeps the size it had; the window still follows the state below, and the next
+            // switch lays the card out again.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay full screen layout");
+        }
+        if (_onFullScreenChanged)
+        {
+            try
+            {
+                _onFullScreenChanged(on);
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the transcript still fills (or leaves) the window; only the window's own full screen
+                // did not follow.
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay full screen handler");
+            }
+        }
+        if (remember)
+        {
+            _RememberFullScreen(on); // noexcept: a failed write is logged and costs only the remembered state
+        }
+        try
+        {
+            ::Agentmaster::LogNav(L"transcript-fullscreen " + ::Agentmaster::ShortId(_source.sessionId) + (on ? L" on (" : L" off (") +
+                                  std::wstring{ why } + (remember ? L", remembered)" : L")"));
+            _UpdateFullScreenButton();
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the button keeps its old glyph and tip until the next switch repaints it.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay full screen button");
         }
     }
 
@@ -3316,6 +3437,77 @@ namespace winrt::TerminalApp::implementation
         {
             // Rule #18. Recovery: nothing — the view already switched; only the remembered state is lost.
             ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remember wrap");
+        }
+    }
+
+    void AgentTranscriptOverlay::_ApplyFullScreenLayout()
+    {
+        if (!_card)
+        {
+            return;
+        }
+        // Spans, not star weights: the host's 3x3 grid stays as built (1:8:1 rows, 5:90:5 columns), and full screen simply
+        // lets the card cover all of it — the backdrop under it then has nowhere left to be pressed, which is right: there
+        // is no "outside" to click in full screen. Layout alone, so the window's own switch to full screen (a tick later,
+        // the page's) and every resize after it re-lay the card out with no code of ours.
+        Grid::SetRow(_card, _fullScreen ? 0 : 1);
+        Grid::SetRowSpan(_card, _fullScreen ? 3 : 1);
+        Grid::SetColumn(_card, _fullScreen ? 0 : 1);
+        Grid::SetColumnSpan(_card, _fullScreen ? 3 : 1);
+        // Edge to edge: square corners and no hairline in full screen (a rounded, bordered card is a card in a window, not
+        // the screen); the card's usual 8 px corners and 1 px border otherwise — the values _BuildUi gives it.
+        _card.CornerRadius(_fullScreen ? CornerRadius{ 0, 0, 0, 0 } : CornerRadius{ 8, 8, 8, 8 });
+        _card.BorderThickness(_fullScreen ? Thickness{ 0, 0, 0, 0 } : Thickness{ 1, 1, 1, 1 });
+    }
+
+    void AgentTranscriptOverlay::_UpdateFullScreenButton()
+    {
+        if (!_fullScreenButton || !_fullScreenGlyph)
+        {
+            return;
+        }
+        _fullScreenGlyph.Glyph(_fullScreen ? kLeaveFullScreenGlyph : kFullScreenGlyph);
+        // Re-setting a tip only updates its text (AgentSetTip wires its pointer handlers once per element).
+        AgentSetTip(_fullScreenButton, winrt::hstring{ _fullScreen ? kLeaveFullScreenTip : kFullScreenTip });
+        // A Button has no toggle state for a screen reader, so the name says what a click does now.
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(_fullScreenButton, winrt::hstring{ _fullScreen ? L"Leave full screen" : L"Full screen" });
+        if (_closeButton)
+        {
+            AgentSetTip(_closeButton, winrt::hstring{ _fullScreen ? kCloseFullScreenTip : kCloseTip });
+        }
+    }
+
+    bool AgentTranscriptOverlay::_RememberedFullScreen() noexcept
+    {
+        try
+        {
+            return ::Agentmaster::LoadAppSettings().transcriptOverlayFullScreen;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the card (the default) — a failed settings read never takes the screen.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remembered full screen");
+        }
+        return false;
+    }
+
+    void AgentTranscriptOverlay::_RememberFullScreen(bool on) noexcept
+    {
+        try
+        {
+            // FRESHEST disk, one field (the _RememberWrapLines recipe): never write a stale in-memory copy over a cog Save
+            // or another window's settings change.
+            auto settings = ::Agentmaster::LoadAppSettings();
+            if (settings.transcriptOverlayFullScreen != on)
+            {
+                settings.transcriptOverlayFullScreen = on;
+                ::Agentmaster::SaveAppSettings(settings);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: nothing — the view already switched; only the remembered state is lost.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remember full screen");
         }
     }
 

@@ -58,6 +58,16 @@
 // reader on the same passage (_SyncWrapMode), and a level that was hidden at the switch catches up — with
 // its own passage kept — when it is shown again.
 //
+// FULL SCREEN (TRANSCRIPT_OVERLAY.md §3n; the user's picks of 2026-11-26): the header's ⛶ button, right before ✕ (and F11
+// while the overlay is open, routed by the page), makes the transcript cover the WHOLE MONITOR its window is on, "like
+// fullscreen does": the card spans every cell of the host (no margins, no rounded corners) and the page — told through
+// SetFullScreenHandler — puts the window into Windows Terminal's own full screen for as long as the transcript holds it,
+// restoring the window exactly as it was when the transcript leaves full screen or closes. The button's glyph turns into
+// "Leave full screen". Like ↵ Wrap it is GLOBAL — remembered in settings.json (AppSettings::transcriptOverlayFullScreen,
+// the same freshest-disk read-modify-write) and read back on every FRESH open, in any window. Esc steps back: in full
+// screen the first Esc returns to the card (LeaveFullScreen; the remembered choice is left as it was), the next one
+// closes. Only the button and F11 change what is remembered.
+//
 // FOLDED TOOL CALLS: at Default, Full and Max, in every turn the list of tool calls and remarks under
 // "**● Claude**" (and under an agent entry's header) is folded into ONE summary row ("▸ 4 tool calls:
 // Bash ×3, Write · 2 remarks", AgentMaster/MarkdownBlocks.h MdFindToolAreas); the reply under it stays
@@ -223,6 +233,36 @@ namespace winrt::TerminalApp::implementation
         // The page's "give focus back" callback, run after a self-initiated close (see Close). The
         // page wires TerminalPage::_FocusCurrentTab — the active terminal, or the Agent Manager page.
         void SetClosedHandler(std::function<void()> handler);
+
+        // The page's full-screen hook (TRANSCRIPT_OVERLAY.md §3n): called with true when the transcript's full-screen view
+        // comes on (the ⛶ button, F11, or a fresh open while full screen is remembered) and with false when it goes off (the
+        // button or F11 again, Esc's step back, any close, a failed open). The page answers by putting its WINDOW into
+        // Windows Terminal's full screen and back (TerminalPage::_SetTranscriptWindowFullscreen); the overlay never touches
+        // the window itself. Calls come in pairs — never two trues or two falses in a row — and always on the UI thread,
+        // sometimes from inside an input handler or Close, so the page must not re-enter the overlay from it.
+        // Parameters: handler — the hook (empty = the view still fills the window, but the window keeps its mode).
+        void SetFullScreenHandler(std::function<void(bool)> handler);
+
+        // Flip the full-screen view (the ⛶ button's click; the page's F11 while the overlay is open) and REMEMBER the new
+        // state for every window's next open (settings.json, like ↵ Wrap). No-op while closed.
+        // Parameters: why — what flipped it, for the [nav] transcript-fullscreen line ("button", "toggleFullscreen").
+        // Never throws: a failed repaint or settings write is logged (Rule #18); the view and the window have switched.
+        void ToggleFullScreen(std::wstring_view why) noexcept;
+
+        // Esc's step back (the user's pick "Esc steps back"): leave the full-screen view for the card WITHOUT changing what
+        // is remembered, so the next open is full screen again while the choice says so. Both Esc paths call it after
+        // DismissLevelGuide and before closing — the card's own KeyDown and the page's tunneling handler.
+        // Parameters: why — for the [nav] line ("esc").
+        // Returns true when the view WAS full screen and is now the card (the key is used up), false when it was not
+        // (the caller then closes the overlay). Never throws: a failure is logged and reported as "was not", so the Esc
+        // then closes the overlay — and Close leaves full screen too.
+        bool LeaveFullScreen(std::wstring_view why) noexcept;
+
+        // Whether the overlay is open AND showing its full-screen view. UI thread.
+        bool IsFullScreen() const noexcept
+        {
+            return _open && _fullScreen;
+        }
 
         // Esc closes the TOPMOST thing first: when the level guide (the (i) panel after the tabs) is open,
         // close it and report that the key was used, so the caller does not also close the overlay. Both Esc
@@ -776,6 +816,37 @@ namespace winrt::TerminalApp::implementation
         // the view on screen has already switched.
         // Parameters: wrap — the state just chosen (true == long lines wrap).
         static void _RememberWrapLines(bool wrap) noexcept;
+        // Switch the full-screen view to `on` (TRANSCRIPT_OVERLAY.md §3n): lay the card out for it (_ApplyFullScreenLayout),
+        // tell the page (_onFullScreenChanged — the WINDOW's full screen), remember it when asked, log one [nav] line and
+        // repaint the ⛶ button. A no-op when the view already is `on`, so the page's hook is never called twice the same way.
+        // Parameters:
+        //   on       — the state wanted (true = the whole monitor).
+        //   remember — write it to settings.json for every window's next open (the toggle) or not (Esc's step back,
+        //              a close, a fresh open reading the remembered state).
+        //   why      — for the [nav] transcript-fullscreen line.
+        // Never throws: every step is contained and logged (Rule #18); the state flag moves first, so a failed repaint
+        // never leaves the page and the overlay disagreeing about full screen.
+        void _SetFullScreen(bool on, bool remember, std::wstring_view why) noexcept;
+        // Lay the card out for _fullScreen: full screen = the card spans the host's every row and column (it covers the
+        // backdrop, so a "click outside" has nowhere to land) with square corners and no border; the card = the middle
+        // cell of the 3x3 star grid with its rounded border. Layout alone — no size math, so it follows every resize and
+        // the window's own switch to full screen. No-op before _BuildUi.
+        // Throws winrt::hresult_error on a XAML failure (every caller contains it).
+        void _ApplyFullScreenLayout();
+        // Paint the ⛶ button and the ✕ button's tip for _fullScreen: the FullScreen glyph and "Full screen (F11)" while
+        // the card shows; the BackToWindow glyph and "Leave full screen" while full screen (✕'s tip then says that Esc
+        // steps back first). The screen-reader name states what a click does. No-op before _BuildUi.
+        // Throws winrt::hresult_error on a XAML failure (every caller contains it).
+        void _UpdateFullScreenButton();
+        // The full-screen state last chosen in ANY window (AppSettings::transcriptOverlayFullScreen, read fresh from
+        // settings.json — the _RememberedWrapLines recipe). Returns false (the card, the default) also when the read fails
+        // (logged).
+        static bool _RememberedFullScreen() noexcept;
+        // Store `on` as the state every window's next open uses: the freshest-disk read-modify-write of just that field,
+        // skipped when the file already holds it (the _RememberWrapLines recipe). Best-effort: a failed write (logged) costs
+        // only the remembered state.
+        // Parameters: on — the state just chosen (true = full screen).
+        static void _RememberFullScreen(bool on) noexcept;
         // The level ran out of blocks: add the closing notes (cut / failed), free the blocks, the areas and
         // the chain, drop a pending session jump whose heading never came (cut by the block cap), mark Done.
         // (A pending turn jump and an end-follow are settled by _Pump around this call: both need the last
@@ -879,8 +950,8 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Grid _pageRoot{ nullptr }; // the page's Root (the focus guard's boundary)
         winrt::Windows::UI::Xaml::Controls::Grid _host{ nullptr }; // the full-page layer (backdrop + card), Collapsed while closed
         winrt::Windows::UI::Xaml::Controls::Border _backdrop{ nullptr }; // the dim surface outside the card — a press here closes
-        winrt::Windows::UI::Xaml::Controls::Border _card{ nullptr }; // the reading card (90% x 80% via the host's star grid)
-        winrt::Windows::UI::Xaml::Controls::Grid _headerRow{ nullptr }; // icon · title · session line · Wrap / Copy / Refresh / Close
+        winrt::Windows::UI::Xaml::Controls::Border _card{ nullptr }; // the reading card (90% x 80% via the host's star grid; every cell of it while full screen, _ApplyFullScreenLayout)
+        winrt::Windows::UI::Xaml::Controls::Grid _headerRow{ nullptr }; // icon · title · session line · Wrap / Copy / Refresh / Full screen / Close
         winrt::Windows::UI::Xaml::Controls::TextBlock _subtitleText{ nullptr }; // the session line
         winrt::Windows::UI::Xaml::Controls::Button _wrapButton{ nullptr }; // the header's ↵ line-wrap toggle, first of its buttons (_ToggleWrapLines)
         // That toggle's FACE, its whole content: tinted with an accent hairline while ON. Inside the content
@@ -889,6 +960,11 @@ namespace winrt::TerminalApp::implementation
         // would vanish under the pointer.
         winrt::Windows::UI::Xaml::Controls::Border _wrapButtonFace{ nullptr };
         winrt::Windows::UI::Xaml::Controls::FontIcon _wrapGlyph{ nullptr }; // that toggle's ↵ glyph: bright while ON, dim while OFF
+        // The header's ⛶ FULL-SCREEN toggle, right before ✕ (TRANSCRIPT_OVERLAY.md §3n; ToggleFullScreen) and its glyph:
+        // FullScreen while the card shows, BackToWindow while full screen (_UpdateFullScreenButton).
+        winrt::Windows::UI::Xaml::Controls::Button _fullScreenButton{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::FontIcon _fullScreenGlyph{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::Button _closeButton{ nullptr }; // the header's ✕ — a member only so its tip can say that Esc steps back first in full screen
         winrt::Windows::UI::Xaml::Controls::Grid _tabsRow{ nullptr }; // the level tabs + the status line
         std::vector<winrt::Windows::UI::Xaml::Controls::Button> _tabButtons; // one per tab: the kTranscriptCopyMenu levels in its order, then Custom, User Only, Assistant Only, then Diff
         std::vector<winrt::Windows::UI::Xaml::Controls::TextBlock> _tabLabels; // each tab's label (dim / bright)
@@ -998,11 +1074,18 @@ namespace winrt::TerminalApp::implementation
         // the last choice; an overlay already open in another window keeps its own state until it is opened
         // again. Each level view follows it through LevelView::wrapLines (_SyncWrapMode).
         bool _wrapLines = true;
+        // Whether the open overlay shows its FULL-SCREEN view (TRANSCRIPT_OVERLAY.md §3n): the card spans the whole host and
+        // the page holds the window in full screen. Set on a fresh open from the remembered choice
+        // (AppSettings::transcriptOverlayFullScreen), flipped by the ⛶ button and F11 (which also remember it), cleared by
+        // Esc's step back (which does not) and by every close. _onFullScreenChanged is called on every change of it, so the
+        // page's window state always follows it.
+        bool _fullScreen = false;
         bool _open = false; // shown
         bool _pumpQueued = false; // a build slice is already queued (one at a time)
         // Bumped by every Show-for-a-new-conversation, Refresh and Close: a background render or a
         // queued build slice carrying an older value belongs to a view that no longer exists.
         uint64_t _generation = 0;
         std::function<void()> _onClosed; // the page's focus-restore (SetClosedHandler)
+        std::function<void(bool)> _onFullScreenChanged; // the page's window full screen (SetFullScreenHandler): called on every change of _fullScreen
     };
 }

@@ -2750,6 +2750,8 @@ namespace winrt::TerminalApp::implementation
                     // form — a Save must not reset them.
                     s.transcriptOverlayLevel = disk.transcriptOverlayLevel;
                     s.transcriptOverlayWrapLines = disk.transcriptOverlayWrapLines;
+                    // Its ⛶ full-screen toggle too (TRANSCRIPT_OVERLAY.md §3n): the same overlay-owned RMW, never this form.
+                    s.transcriptOverlayFullScreen = disk.transcriptOverlayFullScreen;
                     // The overlay's three box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked boxes, written by the
                     // overlay itself on every click (freshest-disk RMW), never by this form - a Save must not clear them.
                     s.transcriptOverlayCustomBoxes = disk.transcriptOverlayCustomBoxes;

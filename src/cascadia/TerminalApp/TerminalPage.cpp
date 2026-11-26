@@ -2340,9 +2340,10 @@ namespace winrt::TerminalApp::implementation
     // tab (_SelectNextTab / _SelectTab), never cycle back onto it; every other key falls through to the
     // focused control, so typing / Enter in the boxes is untouched. Defined here (next to _KeyDownHandler)
     // so it shares the complete ControlKeyStates / KeyChord / ShortcutAction types.
-    // The transcript overlay borrows this root too (TRANSCRIPT_OVERLAY.md §5, §3m): while it is up, Esc and
-    // the transcript's own key (agentShowSessionTranscript, F4 by default) close it here, and the auto-repeat
-    // of a held transcript key is swallowed here on both sides of its toggle (_transcriptKeyRepeatLatchVk).
+    // The transcript overlay borrows this root too (TRANSCRIPT_OVERLAY.md §5, §3m, §3n): while it is up, Esc
+    // steps back from its full screen or closes it, the transcript's own key (agentShowSessionTranscript, F4 by
+    // default) closes it, F11 (toggleFullscreen) flips its full screen, and the auto-repeat of a held
+    // transcript key is swallowed here on both sides of its toggle (_transcriptKeyRepeatLatchVk).
     void TerminalPage::_ManagerPaneNavPreviewKeyDown(const Windows::Foundation::IInspectable& /*sender*/, const Windows::UI::Xaml::Input::KeyRoutedEventArgs& e)
     {
         if (e.Handled())
@@ -2373,9 +2374,10 @@ namespace winrt::TerminalApp::implementation
         if (transcriptOpen && e.OriginalKey() == Windows::System::VirtualKey::Escape &&
             !_commandPaletteIs(Visibility::Visible) && !_suggestionsControlIs(Visibility::Visible))
         {
-            // The topmost thing first: an open level guide (the overlay's (i) panel) closes alone, and the
-            // next Esc closes the overlay.
-            if (!_DismissTranscriptLevelGuide())
+            // The topmost thing first: an open level guide (the overlay's (i) panel) closes alone; then, in
+            // full screen, Esc steps back to the card (TRANSCRIPT_OVERLAY.md §3n, the user's pick "Esc steps
+            // back" — the window is given back, the remembered choice kept); the next Esc closes the overlay.
+            if (!_DismissTranscriptLevelGuide() && !_LeaveTranscriptFullScreen())
             {
                 _CloseTranscriptOverlay(L"esc");
             }
@@ -2459,6 +2461,23 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
             break;
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): Windows Terminal's full-screen key (F11 and alt+enter by default) flips
+        // the TRANSCRIPT's full screen while it is open — its ⛶ button, remembered like it — instead of the window's alone:
+        // the transcript's view and the window's full screen go together. Taken here and never dispatched, because the
+        // action's own handler would make the window full screen behind a card that stays 90% × 80%. With the transcript
+        // closed (here: the Agent Manager page) the key keeps its own meaning — the page's KeyDown runs the action as ever.
+        // A held key's repeats are swallowed (each would flip it again), and the key never reaches the card.
+        case ShortcutAction::ToggleFullscreen:
+            if (!transcriptOpen)
+            {
+                return;
+            }
+            if (!keyStatus.WasKeyDown)
+            {
+                _ToggleTranscriptFullScreen(); // noexcept
+            }
+            e.Handled(true);
+            return;
         default:
             return;
         }

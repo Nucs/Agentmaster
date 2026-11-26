@@ -3288,6 +3288,15 @@ namespace Agentmaster
         // every open re-reads it, so a flip in one window decides the next open in every window (an
         // overlay already open in another window keeps its state until it is opened again). Default true.
         bool transcriptOverlayWrapLines{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): whether the transcript overlay opens FULL SCREEN — its header's ⛶ toggle
+        // (and F11 while it is open). ON: the transcript fills the whole monitor its window is on, the window entering
+        // Windows Terminal's own full screen for as long as the transcript shows it (restored when it leaves or closes).
+        // OFF (the default): the 90% × 80% card. GLOBAL + persisted exactly like transcriptOverlayWrapLines (the user's pick
+        // of 2026-11-26, "Remembered, like ↵ Wrap"): each flip of the toggle is a freshest-disk RMW written by the overlay
+        // itself (never the cog form — so both cog-Save preserve blocks restore it), and every FRESH open re-reads it, so a
+        // flip in one window decides the next open in every window. ⚠ Only the toggle writes it: Esc's step back to the
+        // card, a close and a tab switch leave the choice as it was. Default false.
+        bool transcriptOverlayFullScreen{ false };
         // Agentmaster (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e): the KIND the launcher card OPENS on — the
         // last kind the user picked on its kind chip, in any window: "claude", "codex", or "profile:{guid}" (a Windows Terminal
         // profile; LauncherRules.h FormatLaunchKindToken / ParseLaunchKindToken — a word, never an enum number, so a reorder

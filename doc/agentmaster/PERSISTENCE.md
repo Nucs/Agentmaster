@@ -305,6 +305,10 @@ re-homes into the current window; full per-window restore (the `WindowRecord` ta
   only on structural change, never per keystroke.
 - **Restore avalanche.** Many saved windows all reopen — see pruning Option 3 (§9).
 - **Monitor changes.** Restored geometry may be off-screen; rely on WT's existing clamping.
+- **A full screen that is not the window's.** While the transcript's ⛶ view holds a window in Windows Terminal's full
+  screen (TRANSCRIPT_OVERLAY.md §3n), `_CaptureWindowRecord` saves the geometry captured just before (its mode, size and
+  place), so an autosave, a quit or a crash mid-read never brings the window back full screen or at the monitor's size. A
+  full screen the user chose first (F11) is the window's own and saved as it is.
 
 ## 9. Decisions to confirm before coding
 

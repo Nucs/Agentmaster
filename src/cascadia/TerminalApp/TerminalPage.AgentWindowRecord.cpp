@@ -228,6 +228,15 @@ namespace winrt::TerminalApp::implementation
             geo.y = _windowRecord.geometry.y;
         }
         rec.geometry = geo;
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): while the transcript's full-screen view holds the window full screen, that
+        // full screen is the transcript's, not the window's — save the window as it was just before (its mode, size and
+        // place, captured by _ApplyTranscriptWindowFullscreen), or an autosave, a quit or a crash mid-read would bring the
+        // window back full screen, or windowed at the monitor's size, at the next start. A full screen the user chose first
+        // (F11) is theirs and saved as it is.
+        if (_TranscriptHoldsWindowFullscreen())
+        {
+            rec.geometry = *_transcriptWindowFullscreen.geometryBefore;
+        }
 
         // --- ordered tab refs (+ which tab is focused) ---
         // The focused tab is persisted by STABLE IDENTITY so it survives a restart: a Claude tab by its

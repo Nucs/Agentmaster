@@ -1007,6 +1007,7 @@ namespace Agentmaster
         o.Set(L"tabColorPickerAdvancedOpen", json::Value::MkBool(s.tabColorPickerAdvancedOpen));
         o.Set(L"transcriptOverlayLevel", json::Value::MkStr(s.transcriptOverlayLevel)); // the level the transcript overlay opens at (the overlay's own RMW)
         o.Set(L"transcriptOverlayWrapLines", json::Value::MkBool(s.transcriptOverlayWrapLines)); // the transcript overlay's ↵ line-wrap toggle (the overlay's own RMW)
+        o.Set(L"transcriptOverlayFullScreen", json::Value::MkBool(s.transcriptOverlayFullScreen)); // the transcript overlay's ⛶ full-screen toggle (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3n)
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, written verbatim (a name
         // this build does not know stays: a newer build's box keeps its tick). The overlay's own RMW, per click.
         const auto boxNames = [](const std::vector<std::wstring>& names) {
@@ -1303,6 +1304,9 @@ namespace Agentmaster
         // The transcript overlay's ↵ line-wrap toggle (absent => ON: long lines wrap, the view as it was
         // before the toggle existed).
         s.transcriptOverlayWrapLines = v.BoolAt(L"transcriptOverlayWrapLines", true);
+        // The transcript overlay's ⛶ full-screen toggle (TRANSCRIPT_OVERLAY.md §3n; absent => OFF: the 90% × 80% card, the
+        // view as it was before the toggle existed).
+        s.transcriptOverlayFullScreen = v.BoolAt(L"transcriptOverlayFullScreen", false);
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, kept verbatim - the
         // overlay maps the names it knows and ignores the rest, so a newer build's box (or a hand edit) never breaks an open.
         // Absent (every settings.json from before the tabs) => empty => every box clear, the tab's side of Minimal. An entry
