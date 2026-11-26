@@ -485,26 +485,22 @@ namespace winrt::TerminalApp::implementation
         });
         menu.Items().Append(sessions);
 
-        // Agentmaster settings — the cog on the Agent Manager page (the launcher footer's second link).
+        // Agentmaster settings — the Agent Manager's cog IN PLACE (SIDE_PANEL.md §2i "Settings over the tab"; the user's request
+        // of 2026-11-26: "the V at the top bar (next to +) settings sends user to the agent manager page and it should not. In
+        // both cases have settings open in-place page like it does in agent manager page"): over the tab on screen, the tab
+        // staying selected, or the page's own cog while the Agent Manager page is on screen — never a switch to the page. The
+        // one seam the side panel's ⋯ ▸ Settings and the launcher footer's link share (_OpenAgentmasterSettingsInPlace), one
+        // tick after the click like every command here. The menu hands the focus back to this ▾ as it closes, and the ▾ lies
+        // inside the tab strip, so the cog's close gives the keyboard to the current tab (AgentCaptureFocusReturn's rule).
         MenuFlyoutItem settings{};
         settings.Text(L"Agentmaster settings");
         settings.Icon(TabRowMenuGlyph(kTabRowMenuSettingsGlyph));
         AgentSetAutomationId(settings, L"am.strip.menu.settings");
-        AgentSetTip(settings, L"Open Agentmaster's settings (the \x2699 of the Agent Manager page): sessions, presets, the Prompt Queue Runner, tabs, messaging\x2026");
+        AgentSetTip(settings, L"Open Agentmaster's settings (the \x2699 of the Agent Manager page) right here, over the tab on screen: sessions, presets, the Prompt Queue Runner, tabs, messaging\x2026 Save, Cancel or a click outside the card brings you back to the tab, the keyboard in its terminal. On the Agent Manager page they open over the page.");
         settings.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
             if (const auto self = weakThis.get())
             {
-                self->_TabRowRunMenuCommand(L"tab row menu: agentmaster settings", [](TerminalPage& page) {
-                    // The cog lives on the Agent Manager page: show the page, then open the cog over it.
-                    page._ShowManagerPage(L"tab row menu: agentmaster settings");
-                    if (const auto ipc = page._agentManagerContent.get())
-                    {
-                        if (auto* const mgr = winrt::get_self<implementation::AgentManagerContent>(ipc))
-                        {
-                            mgr->ShowSettingsOverlay();
-                        }
-                    }
-                });
+                self->_TabRowRunMenuCommand(L"tab row menu: agentmaster settings", [](TerminalPage& page) { page._OpenAgentmasterSettingsInPlace(L"tab row menu"); });
             }
         });
         menu.Items().Append(settings);

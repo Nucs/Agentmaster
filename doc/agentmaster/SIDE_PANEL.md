@@ -89,7 +89,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   over the terminal's docked edge and hides itself: it shows while the pointer is within 25 DIPs of it, and a click on
   it brings the panel back (§2m, §2q). Last, below a second separator, **Sessions…** (the Sessions browser, the tab row
   `▾` menu's item copied — §2i *Sessions…*) and
-  **Settings** (the Agent Manager's cog): Agentmaster's settings card over the tab on screen (§2i *Settings over the tab*).
+  **Settings** (the Agent Manager's cog): Agentmaster's settings card over the tab on screen (§2i *Settings over the tab*;
+  the tab row `▾` menu's and the `+` launcher footer's "Agentmaster settings" open it the same way since 2026-11-26).
 - The header is **two lines** (one 2-row grid): the buttons, at the panel's OUTER end (the window's
   edge) and in a line that mirrors with the dock — `⋯ Sum ⏷ +` left-aligned docked left, `+ ⏷ Sum ⋯`
   right-aligned docked right, so `⋯` is always outermost (§2i) and `+` innermost with the funnel beside it (the user's
@@ -1412,7 +1413,8 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
   6. a second separator, then **Sessions…** (2026-11-24, NOT BUILT) — the Sessions browser, the tab row `▾` menu's item
      copied (*Sessions…*, below). Its icon is that item's own (the icon font's History, U+E81C, `SidePanelMenuIconGlyph`;
      `⟲` stands in for it in the sketches above).
-  7. **Settings** (`⚙`, 2026-11-20, NOT BUILT) — the Agent Manager's settings card over the tab
+  7. **Settings** (`⚙`, 2026-11-20; in production 0.8.0.18, where it never opened over a tab — fixed 2026-11-26, NOT
+     BUILT: *Settings over the tab*, *Why it never opened in 0.8.0.18*) — the Agent Manager's settings card over the tab
      on screen (*Settings over the tab*, below). Its icon is the Agent Manager page's own `⚙` (the icon font's Setting,
      U+E713, `SidePanelMenuIconGlyph` — not a Segoe UI Symbol text symbol like the five above).
 
@@ -1463,7 +1465,7 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
   fails phase 2 as well). Settings itself is SP-19 and Sessions… SP-20 (below).
 - **Files:** `TerminalPage.AgentSidePanel.cpp` (the button, `_SidePanelFillMoreMenu`, `_SidePanelRunMenuCommand`,
   `_SidePanelApplyHeaderOrder`, `_SidePanelSetScope`, `_SidePanelSetSort`, the `kSidePanel*Glyph` symbols,
-  `kSidePanelOrderChoices`; Settings: `_SidePanelOpenSettings`, `_SidePanelParkSettings`, the terminal column's focus
+  `kSidePanelOrderChoices`; Settings: `_OpenAgentmasterSettingsInPlace`, `_ParkAgentmasterSettings`, the terminal column's focus
   guard in `_InitAgentSidePanel`, `SidePanelMenuIconGlyph`; Sessions…: `kSidePanelSessionsGlyph`, its item in
   `_SidePanelFillMoreMenu`, and the item it copies in `TerminalPage.AgentTabRow.cpp`'s `_TabRowMenuFill`; the page itself
   is `TerminalPage.AgentSessionsPage.cpp`'s `_ShowSessionsPage`), `TerminalPage.h` (`_sidePanelMoreBtn` replaced four button
@@ -1525,12 +1527,53 @@ copied right above Settings, below the separator the two share: like Settings, i
 typed letter filters the rows); Back returns to the tab; from the Agent Manager page it opens over the page, as the
 toolbar's "Sessions" does; no `[exc] side panel more menu: sessions` line in hooks.log.
 
-#### Settings over the tab (2026-11-20, NOT BUILT)
+#### Settings over the tab (2026-11-20; in production 0.8.0.18, where it never opened; fixed, and the `▾` menu and the launcher joined it, 2026-11-26, NOT BUILT)
 
-The user's request: "In sidemenu 3 dots, put last a Settings with cog icon like in agent manager tab. this will open
-settings in the tab we are at". The other two ways to Agentmaster's settings outside the Agent Manager page — the tab row
-`▾` menu's and the `+` launcher footer's "Agentmaster settings" — SWITCH to the page and open its cog there; this one keeps
-the tab on screen. Those two are unchanged.
+The user's requests: "In sidemenu 3 dots, put last a Settings with cog icon like in agent manager tab. this will open
+settings in the tab we are at" (2026-11-20), then "settings in sidemenu's menu just doesn't work. also the V at the top bar
+(next to +) settings sends user to the agent manager page and it should not. In both cases have settings open in-place
+page like it does in agent manager page" (2026-11-26). Every way to Agentmaster's settings outside the Agent Manager page's
+own `⚙` now opens them IN PLACE, through one seam, `TerminalPage::_OpenAgentmasterSettingsInPlace(origin)`:
+
+| Way | Item | Origin in the logs |
+|---|---|---|
+| the side panel's `⋯` menu | **Settings** (`am.side.settings`) | `side panel` |
+| the tab row's `▾` menu | **Agentmaster settings** (`am.strip.menu.settings`, `TerminalPage.AgentTabRow.cpp`) | `tab row menu` |
+| the `+` launcher card's footer | **Agentmaster settings** (`am.launcher.settings`) | `launcher` |
+
+None of them switches what is on screen any more: on a tab the card opens over the tab, on the Agent Manager page it is
+the page's own cog. Before 2026-11-26 the `▾` menu's and the launcher's items showed the Agent Manager page first and
+opened its cog there.
+
+##### Why it never opened in 0.8.0.18
+
+Production 0.8.0.18 (built from 911912c7f on 2026-11-23) holds the 2026-11-20 code, and every `⋯ ▸ Settings` over a tab
+logged, in `~\.agentmaster\hooks.log`:
+
+```
+[exc] ShowSettingsOverlayIn: the cog could not be shown over the window: swallowed winrt::hresult_error hr=0x800F1000 msg="Element is already the child of another element." tid=0x72B0 (no crash)
+[nav] sidepanel settings open over the tab
+```
+
+(06:59:26 and 08:44:47 on 2026-11-26; the `[nav]` line follows the failure because the open contains it). The throw site,
+symbolized against that build's `TerminalApp.pdb` (`tools/diasym.exe`), is the `Append` in
+`AgentManagerContent::_MoveSettingsLayer`, called by `ShowSettingsOverlayIn` from `_SidePanelOpenSettings`.
+
+**The cause:** the move asked `VisualTreeHelper::GetParent` which panel held the layer, took it out of that panel, then
+appended it to `ContentArea`. In system XAML, `GetParent` (and `FrameworkElement::Parent`) answer NULL for an element whose
+ancestors are out of the live tree, although the element is still in its panel's `Children`. The layer's home, the page's
+`_root`, is out of the live tree whenever a tab is on screen, which is the only time the cog moves over a tab. So nothing
+was removed, and the append of a still-parented element threw. `tools/xaml-offtree-parent-probe/` reproduces it in a hidden
+XAML island: GetParent is null after the page is swapped out (and on a page never shown), `root.Children` still holds the
+layer, and the move fails with the same 0x800F1000. The move works only while the page is on screen.
+
+On the way back the move was right: the window's content area is always live, so `GetParent` names it there.
+`ShowSettingsOverlayIn`'s catch put the cog back on the hidden page, so the click seemed to do nothing. The cog's
+"Specify a model" prompt failed the same way over a tab (`_PlaceSpecifyModelLayer`, contained by `_PromptForModel`).
+
+**The fix:** `_MoveSettingsLayer` (no longer static) takes the layer out of `_root` through `_root.Children()` first, and
+asks the visual tree only when `_root` does not hold it (the window's live panel, on the way home). The 2026-11-20
+check was a `cl /Zs` compile only (below), which cannot see this runtime behavior, and the e2e test SP-19 was never run.
 
 ```
 ┌ tab row (stays live) ──────────────────────────────────────────────────────┐
@@ -1551,16 +1594,34 @@ the tab on screen. Those two are unchanged.
   920-DIP card centers in the window — where the card and its description panel (140 DIP left of it) fit better than on the
   page, whose column the side panel narrows. The tab row stays live: the tab stays selected, `_managerPageVisible` stays
   false, and the window title stays the tab's.
-- **On the Agent Manager page** the item opens the page's own cog in place, exactly as its `⚙` does
+- **On the Agent Manager page** each of the three opens the page's own cog in place, exactly as its `⚙` does
   (`ShowSettingsOverlay`) — or does nothing when it is open already, so the user's unsaved edits are never refilled.
+- **Over the Sessions browser** (2026-11-26): the browser is a `Root` child laid over rows 1-2, ABOVE `ContentArea`, so a
+  cog opened in place under it would be unseen yet take the keyboard. The `▾` menu (the tab row stays live) and the launcher
+  card (a popup) both reach the seam while it shows; `⋯` cannot, the browser covers the panel. The newest request wins: the
+  browser closes as its Back closes it (`_HideSessionsPage`, `[nav] sessions-page close (agentmaster-settings from the …)`;
+  its search, rows and selection stay in memory for its next open), and the settings open over what it covered — the tab,
+  or the page. The focus capture then skips the browser (a box in a page about to collapse is no place to go back to).
+  Before 2026-11-26 the `▾` menu's and the launcher's switch to the page brought a logically open browser back over the
+  page (`_RestoreAgentPageOverlays`), and the cog opened under it.
+- **No side panel, no card over a tab:** the terminal column's focus guard (below) is registered by `_InitAgentSidePanel`.
+  In a window whose panel never got built (its build failed, logged there), the seam falls back to what the `▾` menu and the
+  launcher did before: it shows the page, then its cog (`[nav] agentmaster-settings on the agent manager page (from the …;
+  no side panel, so not over the tab)`). Never in practice: every window with a fleet builds the panel.
 - **A fresh open fills every control from the settings** (`_ShowSettings`: the first top tab, the silent update check). A
   cog left OPEN on the page — the user left the page with it open, or a tab switch parked it (below) — moves over with its
   unsaved edits and is NOT refilled.
 - **The keyboard** (TCM-K2's class: a keystroke that reaches the terminal under the card goes to claude — an Esc interrupts
   a running turn, Enter submits its draft):
   - **into the card at the open** — its active top tab's button, one dispatcher tick after the open
-    (`_QueueSettingsKeyboardIn`); where it was is captured first (`AgentCaptureFocusReturn`; normally the terminal, since
-    `⋯` is `IsTabStop` false and its menu handed the focus back);
+    (`_QueueSettingsKeyboardIn`); where it was is captured first (`AgentCaptureFocusReturn`), one tick after the click that
+    asked, once the asking menu or card handed the focus back:
+    - after `⋯`: normally the terminal (`⋯` is `IsTabStop` false, and its menu hands the focus back to it);
+    - after `▾`: the `▾` button, which the click focused and its menu hands back to. It lies inside the tab strip
+      (`TabView.TabStripFooter`), so the capture answers "the current tab", its terminal;
+    - after the launcher: the terminal. The card's close (`_SidePanelCloseLaunchCard`) queues the keyboard's return to the
+      current tab at LOW priority when the card held it. The footer queues the seam at Low too, after that return (one
+      priority runs in queue order), so the capture sees the terminal;
   - **kept out of the terminal while the card shows** — the terminal column's FOCUS GUARD (a `GettingFocus` handler on
     `TabContent`, handledEventsToo, registered in `_InitAgentSidePanel`): every focus arrival in the column goes into the
     card instead (`AgentManagerContent::SettingsOverWindowFocusTarget`, null — the guard off — whenever the card is not on
@@ -1574,40 +1635,53 @@ the tab on screen. Those two are unchanged.
     (`_ReturnKeyboardAfterPanel`: the terminal it came from, else the current tab; a `[focus] Agentmaster settings over the
     tab closed: …` line in hooks.log).
   - **Esc does nothing in the card** (as on the page: the cog has no Esc handling), and reaches nothing behind it.
-- **A change of what is on screen parks it** (`_ApplyAgentTabSelection` → `_SidePanelParkSettings` →
+- **A change of what is on screen parks it** (`_ApplyAgentTabSelection` → `_ParkAgentmasterSettings` →
   `AgentManagerContent::ParkSettingsOverlay`): a tab switch, a closed tab's successor, Home / the Agent Manager page shown,
   a Deactivate that shows the page — the card goes back onto the Agent Manager page STILL OPEN with its unsaved edits (never
   a Cancel: what was typed is never lost to a Ctrl+Tab; never a Save: a half-edited form is not committed by a switch).
-  On the page it shows over the page at once; from a tab, the page shows it whenever the user comes back to it, and `⋯` ▸
-  Settings brings it over a tab again. When the card held the keyboard as it moved (the guard kept the switch's own focus
-  move out of the terminal), the keyboard goes to what is on screen now (`_FocusCurrentTab`; `[focus] Agentmaster settings
-  parked: …`). The tab row's `▾` / the launcher footer's "Agentmaster settings" show the page first, which parks a card over
-  a tab, then refill it — their own behavior, unchanged. The Sessions page does NOT park it: it opens OVER the card (a Root
-  child above `ContentArea`), the card waits under it, and the guard keeps the keyboard out of the terminal when the page
-  closes.
+  On the page it shows over the page at once; from a tab, the page shows it whenever the user comes back to it, and any of
+  the three ways brings it over a tab again, edits and all. When the card held the keyboard as it moved (the guard kept the
+  switch's own focus move out of the terminal), the keyboard goes to what is on screen now (`_FocusCurrentTab`; `[focus]
+  Agentmaster settings parked: …`). A request while the card is already over the tab (the `▾` menu and the launcher stay
+  reachable above its dim) only gives the keyboard back to the card. The Sessions page does NOT park it: it opens OVER the
+  card (a Root child above `ContentArea`), the card waits under it, and the guard keeps the keyboard out of the terminal when
+  the page closes.
 - **Where the layer lives:** while it is over the window, `_settingsForeignHost` (a weak reference to `ContentArea`) and
   `_settingsForeignClosed` (the window's callback) say so — a close or a park clears both FIRST, before the keyboard moves.
   A closed card STAYS in `ContentArea`, collapsed: moving it at its own close would take it out of the tree inside its own
   Save / Cancel Click or its dim's Tapped (the tree-change-in-a-pointer-handler class). The next open moves it:
   `ShowSettingsOverlayIn` to the window's area, `_ShowSettings` (the page's `⚙`, `ShowSettingsOverlay`) back into `_root` —
   inserted right BELOW the "Claude not detected" gate and the "Specify a model" prompt (`_ReturnSettingsLayersHome`), its
-  place since `_BuildLayout`, so those two still open over it.
-- **What the card opens follows it** (the page's `_root` is out of the live tree while a tab shows, and an element out of
-  the tree has no `XamlRoot`):
+  place since `_BuildLayout`, so those two still open over it. Every move is `_MoveSettingsLayer`'s, and it finds the panel
+  that holds a layer through `_root.Children()` FIRST and the visual tree only after: the tree cannot name `_root` while it
+  is off the live tree (*Why it never opened in 0.8.0.18*), and the window's area, where the layer sits on its way home, is
+  always live.
+- **What the card opens follows it** (the page's `_root` is out of the live tree while a tab shows; an element there has no
+  `XamlRoot` when the page was never shown, and keeps a stale one when it was shown and then swapped out — the 2026-11-26
+  probe's stage 2b — so neither is a window to open anything in):
   - its confirms (`_Confirm` / `_ConfirmChoice`: "Uninstall Agentmaster?", "Enable nightly updates?", the handover
     definitions' Reinstall) take the card's `XamlRoot` (`_DialogXamlRoot`); their bare `catch (...)` now logs (Rule #18);
   - its "Specify a model" prompt (the Commands tab's successor-model "Specify…") opens in the window's area OVER the card
     (`_PlaceSpecifyModelLayer`), and when it closes with the keyboard in it, the keyboard goes back into the card
     (`_HideSpecifyModel`) — without it the focus manager could drop the keyboard on the side panel or the tab strip;
   - the Tabs & Overlay tab's opacity slider measures its drag against its own track, not `_root`.
-- **Logs:** `[nav] sidepanel settings open over the tab` / `closed over the tab` / `on the agent manager page` /
-  `parked on the agent manager page, still open (<why>)`; the `[focus]` lines above; failures `[exc] side panel more menu:
-  settings`, `ShowSettingsOverlayIn: …`, `ParkSettingsOverlay: …`, `sidepanel settings: the terminal column's focus guard`.
-- **Purge:** AgentManagerContent gained two data members (`_settingsForeignHost`, `_settingsForeignClosed`): the next
-  build must purge (several commits before this one owe a purge anyway).
-- **Verified without a build:** `cl /Zs` of the 4 changed units and 10 more that include the two changed headers against the
-  release worktree's PCH (`Q:\tmp\am-release-wt`, ad89700e3), and 5 planted errors — one inside each new piece — each
-  failing at its line. The e2e test (SP-19, `needs_fix("SP-F5")`) is written and never run.
+- **Logs** (2026-11-26; the origin is `side panel`, `tab row menu` or `launcher`): `[nav] agentmaster-settings open over the
+  tab (from the <origin>)` / `closed over the tab (opened from the <origin>)` / `on the agent manager page (from the
+  <origin>)` / `parked on the agent manager page, still open (<why>)`, and `[nav] sessions-page close (agentmaster-settings
+  from the <origin>)` when the browser made way; the `[focus]` lines above; failures `[exc] side panel more menu: settings`,
+  `tab row menu command: tab row menu: agentmaster settings`, `launcher: agentmaster settings in place`,
+  `ShowSettingsOverlayIn: …`, `ParkSettingsOverlay: …`, `agentmaster settings over the tab: the terminal column's focus
+  guard`. Before 2026-11-26 (0.8.0.18) the `[nav]` lines read `sidepanel settings …`.
+- **Purge:** AgentManagerContent gained two data members (`_settingsForeignHost`, `_settingsForeignClosed`) on 2026-11-20:
+  a build of the 2026-11-26 fix must purge anyway (several commits before it owe one). The fix itself adds no data member
+  (it renames two TerminalPage members and makes `_MoveSettingsLayer` an instance member).
+- **Verified without a build:** 2026-11-20, `cl /Zs` of the 4 changed units and 10 more that include the two changed headers
+  against the release worktree's PCH (`Q:\tmp\am-release-wt`, ad89700e3), and 5 planted errors, each failing at its line.
+  A compile check, it could not see the runtime failure above. 2026-11-26: `tools/xaml-offtree-parent-probe` proves the
+  XAML behavior and the fixed move in a live island. The 4 changed units were `/Zs`-checked in two shadows (HEAD, and HEAD
+  with the change) against that worktree's projection and a PCH rebuilt into scratch: no diagnostic in either, and one
+  planted unknown member per unit failed with C2039 at its line. The e2e test (SP-19, `needs_fix("SP-F5")`) is still never
+  run.
 
 **Check after the build** (a purged build):
 - `⋯` ends with a separator and **Settings**, its icon the Agent Manager's `⚙` (the same cog, not a text symbol); its tip
@@ -1628,7 +1702,19 @@ the tab on screen. Those two are unchanged.
 - Open it over a tab, then ▾ ▸ Sessions…: the Sessions page opens over it; close the page → the card is back over the tab,
   the keyboard in the card, not the terminal.
 - On the Agent Manager page: ⋯ ▸ Settings opens the page's own cog (the side panel undimmed), exactly as `⚙`.
-- No `[exc]` line for any of it in hooks.log.
+- 2026-11-26 — the same, from the tab row: on a Claude tab, `▾` ▸ Agentmaster settings opens the card over the tab (Home
+  does not light, the tab stays selected); Cancel → the keyboard back in the tab's terminal. On the Agent Manager page it
+  opens the page's own cog.
+- From the launcher: the strip's `+` ▸ the footer's Agentmaster settings → the card closes and the settings card opens over
+  the tab; Cancel → the keyboard in the terminal.
+- With the card open over a tab, `▾` ▸ Agentmaster settings again: still one card, the keyboard in it.
+- Over the Sessions browser (opened from a tab with `▾` ▸ Sessions…): `▾` ▸ Agentmaster settings closes the browser and
+  shows the card over the tab; Cancel → the tab's terminal. The same from the Agent Manager page's Sessions: the page's
+  cog shows, the browser gone.
+- Commands ▸ a successor model's "Specify…" over a tab (the prompt's own path through `_MoveSettingsLayer`): it opens over
+  the card.
+- No `[exc]` line for any of it in hooks.log — above all no `ShowSettingsOverlayIn: … Element is already the child of
+  another element.`
 
 ### 2j. Pin to Top — a card's right-click pins it at the top of the list (2026-11-06, NOT BUILT yet)
 

@@ -225,7 +225,9 @@ mode, an interrupt hold included (PQR-15 phase 2, PQR-07 E9, LIF-04 E1; PQR-K8) 
 mirrored with the dock (⋯ · Sum · + docked left, ⋯ always at the window's edge), the ⋯ menu hanging from ⋯'s outer edge
 and holding ⌖, the card scope, the card order, then the dock and the collapse (SP-10; SIDE_PANEL.md §2i) · the ⋯ menu's
 last item, Settings, opens the Agent Manager's settings card over the tab on screen — the tab stays, the keyboard goes into
-the card and back to the terminal, a tab switch leaves the card open on the Agent Manager page (SP-19) · Telegram's
+the card and back to the terminal, a tab switch leaves the card open on the Agent Manager page (SP-19; production 0.8.0.18
+never opened it, the 2026-11-26 fix is not built) · the tab row ▾ menu's and the launcher footer's "Agentmaster settings"
+open that same card in place, never the Agent Manager page, and close a Sessions browser in the way (SP-19 E7–E9) · Telegram's
 `/enter` presses ONE Enter on the prompt waiting in the box, never into a menu, a dialog or an empty box (TGC-07;
 MESSAGING.md §21.47) · a new thread's ➕ message adds more folders to the session, each sent as `/add-dir` with its answer
 chosen before the session starts, and before its first prompt (TGS-06; MESSAGING.md §21.25.9) · a side-panel card's menu

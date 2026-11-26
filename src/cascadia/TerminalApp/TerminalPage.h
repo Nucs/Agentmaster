@@ -575,7 +575,8 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"; the user's pick of 2026-11-15, "▾ beside + again"): the strip's
         // ▾ MENU BUTTON right of "+" (TabRowControl.xaml's TabRowMenuButton). A plain menu button, not the SplitButton's old ▾
         // part: its MenuFlyout is filled at every open (_TabRowMenuFill) — Auto-hide the tab row (checked from the live
-        // setting), Sessions…, Agentmaster settings, Windows Terminal ▸ (Settings, Command palette, About). Wired once by
+        // setting), Sessions…, Agentmaster settings (the cog IN PLACE, over the tab on screen or the page's own:
+        // _OpenAgentmasterSettingsInPlace), Windows Terminal ▸ (Settings, Command palette, About). Wired once by
         // _TabRowMenuDecorate; null when the XAML has no such button (never in this build).
         Windows::UI::Xaml::Controls::Button _tabRowMenuButton{ nullptr };
         // Agentmaster (TAB_TRAIL.md — THE TAB TRAIL, Back / Forward through the tabs visited, across every window; the user's
@@ -895,8 +896,8 @@ namespace winrt::TerminalApp::implementation
         // buttons did: Scroll to the selected tab (⌖, a check) · Card scope ▸ (LOCAL / GLOBAL) · Card order ▸ (the five
         // board orders) · a separator · Dock on the left / right (⇄) · Collapse the side panel (« / ») — then, after a second
         // separator, Sessions… (the Sessions browser, a copy of the tab row ▾ menu's item, 2026-11-24: _ShowSessionsPage) and
-        // Settings (the Agent Manager's cog over the tab on screen, 2026-11-20: _SidePanelOpenSettings). The menu keeps no
-        // state: _SidePanelFillMoreMenu rebuilds its items from the live settings at every open; only its placement
+        // Settings (the Agent Manager's cog over the tab on screen, 2026-11-20: _OpenAgentmasterSettingsInPlace). The menu
+        // keeps no state: _SidePanelFillMoreMenu rebuilds its items from the live settings at every open; only its placement
         // (aligned on ⋯'s outer edge) is set ahead, by the dock apply. A member (not a local, like ⇄ was) so the one
         // AutomationId block names it with the panel's other controls.
         winrt::Windows::UI::Xaml::Controls::Button _sidePanelMoreBtn{ nullptr };
@@ -1111,8 +1112,9 @@ namespace winrt::TerminalApp::implementation
         // The user's picks of 2026-11-14: the tab strip's "+" opens THIS card too (its ▾ is gone), and the card grew from one
         // row into a panel — the row ([kind ⌄] [ box ] [Launch] [Fork]: the kind chip opens Claude / Codex / every Windows
         // Terminal profile), then, for a new Claude session only, a MODEL row and a PRESET row of pills (every choice one click
-        // and visible: "One + panel, no ▾"), then a footer (Sessions… · Agentmaster settings · Windows Terminal ⌄). Built with
-        // the card (_SidePanelEnsureLaunchCard), kept for the window's life; UI-thread-only.
+        // and visible: "One + panel, no ▾"), then a footer (Sessions… · Agentmaster settings — the cog in place,
+        // _OpenAgentmasterSettingsInPlace · Windows Terminal ⌄). Built with the card (_SidePanelEnsureLaunchCard), kept for the
+        // window's life; UI-thread-only.
         winrt::Windows::UI::Xaml::Controls::Grid _launcherModelRow{ nullptr }; // "MODEL" + its pills; collapsed unless a new Claude session (LauncherShowsModelRows)
         winrt::Windows::UI::Xaml::Controls::Panel _launcherModelPills{ nullptr }; // the MODEL pills' wrap panel (Default · the launch models · Specify… · a Specify… pick)
         winrt::Windows::UI::Xaml::Controls::Grid _launcherPresetRow{ nullptr }; // "PRESET" + its pills; collapsed with the MODEL row, and while there is nothing to show
@@ -4430,11 +4432,11 @@ namespace winrt::TerminalApp::implementation
         // MOST RECENT · NEWEST · OLDEST · A–Z, the current one checked) · a separator · Dock on the left / right (⇄) ·
         // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Sessions… (the Sessions browser:
         // _ShowSessionsPage — the tab row ▾ menu's item, copied whole) · Settings (the Agent Manager's cog, over the tab on
-        // screen: _SidePanelOpenSettings). Each icon is a Segoe UI Symbol glyph left of its text — Sessions…' and Settings'
-        // are the icon font's History and cog, the glyphs of the ▾ item and the ⚙ button; each item carries the old button's
-        // AutomationId and tooltip, or — for the two that replaced no button — an id of its own (Sessions…: am.side.sessions,
-        // Settings: am.side.settings); every tip waits 3 s (kSidePanelButtonTipDelay); every command runs through
-        // _SidePanelRunMenuCommand.
+        // screen: _OpenAgentmasterSettingsInPlace, the seam the ▾ menu and the launcher share). Each icon is a Segoe UI Symbol
+        // glyph left of its text — Sessions…' and Settings' are the icon font's History and cog, the glyphs of the ▾ item and
+        // the ⚙ button; each item carries the old button's AutomationId and tooltip, or — for the two that replaced no
+        // button — an id of its own (Sessions…: am.side.sessions, Settings: am.side.settings); every tip waits 3 s
+        // (kSidePanelButtonTipDelay); every command runs through _SidePanelRunMenuCommand.
         //   menu    - the ⋯ button's MenuFlyout, already emptied.
         //   returns - nothing.
         //   throws  - what building XAML elements throws (hresult_error, bad_alloc); the Opening handler contains and logs it,
@@ -4450,27 +4452,42 @@ namespace winrt::TerminalApp::implementation
         //   throws  - nothing: a refused enqueue (the window tearing down) and a throwing command are both logged
         //             (Rule #18) — the click is lost, nothing else changes.
         void _SidePanelRunMenuCommand(std::wstring_view what, std::function<void(TerminalPage&)> command);
-        // The ⋯ menu's Settings (SIDE_PANEL.md §2i "Settings over the tab"; the user's request of 2026-11-20: "put last a
-        // Settings with cog icon like in agent manager tab. this will open settings in the tab we are at"). On a tab: the
-        // Agent Manager's own cog shown over this window's content area (AgentManagerContent::ShowSettingsOverlayIn) — the
-        // tab stays selected under the dim, never the page; the keyboard goes into the card, and when it closes (Save,
-        // Cancel, a click on the dim) back to where it was before (the terminal: _ReturnKeyboardAfterPanel). On the Agent
-        // Manager page: the page's cog in place, what its ⚙ does — or nothing when it is open already, so the user's
-        // unsaved edits are never refilled. Run one tick after the click (_SidePanelRunMenuCommand), when the menu has
-        // handed the focus back.
+        // Agentmaster's settings IN PLACE (SIDE_PANEL.md §2i "Settings over the tab") — the ONE way to them outside the Agent
+        // Manager page's own ⚙, shared by the side panel's ⋯ ▸ Settings (the user's request of 2026-11-20: "put last a
+        // Settings with cog icon like in agent manager tab. this will open settings in the tab we are at"), the tab row ▾
+        // menu's "Agentmaster settings" (_TabRowMenuFill) and the "+" launcher footer's (the user's request of 2026-11-26:
+        // "the V at the top bar (next to +) settings sends user to the agent manager page and it should not. In both cases
+        // have settings open in-place page like it does in agent manager page"). It never changes what is on screen:
+        //   - a TAB on screen: the Agent Manager's own cog shown over this window's content area
+        //     (AgentManagerContent::ShowSettingsOverlayIn) — the tab stays selected under the dim, never the page; the
+        //     keyboard goes into the card, and when it closes (Save, Cancel, a click on the dim) back to where it was before
+        //     (the terminal: _ReturnKeyboardAfterPanel). A cog left open on the hidden page moves over with its edits;
+        //   - the AGENT MANAGER PAGE on screen: the page's cog in place, what its ⚙ does — or nothing when it is open
+        //     already, so the user's unsaved edits are never refilled;
+        //   - the SESSIONS BROWSER on screen (the ▾ menu and the launcher stay reachable above it): it is closed first, as
+        //     its Back closes it (_HideSessionsPage), then the settings open over what it covered — the browser is a Root
+        //     child ABOVE the content area, so a cog shown under it would take the keyboard where nobody can see it;
+        //   - a window whose side panel was NEVER BUILT: the terminal column's focus guard is registered by
+        //     _InitAgentSidePanel, so without it a cog over a tab could lose keystrokes to the claude under the dim; the
+        //     page is shown and its cog opened there instead (the ▾ menu's and the launcher's behavior before 2026-11-26).
+        // Run one dispatcher tick after the click that asked (the menus' command ticks; the launcher's low-priority tick,
+        // queued behind its own focus hand-back), when the asking menu or card has closed and handed the focus back: where
+        // the focus is then is what the cog's close gives the keyboard back to.
+        //   origin  - who asked, for the [nav] lines ("side panel", "tab row menu", "launcher").
         //   returns - nothing.
-        //   throws  - what reading the focus or the content area throws (hresult_error); _SidePanelRunMenuCommand logs it.
-        //             The cog's own open never throws (ShowSettingsOverlayIn contains and logs its failures).
-        void _SidePanelOpenSettings();
+        //   throws  - what reading the focus or the content area throws (hresult_error); every caller's tick logs it
+        //             (Rule #18). The cog's own open never throws (ShowSettingsOverlayIn contains and logs its failures).
+        void _OpenAgentmasterSettingsInPlace(std::wstring_view origin);
         // Part of every change of what is on screen (_ApplyAgentTabSelection: a tab switch, a closed tab's successor, the
-        // Agent Manager page shown): a cog that ⋯ ▸ Settings showed over the tab goes back onto the Agent Manager page,
-        // STILL OPEN with its unsaved edits (AgentManagerContent::ParkSettingsOverlay) — the user moved away from the tab
-        // it was over, and the page shows it whenever they come back to it (⋯ ▸ Settings brings it over a tab again). When
-        // the cog held the keyboard as it moved, the keyboard goes to what is on screen now (_FocusCurrentTab).
+        // Agent Manager page shown): a cog shown over the tab (_OpenAgentmasterSettingsInPlace, whichever way asked for it)
+        // goes back onto the Agent Manager page, STILL OPEN with its unsaved edits (AgentManagerContent::ParkSettingsOverlay)
+        // — the user moved away from the tab it was over, and the page shows it whenever they come back to it (any way to
+        // the settings brings it over a tab again). When the cog held the keyboard as it moved, the keyboard goes to what is
+        // on screen now (_FocusCurrentTab).
         //   reason  - what changed the screen, for the [nav] line ("tab switch", "agent manager page").
         //   returns - nothing. A cog not over the window: one weak-reference read, nothing else.
         //   throws  - nothing (logged, Rule #18).
-        void _SidePanelParkSettings(std::wstring_view reason) noexcept;
+        void _ParkAgentmasterSettings(std::wstring_view reason) noexcept;
         // --- The header's "+" LAUNCHER (SIDE_PANEL.md §2e) ---
         // The "+" Click: close the open card, else open it at the press point (or the button, for a Click without a
         // press). Consumes the recorded press. Never throws (the open and the close contain their own failures).
@@ -4626,8 +4643,10 @@ namespace winrt::TerminalApp::implementation
         // (am.strip.menu), its tooltip, and its MenuFlyout, emptied and refilled by _TabRowMenuFill at every open. Never throws.
         void _TabRowMenuDecorate() noexcept;
         // Fill the ▾ menu from the live state (every open): ✓ Auto-hide the tab row (checked from AppSettings::autoHideTabRow;
-        // disabled with the reason while tabs are not in the title bar), Sessions…, Agentmaster settings, Windows Terminal ▸
-        // (Settings, Command palette, About). Throws what creating the XAML items throws; the Opening handler contains it.
+        // disabled with the reason while tabs are not in the title bar), Tab history…, Sessions…, Agentmaster settings (the
+        // cog IN PLACE — over the tab on screen, or the page's own on the Agent Manager page; never a switch to the page:
+        // _OpenAgentmasterSettingsInPlace), Windows Terminal ▸ (Settings, Command palette, About). Throws what creating the
+        // XAML items throws; the Opening handler contains it.
         void _TabRowMenuFill(const winrt::Windows::UI::Xaml::Controls::MenuFlyout& menu);
         // Give the ▾ menu button the colors "+" just got from the tab row's color (_SetNewTabButtonColor, every theme pass
         // with a change): its background, pointer-over and pressed brushes, and its foreground — as the Button's own

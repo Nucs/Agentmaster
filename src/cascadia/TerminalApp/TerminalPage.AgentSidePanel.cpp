@@ -3509,15 +3509,16 @@ namespace winrt::TerminalApp::implementation
                     ::Agentmaster::AgentLogCaughtException(L"sidepanel focus handed back to the terminal");
                 }
             });
-            // --- The ⋯ menu's SETTINGS over the tab (SIDE_PANEL.md §2i "Settings over the tab"): THE TERMINAL COLUMN'S FOCUS
-            // GUARD. While the Agent Manager's cog is shown over this window's content (_SidePanelOpenSettings), nothing under
-            // its dim in this column takes the keyboard: every focus arrival here is sent into the card instead (its active
+            // --- Agentmaster's SETTINGS over the tab (SIDE_PANEL.md §2i "Settings over the tab"): THE TERMINAL COLUMN'S FOCUS
+            // GUARD. While the Agent Manager's cog is shown over this window's content (_OpenAgentmasterSettingsInPlace: the
+            // ⋯ menu's Settings, the tab row ▾ menu's and the launcher footer's "Agentmaster settings"), nothing under its dim
+            // in this column takes the keyboard: every focus arrival here is sent into the card instead (its active
             // top tab — AgentManagerContent::SettingsOverWindowFocusTarget). The card has the keyboard from its open, but
             // other code hands it to "the current tab" on its own: a tab switch's _UpdatedSelectedTab, a command palette or
             // the cog's own "Specify a model" prompt closing, the Sessions page closing over it. Any of those would leave
             // the keyboard in the terminal under the card, where the next keystroke goes to claude — an Esc interrupts a
             // running turn, Enter submits its draft (TCM-K2's class). A tab switch parks the cog right after
-            // (_ApplyAgentTabSelection -> _SidePanelParkSettings), which hands the keyboard to the new tab once the cog is
+            // (_ApplyAgentTabSelection -> _ParkAgentmasterSettings), which hands the keyboard to the new tab once the cog is
             // gone. The answer is null — the column takes the keyboard as always — whenever the cog is not on screen over
             // the window, so the guard can never trap the keyboard behind a card nobody sees. Pointer presses never reach
             // the column then (the dim covers it), so this sees programmatic and keyboard moves only. handledEventsToo,
@@ -3551,7 +3552,7 @@ namespace winrt::TerminalApp::implementation
                         {
                             // The focus move then proceeds as asked (into the terminal): the behavior without the guard.
                             // Recorded (Rule #18).
-                            ::Agentmaster::AgentLogCaughtException(L"sidepanel settings: the terminal column's focus guard");
+                            ::Agentmaster::AgentLogCaughtException(L"agentmaster settings over the tab: the terminal column's focus guard");
                         }
                     } }),
                 true /* handledEventsToo — TermControl marks its focus events handled */);
@@ -4692,8 +4693,9 @@ namespace winrt::TerminalApp::implementation
         // the separator that opens the app's group (Sessions… right above it): the user's place for it, and like Sessions…
         // about the app rather than this panel. Its icon is the Agent Manager page's ⚙ itself (the icon font's cog —
         // SidePanelMenuIconGlyph), and its words are that button's own name, "Settings". It keeps no state, so it is the same
-        // at every open; the command re-checks nothing: _SidePanelOpenSettings decides at the tick from what is on screen then
-        // (a tab, or the Agent Manager page).
+        // at every open; the command re-checks nothing: _OpenAgentmasterSettingsInPlace — the seam the tab row ▾ menu's and
+        // the launcher footer's "Agentmaster settings" share — decides at the tick from what is on screen then (a tab, or the
+        // Agent Manager page).
         MenuFlyoutItem settings{};
         settings.Text(L"Settings");
         settings.Icon(SidePanelMenuIconGlyph(kSidePanelSettingsGlyph));
@@ -4703,8 +4705,8 @@ namespace winrt::TerminalApp::implementation
             if (const auto self = weakThis.get())
             {
                 // One tick later, like every item here: the menu is still closing inside this Click and hands the focus back
-                // as it goes — that hand-back is what _SidePanelOpenSettings reads as "where the keyboard was".
-                self->_SidePanelRunMenuCommand(L"settings", [](TerminalPage& page) { page._SidePanelOpenSettings(); });
+                // as it goes — that hand-back is what _OpenAgentmasterSettingsInPlace reads as "where the keyboard was".
+                self->_SidePanelRunMenuCommand(L"settings", [](TerminalPage& page) { page._OpenAgentmasterSettingsInPlace(L"side panel"); });
             }
         });
         menu.Items().Append(settings);
@@ -4750,42 +4752,80 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // The ⋯ menu's Settings (SIDE_PANEL.md §2i "Settings over the tab"): TerminalPage.h has the contract. One tick after the
-    // item's Click (_SidePanelRunMenuCommand), so the menu has closed and handed the focus back by now.
-    void TerminalPage::_SidePanelOpenSettings()
+    // Agentmaster's settings IN PLACE (SIDE_PANEL.md §2i "Settings over the tab"): TerminalPage.h has the contract. Reached one
+    // tick after the click that asked — the ⋯ menu's and the ▾ menu's command ticks, the launcher footer's low-priority tick
+    // behind its own focus hand-back — so the menu or card has closed and handed the focus back by now.
+    void TerminalPage::_OpenAgentmasterSettingsInPlace(std::wstring_view origin)
     {
+        const std::wstring from{ origin }; // owned: the close callback below logs it long after the caller's view is gone
         if (!_managerPage)
         {
             // The page's build failed (_CreateAgentManagerPage logged why): there is no cog in this window to show.
-            ::Agentmaster::AppendStateLog(L"hooks.log", L"[sidepanel] settings: this window has no Agent Manager page, so no settings to open\n");
+            ::Agentmaster::LogNav(L"agentmaster-settings from the " + from + L": this window has no Agent Manager page, so no settings to open");
             return;
+        }
+        // The Sessions browser covers the content area from ABOVE (a Root child over rows 1-2: _BuildSessionsPageShell), so a
+        // cog shown in place now — over the tab, or on the Agent Manager page — would open UNDER it: unseen, yet taking the
+        // keyboard. The ▾ menu and the launcher card stay reachable while the browser shows (the tab row is live; the card is
+        // a popup), and the newest request wins: the browser closes as its Back closes it — its search, rows and selection
+        // stay in memory for its next open — and the settings open over what it covered. Its collapse runs one tick later (a
+        // CoreDispatcher item), and the cog takes the keyboard one tick later too (a DispatcherQueue item); whichever runs
+        // first, the keyboard ends in the card: a focus the collapse drops into the terminal is sent there by the terminal
+        // column's guard, and one it drops anywhere else is taken by the cog's own tick.
+        const bool closingSessions = _sessionsPageVisible.load(std::memory_order_relaxed);
+        if (closingSessions)
+        {
+            _HideSessionsPage();
+            ::Agentmaster::LogNav(L"sessions-page close (agentmaster-settings from the " + from + L")");
         }
         if (_managerPageVisible)
         {
-            // The Agent Manager page IS the tab on screen: its own cog, in place over the page — what its ⚙ does (the side
+            // The Agent Manager page IS what is on screen: its own cog, in place over the page — what its ⚙ does (the side
             // panel stays usable beside it, as with the ⚙). A cog already open there is on screen already, and opening it
-            // again would refill every control over the user's unsaved edits, so that click does nothing.
+            // again would refill every control over the user's unsaved edits, so that request does nothing.
             if (!_managerPage->IsSettingsOverlayOpen())
             {
                 _managerPage->ShowSettingsOverlay();
             }
-            ::Agentmaster::LogNav(L"sidepanel settings on the agent manager page");
+            ::Agentmaster::LogNav(L"agentmaster-settings on the agent manager page (from the " + from + L")");
+            return;
+        }
+        if (!_sidePanelBuilt)
+        {
+            // No side panel, so no terminal-column focus guard: _InitAgentSidePanel registers it with the panel, and a build
+            // that failed (logged there) left none. Over a tab, the cog would then hand claude the keystrokes of every path
+            // that gives the keyboard to "the current tab" under the dim (a command palette closing, the "Specify a model"
+            // prompt closing) — an Esc interrupts a running turn. The way left is the one these menus took before 2026-11-26:
+            // the page, then its own cog over it (no terminal under the page). Never in practice: the panel exists in every
+            // window with a fleet.
+            _ShowManagerPage(L"agentmaster-settings from the " + from + L" (no side panel to guard a tab)");
+            if (_managerPageVisible && !_managerPage->IsSettingsOverlayOpen())
+            {
+                _managerPage->ShowSettingsOverlay();
+            }
+            ::Agentmaster::LogNav(L"agentmaster-settings on the agent manager page (from the " + from + L"; no side panel, so not over the tab)");
             return;
         }
         const auto area = ContentArea();
         if (!area)
         {
-            return; // no content area (never in practice: the side panel this menu belongs to lives in it)
+            return; // no content area (never in practice: the side panel and every tab live in it)
         }
-        // TCM-K2: where the keyboard is right before the cog takes it, read now — the ⋯ menu has handed the focus back as it
-        // closed (normally to the terminal: ⋯ is IsTabStop false). A tab header answers "the current tab"
-        // (AgentCaptureFocusReturn's rule), and so does a target that left the screen by the time the cog closes
-        // (_ReturnKeyboardAfterPanel). No panel to exclude: the cog is not on screen yet, so the focus cannot be inside it.
-        const auto returnTo = AgentCaptureFocusReturn(Root().XamlRoot(), nullptr, _tabView);
+        // TCM-K2: where the keyboard is right before the cog takes it, read now — the menu or card that asked has handed the
+        // focus back as it closed. After the ⋯ menu that is normally the terminal (⋯ is IsTabStop false); after the ▾ menu,
+        // the ▾ button the click focused, which lies inside the tab strip and so answers "the current tab"
+        // (AgentCaptureFocusReturn's rule for the strip, `_tabView`); after the launcher, the terminal its own close handed
+        // the keyboard back to. A target that left the screen by the time the cog closes answers "the current tab" too
+        // (_ReturnKeyboardAfterPanel). The panel excluded is the Sessions browser being closed: a box inside a page that is
+        // about to collapse is no place to give the keyboard back to (the cog itself is not on screen yet, so the focus
+        // cannot be inside it).
+        const auto returnTo = AgentCaptureFocusReturn(Root().XamlRoot(),
+                                                      closingSessions ? DependencyObject{ _sessionsPageHost } : DependencyObject{ nullptr },
+                                                      _tabView);
         // The window's content area is the host: the cog's layer spans its three columns, so it dims the terminal, the
-        // splitter and this side panel alike (the tab row stays live), and its card sits in the middle of the window.
+        // splitter and the side panel alike (the tab row stays live), and its card sits in the middle of the window.
         // `closed` holds the page weakly: the content keeps it until the stay ends, and must not keep the window alive.
-        _managerPage->ShowSettingsOverlayIn(area, [weakThis = get_weak(), returnTo](bool heldKeyboard) {
+        _managerPage->ShowSettingsOverlayIn(area, [weakThis = get_weak(), returnTo, from](bool heldKeyboard) {
             const auto self = weakThis.get();
             if (!self)
             {
@@ -4798,14 +4838,14 @@ namespace winrt::TerminalApp::implementation
                 // card held it at the close, the user put it there, and it stays.
                 self->_ReturnKeyboardAfterPanel(returnTo, L"Agentmaster settings over the tab"); // noexcept
             }
-            ::Agentmaster::LogNav(L"sidepanel settings closed over the tab");
+            ::Agentmaster::LogNav(L"agentmaster-settings closed over the tab (opened from the " + from + L")");
         });
-        ::Agentmaster::LogNav(L"sidepanel settings open over the tab");
+        ::Agentmaster::LogNav(L"agentmaster-settings open over the tab (from the " + from + L")");
     }
 
     // The park of a cog shown over the tab, from every change of what is on screen (_ApplyAgentTabSelection): TerminalPage.h
     // has the contract.
-    void TerminalPage::_SidePanelParkSettings(std::wstring_view reason) noexcept
+    void TerminalPage::_ParkAgentmasterSettings(std::wstring_view reason) noexcept
     {
         try
         {
@@ -4818,7 +4858,7 @@ namespace winrt::TerminalApp::implementation
             {
                 return; // no cog over the window: the whole cost of a tab switch here
             }
-            ::Agentmaster::LogNav(L"sidepanel settings parked on the agent manager page, still open (" + std::wstring{ reason } + L")");
+            ::Agentmaster::LogNav(L"agentmaster-settings parked on the agent manager page, still open (" + std::wstring{ reason } + L")");
             if (heldKeyboard)
             {
                 // The terminal column's guard kept the switch's own focus move out of the terminal while the cog was over it
@@ -4833,7 +4873,7 @@ namespace winrt::TerminalApp::implementation
         {
             // The cog keeps whatever state the throw left (still closable by its own buttons); the keyboard stays where the
             // focus manager put it. Rule #18.
-            ::Agentmaster::AgentLogCaughtException(L"_SidePanelParkSettings");
+            ::Agentmaster::AgentLogCaughtException(L"_ParkAgentmasterSettings");
         }
     }
 
@@ -9261,10 +9301,10 @@ namespace winrt::TerminalApp::implementation
             panel.Children().Append(_launcherModelRow);
             panel.Children().Append(_launcherPresetRow);
 
-            // THE FOOTER: what the strip's old ▾ menu also reached — the Sessions browser, the Agentmaster settings (the cog on the
-            // Agent Manager page) and Windows Terminal's own Settings / Command palette / About. Each closes the card first; none
-            // takes the keyboard (IsTabStop false: an Enter on one would close the card on the key-down and hand its CR to a
-            // terminal).
+            // THE FOOTER: what the strip's old ▾ menu also reached — the Sessions browser, the Agentmaster settings (the Agent
+            // Manager's cog IN PLACE, over the tab on screen: _OpenAgentmasterSettingsInPlace, as the ⋯ and ▾ menus open it) and
+            // Windows Terminal's own Settings / Command palette / About. Each closes the card first; none takes the keyboard
+            // (IsTabStop false: an Enter on one would close the card on the key-down and hand its CR to a terminal).
             {
                 StackPanel links{};
                 links.Orientation(Orientation::Horizontal);
@@ -9299,19 +9339,42 @@ namespace winrt::TerminalApp::implementation
                 });
                 links.Children().Append(sessions);
                 auto settings = makeLink(L"\xE713", L"Agentmaster settings", L"am.launcher.settings"); // Setting
-                AgentSetTip(settings, L"Open Agentmaster's settings (the \x2699 of the Agent Manager page): sessions, presets, the Prompt Queue Runner, tabs, messaging\x2026");
+                AgentSetTip(settings, L"Open Agentmaster's settings (the \x2699 of the Agent Manager page) right here, over the tab on screen: sessions, presets, the Prompt Queue Runner, tabs, messaging\x2026 Save, Cancel or a click outside the card brings you back to the tab. On the Agent Manager page they open over the page.");
                 settings.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
                     if (const auto self = weakThis.get())
                     {
                         self->_SidePanelCloseLaunchCard(L"agentmaster settings");
-                        // The cog lives on the Agent Manager page: show the page, then open the cog over it.
-                        self->_ShowManagerPage(L"launcher: agentmaster settings");
-                        if (const auto ipc = self->_agentManagerContent.get())
+                        // In place (SIDE_PANEL.md §2i "Settings over the tab"; the user's request of 2026-11-26: settings "should
+                        // not" send the user to the Agent Manager page): the cog over the tab on screen, or the page's own on the
+                        // page — the seam the ⋯ and ▾ menus share. Not inside this Click: the card is still closing (no tree change
+                        // inside a pointer handler). And at LOW priority: when the card held the keyboard, its close queued the
+                        // keyboard's return to the current tab at Low (_SidePanelCloseLaunchCard), and one priority runs in queue
+                        // order, so the open comes after that return and reads the terminal as "where the keyboard was" — where
+                        // the cog's close gives it back. Weak: the tick may run after the window closed.
+                        try
                         {
-                            if (auto* const mgr = winrt::get_self<implementation::AgentManagerContent>(ipc))
-                            {
-                                mgr->ShowSettingsOverlay();
-                            }
+                            self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [weakThis]() {
+                                const auto page = weakThis.get();
+                                if (!page)
+                                {
+                                    return; // the window closed before the tick: nothing left to open
+                                }
+                                try
+                                {
+                                    page->_OpenAgentmasterSettingsInPlace(L"launcher");
+                                }
+                                catch (...)
+                                {
+                                    // Only the focus capture can throw (the cog's own open contains its failures): the click
+                                    // is lost, nothing else changed. Rule #18.
+                                    ::Agentmaster::AgentLogCaughtException(L"launcher: agentmaster settings in place");
+                                }
+                            });
+                        }
+                        catch (...)
+                        {
+                            // The dispatcher refused the hop (the window is tearing down): the click is lost. Rule #18.
+                            ::Agentmaster::AgentLogCaughtException(L"launcher: queue agentmaster settings in place");
                         }
                     }
                 });

@@ -126,7 +126,11 @@ with a local-time `[HH:MM:SS.mmm]` stamp (only at a line boundary, so a partial 
     `[transcript] <sid8> show <Level>: chars=N blocks=M rendered in Xms` line.
   - **Settings:** `settings-save` (skipPerms / model / autorunner / claudeExe), `settings-reset tab=…`,
     `profile-change <from> -> <to>`, `check-for-updates`, `update-prerelease -> on/off`,
-    `reset-hidden-sessions`.
+    `reset-hidden-sessions`; the cog opened IN PLACE (SIDE_PANEL.md §2i *Settings over the tab*; `<origin>` = `side
+    panel` | `tab row menu` | `launcher`): `agentmaster-settings open over the tab (from the <origin>)` ↔ `closed over the
+    tab (opened from the <origin>)`, `agentmaster-settings on the agent manager page (from the <origin>)`,
+    `agentmaster-settings parked on the agent manager page, still open (<why>)`, and `sessions-page close
+    (agentmaster-settings from the <origin>)` when the Sessions browser made way.
 - **The fork chain reads:** `[nav] sessions fork-click row=…` → `[sessions-page->fork] source=…` →
   `[fork] <new> (forked from <source>)` → `[nav] sessions fork-done new=<new> from=<source>`.
 - **Deliberately not logged:** prompt-queue micro-edits (move / delete a Pending row), opening the cog,

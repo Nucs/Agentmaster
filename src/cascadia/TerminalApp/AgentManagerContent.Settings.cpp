@@ -4301,9 +4301,12 @@ namespace winrt::TerminalApp::implementation
     }
 
     // ---- The cog shown over the WINDOW (SIDE_PANEL.md §2i "Settings over the tab") ----------------------------------------
-    // The side panel's ⋯ ▸ Settings (TerminalPage::_SidePanelOpenSettings) shows THIS cog over the tab on screen: its layer
-    // moves out of _root into the window's content area for the stay, and comes back to _root when it is shown on this page
-    // again (_ShowSettings) or parked (ParkSettingsOverlay). AgentManagerContent.h has each member's contract.
+    // Every way to Agentmaster's settings outside this page's own ⚙ — the side panel's ⋯ ▸ Settings, the tab row ▾ menu's and
+    // the "+" launcher footer's "Agentmaster settings" (all through TerminalPage::_OpenAgentmasterSettingsInPlace) — shows
+    // THIS cog over the tab on screen: its layer moves out of _root into the window's content area for the stay, and comes
+    // back to _root when it is shown on this page again (_ShowSettings) or parked (ParkSettingsOverlay). Every move goes
+    // through _MoveSettingsLayer, which finds the layer in _root by its Children (the visual tree cannot name a parent that
+    // is off the live tree). AgentManagerContent.h has each member's contract.
 
     void AgentManagerContent::ShowSettingsOverlayIn(const Panel& host, std::function<void(bool)> closed)
     {
@@ -4451,19 +4454,43 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         // In another panel (_root, or the window's): out of it first — XAML gives an element one parent, and Append of a
-        // parented element throws.
-        if (const auto parent = VisualTreeHelper::GetParent(layer))
+        // parented element throws ("Element is already the child of another element", 0x800F1000).
+        // 1. _root, the layers' home, asked through its Children. Never through the visual tree alone: off the live tree,
+        //    VisualTreeHelper::GetParent answers NULL although the layer is still in _root's Children (the 2026-11-26 probe,
+        //    tools/xaml-offtree-parent-probe), and _root IS off the live tree whenever a tab is on screen — the very moment
+        //    a stay over the window's tab begins. Asking the tree alone, that first move appended a still-parented layer and
+        //    threw, so the side panel's ⋯ ▸ Settings never once opened over a tab (production 0.8.0.18's hooks.log:
+        //    "[exc] ShowSettingsOverlayIn: … Element is already the child of another element."), and the cog's "Specify a
+        //    model" prompt failed the same way over a tab. When target IS _root, this finds nothing (target's own Children
+        //    were asked above) and the layer is in the window's panel: step 2.
+        bool removed = false;
+        if (_root)
         {
-            const auto panel = parent.try_as<Panel>();
-            if (!panel)
-            {
-                // Never built that way (both layers are only ever Panel children); refuse rather than orphan the layer.
-                throw winrt::hresult_error(E_UNEXPECTED, L"a settings layer's parent is not a Panel");
-            }
+            const auto home = _root.Children();
             uint32_t from = 0;
-            if (panel.Children().IndexOf(layer, from))
+            if (home.IndexOf(layer, from))
             {
-                panel.Children().RemoveAt(from);
+                home.RemoveAt(from);
+                removed = true;
+            }
+        }
+        // 2. Anywhere else — the window's panel of a stay over the window, on the way home — through the visual tree. That
+        //    panel is the window's own content area, always in the live tree, where GetParent names it.
+        if (!removed)
+        {
+            if (const auto parent = VisualTreeHelper::GetParent(layer))
+            {
+                const auto panel = parent.try_as<Panel>();
+                if (!panel)
+                {
+                    // Never built that way (both layers are only ever Panel children); refuse rather than orphan the layer.
+                    throw winrt::hresult_error(E_UNEXPECTED, L"a settings layer's parent is not a Panel");
+                }
+                uint32_t from = 0;
+                if (panel.Children().IndexOf(layer, from))
+                {
+                    panel.Children().RemoveAt(from);
+                }
             }
         }
         if (index >= 0 && static_cast<uint32_t>(index) < children.Size())

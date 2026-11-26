@@ -94,9 +94,12 @@ center when the strip is hidden), placed by `PlacePointerCard` toward the window
   Manager's row keeps its own kind per window.
 - **Keys:** Enter in the box launches what is lit (it only committed the path before), on the KEY-UP; Esc closes the
   folder list, then the card.
-- **The footer:** Sessions… (the Sessions browser) · Agentmaster settings (shows the Agent Manager page and opens its ⚙,
-  `ShowSettingsOverlay`) · Windows Terminal ⌄ (Settings, Command palette, About — what the old ▾ menu held). None takes
-  the keyboard.
+- **The footer:** Sessions… (the Sessions browser) · Agentmaster settings (the Agent Manager's ⚙ IN PLACE, since
+  2026-11-26: over the tab on screen, or the page's own cog on the Agent Manager page — `_OpenAgentmasterSettingsInPlace`,
+  the seam of the side panel's `⋯ ▸ Settings` and the `▾` menu, SIDE_PANEL.md §2i *Settings over the tab*; it closes the
+  card, then opens the settings one LOW-priority tick later, behind the card's own hand-back of the keyboard to the
+  terminal. Before, it showed the page and opened its ⚙ there) · Windows Terminal ⌄ (Settings, Command palette, About —
+  what the old ▾ menu held). None takes the keyboard.
 - **Logs:** `[nav] tab strip launcher open (+ click | keys | keys on + | folder dropped) kind=<token>`, `[launchbar] kind
   picked: <token>`, `[launcher] target <model>`.
 - **Tests:** `TestLauncherRules` (the m5 harness: the token, the lookups, the fallback, the rows, the folder, the
@@ -230,6 +233,7 @@ at every open (`_TabRowMenuFill`), so its check is never stale:
 ```
  ⌃ Auto-hide the tab row        ✓     #am.strip.menu.autoHide
  ─────────────────────────────
+ ◷ Tab history…                         #am.strip.menu.tabHistory   (TAB_TRAIL.md; the icon font's Recent)
  ⟲ Sessions…                            #am.strip.menu.sessions
  ⚙ Agentmaster settings                 #am.strip.menu.settings
  ▭ Windows Terminal               ▸     #am.strip.menu.terminal  (Settings · Command palette · About)
@@ -238,6 +242,14 @@ at every open (`_TabRowMenuFill`), so its check is never stale:
 Each command runs one dispatcher tick after its click (`_TabRowRunMenuCommand`), the toggle first re-checking the state
 its item showed (a menu left open while another window flipped the setting never inverts it); Windows Terminal's Settings
 runs at the click, because it reads the click's Alt / Shift.
+
+**Agentmaster settings opens IN PLACE** (2026-11-26, NOT BUILT; the user's request: "the V at the top bar (next to +)
+settings sends user to the agent manager page and it should not. In both cases have settings open in-place page like it
+does in agent manager page"): over the tab on screen, the tab staying selected and Home unlit, or the page's own cog
+while the Agent Manager page is on screen. It goes through the side panel's seam, `_OpenAgentmasterSettingsInPlace(L"tab row
+menu")` (SIDE_PANEL.md §2i *Settings over the tab*, which also covers the Sessions browser and the keyboard). The menu
+hands the focus back to the `▾` button as it closes, and the button lies inside the tab strip, so the card's close gives the
+keyboard to the current tab's terminal. Before, the item showed the Agent Manager page and opened its ⚙ there.
 
 **Sessions… has a copy** in the side panel's `⋯` menu, right above its Settings (2026-11-24, NOT BUILT; SIDE_PANEL.md §2i
 *Sessions…*, `#am.side.sessions`): the same words, glyph, tip sentence and action (`_ShowSessionsPage`). ⚠ Change both

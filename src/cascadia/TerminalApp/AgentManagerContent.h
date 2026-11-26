@@ -508,15 +508,24 @@ namespace winrt::TerminalApp::implementation
         //   text   — the card's box text (a folder or a session id).
         //   throws — what a XAML property write throws on the UI thread (the page's callers are contained).
         void SetLaunchBoxText(const std::wstring& text);
-        // Agentmaster (the launcher panel's footer, TAB_STRIP.md "The + button: the launcher"): open the settings cog's overlay
-        // exactly as a click on ⚙ does (_ShowSettings: every control filled from the current settings, then shown). The
-        // caller shows the Agent Manager page first — the overlay lives on it (a cog last shown over the window's tab, closed
-        // since, is brought back onto the page first: SIDE_PANEL.md §2i). A no-op before the overlay is built. UI thread.
-        //   throws — what the overlay's XAML writes throw (the page's caller is contained).
+        // Agentmaster (SIDE_PANEL.md §2i "Settings over the tab"): open the settings cog's overlay ON THIS PAGE, exactly as a
+        // click on ⚙ does (_ShowSettings: every control filled from the current settings, then shown; a cog last shown over
+        // the window's tab, closed since, is brought back onto the page first). TerminalPage::_OpenAgentmasterSettingsInPlace
+        // calls it while this page is ON SCREEN — the side panel's ⋯ ▸ Settings, the tab row ▾ menu's and the "+" launcher
+        // footer's "Agentmaster settings" then open the page's own cog in place — and, after showing the page, as the
+        // fallback of a window whose side panel was never built (no terminal-column focus guard to keep a cog over a tab
+        // safe). ⚠ On a hidden page the cog opens where nobody sees it: show the page first. ⚠ An open cog is REFILLED from
+        // the settings, losing the user's unsaved edits: ask IsSettingsOverlayOpen first. A no-op before the overlay is built.
+        // UI thread.
+        //   throws — what the overlay's XAML writes throw (the page's callers contain it).
         void ShowSettingsOverlay();
         // Agentmaster (SIDE_PANEL.md §2i "Settings over the tab"): open the cog over a panel of the HOSTING WINDOW instead of
-        // over this page — the side panel's ⋯ ▸ Settings, so the tab on screen stays where it is (the user's request of
-        // 2026-11-20: "this will open settings in the tab we are at"). It is THE cog, moved, never a copy: one per window,
+        // over this page — every way to the settings outside this page's ⚙ (TerminalPage::_OpenAgentmasterSettingsInPlace:
+        // the side panel's ⋯ ▸ Settings, the tab row ▾ menu's and the "+" launcher footer's "Agentmaster settings"), so the
+        // tab on screen stays where it is (the user's requests of 2026-11-20, "this will open settings in the tab we are
+        // at", and 2026-11-26, "have settings open in-place"). The layer leaves _root through _MoveSettingsLayer, which finds
+        // it in _root's Children: the visual tree cannot name a parent that is off the live tree, as _root is whenever a tab
+        // is on screen. It is THE cog, moved, never a copy: one per window,
         // so its unsaved edits are the same wherever it shows. Its layer moves into `host` as host's LAST child (over
         // everything there), and its own Row 0 / RowSpan 99 / ColumnSpan 99 make it cover the whole grid — given
         // TerminalPage's ContentArea, the terminal, the splitter and the side panel. A cog left open on this page (the user
@@ -556,8 +565,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Control SettingsOverWindowFocusTarget() const noexcept;
         // Agentmaster (SIDE_PANEL.md §2i): what is on screen changed under a cog shown over the window (a tab switch, a
         // closed tab's successor, the Agent Manager page shown: TerminalPage::_ApplyAgentTabSelection). Put it back on this
-        // page STILL OPEN, its unsaved edits kept — the page shows it over itself, and ⋯ ▸ Settings brings it over a tab
-        // again. The stay over the window ends without a close, so its `closed` is dropped uncalled: the tab whose
+        // page STILL OPEN, its unsaved edits kept — the page shows it over itself, and any way to the settings outside the
+        // page (⋯ ▸ Settings, ▾ ▸ Agentmaster settings, the launcher footer's) brings it over a tab again, edits and all.
+        // The stay over the window ends without a close, so its `closed` is dropped uncalled: the tab whose
         // terminal it would give the keyboard back to has just left the screen.
         //   heldKeyboard — receives whether the cog held the keyboard as it moved (the caller then hands it to what is on
         //                  screen now); false when nothing was parked, or when it could not be read (logged).
@@ -1016,15 +1026,25 @@ namespace winrt::TerminalApp::implementation
         //   throws  — nothing.
         winrt::Windows::UI::Xaml::Controls::Panel _SettingsForeignHost() const noexcept;
         // Put one of the cog's layers (the overlay, the "Specify a model" prompt) into `target`, out of whatever Panel holds
-        // it now: an element has one parent, and appending one that has a parent throws.
+        // it now: an element has one parent, and appending one that has a parent throws ("Element is already the child of
+        // another element", 0x800F1000).
+        // ⚠ The panel that holds it is found through the panels' Children — this page's _root first — and only then through
+        // the visual tree. VisualTreeHelper::GetParent (and FrameworkElement::Parent) answer NULL for an element whose
+        // ancestors are out of the live tree, although the element still sits in its panel's Children (measured 2026-11-26
+        // in a XAML island: tools/xaml-offtree-parent-probe). _root is out of the live tree whenever a tab is on screen —
+        // exactly when the cog moves over the window's tab — so a move that asked the tree alone appended a still-parented
+        // layer and threw: the side panel's ⋯ ▸ Settings never once opened over a tab (production 0.8.0.18). The window's
+        // panel of a stay over the window is always in the live tree, so the tree does name it on the way home.
         //   layer  — the layer; null does nothing.
         //   target — the panel it must be in; null does nothing.
         //   index  — < 0: the layer must be target's LAST child (drawn over every sibling) — moved to the end even when target
         //            already holds it elsewhere; >= 0: the layer must be IN target — inserted at `index` (clamped to the end)
         //            when it is not, left where it is when it is.
-        //   throws — winrt::hresult_error from the collections, or E_UNEXPECTED (ours) when the current parent is not a
-        //            Panel — the layer is then left where it was. The callers contain it.
-        static void _MoveSettingsLayer(const winrt::Windows::UI::Xaml::UIElement& layer, const winrt::Windows::UI::Xaml::Controls::Panel& target, int32_t index);
+        //   throws — winrt::hresult_error from the collections (0x800F1000 when the layer sits in a panel that neither _root's
+        //            Children nor the live tree can name — no such panel exists by construction), or E_UNEXPECTED (ours) when
+        //            the visual parent is not a Panel — the layer is then left where it was. The callers contain it.
+        // Not static: it reads _root. UI thread only.
+        void _MoveSettingsLayer(const winrt::Windows::UI::Xaml::UIElement& layer, const winrt::Windows::UI::Xaml::Controls::Panel& target, int32_t index);
         // Bring the cog's layers back into _root at their own places: the overlay right BELOW the two modals that open over
         // it (the "Claude not detected" gate, built after it, and the "Specify a model" prompt), the prompt last (its place
         // since its first use). A layer already in _root stays where it is. No-op before the layout is built.

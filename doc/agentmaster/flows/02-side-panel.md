@@ -807,7 +807,10 @@ SP-K4 was the defect it replaces.
 
 ### SP-19 · ⋯ ▸ Settings opens the settings over the tab
 
-> **Since** 2026-11-20 (NOT BUILT) · **P1** · **Needs** F-S2 · **Spec** SIDE_PANEL.md §2i *Settings over the tab*
+> **Since** 2026-11-20 (in production 0.8.0.18, where it never opened over a tab — every click logged `[exc]
+> ShowSettingsOverlayIn: … Element is already the child of another element.`; fixed 2026-11-26, NOT BUILT, when the `▾`
+> menu's and the launcher footer's "Agentmaster settings" joined it: E7–E9) · **P1** · **Needs** F-S2 · **Spec**
+> SIDE_PANEL.md §2i *Settings over the tab*
 
 **Promise.** The ⋯ menu's last item, **Settings** (the Agent Manager's `⚙` glyph, after its own separator), opens
 Agentmaster's settings card OVER the tab on screen: everything below the tab row dims, the tab stays selected, the Agent
@@ -821,14 +824,16 @@ the page's own `⚙`.
    icon left of it; its tip opens after 3 s.
 2. **Over the tab.** *Do:* with t1 shown and its turn held running, ⋯ ▸ Settings. *Expect:* the card ("Agentmaster
    Settings") centered over a dimmed window — the terminal and the side panel; the tab row bright; t1 still selected, the
-   title t1's, Home not lit; the keyboard on the card's `Sessions` top tab; `[nav] sidepanel settings open over the tab`.
+   title t1's, Home not lit; the keyboard on the card's `Sessions` top tab; `[nav] agentmaster-settings open over the tab
+   (from the side panel)`.
 3. **Nothing reaches claude.** *Do:* type `zz`, press Esc, Tab a few times. *Expect:* the held turn keeps running, Claude's
    box has no `zz`, the card stays open, the focus never leaves the card (Tab cycles inside it).
 4. **Cancel.** *Do:* click Cancel (or the dim). *Expect:* the card is gone, t1 still on screen, the keyboard back in t1's
    terminal (a typed letter lands in Claude's box); `[focus] Agentmaster settings over the tab closed: the keyboard went back
-   to the element it came from (…TermControl…)`; `[nav] sidepanel settings closed over the tab`.
+   to the element it came from (…TermControl…)`; `[nav] agentmaster-settings closed over the tab (opened from the side
+   panel)`.
 5. **A tab switch parks it.** *Do:* ⋯ ▸ Settings, change a field (do not save), click t2's tab. *Expect:* the card goes,
-   t2's terminal has the keyboard; `[nav] sidepanel settings parked on the agent manager page, still open (tab switch)`.
+   t2's terminal has the keyboard; `[nav] agentmaster-settings parked on the agent manager page, still open (tab switch)`.
    *Do:* Home. *Expect:* the card over the page, the change still in its field. *Do:* ⋯ ▸ Settings. *Expect:* nothing changes
    (one card, the change kept). *Do:* Cancel.
 
@@ -843,7 +848,17 @@ the page's own `⚙`.
   over t2, the change still in it.
 - **E5 On the Agent Manager page** → ⋯ ▸ Settings is the page's `⚙`: the card over the page only (the side panel stays
   bright and usable).
-- **E6 No hooks.log `[exc]` line** for any of it.
+- **E6 No hooks.log `[exc]` line** for any of it — above all no `ShowSettingsOverlayIn: … Element is already the child of
+  another element.` (0.8.0.18's failure: the layer's move asked the visual tree for its parent, which is null off the live
+  tree).
+- **E7 The tab row's ▾ ▸ Agentmaster settings** (`am.strip.menu.settings`, 2026-11-26) → the same card over t1, the tab still
+  selected, Home not lit — never the Agent Manager page; `[nav] agentmaster-settings open over the tab (from the tab row
+  menu)`; Cancel → the keyboard in t1's terminal (`[focus] … went back to the current tab`: the ▾ button it came from lies in
+  the tab strip). On the Agent Manager page → the page's own `⚙`. With the card already over t1 → still one card.
+- **E8 The launcher footer's Agentmaster settings** (the strip's `+`, `am.launcher.settings`) → the launcher card closes and the
+  settings card opens over t1; `[nav] agentmaster-settings open over the tab (from the launcher)`; Cancel → t1's terminal.
+- **E9 Over the Sessions browser** (▾ ▸ Sessions… on t1, then ▾ ▸ Agentmaster settings) → the browser closes (`[nav]
+  sessions-page close (agentmaster-settings from the tab row menu)`) and the card shows over t1; Cancel → t1's terminal.
 
 ---
 
