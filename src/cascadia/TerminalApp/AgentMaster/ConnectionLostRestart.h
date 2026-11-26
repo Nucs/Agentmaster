@@ -73,14 +73,47 @@
 //     ConnectionLostRestartFacts::userStopped), and a toast only when the automatic restart gives up — "BUT only one toast of the
 //     same error type can be created in 5m": ErrorToastThrottle.
 //
+// A FAILED SIGN-IN TOO (2026-11-26). The user: "13d69ce6-bae2-450c-8b8e-1ca3a3111723 this session has reached an error state we
+// don't support with auto recover system, "Not logged in · Please run /login" … we should also try to auto recover from this but
+// with 30m delay top cap and same scale like now". Production session a2dad9de ("cloud container requirements"; 13d69ce6 is the
+// user's fork of it) stopped mid-turn at 18:49:26.275 on that row ("error":"authentication_failed", no apiErrorStatus); the shared
+// login file <claude config>\.credentials.json was rewritten 146 ms later (18:49:26.42), and the user's own "Restart uninterrupted"
+// at 18:50:21 healed it at once. This PC's transcripts hold the family's other shapes too: "Not logged in · Please run /login"
+// ×7 in 3 sessions within 3 minutes (2026-07-22, 2.1.217), "Please run /login · API Error: 401 Invalid authentication
+// credentials" ×2 (2026-06-20, 2.1.183) and "Please run /login · API Error: 403 Unable to verify organization membership."
+// (2026-08-24, 2.1.225). Until now every text naming /login was a "never" (kAutoRestartNeverPhrases), so the gate ignored them.
+//   HOW CLAUDE CODE KEEPS ITS LOGIN (2.1.322's bundle): on Windows the OAuth tokens live in <CLAUDE_CONFIG_DIR | ~/.claude>
+//   \.credentials.json, shared by every claude.exe of the user, and a claude tracks the file by its MODIFICATION TIME: before each
+//   request it compares the time with the one it last loaded and reloads the login when it moved (`if (mtime !==
+//   lastCredentialsMtimeMs) { reload }`). A /login in any tab, or one claude refreshing the token, rewrites the file for all of
+//   them; a claude whose request raced such a rewrite (a torn read, a token rotated under it) shows "Not logged in" while the
+//   file already holds a good login — and a fresh claude reads it.
+//   THE USER'S PICKS (an AskUserHtmlQuestion of that day): the whole /login FAMILY (kSignInFailurePhrases); "a sign-in wakes
+//   them" (a change of the login restarts every session waiting on a failed sign-in, 10 s apart); "6 hours, as now" — and a note:
+//   "Can we instead of restart, detect how claude code keeps track of login and just monitor for state change, no reading anything
+//   important. This will be better that continous restarts". So for the new kind (AutoRestartErrorKind::SignIn):
+//   * THE LOGIN DECIDES (JudgeSignInLoginChange): a restart only when the login file was written after the failing claude
+//     loaded it — within kSignInRaceWindowMs before the Error episode or any time after it (the race), or after the session's
+//     newest automatic restart (a sign-in since). Otherwise the restart HOLDS "for a sign-in" with no countdown: no continuous
+//     restarts. The file's write time is read as metadata only (ClaudeLoginFileWrittenUnixMs): the tokens are never opened.
+//   * A SIGN-IN WAKES THEM: a write more than kSignInWakeSettleMs (15 s) after the episode began restarts the session at its slot
+//     of the app's wake queue (10 s apart) — never a write within seconds of the error, which may be the failing claude's own save
+//     of a refreshed token (SignInLoginWakes): that one only counts as a change, paced like any other.
+//   * THE USER'S SCALE PACES IT: 30 s, 1, 2, 4, 8, 16, then 30 minutes (kAutoRestartSignInStepsMs, the 30-minute cap, the same
+//     0–10 % jitter) is the least wait between two restarts of a login that keeps changing without healing — and the whole
+//     schedule when the login cannot be watched (no file: signed out, or a login kept elsewhere).
+//   * 6 hours after the series' first error it gives up with one toast, like every other kind.
+//
 // WHAT THIS ADDS. The window hosting such a session's tab does that restart BY ITSELF — no question, no tab switch
 // (TerminalPage.AgentTurns.cpp, "the AUTOMATIC RESTART after a lost connection"). The rules are pure and live here so
 // the m5 harness pins them (TestConnectionLostRestart, tests_rewind.cpp):
-//   * ClassifyAutoRestartError — which API errors it heals (CutOff / Transient) and which it never touches (None);
+//   * ClassifyAutoRestartError — which API errors it heals (CutOff / Transient / SignIn) and which it never touches (None);
+//   * JudgeSignInLoginChange — whether a failed sign-in's restart is worth trying: did the shared login change since the
+//     failing claude loaded it?
 //   * DecideConnectionLostRestart — the REGISTRY gate, run on every change of a session the window hosts (no I/O): is it
 //     an error the restart heals, on a tab Agentmaster can safely restart, with nothing a restart would destroy (a box the
-//     user is typing in, a delivery in flight, background work), is the series still under its 6 hours, and has its back-off
-//     (the series' step) passed?
+//     user is typing in, a delivery in flight, background work), is the series still under its 6 hours, did the login change
+//     (a failed sign-in), and has its back-off (the series' step) passed?
 //   * DecideConnectionLostRestartFromPlan — the TRANSCRIPT gate, one tail read per Error episode (off the UI thread):
 //     restart only when the take-back really continues the turn, and at most once per error row;
 //   * DecideConnectionLostRestartOutcome — after the restart: healed (a real reply came back, or the turn ended out of
@@ -90,8 +123,8 @@
 //   * ConnectionLostRestartLedger — the process-wide memory of the restarts made, each session's series, the fleet's last
 //     heal and the wake slots (one engine per process, Rule #10);
 //   * ErrorToastThrottle — at most one Error toast per error type per 5 minutes, across the whole app;
-//   * AutoRestartErrorLabel / AutoRestartBadgeLine / AutoRestartHoldLine / AutoRestartGiveUpToastText — the words the badge and
-//     the toast show.
+//   * AutoRestartErrorLabel / AutoRestartBadgeLine / AutoRestartHoldLine / AutoRestartGiveUpToastText / AutoRestartBadgeTip —
+//     the words the badge and the toast show.
 //
 // Header-only. Plain C++ (no Windows, no WinRT): the app and the m5 harness include it.
 
@@ -213,24 +246,22 @@ namespace Agentmaster
     }
 
     // The words of every API error the automatic restart must NEVER heal, because only the user can: checked BEFORE every other
-    // rule, so a text that also carries a "temporary" phrase ("Unable to connect to API: SSL certificate …") stays the user's.
-    // Lower-case ASCII, matched case-insensitively anywhere in the text (ContainsAsciiWordsNoCase). Each line quotes the
-    // Claude Code text (2.1.310's bundle, or a real transcript row on this PC) it is there for. Errors whose words match no list
-    // are never restarted either: the lists only ever ADD a restart for words they know.
+    // rule, so a text that also carries a "temporary" phrase ("Unable to connect to API: SSL certificate …") or a sign-in phrase
+    // ("Your organization has disabled API key authentication · Run /login to sign in …") stays the user's. Lower-case ASCII,
+    // matched case-insensitively anywhere in the text (ContainsAsciiWordsNoCase). Each line quotes the Claude Code text (2.1.310's
+    // or 2.1.322's bundle, or a real transcript row on this PC) it is there for. Errors whose words match no list are never
+    // restarted either: the lists only ever ADD a restart for words they know.
+    // ⚠ The sign-in words ("/login", "log in", "sign in", "authentication", "oauth", "credentials") moved to
+    //   kAutoRestartSignInNeverPhrases on 2026-11-26: they are checked AFTER the failed sign-ins (kSignInFailurePhrases), which
+    //   name /login themselves. Never put a word a failed sign-in's text contains back into this list: it would veto that sign-in.
     inline constexpr std::wstring_view kAutoRestartNeverPhrases[] = {
         L"hit your", // "You've hit your limit · resets 2am", "You've hit your session limit · …", "… your monthly spend limit."
         L"extra usage", // "You're out of extra usage · resets …"
         L"usage credits", // "You're out of usage credits. Run /usage-credits …", "Usage credits are required for this model."
         L"spend limit", // "You've hit your monthly spend limit."
         L"credit balance", // "Credit balance is too low"
-        L"billing", // a billing error ("billing_error")
-        L"/login", // "Not logged in · Please run /login", "Please run /login · API Error: 401 Invalid authentication credentials"
-        L"log in", // a sign-in only the user can do
-        L"sign in", // "… sign out and sign in again for the plan to take effect."
-        L"authentication", // "Invalid authentication credentials", "authentication_error"
-        L"oauth", // "OAuth token has expired. Please obtain a new token …", "OAuth token has been revoked"
-        L"api key", // "Invalid API key · Fix external API key"
-        L"credentials", // "Could not load AWS credentials · … Check or refresh your … credentials and try again."
+        L"billing", // a billing error ("billing_error"), "Claude Code can't use your Claude subscription, … https://claude.ai/settings/billing …"
+        L"api key", // "Invalid API key · Fix external API key", "Your organization has disabled API key authentication · Run /login to sign in …"
         L"verification", // "verification_required"
         L"/model", // "Opus is experiencing high load, please use /model to switch to Sonnet", "… Run /model to pick a different model."
         L"safeguards", // a refusal: "API Error: Opus 5.5's safeguards flagged this message (…)"
@@ -241,6 +272,42 @@ namespace Agentmaster
         L"autocompact", // "Autocompact is thrashing: the context refilled to the limit …"
         L"certificate", // "API Error: Unable to connect to API: SSL certificate verification failed (…)" — a TLS set-up, not an outage
         L"ssl error", // "API Error: Unable to connect to API: SSL error (ERR_SSL_…)"
+    };
+
+    // The words of a FAILED SIGN-IN (2026-11-26, the user's "the /login family"): the session's claude could not use the user's
+    // Claude login — which every claude.exe of the user shares (<claude config>\.credentials.json) — so a working login heals it
+    // at the next restart: another Claude Code's refresh of the token, or the user's /login in any tab. Restarted by the login
+    // watch (JudgeSignInLoginChange) at the sign-in pace (kAutoRestartSignInStepsMs). Checked after kAutoRestartNeverPhrases and
+    // before kAutoRestartSignInNeverPhrases and the 4xx rule (these are 401 / 403 rows). Deliberately NARROW: each phrase is a
+    // text Claude Code writes when the login itself failed, never one where a sign-in is only part of another remedy (an API key,
+    // an organization setting, a cloud provider's credentials). Lower-case ASCII, matched case-insensitively anywhere in the text.
+    inline constexpr std::wstring_view kSignInFailurePhrases[] = {
+        L"not logged in", // "Not logged in · Please run /login" (2.1.217 and 2.1.322 rows on this PC: authentication_failed), "Not logged in · Run /login"
+        L"please run /login", // "Please run /login · API Error: 401 Invalid authentication credentials" (2.1.183 rows), "Please run /login · API Error: 403 Unable to verify organization membership." (2.1.225), "OAuth token revoked · Please run /login", "Login reached its time limit · Please run /login"
+        L"login expired", // "Login expired · Please run /login", "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile", "Anthropic profile login expired · …"
+        L"sign in again to continue", // "Authentication required · Sign in again to continue", "Failed to authenticate: this login reached its time limit · Sign in again to continue"
+        L"login reached its time limit", // "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` …" (print mode)
+        L"oauth token has expired", // "API Error: 401 {…"authentication_error","message":"OAuth token has expired. Please obtain a new token …"}" (older Claude Code)
+        L"oauth token revoked", // "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator." (print mode)
+        L"oauth token has been revoked", // the API's own 403 text, as older Claude Code wrote it raw
+        L"oauth access token has been revoked", // the API's own 401 text
+        L"oauth session expired", // "Failed to authenticate: OAuth session expired and could not be refreshed" (print mode)
+        L"another claude code process is refreshing it", // "Could not refresh your login because another Claude Code process is refreshing it (or exited mid-refresh) · Try again in a minute; …", "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. …"
+        L"invalid authentication credentials", // "API Error: 401 {…"authentication_error","message":"Invalid authentication credentials"}" (older Claude Code, raw)
+    };
+
+    // The sign-in words of every OTHER error — one whose remedy is a credential or setting only the user can change: a cloud
+    // provider's credentials ("AWS authentication failed · run `aws sso login` …", "Could not load AWS credentials · …"), an
+    // organization's sign-in rule, an apiKeyHelper. Checked right after kSignInFailurePhrases (so a failed sign-in, which names
+    // /login too, is never vetoed by them) and before the 4xx rule, the cut-off responses and the temporary failures — the place
+    // they held inside kAutoRestartNeverPhrases until 2026-11-26. Lower-case ASCII, matched case-insensitively anywhere.
+    inline constexpr std::wstring_view kAutoRestartSignInNeverPhrases[] = {
+        L"/login", // "… Run /login to sign in with your claude.ai account", "… run /login and select "Amazon Bedrock · refresh credentials" …"
+        L"log in", // a sign-in only the user can do ("Please log in to …")
+        L"sign in", // "… sign out and sign in again for the plan to take effect."
+        L"authentication", // "AWS authentication failed · …", "authentication_error" in a body no failed-sign-in phrase names
+        L"oauth", // "OAuth authentication is currently not allowed for this organization"
+        L"credentials", // "Could not load AWS credentials · … Check or refresh your … credentials and try again."
     };
 
     // The words of the TEMPORARY server-side and network failures Claude Code writes once its own retries gave up — restarted
@@ -287,6 +354,11 @@ namespace Agentmaster
         // A server-side or network failure that outlived Claude Code's own retries (kTransientFailurePhrases, a 408 / 5xx
         // status): restarted after a back-off (AutoRestartBackoffMs).
         Transient,
+        // A FAILED SIGN-IN (kSignInFailurePhrases, 2026-11-26): the claude could not use the user's shared Claude login.
+        // Restarted only once that login changed since the failing claude loaded it (JudgeSignInLoginChange) — never on a timer
+        // alone — at the sign-in pace (kAutoRestartSignInStepsMs: 30 s … 30 min); a change after the error began wakes it at
+        // once (the wake queue, 10 s apart).
+        SignIn,
     };
 
     // The words a log line names a kind by ("[auto-restart] … a cut-off response: …"). Pure; never throws.
@@ -300,6 +372,8 @@ namespace Agentmaster
             return L"a cut-off response";
         case AutoRestartErrorKind::Transient:
             return L"a temporary API failure";
+        case AutoRestartErrorKind::SignIn:
+            return L"a failed sign-in";
         case AutoRestartErrorKind::None:
             break;
         }
@@ -350,12 +424,15 @@ namespace Agentmaster
     }
 
     // WHICH API ERRORS THE AUTOMATIC RESTART HEALS. The rules, in order:
-    //   1. an empty text, any kAutoRestartNeverPhrases words, or a user-action status (IsUserActionHttpStatus) -> None — the
-    //      error needs the user, whatever else its text says;
-    //   2. a cut-off response (IsCutOffResponseError) -> CutOff — restarted at once;
-    //   3. any kTransientFailurePhrases words, or a temporary status (IsTransientHttpStatus) -> Transient — restarted after a
+    //   1. an empty text, or any kAutoRestartNeverPhrases words -> None — the error needs the user, whatever else its text says;
+    //   2. any kSignInFailurePhrases words -> SignIn — a failed sign-in, restarted once the shared login changed (2026-11-26);
+    //      before the 4xx rule on purpose: these rows are 401 / 403 ("Please run /login · API Error: 401 …");
+    //   3. any kAutoRestartSignInNeverPhrases words, or a user-action status (IsUserActionHttpStatus) -> None — any other sign-in
+    //      or credentials text, and a request the server refused, need the user;
+    //   4. a cut-off response (IsCutOffResponseError) -> CutOff — restarted at once;
+    //   5. any kTransientFailurePhrases words, or a temporary status (IsTransientHttpStatus) -> Transient — restarted after a
     //      back-off;
-    //   4. anything else -> None (an unknown wording is never restarted).
+    //   6. anything else -> None (an unknown wording is never restarted).
     // The status is the row's own (`httpStatus`, from its apiErrorStatus) when given, else the one the text names
     // (HttpStatusInErrorText). Only the text of an API-error row is ever asked (SessionInfo::errorMessage is set from one; so
     // is ApiErrorRewindPlan::errorText). Pure; allocates nothing.
@@ -363,7 +440,8 @@ namespace Agentmaster
     //                most 160 characters: every phrase above sits in the first sentence).
     //   httpStatus — the row's apiErrorStatus (SessionInfo::errorStatus), 0 when unknown or absent.
     // Returns the kind. Never throws.
-    // ⚠ Rule 1 comes first on purpose: never move a "never" phrase below the cut-off or the temporary ones.
+    // ⚠ Rule 1 comes first on purpose: never move a "never" phrase below the sign-in, the cut-off or the temporary ones; and
+    //   rule 3 stays below rule 2, or every failed sign-in (they all name /login) would read as the user's.
     inline AutoRestartErrorKind ClassifyAutoRestartError(std::wstring_view errorText, int httpStatus) noexcept
     {
         if (errorText.empty())
@@ -371,6 +449,21 @@ namespace Agentmaster
             return AutoRestartErrorKind::None;
         }
         for (const auto phrase : kAutoRestartNeverPhrases)
+        {
+            if (ContainsAsciiWordsNoCase(errorText, phrase))
+            {
+                return AutoRestartErrorKind::None;
+            }
+        }
+        // A failed sign-in heals once the shared login works again, whatever status the row carries (401, 403, none).
+        for (const auto phrase : kSignInFailurePhrases)
+        {
+            if (ContainsAsciiWordsNoCase(errorText, phrase))
+            {
+                return AutoRestartErrorKind::SignIn;
+            }
+        }
+        for (const auto phrase : kAutoRestartSignInNeverPhrases)
         {
             if (ContainsAsciiWordsNoCase(errorText, phrase))
             {
@@ -429,6 +522,28 @@ namespace Agentmaster
     // longer: the jitter only ever SHORTENS a step (AutoRestartBackoffMs), so "10 min is the max" holds for every session.
     inline constexpr int64_t kAutoRestartMaxWaitMs = kAutoRestartStepsMs[std::size(kAutoRestartStepsMs) - 1];
 
+    // The SIGN-IN pace (2026-11-26, the user's "with 30m delay top cap and same scale like now"): the same doubling — 30 s, 1, 2,
+    // 4, 8, 16 minutes — then 30 minutes for every later restart. For a failed sign-in it is the LEAST wait between two restarts,
+    // never a reason to restart by itself while the login watch can see the login file: a restart also needs the login to have
+    // changed (JudgeSignInLoginChange), so a login that stays broken costs no restarts at all, and one that changes without
+    // healing (a refresh that is refused again) restarts at this pace. When the login cannot be watched (no file) this is the
+    // whole schedule, as the user first asked.
+    // ⚠ The last step is the sign-in cap: kAutoRestartSignInMaxWaitMs and the tests read it from here.
+    inline constexpr int64_t kAutoRestartSignInStepsMs[] = { 30LL * 1000, 60LL * 1000, 2LL * 60 * 1000, 4LL * 60 * 1000, 8LL * 60 * 1000, 16LL * 60 * 1000, 30LL * 60 * 1000 };
+
+    // The longest wait between two automatic restarts of a failed sign-in (the sign-in pace's last step): "30m delay top cap".
+    inline constexpr int64_t kAutoRestartSignInMaxWaitMs = kAutoRestartSignInStepsMs[std::size(kAutoRestartSignInStepsMs) - 1];
+
+    // The longest wait between two automatic restarts of an error of this kind — what the log and the badge's tooltip say "at
+    // most N apart" with. Pure; never throws.
+    //   kind — the error's kind (ClassifyAutoRestartError).
+    // Returns kAutoRestartSignInMaxWaitMs (30 minutes) for a failed sign-in, kAutoRestartMaxWaitMs (10 minutes) for every other
+    // kind (None included: it never waits, the value is only ever printed).
+    inline constexpr int64_t AutoRestartMaxWaitMsFor(AutoRestartErrorKind kind) noexcept
+    {
+        return kind == AutoRestartErrorKind::SignIn ? kAutoRestartSignInMaxWaitMs : kAutoRestartMaxWaitMs;
+    }
+
     // The most a session's own share SHORTENS a step (percent): the user's "10% jitter to not overload machine if many tabs are".
     // The share is fixed per session and step (an FNV-1a hash of the id and the step, never a random draw: the gate is pure and
     // re-judged every tick), so a fleet hit by one outage spreads its restarts over up to a minute at the 10-minute step instead
@@ -445,6 +560,9 @@ namespace Agentmaster
     // that restart (the longest wait: a session that ran longer than the schedule's longest step after its restart has
     // recovered); otherwise it starts a new series at the first step. A restart that met the same outage again is a few seconds
     // to a minute old; a session that worked for a while and then hit something new starts over at 30 s.
+    // The same 10 minutes for a failed sign-in (2026-11-26): the gap is measured from a RESTART to the next error, which a
+    // restarted claude whose login still fails writes within seconds (its continuation's first request) — never the wait
+    // BETWEEN two restarts, which is what the sign-in pace stretches to 30 minutes.
     inline constexpr int64_t kAutoRestartSeriesGapMs = kAutoRestartMaxWaitMs;
 
     // The gap between two restarts a heal wakes ("Heal wakes the rest"): the woken sessions restart one by one, 10 seconds
@@ -478,22 +596,100 @@ namespace Agentmaster
     // allocates nothing.
     //   kind           — the error's kind (ClassifyAutoRestartError). A CUT-OFF response's FIRST restart of a series runs at
     //                    once, as since 2026-11-08 (the stream died; the request itself was fine); every later restart of the
-    //                    series, of either kind, waits its step. None waits nothing (the gate ignores it before reading this).
+    //                    series, of any kind, waits its step. A failed sign-in walks the sign-in pace (kAutoRestartSignInStepsMs),
+    //                    every other kind the 10-minute schedule (kAutoRestartStepsMs). None waits nothing (the gate ignores it
+    //                    before reading this).
     //   seriesRestarts — the restarts the series already made (AutoRestartSeriesFor): 0 -> 30 s, 1 -> 1 min, 2 -> 2 min,
-    //                    3 -> 4 min, 4 -> 8 min, 5 or more -> 10 min.
+    //                    3 -> 4 min, 4 -> 8 min, 5 or more -> 10 min (a failed sign-in: 5 -> 16 min, 6 or more -> 30 min).
     //   sessionId      — the session (its share, AutoRestartJitterPercent).
-    // Returns the wait in milliseconds: the step minus the session's 0–10 % share (27–30 s, 54–60 s, …, 9–10 min); 0 for a
-    // cut-off response's first restart and for None. Never throws.
+    // Returns the wait in milliseconds: the step minus the session's 0–10 % share (27–30 s, 54–60 s, …, 9–10 min; a sign-in's
+    // 27–30 min at its cap); 0 for a cut-off response's first restart and for None. Never throws.
+    // ⚠ For a failed sign-in this is only the pace: the gate restarts one when the login changed too (JudgeSignInLoginChange).
     inline int64_t AutoRestartBackoffMs(AutoRestartErrorKind kind, size_t seriesRestarts, std::wstring_view sessionId) noexcept
     {
         if (kind == AutoRestartErrorKind::None || (kind == AutoRestartErrorKind::CutOff && seriesRestarts == 0))
         {
             return 0;
         }
-        const size_t last = std::size(kAutoRestartStepsMs) - 1;
+        // The kind's own ladder: its steps and how many there are (the last one repeats).
+        const bool signIn = kind == AutoRestartErrorKind::SignIn;
+        const int64_t* const steps = signIn ? kAutoRestartSignInStepsMs : kAutoRestartStepsMs;
+        const size_t last = (signIn ? std::size(kAutoRestartSignInStepsMs) : std::size(kAutoRestartStepsMs)) - 1;
         const size_t step = seriesRestarts < last ? seriesRestarts : last;
-        const int64_t base = kAutoRestartStepsMs[step];
+        const int64_t base = steps[step];
         return base - base * AutoRestartJitterPercent(sessionId, seriesRestarts) / 100;
+    }
+
+    // ===== the LOGIN WATCH of a failed sign-in (2026-11-26, the user's "detect how claude code keeps track of login and just ====
+    // ===== monitor for state change, no reading anything important") ==========================================================
+
+    // How long BEFORE an Error episode began a write of the shared login file still counts as a change the failing claude may
+    // not have seen (the token race): another Claude Code refreshed the login while this one's request was in flight — a torn
+    // read, a token rotated under it — and the registry stamps the Error episode a few seconds after the row is written (the
+    // scanner's or the hook's latency: 2.6 s for a2dad9de, whose login file was rewritten 146 ms AFTER its error row). A minute
+    // covers both with room; a write older than that was loaded by the failing claude before its request (Claude Code compares
+    // the file's time before every request), so the login it failed with IS the login on disk, and a restart would fail alike.
+    inline constexpr int64_t kSignInRaceWindowMs = 60LL * 1000;
+
+    // What the login watch makes of a failed sign-in at one moment (JudgeSignInLoginChange).
+    enum class SignInLoginChange : uint8_t
+    {
+        // The login cannot be watched: its file is missing (signed out, or the login is kept elsewhere — an API key, a cloud
+        // provider, a later Claude Code's store) or its time could not be read. The sign-in pace alone decides, as the user's
+        // first request asked ("30m delay top cap and same scale like now").
+        Unwatched,
+        // The login changed since the failing claude loaded it: a restart reads the new one (at its pace, or at once when the
+        // change came after the error began: the wake).
+        Changed,
+        // The login is what the failing claude (or the session's newest restart) already failed with: a restart would fail alike,
+        // so it waits for a sign-in — no continuous restarts (the user's note).
+        Unchanged,
+    };
+
+    // How long AFTER an Error episode began a write of the login file must come to count as a SIGN-IN that wakes the session at
+    // once (its wake slot instead of its step). A claude that fails and then saves a refreshed token itself writes the file within
+    // a second or two of its error row — a2dad9de's write came 146 ms after its row, 2.5 s before the registry stamped the episode
+    // — and a wake on such a write would restart a session whose login keeps failing that way as fast as the wake queue allows, for
+    // six hours. Such a write is still a CHANGE (JudgeSignInLoginChange: the sign-in pace restarts it); only the wake skips it. The
+    // user's /login in another tab, or another Claude Code's refresh, comes long after the error, and wakes it.
+    inline constexpr int64_t kSignInWakeSettleMs = 15LL * 1000;
+
+    // Does a write of the login file WAKE a session waiting on a failed sign-in — a sign-in after its Error episode began (the user's
+    // pick "a sign-in wakes them")? Pure; never throws.
+    //   loginWrittenUnixMs — the login file's last write, wall clock (0 = no file: never a wake).
+    //   errorEpisodeUnixMs — when the Error episode began (SessionInfo::stateChangedAtUnixMs).
+    // Returns true when the write came more than kSignInWakeSettleMs after the episode began.
+    inline bool SignInLoginWakes(int64_t loginWrittenUnixMs, int64_t errorEpisodeUnixMs) noexcept
+    {
+        return loginWrittenUnixMs > 0 && loginWrittenUnixMs > errorEpisodeUnixMs + kSignInWakeSettleMs;
+    }
+
+    // The registry gate's hold of a failed sign-in whose login has not changed (DecideConnectionLostRestart): shown on the tab
+    // badge's restart row ("⏸ restart waits: for a sign-in — run /login in any tab …") and the Telegram card's line, and logged.
+    // What to do comes first, so a row cut at its width still says it.
+    inline constexpr std::wstring_view kSignInHoldReason = L"for a sign-in \x2014 run /login in any tab (the Claude login has not changed since it failed)";
+
+    // DID THE SHARED LOGIN CHANGE since the failing claude loaded it? The rule the user asked for in place of restarts on a timer:
+    // Claude Code tracks its login by the login file's modification time, so the same time tells whether a restarted claude
+    // would read a login the failing one did not have. Pure; never throws.
+    //   loginWrittenUnixMs      — the login file's last write, wall clock (ClaudeLoginFileWrittenUnixMs); 0 = no file, or not read.
+    //   errorEpisodeUnixMs      — when this Error episode began (SessionInfo::stateChangedAtUnixMs).
+    //   seriesLastRestartUnixMs — the newest automatic restart of the series this episode belongs to (0 = none yet: this is the
+    //                             series' first error).
+    // Returns Unwatched for no file; else, after a restart of the series, Changed when the login was written after that restart
+    // (the restarted claude loaded the login at its start, so only a later write is new to it); before any restart, Changed when
+    // the login was written within kSignInRaceWindowMs before the episode began or any time after; Unchanged otherwise.
+    inline SignInLoginChange JudgeSignInLoginChange(int64_t loginWrittenUnixMs, int64_t errorEpisodeUnixMs, int64_t seriesLastRestartUnixMs) noexcept
+    {
+        if (loginWrittenUnixMs <= 0)
+        {
+            return SignInLoginChange::Unwatched;
+        }
+        if (seriesLastRestartUnixMs > 0)
+        {
+            return loginWrittenUnixMs > seriesLastRestartUnixMs ? SignInLoginChange::Changed : SignInLoginChange::Unchanged;
+        }
+        return loginWrittenUnixMs > errorEpisodeUnixMs - kSignInRaceWindowMs ? SignInLoginChange::Changed : SignInLoginChange::Unchanged;
     }
 
     // Does a new Error episode continue the series of the session's last automatic restart? Pure; never throws.
@@ -534,8 +730,9 @@ namespace Agentmaster
         // the window shows its one give-up toast. The session waits in Error for the user.
         GiveUp,
         // An error it heals that this window WILL restart once the reason passes (a box the user is typing in, a delivery or a
-        // draft fill owning the input box, background work a restart would end). Re-evaluated on every registry change of the
-        // session and on every liveness tick. No toast meanwhile (the user's "toast only when it gives up").
+        // draft fill owning the input box, background work a restart would end, or — a failed sign-in, 2026-11-26 — a shared
+        // login that has not changed since it failed: it waits for a sign-in, with no countdown). Re-evaluated on every registry
+        // change of the session and on every liveness tick. No toast meanwhile (the user's "toast only when it gives up").
         Hold,
         // A restart whose back-off (ConnectionLostRestartFacts::backoffMs: the series' step, or an earlier wake slot) has not
         // passed since the Error episode began: restarted once it has. Re-evaluated on every liveness tick, like a hold.
@@ -568,9 +765,13 @@ namespace Agentmaster
         bool boxBusy{ false }; // a delivery, a draft swap, a draft type-back or the fork stop watch owns the input box
         bool backgroundWork{ false }; // claude's heartbeat says busy / shell, or its side files are fresh (agents, shells)
         bool seriesOver{ false }; // the session's series has gone on for its 6 hours (AutoRestartSeriesOver)
-        bool restartNow{ false }; // the user pressed Restart now (the badge's ⟳, Telegram's 🔁): the back-off is skipped, nothing else is
+        bool restartNow{ false }; // the user pressed Restart now (the badge's ⟳, Telegram's 🔁): the back-off and a failed sign-in's wait for a sign-in are skipped, nothing else is
         int64_t errorAgeMs{ 0 }; // how long this Error episode has lasted (wall clock: now − SessionInfo::stateChangedAtUnixMs)
         int64_t backoffMs{ 0 }; // the wait before the restart, from the episode's start (AutoRestartBackoffMs of the series' step, or an earlier wake slot); 0 = restart at once
+        // A FAILED SIGN-IN's login watch (2026-11-26; read only for that kind — every other kind leaves them 0):
+        int64_t errorEpisodeUnixMs{ 0 }; // SessionInfo::stateChangedAtUnixMs — when this Error episode began (the login's write is compared with it)
+        int64_t loginWrittenUnixMs{ 0 }; // the shared login file's last write (ClaudeLoginFileWrittenUnixMs; metadata only, never its tokens); 0 = no file, or not read: the login is not watched and the sign-in pace alone decides
+        int64_t seriesLastRestartUnixMs{ 0 }; // the newest automatic restart of the series this episode belongs to (0 = none yet: the series' first error)
     };
 
     // The registry gate's answer: the verdict and, for every verdict but Go, why — a static string for the log.
@@ -587,8 +788,10 @@ namespace Agentmaster
     // ⚠ The checks are ordered: Ignore before Decline before GiveUp before Hold before Wait before Go. A Decline must stay a
     //   Decline whatever holds (typing must not turn "the switch is off" into "waiting for the typing"), and a session that is
     //   not in an error the restart heals must read Ignore whatever else is true, or the window would log a line for every
-    //   session it hosts. A series past its 6 hours gives up whatever holds. The back-off comes last: it is the restart's own
-    //   pacing, never a reason to skip a decline or a hold — and the only check the user's Restart now skips.
+    //   session it hosts. A series past its 6 hours gives up whatever holds. A failed sign-in's wait for a sign-in comes after
+    //   the other holds (they say what to do about the box, and pass by themselves) and before the back-off. The back-off comes
+    //   last: it is the restart's own pacing, never a reason to skip a decline or a hold. The user's Restart now skips the
+    //   back-off and the wait for a sign-in (the user asked for a restart, whatever the login watch thinks), never another hold.
     inline ConnectionLostRestartRuling DecideConnectionLostRestart(const ConnectionLostRestartFacts& f) noexcept
     {
         if (!f.isClaude || !f.live || !f.hostedHere)
@@ -600,7 +803,8 @@ namespace Agentmaster
             return { ConnectionLostRestartGate::Ignore, L"not in an unacknowledged Error" };
         }
         // Which error it is decides everything below: a cut-off response restarts at once, a temporary failure after its
-        // back-off, anything else (an error that needs the user, an unknown wording) never.
+        // back-off, a failed sign-in once the shared login changed, anything else (an error that needs the user, an unknown
+        // wording) never.
         const AutoRestartErrorKind kind = ClassifyAutoRestartError(f.errorMessage, f.errorStatus);
         if (kind == AutoRestartErrorKind::None)
         {
@@ -638,9 +842,11 @@ namespace Agentmaster
             // The badge's ✕ Stop auto-restart or Telegram's ✋ Stop: the user takes this error over. No toast (they know).
             return { ConnectionLostRestartGate::Decline, L"you stopped the automatic restart of this error" };
         }
+        const bool signIn = kind == AutoRestartErrorKind::SignIn;
         if (f.seriesOver)
         {
-            return { ConnectionLostRestartGate::GiveUp, L"the automatic restarts have gone on for 6 hours and the API still fails" };
+            return { ConnectionLostRestartGate::GiveUp, signIn ? L"the automatic restart has watched the Claude login for 6 hours and the sign-in still fails" :
+                                                                 L"the automatic restarts have gone on for 6 hours and the API still fails" };
         }
         if (f.draftTyping)
         {
@@ -656,10 +862,32 @@ namespace Agentmaster
         {
             return { ConnectionLostRestartGate::Hold, L"claude still runs background work (a shell or an agent) that a restart would end" };
         }
+        // THE LOGIN WATCH (2026-11-26, the user's "monitor for state change … better than continuous restarts"): a failed sign-in is
+        // restarted only when the shared login changed since the failing claude loaded it; while it has not, a restart would read
+        // the very login that failed, so it waits for a sign-in — the user's /login in any tab, or another Claude Code's refresh,
+        // which the window sees as a new write time of the login file. A login that cannot be watched (no file) falls through to
+        // the sign-in pace alone.
+        const SignInLoginChange login = signIn ? JudgeSignInLoginChange(f.loginWrittenUnixMs, f.errorEpisodeUnixMs, f.seriesLastRestartUnixMs) : SignInLoginChange::Unwatched;
+        if (!f.restartNow && login == SignInLoginChange::Unchanged)
+        {
+            // The words lead with what to do: the badge's row and the Telegram card cut a long hold at their width.
+            return { ConnectionLostRestartGate::Hold, kSignInHoldReason };
+        }
         if (!f.restartNow && f.errorAgeMs < f.backoffMs)
         {
             // The series' step (or a wake slot) has not come yet: an outage gets time to pass before the restart sends the request
-            // again (the window logs how long is left and shows it on the badge and the Telegram card).
+            // again (the window logs how long is left and shows it on the badge and the Telegram card). A failed sign-in names its
+            // own reason: a sign-in after the error began woke it (its slot of the wake queue), or the login changed around the
+            // error (the race: its step), or the login cannot be watched (its step alone).
+            if (signIn)
+            {
+                if (login == SignInLoginChange::Changed && SignInLoginWakes(f.loginWrittenUnixMs, f.errorEpisodeUnixMs))
+                {
+                    return { ConnectionLostRestartGate::Wait, L"its turn after a sign-in (the Claude login changed: the waiting sessions restart one by one, 10 s apart)" };
+                }
+                return { ConnectionLostRestartGate::Wait, login == SignInLoginChange::Changed ? L"the wait before the next automatic restart (the Claude login changed around the error)" :
+                                                                                               L"the wait before the next automatic restart (the Claude login file cannot be watched: the sign-in pace alone)" };
+            }
             return { ConnectionLostRestartGate::Wait, L"the wait before the next automatic restart (the API failed again just now)" };
         }
         return { ConnectionLostRestartGate::Go, L"" };
@@ -1298,5 +1526,63 @@ namespace Agentmaster
         text += errorLabel.empty() ? std::wstring_view{ L"an API error" } : errorLabel;
         text += L". It waits for you.";
         return text;
+    }
+
+    // The steps of a kind's schedule as words, written from the very tables the gate paces by (so the tooltip can never drift
+    // from them): "30 s, 1, 2, 4, 8, then every 10 minutes", or for a failed sign-in "30 s, 1, 2, 4, 8, 16, then every 30
+    // minutes". Pure.
+    //   kind     — the error's kind (ClassifyAutoRestartError): SignIn reads kAutoRestartSignInStepsMs, every other kind
+    //              kAutoRestartStepsMs.
+    //   lastLead — the words before the last step, which repeats ("then every " for a schedule, "then " for a pace).
+    // Returns the words: every step but the last in minutes (a step under a minute in seconds, "30 s"), then lastLead and the
+    // last step in minutes. Throws std::bad_alloc only.
+    inline std::wstring AutoRestartScheduleWords(AutoRestartErrorKind kind, std::wstring_view lastLead)
+    {
+        const bool signIn = kind == AutoRestartErrorKind::SignIn;
+        const int64_t* const steps = signIn ? kAutoRestartSignInStepsMs : kAutoRestartStepsMs;
+        const size_t count = signIn ? std::size(kAutoRestartSignInStepsMs) : std::size(kAutoRestartStepsMs);
+        std::wstring words;
+        for (size_t i = 0; i + 1 < count; ++i)
+        {
+            words += i == 0 ? L"" : L", ";
+            words += steps[i] < 60LL * 1000 ? std::to_wstring(steps[i] / 1000) + L" s" : std::to_wstring(steps[i] / (60LL * 1000));
+        }
+        words += L", ";
+        words += lastLead;
+        words += std::to_wstring(steps[count - 1] / (60LL * 1000)) + L" minutes";
+        return words;
+    }
+
+    // The tooltip of the tab badge's restart row: what the automatic restart does with this error, in the user's words of each
+    // design. For a cut-off response or a temporary failure (2026-11-25): it tries after 30 s, 1, 2, 4, 8, then every 10 minutes,
+    // for 6 hours. For a failed sign-in (2026-11-26): it restarts once the shared Claude login changes — the login file's time,
+    // never its contents — paced 30 s, 1, 2, 4, 8, 16, then 30 minutes apart at least, for 6 hours. Pure.
+    //   kind       — the error's kind (ClassifyAutoRestartError of the session's error).
+    //   errorLabel — AutoRestartErrorLabel of the error ("Overloaded (529)", "Not logged in").
+    // Returns the tooltip. Throws std::bad_alloc only.
+    inline std::wstring AutoRestartBadgeTip(AutoRestartErrorKind kind, std::wstring_view errorLabel)
+    {
+        const std::wstring hours = std::to_wstring(kAutoRestartSeriesMs / (60LL * 60 * 1000));
+        std::wstring tip;
+        if (kind == AutoRestartErrorKind::SignIn)
+        {
+            tip = L"The automatic restart: this session stopped on a failed sign-in (\"";
+            tip += errorLabel;
+            tip += L"\"), and every claude.exe shares one Claude login. Agentmaster watches the login file's time (never its contents) and "
+                   L"restarts the session by itself, uninterrupted \x2014 the turn goes on \x2014 once the login changes: your /login in any tab, "
+                   L"or another Claude Code refreshing it. Its tries are spaced ";
+            tip += AutoRestartScheduleWords(kind, L"then ");
+            tip += L" apart at least, for " + hours + L" hours after the first error; one toast tells you if it gives up. ";
+        }
+        else
+        {
+            tip = L"The automatic restart: this session stopped on an API error that a restart heals (\"";
+            tip += errorLabel;
+            tip += L"\"), so Agentmaster restarts it by itself, uninterrupted \x2014 the turn goes on. It tries after ";
+            tip += AutoRestartScheduleWords(kind, L"then every ");
+            tip += L", for " + hours + L" hours after the first error; one toast tells you if it gives up. ";
+        }
+        tip += L"An unsent draft in its box is typed back after the restart.";
+        return tip;
     }
 }

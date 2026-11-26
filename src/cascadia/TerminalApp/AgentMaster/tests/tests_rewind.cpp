@@ -1236,6 +1236,22 @@ namespace
         return f;
     }
 
+    // The facts of a session that stopped on a FAILED SIGN-IN (2026-11-26), in a2dad9de's shape: its Error episode stamped at
+    // `episodeUnixMs`, its login file rewritten 2,498 ms before that stamp (146 ms after the error row: the token race), the first
+    // step of the sign-in pace (30 s) ahead. Every sign-in case below changes ONE of them.
+    //   episodeUnixMs — the Error episode's start (wall clock).
+    // Returns the facts.
+    ConnectionLostRestartFacts SignInFacts(int64_t episodeUnixMs)
+    {
+        auto f = GoFacts();
+        f.errorMessage = L"Not logged in \x00B7 Please run /login"; // a literal: the view never dangles
+        f.errorEpisodeUnixMs = episodeUnixMs;
+        f.loginWrittenUnixMs = episodeUnixMs - 2498;
+        f.backoffMs = 30000;
+        f.errorAgeMs = 0;
+        return f;
+    }
+
     void TestConnectionLostText()
     {
         // Every text Claude Code 2.1.310's bundle writes for a cut-off response (the stream died after output began: "… The
@@ -1344,6 +1360,42 @@ namespace
         {
             CHECK(ClassifyAutoRestartError(text, 0) == K::Transient, "classifier: a server-side or network failure after Claude Code's retries is temporary (restarted after a back-off)");
         }
+        // 2026-11-26 (the user's "Not logged in · Please run /login" … "we should also try to auto recover from this", and the pick
+        // "the /login family"): every FAILED SIGN-IN is its own kind — the rows of this PC (2.1.183, 2.1.217, 2.1.225, 2.1.322) and
+        // 2.1.322's bundle texts, interactive and print mode, whatever HTTP status the row carries.
+        const wchar_t* const signIn[] = {
+            L"Not logged in \x00B7 Please run /login", // a2dad9de 2026-11-26 (2.1.322), 73b9a3aa / c009b25d / d9a8ed72 2026-07-22 (2.1.217)
+            L"Not logged in \x00B7 Run /login",
+            L"Please run /login \x00B7 API Error: 401 Invalid authentication credentials", // 9c0233a7 / ecec5ae3 2026-06-20 (2.1.183)
+            L"Please run /login \x00B7 API Error: 403 Unable to verify organization membership.", // 02ebbb8d 2026-08-24 (2.1.225)
+            L"API Error: 403 terminated \x00B7 Please run /login",
+            L"API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired. Please obtain a new token or refresh your existing token.\"}}",
+            L"API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"}}",
+            L"OAuth token revoked \x00B7 Please run /login",
+            L"Login expired \x00B7 Please run /login",
+            L"Login expired \x00B7 Run /login to sign in again, or re-authenticate your Anthropic profile",
+            L"Anthropic profile login expired \x00B7 Re-authenticate your Anthropic profile",
+            L"Login reached its time limit \x00B7 Please run /login",
+            L"Authentication required \x00B7 Sign in again to continue",
+            L"Failed to authenticate: this login reached its time limit \x00B7 Sign in again to continue",
+            L"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs",
+            L"Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+            L"Failed to authenticate: OAuth session expired and could not be refreshed",
+            L"API Error: 403 {\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"OAuth token has been revoked. Please obtain a new token.\"}}",
+            L"API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth access token has been revoked\"}}",
+            L"Could not refresh your login because another Claude Code process is refreshing it (or exited mid-refresh) \x00B7 Try again in a minute; if it keeps happening, close other Claude Code windows or sign in again with /login",
+            L"Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again",
+        };
+        for (const auto* text : signIn)
+        {
+            CHECK(ClassifyAutoRestartError(text, 0) == K::SignIn, "classifier: a failed sign-in is its own kind (restarted once the shared Claude login changes)");
+        }
+        CHECK(ClassifyAutoRestartError(L"Not logged in \x00B7 Please run /login", 401) == K::SignIn && ClassifyAutoRestartError(L"Please run /login \x00B7 API Error: 403 Unable to verify organization membership.", 403) == K::SignIn,
+              "classifier: a failed sign-in's 401 / 403 never vetoes it (the sign-in phrases come before the 4xx rule)");
+        CHECK(ClassifyAutoRestartError(L"Please run /login \x00B7 API Error: 403 {\"error\":{\"message\":\"Your credit balance is too low\"}}", 403) == K::None &&
+                  ClassifyAutoRestartError(L"Not logged in \x00B7 Opus is experiencing high load, please use /model to switch to Sonnet", 0) == K::None,
+              "classifier: a \"never\" phrase still wins over a sign-in phrase in the same text (rule 1 first)");
+        CHECK(ClassifyAutoRestartError(L"NOT LOGGED IN \x00B7 PLEASE RUN /LOGIN", 0) == K::SignIn, "classifier: a sign-in phrase ignores ASCII case too");
         // Errors that need the user: never restarted — the tricky ones first (a "temporary" phrase in a text that needs the user).
         const wchar_t* const never[] = {
             L"API Error: Unable to connect to API: SSL certificate verification failed (SELF_SIGNED_CERT_IN_CHAIN). The certificate comes from an authority Claude Code doesn't trust",
@@ -1351,10 +1403,15 @@ namespace
             L"API Error: Unable to connect to API: Self-signed certificate detected (DEPTH_ZERO_SELF_SIGNED_CERT)",
             L"API Error: Unable to connect to API: SSL error (ERR_SSL_WRONG_VERSION_NUMBER)",
             L"Opus is experiencing high load, please use /model to switch to Sonnet",
-            L"Please run /login \x00B7 API Error: 401 Invalid authentication credentials",
-            L"API Error: 403 terminated \x00B7 Please run /login",
-            L"API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired. Please obtain a new token or refresh your existing token.\"}}",
-            L"Not logged in \x00B7 Please run /login",
+            // 2026-11-26: the sign-in texts whose remedy is NOT a working shared login stay the user's.
+            L"Invalid API key \x00B7 Fix external API key",
+            L"Your organization has disabled API key authentication \x00B7 Run /login to sign in with your claude.ai account",
+            L"Your organization has disabled API key authentication \x00B7 Sign in again with your claude.ai account",
+            L"Your organization has disabled Claude subscription access for Claude Code \x00B7 Use an Anthropic API key instead, or ask your admin to enable access",
+            L"Claude Code can't use your Claude subscription, usually because a payment is past due \x00B7 Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), or use an Anthropic API key instead",
+            L"AWS authentication failed \x00B7 run `aws sso login --profile dev` and retry \x00B7 API Error: 401 The security token included in the request is expired",
+            L"Your apiKeyHelper script is failing \x00B7 This usually means you need to re-authenticate with your provider \x00B7 Run /status to see the script's error output",
+            L"API Error: 403 {\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"OAuth authentication is currently not allowed for this organization.\"}}",
             L"You've hit your limit \x00B7 resets 2am (Asia/Jerusalem)",
             L"You've hit your session limit \x00B7 resets 10:30am (Asia/Jerusalem)",
             L"You're out of extra usage \x00B7 resets 3am (Asia/Jerusalem)",
@@ -1406,7 +1463,8 @@ namespace
                   !IsUserActionHttpStatus(429) && !IsUserActionHttpStatus(500) && !IsUserActionHttpStatus(0),
               "status: every 4xx but 408 and 429 needs the user");
         CHECK(std::wstring{ AutoRestartErrorKindWords(K::CutOff) } == L"a cut-off response" && std::wstring{ AutoRestartErrorKindWords(K::Transient) } == L"a temporary API failure" &&
-                  std::wstring{ AutoRestartErrorKindWords(K::None) } == L"another error" && std::wstring{ AutoRestartErrorKindWords(static_cast<K>(99)) } == L"another error",
+                  std::wstring{ AutoRestartErrorKindWords(K::SignIn) } == L"a failed sign-in" && std::wstring{ AutoRestartErrorKindWords(K::None) } == L"another error" &&
+                  std::wstring{ AutoRestartErrorKindWords(static_cast<K>(99)) } == L"another error",
               "classifier: the kinds' log words (a stray value reads as another error)");
         // The position-returning search.
         CHECK(FindAsciiWordsNoCase(L"xx API error: yy", L"api ERROR") == 3 && FindAsciiWordsNoCase(L"abcabc", L"ABC", 1) == 3 && FindAsciiWordsNoCase(L"abc", L"abc", 4) == std::wstring_view::npos &&
@@ -1455,6 +1513,34 @@ namespace
         }
         CHECK(spreadSessions, "jitter: different sessions get different waits at the cap (a fleet hit by one outage does not restart in the same second)");
         CHECK(spreadSteps, "jitter: a session's share changes from step to step");
+        // 2026-11-26: the SIGN-IN pace (the user's "with 30m delay top cap and same scale like now"): the same doubling, 16 minutes,
+        // then 30; the same jitter; no restart at once (only a cut-off response's first one is).
+        CHECK(std::size(kAutoRestartSignInStepsMs) == 7 && kAutoRestartSignInStepsMs[0] == 30000 && kAutoRestartSignInStepsMs[1] == 60000 &&
+                  kAutoRestartSignInStepsMs[2] == 120000 && kAutoRestartSignInStepsMs[3] == 240000 && kAutoRestartSignInStepsMs[4] == 480000 &&
+                  kAutoRestartSignInStepsMs[5] == 960000 && kAutoRestartSignInStepsMs[6] == 1800000,
+              "sign-in pace: 30 s, 1, 2, 4, 8, 16, then 30 minutes");
+        CHECK(kAutoRestartSignInMaxWaitMs == 1800000 && AutoRestartMaxWaitMsFor(AutoRestartErrorKind::SignIn) == 1800000 &&
+                  AutoRestartMaxWaitMsFor(AutoRestartErrorKind::Transient) == kAutoRestartMaxWaitMs && AutoRestartMaxWaitMsFor(AutoRestartErrorKind::CutOff) == kAutoRestartMaxWaitMs,
+              "sign-in pace: a 30-minute cap for a failed sign-in, the 10-minute one for every other kind");
+        CHECK(kAutoRestartSeriesGapMs == 600000, "sign-in pace: the series' gap stays 10 minutes (it is measured from a restart to the next error, not between restarts)");
+        for (const auto* id : ids)
+        {
+            for (size_t step = 0; step < 12; ++step)
+            {
+                const int64_t base = kAutoRestartSignInStepsMs[step < std::size(kAutoRestartSignInStepsMs) ? step : std::size(kAutoRestartSignInStepsMs) - 1];
+                const int64_t w = AutoRestartBackoffMs(AutoRestartErrorKind::SignIn, step, id);
+                CHECK(w <= base && w >= base - base * kAutoRestartJitterPercent / 100 && w <= kAutoRestartSignInMaxWaitMs,
+                      "sign-in pace: every wait is its step, at most 10 % shorter, never past the 30-minute cap");
+                CHECK(step >= 5 || w == AutoRestartBackoffMs(AutoRestartErrorKind::Transient, step, id), "sign-in pace: its first five steps are the same scale as the other kinds' (and the same share)");
+            }
+            CHECK(AutoRestartBackoffMs(AutoRestartErrorKind::SignIn, 0, id) >= 27000, "sign-in pace: even its first try waits its step (only a cut-off response's first restart runs at once)");
+            CHECK(AutoRestartBackoffMs(AutoRestartErrorKind::SignIn, 99, id) >= 1620000 && AutoRestartBackoffMs(AutoRestartErrorKind::SignIn, 99, id) <= 1800000,
+                  "sign-in pace: past its last step it stays at 27-30 minutes");
+        }
+        CHECK(AutoRestartScheduleWords(AutoRestartErrorKind::Transient, L"then every ") == L"30 s, 1, 2, 4, 8, then every 10 minutes" &&
+                  AutoRestartScheduleWords(AutoRestartErrorKind::CutOff, L"then every ") == L"30 s, 1, 2, 4, 8, then every 10 minutes" &&
+                  AutoRestartScheduleWords(AutoRestartErrorKind::SignIn, L"then ") == L"30 s, 1, 2, 4, 8, 16, then 30 minutes",
+              "schedule words: written from the very tables the gate paces by");
         // The series: a new Error episode continues the newest restart's series when it began less than 10 minutes after it.
         constexpr int64_t kMin = 60 * 1000;
         CHECK(!AutoRestartSeriesContinues(0, 5 * kMin), "series: a session never restarted has no series to continue");
@@ -1681,6 +1767,124 @@ namespace
         }
     }
 
+    // 2026-11-26: the LOGIN WATCH of a failed sign-in (the user's "detect how claude code keeps track of login and just monitor for
+    // state change, no reading anything important"): did the shared login change since the failing claude loaded it?
+    void TestSignInLoginWatch()
+    {
+        using C = SignInLoginChange;
+        constexpr int64_t E = 100LL * 60 * 60 * 1000; // an Error episode's start (wall clock)
+        // a2dad9de (2026-11-26): its login file was rewritten 146 ms AFTER its error row, 2.5 s before the registry stamped the episode.
+        CHECK(JudgeSignInLoginChange(E - 2498, E, 0) == C::Changed, "login watch: a2dad9de - a login rewritten around the error is one the failing claude did not have");
+        CHECK(JudgeSignInLoginChange(E - kSignInRaceWindowMs + 1, E, 0) == C::Changed && JudgeSignInLoginChange(E - kSignInRaceWindowMs, E, 0) == C::Unchanged,
+              "login watch: ...anywhere in the minute before the episode, to the millisecond");
+        CHECK(JudgeSignInLoginChange(E - 3600000, E, 0) == C::Unchanged, "login watch: a login written an hour before the error is the one that failed - a restart would fail alike");
+        CHECK(JudgeSignInLoginChange(E + 600000, E, 0) == C::Changed, "login watch: a sign-in after the error (the user's /login in any tab) is a change");
+        CHECK(JudgeSignInLoginChange(0, E, 0) == C::Unwatched && JudgeSignInLoginChange(-5, E, E - 1000) == C::Unwatched, "login watch: no login file is not watched (the pace alone decides)");
+        // After a restart of the series: only a write after that restart is new to the restarted claude (it loaded the login at its start).
+        const int64_t restart = E - 5000;
+        CHECK(JudgeSignInLoginChange(restart + 1, E, restart) == C::Changed, "login watch: after a restart, a write after it is a change");
+        CHECK(JudgeSignInLoginChange(restart, E, restart) == C::Unchanged && JudgeSignInLoginChange(restart - 1000, E, restart) == C::Unchanged,
+              "login watch: ...one at or before it is what the restarted claude loaded, even inside the race window (one write never loops)");
+        CHECK(kSignInRaceWindowMs == 60000, "login watch: a minute of race window");
+        // The wake: only a write well after the episode began is a sign-in that wakes it at once; a write within seconds of the error
+        // may be the failing claude's own save of a refreshed token (a2dad9de's came 146 ms after its row), which only the pace restarts.
+        CHECK(kSignInWakeSettleMs == 15000, "login wake: 15 s of settle after the episode began");
+        CHECK(!SignInLoginWakes(E - 2498, E) && !SignInLoginWakes(E + kSignInWakeSettleMs, E) && SignInLoginWakes(E + kSignInWakeSettleMs + 1, E),
+              "login wake: a write before the episode, or within its first 15 s, never wakes it; one after, to the millisecond, does");
+        CHECK(SignInLoginWakes(E + 20LL * 60000, E) && !SignInLoginWakes(0, E) && !SignInLoginWakes(0, -kSignInWakeSettleMs - 5),
+              "login wake: the user's /login minutes later wakes it; no login file never does (even against a stray episode time)");
+    }
+
+    // 2026-11-26: the registry gate on a FAILED SIGN-IN — the login decides, the sign-in pace spaces, 6 hours bound it.
+    void TestSignInRegistryGate()
+    {
+        using G = ConnectionLostRestartGate;
+        constexpr int64_t E = 100LL * 60 * 60 * 1000; // an Error episode's start (wall clock)
+        // a2dad9de's shape: the login rewritten around the error, so the first try waits its 30 s step, then goes.
+        {
+            auto f = SignInFacts(E);
+            const auto r = DecideConnectionLostRestart(f);
+            CHECK(r.gate == G::Wait && r.reason.find(L"changed around the error") != std::wstring_view::npos,
+                  "sign-in gate: a2dad9de - the login changed around the error, so the first try waits its 30 s step, and says why");
+            f.errorAgeMs = 30000;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "sign-in gate: ...and restarts once it passed (a fresh claude reads the new login)");
+        }
+        // The login has not changed since it failed: no restart, whatever the step says - it HOLDS for a sign-in.
+        {
+            auto f = SignInFacts(E);
+            f.loginWrittenUnixMs = E - 3600000;
+            f.errorAgeMs = 5LL * 3600000; // hours after its step passed
+            const auto r = DecideConnectionLostRestart(f);
+            CHECK(r.gate == G::Hold && r.reason == kSignInHoldReason && r.reason.find(L"/login") != std::wstring_view::npos,
+                  "sign-in gate: an unchanged login holds for a sign-in (no restarts on a timer: the user's note), naming /login");
+            f.restartNow = true;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "sign-in gate: the user's Restart now skips the wait for a sign-in (they asked for a restart)");
+            f.restartNow = false;
+            f.draftTyping = true;
+            CHECK(DecideConnectionLostRestart(f).reason.find(L"typing") != std::wstring_view::npos, "sign-in gate order: the other holds come first (they pass by themselves)");
+            f.draftTyping = false;
+            f.seriesOver = true;
+            const auto over = DecideConnectionLostRestart(f);
+            CHECK(over.gate == G::GiveUp && over.reason.find(L"login") != std::wstring_view::npos, "sign-in gate: 6 hours after the first error it gives up (one toast), in its own words");
+            f.seriesOver = false;
+            f.settingOn = false;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Decline, "sign-in gate: the switch off declines it like any other kind");
+            f.settingOn = true;
+            f.started = false;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Ignore, "sign-in gate: a dormant tab is ignored (its own start takes the error back)");
+        }
+        // A sign-in after the error began (the user's /login, another claude's refresh): the window claimed a wake slot (the backoff).
+        {
+            auto f = SignInFacts(E);
+            f.loginWrittenUnixMs = E + 20LL * 60000;
+            f.errorAgeMs = 20LL * 60000 + 2000;
+            f.backoffMs = 20LL * 60000 + 10000; // the slot the window claimed: 8 s from now
+            const auto r = DecideConnectionLostRestart(f);
+            CHECK(r.gate == G::Wait && r.reason.find(L"after a sign-in") != std::wstring_view::npos, "sign-in gate: a sign-in after the error wakes it - its turn in the wake queue, said so");
+            f.errorAgeMs = f.backoffMs;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "sign-in gate: ...and restarts at its slot");
+        }
+        // A write within the settle after the episode began (the failing claude's own save): a change, paced by its step - no wake.
+        {
+            auto f = SignInFacts(E);
+            f.loginWrittenUnixMs = E + 3000;
+            const auto r = DecideConnectionLostRestart(f);
+            CHECK(r.gate == G::Wait && r.reason.find(L"changed around the error") != std::wstring_view::npos && r.reason.find(L"after a sign-in") == std::wstring_view::npos,
+                  "sign-in gate: a write 3 s after the episode began is a change paced by its step, never the wake (no loop on a claude's own save)");
+        }
+        // After a restart of the series that failed again: only a NEW write lets the next try go, and never sooner than its step.
+        {
+            auto f = SignInFacts(E);
+            f.seriesLastRestartUnixMs = E - 8000;
+            f.loginWrittenUnixMs = E - 30000; // before that restart: the restarted claude read it, and failed
+            f.backoffMs = 60000;
+            f.errorAgeMs = 3600000;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Hold, "sign-in gate: a restart that failed on an unchanged login waits for a sign-in, not for its step (no restart loop)");
+            f.loginWrittenUnixMs = E - 3000; // written after that restart: new to it
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "sign-in gate: ...a write after that restart lets the next try go once its step passed");
+            f.errorAgeMs = 1000;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Wait, "sign-in gate: ...never sooner than its step (the pace spaces a login that keeps changing without healing)");
+        }
+        // No login file to watch (signed out, or a login kept elsewhere): the sign-in pace alone, as the user first asked.
+        {
+            auto f = SignInFacts(E);
+            f.loginWrittenUnixMs = 0;
+            f.backoffMs = 1800000;
+            f.errorAgeMs = 1000;
+            const auto r = DecideConnectionLostRestart(f);
+            CHECK(r.gate == G::Wait && r.reason.find(L"cannot be watched") != std::wstring_view::npos, "sign-in gate: an unwatched login waits its step, and says why");
+            f.errorAgeMs = 1800000;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "sign-in gate: ...and restarts when it passed");
+        }
+        // Every other kind ignores the login facts.
+        {
+            auto f = GoFacts();
+            f.errorEpisodeUnixMs = E;
+            f.loginWrittenUnixMs = E - 3600000;
+            CHECK(DecideConnectionLostRestart(f).gate == G::Go, "sign-in gate: a cut-off response never waits for a sign-in");
+        }
+    }
+
     void TestConnectionLostTranscriptGate()
     {
         const std::wstring sid = L"5e551011-0000-4000-8000-000000000001";
@@ -1739,6 +1943,30 @@ namespace
             CHECK(DecideConnectionLostRestartFromPlan(p, 529, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart &&
                       DecideConnectionLostRestartFromPlan(p, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart,
                   "transcript gate: ...and restarts it, its words alone (\"overloaded\") enough without the row's 529");
+        }
+        // 2026-11-26: a2dad9de's shape (dummy text around the real error row): a tool result, then "Not logged in · Please run /login"
+        // (error authentication_failed, no apiErrorStatus, no tool call), then its turn_duration — the take-back lands on the tool
+        // result, and a failed sign-in restarts like the others (the login watch already agreed in the registry gate).
+        {
+            const auto bytes = Join({
+                UserPrompt("u1", "", "go"),
+                ToolUse("a1", "u1", "msg_1", "toolu_1"),
+                ToolResult("r1", "a1", "toolu_1"),
+                ApiError("e1", "r1", "Not logged in \xC2\xB7 Please run /login", false, "stop_sequence", ",\"error\":\"authentication_failed\",\"failedResponseHadNoToolCall\":true"),
+                TurnDuration("t1", "e1"),
+            });
+            const auto p = PlanApiErrorRewind(bytes, true, sid);
+            CHECK(p.verdict == ApiErrorRewindVerdict::Rewind && p.targetUuid == L"r1" && p.targetKind == L"tool result" && p.errorText == L"Not logged in \x00B7 Please run /login",
+                  "transcript gate: a2dad9de's \"Not logged in\" after a tool result plans the take-back onto the tool result");
+            CHECK(DecideConnectionLostRestartFromPlan(p, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart, "transcript gate: ...and restarts it (a failed sign-in, 2026-11-26)");
+            AutoRestartHistory again;
+            again.lastErrorUuid = L"e1";
+            CHECK(DecideConnectionLostRestartFromPlan(p, 0, again).verdict == ConnectionLostPlanVerdict::AlreadyRestarted, "transcript gate: ...never twice for one sign-in row");
+        }
+        {
+            const auto bytes = Join({ UserPrompt("u1", "", "go"), ApiError("e1", "u1", "Please run /login \xC2\xB7 API Error: 401 Invalid authentication credentials", false, "stop_sequence", ",\"apiErrorStatus\":401"), TurnDuration("t1", "e1") });
+            CHECK(DecideConnectionLostRestartFromPlan(PlanApiErrorRewind(bytes, true, sid), 401, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart,
+                  "transcript gate: a 401 \"Please run /login\" restarts onto the prompt (its status never vetoes a failed sign-in)");
         }
         // A wording neither list knows: only the registry's HTTP status makes it a temporary failure.
         {
@@ -2008,6 +2236,21 @@ namespace
                   AutoRestartGiveUpToastText(1, L"x") == L"Stopped restarting by itself after 1 try: x. It waits for you." &&
                   AutoRestartGiveUpToastText(0, L"") == L"Could not restart by itself: an API error. It waits for you.",
               "toast: the give-up line, its count, singular, and the never-restarted case");
+        // 2026-11-26: the badge's tooltip per kind — the 2026-11-25 words for a cut-off response or a temporary failure (unchanged), the
+        // login watch for a failed sign-in.
+        CHECK(AutoRestartBadgeTip(AutoRestartErrorKind::Transient, L"Overloaded (529)") ==
+                  L"The automatic restart: this session stopped on an API error that a restart heals (\"Overloaded (529)\"), so Agentmaster restarts it by itself, uninterrupted \x2014 "
+                  L"the turn goes on. It tries after 30 s, 1, 2, 4, 8, then every 10 minutes, for 6 hours after the first error; one toast tells you if it gives up. "
+                  L"An unsent draft in its box is typed back after the restart.",
+              "badge tip: a temporary failure's tooltip is the 2026-11-25 text, word for word");
+        const std::wstring signInTip = AutoRestartBadgeTip(AutoRestartErrorKind::SignIn, L"Not logged in");
+        CHECK(signInTip.find(L"failed sign-in (\"Not logged in\")") != std::wstring::npos && signInTip.find(L"/login in any tab") != std::wstring::npos &&
+                  signInTip.find(L"never its contents") != std::wstring::npos && signInTip.find(L"30 s, 1, 2, 4, 8, 16, then 30 minutes apart at least, for 6 hours") != std::wstring::npos &&
+                  signInTip.find(L"typed back") != std::wstring::npos,
+              "badge tip: a failed sign-in's tooltip says it restarts once the login changes, never reads the file, its pace and the draft");
+        CHECK(AutoRestartErrorLabel(L"Not logged in \x00B7 Please run /login", 0) == L"Not logged in", "label: a failed sign-in reads by its first words");
+        CHECK(AutoRestartHoldLine(kSignInHoldReason, 2, L"Not logged in").rfind(L"\x23F8 restart waits: for a sign-in \x2014 run /login in any tab", 0) == 0,
+              "badge: the wait for a sign-in leads with what to do (a row cut at its width still says it)");
     }
 }
 
@@ -2016,6 +2259,8 @@ void TestConnectionLostRestart()
     TestConnectionLostText();
     TestAutoRestartClassifier();
     TestConnectionLostRegistryGate();
+    TestSignInLoginWatch();
+    TestSignInRegistryGate();
     TestConnectionLostTranscriptGate();
     TestConnectionLostOutcome();
     TestConnectionLostRunnerGiveBack();

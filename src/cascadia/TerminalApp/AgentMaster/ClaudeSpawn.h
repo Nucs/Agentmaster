@@ -818,6 +818,26 @@ namespace Agentmaster
     // Empty if the config dir is unresolvable. [Agentmaster]
     std::wstring ClaudePasteCacheDir();
 
+    // The Claude LOGIN file: <claude-config>\.credentials.json (same resolution as ClaudeProjectsDir). Claude Code keeps the
+    // user's sign-in there on Windows (the OAuth tokens, in plain text), shared by every claude.exe of the user, and tracks it by
+    // the file's MODIFICATION TIME: before each request it compares the time with the one it last loaded and reloads the login
+    // when it moved (2.1.322: `if (mtime !== lastCredentialsMtimeMs) reload`). So a /login in any tab, or one claude refreshing
+    // the token, changes it for all of them. Empty if the config dir is unresolvable.
+    // ⚠ Agentmaster never opens this file: it holds the user's tokens. Only its time is read (ClaudeLoginFileWrittenUnixMs).
+    // ⚠ Resolved from Agentmaster's own environment: a session whose per-folder env or preset points CLAUDE_CONFIG_DIR
+    //   elsewhere keeps its login there (the transcript lookup, ClaudeProjectsDir, shares the limit). [Agentmaster]
+    std::wstring ClaudeCredentialsFilePath();
+
+    // When the Claude login file (ClaudeCredentialsFilePath) was last written, wall-clock Unix milliseconds: the very stamp
+    // Claude Code reloads its sign-in by. Metadata only (GetFileAttributesExW): the file is never opened, so no token is ever
+    // read. The automatic restart of a failed sign-in watches it (ConnectionLostRestart.h, JudgeSignInLoginChange: a restart is
+    // worth trying only once the login changed after the failing claude loaded it — the user's "monitor for state change, no
+    // reading anything important", 2026-11-26).
+    // Returns 0 when the file is missing (signed out, or the login is kept elsewhere: an API key, a cloud provider), when the
+    // path is unresolvable or names a folder, and when its attributes cannot be read. Never throws (a failure is logged, Rule
+    // #18, and reads as 0). [Agentmaster]
+    int64_t ClaudeLoginFileWrittenUnixMs() noexcept;
+
     // The IMPURE half of the paste resolver (PendingPaste.h is the pure brain): detect the markers in
     // `draft`, read the cache files under `cacheDir` (per-file + total size caps; missing dir => no
     // resolution), run the content-anchored validation, and render ONE compact human/loggable

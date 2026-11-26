@@ -210,7 +210,10 @@ dies on "Connection lost mid-response" is restarted by its window as "Restart un
 (INT-12; 2026-11-08), and so is every other cut-off response — "The response stopped arriving", "Server error mid-response",
 the "… Try again." ones (INT-12 phase 6, E3; 2026-11-10) — and every temporary API failure that outlived Claude Code's own
 retries ("500 Internal server error", "Repeated 529 Overloaded errors", "Connection error.", …) after a back-off of 1, 5 and 15
-minutes (INT-12 phase 7, E4; 2026-11-10) · a Search
+minutes (INT-12 phase 7, E4; 2026-11-10), one series of 30 s … 10 min for 6 hours since 2026-11-25 (INT-12 phases 3, 4, 8) ·
+a failed sign-in ("Not logged in · Please run /login" and its family) is restarted once the shared Claude login changes —
+the login file's time, never its contents — at 30 s … 30 min, waiting for a sign-in while it has not (INT-12 phase 9;
+2026-11-26) · a Search
 pick's menu by the session's state: Activate,
 Wake, Go to topic (TGS-05; 380e86d64) · `agentmaster <verb>` answered by an unpackaged install's own exe, and the
 release CLI on the right profile (CLI-02 phase 3, CLI-K2; 4950ece21) · the installer's edge cases (INS-01 E3–E6;

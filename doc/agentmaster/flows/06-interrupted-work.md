@@ -31,6 +31,11 @@ minutes, each up to 10 % shorter — for 6 hours, then ONE give-up toast (thrott
 the first session the API answers again wakes every other waiting one, 10 s apart; an unsent draft is carried across the restart
 instead of holding it; the tab badge counts down to the next try with ⟳ Restart now / ✕ Stop, and the Telegram card shows the
 plan with 🔁 Restart now / ✋ Stop (INT-12 phases 3, 4, 7, 8, E12).
+**2026-11-26 (NOT BUILT):** a FAILED SIGN-IN restarts too (the user's report of session `a2dad9de`, "Not logged in · Please run
+/login"): "Not logged in", "Please run /login · API Error: 401 / 403 …", "Login expired", "OAuth token revoked" and the rest of
+the /login family, once the Claude login every claude.exe shares changed — the write time of `.credentials.json`, watched like
+Claude Code watches it, never its contents — waiting for a sign-in (no restarts) while it has not; a sign-in after the error
+wakes it within seconds; its tries are paced 30 s, 1, 2, 4, 8, 16, then 30 minutes (INT-12 phase 9, E15).
 
 **Test environment rule.** These flows need `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` in the test machine's
 Claude settings (Appendix A of E2E_TESTING.md) unless a flow says otherwise: without it Claude Code only
@@ -52,8 +57,11 @@ env by itself (INT-11), so the settings line is then needed only by a flow that 
  API error after Claude Code's own retries      Claude Code alone: sits at the error (it retried minutes first)
  (a 5xx, "Overloaded", "Connection error.")     → restarted by itself after 30 s, 1, 2, 4, 8, then every 10 min, for up to
                                                   6 hours, then one toast (NOT BUILT, INT-12)
+ a failed sign-in ("Not logged in · Please      Claude Code alone: sits at the error
+ run /login", a 401 "Please run /login")        → restarted by itself once the shared Claude login changes (its file's time),
+                                                  paced 30 s … 30 min; waits for a sign-in while it has not (NOT BUILT, INT-12)
  API error that needs the user (a limit,        sits at the error; never restarted by Agentmaster
- /login, /model, a prompt too long)
+ an API key, /model, a prompt too long)
  cut off by a shutdown / crash                  Claude Code alone: continues (interruptedByShutdown)
                                                 → a Restart of it asks interrupted / uninterrupted (NOT BUILT)
  a Restart of a RUNNING turn                    its own shutdown cuts the turn; the new claude continues it
@@ -451,9 +459,9 @@ after a restart without the user's own Claude Code settings; a user who removes 
 
 ---
 
-### INT-12 · A cut-off response or a temporary API failure restarts the session by itself
+### INT-12 · A cut-off response, a temporary API failure or a failed sign-in restarts the session by itself
 
-> **Since** production 0.8.0.12 / v0.8.2-prerelease for "Connection lost mid-response"; **NOT BUILT** (2026-11-10) for the rest of the cut-off family (phase 6, E3) and the temporary API failures (phase 7, E3, E11); **NOT BUILT** (2026-11-25) for the series that keeps healing, the carried draft, the badge's countdown and buttons, the Telegram card's buttons, the wake and the give-up toast (phases 3, 4, 7, 8, E12) · **P0** · **Needs** mock (`say` + `drop`; `hold` for phase 6; a 5xx `error` past Claude Code's retries for phases 7 and 8), a second tab; Telegram for phase 8's card · **Spec** HOOKS.md *Connection lost mid-response — the automatic restart*, its *Keep healing until it works*
+> **Since** production 0.8.0.12 / v0.8.2-prerelease for "Connection lost mid-response"; **NOT BUILT** (2026-11-10) for the rest of the cut-off family (phase 6, E3) and the temporary API failures (phase 7, E3, E11); **NOT BUILT** (2026-11-25) for the series that keeps healing, the carried draft, the badge's countdown and buttons, the Telegram card's buttons, the wake and the give-up toast (phases 3, 4, 7, 8, E12); **NOT BUILT** (2026-11-26) for a failed sign-in (phase 9, E15) · **P0** · **Needs** mock (`say` + `drop`; `hold` for phase 6; a 5xx `error` past Claude Code's retries for phases 7 and 8; a 401 `error` for phase 9), a second tab; Telegram for phase 8's card; for phase 9 a test machine whose Claude login can be changed (a copy of `.credentials.json` restored over it, or a /login) · **Spec** HOOKS.md *Connection lost mid-response — the automatic restart*, its *Keep healing until it works* and *A failed sign-in*
 
 **Promise.** A turn that dies on a response Claude Code cut off — "API Error: Connection lost mid-response. The response above
 may be incomplete.", "The response stopped arriving", every other "… The response above may be incomplete." and the "… before a
@@ -463,7 +471,10 @@ failure after Claude Code's own retries ("… This is a server-side issue, usual
 "Connection error.", "Request timed out", …) goes on the same way after a wait. Either kind keeps being restarted while the API
 keeps failing — one series per stretch of trouble: 30 s, 1, 2, 4, 8, then every 10 minutes (each wait up to 10 % shorter per
 session and step), for 6 hours after the series' first error (a cut-off response's first restart runs at once) — and the first
-session the API answers again wakes every other waiting one, 10 s apart. An error that needs the user (a limit, credits, /login,
+session the API answers again wakes every other waiting one, 10 s apart. A turn that dies on a FAILED SIGN-IN ("Not logged in ·
+Please run /login", "Please run /login · API Error: 401 …", "Login expired", "OAuth token revoked") goes on once the Claude login
+every claude.exe shares changes — a /login in any tab, another Claude Code refreshing it — and waits for a sign-in, restarting
+nothing, while it has not. An error that needs the user (a limit, credits, an API key, any other sign-in or credentials text,
 /model, a refusal, a prompt too long) is never restarted. An unsent draft in the input box is carried across the restart and
 typed back into the new box, and nothing running in the background is lost to it. The tab badge counts down to the next try
 (⟳ Restart now, ✕ Stop), the Telegram card shows the plan (🔁 Restart now, ✋ Stop), and the Error toast shows only when the
@@ -507,9 +518,9 @@ series gives up — once per error type per 5 minutes across the app.
    most 10 min apart)` (the seconds vary with the session's share), `NOT healed: the continued turn ended in Error again … — the
    series' next try follows`; [UI] the badge counts down each wait (phase 8). *Then:* let it heal, wait 11 minutes, fail it again.
    *Expect:* a NEW series (`try 1 of its series`, at once).
-5. **Off.** *Do:* cog → Sessions → "Restart a session by itself after a cut-off response or a temporary API failure" off,
-   Save; fail. *Expect:* `not restarted: the automatic restart is off (Settings > Sessions)`, Error as before, the toast at
-   once.
+5. **Off.** *Do:* cog → Sessions → "Restart a session by itself after a cut-off response, a temporary API failure or a failed
+   sign-in" off, Save; fail. *Expect:* `not restarted: the automatic restart is off (Settings > Sessions)`, Error as before,
+   the toast at once.
 6. **The response stopped arriving** (the 2026-11-10 report, session `0c947da9`). *Do:* `fix it [[mock bash "echo step1"; think
    "…"; hold g]]` and leave the gate shut past Claude Code's stream watchdog (5.5 minutes of silence in the report). *Expect:*
    the tab shows "API Error: The response stopped arriving. The response above may be incomplete." for a moment, then phase 1's
@@ -561,6 +572,25 @@ series gives up — once per error type per 5 minutes across the app.
      not shown: a toast of the same error type (http 529) showed within the last 5 min`. The classic Error toast follows the same
      throttle (`[notify-throttle] <sid8> running -> error not shown: a toast of the same error type (…) showed within the last 5
      min`).
+9. **A failed sign-in** (the user's report of 2026-11-26, session `a2dad9de` "Not logged in · Please run /login", NOT BUILT).
+   *Do:* tab A signed in with /login (the mock reached through `ANTHROPIC_BASE_URL`); a turn whose next request the mock answers
+   `401 {"type":"error","error":{"type":"authentication_error","message":"Invalid authentication credentials"}}`, so Claude Code
+   writes "Please run /login · API Error: 401 Invalid authentication credentials"; leave `<claude config>\.credentials.json`
+   alone. *Expect:* Error, and the badge `⏸ restart waits: for a sign-in — run /login in any tab (the Claude login has not
+   changed since it failed) · try 1 · Please run /login (401)` with no countdown — no restart and no toast for as long as the
+   login file is not written; the badge's tooltip names the login watch and the pace (30 s, 1, 2, 4, 8, 16, then 30 minutes).
+   *Check:* [LOG] `[auto-restart] <sid8> waiting before the restart: for a sign-in — run /login in any tab …`; no `[nav]
+   auto-restart-begin`; the login file's bytes unchanged and never opened by Agentmaster (Process Monitor: attribute reads
+   only). *Then:* write the login file (copy it over itself, or /login in tab B), the mock answering again. *Expect:* tab A
+   restarts within ~10 s; [LOG] `waiting N s before the restart: its turn after a sign-in (the Claude login changed: the
+   waiting sessions restart one by one, 10 s apart)`, `a failed sign-in: … reading its transcript to restart it uninterrupted
+   (try 1 of its series)`, `[api-error-rewind] … rewound past "Please run /login …"`, `healed …`. *Then:* tabs A, B and C held
+   the same way; one write of the login file. *Expect:* they restart one by one, ~10 s apart. *Then:* a2dad9de's race — write
+   the login file within a minute BEFORE the 401 lands (or right after it). *Expect:* no hold: `waiting 2N s before the
+   restart: the wait before the next automatic restart (the Claude login changed around the error)`, the restart after its
+   ~30 s step. *Then:* a held tab, ⟳ Restart now. *Expect:* the restart at once (Restart now skips the wait for a sign-in).
+   *Then:* a restart whose continuation fails again on an unchanged login. *Expect:* the hold again, not the next step (no
+   restart loop).
 
 **Edge cases**
 - **E1 A split tab** (tab A split, a shell in the focused pane) → only Claude's pane (its `WT_SESSION`) is restarted; the
@@ -587,8 +617,10 @@ series gives up — once per error type per 5 minutes across the app.
   episode ended …`); the user's turn runs; nothing is restarted. The same during a temporary failure's back-off (phase 7):
   the held toast is dropped with the track.
 - **E11 An error that needs the user** (the mock's `error 429` shaped as a usage limit — "You've hit your session limit ·
-  resets …" —, "Prompt is too long", "Opus is experiencing high load, please use /model to switch to Sonnet", a 401 "Please run
-  /login") → no `[auto-restart]` line at all (the gate ignores it), Error and the toast at once, as before the feature.
+  resets …" —, "Prompt is too long", "Opus is experiencing high load, please use /model to switch to Sonnet", a 401 to a
+  session signed in with an API key — "Invalid API key · Fix external API key") → no `[auto-restart]` line at all (the gate
+  ignores it), Error and the toast at once, as before the feature. (A 401 "Please run /login" of a /login session is a failed
+  sign-in since 2026-11-26: phase 9.)
 - **E12 A draft typed during a wait** (2026-11-25, NOT BUILT; before, an unsent draft held the restart and showed the toast)
   → the restart comes at its step once the typing has stopped (at most 30 s of `you are typing in its input box` while it goes
   on); the draft is carried and typed back once the continued turn rests (phase 3); no toast.
@@ -599,3 +631,7 @@ series gives up — once per error type per 5 minutes across the app.
 - **E14 A continuation that dies again before the type-back** → the next restart waits `a delivery, a draft fill or the fork
   stop watch owns the input box` for a few seconds while the draft is typed into the box at the error, then captures it there
   (`read from the live box`).
+- **E15 A failed sign-in with no login file to watch** (2026-11-26, NOT BUILT: `.credentials.json` renamed away, a signed-out
+  machine) → no hold: the sign-in pace alone — `waiting 2N s before the restart: the wait before the next automatic restart
+  (the Claude login file cannot be watched: the sign-in pace alone)`, then 1, 2, 4, 8, 16 and every 30 minutes, for 6 hours;
+  the file coming back (a /login) wakes it within ~10 s like phase 9.

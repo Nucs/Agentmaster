@@ -48,7 +48,10 @@
 //     lost connection it is named after; since the user's "Search claude code for other variants of errors we should recover
 //     from, also consider accepting part of the message and not exact message" (the same day) also every TEMPORARY API
 //     failure that outlived Claude Code's own retries (a 5xx, "Overloaded", "Connection error.", "Request timed out", …:
-//     ClassifyAutoRestartError, matched by phrases), restarted after a back-off of 1, 5 and 15 minutes.
+//     ClassifyAutoRestartError, matched by phrases), restarted after a back-off (since 2026-11-25 one series: 30 s, 1, 2, 4, 8,
+//     then every 10 minutes, for 6 hours); and since the user's report of 2026-11-26 ("Not logged in · Please run /login") every
+//     FAILED SIGN-IN, restarted once the shared Claude login changed — its file's write time, watched like Claude Code watches it
+//     — at the sign-in pace (30 s … 30 minutes), a change after the error waking it at once.
 //
 // Measured on 2.1.291 against the e2e mock (tools/e2e-spike): a fork of a running session went busy ~5 s after launch and
 // sent its first request ~0.4–1.1 s later; one Esc then left Claude Code's "Continue from where you left off." row
@@ -64,7 +67,7 @@
 #include "AgentAutomation.h" // AgentStateWord — the automatic restart's log words for a session state
 #include "AgentCatchLog.h" // AgentLogCaughtException (Rule #18)
 #include "AgentMaster/ApiErrorRewind.h" // PlanInterruptRewindForSession, RewindInterruptTailForSession, AssessForkContinuation, AssessRestartContinuation, ProcessExitWait, PlanApiErrorRewindForSession
-#include "AgentMaster/ClaudeSpawn.h" // AppendStateLog, LogNav, ShortId, ResolveSessionEnv, ClaudeConversationExists, ClaudeProjectsDir
+#include "AgentMaster/ClaudeSpawn.h" // AppendStateLog, LogNav, ShortId, ResolveSessionEnv, ClaudeConversationExists, ClaudeProjectsDir, ClaudeLoginFileWrittenUnixMs
 #include "AgentMaster/ClaudeInvisibleChars.h" // NormalizePromptTextForCompare — the automatic restart's typing hold compares the box with the scan's draft
 #include "AgentMaster/ConnectionLostRestart.h" // the automatic restart after a lost connection: its two gates, its outcome, the runner give-back, the ledger
 #include "AgentMaster/MessagingSessionControl.h" // AutoRestartControlResultWord — Restart now / Stop answer the badge and Telegram with these words
@@ -1329,6 +1332,12 @@ namespace winrt::TerminalApp::implementation
     // unsent draft is carried across the restart (_CaptureDraftForAutoRestart), never a reason to wait; only a box the user types
     // in right now holds it, for at most kAutoRestartTypingHoldMaxMs. The plan is published on the record (_PublishAutoRestartPlan:
     // the tab badge's countdown, the Telegram card's line), and Restart now / Stop act on it (_AutoRestartNow / _AutoRestartStop).
+    // 2026-11-26 (a FAILED SIGN-IN, the user's picks and note; ConnectionLostRestart.h): "Not logged in · Please run /login" and the
+    // rest of the /login family (kSignInFailurePhrases) are a third kind, SignIn. Its restart needs the shared Claude login to have
+    // changed since the failing claude loaded it — the login file's write time (ClaudeLoginFileWrittenUnixMs, metadata only), the
+    // stamp Claude Code itself reloads its login by — else it HOLDS "for a sign-in" with no countdown (no restarts on a timer); a
+    // change after the error began wakes it at its slot of the wake queue (_ConnectionLostRestartFactsFor); the sign-in pace (30 s,
+    // 1, 2, 4, 8, 16, then 30 minutes) spaces its tries; 6 hours, then the give-up toast, like the others.
 
     // How long the "you are typing in its input box" hold may last in one Error episode before the restart goes anyway (the draft is
     // carried either way). It guards against a box the scan reads differently from the live probe (a trailing space, a wrap):
@@ -1379,15 +1388,41 @@ namespace winrt::TerminalApp::implementation
         // only ever waits longer; an unstamped entry, which the registry never leaves, would read as long past).
         auto& ledger = ::Agentmaster::SharedConnectionLostRestartLedger();
         const int64_t now = TurnsUnixMs();
-        const auto series = ::Agentmaster::AutoRestartSeriesFor(ledger.Look(info.id), info.stateChangedAtUnixMs);
+        const auto history = ledger.Look(info.id);
+        const auto series = ::Agentmaster::AutoRestartSeriesFor(history, info.stateChangedAtUnixMs);
         f.backoffMs = ::Agentmaster::AutoRestartBackoffMs(kind, series.restarts, info.id);
         f.errorAgeMs = (std::max)(int64_t{ 0 }, now - info.stateChangedAtUnixMs);
         f.seriesOver = ::Agentmaster::AutoRestartSeriesOver(series.startUnixMs, now);
-        // HEAL WAKES THE REST (the user's pick): a restarted session the API answered AFTER this episode began wakes this one —
-        // its restart comes at its slot of the app's wake queue (10 s apart) instead of at its own step. Idempotent per heal (the
-        // gate runs every tick), and only while the step is still ahead (a session already due needs no slot).
-        if (const int64_t heal = ledger.FleetHealUnixMs(); heal > info.stateChangedAtUnixMs && f.errorAgeMs < f.backoffMs)
+        const bool signIn = kind == ::Agentmaster::AutoRestartErrorKind::SignIn;
+        if (signIn)
         {
+            // THE LOGIN WATCH of a failed sign-in (2026-11-26, the user's "detect how claude code keeps track of login and just
+            // monitor for state change, no reading anything important"): the shared login file's write time — the stamp Claude
+            // Code itself reloads its login by — read as metadata only (one attribute read, never the tokens). The gate restarts
+            // only once it moved past what the failing claude (or this series' newest restart) loaded: JudgeSignInLoginChange.
+            f.errorEpisodeUnixMs = info.stateChangedAtUnixMs;
+            f.loginWrittenUnixMs = ::Agentmaster::ClaudeLoginFileWrittenUnixMs();
+            f.seriesLastRestartUnixMs = series.restarts > 0 ? history.lastRestartUnixMs : 0;
+        }
+        if (signIn && ::Agentmaster::SignInLoginWakes(f.loginWrittenUnixMs, info.stateChangedAtUnixMs))
+        {
+            // A SIGN-IN WAKES THEM (the user's pick of 2026-11-26): the login changed after this episode began — the user's /login
+            // in any tab, or another Claude Code refreshing the shared login (more than kSignInWakeSettleMs after it: a write within
+            // seconds of the error may be the failing claude's own save, which only the pace may restart, or a session whose login
+            // keeps failing that way would loop at the wake queue's speed). The restart comes at this session's slot of the app's
+            // wake queue (10 s apart) INSTEAD of its step, even a step already passed: a fleet held for a sign-in then restarts one
+            // by one, never every claude.exe in one tick. Keyed by the EPISODE, not the write, so the further writes of a refresh
+            // storm keep the slot this session holds instead of queueing it again behind every other session; the restart spends
+            // the slot (NoteRestart), and its next episode — begun after this write — is never woken by it again.
+            const int64_t slot = ledger.ClaimWakeSlot(info.id, info.stateChangedAtUnixMs, now);
+            f.backoffMs = (std::max)(int64_t{ 0 }, slot - info.stateChangedAtUnixMs);
+        }
+        else if (const int64_t heal = ledger.FleetHealUnixMs(); heal > info.stateChangedAtUnixMs && f.errorAgeMs < f.backoffMs)
+        {
+            // HEAL WAKES THE REST (the user's pick of 2026-11-25): a restarted session the API answered AFTER this episode began
+            // wakes this one — its restart comes at its slot of the app's wake queue (10 s apart) instead of at its own step.
+            // Idempotent per heal (the gate runs every tick), and only while the step is still ahead (a session already due needs
+            // no slot). A failed sign-in whose login has not changed is woken too, but its gate still waits for a sign-in.
             const int64_t slot = ledger.ClaimWakeSlot(info.id, heal, now);
             f.backoffMs = (std::min)(f.backoffMs, (std::max)(int64_t{ 0 }, slot - info.stateChangedAtUnixMs));
         }
@@ -1548,10 +1583,16 @@ namespace winrt::TerminalApp::implementation
                     if (wait)
                     {
                         // The wait's length and the restart it leads to, said once: the sweep re-judges the track every tick and
-                        // the next line is "no longer waiting".
+                        // the next line is "no longer waiting". A failed sign-in (2026-11-26) says how its series goes on: it
+                        // watches the login and restarts on a change, its tries paced up to 30 minutes apart, never on a timer alone.
+                        const auto kind = ::Agentmaster::ClassifyAutoRestartError(info.errorMessage, info.errorStatus);
+                        const std::wstring hours = std::to_wstring(::Agentmaster::kAutoRestartSeriesMs / 3600000);
+                        const std::wstring maxWait = WaitWords(::Agentmaster::AutoRestartMaxWaitMsFor(kind));
                         line += L" waiting " + WaitWords(facts.backoffMs - facts.errorAgeMs) + L" before the restart: " + track.loggedReason + L" \x2014 automatic restart " +
-                                std::to_wstring(tryNumber) + L" of its series (it keeps trying for " + std::to_wstring(::Agentmaster::kAutoRestartSeriesMs / 3600000) +
-                                L" h after the series' first error, at most " + WaitWords(::Agentmaster::kAutoRestartMaxWaitMs) + L" apart)";
+                                std::to_wstring(tryNumber) + L" of its series" +
+                                (kind == ::Agentmaster::AutoRestartErrorKind::SignIn ?
+                                     L" (it watches the Claude login for " + hours + L" h after the series' first error and restarts when it changes, its tries paced up to " + maxWait + L" apart)" :
+                                     L" (it keeps trying for " + hours + L" h after the series' first error, at most " + maxWait + L" apart)");
                     }
                     else
                     {

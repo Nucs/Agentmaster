@@ -24,7 +24,7 @@
 #include "AgentTipHelpers.h" // AgentSetTip — the Dark-pinned, fast-open, stuck-proof hover tooltip recipe (vs raw ToolTipService)
 #include "AgentAutomation.h" // the mode button's AutomationId (E2E_TESTING.md §6.3)
 #include "AgentMaster/Scheduler.h" // kAnswersQuestionOk — row 3 marks a queue HELD by the question-guard (DELIVERY.md §8)
-#include "AgentMaster/ConnectionLostRestart.h" // AutoRestartErrorLabel / AutoRestartBadgeLine / AutoRestartHoldLine — the automatic restart's row (2026-11-25)
+#include "AgentMaster/ConnectionLostRestart.h" // AutoRestartErrorLabel / AutoRestartBadgeLine / AutoRestartHoldLine — the automatic restart's row (2026-11-25); AutoRestartBadgeTip + ClassifyAutoRestartError — its tooltip per error kind (2026-11-26)
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/ClaudeSpawn.h" // ResolveClaudeTranscriptPath / BuildClaude|CodexCommandline (row 3 CLI + transcript)
 #include "AgentMaster/ProcessInspect.h" // ReadProcessCommandLine / ReadConversationText / Codex rollout resolve (row 3)
@@ -786,11 +786,11 @@ namespace winrt::TerminalApp::implementation
             _restartHold = s.autoRestartHold;
             _restartLabel = ::Agentmaster::AutoRestartErrorLabel(s.errorMessage, s.errorStatus);
             _UpdateRestartText();
-            AgentSetTip(_restartText, winrt::hstring{
-                                          L"The automatic restart: this session stopped on an API error that a restart heals (\"" + _restartLabel +
-                                          L"\"), so Agentmaster restarts it by itself, uninterrupted \x2014 the turn goes on. It tries after 30 s, 1, 2, 4, 8, "
-                                          L"then every 10 minutes, for 6 hours after the first error; one toast tells you if it gives up. "
-                                          L"An unsent draft in its box is typed back after the restart." });
+            // The tooltip names what the restart does with THIS error (2026-11-26): a failed sign-in restarts once the shared Claude
+            // login changes, at its own pace, every other kind on the 10-minute schedule — words written from the gate's own tables.
+            // Set here, on a change of the session's record; the countdown's per-second tick (_UpdateRestartText) never touches it.
+            AgentSetTip(_restartText,
+                        winrt::hstring{ ::Agentmaster::AutoRestartBadgeTip(::Agentmaster::ClassifyAutoRestartError(s.errorMessage, s.errorStatus), _restartLabel) });
             if (_restartRow.Visibility() != Visibility::Visible)
             {
                 _restartRow.Visibility(Visibility::Visible);

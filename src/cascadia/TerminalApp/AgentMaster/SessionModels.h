@@ -2936,14 +2936,15 @@ namespace Agentmaster
         // automatically … without switching to it and without opening a prompt"): when a session whose claude runs in a
         // tab of this app enters Error on that error — since 2026-11-10 on ANY response Claude Code cut off ("The response
         // stopped arriving", "Server error mid-response", "… before a response was produced. Try again.", …:
-        // IsCutOffResponseError; the key keeps its first error's name, a public setting since v0.8.2-prerelease) — the
-        // hosting window restarts it by itself as "Restart uninterrupted"
-        // (RestartTurnChoice::LetTurnContinue: the take-back above plus CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1), so the
-        // turn simply goes on. Never while the input box holds an unsent draft, a delivery owns the box or claude still
-        // runs background work (it waits for those to end); never twice for one error row; at most 3 times per session in
-        // 30 minutes (ConnectionLostRestart.h). Needs resumeApiErrorTurns: without the take-back a restart heals nothing.
-        // GLOBAL; cog SESSIONS tab; read live from the page's settings copy. OFF: the session waits at the error for the
-        // user, as before.
+        // IsCutOffResponseError; the key keeps its first error's name, a public setting since v0.8.2-prerelease), on a
+        // TEMPORARY API failure that outlived Claude Code's own retries (2026-11-10) and on a FAILED SIGN-IN (2026-11-26:
+        // "Not logged in · Please run /login" and its family) — the hosting window restarts it by itself as "Restart
+        // uninterrupted" (RestartTurnChoice::LetTurnContinue: the take-back above plus CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1),
+        // so the turn simply goes on. One series per stretch of trouble (30 s, 1, 2, 4, 8, then every 10 minutes, for 6
+        // hours; a failed sign-in only once the shared Claude login changed, paced 30 s … 30 minutes), the unsent draft
+        // carried across, never twice for one error row (ConnectionLostRestart.h). Needs resumeApiErrorTurns: without the
+        // take-back a restart heals nothing. GLOBAL; cog SESSIONS tab; read live from the page's settings copy. OFF: the
+        // session waits at the error for the user, as before.
         bool autoRestartOnConnectionLost{ true };
 
         // --- Behavior sugar ---

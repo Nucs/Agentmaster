@@ -637,7 +637,11 @@ live|remembered chars=N`.
     (`AutoRestartHoldLine`; no countdown);
   - nothing once the plan ends (the restart ran, it healed, the user stopped it, it gave up).
   The text's tooltip names the series (30 s, 1, 2, 4, 8, then every 10 minutes, for 6 hours; one toast if it gives up;
-  the unsent draft typed back).
+  the unsent draft typed back). For a failed sign-in (2026-11-26) it says the restart comes once the shared Claude login
+  changes — the login file's time, never its contents — paced 30 s, 1, 2, 4, 8, 16, then 30 minutes apart at least
+  (`AutoRestartBadgeTip`, its schedule written from the gate's own tables), and the row reads `⏸ restart waits: for a
+  sign-in — run /login in any tab (the Claude login has not changed since it failed) · try 2 · Not logged in` while the
+  login has not changed (HOOKS.md *A failed sign-in*).
 - **Its buttons** (built once, `_BuildRestartRow`, only for a linked session; text buttons in the badge's style,
   never tab stops): **⟳ Restart now** (`am.badge.<key8>.restartnow`) runs the planned restart now, skipping the rest
   of its wait — a hold still holds it; **✕ Stop** (`am.badge.<key8>.restartstop`) leaves this error to the user: no

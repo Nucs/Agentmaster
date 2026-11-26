@@ -82,19 +82,27 @@ Shift+Tab cycle inside the card.
   §11).
 - `resumeApiErrorTurns` (true): append the one-line rewind so a resumed session continues a turn that an
   API error ended (HOOKS.md *API-error turns*).
-- `autoRestartOnConnectionLost` (true): a session whose turn dies on a response Claude Code cut off — "API Error: Connection
-  lost mid-response", "The response stopped arriving", every other "… The response above may be incomplete." and the "…
-  before a response was produced. Try again." ones (the key keeps the first error's name) — is
-  restarted by the window that hosts its tab as "Restart uninterrupted", with no question and no tab switch — not while
-  its box holds an unsent draft, a delivery owns the box or claude still runs background work; never twice for one
-  error row; at most 3 times per session in 30 minutes; the Error toast waits for the outcome; a healed session's Prompt
-  Queue Runner gets back the mode stop-on-error took. The same switch covers every TEMPORARY API failure that outlived
-  Claude Code's own retries — "… This is a server-side issue, usually temporary …" (any 5xx), "Repeated 529 Overloaded
-  errors", "Server is temporarily limiting requests (not your usage limit)", "Connection error.", "Request timed out", … —
-  matched by phrases and HTTP status, restarted after a back-off of 1, 5 and 15 minutes (+0–20 % per session), at most 3
-  times per session in 60 minutes; an error that needs the user (a limit, credits, /login, /model, a refusal, a prompt too
-  long, a certificate) or an unknown wording is never restarted. Needs `resumeApiErrorTurns`. Read live from each window's
-  settings copy (HOOKS.md *Connection lost mid-response — the automatic restart*).
+- `autoRestartOnConnectionLost` (true; the cog's "Restart a session by itself after a cut-off response, a temporary API
+  failure or a failed sign-in"): a session whose turn dies on a response Claude Code cut off — "API Error: Connection lost
+  mid-response", "The response stopped arriving", every other "… The response above may be incomplete." and the "… before a
+  response was produced. Try again." ones (the key keeps the first error's name) — is restarted by the window that hosts its
+  tab as "Restart uninterrupted", with no question and no tab switch. The same switch covers every TEMPORARY API failure that
+  outlived Claude Code's own retries — "… This is a server-side issue, usually temporary …" (any 5xx), "Repeated 529
+  Overloaded errors", "Server is temporarily limiting requests (not your usage limit)", "Connection error.", "Request timed
+  out", … — matched by phrases and HTTP status. One series per stretch of trouble (2026-11-25): a cut-off response's first
+  restart at once, then 30 s, 1, 2, 4, 8, then every 10 minutes (up to 10 % shorter per session), for 6 hours; the first
+  session the API answers again wakes the others, 10 s apart. And (2026-11-26) every FAILED SIGN-IN — "Not logged in · Please
+  run /login", "Please run /login · API Error: 401 …", "Login expired", "OAuth token revoked", "… another Claude Code process
+  is refreshing it …" — restarted only once the Claude login every claude.exe shares changed (the write time of
+  `<claude config>\.credentials.json`, never its contents): written around the error or after it, or after the last
+  restart; else it waits for a sign-in; a sign-in after the error wakes it at once (10 s apart); its tries are paced 30 s, 1,
+  2, 4, 8, 16, then 30 minutes, for 6 hours. Never twice for one error row; an unsent draft is carried across and typed back
+  (only the user typing right now holds it, at most 30 s); it waits while a delivery owns the box or claude still runs
+  background work; the tab badge and the Telegram card show the plan with Restart now / Stop; one toast only if it gives up;
+  a healed series' Prompt Queue Runner gets back the mode stop-on-error took. An error that needs the user (a limit, credits,
+  billing, an API key, any other sign-in or credentials text, /model, a refusal, a prompt too long, a certificate) or an
+  unknown wording is never restarted. Needs `resumeApiErrorTurns`. Read live from each window's settings copy (HOOKS.md
+  *Connection lost mid-response — the automatic restart*, *A failed sign-in*).
 - **Hidden sessions:** Reset hidden sessions clears `hiddenSessionIds` (the Sessions page's Hide from
   list).
 

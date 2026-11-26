@@ -1282,7 +1282,7 @@ one cut result; the resume wrote `Continue from where you left off.` and finishe
 live source inside `sleep 40` as `ContinuesTurn`, dropped `Bash`. The app's dialogs, the fan-out and the stop watch are
 not yet run live.
 
-### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10; keep healing until it works 2026-11-25, NOT BUILT)
+### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10; keep healing until it works 2026-11-25, NOT BUILT; a failed sign-in 2026-11-26, NOT BUILT)
 
 **The request** (the user, 2026-11-08): "Lets add self healing for error "● API Error: Connection lost mid-response. The
 response above may be incomplete." by restarting session as uninterrupted automatically. As soon as this error state is
@@ -1335,11 +1335,13 @@ should recover from, also consider accepting part of the message and not exact m
 - **A session left on such a row waits forever**, like a cut-off one, and the same "Restart uninterrupted" continues it (the
   take-back lands on the prompt or the tool result; nothing was produced).
 
-So the automatic restart heals two KINDS of API error (`ClassifyAutoRestartError` → `AutoRestartErrorKind`):
+So the automatic restart heals two KINDS of API error (`ClassifyAutoRestartError` → `AutoRestartErrorKind`) — three since
+2026-11-26: a failed sign-in is the third (*A failed sign-in*, below):
 
 | Kind | What Claude Code writes (2.1.310's templates and real rows on this PC) | When |
 |---|---|---|
 | **CutOff** | the stream cuts above (`IsCutOffResponseError`) | at once |
+| **SignIn** (2026-11-26) | "Not logged in · Please run /login", "Please run /login · API Error: 401 …" / "… 403 …", "Login expired", "OAuth token revoked", "… another Claude Code process is refreshing it …" (`kSignInFailurePhrases`) | once the shared Claude login changed, paced 30 s … 30 min |
 | **Transient** | "… This is a server-side issue, usually temporary — try again in a moment." (every 5xx: "500 Internal server error", "529 Overloaded", "502 Bad Gateway") · "Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary." · "Internal server error" / `{"type":"api_error","message":"Internal server error"}` (older) · "Overloaded" · "Server is temporarily limiting requests (not your usage limit) · Rate limited" · "Request rejected (429) · this may be a temporary capacity issue." · "Connection error." · "Connection dropped (ECONNRESET)" · "Connection lost" / "… while your computer was asleep" · "Connection closed before the response finished" · "Connection refused — a firewall or proxy may be blocking it" · "Connection to the API was lost (EPIPE). This is usually temporary" · "Unable to connect to API (ECONNREFUSED)" · "Can't reach the API server" · "No internet route" · "The socket connection was closed unexpectedly" (older) · "Request timed out" · "No response from API (waited 5m) …" · "Stream idle timeout - no chunks received" (2.1.220–2.1.291) · "The model returned an empty response (retry also failed)." · "The model's tool call could not be parsed (retry also failed)." | after a back-off |
 
 **The match is by PHRASES, never the exact message:** case-insensitive ASCII words anywhere in the text
@@ -1350,19 +1352,23 @@ status in front or a changed tail still match. **The HTTP status counts too:** t
 every 5xx are temporary whatever the words (`IsTransientHttpStatus`); a bare 429 is not (a usage limit is a 429 too).
 
 **Never restarted, checked FIRST** — anything that needs the user, even when its text also carries a "temporary" phrase
-("Unable to connect to API: SSL certificate verification failed"):
+("Unable to connect to API: SSL certificate verification failed") or a sign-in phrase ("Your organization has disabled API key
+authentication · Run /login to sign in …"):
 
 - the words of `kAutoRestartNeverPhrases`: a usage or session limit ("hit your"), "extra usage", "usage credits", "spend
-  limit", "credit balance", billing, "/login", "log in", "sign in", "authentication", OAuth, "api key", "credentials",
-  "verification", "/model" ("Opus is experiencing high load, please use /model to switch to Sonnet" — a model choice is the
-  user's), "safeguards" (a refusal), "content filtering", "prompt is too long", "context window", "output token maximum",
-  "autocompact", "certificate", "ssl error";
-- a 4xx status but 408 and 429 (`IsUserActionHttpStatus`: a bad request, a sign-in, a missing model, a prompt too large — the
-  same request would be refused again);
-- every wording neither list knows. The lists only ever ADD a restart for words they know.
+  limit", "credit balance", billing, "api key", "verification", "/model" ("Opus is experiencing high load, please use /model to
+  switch to Sonnet" — a model choice is the user's), "safeguards" (a refusal), "content filtering", "prompt is too long",
+  "context window", "output token maximum", "autocompact", "certificate", "ssl error";
+- (2026-11-26) the sign-in words of every OTHER error, `kAutoRestartSignInNeverPhrases` — "/login", "log in", "sign in",
+  "authentication", OAuth, "credentials" (a cloud provider's credentials, an organization's sign-in rule, an apiKeyHelper) —
+  checked right AFTER the failed sign-ins (`kSignInFailurePhrases`, which name /login themselves); they sat in
+  `kAutoRestartNeverPhrases` until then;
+- a 4xx status but 408 and 429 (`IsUserActionHttpStatus`: a bad request, a missing model, a prompt too large — the same
+  request would be refused again), except on a failed sign-in (a 401 / 403 of its own);
+- every wording no list knows. The lists only ever ADD a restart for words they know.
 
-The rule order is `ClassifyAutoRestartError`'s: never-phrases and a user-action status → None; a cut-off response → CutOff; a
-temporary phrase or status → Transient; anything else → None.
+The rule order is `ClassifyAutoRestartError`'s: never-phrases → None; a failed sign-in → SignIn; the other sign-in words and a
+user-action status → None; a cut-off response → CutOff; a temporary phrase or status → Transient; anything else → None.
 
 **Keep healing until it works (2026-11-25, NOT BUILT).** Production session `bd8f5806` ("AsmSdk comfort", KvNode) stopped on
 `API Error: Overloaded` (`apiErrorStatus` 529, `error:"unknown"`) at 06:54:04. Claude Code 2.1.322 gave up after 3 tries in 13 s:
@@ -1451,6 +1457,72 @@ later one, of either kind, waits its step. The wait runs from the Error episode'
   2.1.322 obeys — even in its unattended mode), and its fallback model (`--fallback-model`) would change the session's model. A
   later, fresh request is what heals: the restart's continuation is exactly that.
 
+**A failed sign-in (2026-11-26, NOT BUILT).** The user: "13d69ce6-bae2-450c-8b8e-1ca3a3111723 this session has reached an
+error state we don't support with auto recover system, "Not logged in · Please run /login" … we should also try to auto recover
+from this but with 30m delay top cap and same scale like now". Production session `a2dad9de` ("cloud container requirements";
+`13d69ce6` is the user's fork of it) stopped mid-turn at 18:49:26.275 on `{"text":"Not logged in · Please run /login",
+"error":"authentication_failed","isApiErrorMessage":true,"failedResponseHadNoToolCall":true}` (no `apiErrorStatus`); the
+shared login file `~/.claude/.credentials.json` was rewritten 146 ms LATER (18:49:26.42); the registry stamped the Error at
+18:49:28.9; the user's own "Restart uninterrupted" at 18:50:21 healed it at once (`[api-error-rewind] … rewound past "Not logged
+in · Please run /login" (authentication_failed …)`). Every text naming /login was a never-phrase, so the gate ignored it
+without a line. This PC's transcripts hold the family's other shapes too: "Not logged in · Please run /login" ×7 in 3 sessions
+within 3 minutes (2026-07-22, 2.1.217), "Please run /login · API Error: 401 Invalid authentication credentials" ×2 (2026-06-20,
+2.1.183, `apiErrorStatus` 401) and "Please run /login · API Error: 403 Unable to verify organization membership." (2026-08-24,
+2.1.225, 403), all `authentication_failed`.
+
+- **How Claude Code keeps its login** (2.1.322's bundle): on Windows the OAuth tokens live in `<CLAUDE_CONFIG_DIR | ~/.claude>\
+  .credentials.json`, shared by every claude.exe of the user, and a claude tracks the file by its MODIFICATION TIME — before
+  each request it compares the time with the one it last loaded and reloads the login when it moved (`if (mtime !==
+  lastCredentialsMtimeMs) { … reload }`). A /login in any tab, or one claude refreshing the token, rewrites the file for all of
+  them; a claude whose request raced such a rewrite (a torn read, a token rotated under it) shows "Not logged in" while the
+  file already holds a good login, and a fresh claude reads it. Its changelog: "Fixed jobs exiting with `Not logged in` when
+  another terminal or host signs in again to the same account and organization on the same home". The texts (its error
+  mapper): `Not logged in · Please run /login` (a 401 or a request sent without credentials), `Please run /login · API Error:
+  <status> <message>` (another first-party 401 / 403), `OAuth token revoked · Please run /login`, `Login expired · Please run
+  /login`, `Login reached its time limit · Please run /login`, `Authentication required · Sign in again to continue` (cloud
+  sessions), `Could not refresh your login because another Claude Code process is refreshing it (or exited mid-refresh) · Try
+  again in a minute; …` (`server_error`), and the print-mode twins (`Failed to authenticate: OAuth token revoked …`, `… OAuth
+  session expired and could not be refreshed`, `Failed to refresh OAuth token: another Claude Code process is refreshing it …`).
+- **The user's picks** (an AskUserHtmlQuestion of that day): the whole **/login family**; **"a sign-in wakes them"**; **"6 hours,
+  as now"** — and a note: "Can we instead of restart, detect how claude code keeps track of login and just monitor for state
+  change, no reading anything important. This will be better that continous restarts".
+- **The kind** (`AutoRestartErrorKind::SignIn`, `kSignInFailurePhrases`): "not logged in", "please run /login", "login
+  expired", "sign in again to continue", "login reached its time limit", "oauth token has expired", "oauth token revoked", "oauth
+  token has been revoked", "oauth access token has been revoked", "oauth session expired", "another claude code process is
+  refreshing it", "invalid authentication credentials" — deliberately NARROW: a text where a sign-in is only part of another
+  remedy (an API key, an organization's setting, a cloud provider's credentials) stays the user's. Checked after the never-
+  phrases (a sign-in text that also names a limit or billing stays the user's) and before the 4xx rule (these rows are 401 /
+  403).
+- **The login decides** (`JudgeSignInLoginChange`, the user's note): the window reads the login file's write time — metadata
+  only (`ClaudeLoginFileWrittenUnixMs`, `GetFileAttributesExW`; the file is never opened, no token is read) — and a restart is
+  tried only when the login CHANGED since the failing claude loaded it: written within a minute before the Error episode began
+  or any time after it (`kSignInRaceWindowMs`: the token race — the scanner stamps the episode seconds after the row; a2dad9de's
+  write came 146 ms after its row), or after the series' newest automatic restart (the restarted claude loaded the login at its
+  start, so only a later write is new to it). While it has not, the gate HOLDS — "for a sign-in — run /login in any tab (the
+  Claude login has not changed since it failed)" (`kSignInHoldReason`), shown on the badge and the Telegram card with no
+  countdown, the toast still held: a login that stays broken costs NO restarts.
+- **A sign-in wakes them** (the user's pick): a write more than 15 s after the episode began (`SignInLoginWakes`,
+  `kSignInWakeSettleMs`: the user's /login in any tab, another Claude Code's refresh) gives the session its slot of the app's
+  wake queue (`ClaimWakeSlot`, 10 s apart) INSTEAD of its step, even a step already passed — so a fleet held for a sign-in
+  restarts one by one, never every claude.exe in one tick. The slot is keyed by the EPISODE, so the further writes of a refresh
+  storm keep it; the restart spends it; the next episode, begun after that write, is never woken by it again. ⚠ The settle: a
+  write within seconds of the error may be the FAILING claude's own save of a refreshed token (a2dad9de's came 146 ms after its
+  row); it counts as a change, so the pace restarts it, but a wake on it would restart a session whose login keeps failing that
+  way as fast as the wake queue allows, for six hours.
+- **The user's scale paces it** (`kAutoRestartSignInStepsMs`): 30 s, 1, 2, 4, 8, 16, then 30 minutes (each up to 10 % shorter
+  per session, `kAutoRestartSignInMaxWaitMs` the cap) is the LEAST wait between two tries of a login that keeps changing without
+  healing (a refresh refused again) — and the whole schedule when the login cannot be watched (no file: signed out, or a
+  login kept elsewhere), as the user first asked. Its first try waits its 30 s too (only a cut-off response's first restart
+  runs at once). The series' gap stays 10 minutes (it is measured from a restart to the next error, which a restarted claude
+  whose login still fails writes within seconds).
+- **6 hours, as now:** past them the gate gives up ("the automatic restart has watched the Claude login for 6 hours and the
+  sign-in still fails") with the one give-up toast; a sign-in after that does not restart it.
+- **Restart now** (the badge's ⟳, Telegram's 🔁) skips the wait for a sign-in as well as the step: the user asked for a restart.
+- **Limits:** the file is found through Agentmaster's own environment (`ClaudeCredentialsFilePath`: `CLAUDE_CONFIG_DIR`, else
+  `%USERPROFILE%\.claude`), like the transcripts (`ClaudeProjectsDir`): a session whose per-folder env or preset points
+  `CLAUDE_CONFIG_DIR` elsewhere keeps its login there, unwatched (its file may also not exist → the pace alone). A Claude Code
+  that keeps its login in another store (2.1.322 probes a versioned store when one is configured) reads as unwatched too.
+
 **What happens now.** The window that hosts the session's tab answers the restart question itself — "Restart uninterrupted",
 `RestartTurnChoice::LetTurnContinue` (situation B of *Interrupted turns*: the take-back line once the old claude exited, plus
 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` for the new claude) — so the turn simply goes on. No dialog, no tab selection, no
@@ -1466,8 +1538,8 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
    | Ignore | not a live Claude session hosted here; not in an unacknowledged Error; an error the restart does not heal (`ClassifyAutoRestartError` → None: it needs the user, or its words are unknown); a DORMANT tab (its own start takes the error back: the restore and Deactivate seams do, and the shipped switch continues it) | nothing, nothing logged |
    | Decline | the switch is off (`autoRestartOnConnectionLost`); an ADOPTED session (its ConPTY is the user's shell: a restart would replay the shell); `resumeApiErrorTurns` off (a restart could not take the error back); a recorded stop intent (`SessionInfo::stopForkedTurn` — "Fork interrupted" / "Restart interrupted": "uninterrupted" is the answer the user did not give); the user's own Stop (2026-11-25: the badge's ✕, Telegram's ✋ — `userStopped`) | logged once per Error episode; the session waits for the user, as before (a toast a wait held shows now — none after the user's own Stop) |
    | GiveUp (2026-11-25) | the series has gone on for 6 hours since its first error (`seriesOver`) | `_AutoRestartGiveUp`: the track settles, the plan is cleared, the one give-up toast (throttled) |
-   | Hold | the user TYPING in the box right now (2026-11-25: `draftTyping`, at most 30 s an episode — an unsent draft itself is carried, no longer a hold); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) that a restart would end | logged once per reason; restarted once the reason passes; the plan shows the hold; the toast stays held |
-   | Wait | the series' step (`ConnectionLostRestartFacts::backoffMs`: `AutoRestartBackoffMs` of the series' count, or an earlier wake slot) has not passed since the Error episode began (`errorAgeMs`) — skipped once by Restart now (`restartNow`) | the track is `Waiting`, logged once with the time left and the try's number; the plan shows its due time; the liveness sweep re-judges it every tick and restarts it once the step passed; the Running → Error toast stays held |
+   | Hold | the user TYPING in the box right now (2026-11-25: `draftTyping`, at most 30 s an episode — an unsent draft itself is carried, no longer a hold); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) that a restart would end; then (2026-11-26) a failed sign-in whose Claude login has not changed since it failed (`JudgeSignInLoginChange` → Unchanged: "for a sign-in — run /login in any tab …", skipped by Restart now) | logged once per reason; restarted once the reason passes; the plan shows the hold; the toast stays held |
+   | Wait | the series' step (`ConnectionLostRestartFacts::backoffMs`: `AutoRestartBackoffMs` of the series' count — a failed sign-in's own pace —, or an earlier wake slot; a sign-in after a failed sign-in's episode began: its slot alone) has not passed since the Error episode began (`errorAgeMs`) — skipped once by Restart now (`restartNow`) | the track is `Waiting`, logged once with the time left and the try's number; the plan shows its due time; the liveness sweep re-judges it every tick and restarts it once the step passed; the Running → Error toast stays held |
    | Go | anything else | the transcript gate (the plan reads "restarting now") |
 
    The checks run in that order: a decline stays a decline whatever holds, a series past its 6 hours gives up whatever holds, a
@@ -1560,7 +1632,15 @@ now: the user skips the rest of the wait`, `… Stop: the user takes this error 
 Telegram's Restart now -> restarting`, `[nav] auto-restart-now (tab badge) <sid8> -> held`. Refusals: `[auto-restart] <sid8> not
 restarted: <why>`, `waiting before the restart: <why>`, `not restarted yet: <the wait> (N s left)`, `not restarted now: <why>`,
 `not restarted (nothing-to-take-back): …`, `let go: the Error episode ended …`, and `[notify-release] <sid8> the held running ->
-error toast is shown as <state> after N s: <why>` (a decline).
+error toast is shown as <state> after N s: <why>` (a decline). A failed sign-in (2026-11-26): `[auto-restart] <sid8> waiting
+before the restart: for a sign-in — run /login in any tab (the Claude login has not changed since it failed) ("<title>" stopped
+on "Not logged in · Please run /login")`; `waiting 27 s before the restart: the wait before the next automatic restart (the
+Claude login changed around the error) — automatic restart 1 of its series (it watches the Claude login for 6 h after the series'
+first error and restarts when it changes, its tries paced up to 30 min apart) (…)`; `waiting 8 s before the restart: its turn
+after a sign-in (the Claude login changed: the waiting sessions restart one by one, 10 s apart) — …`; `… (the Claude login file
+cannot be watched: the sign-in pace alone)`; `[auto-restart] <sid8> a failed sign-in: "<title>" stopped on "…" — reading its
+transcript to restart it uninterrupted (try N of its series)`; `gives up: the automatic restart has watched the Claude login for
+6 hours and the sign-in still fails — …`.
 
 **Tests.** `TestConnectionLostRestart` (`tests_rewind.cpp`): the cut-off family's match (every text above, an older wording,
 "mid-response" without the sentence; HTTP errors, usage limits, refusals and unrelated "may be incomplete" messages not
@@ -1600,6 +1680,25 @@ own timestamp, never an error row's, a `<synthetic>` line's or a usage-less one'
 its place under the error, 🔁 Restart now · ✋ Stop in place of 🔄 Restart Session (with the picture button too), the verbs' data
 within 64 bytes, the window actions' words, every answer's toast. Not run live yet: the badge's row and countdown, the carried
 draft's type-back, the give-up and throttled toasts, the wake across windows, Telegram's buttons (flows/06 INT-12 phase 8).
+**The 2026-11-26 checks** (a failed sign-in, the same suite): `TestAutoRestartClassifier` — 21 sign-in texts a SignIn (this PC's
+rows of 2.1.183 / 2.1.217 / 2.1.225 / 2.1.322 and 2.1.322's bundle, interactive and print mode, any case), a 401 / 403 never
+vetoing one, a never-phrase still winning in the same text, and 8 more texts None (an API key, an organization's sign-in rules,
+a disabled or past-due subscription, AWS credentials, an apiKeyHelper, OAuth not allowed for an organization); the sign-in pace (30 s, 1, 2,
+4, 8, 16, 30 minutes; every wait its step at most 10 % shorter, never past 30 minutes; its first five steps the other kinds'
+own; no restart at once; 27–30 minutes past its last step), the cap per kind, the series' gap still 10 minutes, the schedule
+words; `TestSignInLoginWatch` — a2dad9de's race (written 2.5 s before the episode's stamp) a change, the minute's window to the
+millisecond, an hour-old login unchanged, a sign-in after the error a change, no file unwatched, after a restart only a later
+write a change (one write never loops), the wake's 15-s settle to the millisecond (a write within it, or none, never wakes);
+`TestSignInRegistryGate` — a2dad9de's first try waits its 30 s then goes, a write 3 s after the episode a change paced by its
+step and never the wake, an unchanged
+login holds for a sign-in hours after its step (naming /login), Restart now skips that hold, the other holds come first, the
+6 hours give up in the sign-in's words, the switch declines and a dormant tab is ignored as for any kind, a sign-in's wake waits
+for its slot and says so, a failed restart's unchanged login holds while a later write lets the next try go at its step, an
+unwatched login walks the pace, a cut-off response ignores the login facts; the transcript gate on a2dad9de's row shape
+(`authentication_failed`, no status, after a tool result: taken back onto the tool result, restarted, never twice) and on a 401
+"Please run /login" row; the words (the badge tooltip of a temporary failure word for word the 2026-11-25 text, a sign-in's
+naming the login watch, its pace and the draft; the label "Not logged in"; the hold line leading with /login). Not run live yet:
+flows/06 INT-12 phase 9.
 
 ### Transcript watcher — the scanner's change feed (ReadDirectoryChangesW)
 

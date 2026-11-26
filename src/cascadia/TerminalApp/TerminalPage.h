@@ -3706,14 +3706,17 @@ namespace winrt::TerminalApp::implementation
         // passes. Since 2026-11-25 (the user's picks; ConnectionLostRestart.h "KEEP HEALING UNTIL IT WORKS"): one SERIES of
         // restarts per stretch of trouble, 30 s, 1, 2, 4, 8, then every 10 minutes (each up to 10 % shorter), for 6 hours; the
         // first heal wakes every other waiting session; an unsent draft is carried across; the plan shows on the tab badge and
-        // the Telegram card (SessionInfo::autoRestart*), with Restart now and Stop; one toast, when it gives up.
+        // the Telegram card (SessionInfo::autoRestart*), with Restart now and Stop; one toast, when it gives up. Since 2026-11-26
+        // a FAILED SIGN-IN too ("Not logged in · Please run /login" and its family: AutoRestartErrorKind::SignIn), restarted only
+        // once the shared Claude login changed (its file's write time: JudgeSignInLoginChange) at the sign-in pace (30 s … 30
+        // minutes); until then it holds "for a sign-in", and a change after the error began wakes it at once.
 
         // Where a track stands. Every phase is re-judged on each registry change of the session and on each liveness tick
         // (_SweepConnectionLostRestarts), except Judging (its tail read is in flight) and Settled (final for the episode).
         enum class ConnectionLostRestartPhase : uint8_t
         {
             Declined, // the registry gate declined this Error episode (logged once): the switch is off, an adopted tab, no take-back, a stop intent the user recorded, the user's own Stop. A change (a setting turned on) re-judges it.
-            Held, // the registry gate waits for a hold to pass: the user typing in the box, a delivery / draft fill / stop watch owning it, background work. No toast meanwhile.
+            Held, // the registry gate waits for a hold to pass: the user typing in the box, a delivery / draft fill / stop watch owning it, background work, or (a failed sign-in, 2026-11-26) a Claude login that has not changed since it failed. No toast meanwhile.
             Judging, // the transcript gate's tail read (PlanApiErrorRewindForSession) runs off the UI thread (_JudgeConnectionLostRestart).
             Waiting, // the series' step (or a wake slot) has not come yet (the registry gate's Wait; logged once with its length): the sweep restarts it once it has. The plan is published (the badge's countdown, the card's line).
             Settled, // the transcript gate said no for this episode, the series gave up after its 6 hours, or the session's own pane could not be found: nothing more until the episode ends (the give-up toast was shown).
@@ -3759,9 +3762,10 @@ namespace winrt::TerminalApp::implementation
         void _EvaluateConnectionLostRestart(const ::Agentmaster::SessionInfo& info);
         // The registry facts DecideConnectionLostRestart reads, gathered from the record and this window's state (its tabs,
         // its settings copy, the delivery gate, the draft swap / draft type-back / fork stop watch maps, the heartbeat; for a
-        // temporary failure also its back-off from the process ledger and the Error episode's age). The side-file probe of
-        // background work (two directory enumerations) runs only when `probeSideFiles` is true, so a session whose gate stops
-        // earlier never touches the disk.
+        // temporary failure also its back-off from the process ledger and the Error episode's age; for a failed sign-in also the
+        // Claude login file's write time — one attribute read, never its contents — and a wake slot when it moved after the
+        // error began). The side-file probe of background work (two directory enumerations) runs only when `probeSideFiles` is
+        // true, so a session whose gate stops earlier never touches the disk.
         //   info           — the session's record; the facts' errorMessage VIEWS info.errorMessage (keep `info` alive while
         //                    the facts are used).
         //   probeSideFiles — also read the session's subagent / tool-result side files (SubagentActivityUnixMs).

@@ -1011,6 +1011,58 @@ exit 0
         return base + L"\\paste-cache";
     }
 
+    std::wstring ClaudeCredentialsFilePath()
+    {
+        // <CLAUDE_CONFIG_DIR | ~/.claude>\.credentials.json — the base resolution of ClaudeProjectsDir / ClaudePasteCacheDir, and
+        // Claude Code's own (its config dir, then ".credentials.json" in it: 2.1.322's storage path for the plain-text store).
+        std::wstring base = GetEnvW(L"CLAUDE_CONFIG_DIR");
+        if (base.empty())
+        {
+            const std::wstring home = GetEnvW(L"USERPROFILE");
+            if (home.empty())
+            {
+                return {};
+            }
+            base = home + L"\\.claude";
+        }
+        return base + L"\\.credentials.json";
+    }
+
+    int64_t ClaudeLoginFileWrittenUnixMs() noexcept
+    {
+        try
+        {
+            const std::wstring path = ClaudeCredentialsFilePath();
+            if (path.empty())
+            {
+                return 0;
+            }
+            // ATTRIBUTES ONLY: the file holds the user's OAuth tokens, and its write time is all the login watch needs (the very
+            // stamp Claude Code itself compares before each request). A missing file is the signed-out state, not an error.
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) || (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            {
+                return 0;
+            }
+            // FILETIME (100 ns since 1601, UTC) -> Unix ms: the wall clock the registry stamps its Error episodes with.
+            ULARGE_INTEGER t{};
+            t.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+            t.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+            constexpr uint64_t kEpochDiff = 116444736000000000ull; // 1601-01-01 -> 1970-01-01 in 100 ns
+            if (t.QuadPart <= kEpochDiff)
+            {
+                return 0; // an unset or pre-1970 time reads as "no file": never a change after an error
+            }
+            return static_cast<int64_t>((t.QuadPart - kEpochDiff) / 10000ull);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: 0 — the login is not watched this time, and the sign-in pace alone decides.
+            LogSwallowedException(L"ClaudeLoginFileWrittenUnixMs");
+            return 0;
+        }
+    }
+
     // ---- Workspace trust (ClaudeSpawn.h) ----------------------------------------------------
     //
     // A small JSON-aware TEXT scanner, not a re-serializer: we must set one boolean inside the

@@ -9390,6 +9390,8 @@ Telegram's 64). They are stable data like every card verb: a stale button acts o
 3. The window's `AutoRestartControlResultWord` becomes the toast (`AutoRestartControlToast`):
    - 🔁 Restart now: "🔁 Restarting it now, uninterrupted - the card shows how it goes." It skips the rest of the wait. A hold
      still holds the restart: "⏸ Not yet: something at the PC holds the restart (the card says what). It runs once that passes."
+     Except a failed sign-in's wait for a sign-in (2026-11-26, HOOKS.md *A failed sign-in*: the card reads `⏸ The automatic
+     restart waits: for a sign-in — run /login in any tab …`): Restart now skips it like the wait, and the session restarts.
    - ✋ Stop: "✋ Stopped: the automatic restart leaves this error to you." Nothing restarts, and the PC shows no toast.
    - No window answered: "⚠ The PC did not answer - try again in a moment."
 
