@@ -983,6 +983,20 @@ namespace winrt::TerminalApp::implementation
         // leaves the window (the card's edge is usually the window's edge) sends the content area no further event.
         // Created at its first start; stopped in ~TerminalPage (UI-affine: guarded).
         winrt::Windows::UI::Xaml::DispatcherTimer _sidePanelStripWatch{ nullptr };
+        // --- The collapsed card's REACH (SIDE_PANEL.md §2t; the rule is AgentMaster/SidePanelCardReach.h) ---
+        // This window's count (the user's pick "Each window its own", 2026-11-27): how many distinct local days it was used
+        // with its panel collapsed since the last day its panel was open, and the local day the count last moved (days since
+        // 1970-01-01; 0 == no day yet). Up to 5 days the card keeps the whole-edge reach; from the 6th, only a pointer within
+        // 15 DIPs of the card brings it in. Seeded from the window record when the panel builds, captured into it by
+        // _CaptureWindowRecord; moved ONLY by _SidePanelCardNoteDayOfUse (a day of use) and _SidePanelCardNotePanelOpen (an
+        // expand or a collapse). Plain integers (::Agentmaster::SidePanelCardDays's two fields), so this header needs no include.
+        int32_t _sidePanelCardLastDay{ 0 };
+        int32_t _sidePanelCardDaysUnopened{ 0 };
+        // When the pointer path next reads the local date (GetTickCount64 ms; 0 == at the next event): the date is read at
+        // most once a minute while the pointer moves over a collapsed panel's window, so counting a day of use costs every
+        // other pointer event one tick compare. Tradeoff: a day that starts while the pointer moves is counted up to a minute
+        // late — harmless, the count only decides the card's reach from the next day on.
+        uint64_t _sidePanelCardDayCheckDueTick{ 0 };
         // The bottom area's summary renderer: a real AgentTabOverlay in fill-host mode for the SELECTED
         // session — maximal reuse of the per-tab summary business logic (analyze/render/JUMP/times/
         // wrap-truncate-previous toggles). DELIBERATELY NOT in _claudeOverlays: that map is keyed by
@@ -4532,10 +4546,12 @@ namespace winrt::TerminalApp::implementation
         void _SidePanelToggleCollapsed(); // collapse to the floating, self-hiding leather card / expand back; persists per window (record autosave) AND as the global default (RMW)
         // --- The collapsed card's AUTO-HIDE (SIDE_PANEL.md §2m, §2q) ---
         // One pointer event over the content area (a move or a press, handled ones too), judged by the card's rule
-        // (::Agentmaster::NextSidePanelStripReveal): the pointer coming within 25 DIPs of the card's edge band (any height)
-        // shows it, moving away hides it, a press near the edge that is not on the card sends it away until the pointer has
-        // left. ⚠ Runs for EVERY pointer move over the content while the window lives: its first test (the panel is
-        // collapsed) is all an expanded panel pays.
+        // (::Agentmaster::NextSidePanelStripReveal): the pointer coming near shows it — within 25 DIPs of the card's edge
+        // band (any height), or, once this window's panel went unopened for more than 5 days of use, within 15 DIPs of the
+        // card itself (SIDE_PANEL.md §2t; it also counts the day of use first: _SidePanelCardNoteDayOfUse) — moving away
+        // hides it, a press near it that is not on the card sends it away until the pointer has left. ⚠ Runs for EVERY
+        // pointer move over the content while the window lives: its first test (the panel is collapsed) is all an
+        // expanded panel pays.
         //   e       - the routed event (its position is read relative to ContentArea).
         //   press   - true for PointerPressed, false for PointerMoved.
         //   returns - nothing; a no-op before the panel is built and while it is expanded.
@@ -4558,7 +4574,8 @@ namespace winrt::TerminalApp::implementation
         //   throws  - nothing (logged).
         void _SidePanelStripWatchTick() noexcept;
         // Is the mouse cursor near the card's place right now? Screen pixels -> this window's client pixels -> island DIPs
-        // -> ContentArea-local (_DockProbeHit's recipe), then ::Agentmaster::SidePanelStripPointerNear.
+        // -> ContentArea-local (_DockProbeHit's recipe), then ::Agentmaster::SidePanelCardPointerInReach under this window's
+        // reach (SIDE_PANEL.md §2t) — the same "near" as the pointer events', so the watch never hides a card they keep.
         //   nearStrip - receives the answer when the call returns true.
         //   returns   - false when it cannot tell (no window handle, no XAML root, a failed read): the caller then changes
         //               nothing, because a wrong "away" would hide a card the pointer rests on at every tick.
@@ -4581,6 +4598,24 @@ namespace winrt::TerminalApp::implementation
         // True while the after-collapse linger runs.
         //   returns - whether _sidePanelStripLingerUntilTick lies ahead; throws nothing.
         bool _SidePanelStripLingering() const noexcept;
+        // --- The collapsed card's REACH (SIDE_PANEL.md §2t; the rule is AgentMaster/SidePanelCardReach.h) ---
+        // A DAY OF USE: the pointer is over this window's content with its panel collapsed (called by
+        // _SidePanelStripOnPointer, whose first test already left an expanded panel out). Reads the local date at most once a
+        // minute (_sidePanelCardDayCheckDueTick); the first event of a later local day counts that day
+        // (::Agentmaster::SidePanelCardDaysAfterUse), schedules the window record's save and logs one [sidepanel] line —
+        // so the event that brings the 6th day already judges with the card-only reach.
+        //   returns - nothing; between the minute's reads it only compares one tick.
+        //   throws  - nothing: the save's or the log's failure is logged (Rule #18); the count stays moved in memory and
+        //             the next save writes it.
+        void _SidePanelCardNoteDayOfUse() noexcept;
+        // The panel was OPEN today: _SidePanelToggleCollapsed calls it after every flip — an expand (the user opened it) and
+        // a collapse (a time it was open just ended) both start this window's count over
+        // (::Agentmaster::SidePanelCardDaysAfterOpen), so the card has the whole edge again for 5 days of use. Logs one
+        // [sidepanel] line when that gives a counted window its edge back; the toggle's own record save writes the count.
+        //   collapsed - the panel's state after the flip (only the log line's words).
+        //   returns   - nothing.
+        //   throws    - nothing: a failed log line is logged (Rule #18).
+        void _SidePanelCardNotePanelOpen(bool collapsed) noexcept;
         void _SidePanelFlipDock(); // flip left<->right: RMW the GLOBAL sidePanelOnLeft, re-dock THIS window live (other windows re-dock via the settings broadcast)
         // --- The header's ⋯ MENU (SIDE_PANEL.md §2i) ---
         // Fill the ⋯ button's MenuFlyout from the live state, at every open (the caller emptied it): Scroll to the selected

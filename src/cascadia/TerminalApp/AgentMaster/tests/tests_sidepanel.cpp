@@ -165,6 +165,7 @@
 #include "../SidePanelPins.h" // Pin to Top: pinned cards first, the newest pin on top, the pin stamp, the re-home carry (TestSidePanelPins)
 #include "../SidePanelStats.h" // the stats row under the filter box: the per-state counts, the circles, the count's words, every circle's texts (TestSidePanelStats)
 #include "../SidePanelStripReveal.h" // the collapsed card's auto-hide: when the pointer is near it, and the card's next state (TestSidePanelStripReveal)
+#include "../SidePanelCardReach.h" // the collapsed card's reach: the day count, the 5-day line, the zone around the card (TestSidePanelCardReach)
 #include "../SidePanelLeatherCard.h" // the collapsed card's look and place: the leathers, the tones, the thread's path, the grain (TestSidePanelLeatherCard)
 #include "../StatusIconMotion.h" // the status icon's motion rule, shared by the tab header and the card icon (TestStatusIconMotion)
 #include "../VirtualListWindow.h" // the virtualized card list's realized rows (TestVirtualListWindow)
@@ -3585,6 +3586,390 @@ void TestSidePanelLeatherCard()
               "grain bitmap: Charcoal at 100% matches the mock's fingerprint (6204 / 249 / 221)");
         CHECK(fingerprint(FillSidePanelLeatherGrain(charcoal, 18, 60)) == std::make_tuple(uint64_t{ 13554 }, size_t{ 559 }, size_t{ 497 }),
               "grain bitmap: Charcoal at 150% matches the mock's fingerprint (13554 / 559 / 497)");
+    }
+}
+
+// ---- TestSidePanelCardReach (AgentMaster/SidePanelCardReach.h) ------------------------------------------------------
+namespace
+{
+    // The zone around the card stated a second time, for the sweeps of TestSidePanelCardReach: the pointer CLAMPED into the
+    // card's rectangle gives the rectangle's nearest point, and the pointer is near when its squared distance to that point is
+    // within the reach's square — where SidePanelCardPointerNear takes the gaps on each axis with comparisons. A slip in
+    // either one shows as a disagreement. The card docked left at the area's left edge (the sweep mirrors it for a right dock).
+    //   width, height - the content area, DIPs (above 0).
+    //   x, y          - the pointer, DIPs, relative to the area's top-left corner.
+    //   returns       - whether the pointer is inside the area and within kSidePanelCardNearReach of the card.
+    bool ExpectedNearCardDockedLeft(double width, double height, double x, double y)
+    {
+        if (x < 0.0 || x >= width || y < 0.0 || y >= height)
+        {
+            return false;
+        }
+        const double cx = std::clamp(x, 0.0, kSidePanelCardWidth);
+        const double cy = std::clamp(y, kSidePanelCardTop, kSidePanelCardTop + kSidePanelCardHeight);
+        return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= kSidePanelCardNearReach * kSidePanelCardNearReach;
+    }
+
+    // One event of a window's day-by-day history, for the count's cross-check: a day of use, or the panel open that day.
+    struct CardDayEvent
+    {
+        int32_t day{ 0 }; // the local day number
+        bool open{ false }; // true = the panel was open that day (an expand or a collapse); false = a day of use
+    };
+
+    // The count stated a second time, for histories whose days never go back: the number of DISTINCT days of use after the
+    // last day the panel was open (all of them when it never was) — the user's "each distinct day used", counted from scratch
+    // over the whole history instead of step by step.
+    //   events  - the history, in order, its days non-decreasing.
+    //   returns - the count SidePanelCardDaysAfterUse / AfterOpen must reach.
+    int32_t ExpectedCardDaysUnopened(const std::vector<CardDayEvent>& events)
+    {
+        int32_t lastOpen = 0;
+        for (const auto& e : events)
+        {
+            if (e.open)
+            {
+                lastOpen = e.day;
+            }
+        }
+        std::unordered_set<int32_t> used;
+        for (const auto& e : events)
+        {
+            if (!e.open && e.day > lastOpen)
+            {
+                used.insert(e.day);
+            }
+        }
+        return static_cast<int32_t>(used.size());
+    }
+}
+
+// TestSidePanelCardReach pins HOW FAR the collapsed card reaches for the pointer (AgentMaster/SidePanelCardReach.h,
+// SIDE_PANEL.md section 2t; the user's request of 2026-11-27, "if user did not open it for more than 5 days (each distinct day
+// used is) then stop using the vertical bar and only with proximity to the card", and their picks the same day: each window
+// counts its own days, and 15 DIPs around the card): the local day numbers (known dates from Python's datetime, the leap
+// rules, impossible dates refused, a day-by-day sweep from 1970 to 2100 that must step by one and read its civil date and its
+// text back), the record's "yyyy-mm-dd" text both ways with every malformed text refused, the stored count's bounds, the
+// count's two events (a day of use counts once, a gap of unused days counts nothing, the clock going back re-anchors without
+// counting, an unknown day changes nothing, an open starts over and its own day never counts), a seeded sweep of histories
+// against a second statement of the count, the 5-day line, the mock's three windows day by day as the user saw them, and the
+// zone around the card (its boundary in every direction, the rounded corner, both docks, never outside the area, NaN and
+// negative inputs, a seeded sweep against a second statement, and the dispatcher that keeps the whole edge for 5 days).
+void TestSidePanelCardReach()
+{
+    std::wprintf(L"Collapsed card reach (SidePanelCardReach.h, SIDE_PANEL.md section 2t):\n");
+
+    // --- the user's numbers -------------------------------------------------------------------------------------------
+    static_assert(kSidePanelCardEdgeDays == 5, "the whole edge for the user's 5 days; more than 5 = near the card");
+    static_assert(kSidePanelCardNearReach == 15.0, "the reach around the card is the user's 15 DIP");
+    static_assert(SidePanelCardDayNumber(9999, 12, 31) == kSidePanelCardLastDayNumber, "the last numbered day is 9999-12-31");
+    static_assert(SidePanelCardReachFor(5) == SidePanelCardReach::Edge && SidePanelCardReachFor(6) == SidePanelCardReach::Card,
+                  "day 5 keeps the whole edge; day 6 is the first near-the-card day");
+
+    // --- day numbers ----------------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardDayNumber(1970, 1, 2) == 1, "day number: 1970-01-02 is day 1");
+    CHECK(SidePanelCardDayNumber(1970, 1, 1) == 0, "day number: 1970-01-01 (number 0) reads as no day");
+    CHECK(SidePanelCardDayNumber(1999, 12, 31) == 10956 && SidePanelCardDayNumber(2000, 3, 1) == 11017,
+          "day number: 1999-12-31 and 2000-03-01 are Python datetime's day counts");
+    CHECK(SidePanelCardDayNumber(2000, 2, 29) == 11016, "day number: 2000-02-29 exists (every 400th year leaps)");
+    CHECK(SidePanelCardDayNumber(2024, 2, 29) == 19782, "day number: 2024-02-29 exists (every 4th year leaps)");
+    CHECK(SidePanelCardDayNumber(2026, 11, 27) == 20784, "day number: 2026-11-27, the request's day");
+    CHECK(SidePanelCardDayNumber(2026, 12, 31) + 1 == SidePanelCardDayNumber(2027, 1, 1), "day number: a year's last day is followed by the next year's first");
+    CHECK(SidePanelCardDayNumber(2100, 12, 31) == 47846, "day number: 2100-12-31");
+    CHECK(SidePanelCardIsLeapYear(2000) && SidePanelCardIsLeapYear(2024) && !SidePanelCardIsLeapYear(1900) && !SidePanelCardIsLeapYear(2100) &&
+              !SidePanelCardIsLeapYear(2026),
+          "leap years: every 4th, not every 100th, every 400th");
+    CHECK(SidePanelCardDayNumber(2100, 2, 29) == 0 && SidePanelCardDayNumber(2025, 2, 29) == 0, "day number: 29 February outside a leap year is no day");
+    CHECK(SidePanelCardDayNumber(2026, 2, 30) == 0 && SidePanelCardDayNumber(2026, 4, 31) == 0 && SidePanelCardDayNumber(2026, 1, 32) == 0,
+          "day number: a day past its month's length is no day");
+    CHECK(SidePanelCardDayNumber(2026, 13, 1) == 0 && SidePanelCardDayNumber(2026, 0, 10) == 0 && SidePanelCardDayNumber(2026, 1, 0) == 0 &&
+              SidePanelCardDayNumber(2026, -1, 5) == 0 && SidePanelCardDayNumber(2026, 5, -3) == 0,
+          "day number: month 0 / 13, day 0, negative parts are no day");
+    CHECK(SidePanelCardDayNumber(1969, 12, 31) == 0 && SidePanelCardDayNumber(10000, 1, 1) == 0 && SidePanelCardDayNumber(-2026, 11, 27) == 0,
+          "day number: a year outside 1970 .. 9999 is no day");
+    {
+        // Every date from 1970-01-02 to 2100-12-31, in calendar order: each valid one must be the previous one + 1 (so no day
+        // is skipped or doubled, leap days included), and must read back as itself through its civil date and its text.
+        int32_t expected = 1;
+        size_t steps = 0;
+        size_t civilBroken = 0;
+        size_t textBroken = 0;
+        for (int32_t year = 1970; year <= 2100; ++year)
+        {
+            for (int32_t month = 1; month <= 12; ++month)
+            {
+                for (int32_t day = 1; day <= 31; ++day)
+                {
+                    const int32_t n = SidePanelCardDayNumber(year, month, day);
+                    if (n == 0)
+                    {
+                        continue; // an impossible date, or 1970-01-01
+                    }
+                    steps += n == expected ? 1u : 0u;
+                    ++expected;
+                    civilBroken += SidePanelCardCivilFromDayNumber(n) == SidePanelCardCivilDate{ year, month, day } ? 0u : 1u;
+                    textBroken += SidePanelCardDayFromText(SidePanelCardDayText(n)) == n ? 0u : 1u;
+                }
+            }
+        }
+        CHECK(expected == 47847 && steps == 47846, "day number (sweep): every valid date from 1970-01-02 to 2100-12-31 is the previous one + 1 (47846 days)");
+        CHECK(civilBroken == 0, "day number (sweep): every day number's civil date is the date it came from");
+        CHECK(textBroken == 0, "day text (sweep): every day's text reads back as that day");
+    }
+    CHECK(SidePanelCardCivilFromDayNumber(kSidePanelCardLastDayNumber) == (SidePanelCardCivilDate{ 9999, 12, 31 }), "civil date: the last numbered day is 9999-12-31");
+    CHECK(SidePanelCardCivilFromDayNumber(0) == SidePanelCardCivilDate{} && SidePanelCardCivilFromDayNumber(-5) == SidePanelCardCivilDate{} &&
+              SidePanelCardCivilFromDayNumber(kSidePanelCardLastDayNumber + 1) == SidePanelCardCivilDate{},
+          "civil date: 0, a negative number and a number past 9999-12-31 are no date");
+
+    // --- the record's text ------------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardDayText(20784) == L"2026-11-27", "day text: the request's day reads 2026-11-27");
+    CHECK(SidePanelCardDayText(1) == L"1970-01-02", "day text: the month and the day are zero-padded");
+    CHECK(SidePanelCardDayText(kSidePanelCardLastDayNumber) == L"9999-12-31", "day text: the last day has four year digits");
+    CHECK(SidePanelCardDayText(0).empty() && SidePanelCardDayText(-1).empty() && SidePanelCardDayText(kSidePanelCardLastDayNumber + 1).empty(),
+          "day text: no day writes nothing");
+    CHECK(SidePanelCardDayFromText(L"2026-11-27") == 20784, "day text: 2026-11-27 reads as the request's day");
+    CHECK(SidePanelCardDayFromText(L"") == 0 && SidePanelCardDayFromText(L"2026-11-2") == 0 && SidePanelCardDayFromText(L"2026-11-277") == 0,
+          "day text: an empty or wrong-length text is no day");
+    CHECK(SidePanelCardDayFromText(L"2026-11-27 ") == 0 && SidePanelCardDayFromText(L" 2026-11-27") == 0, "day text: surrounding white space is no day");
+    CHECK(SidePanelCardDayFromText(L"2026/11/27") == 0 && SidePanelCardDayFromText(L"2026-1-127") == 0 && SidePanelCardDayFromText(L"20261127xx") == 0,
+          "day text: other separators or places are no day");
+    CHECK(SidePanelCardDayFromText(L"2026-11-31") == 0 && SidePanelCardDayFromText(L"2025-02-29") == 0 && SidePanelCardDayFromText(L"2026-00-10") == 0,
+          "day text: an impossible date is no day");
+    CHECK(SidePanelCardDayFromText(L"1970-01-01") == 0 && SidePanelCardDayFromText(L"1969-12-31") == 0, "day text: a day before 1970-01-02 is no day");
+    CHECK(SidePanelCardDayFromText(L"+026-11-27") == 0 && SidePanelCardDayFromText(L"-026-11-27") == 0 && SidePanelCardDayFromText(L"abcd-ef-gh") == 0,
+          "day text: a sign or a letter is no digit");
+    CHECK(SidePanelCardDayFromText(L"\xFF12\xFF10\xFF12\xFF16-11-27") == 0 && SidePanelCardDayFromText(L"2026-11-\x0662\x0667") == 0,
+          "day text: full-width and Arabic-Indic digits are not this format's digits");
+
+    // --- the stored count -----------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardDaysFromNumber(6.0) == 6 && SidePanelCardDaysFromNumber(6.9) == 6, "stored count: whole days, a fraction cut off");
+    CHECK(SidePanelCardDaysFromNumber(0.0) == 0 && SidePanelCardDaysFromNumber(0.5) == 0 && SidePanelCardDaysFromNumber(-3.0) == 0 &&
+              SidePanelCardDaysFromNumber(std::nan("")) == 0 && SidePanelCardDaysFromNumber(-HUGE_VAL) == 0,
+          "stored count: below one day, negative and NaN read 0 (the whole edge)");
+    CHECK(SidePanelCardDaysFromNumber(1e12) == kSidePanelCardMaxDays && SidePanelCardDaysFromNumber(HUGE_VAL) == kSidePanelCardMaxDays,
+          "stored count: a runaway number stops at the cap");
+
+    // --- the count's two events -------------------------------------------------------------------------------------------
+    const int32_t d1 = SidePanelCardDayNumber(2026, 11, 27);
+    const SidePanelCardDays fresh{};
+    auto counted = SidePanelCardDaysAfterUse(fresh, d1);
+    CHECK(counted == (SidePanelCardDays{ d1, 1 }), "count: a new window's first day of use counts 1, anchored on that day");
+    CHECK(SidePanelCardDaysAfterUse(counted, d1) == counted, "count: the same day again counts nothing (a day counts once)");
+    counted = SidePanelCardDaysAfterUse(counted, d1 + 1);
+    CHECK(counted == (SidePanelCardDays{ d1 + 1, 2 }), "count: the next day of use counts 2");
+    counted = SidePanelCardDaysAfterUse(counted, d1 + 30);
+    CHECK(counted == (SidePanelCardDays{ d1 + 30, 3 }), "count: a month without use adds ONE day: only days of use count");
+    const auto back = SidePanelCardDaysAfterUse(counted, d1 + 29);
+    CHECK(back == (SidePanelCardDays{ d1 + 29, 3 }), "count: the date going back re-anchors without counting");
+    CHECK(SidePanelCardDaysAfterUse(back, d1 + 30) == (SidePanelCardDays{ d1 + 30, 4 }), "count: after a re-anchor the next later day counts as usual");
+    CHECK(SidePanelCardDaysAfterUse(counted, 0) == counted && SidePanelCardDaysAfterUse(counted, -7) == counted, "count: an unknown day (0, negative) changes nothing");
+    CHECK(SidePanelCardDaysAfterUse(SidePanelCardDays{ d1, kSidePanelCardMaxDays }, d1 + 1) == (SidePanelCardDays{ d1 + 1, kSidePanelCardMaxDays }),
+          "count: the count stops at its cap, never overflows");
+    CHECK(SidePanelCardDaysAfterOpen(counted, d1 + 31) == (SidePanelCardDays{ d1 + 31, 0 }), "open: the count starts over, anchored on the open's day");
+    CHECK(SidePanelCardDaysAfterUse(SidePanelCardDaysAfterOpen(counted, d1 + 31), d1 + 31) == (SidePanelCardDays{ d1 + 31, 0 }),
+          "open: the open's own day is never a day of use without opening (an expand, or a collapse that ended a time it was open)");
+    CHECK(SidePanelCardDaysAfterUse(SidePanelCardDaysAfterOpen(counted, d1 + 31), d1 + 32) == (SidePanelCardDays{ d1 + 32, 1 }), "open: the next day of use counts 1");
+    CHECK(SidePanelCardDaysAfterOpen(counted, 0) == (SidePanelCardDays{ counted.lastDay, 0 }), "open: with no date the count still starts over, on the anchor it had");
+    CHECK(SidePanelCardDaysAfterOpen(fresh, d1) == (SidePanelCardDays{ d1, 0 }), "open: a new window's first open anchors it");
+    {
+        // Seeded histories of uses and opens over days that never go back, against a second statement of the count (the
+        // distinct days of use after the last open, counted from scratch), plus the step invariants.
+        uint64_t seed = 0x5EEDCA4D5EEDCA4Dull;
+        const auto next = [&seed](uint64_t span) {
+            seed += 0x9E3779B97F4A7C15ull;
+            uint64_t z = seed;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            z ^= z >> 31;
+            return z % span;
+        };
+        size_t histories = 0;
+        size_t mismatched = 0; // the step-by-step count differs from the count from scratch
+        size_t stepBroken = 0; // a day of use moved the count by anything but 0 or +1, or an open left days counted
+        for (int h = 0; h < 2000; ++h)
+        {
+            std::vector<CardDayEvent> events;
+            SidePanelCardDays state{};
+            int32_t day = d1;
+            const int length = 1 + static_cast<int>(next(40));
+            for (int i = 0; i < length; ++i)
+            {
+                day += static_cast<int32_t>(next(3)); // the same day again, the next day, or a day later
+                const bool open = next(6) == 0;
+                events.push_back({ day, open });
+                const auto before = state;
+                state = open ? SidePanelCardDaysAfterOpen(state, day) : SidePanelCardDaysAfterUse(state, day);
+                if (open ? state.unopened != 0 : (state.unopened != before.unopened && state.unopened != before.unopened + 1))
+                {
+                    ++stepBroken;
+                }
+                if (state.unopened != ExpectedCardDaysUnopened(events))
+                {
+                    ++mismatched;
+                }
+            }
+            ++histories;
+        }
+        CHECK(histories == 2000 && mismatched == 0, "count (sweep): every step of 2000 histories equals the distinct days of use after the last open");
+        CHECK(stepBroken == 0, "count (sweep): a day of use moves the count by 0 or 1, an open leaves 0");
+    }
+
+    // --- the 5-day line ---------------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardReachFor(0) == SidePanelCardReach::Edge && SidePanelCardReachFor(5) == SidePanelCardReach::Edge, "reach: 0 to 5 days keep the whole edge");
+    CHECK(SidePanelCardReachFor(6) == SidePanelCardReach::Card && SidePanelCardReachFor(kSidePanelCardMaxDays) == SidePanelCardReach::Card,
+          "reach: more than 5 days (6 on) is near the card only");
+    CHECK(SidePanelCardReachFor(-1) == SidePanelCardReach::Edge, "reach: a negative count keeps the whole edge (the rule before the feature)");
+    {
+        // The mock the user answered with (count-window.html, "Each window its own"), day by day: Work is used every day and
+        // never opened; Ops is used every day and opened on day 4 (it is used, opened, collapsed and used again that day); New
+        // is a window opened on day 7. Each cell: the count, and "c" when only the card's neighborhood brings the card in.
+        const int32_t day0 = d1 + 2; // day k of the mock is day0 + k
+        SidePanelCardDays work{};
+        SidePanelCardDays ops{};
+        SidePanelCardDays fresh2{};
+        std::wstring workRow;
+        std::wstring opsRow;
+        std::wstring newRow;
+        const auto cell = [](const SidePanelCardDays& c) {
+            return std::to_wstring(c.unopened) + (SidePanelCardReachFor(c.unopened) == SidePanelCardReach::Card ? L"c " : L" ");
+        };
+        for (int32_t k = 1; k <= 10; ++k)
+        {
+            work = SidePanelCardDaysAfterUse(work, day0 + k);
+            ops = SidePanelCardDaysAfterUse(ops, day0 + k);
+            if (k == 4)
+            {
+                ops = SidePanelCardDaysAfterOpen(ops, day0 + k); // the card's click expands the panel
+                ops = SidePanelCardDaysAfterOpen(ops, day0 + k); // collapsed again the same day
+                ops = SidePanelCardDaysAfterUse(ops, day0 + k); // and used again
+            }
+            workRow += cell(work);
+            opsRow += cell(ops);
+            if (k >= 7)
+            {
+                fresh2 = SidePanelCardDaysAfterUse(fresh2, day0 + k);
+                newRow += cell(fresh2);
+            }
+        }
+        CHECK(workRow == L"1 2 3 4 5 6c 7c 8c 9c 10c ", "the mock's Work window: the whole edge for days 1-5, near the card from day 6");
+        CHECK(opsRow == L"1 2 3 0 1 2 3 4 5 6c ", "the mock's Ops window: opened on day 4 (0), near the card on day 10");
+        CHECK(newRow == L"1 2 3 4 ", "the mock's New window (opened on day 7): its own count from 0, the whole edge");
+    }
+
+    // --- the zone around the card ---------------------------------------------------------------------------------------
+    constexpr double kW = 1000.0;
+    constexpr double kH = 600.0;
+    const auto nearCard = [](bool dockLeft, double x, double y) {
+        return SidePanelCardPointerNear(dockLeft, kW, kH, x, y, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach);
+    };
+    // Docked left the card is x in [0, 12], y in [80, 120]; 15 DIPs around it.
+    CHECK(nearCard(true, 6.0, 100.0) && nearCard(true, 0.0, 80.0) && nearCard(true, 12.0, 120.0), "near the card: over the card, its corners included");
+    CHECK(nearCard(true, 27.0, 100.0) && !nearCard(true, 27.25, 100.0), "near the card: 15 DIPs right of it is near, 15.25 is away");
+    CHECK(nearCard(true, 6.0, 65.0) && !nearCard(true, 6.0, 64.75), "near the card: 15 DIPs above it is near, 15.25 is away");
+    CHECK(nearCard(true, 6.0, 135.0) && !nearCard(true, 6.0, 135.25), "near the card: 15 DIPs below it is near, 15.25 is away");
+    CHECK(nearCard(true, 21.0, 68.0) && !nearCard(true, 21.25, 68.0) && !nearCard(true, 21.0, 67.75),
+          "near the card: the corner is rounded: 9 right and 12 above is exactly 15 (near), a quarter further is away");
+    CHECK(nearCard(true, 21.0, 132.0) && !nearCard(true, 21.25, 132.0), "near the card: the lower corner is rounded too");
+    CHECK(!nearCard(true, 27.0, 65.0), "near the card: the box corner (15 right AND 15 above) is away: the zone is no box");
+    CHECK(!nearCard(true, 30.0, 300.0) && !nearCard(true, 2.0, 300.0) && !nearCard(true, 2.0, 10.0), "near the card: the edge elsewhere, above or below, is away");
+    CHECK(!nearCard(true, 37.0, 100.0), "near the card: the old reach (25 DIPs from the card) is away");
+    // Docked right: the mirror image (the card is x in [988, 1000), the zone reaches x = 973).
+    CHECK(nearCard(false, 999.75, 100.0) && nearCard(false, 973.0, 100.0) && !nearCard(false, 972.75, 100.0), "near the card: docked right, the mirror image");
+    CHECK(nearCard(false, 979.0, 68.0) && !nearCard(false, 978.75, 68.0), "near the card: docked right, the rounded corner");
+    CHECK(!nearCard(false, 6.0, 100.0), "near the card: docked right, the left edge is away");
+    // Outside the area: never near, however close to the card's place.
+    CHECK(!nearCard(true, -0.25, 100.0) && !nearCard(false, 1000.0, 100.0), "near the card: a pointer that left through the docked edge is away");
+    CHECK(SidePanelCardPointerNear(true, kW, kH, 6.0, 0.0, kSidePanelCardWidth, 0.0, kSidePanelCardHeight, kSidePanelCardNearReach) &&
+              !SidePanelCardPointerNear(true, kW, kH, 6.0, -0.25, kSidePanelCardWidth, 0.0, kSidePanelCardHeight, kSidePanelCardNearReach),
+          "near the card: a card at the area's top is near from the top row, never from above the area");
+    CHECK(!SidePanelCardPointerNear(true, kW, 100.0, 6.0, 100.0, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach),
+          "near the card: the first row below a short area is away even beside the card");
+    // Nothing to measure against, NaN and negative inputs.
+    {
+        const double nan = std::nan("");
+        CHECK(!SidePanelCardPointerNear(true, 0.0, kH, 6.0, 100.0, 12.0, 80.0, 40.0, 15.0) && !SidePanelCardPointerNear(true, kW, -1.0, 6.0, 100.0, 12.0, 80.0, 40.0, 15.0),
+              "near the card: an unmeasured area has no card to be near");
+        CHECK(!nearCard(true, nan, 100.0) && !nearCard(true, 6.0, nan) && !SidePanelCardPointerNear(true, nan, kH, 6.0, 100.0, 12.0, 80.0, 40.0, 15.0),
+              "near the card: a NaN coordinate or size is never near");
+        CHECK(!SidePanelCardPointerNear(true, kW, kH, 6.0, 100.0, 12.0, nan, 40.0, 15.0), "near the card: a NaN card top means no place to be near");
+        CHECK(SidePanelCardPointerNear(true, kW, kH, 15.0, 100.0, nan, 80.0, 40.0, 15.0) && !SidePanelCardPointerNear(true, kW, kH, 15.25, 100.0, nan, 80.0, 40.0, 15.0),
+              "near the card: a NaN card width counts as 0");
+        CHECK(SidePanelCardPointerNear(true, kW, kH, 6.0, 95.0, 12.0, 80.0, -40.0, 15.0) && !SidePanelCardPointerNear(true, kW, kH, 6.0, 95.25, 12.0, 80.0, -40.0, 15.0),
+              "near the card: a negative card height counts as 0 (the zone is 15 around its top edge)");
+        CHECK(SidePanelCardPointerNear(true, kW, kH, 12.0, 120.0, 12.0, 80.0, 40.0, nan) && !SidePanelCardPointerNear(true, kW, kH, 12.25, 120.0, 12.0, 80.0, 40.0, nan) &&
+                  !SidePanelCardPointerNear(true, kW, kH, 12.0, 120.25, 12.0, 80.0, 40.0, -5.0),
+              "near the card: a NaN or negative reach counts as 0 (only the card's own rectangle is near)");
+    }
+    {
+        // Seeded sweep: the zone against its second statement (docked left), the mirror image docked right, and the card-only
+        // zone always INSIDE the whole-edge band — from the 6th day the card only ever shows less, never somewhere new.
+        uint64_t seed = 0xC4A2D0F15A5EED01ull;
+        const auto next = [&seed](uint64_t span) {
+            seed += 0x9E3779B97F4A7C15ull;
+            uint64_t z = seed;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            z ^= z >> 31;
+            return z % span;
+        };
+        size_t cases = 0;
+        size_t secondBroken = 0;
+        size_t mirrorBroken = 0;
+        size_t outsideBand = 0;
+        size_t nears = 0;
+        for (int i = 0; i < 40000; ++i)
+        {
+            const double width = static_cast<double>(1 + next(400));
+            const double height = static_cast<double>(1 + next(300));
+            // Quarter-DIP positions (exact in binary, so the boundary compares exactly): half of them in the box around the
+            // card (x in [0, 40), y in [50, 150), clipped to the area) so the boundary is crossed often, the rest anywhere.
+            const bool focus = next(2) == 0;
+            const uint64_t xSpan = static_cast<uint64_t>(width) * 4;
+            const uint64_t ySpan = static_cast<uint64_t>(height) * 4;
+            const double x = static_cast<double>(focus ? next(std::min<uint64_t>(xSpan, 160)) : next(xSpan)) / 4.0; // [0, width)
+            const double y = static_cast<double>(focus ? std::min<uint64_t>(ySpan - 1, 200 + next(400)) : next(ySpan)) / 4.0; // [0, height)
+            const bool left = SidePanelCardPointerNear(true, width, height, x, y, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach);
+            ++cases;
+            nears += left ? 1u : 0u;
+            secondBroken += left == ExpectedNearCardDockedLeft(width, height, x, y) ? 0u : 1u;
+            if (x > 0.0)
+            {
+                const bool right = SidePanelCardPointerNear(false, width, height, width - x, y, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach);
+                mirrorBroken += left == right ? 0u : 1u;
+            }
+            if (left && !SidePanelStripPointerNear(true, width, height, x, y, kSidePanelCardWidth))
+            {
+                ++outsideBand;
+            }
+        }
+        CHECK(cases == 40000 && nears > 1000, "near the card (sweep): 40000 cases, many of them near (the sweep crosses the boundary)");
+        CHECK(secondBroken == 0, "near the card (sweep): equals the clamp-to-the-card statement of the zone");
+        CHECK(mirrorBroken == 0, "near the card (sweep): docked right is the mirror image of docked left");
+        CHECK(outsideBand == 0, "near the card (sweep): the card-only zone lies inside the whole-edge band");
+    }
+
+    // --- the dispatcher: which "near" each reach reads ------------------------------------------------------------------
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 30.0, 300.0) && !SidePanelCardPointerInReach(SidePanelCardReach::Card, true, kW, kH, 30.0, 300.0),
+          "reach: the edge far below the card brings it in for 5 days, not after");
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 37.0, 10.0) && !SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 37.25, 10.0),
+          "reach: the whole-edge reach is SidePanelStripPointerNear's 37 DIPs at any height");
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Card, true, kW, kH, 6.0, 100.0) && SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 6.0, 100.0),
+          "reach: the card's own spot brings it in under both reaches (the e2e driver's click on it still works)");
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Card, false, kW, kH, 973.0, 100.0) && !SidePanelCardPointerInReach(SidePanelCardReach::Card, false, kW, kH, 972.75, 100.0),
+          "reach: the card-only reach mirrors with the dock");
+    {
+        size_t broken = 0;
+        for (int xi = 0; xi < 200; ++xi)
+        {
+            for (int yi = 0; yi < 160; ++yi)
+            {
+                const double x = xi * 0.25;
+                const double y = yi * 1.25;
+                broken += SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, x, y) == SidePanelStripPointerNear(true, kW, kH, x, y, kSidePanelCardWidth) ? 0u : 1u;
+                broken += SidePanelCardPointerInReach(SidePanelCardReach::Card, true, kW, kH, x, y) == nearCard(true, x, y) ? 0u : 1u;
+            }
+        }
+        CHECK(broken == 0, "reach (grid): Edge is exactly the strip's whole-edge near, Card exactly the zone around the card");
     }
 }
 

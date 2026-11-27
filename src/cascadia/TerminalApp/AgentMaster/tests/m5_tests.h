@@ -366,6 +366,13 @@ void TestSidePanelStripReveal();
 // pressed tones, the thread's path, and the grain — its hash, noise and bitmap pinned to values computed from the mocks'
 // JavaScript (tests_sidepanel.cpp)
 void TestSidePanelLeatherCard();
+// SidePanelCardReach.h (SIDE_PANEL.md §2t): the collapsed card's REACH — the user's "if user did not open it for more than 5 days
+// (each distinct day used is) then stop using the vertical bar and only with proximity to the card" (2026-11-27), each window
+// its own count, 15 DIPs around the card: the local day numbers and the record's "yyyy-mm-dd" text (a 1970-2100 sweep, every
+// malformed text refused), the stored count's bounds, a day of use counted once, the clock going back, an open starting over,
+// 2000 seeded histories against a count from scratch, the 5-day line, the mock's three windows day by day, and the rounded zone
+// around the card in both docks, inside the whole-edge band (tests_sidepanel.cpp)
+void TestSidePanelCardReach();
 // SessionTitleEdit.h (SIDE_PANEL.md §2o): what the side panel's floating RENAME CARD writes — the user's "refactor the sidemenu's
 // rename to be at the card and update all" (2026-11-18): the trim every rename path applies (inner line breaks kept), the box's
 // copy of a title (CR LF and LF as the TextBox's lone CR), the line-break-blind comparison, the commit's verdict (blank or

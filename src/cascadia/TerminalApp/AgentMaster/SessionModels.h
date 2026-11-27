@@ -4493,5 +4493,19 @@ namespace Agentmaster
         //     folder's "off" — each only while set, so a window that paused a filter comes back with it paused; a malformed
         //     switch reads as on. A pause that covers only the typed text is not saved (the text is not).
         SidePanelFilters sidePanelFilters;
+        //   sidePanelCardLastDay / sidePanelCardDaysUnopened: the collapsed card's REACH (SIDE_PANEL.md §2t; the rule is
+        //     SidePanelCardReach.h) — the user's "if user did not open it for more than 5 days (each distinct day used is)
+        //     then stop using the vertical bar and only with proximity to the card" (2026-11-27), counted per window by
+        //     their pick "Each window its own". sidePanelCardDaysUnopened is how many distinct local days this window was
+        //     used with its panel collapsed since the last day its panel was open (0 .. kSidePanelCardMaxDays); more than 5
+        //     and only a pointer within 15 DIPs of the card brings it in, instead of the whole edge. sidePanelCardLastDay is
+        //     the local day the count last moved, as SidePanelCardDayNumber numbers it (days since 1970-01-01; 0 = no day
+        //     yet). Both are written together, the day as "yyyy-mm-dd" text, and only once the count has moved, so a window
+        //     whose card never counted a day keeps a record byte-identical to a pre-feature one; absent or unreadable values
+        //     read 0 — the whole edge, the rule before the feature, until the window's 6th day of use without opening.
+        //     Captured by _CaptureWindowRecord once the panel built (a capture without the panel keeps the claimed values).
+        //     ⚠ Not a tri-state and not paired with an AppSettings default: a new window starts at 0, by the user's pick.
+        int32_t sidePanelCardLastDay{ 0 };
+        int32_t sidePanelCardDaysUnopened{ 0 };
     };
 }

@@ -88,8 +88,9 @@ model's answer and its list of sessions instead of the session cards; the summar
   GLOBAL, §2), **Card order ▸** (§2), then below a separator **Dock on the right / left** (`⇄`) and
   **Collapse the side panel**, which gives the panel's whole column back to the terminal. What is left is a
   small LEATHER CARD (12 × 40 DIPs, 80 DIPs below the terminal's top, Cognac & Cream or Charcoal & Silver) that FLOATS
-  over the terminal's docked edge and hides itself: it shows while the pointer is within 25 DIPs of it, and a click on
-  it brings the panel back (§2m, §2q). Last, below a second separator, **Sessions…** (the Sessions browser, the tab row
+  over the terminal's docked edge and hides itself: it shows while the pointer is within 25 DIPs of it — of its edge band at
+  any height, or, once the window's panel went unopened for more than 5 days of use, within 15 DIPs of the card itself
+  (§2t) — and a click on it brings the panel back (§2m, §2q). Last, below a second separator, **Sessions…** (the Sessions browser, the tab row
   `▾` menu's item copied — §2i *Sessions…*) and
   **Settings** (the Agent Manager's cog): Agentmaster's settings card over the tab on screen (§2i *Settings over the tab*;
   the tab row `▾` menu's and the `+` launcher footer's "Agentmaster settings" open it the same way since 2026-11-26).
@@ -2631,6 +2632,10 @@ Their answers the same day (asked with mockups):
 > **2026-11-20: the strip became the LEATHER CARD (§2q)** — 12 × 40 DIPs, 80 DIPs below the content's top, the whole card
 > the button — and the reach became the user's 25 DIPs. The rule below holds for the card: read "the strip" as "the
 > card", "the chevron" as "the card", and 20 / 40 / 60 DIPs as 12 / 25 / 37.
+>
+> **2026-11-27: the reach narrows (§2t)** — a window whose panel went unopened for more than 5 days of use brings the card in
+> only within 15 DIPs of the card itself; the whole-edge "near" below is the reach of its first 5 days. The rule's events are
+> unchanged.
 
 The user's request: "When sidemenu is collapsed, we get a small strip with a button. The strip should autohide. If mouse
 comes close by 40pixels the strips appears." Their answer the same day to the one design question (asked with three live
@@ -2992,7 +2997,8 @@ following the pointer):
   `[exc] sidepanel card: skin`).
 - **The auto-hide** (§2m) is the same rule with the card's numbers: the card shows while the pointer is within **25 DIPs**
   of it horizontally — 37 DIPs from the docked edge — at ANY height (`kSidePanelStripRevealDistance`, the user's "25
-  DIP"; the card itself is only 40 DIPs tall, so the reach is the edge band, not a box around the card), lingers 1.5 s
+  DIP"; the card itself is only 40 DIPs tall, so the reach is the edge band, not a box around the card; from a window's 6th
+  day of use without opening its panel, only within 15 DIPs of the card itself, §2t), lingers 1.5 s
   after a collapse, steps aside at a press near the edge that is not on the card, and the watch hides it when the
   pointer leaves the window. A press on the card is the button's (`onButton`), and its click expands the panel.
 - **What it covers while it shows**: 12 × 40 DIPs, 80 DIPs down. Docked left, the terminal's 8 DIP padding and the left
@@ -3351,6 +3357,105 @@ read from K:'s `TerminalPage.h`). Not seen on screen.
 - AI on: the row is the AI view's count line; AI off: the stats line is back.
 - No `[exc] side panel stats circle …` / `_SidePanelToggleStatsState` line in hooks.log.
 
+### 2t. The collapsed card's reach — the whole edge while you open the panel, only near the card after more than 5 days of use without it (2026-11-27, NOT BUILT yet)
+
+The user's request: *"The sidemenu reacts onto the mouse on a full vertical bar. I want if user did not open it for more than 5
+days (each distinct day used is) then stop using the vertical bar and only with proximity to the card."* Asked the same day with
+two questions and live mocks (three windows over ten days of use, a cell per day; the card under the pointer with a day stepper
+and its reach drawn dashed):
+
+| Question | Answer |
+|---|---|
+| Count the days of use without opening once for the whole app, or in each window? | **Each window its own** (I had recommended one count for every window) |
+| From the 6th day of use without opening, how close must the pointer come to the card? | **Within 25 DIPs of the card**, with the comment **"15 DIP"**: the reach around the card is 15 DIPs |
+
+```
+ days 0-5 of use without opening (§2m, §2q)        from the 6th day of use without opening
+┌ tab row ──────────────────────────────┐          ┌ tab row ──────────────────────────────┐
+├───────────────────────────────────────┤          ├───────────────────────────────────────┤
+│░░░░░ I'll look at how the collapsed   │          │● I'll look at how the collapsed       │
+│░░░░░                                  │          │░░░╮                                   │ ← 65 DIPs down
+│▐▌░░░ Read(src/cascadia/…)             │          │▐▌░│● Read(src/cascadia/…)             │ ← the card, 80 to 120 DIPs down
+│▐▌░░░   ⎿  Read 412 lines              │          │▐▌░│  ⎿  Read 412 lines                │
+│░░░░░                                  │          │░░░╯                                   │ ← 135 DIPs down
+│░░░░░ Search(pattern: …)               │          │● Search(pattern: …)                   │
+└───────────────────────────────────────┘          └───────────────────────────────────────┘
+ ░ = 37 DIPs from the docked edge, ANY height       ░ = within 15 DIPs of the card: 27 DIPs from the edge, the corners rounded
+```
+
+- **A day of use** (`AgentMaster/SidePanelCardReach.h`, pure): a LOCAL calendar day on which the pointer moved or pressed over
+  the window's content area while its panel was collapsed. It counts once per day per window, however long the window was
+  used; a day on which the window was not used (the app closed, the PC off, the window never touched) counts nothing — the
+  user's "each distinct day used".
+- **The count** (`SidePanelCardDays`: the days counted, and the local day it last moved) runs from the last day the panel was
+  OPEN in that window. An expand starts it over — the card's click, or a tab menu's Filter pick that expands a collapsed panel
+  (§2l) — and so does a COLLAPSE: it ends a time the panel was open, so its day is never a day of use without opening
+  (`SidePanelCardDaysAfterOpen`). The clock going back (a time zone to the west, a fixed clock) re-anchors the count without
+  counting (`SidePanelCardDaysAfterUse`: a clock once set far ahead would otherwise stop every count until it caught up); an
+  unreadable date changes nothing.
+- **The reach** (`SidePanelCardReachFor`): at most 5 days (`kSidePanelCardEdgeDays`) keep the whole edge band of §2m / §2q —
+  25 DIPs from the card's inner edge, 37 from the docked edge, at any height. From the 6th day (the user's "more than 5 days")
+  only a pointer within 15 DIPs of the card itself brings it in (`kSidePanelCardNearReach`, `SidePanelCardPointerNear`): the
+  shortest distance from the pointer to the card's 12 × 40 rectangle, so the zone is the card with rounded 15 DIP margins —
+  27 DIPs from the docked edge, 65 to 135 DIPs below the content's top. The zone lies inside the whole-edge band, and the
+  card's own spot is in both, so the e2e driver's real click on the card still brings it in first.
+- **Nothing else changes**: the linger after a collapse (the card shows wherever the pointer is), the press beside it that
+  sends it away, a drag passing by, the watch that hides it when the pointer leaves the window — `NextSidePanelStripReveal`
+  judges the same events; only its `nearStrip` comes from the reach's zone (`SidePanelCardPointerInReach`), which BOTH the
+  pointer events (`_SidePanelStripOnPointer`) and the watch (`_SidePanelStripCursorNear`) read, so the watch never hides a card
+  the pointer events keep.
+- **Per window** (the user's pick): `WindowRecord::sidePanelCardLastDay` + `sidePanelCardDaysUnopened` in `windows/<id>.json`,
+  as `"sidePanelCardLastDay": "2026-11-27"` (the local date in words) and `"sidePanelCardDaysUnopened": 6`, written together
+  and only once the count moved, so a window whose card never counted a day keeps a byte-identical record. Absent or damaged
+  values read 0 days — the whole edge (`SidePanelCardDayFromText` takes only `yyyy-mm-dd` of a real date in ASCII digits;
+  `SidePanelCardDaysFromNumber` cuts a fraction and bounds the number). A NEW window starts at 0, so its card keeps the whole
+  edge for its first 5 days of use. No AppSettings field and no broadcast: one window's habit never moves another window's card.
+- **Where it runs** (`TerminalPage.AgentSidePanel.cpp`): `_SidePanelStripOnPointer` calls `_SidePanelCardNoteDayOfUse` before
+  it judges "near" (so the first event of the 6th day already reads the card-only reach); its first test, the collapsed flag,
+  already left an expanded panel out, and it reads the local date (`GetLocalTime`) at most once a minute
+  (`kSidePanelCardDayCheckMs`), so every other event pays one tick compare. A counted day schedules the window record's save
+  and writes one line, `[sidepanel] card reach: 2026-11-27, 6 days of use without opening the panel (window ab12cd34) -> only
+  near the card`. `_SidePanelToggleCollapsed` calls `_SidePanelCardNotePanelOpen` after every flip; when that gives a counted
+  window its edge back, `[sidepanel] card reach: the panel was expanded on 2026-11-27; the count of 6 days of use without
+  opening starts over (window ab12cd34) -> the whole edge`. `_InitAgentSidePanel` seeds the two members from the claimed
+  record; `_CaptureWindowRecord` writes them back.
+- **The words**: the `⋯` menu's **Collapse the side panel** tip ends "Once this window's panel goes unopened for more than 5
+  days of use, only the card's own spot brings it back." (the number is the rule's constant); the cog's **Collapsed card** tip
+  says the same in brackets. UI Automation is unchanged: the card's ItemStatus is still `hidden` / empty (the e2e driver's
+  `strip_hidden`); which reach applies shows in hooks.log and the record only.
+- **Cost**: one `GetTickCount64` compare per pointer event over a collapsed panel's window; one `GetLocalTime` a minute while
+  the pointer moves there; one record save and one log line per window per day of use.
+- **Tested** (no build): `TestSidePanelCardReach` (`tests_sidepanel.cpp`) — the day numbers (Python datetime's counts, the
+  leap rules, impossible dates refused, a 1970–2100 sweep that steps by one and reads each day back through its civil date
+  and its text), the text both ways with every malformed text refused (full-width and Arabic-Indic digits included), the
+  stored count's bounds, the count's events (once a day, a gap counts nothing, the clock going back, an unknown day, an open
+  and its own day), 2000 seeded histories against a count from scratch, the 5-day line, the mock's three windows day by day
+  (`1 2 3 4 5 6c 7c 8c 9c 10c`, `1 2 3 0 1 2 3 4 5 6c`, `1 2 3 4`), the zone (each side's 15 DIP boundary, the rounded
+  corners — a box corner is away —, both docks, never outside the area, NaN and negative inputs, a 40,000-point sweep against
+  a clamp-to-the-card statement and the mirror image, the zone inside the whole-edge band) and the dispatcher on a grid.
+  `TestWindowRecord`: the two keys' round trip (`"2026-11-27"`, a number), omitted until moved, a count reset today still
+  written, damaged values read as 0, a fraction cut, the cap. The header alone at `/W4 /WX /permissive-` after
+  `<windows.h>`, with constexpr checks. The whole m5 harness isolated (a `git archive` of HEAD d78a67fb4 with this change
+  laid over it, a scratch profile): 16,690 checks, the 3 known TaskbarBadge failures only. Ten one-line mutations of the
+  header (a mini harness of this test linked with the full run's engine objects, `Persistence.cpp` recompiled each time):
+  all caught — the 5-day line off by one and the reach 15 → 16 at a `static_assert`, the other eight by named checks (the
+  same day counted again, an open that does not start over, a box for the rounded zone, any separator in the text, no
+  re-anchor, the reaches swapped, the leap rule without the 400th year, the cap). `cl /Zs` (the Release worktree's recorded
+  lines, its precompiled header rebuilt into scratch): `TerminalPage.AgentSidePanel.cpp`, `TerminalPage.AgentWindowRecord.cpp`
+  and `TerminalPage.AgentEngine.cpp` pass; at the CLI's `/W4 /WX`, `Persistence.cpp` and `cli/agentcli.cpp` pass; two
+  controls planted in a copy of the side panel's unit failed at their lines (C2338 on the reach — the new header is the one
+  read —, C2065 on a misspelt member — K:'s `TerminalPage.h` is). Not seen on screen.
+- **Check after the build** (PURGE: `TerminalPage.h` gained data members and `SessionModels.h`'s `WindowRecord` changed):
+  - A collapsed window in its first 5 days of use: the card comes in along the whole edge as before (37 DIPs, any height).
+  - With the app closed, give a window's `windows/<id>.json` `"sidePanelCardDaysUnopened": 6` and `"sidePanelCardLastDay":
+    "<yesterday>"`, then start it and move over its content: hooks.log says `<today>, 7 days … -> only near the card`; moving
+    along the edge far from the card brings nothing; within 15 DIPs of the card (65 to 135 DIPs down, 27 from the edge) it fades
+    in; a click on it expands the panel and hooks.log says the count of 7 days starts over; collapse: the whole edge again.
+  - Docked right: the same at the right edge.
+  - Two windows: opening the panel in one leaves the other window's count and reach as they were.
+  - The `⋯` ▸ Collapse tip's last line, and the cog's Collapsed card tip.
+  - No `[exc] sidepanel card reach: …` line in hooks.log.
+
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 
 The bottom area hosts a REAL `AgentTabOverlay` whose summary panel is switched into the new
@@ -3490,6 +3595,7 @@ below).
 | the Sess hover panel's scopes (§2r) | `WindowRecord::sidePanelHistoryScopes` (-1 = unset; written only when set, as TOKENS — `"paths prompts replies fuzzy"`, `""` = none chosen; a non-string value reads unset, an unknown token is skipped) | `AppSettings::sidePanelHistoryScopes` (no scope = **names, folders, branches, ids — the default**; stored as tokens) |
 | a card's **Pin to Top** (§2j) | — | — **per SESSION instead**: sessions.json's `SessionInfo::sidePanelPinnedAtUnixMs` (absent / 0 = not pinned), so the pin follows the session into every window's list and through a restart |
 | the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
+| the collapsed card's **reach** count (§2t) | `WindowRecord::sidePanelCardLastDay` (`"yyyy-mm-dd"`, the local day the count last moved) + `sidePanelCardDaysUnopened` (the distinct days of use with the panel collapsed since it was last open), written together and only once the count moved; absent or damaged = 0 days, the whole edge | — **none by design** (the user's "Each window its own"): a new window starts at 0 |
 
 - **The card scope is the one field with NO last-one-wins export**: `_SidePanelSetScope`
   persists it through the window-record autosave alone — never `_SidePanelPersistDefaults`, and
@@ -3504,7 +3610,10 @@ below).
 
 - **The collapsed card's showing is not state** (§2m): only the collapsed flag is saved, as before. Whether the
   floating card shows follows the pointer, and a window that opens collapsed starts with it hidden. Its leather is the
-  GLOBAL cog setting `sidePanelCardLeather` (§2q), not a per-window value.
+  GLOBAL cog setting `sidePanelCardLeather` (§2q), not a per-window value. What IS kept per window is its reach count
+  (§2t): the days of use without opening the panel, which decide whether the whole edge or only the card's neighborhood
+  brings the card in — moved by `_SidePanelCardNoteDayOfUse` / `_SidePanelCardNotePanelOpen`, saved by the record autosave
+  alone (never `_SidePanelPersistDefaults`).
 - Every drag release / collapse toggle / **Sum** click: update the live members → the window-record
   autosave captures them (`_CaptureWindowRecord`) → a GRANULAR freshest-disk RMW exports ONLY the
   adjusted field as the new global default (`_SidePanelPersistDefaults` — a width drag never
@@ -3575,7 +3684,9 @@ below).
   weakly and is stopped by `~TerminalPage`; the strip is hidden by opacity, never `Visibility`, so its chevron stays in
   the UI Automation tree. The leather card that replaced it (§2q) keeps all of that; its look costs one button
   and seven childless elements or Shapes, a grain bitmap of the card's own pixels (12 × 40 at 100%), and a skin pass
-  that writes nothing unless the leather, the dock or the display scale changed (`_sidePanelStripSkinKey`).
+  that writes nothing unless the leather, the dock or the display scale changed (`_sidePanelStripSkinKey`). Its reach
+  (§2t) adds one tick compare per pointer event over a collapsed panel's window, one `GetLocalTime` a minute while the
+  pointer moves there, and one record save and log line per window per day of use; the zone itself is arithmetic.
 - Pin to Top (§2j): one integer comparison per sort step, one lean read per menu open, one lean snapshot per pin click;
   the pushpin exists only on a pinned card (built at its first pinned apply, dropped at unpin), is not hit-testable and
   adds no handler, and the band's rounded shape stays childless.
@@ -3783,6 +3894,16 @@ below).
   `Persistence.cpp` (its word), `AgentManagerContent.{h,Settings.cpp}` (the SIDE PANEL row and its preview),
   `TerminalAppLib.vcxproj` (the two headers), `tests/tests_sidepanel.cpp` (`TestSidePanelLeatherCard`, the 25 DIP
   reach in `TestSidePanelStripReveal`), `tests/tests_persistence.cpp` (the word), `tests/m5_tests.{h,cpp}`.
+  The card's reach (§2t): `AgentMaster/SidePanelCardReach.h` (the local day numbers and their text, the count's two events,
+  the 5-day line, the zone around the card, the dispatcher both "near" reads use — pure; new), `TerminalPage.AgentSidePanel.cpp`
+  (`kSidePanelCardDayCheckMs`, `SidePanelCardLocalToday`, the seed in `_InitAgentSidePanel`, `_SidePanelCardNotePanelOpen` in
+  `_SidePanelToggleCollapsed`, `_SidePanelCardNoteDayOfUse` and the reach's "near" in `_SidePanelStripOnPointer`, the same
+  "near" in `_SidePanelStripCursorNear`, the collapse item's tip), `TerminalPage.h` (`_sidePanelCardLastDay`,
+  `_sidePanelCardDaysUnopened`, `_sidePanelCardDayCheckDueTick`, the two declarations), `TerminalPage.AgentWindowRecord.cpp`
+  (the capture), `SessionModels.h` (`WindowRecord::sidePanelCardLastDay` / `sidePanelCardDaysUnopened`), `Persistence.cpp`
+  (the record's two keys), `AgentManagerContent.Settings.cpp` (the Collapsed card tip), `TerminalAppLib.vcxproj` (the header),
+  `tests/tests_sidepanel.cpp` (`TestSidePanelCardReach`), `tests/tests_persistence.cpp` (`TestWindowRecord`'s two keys),
+  `tests/m5_tests.{h,cpp}`.
   The rename card (§2o): `AgentMaster/SessionTitleEdit.h` (the trim, the box's copy of a title, the line-break-blind
   comparison and the commit's verdict — pure; new), `AgentManagerContent.{h,Tree.cpp}` (`SessionMenuHost::rename` /
   `renameTip`, used by `_PopulateSessionMenu`'s Rename item, which also gained the id `am.sessionmenu.rename` and a

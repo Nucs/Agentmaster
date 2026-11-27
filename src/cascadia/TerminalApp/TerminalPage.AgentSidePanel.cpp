@@ -119,6 +119,7 @@
 #include "AgentMaster/SidePanelHistory.h" // the "Sess" history: its scopes, text rule, closed facts, order, ranges and divider geometry (SIDE_PANEL.md §2r)
 #include "AgentMaster/SidePanelStats.h" // the STATS ROW under the filter box: the per-state counts, the circles and how each looks, the count's words, every circle's texts (SIDE_PANEL.md §2s)
 #include "AgentMaster/SidePanelStripReveal.h" // SidePanelStripPointerNear / NextSidePanelStripReveal — when the collapsed panel's floating card shows (SIDE_PANEL.md §2m)
+#include "AgentMaster/SidePanelCardReach.h" // SidePanelCardDaysAfterUse / SidePanelCardDaysAfterOpen / SidePanelCardPointerInReach — the card's reach: the whole edge, or only near the card after 5 days of use unopened (SIDE_PANEL.md §2t)
 #include "AgentMaster/TabRowAutoHide.h" // kTabRowLauncherPeekMs — the auto-hidden tab row comes out before the launcher anchors under + (TAB_STRIP.md "Auto-hiding the tab row")
 #include "AgentMaster/SessionFolderFilter.h" // CollectSessionFolders / SortFoldersByUse — the folder card's "folders of the sessions" section (SIDE_PANEL.md §2l)
 #include "AgentMaster/SessionStore.h" // GetSessionTags / LoadAllTagColors / SessionTagsEpoch — the cards' bookmark-tag strip (cached per card until a tag changes)
@@ -187,6 +188,24 @@ namespace
     // The card's UI Automation item status while it is hidden (empty while it shows): UI Automation reports no opacity,
     // so this word is how the e2e driver and a screen reader tell a hidden card from a shown one.
     constexpr std::wstring_view kSidePanelStripHiddenStatus = L"hidden";
+    // How often the pointer path reads the local date to count a DAY OF USE for the card's reach (SIDE_PANEL.md §2t;
+    // TerminalPage::_SidePanelCardNoteDayOfUse), in ms. Tradeoff: one GetLocalTime a minute while the pointer moves over a
+    // collapsed panel's window, against a new day being counted up to a minute after midnight — which changes nothing the
+    // same day (the count decides the reach from the 6th day on).
+    constexpr uint64_t kSidePanelCardDayCheckMs = 60'000;
+
+    // The local calendar day now, as SidePanelCardReach.h numbers it (days since 1970-01-01). The card's count compares days
+    // in the user's own calendar (their "each distinct day used"), so this is the LOCAL date, never UTC: a day ends at the
+    // user's midnight.
+    //   returns - the day number; 0 ("no day", which the count rule ignores) only for a clock set before 1970-01-02 or
+    //             after 9999.
+    //   throws  - nothing (GetLocalTime cannot fail).
+    int32_t SidePanelCardLocalToday() noexcept
+    {
+        SYSTEMTIME local{};
+        ::GetLocalTime(&local);
+        return ::Agentmaster::SidePanelCardDayNumber(local.wYear, local.wMonth, local.wDay);
+    }
     // The panel never renders thinner than this (fractions aside), so the header's button line stays whole. 192, measured from
     // the font files (SIDE_PANEL.md §2s): `⋯` 25.4 + Sum 39.5 + "Closed" 50.8 + the funnel 26 + `+` 26 DIPs (each face's
     // advance width + its padding + the 1 DIP border on each side), five 3 DIP column gaps and the header's 4 + 4 padding =
@@ -2439,6 +2458,12 @@ namespace winrt::TerminalApp::implementation
         // never a global default, so a new window starts unfiltered. Normalized again (the loader already did): the record
         // copy could have been edited in memory, and a filter the chips row cannot show must never hide a card.
         _sidePanelFilters = ::Agentmaster::NormalizeSidePanelFilters(_windowRecord.sidePanelFilters);
+        // The collapsed card's REACH (SIDE_PANEL.md §2t): this window's own count of the days of use without opening its panel
+        // — per window only (the user's pick "Each window its own"), so a new window, whose record has none, starts at 0 and
+        // keeps the whole edge for its first 5 days of use. Bounded again (the loader already did): the record copy could
+        // have been edited in memory, and a negative or runaway count must never reach the rule.
+        _sidePanelCardLastDay = _windowRecord.sidePanelCardLastDay > 0 ? _windowRecord.sidePanelCardLastDay : 0;
+        _sidePanelCardDaysUnopened = ::Agentmaster::SidePanelCardDaysFromNumber(static_cast<double>(_windowRecord.sidePanelCardDaysUnopened));
         // Belt the seeds into the drag bands: the loaders band-check too, but the AppSettings copy
         // could have been mutated in-process — a degenerate fraction must never reach layout.
         _sidePanelWidthFraction = std::clamp(_sidePanelWidthFraction, kSidePanelMinWidthFrac, kSidePanelMaxWidthFrac);
@@ -3427,9 +3452,10 @@ namespace winrt::TerminalApp::implementation
             }
         });
         // --- The collapsed card's AUTO-HIDE (SIDE_PANEL.md §2m, §2q): the pointer's position over the content ---
-        // The card shows while the pointer is within 25 DIPs of it, so the page must know where the pointer is over the
-        // WHOLE content area — the terminal included, and an element laid over the terminal to catch the pointer would take
-        // its input. Pointer events are routed: every move and press over the area's descendants (the terminal, the Agent
+        // The card shows while the pointer is near it (within 25 DIPs of its edge band, or within 15 DIPs of the card itself once
+        // the window's panel went unopened for more than 5 days of use, §2t — the same events count those days), so the page must know
+        // where the pointer is over the WHOLE content area — the terminal included, and an element laid over the terminal to
+        // catch the pointer would take its input. Pointer events are routed: every move and press over the area's descendants (the terminal, the Agent
         // Manager page, the card itself) bubbles here. handledEventsToo is REQUIRED: TermControl marks its moves and presses
         // Handled (the TabContent press hook below and the tab strip's drag hooks use the same idiom). Registered ONCE and
         // captured weak (the area is the page's own element): no revoke, and a dead page makes each a no-op. An expanded
@@ -4083,7 +4109,9 @@ namespace winrt::TerminalApp::implementation
     // (granular RMW — only the collapsed field). An expand replays any rebuild deferred while the
     // pixels were hidden.
     // The card FLOATS over the content's docked edge and hides itself (SIDE_PANEL.md §2m, §2q): a collapse
-    // shows it for a moment (the linger), then it shows only while the pointer is within 25 DIPs of it.
+    // shows it for a moment (the linger), then it shows only while the pointer is near it — within 25 DIPs of its edge band at
+    // any height, or within 15 DIPs of the card itself once this window's panel went unopened for more than 5 days of use (§2t). Either flip
+    // means the panel was open today, so it starts this window's count of those days over.
     void TerminalPage::_SidePanelToggleCollapsed()
     {
         if (!_sidePanelBuilt)
@@ -4092,6 +4120,10 @@ namespace winrt::TerminalApp::implementation
         }
         _sidePanelCollapsed = !_sidePanelCollapsed;
         ::Agentmaster::LogNav(_sidePanelCollapsed ? L"sidepanel collapse" : L"sidepanel expand");
+        // SIDE_PANEL.md §2t: the panel was open today — an expand opened it, a collapse ended a time it was open — so the
+        // card's count of days of use without opening starts over before the collapse below shows the card (its reach is
+        // then the whole edge again). The record save at the end of this method writes it. noexcept.
+        _SidePanelCardNotePanelOpen(_sidePanelCollapsed);
         // The AI toggles' signals (SIDE_PANEL.md §2h "The AI toggle's signals"): a collapse hides the header — the toggle stops
         // signaling (nothing animates for nobody), and an AI view in it stops showing the conversation (an answer that lands
         // now waits); an expand brings both back (an expanded AI view reads a waiting answer). Both never throw.
@@ -4215,6 +4247,11 @@ namespace winrt::TerminalApp::implementation
     //   _SidePanelStripApply      - the one writer of the card's state, its opacity and hit-testing, and the watch's run;
     //   _SidePanelStripShowAfterCollapse / _SidePanelStripLingering - the moment the card stays after a collapse.
     // Nothing here is logged per show or hide: the card comes and goes with every pass of the pointer along the edge.
+    // WHERE "near" is depends on the window's REACH (SIDE_PANEL.md §2t, AgentMaster/SidePanelCardReach.h; the user's request
+    // of 2026-11-27): the whole edge band while its panel was open within its last 5 days of use, only within 15 DIPs of the
+    // card from the 6th day of use without opening. Two more members keep that count:
+    //   _SidePanelCardNoteDayOfUse   - a day of use (the pointer path, at most one date read a minute);
+    //   _SidePanelCardNotePanelOpen  - the panel was open today (every expand and collapse): the count starts over.
 
     bool TerminalPage::_SidePanelStripLingering() const noexcept
     {
@@ -4237,6 +4274,10 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
+        // SIDE_PANEL.md §2t: the user is using this window with its panel collapsed — a DAY OF USE for the card's reach.
+        // Counted BEFORE "near" is judged below, so the first event of the 6th day of use without opening already reads
+        // the card-only reach. Costs one tick compare between its once-a-minute date reads. noexcept.
+        _SidePanelCardNoteDayOfUse();
         try
         {
             const auto area = ContentArea();
@@ -4248,14 +4289,16 @@ namespace winrt::TerminalApp::implementation
             const auto pointer = e.Pointer();
             ::Agentmaster::SidePanelStripPointer in{};
             in.kind = press ? ::Agentmaster::SidePanelStripPointerKind::Press : ::Agentmaster::SidePanelStripPointerKind::Move;
-            // Near = horizontally within the card's width + 25 DIPs of the docked edge, at ANY height (the user's
-            // "Auto-hide, as today"): the card is 40 DIPs tall at 80 DIPs down, but approaching the edge anywhere brings it in.
-            in.nearStrip = ::Agentmaster::SidePanelStripPointerNear(_appSettings.sidePanelOnLeft,
-                                                                    area.ActualWidth(),
-                                                                    area.ActualHeight(),
-                                                                    static_cast<double>(at.X),
-                                                                    static_cast<double>(at.Y),
-                                                                    ::Agentmaster::kSidePanelCardWidth);
+            // Near, under this window's REACH (SIDE_PANEL.md §2t): while its panel was open within its last 5 days of use,
+            // horizontally within the card's width + 25 DIPs of the docked edge, at ANY height (the user's "Auto-hide, as
+            // today": the card is 40 DIPs tall at 80 DIPs down, but approaching the edge anywhere brings it in); from the 6th
+            // day of use without opening, only within 15 DIPs of the card itself (the user's "only with proximity to the card").
+            in.nearStrip = ::Agentmaster::SidePanelCardPointerInReach(::Agentmaster::SidePanelCardReachFor(_sidePanelCardDaysUnopened),
+                                                                      _appSettings.sidePanelOnLeft,
+                                                                      area.ActualWidth(),
+                                                                      area.ActualHeight(),
+                                                                      static_cast<double>(at.X),
+                                                                      static_cast<double>(at.Y));
             // For a mouse "in contact" is "a button is held": a text selection dragged to the terminal's first column
             // arrives here as moves in contact, and must not get a card over the letters it is selecting.
             in.inContact = pointer.IsInContact();
@@ -4382,7 +4425,14 @@ namespace winrt::TerminalApp::implementation
             const auto origin = area.TransformToVisual(nullptr).TransformPoint({ 0.0f, 0.0f });
             const double x = static_cast<double>(cursor.x) / scale - static_cast<double>(origin.X);
             const double y = static_cast<double>(cursor.y) / scale - static_cast<double>(origin.Y);
-            nearStrip = ::Agentmaster::SidePanelStripPointerNear(_appSettings.sidePanelOnLeft, area.ActualWidth(), area.ActualHeight(), x, y, ::Agentmaster::kSidePanelCardWidth);
+            // The pointer events' own "near" under this window's reach (SIDE_PANEL.md §2t): judged by another zone, the watch
+            // would hide a card the pointer events keep (or keep one they hid) at every tick.
+            nearStrip = ::Agentmaster::SidePanelCardPointerInReach(::Agentmaster::SidePanelCardReachFor(_sidePanelCardDaysUnopened),
+                                                                   _appSettings.sidePanelOnLeft,
+                                                                   area.ActualWidth(),
+                                                                   area.ActualHeight(),
+                                                                   x,
+                                                                   y);
             return true;
         }
         catch (...)
@@ -4413,6 +4463,79 @@ namespace winrt::TerminalApp::implementation
         in.lingering = _SidePanelStripLingering();
         const auto next = ::Agentmaster::NextSidePanelStripReveal({ _sidePanelStripShown, _sidePanelStripDismissed }, in);
         _SidePanelStripApply(next.shown, next.dismissed); // stops this timer once the strip is hidden and armed
+    }
+
+    void TerminalPage::_SidePanelCardNoteDayOfUse() noexcept
+    {
+        // Every pointer event over a collapsed panel's window comes through here: one tick compare until the minute is up.
+        const auto now = ::GetTickCount64();
+        if (now < _sidePanelCardDayCheckDueTick)
+        {
+            return;
+        }
+        _sidePanelCardDayCheckDueTick = now + kSidePanelCardDayCheckMs;
+        const ::Agentmaster::SidePanelCardDays before{ _sidePanelCardLastDay, _sidePanelCardDaysUnopened };
+        const auto after = ::Agentmaster::SidePanelCardDaysAfterUse(before, SidePanelCardLocalToday());
+        if (after == before)
+        {
+            return; // this day is counted already (or the clock read no day): nothing to keep or say
+        }
+        // The count first, outside the try: the "near" judged right after this call must read this day's reach even when the
+        // save or the log below fails.
+        _sidePanelCardLastDay = after.lastDay;
+        _sidePanelCardDaysUnopened = after.unopened;
+        try
+        {
+            // The window record keeps the count across restarts (_CaptureWindowRecord reads the two members). Debounced, and a
+            // no-op before the window's startup completed or after its teardown flush — a day counted then is kept in memory
+            // and written by the next save.
+            _ScheduleWindowRecordSave();
+            // One line per window per day: what the day did to the card's reach (the clock going back re-anchors the count
+            // without counting — said, so a count that did not grow reads as intended).
+            const bool edge = ::Agentmaster::SidePanelCardReachFor(after.unopened) == ::Agentmaster::SidePanelCardReach::Edge;
+            const bool wentBack = after.unopened == before.unopened;
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          std::wstring{ L"[sidepanel] card reach: " } + ::Agentmaster::SidePanelCardDayText(after.lastDay) + L", " +
+                                              std::to_wstring(after.unopened) + (after.unopened == 1 ? L" day" : L" days") +
+                                              L" of use without opening the panel" +
+                                              (wentBack ? L" (the local date went back: re-anchored, nothing counted)" : L"") +
+                                              L" (window " + ::Agentmaster::ShortId(_windowId) + L") -> " +
+                                              (edge ? L"the whole edge" : L"only near the card") + L"\n");
+        }
+        catch (...)
+        {
+            // A failed save arm or log line: the count stays moved in memory (above) and the next record save writes it.
+            ::Agentmaster::AgentLogCaughtException(L"sidepanel card reach: a day of use");
+        }
+    }
+
+    void TerminalPage::_SidePanelCardNotePanelOpen(bool collapsed) noexcept
+    {
+        const ::Agentmaster::SidePanelCardDays before{ _sidePanelCardLastDay, _sidePanelCardDaysUnopened };
+        const auto after = ::Agentmaster::SidePanelCardDaysAfterOpen(before, SidePanelCardLocalToday());
+        if (after == before)
+        {
+            return; // open again the same day with nothing counted since: nothing moved
+        }
+        _sidePanelCardLastDay = after.lastDay;
+        _sidePanelCardDaysUnopened = after.unopened;
+        if (before.unopened == 0)
+        {
+            return; // nothing was counted: the whole edge applied already, and the toggle's [nav] line says what happened
+        }
+        try
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          std::wstring{ L"[sidepanel] card reach: the panel was " } + (collapsed ? L"collapsed" : L"expanded") + L" on " +
+                                              ::Agentmaster::SidePanelCardDayText(after.lastDay) + L"; the count of " + std::to_wstring(before.unopened) +
+                                              (before.unopened == 1 ? L" day" : L" days") + L" of use without opening starts over (window " +
+                                              ::Agentmaster::ShortId(_windowId) + L") -> the whole edge\n");
+        }
+        catch (...)
+        {
+            // Only the line is lost: the count is already reset above, and the toggle's record save writes it.
+            ::Agentmaster::AgentLogCaughtException(L"sidepanel card reach: the panel was open");
+        }
     }
 
     // The "Sum" header toggle's click: show / hide the bottom summary area (and its splitter). HIDDEN gives the
@@ -4707,13 +4830,17 @@ namespace winrt::TerminalApp::implementation
 
         // « / » — the collapse, pointing toward the docked edge; the leather card's chevron (pointing away) brings the panel
         // back. The card hides itself (SIDE_PANEL.md §2m, §2q), so the tip says how to get it back: a collapsed panel leaves
-        // nothing on screen, and this is the one place that can tell a first-time user where it went.
+        // nothing on screen, and this is the one place that can tell a first-time user where it went — including where it
+        // goes once the panel has not been opened for a while (§2t: only the card's own spot brings it back then). The day
+        // count is the rule's own constant, so the tip and the rule can never name different numbers.
         MenuFlyoutItem collapse{};
         collapse.Text(L"Collapse the side panel");
         collapse.Icon(SidePanelMenuGlyph(dockedLeft ? kSidePanelCollapseLeftGlyph : kSidePanelCollapseRightGlyph));
         AgentSetTip(collapse,
-                    winrt::hstring{ dockedLeft ? L"Collapse the side panel to a small leather card that hides itself.\nMove the pointer to the left edge of the terminal area and the card comes back, near the top; click it to expand the panel." :
-                                                 L"Collapse the side panel to a small leather card that hides itself.\nMove the pointer to the right edge of the terminal area and the card comes back, near the top; click it to expand the panel." },
+                    winrt::hstring{ std::wstring{ dockedLeft ? L"Collapse the side panel to a small leather card that hides itself.\nMove the pointer to the left edge of the terminal area and the card comes back, near the top; click it to expand the panel." :
+                                                               L"Collapse the side panel to a small leather card that hides itself.\nMove the pointer to the right edge of the terminal area and the card comes back, near the top; click it to expand the panel." } +
+                                    L"\nOnce this window's panel goes unopened for more than " + std::to_wstring(::Agentmaster::kSidePanelCardEdgeDays) +
+                                    L" days of use, only the card's own spot brings it back." },
                     kSidePanelButtonTipDelay); // opens after 3 s of rest
         AgentSetAutomationId(collapse, L"am.side.collapse");
         collapse.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {

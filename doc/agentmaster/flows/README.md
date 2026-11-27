@@ -245,8 +245,9 @@ filter can be switched off without being dropped: a click on a chip pauses that 
 before Clear pauses the whole row (the typed text too) and brings back what applied, dimmed chips stay in the row, and a
 pick or typing resumes (SP-15; SIDE_PANEL.md §2l; no test written yet) · a collapsed side panel takes no column: its way
 back — a 12 × 40 DIP leather card 80 DIPs down, the whole card the button (the strip until 2026-11-19) — floats over the
-terminal's edge and hides itself, showing while the pointer is within 25 DIPs of it, and a press near the edge that is
-not on the card goes to the terminal (SP-16; SIDE_PANEL.md §2m, §2q) · a side-panel card's right-click menu has Filter › under
+terminal's edge and hides itself, showing while the pointer is within 25 DIPs of it (only within 15 DIPs of the card
+itself once the window's panel went unopened for more than 5 days of use), and a press near the edge that is
+not on the card goes to the terminal (SP-16; SIDE_PANEL.md §2m, §2q, §2t) · a side-panel card's right-click menu has Filter › under
 Tags — the card's folder and the folders above it, its state, its tags, its branch and its fork family (two new kinds of
 filter), plus Pause filter / Resume filter and Clear — and a pick starts the filter over with that one thing (SP-17;
 SIDE_PANEL.md §2l; no test written yet) · a click on that menu's Folder line itself picks the session's whole working

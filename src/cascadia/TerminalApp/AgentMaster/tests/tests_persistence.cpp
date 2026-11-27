@@ -24,6 +24,7 @@
 #include "../Engine.h" // the window-lifecycle `...In` seams (TestEngineWindowLifecycle)
 #include "../LaunchPresets.h" // PERSISTENCE.md §17: launch-presets.json's consumed migration key (TestStateCompat)
 #include "../SidePanelHistory.h" // SIDE_PANEL.md §2r: the "Sess" scope bits whose tokens the settings and the window record store (TestWindowRecord, TestAppSettings)
+#include "../SidePanelCardReach.h" // SIDE_PANEL.md §2t: the collapsed card's day count, stored per window record (TestWindowRecord)
 #include "../StateBackups.h" // PERSISTENCE.md §17: the snapshots, the shadow paths, the version-change check (TestStateCompat)
 #include "../StateCompat.h" // PERSISTENCE.md §17: the residue, the lookups, the writer stamp, the older-writer repair (TestStateCompat)
 #include "../WindowName.h" // AGENT_MANAGER.md "The window name": the header's name rules (TestWindowRecord)
@@ -759,6 +760,44 @@ void TestWindowRecord()
             const auto text = SerializeWindowRecord(global);
             CHECK(text.find(L"sidePanelGlobal") != std::wstring::npos, "sidePanelGlobal GLOBAL (true) is written");
             CHECK(DeserializeWindowRecord(text).sidePanelGlobal == true, "sidePanelGlobal GLOBAL survives the on-disk shape");
+        }
+        // The collapsed card's REACH (SIDE_PANEL.md §2t): this window's count of the days of use without opening its panel, and
+        // the day it last moved — per window, written together as "yyyy-mm-dd" text and a number, only once the count moved.
+        {
+            CHECK(sideLegacy.sidePanelCardLastDay == 0 && sideLegacy.sidePanelCardDaysUnopened == 0,
+                  "missing sidePanelCard* -> no day, 0 days (a pre-feature record keeps the whole edge)");
+            WindowRecord counted;
+            counted.windowId = L"w-card";
+            counted.sidePanelCardLastDay = SidePanelCardDayNumber(2026, 11, 27);
+            counted.sidePanelCardDaysUnopened = 6;
+            const auto text = SerializeWindowRecord(counted);
+            CHECK(text.find(L"\"sidePanelCardLastDay\":\"2026-11-27\"") != std::wstring::npos, "sidePanelCardLastDay is stored as its yyyy-mm-dd text");
+            CHECK(text.find(L"\"sidePanelCardDaysUnopened\":6") != std::wstring::npos, "sidePanelCardDaysUnopened is stored as a number");
+            const auto back = DeserializeWindowRecord(text);
+            CHECK(back.sidePanelCardLastDay == SidePanelCardDayNumber(2026, 11, 27) && back.sidePanelCardDaysUnopened == 6,
+                  "the card's count and its day round-trip through the on-disk shape");
+            WindowRecord never;
+            never.windowId = L"w-never";
+            CHECK(SerializeWindowRecord(never).find(L"sidePanelCard") == std::wstring::npos,
+                  "a count that never moved is OMITTED (the record stays byte-identical to a pre-feature one)");
+            WindowRecord openedToday;
+            openedToday.windowId = L"w-open";
+            openedToday.sidePanelCardLastDay = SidePanelCardDayNumber(2026, 11, 27);
+            openedToday.sidePanelCardDaysUnopened = 0; // the panel was open today: the count started over
+            const auto openText = SerializeWindowRecord(openedToday);
+            CHECK(openText.find(L"\"sidePanelCardLastDay\":\"2026-11-27\"") != std::wstring::npos && openText.find(L"\"sidePanelCardDaysUnopened\":0") != std::wstring::npos,
+                  "a count that started over today is written (its day is what keeps the rest of today from counting)");
+            const auto bad = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardLastDay\":\"2026-02-30\",\"sidePanelCardDaysUnopened\":-4}}");
+            CHECK(bad.windowId == L"w" && bad.sidePanelCardLastDay == 0 && bad.sidePanelCardDaysUnopened == 0,
+                  "an impossible day and a negative count read as no day, 0 days");
+            const auto wrongTypes = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardLastDay\":20784,\"sidePanelCardDaysUnopened\":\"6\"}}");
+            CHECK(wrongTypes.windowId == L"w" && wrongTypes.sidePanelCardLastDay == 0 && wrongTypes.sidePanelCardDaysUnopened == 0,
+                  "a numeric day and a text count (hand edits) read as no day, 0 days");
+            const auto odd = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardLastDay\":\"2026-11-27\",\"sidePanelCardDaysUnopened\":7.5}}");
+            CHECK(odd.sidePanelCardLastDay == SidePanelCardDayNumber(2026, 11, 27) && odd.sidePanelCardDaysUnopened == 7, "a fractional count is cut to whole days");
+            const auto huge = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardDaysUnopened\":1e15}}");
+            CHECK(huge.sidePanelCardDaysUnopened == kSidePanelCardMaxDays && huge.sidePanelCardLastDay == 0, "a runaway count stops at the cap; a count without a day keeps its count");
+            CHECK(DeserializeWindowRecord(SerializeWindowRecord(huge)).sidePanelCardDaysUnopened == kSidePanelCardMaxDays, "the capped count is written and read back as the cap");
         }
     }
 

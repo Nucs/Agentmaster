@@ -36,6 +36,7 @@ over the chips; the header's Sess reads **Closed** (SP-21).
    └─ ⋯ ▸ Collapse (« on 0.8.x) ─► 20 px strip ─► » ─► panel (updates deferred while collapsed, one catch-up)
         (2026-11-12: the strip floats over the terminal's edge, hidden; the pointer within 40 DIPs of it shows it — SP-16)
         (2026-11-20: the strip is a 12 × 40 DIP leather card 80 DIPs down, the whole card the button; reach 25 DIPs — SP-16)
+        (2026-11-27: from a window's 6th day of use without opening its panel, only 15 DIPs around the card — SP-16 E9)
 
  per window (windows/<id>.json): width, split, collapsed, Sum, LOCAL/GLOBAL      global: dock side, ⌖, the defaults
 ```
@@ -651,7 +652,8 @@ does not. The window keeps a paused row and a switched-off chip across a restart
 ### SP-16 · The collapsed leather card hides itself
 
 > **Since** 2026-11-12 as a strip (in dev 0.0.1.45 and production 0.8.0.16); the leather card 2026-11-20 (NOT BUILT) ·
-> **P1** · **Needs** F-S (one session, its terminal on screen), the panel docked left · **Spec** SIDE_PANEL.md §2m, §2q
+> **P1** · **Needs** F-S (one session, its terminal on screen), the panel docked left · **Spec** SIDE_PANEL.md §2m, §2q,
+> §2t (the reach after 5 days of use without opening, 2026-11-27, NOT BUILT: E9)
 
 **Promise.** A collapsed panel leaves the terminal the whole width. Its way back is a stitched leather card, 12 × 40
 DIPs, on the docked edge 80 DIPs below the terminal's top, the whole card the button. It floats over the terminal's
@@ -691,6 +693,13 @@ back. The card's ItemStatus reads `hidden` while it is hidden, nothing while it 
 - **E7 A dock flip from another window** → a collapsed window's card moves to the other edge, hidden.
 - **E8 The leather** → Settings ▸ Tabs & Overlay ▸ SIDE PANEL ▸ Collapsed card: the preview beside the box follows each
   pick at once; Charcoal & Silver + Save turns every window's card charcoal with silver thread on three sides, and back.
+- **E9 More than 5 days of use without opening** (§2t) → with the app closed, give the window's `windows/<id>.json`
+  `"sidePanelCardDaysUnopened": 6` and `"sidePanelCardLastDay": "<yesterday>"`, start it, collapse nothing (it opens
+  collapsed): the first move over the terminal logs `[sidepanel] card reach: <today>, 7 days of use without opening the
+  panel (window …) -> only near the card`; 30 px from the edge at the terminal's middle height shows NOTHING; 20 px from
+  the edge at the card's height (100 DIPs down) shows the card; 30 px from the edge at its height is away (15 DIPs from
+  the card is 27 from the edge); a click on the card expands the panel and logs the count starting over; ⋯ ▸ Collapse:
+  phase 2's approach far below the card shows it again. A second window keeps its own count throughout.
 
 ### SP-17 · The card's Filter menu: this card's folder, state, tags, branch and fork family
 

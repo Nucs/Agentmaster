@@ -9,6 +9,7 @@
 #include "LaunchPresets.h" // PERSISTENCE.md §17: launch-presets.json's round trip (LaunchPresetsConfigFromJson / ...ToJson; pure, Json.h only)
 #include "ProcessInspect.h" // ReadGitBranchForDir — the configured DeriveSessionTitle's Branch* techniques
 #include "SidePanelPins.h" // SIDE_PANEL.md §2j: IsSidePanelPinStamp — which side panel pin stamps sessions.json writes and reads back
+#include "SidePanelCardReach.h" // SIDE_PANEL.md §2t: SidePanelCardDayText / SidePanelCardDayFromText / SidePanelCardDaysFromNumber — a window record's collapsed-card count
 #include "SidePanelFilters.h" // SIDE_PANEL.md §2l: SidePanelFiltersToJson / SidePanelFiltersFromJson — a window record's side panel filters
 #include "SidePanelHistory.h" // SIDE_PANEL.md §2r: SidePanelHistoryScopeTokens / ParseSidePanelHistoryScopeTokens — the "Sess" scopes, stored as tokens
 #include "StateBackups.h" // PERSISTENCE.md §17: the writer identity, the shadow paths, the repair's state snapshot
@@ -1807,6 +1808,16 @@ namespace Agentmaster
         {
             o.Set(L"sidePanelFilters", SidePanelFiltersToJson(NormalizeSidePanelFilters(w.sidePanelFilters)));
         }
+        // The collapsed card's REACH (SIDE_PANEL.md §2t): this window's count of the distinct local days it was used with its
+        // panel collapsed since the panel was last open, and the day the count last moved. Both keys together, and only once
+        // the count has moved — a window whose card never counted a day keeps a record byte-identical to a pre-feature one,
+        // and an absent pair reads as 0 days (the whole edge). The day as its "yyyy-mm-dd" text, so the file says which day
+        // in words; the count clamped like the reader clamps it, so what is written always reads back the same.
+        if (w.sidePanelCardLastDay > 0 || w.sidePanelCardDaysUnopened > 0)
+        {
+            o.Set(L"sidePanelCardLastDay", json::Value::MkStr(SidePanelCardDayText(w.sidePanelCardLastDay)));
+            o.Set(L"sidePanelCardDaysUnopened", json::Value::MkNum(static_cast<double>(SidePanelCardDaysFromNumber(static_cast<double>(w.sidePanelCardDaysUnopened)))));
+        }
         return o;
     }
 
@@ -1884,6 +1895,13 @@ namespace Agentmaster
             {
                 w.sidePanelFilters = SidePanelFiltersFromJson(*f);
             }
+            // The collapsed card's REACH (SIDE_PANEL.md §2t): absent (a pre-feature record, a window whose card never counted
+            // a day) reads 0 / 0 — the whole edge. Read independently and forgivingly: a day that is not exactly
+            // "yyyy-mm-dd" of a real date reads "no day" (the next day of use counts), a count that is not a number, negative
+            // or fractional reads bounded (SidePanelCardDaysFromNumber), so a damaged record can only bring the whole edge
+            // back sooner, never hide the card.
+            w.sidePanelCardLastDay = SidePanelCardDayFromText(v.StrAt(L"sidePanelCardLastDay"));
+            w.sidePanelCardDaysUnopened = SidePanelCardDaysFromNumber(v.NumAt(L"sidePanelCardDaysUnopened", 0.0));
         }
         if (const auto* m = v.Find(L"manager"); m && m->type == json::Value::Type::Obj)
         {
