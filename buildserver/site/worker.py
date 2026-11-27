@@ -12,6 +12,11 @@ service; builds and e2e runs go there by default (`amb`), installs still run thr
     python buildserver/site/worker.py restart     # restart the service (refused while requests run, unless --force)
     python buildserver/site/worker.py logs [-n N] # the coordinator's log
     python buildserver/site/worker.py run -- podman ps   # one command in the container, as root
+    python buildserver/site/worker.py --site worker2 provision   # the same on the second worker machine (CT 903)
+
+`--site worker2` (since 2026-11-27) acts on worker2's copy of the site instead: CT 903 at 192.168.50.29 through `ssh
+worker2`, made by worker2/create-ct903.sh, with its own settings file (worker2/amb-coordinator.env) and every other file
+shared with worker1's (select_site).
 
 Everything reaches the worker through `ssh worker` (the workstation's alias; AMB_WORKER_SSH names another): scripts go
 into the container on stdin (`pct exec 803 -- sh -s`), and files are written straight into drive 2's folder on the host,
@@ -61,7 +66,57 @@ BUILD_ROOT = Path(r"Q:\tmp\buildserver-build-wk")
 """The obj\\ and bin\\ of the worker's publishes (AmbBuildRoot): never the folder the live amb.exe is built in."""
 
 FILES = HERE / "worker" / "files"
-"""The configuration files `provision` installs (each one documents itself)."""
+"""The configuration files `provision` installs (each one documents itself); the coordinator's settings come from the
+selected site's `ENV_FILE` instead of this folder's copy."""
+
+ENV_FILE = FILES / "amb-coordinator.env"
+"""The coordinator's settings `provision` installs as /etc/amb-coordinator.env: worker1's here, worker2's own copy when
+`--site worker2` selected it (select_site)."""
+
+SITE = "worker"
+"""The remote site this run acts on (`--site`, select_site): "worker" or "worker2"."""
+
+SITE_DEFAULTS: dict[str, dict[str, object]] = {
+    "worker": {
+        "ssh": ("AMB_WORKER_SSH", "worker"),
+        "ct": ("AMB_WORKER_CT", "803"),
+        "url": ("AMB_WORKER_URL", "http://192.168.50.21:2207"),
+        "env_file": FILES / "amb-coordinator.env",
+    },
+    # The second worker machine (HostDZire, Mumbai; K:\source\proxmox\worker2), since 2026-11-27: CT 903 at
+    # 192.168.50.29 on its home-LAN bridge, made by worker2/create-ct903.sh; its own settings file (80-vCPU, 96 GB build
+    # VM, 8 x 10 compilers). The same packages, folders, service files and coordinator as worker1's site.
+    "worker2": {
+        "ssh": ("AMB_WORKER2_SSH", "worker2"),
+        "ct": ("AMB_WORKER2_CT", "903"),
+        "url": ("AMB_WORKER2_URL", "http://192.168.50.29:2207"),
+        "env_file": HERE / "worker2" / "amb-coordinator.env",
+    },
+}
+"""Each remote site's SSH alias, container, coordinator URL (each an (environment variable, default) pair, as amb's
+Sites.cs reads them) and settings file."""
+
+
+def select_site(name: str) -> None:
+    """Points every module-level setting at one remote site: SSH_HOST, CT, URL, ENV_FILE and SITE. images.py calls it too
+    (its `--site worker2`), since it reaches a site only through this module's helpers.
+
+    Args:
+        name: "worker" or "worker2".
+
+    Raises:
+        KeyError: the name is no remote site (argparse's choices keep the command line from getting here).
+    """
+    global SITE, SSH_HOST, CT, URL, ENV_FILE  # noqa: PLW0603  (one site per process: the helpers read these)
+    defaults = SITE_DEFAULTS[name]
+    ssh_var, ssh_default = defaults["ssh"]  # type: ignore[misc]
+    ct_var, ct_default = defaults["ct"]  # type: ignore[misc]
+    url_var, url_default = defaults["url"]  # type: ignore[misc]
+    SITE = name
+    SSH_HOST = os.environ.get(ssh_var) or ssh_default
+    CT = os.environ.get(ct_var) or ct_default
+    URL = os.environ.get(url_var) or url_default
+    ENV_FILE = defaults["env_file"]  # type: ignore[assignment]
 
 PACKAGES = [
     "podman",          # runs dockur's VMs, rootful
@@ -154,9 +209,11 @@ def provision() -> dict[str, object]:
     lines = ["set -eu", "apk update >/dev/null", "apk add --no-cache " + " ".join(PACKAGES) + " >/dev/null",
              "mkdir -p " + " ".join(f"{SITE_ROOT}/{folder}" for folder in SITE_FOLDERS)]
     for name, target, mode in INSTALLED:
+        # The coordinator's settings are the selected site's own (worker2 has its own copy); every other file is shared.
+        source = ENV_FILE if name == "amb-coordinator.env" else FILES / name
         lines.append(f"mkdir -p '{target.rsplit('/', 1)[0]}'")
         lines.append(sitectl._install_file_script_text(  # noqa: SLF001  (the site scripts' shared writer)
-            (FILES / name).read_text(encoding="utf-8"), target, mode))
+            source.read_text(encoding="utf-8"), target, mode))
     lines += [
         # The cgroup delegation runs now as well as at every boot: podman needs it before the first slot.
         "rc-update add local default >/dev/null 2>&1 || true",
@@ -486,7 +543,9 @@ def main(argv: list[str]) -> int:
     Returns:
         The process exit code (0 success, 1 a step failed, 2 usage).
     """
-    parser = argparse.ArgumentParser(description="The build server's site on the worker machine (CT 803).")
+    parser = argparse.ArgumentParser(description="The build server's site on a worker machine (CT 803 on worker, CT 903 on worker2).")
+    parser.add_argument("--site", choices=list(SITE_DEFAULTS), default="worker",
+                        help="the worker machine (default worker; worker2 is the Mumbai server, CT 903)")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("provision", help="packages, podman's configuration and the coordinator's service")
     deploy_cmd = sub.add_parser("deploy", help="publish and swap in the coordinator and the guest agent, then restart")
@@ -499,6 +558,7 @@ def main(argv: list[str]) -> int:
     run = sub.add_parser("run", help="run one command in the container as root")
     run.add_argument("cmd", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    select_site(args.site)
     try:
         if args.command == "provision":
             print(json.dumps(provision(), indent=2))

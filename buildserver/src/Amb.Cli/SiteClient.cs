@@ -13,8 +13,9 @@ internal sealed class SiteUnavailableException(string message) : Exception(messa
 /// <summary>
 /// The CLI's way to one site's coordinator: HTTP to its URL, the admin token read from the site (and cached in the
 /// user's own folder), and the site woken when the coordinator does not answer. Home's site is lazy (it stops after 10
-/// idle minutes, DESIGN.md §5.2) and is woken through wsl.exe; the worker machine's runs as a service in CT 803 and is
-/// (re)started through `ssh worker` (the workstation's own SSH alias, key ~/.ssh/worker_ed25519).
+/// idle minutes, DESIGN.md §5.2) and is woken through wsl.exe; each worker machine's runs as a service in its container
+/// (CT 803 on worker, CT 903 on worker2: <see cref="Sites.CtOf"/>) and is (re)started through that machine's own SSH
+/// alias (`ssh worker`, `ssh worker2`: <see cref="Sites.SshOf"/>).
 /// </summary>
 internal sealed class SiteClient : IDisposable
 {
@@ -30,8 +31,8 @@ internal sealed class SiteClient : IDisposable
     private string? _token;
 
     /// <summary>Creates a client.</summary>
-    /// <param name="site"><see cref="Sites.Home"/> or <see cref="Sites.Worker"/>: decides how the token is read and how the
-    /// coordinator is woken.</param>
+    /// <param name="site">A site of <see cref="Sites.All"/>: decides how the token is read and how the coordinator is woken
+    /// (home through wsl.exe; a worker machine through its SSH alias and container).</param>
     /// <param name="baseUrl">The coordinator's URL (<see cref="Sites.UrlOf"/>).</param>
     internal SiteClient(string site, string baseUrl)
     {
@@ -273,13 +274,13 @@ internal sealed class SiteClient : IDisposable
         }
         (int code, string output) = Site == Sites.Home
             ? Wsl("cat", TokenPath)
-            : Ssh($"pct exec {WorkerCt} -- cat {TokenPath}");
+            : Ssh($"pct exec {RemoteCt} -- cat {TokenPath}");
         string token = output.Trim();
         if (code != 0 || token.Length < 32)
         {
             throw new SiteUnavailableException(Site == Sites.Home
                 ? "the site has no admin token yet (start it: python buildserver/site/sitectl.py up)"
-                : $"the worker site's admin token could not be read through `ssh {WorkerSsh}` (exit {code}; deploy it: python buildserver/site/worker.py deploy)");
+                : $"the {Site} site's admin token could not be read through `ssh {RemoteSsh}` (exit {code}; deploy it: python buildserver/site/worker.py --site {Site} deploy)");
         }
         Directory.CreateDirectory(Path.GetDirectoryName(_tokenCache)!);
         File.WriteAllText(_tokenCache, token);
@@ -289,35 +290,38 @@ internal sealed class SiteClient : IDisposable
 
     /// <summary>Starts the coordinator in the site (coordinator-up.sh waits until it answers).</summary>
     /// <exception cref="SiteUnavailableException">It did not start.</exception>
-    /// <remarks>The worker site's coordinator is a supervised service that never idles out, so it is woken only after a
-    /// crash loop, a stopped CT 803 or a host reboot: the CT is started when it is not running, then the service.</remarks>
+    /// <remarks>A worker machine's coordinator is a supervised service that never idles out, so it is woken only after a
+    /// crash loop, a stopped container or a host reboot: the CT is started when it is not running, then the service.</remarks>
     private void Wake()
     {
         Console.Error.WriteLine($"amb: the {Site} site's coordinator does not answer; starting it...");
         (int code, string output) = Site == Sites.Home
             ? Wsl("/srv/buildserver/bin/coordinator-up.sh")
-            : Ssh($"pct status {WorkerCt} | grep -q running || pct start {WorkerCt}; pct exec {WorkerCt} -- /srv/buildserver/bin/coordinator-up.sh");
+            : Ssh($"pct status {RemoteCt} | grep -q running || pct start {RemoteCt}; pct exec {RemoteCt} -- /srv/buildserver/bin/coordinator-up.sh");
         if (code != 0)
         {
             throw new SiteUnavailableException(Site == Sites.Home
                 ? $"the coordinator did not start: {output.Trim()}"
-                : $"the worker site's coordinator did not start (is the link home up? `amb ... --site home` uses this PC's site): {output.Trim()}");
+                : $"the {Site} site's coordinator did not start (is its link home up? `amb ... --site home` uses this PC's site): {output.Trim()}");
         }
     }
 
-    /// <summary>The SSH alias of the worker machine (AMB_WORKER_SSH, default "worker": the workstation's ~/.ssh/config).</summary>
-    private static string WorkerSsh => Environment.GetEnvironmentVariable("AMB_WORKER_SSH") is { Length: > 0 } s ? s : "worker";
+    /// <summary>The SSH alias of this site's Proxmox host (<see cref="Sites.SshOf"/>: "worker" or "worker2" from the
+    /// workstation's ~/.ssh/config, or AMB_WORKER_SSH / AMB_WORKER2_SSH). Meaningless for home, which never uses ssh.</summary>
+    private string RemoteSsh => Sites.SshOf(Site);
 
-    /// <summary>The site's container on the worker machine (AMB_WORKER_CT, default 803).</summary>
-    private static string WorkerCt => Environment.GetEnvironmentVariable("AMB_WORKER_CT") is { Length: > 0 } c ? c : "803";
+    /// <summary>This site's container on its host (<see cref="Sites.CtOf"/>: 803 or 903, or AMB_WORKER_CT /
+    /// AMB_WORKER2_CT). Meaningless for home.</summary>
+    private string RemoteCt => Sites.CtOf(Site);
 
-    /// <summary>Runs one command on the worker machine's host through ssh.</summary>
+    /// <summary>Runs one command on this site's Proxmox host through ssh.</summary>
     /// <param name="command">The remote command (its shell parses it).</param>
     /// <returns>The exit code and the output (stdout and stderr).</returns>
     /// <exception cref="SiteUnavailableException">ssh could not be started or did not finish within 3 minutes.</exception>
     /// <remarks>BatchMode: a missing key or an unknown host key fails at once instead of waiting for a prompt nobody
-    /// sees; the host key is the one ~/.ssh/config pins.</remarks>
-    private static (int Code, string Output) Ssh(string command)
+    /// sees; the host key is the one ~/.ssh/config pins. An instance method since worker2 (2026-11-27): the alias is the
+    /// site's own.</remarks>
+    private (int Code, string Output) Ssh(string command)
     {
         var info = new ProcessStartInfo("ssh")
         {
@@ -327,7 +331,7 @@ internal sealed class SiteClient : IDisposable
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
-        foreach (string arg in (string[])["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", WorkerSsh, command])
+        foreach (string arg in (string[])["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", RemoteSsh, command])
         {
             info.ArgumentList.Add(arg);
         }

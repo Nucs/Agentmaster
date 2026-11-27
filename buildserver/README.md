@@ -14,7 +14,9 @@ on dev or production through the swap script (a failure after the stop brings th
 built", §16.13). Since 2026-11-12 there is a second site, on the worker machine in Stuttgart (CT 803, see "The worker
 site" below): builds and e2e runs go there by default (build ids `w…`), and `amb install` still runs through this PC's
 site, which pulls a worker build first. Since 2026-11-13 every build also compiles its commit's engine test harness,
-which `amb test <build id> m5` runs in a fresh VM (see "Tests").**
+which `amb test <build id> m5` runs in a fresh VM (see "Tests"). Since 2026-11-27 there is a third site, on the second
+worker machine in Mumbai (CT 903 on worker2, see "The worker2 site" below): asked for by name (`--site worker2`, build
+ids `x…`), its build VM is the big one (80 vCPUs, 96 GB, 8 projects × 10 compilers).**
 
 **As built, it differs from DESIGN.md §10 in one way:** there is no always-on host agent yet. The coordinator reads
 Windows' numbers itself (it runs `amb-hostfacts.exe` through WSL's interop, which works from a daemon after the call that
@@ -43,17 +45,18 @@ amb e2e|smoke ... [--ram GB] [--guest-ram GB] [--vcpus N]  # the VM's size: a ca
 amb test <build id> [m5] [--wait]            # the build's own compiled engine harness, run in a fresh am-base VM
 amb logs <request id> [-f]                   # its events: placement, slot, steps, each step's output, progress
 amb list | show <id> | cancel <id>
-amb ... --site home|worker                   # any command: the site (default AMB_SITE, else worker)
+amb ... --site home|worker|worker2           # any command: the site (default AMB_SITE, else worker)
 amb e2e <build id> --suite-rev REV           # the suite is REV's committed e2e/ (the worker's only way; default HEAD there)
 ```
 
 - `amb` is `src/Amb.Cli` (built into `Q:\tmp\buildserver-build\Amb.Cli\bin\…\amb.exe`). It talks to the worker site at
-  `http://192.168.50.21:2207` (`AMB_WORKER_URL` overrides) or this PC's at `http://127.0.0.1:2207` (`AMB_URL`), with
-  the admin token it reads from each site once (the worker's through `ssh worker`) and keeps in
-  `%LOCALAPPDATA%\amb\token-worker` / `token`; nothing prints them.
+  `http://192.168.50.21:2207` (`AMB_WORKER_URL` overrides), worker2's at `http://192.168.50.29:2207`
+  (`AMB_WORKER2_URL`) or this PC's at `http://127.0.0.1:2207` (`AMB_URL`), with the admin token it reads from each site
+  once (a worker's through `ssh worker` / `ssh worker2`) and keeps in `%LOCALAPPDATA%\amb\token-worker` /
+  `token-worker2` / `token`; nothing prints them.
 - **Which site** (`src/Amb.Cli/Sites.cs`): `--site`, else `AMB_SITE`, else the worker. A build id goes to the site its
-  letter names (`w…` the worker, `b…` this PC), so `amb fetch`, `amb artifacts` and `amb e2e` of a build need no
-  `--site`; a request id names no site, so `amb logs` / `show` / `cancel` ask the chosen site, then the other one.
+  letter names (`w…` the worker, `x…` worker2, `b…` this PC), so `amb fetch`, `amb artifacts` and `amb e2e` of a build
+  need no `--site`; a request id names no site, so `amb logs` / `show` / `cancel` ask the chosen site, then the others.
   `amb install` always runs at this PC's site (it reaches the instances) and `amb import` too (it reads a file here).
   When the worker (or the link home) is down, `--site home` (or `AMB_SITE=home`) uses this PC's site as before.
 - Exit codes: 0 succeeded (or accepted, without `--wait`); 1 ended otherwise; 2 usage; 97 still running at `--wait-max`;
@@ -421,13 +424,48 @@ python buildserver/image/images.py --site worker base | e2e | build-image | chec
   `%LOCALAPPDATA%\amb\token-worker` before its first start, so no cached copy went stale. The store's history and
   the git mirrors are gone: the next build pushes the whole source again.
 
+## The worker2 site
+
+Since 2026-11-27 (the owner: "on new worker2 … use 80 threads in worker2 parallelism", then "Set up worker2 now", "80
+vCPUs, 96 GB, 80 cl"). worker2 is the owner's second rented server, HostDZire's Dell R640 in Mumbai
+(`K:\source\proxmox\worker2`): 2× Xeon Platinum 8269CY, 104 threads, 125 GB, its drive 2 a RAID 1 of two MX500s behind
+a PERC H740P. Its site is worker1's design copied once by hand (the owner's "manual replica": the two are never kept in
+step by anything but a deploy to each).
+
+```text
+amb build [<rev>] --site worker2 [--config ...] [--purge force] --wait   # build ids x<yyyyMMdd>-<n>
+python buildserver/site/worker.py --site worker2 provision | deploy | restart | status | logs | run -- …
+python buildserver/image/images.py --site worker2 base | e2e | build-image | check | list
+```
+
+- **Where:** CT 903 `buildserver`, a privileged Alpine container at `192.168.50.29` on worker2's `vmbr1` (gateway
+  `.28`, the host), made by `site/worker2/create-ct903.sh`: the first of the guest addresses `.29`-`.31` worker2's own
+  link home already routes and proxies (dock's CT 116 claims them; worker2's `link-host-rules` masquerades them to the
+  internet), so nothing on worker2's network or firewall changed. Its root file system is on drive 1 (backed up); the
+  site's data on drive 2 (`/mnt/drive2/data/buildserver` = `/srv/buildserver`, `backup=0`). Memory ceiling 112 GiB, no
+  swap, every thread, `onboot` order 30.
+- **Its settings** (`site/worker2/amb-coordinator.env`, installed by `worker.py --site worker2 provision`): site name
+  `worker2`, build letter `x`, all 104 threads usable, 8 GB kept for the host's other guests (TraderLab's tl-worker-2
+  may take up to 80 GiB, the desktops host and its Windows desktops), and the build VM fixed at **96 GB and 80 vCPUs
+  with `AMB_BUILD_PARALLELISM=8x10`**: msbuild `/m:8`, `CL_MPCount` 10, up to 80 compilers at once (worker1's memory
+  table stops at 5 × 3; `BuildJob.Parallelism`, `CoordinatorOptions.BuildParallelism`). e2e VMs as on worker1 (6 GB,
+  4-6 vCPUs). worker1's measured fixes are kept as they are: the 180-s firmware wait, the 10-minute silence and
+  20-minute hello limits, slot disks through the page cache.
+- **The pieces that know it:** `amb`'s `Sites.Worker2` (`x` → worker2, `http://192.168.50.29:2207`, `ssh worker2`,
+  CT 903; `AMB_WORKER2_URL`, `AMB_WORKER2_SSH`, `AMB_WORKER2_CT` override), `worker.py --site worker2` (`select_site`:
+  its SSH alias, CT, URL and settings file; every other file is worker1's), `images.py --site worker2`.
+- **Made on 2026-11-27** with this section's commands: `create-ct903.sh` (template download, create, start: under a
+  minute; the internet and home's Technitium answered at once), `provision` 5.5 s, `deploy` 59 s; `amb status --site
+  worker2` then read "host: 120.6 of 125.5 GB available … 104 vCPU, 637.1 GB disk".
+
 ## What exists
 
 | Path | What it is | State |
 |---|---|---|
 | [`site/sitectl.py`](site/sitectl.py) | makes, deploys into and inspects this PC's site: the WSL distro `buildserver`, its disk in `Q:\buildserver\wsl` (E2); publishes with the unpacked .NET SDK 10.0.404 in `Q:\tools` when present (`AMB_DOTNET` names another) | in use |
 | [`site/files/`](site/files) | the configuration it installs (`/etc/wsl.conf`, podman's `containers.conf`), each file documented | in use |
-| [`site/worker.py`](site/worker.py) | provisions, deploys into and inspects the worker machine's site (CT 803) over `ssh worker` | in use (2026-11-12) |
+| [`site/worker.py`](site/worker.py) | provisions, deploys into and inspects the worker machine's site (CT 803) over `ssh worker`; `--site worker2` the same for worker2's (CT 903) over `ssh worker2` | in use (2026-11-12; worker2 since 2026-11-27) |
+| [`site/worker2/`](site/worker2) | worker2's own copies: `create-ct903.sh` (makes CT 903 on the worker2 host) and `amb-coordinator.env` (its settings: the 80-vCPU, 96 GB build VM, 8 × 10 compilers) | in use (2026-11-27) |
 | [`site/worker/`](site/worker) | `create-ct803.sh` (makes CT 803 on the worker host) and `files/` (podman's configuration, the cgroup delegation, the OpenRC service, its settings and start script), each file documented | in use (2026-11-12) |
 | [`image/`](image) | the image kit: `images.py`, the OEM bootstrap (`oem/`), the layer steps (`steps/`) | `am-base`, `am-e2e` and `am-build` made with it |
 | [`steps/build/`](steps/build) | the build VM's steps, run with the image's PowerShell 7: `prepare-disk.ps1` (D:), `checkout.ps1` (the worktree from git bundles), `build.ps1` (the commit's own `tools\Build-Agentmaster.ps1`, with msbuild's binary log), `package.ps1` (the portable zip, the layout zip, the symbols, the logs, `build.json`); `sitectl.py deploy` copies them into the site, and each build stages them into its share | in use |

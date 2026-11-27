@@ -41,9 +41,10 @@ using Amb.Core.Protocol;
 //   again (nothing is stopped; the request succeeds) unless --reinstall says so.
 //   --json on any command prints the coordinator's JSON instead of the text form; AMB_URL overrides the address.
 //
-// Two sites (since 2026-11-12, Sites.cs): "worker", the container on the worker machine (build ids w…; the default,
-// AMB_SITE overrides it), and "home", the WSL distro on this PC (build ids b…). --site home|worker picks one. A build id
-// goes to the site its letter names; a request id to the chosen site, else the other one. The worker cannot read K:, so
+// Three sites (Sites.cs): "worker", the container on the worker machine (since 2026-11-12, build ids w…; the default,
+// AMB_SITE overrides it), "worker2", the container on the second worker machine (since 2026-11-27, build ids x…), and
+// "home", the WSL distro on this PC (build ids b…). --site home|worker|worker2 picks one. A build id goes to the site its
+// letter names; a request id to the chosen site, else the first other site that has it. A worker cannot read K:, so
 // `amb build` and `amb e2e` push the commit there first (SourcePush.cs: only what its mirror lacks), and an e2e run there
 // takes its suite from a commit (--suite-rev, default HEAD), never a working tree. `amb install` always runs through the
 // home site; a worker build is pulled into it first (its layout zip and build.json, SHA-256 checked, same id).
@@ -74,7 +75,7 @@ string chosenSite = Sites.Default();
 bool siteGiven = options.Values.TryGetValue("--site", out string? siteText);
 if (siteGiven && !Sites.TryParse(siteText, out chosenSite!))
 {
-    Console.Error.WriteLine($"amb: --site takes home or worker, not {siteText}: nothing was done");
+    Console.Error.WriteLine($"amb: --site takes home, worker or worker2, not {siteText}: nothing was done");
     return 2;
 }
 using var sites = new SiteSet(chosenSite, siteGiven);
@@ -172,11 +173,12 @@ internal sealed class Options
           artifact; `amb test` runs that artifact in a fresh VM on the build's site (nothing is compiled at test time) and
           ends with the harness's own summary. A build made before 2026-11-13 has none.
 
-          Sites: --site worker|home on any command (default AMB_SITE, else worker: the worker machine in Stuttgart, build
-          ids w...; home is this PC's WSL site, build ids b...). A build id goes to the site its letter names. The worker
-          cannot read K:: build and e2e push the commit to it first (only what it lacks), and its e2e suite is a commit's
-          e2e folder (--suite-rev REV, default HEAD; --suite PATH works at home only). install always runs at home and
-          pulls a worker build there first; import reads a file on this PC, so it runs at home.
+          Sites: --site worker|worker2|home on any command (default AMB_SITE, else worker: the worker machine in
+          Stuttgart, build ids w...; worker2 is the second worker machine in Mumbai, build ids x..., its build VM 80
+          vCPUs and 96 GB; home is this PC's WSL site, build ids b...). A build id goes to the site its letter names. A
+          worker cannot read K:: build and e2e push the commit to it first (only what it lacks), and its e2e suite is a
+          commit's e2e folder (--suite-rev REV, default HEAD; --suite PATH works at home only). install always runs at
+          home and pulls a worker's build there first; import reads a file on this PC, so it runs at home.
 
           The checkout: build, --snapshot and --suite-rev read the checkout amb runs from when it is K:\source\Agentmaster
           or one of its worktrees, else K:\source\Agentmaster (AMB_REPO overrides). --snapshot builds its uncommitted
@@ -1143,7 +1145,7 @@ internal sealed class SiteSet : IDisposable
     private readonly Dictionary<string, SiteClient> _clients = new(StringComparer.Ordinal);
 
     /// <summary>Creates the set.</summary>
-    /// <param name="chosen">The chosen site (<see cref="Sites.Home"/> or <see cref="Sites.Worker"/>).</param>
+    /// <param name="chosen">The chosen site (a name of <see cref="Sites.All"/>).</param>
     /// <param name="isExplicit">Whether --site named it: then build ids and request ids never move a call elsewhere.</param>
     internal SiteSet(string chosen, bool isExplicit)
     {
@@ -1178,14 +1180,15 @@ internal sealed class SiteSet : IDisposable
     /// <returns>The client.</returns>
     internal SiteClient ForBuild(string? buildId) => Explicit ? Chosen : Get(Sites.OfBuild(buildId) ?? ChosenName);
 
-    /// <summary>The client of the site that holds a request: the chosen one, or the other when only that one has it
-    /// (a request id names no site).</summary>
+    /// <summary>The client of the site that holds a request: the chosen one, or the first other site (in
+    /// <see cref="Sites.All"/>'s order) that has it (a request id names no site).</summary>
     /// <param name="requestId">The request id (null: the chosen site, which then reports the usage error).</param>
     /// <param name="cancel">Cancels the lookups.</param>
     /// <returns>The client.</returns>
     /// <exception cref="SiteUnavailableException">The chosen site could not be reached or woken.</exception>
-    /// <remarks>The other site is asked only when the chosen one answers "no such request", and an other site that cannot
-    /// be reached is skipped (the chosen site's 404 then stands).</remarks>
+    /// <remarks>The other sites are asked only when the chosen one answers "no such request", one at a time, and one that
+    /// cannot be reached is skipped (when none has it, the chosen site's 404 stands). With three sites since 2026-11-27, a
+    /// lookup of a request that exists nowhere asks every reachable site once.</remarks>
     internal async Task<SiteClient> ForRequestAsync(string? requestId, CancellationToken cancel)
     {
         if (Explicit || requestId is null)
@@ -1198,17 +1201,24 @@ internal sealed class SiteSet : IDisposable
         {
             return Chosen;
         }
-        SiteClient other = Get(Sites.Other(ChosenName));
-        try
+        foreach (string otherSite in Sites.Others(ChosenName))
         {
-            (HttpStatusCode otherStatus, _, _) = await other.GetAsync(path, AmbJsonLine.Default.RequestRecord, cancel);
-            return otherStatus == HttpStatusCode.NotFound ? Chosen : other;
+            SiteClient other = Get(otherSite);
+            try
+            {
+                (HttpStatusCode otherStatus, _, _) = await other.GetAsync(path, AmbJsonLine.Default.RequestRecord, cancel);
+                if (otherStatus != HttpStatusCode.NotFound)
+                {
+                    return other;
+                }
+            }
+            catch (SiteUnavailableException)
+            {
+                // Expected when that site (or its link home) is down: the next one is asked, and when none has the
+                // request it is reported missing on the chosen site.
+            }
         }
-        catch (SiteUnavailableException)
-        {
-            // Expected when the other site is down: the request is reported missing on the chosen site.
-            return Chosen;
-        }
+        return Chosen;
     }
 
     /// <summary>Releases every client made.</summary>

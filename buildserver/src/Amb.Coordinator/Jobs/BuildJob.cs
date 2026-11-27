@@ -93,7 +93,7 @@ public sealed class BuildJob : VmJob
             // From here the worktree holds the commit, built or not: the next bundle starts from it.
             vm = SaveVm(context, vm, key, commit, sdkCommit);
 
-            (int maxCpu, int clMpCount) = Parallelism(context.Grant);
+            (int maxCpu, int clMpCount) = Parallelism(context.Grant, context.Options.BuildParallelism);
             int buildTimeout = (int)Math.Max(600, request.RunTimeout.TotalSeconds - 1800);
             // A worktree whose last build step never ended may hold truncated outputs: this build purges it.
             string stepPurge = EffectivePurge(vm, key, purge);
@@ -245,6 +245,17 @@ public sealed class BuildJob : VmJob
         };
         return (Math.Max(1, Math.Min(maxCpu, grant.Vcpus)), clMp);
     }
+
+    /// <summary>Picks msbuild's parallelism: the site's fixed split when it has one, else the memory table above.</summary>
+    /// <param name="grant">The slot's grant.</param>
+    /// <param name="fixedSplit">The site's AMB_BUILD_PARALLELISM (CoordinatorOptions.BuildParallelism); null = the table.</param>
+    /// <returns>/m (projects at once, never more than the grant's vCPUs) and CL_MPCount (compilers per project).</returns>
+    /// <remarks>worker2's build VM (80 vCPUs, 96 GB, 2026-11-27) runs 8 × 10: the table's top step, 5 × 3, would leave 65
+    /// of its vCPUs idle. The split is the site's promise about its memory (CoordinatorOptions.BuildParallelism).</remarks>
+    internal static (int MaxCpu, int ClMpCount) Parallelism(Resources grant, (int MaxCpu, int ClMpCount)? fixedSplit) =>
+        fixedSplit is { } split
+            ? (Math.Max(1, Math.Min(split.MaxCpu, grant.Vcpus)), split.ClMpCount)
+            : Parallelism(grant);
 
     /// <summary>The tests step's exit code for "this commit's m5 runner cannot compile without running" (one made before
     /// 2026-11-13): the build has no m5 artifact, and nothing failed.</summary>
