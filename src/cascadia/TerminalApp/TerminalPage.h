@@ -56,6 +56,9 @@ namespace winrt::Microsoft::Terminal::Settings
 #include "AgentMaster/WindowTabTools.h" // Agentmaster (SESSIONS.md §9.14): WindowToolRequest / WindowToolOutcome — the AI search's window and tab tools
 #include "AgentLocalTooltip.h" // Agentmaster (LocalTooltip): the Sessions page's designated-area tooltip panel (by-value member)
 #include "AgentAmbientAnimation.h" // Agentmaster (SESSIONS.md §9.1, SIDE_PANEL.md §2h): AgentWorkingIndicator — the AI strips' "the agent is running" motion (by-value members)
+#include "AgentNotificationCards.h" // Agentmaster (NOTIFICATIONS.md §11): AgentNotificationCardData — the last card per session (by-value member)
+#include "AgentMaster/NotificationSummarizer.h" // Agentmaster (NOTIFICATIONS.md §11.4): NotifySummaryRequest — the composed notification's summary request (by-value parameter)
+#include "AgentMaster/StatusIconPicture.h" // Agentmaster (NOTIFICATIONS.md §11.3): StatusIconLook — the notification picture's look (by-value parameter)
 #include <optional>
 namespace Agentmaster
 {
@@ -1532,6 +1535,28 @@ namespace winrt::TerminalApp::implementation
         };
         std::unordered_map<std::wstring, AgentHeldToast> _agentToastHeld;
         std::unordered_map<std::wstring, int64_t> _agentToastLastShownMs;
+        // Agentmaster (NOTIFICATIONS.md §11, the user's picks of 2026-11-27 — the CARD notification): a completion notification
+        // that passed every gate WAITS here for its AI summary (at most kNotifySummaryWaitMs) and its status icon picture before
+        // it goes out (_ComposeAgentNotification -> _AwaitAgentNotificationAsync -> _DeliverAgentNotification). Keyed by session;
+        // a newer notification of the same session replaces the waiting one (its token), and reading the session or a new
+        // Running edge drops it (_ForgetAgentNotification), so a late summary can never deliver a stale notification.
+        struct AgentPendingNotify
+        {
+            uint64_t token{ 0 }; // which compose this is (a later compose of the same session has a larger one)
+            ::Agentmaster::SessionState state{}; // the state the notification reports
+            std::wstring title; // line 1 (Rule #11's title, read at the compose)
+            std::wstring body; // line 2: "Has completed after <span> and is <state>"
+            std::wstring span; // "3m12s" ("" when the Running entry was not seen)
+            std::wstring prompt; // the ended prompt, one line, unquoted ("" when none)
+        };
+        std::unordered_map<std::wstring, AgentPendingNotify> _agentNotifyPending;
+        uint64_t _agentNotifyTokenSeq{ 0 }; // the last token handed out
+        // The sessions whose notification sits in Windows' notification center now: reading the session removes it there (the
+        // user's "Remove it" pick), and only for these sessions does a read pay that cross-process call.
+        std::unordered_set<std::wstring> _agentNotifyPosted;
+        // The last CARD each session's notification showed (the card style): a click on its silent notification in the
+        // notification center shows it again "like a new notification" (the user's pick). Dropped when the session is read.
+        std::unordered_map<std::wstring, AgentNotificationCardData> _agentNotifyLastCard;
         // Agentmaster (status-dot flash-ring COLOR): the ONE brush every flashing tab in THIS window
         // shares as its ring Fill — the user-configurable "status flashing color" (Settings cog ->
         // AppSettings::flashRingColor; its alpha channel = the ring opacity). Built lazily on the first
@@ -2644,7 +2669,47 @@ namespace winrt::TerminalApp::implementation
         void _FireAgentCompletionToast(const std::wstring& sessionId, const TerminalApp::Tab& tab, ::Agentmaster::SessionState state, int64_t runningSinceMs, int64_t heldForMs); // Agentmaster (System notifications): the FIRE half shared by the immediate edge and the sweep's deferred fire — per-state cog switch, focused-tab skip, the kNotifyDuplicateToastMs double-toast guard, title/body build, the [notify] log (+ "held Ns" when deferred), the toast itself; UI thread
         winrt::fire_and_forget _SweepAgentPendingToasts(); // Agentmaster (System notifications): liveness-ticked sweep of _agentToastHeld — DecideHeldToast per held session (DROP re-lit / FIRE with the current state / KEEP); the _ScanPendingInput marshal + terminate-net shape
         winrt::Windows::Foundation::IAsyncAction _SweepAgentPendingToastsImpl();
-        void _ShowAgentSessionToast(const std::wstring& sessionId, const std::wstring& title, const std::wstring& body, const std::wstring& detail, bool silent); // Agentmaster (System notifications): raise one Windows toast — line 1 = the session title, line 2 = the completion body, line 3 = `detail` (the quoted just-finished prompt; EMPTY omits the line entirely, giving the historical two-line toast); tagged per session (a newer toast replaces the older); clicking it while the app is alive brings the hosting window to the FRONT (restore + foreground) and jumps to the session's tab (local or via the activate fan-out). Best-effort: an unpackaged build (no AUMID) logs once and no-ops
+        // Agentmaster (NOTIFICATIONS.md §11, the CARD notification): what a Windows notification carries beyond its three lines.
+        struct AgentToastExtras
+        {
+            std::wstring logoUri; // the animated status icon picture beside the title ("" = none): ms-appdata:///local/… packaged, file:///… otherwise
+            bool suppressPopup{ false }; // post it SILENTLY, straight into the notification center (the card style: the card is the pop-up)
+            std::wstring launch; // the click payload ("" = the session id: jump to the tab; "card:<id>" = bring the card back)
+        };
+        // Agentmaster (NOTIFICATIONS.md §11): a notification that passed every gate is COMPOSED here — its facts kept in
+        // _agentNotifyPending under a new token, its AI summary asked for (when the cog's switch is on and the session is Claude),
+        // its status icon picture drawn — and delivered by _DeliverAgentNotification once both are ready or kNotifySummaryWaitMs
+        // passed. UI thread. Never throws (a failure is logged; the notification then goes out without what failed).
+        void _ComposeAgentNotification(const std::wstring& sessionId, ::Agentmaster::SessionState state, std::wstring title, std::wstring body, std::wstring span, std::wstring prompt) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11): the wait of one composed notification, OFF the UI thread: the picture is drawn on a
+        // pool thread while the summary is written, the summary is awaited until the deadline, then _DeliverAgentNotification runs
+        // back on this window's UI thread (the page held WEAKLY across the wait: a window closed meanwhile delivers nothing).
+        winrt::fire_and_forget _AwaitAgentNotificationAsync(std::wstring sessionId, uint64_t token, std::optional<::Agentmaster::NotifySummaryRequest> summaryRequest, ::Agentmaster::StatusIconLook look, int iconSidePx, std::wstring iconFolder);
+        // Agentmaster (NOTIFICATIONS.md §11): deliver a composed notification when it is still the session's newest and still due
+        // (live, hosted here, not running again): DecideNotificationRoute picks Agentmaster's card + a silent Windows notification,
+        // or Windows' own notification with its banner (the Windows style, Do not disturb, a full-screen app). UI thread; never throws.
+        void _DeliverAgentNotification(const std::wstring& sessionId, uint64_t token, const std::wstring& summary, const std::wstring& iconPath) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11): the card a notification shows — the session's side panel card facts plus the turn's
+        // span, the model, the summary, the prompt, the reply / what it waits on / the error, and the queue. UI thread; throws only
+        // std::bad_alloc / what a brush read throws (the caller contains it).
+        AgentNotificationCardData _BuildAgentNotificationCard(const ::Agentmaster::SessionInfo& info, ::Agentmaster::SessionState state, const std::wstring& span, const std::wstring& prompt, const std::wstring& summary);
+        // Agentmaster (NOTIFICATIONS.md §11): the card's gestures for this window: a click jumps to the tab (this window, else the
+        // activate fan-out), a right click opens the tab's own menu on the card. Held weakly: a closed window's card does nothing.
+        AgentNotificationCardHandlers _AgentNotificationCardHandlers();
+        // Agentmaster (NOTIFICATIONS.md §11, "Right click should be exactly like on a tab"): shows the session's TAB context menu —
+        // the very MenuFlyout its tab shows — on its notification card at `at`: moved into the card's XAML root, unconstrained
+        // (the menu is far taller than the card), and handed back to the tab's window, as it was, when it closes. Returns the menu
+        // shown, or null when the session has no tab here or the menu could not open. UI thread; never throws.
+        winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutBase _ShowTabMenuOnNotificationCard(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::Foundation::Point& at) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11, the user's "Remove it" pick): the session was READ (its ring stopped, its tab was
+        // visited, its window came back to it) — a waiting notification is dropped, its card closes, and, when `removeFromCenter`,
+        // its Windows notification leaves the notification center. Cheap for a session with nothing posted. UI thread; never throws.
+        void _ForgetAgentNotification(const std::wstring& sessionId, bool removeFromCenter) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11, "Clicking on a notification brings it back to the screen like new notification"): a
+        // click on a session's SILENT notification in the notification center shows its card again with a fresh clock — the last
+        // card it showed, else one built now from the registry (no summary). UI thread; never throws.
+        void _ShowAgentNotificationCardAgain(const std::wstring& sessionId) noexcept;
+        void _ShowAgentSessionToast(const std::wstring& sessionId, const std::wstring& title, const std::wstring& body, const std::wstring& detail, bool silent, const AgentToastExtras& extras = {}); // Agentmaster (System notifications): raise one Windows toast — (NOTIFICATIONS.md §11: `extras` adds the animated status icon picture, a silent post straight into the notification center, and the click payload) — line 1 = the session title, line 2 = the completion body, line 3 = `detail` (the quoted just-finished prompt; EMPTY omits the line entirely, giving the historical two-line toast); tagged per session (a newer toast replaces the older); clicking it while the app is alive brings the hosting window to the FRONT (restore + foreground) and jumps to the session's tab (local or via the activate fan-out). Best-effort: an unpackaged build (no AUMID) logs once and no-ops
         void _SetTabSelectionPill(const TerminalApp::Tab& tab, bool on); // Agentmaster (Linked Lenses): show/hide the "selected/active" accent pill behind a tab's header via Tab.TabStatus(); UI thread
         void _SetTabAgentFavorite(const TerminalApp::Tab& tab, bool on); // Agentmaster (FAVORITES.md §5a): show/hide the FAVORITE marker (CROWN or STAR per AppSettings::favoriteIcon) over a tab's status dot via Tab.TabStatus(); the two markers are mutually exclusive; UI thread, idempotent
         void _RefreshTabFavoriteCrown(const std::wstring& sessionId); // Agentmaster (FAVORITES.md): re-read IsSessionFavorite(sid) and (re)assert the marker on this window's hosting tab; no-op when this window doesn't host the session. Called at bind/launch + on toggle (same-window instant; cross-window catches up on next bind)

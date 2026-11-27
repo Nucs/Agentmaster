@@ -77,6 +77,12 @@ namespace winrt::TerminalApp::implementation
             {
                 _RefreshTabFavoriteCrown(sessionId);
             }
+            else if (action == L"notify-card")
+            {
+                // NOTIFICATIONS.md §11: the session's silent notification was clicked in Windows' notification center — its card
+                // comes back on screen like a new notification (the hosting window builds it: it owns the tab and its menu).
+                _ShowAgentNotificationCardAgain(sessionId);
+            }
             else if (action == ::Agentmaster::Msg::kMenuScreenAction)
             {
                 // MESSAGING.md §21.34: the menu watch reads the terminal's last rows to find the dialog a delivered /add-dir opened

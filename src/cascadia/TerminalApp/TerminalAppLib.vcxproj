@@ -172,6 +172,9 @@
     <ClInclude Include="AgentAmbientAnimation.h" />
     <ClInclude Include="AgentSessionToolTip.h" />
     <ClInclude Include="AgentStatusGlyph.h" />
+    <!-- Agentmaster (NOTIFICATIONS.md section 11): Agentmaster's own notification CARDS - a top-level popup window per card
+         with a XAML island of its own (the side panel card with its live status icon), stacked on the main screen. -->
+    <ClInclude Include="AgentNotificationCards.h" />
     <ClInclude Include="AgentLeatherCard.h" />
     <ClInclude Include="AgentLaunchBar.h" />
     <ClInclude Include="AgentClipboard.h" />
@@ -308,6 +311,14 @@
          shared with TerminalControl's ControlCore.cpp) and its PNG renderer. -->
     <ClInclude Include="AgentMaster\ScreenSnapshot.h" />
     <ClInclude Include="AgentMaster\ScreenImage.h" />
+    <!-- Agentmaster (NOTIFICATIONS.md section 11): the card notifications' engine half - the pure rules (NotificationCard.h:
+         style, route, payload, stack, clock; NotificationSummary.h: the AI summary's prompt and cleaning; StatusIconAnimation.h:
+         the icon picture's timeline), the summary's worker and the animated icon picture (Direct2D + WIC GIF). -->
+    <ClInclude Include="AgentMaster\NotificationCard.h" />
+    <ClInclude Include="AgentMaster\NotificationSummary.h" />
+    <ClInclude Include="AgentMaster\NotificationSummarizer.h" />
+    <ClInclude Include="AgentMaster\StatusIconAnimation.h" />
+    <ClInclude Include="AgentMaster\StatusIconPicture.h" />
     <!-- Agentmaster (MESSAGING.md section 21.39): the card's All Screen - the whole conversation laid out like Claude Code
          draws it, from the transcript's turns view, and drawn as tall PNG parts. -->
     <ClInclude Include="AgentMaster\ConversationImage.h" />
@@ -568,6 +579,7 @@
     <!-- Agentmaster: the tab strip's STATUS ICON built in code (the dot with its 3 dots, flash ring and spark crown) — every
          side-panel card's state dot (SIDE_PANEL.md §2g), the code twin of TabHeaderControl.xaml's HeaderAgentStatusDotWrap. -->
     <ClCompile Include="AgentStatusGlyph.cpp" />
+    <ClCompile Include="AgentNotificationCards.cpp" />
     <!-- Agentmaster: the shared LAUNCH BAR (agent toggle, cwd box + its path-picker drop-down, Launch / Fork) — the Agent
          Manager's launch row moved out of AgentManagerContent.Launch.cpp so the side panel's "+" launcher card runs the
          same code (SIDE_PANEL.md §2e). -->
@@ -795,6 +807,16 @@
     <!-- Agentmaster (MESSAGING.md section 21.24): the Screen Image renderer - Direct2D + DirectWrite into a WIC bitmap, encoded
          as PNG on the Telegram service's worker thread. Plain C++ + COM, no PCH; it links its libraries by #pragma. -->
     <ClCompile Include="AgentMaster\ScreenImage.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (NOTIFICATIONS.md section 11.4): the notification summary's worker - a hidden claude -p (AI titles' clean
+         recipe) on a thread of its own, at most three at once. Plain C++, no PCH. -->
+    <ClCompile Include="AgentMaster\NotificationSummarizer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (NOTIFICATIONS.md section 11.3): the status icon as a looping GIF for a Windows notification's picture -
+         Direct2D frames into WIC bitmaps, WIC's GIF encoder. Plain C++ + COM, no PCH; it links its libraries by #pragma. -->
+    <ClCompile Include="AgentMaster\StatusIconPicture.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <!-- Agentmaster (MESSAGING.md section 21.39): the All Screen pipeline - the turns view (TranscriptTurns), its Markdown

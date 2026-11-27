@@ -34,6 +34,8 @@
 // (settings-typed ids are printable), so it can never collide with something a user configured.
 static constexpr std::wstring_view kSpecifyModelSentinel = L"" "specify-model";
 #include "AgentMaster/AiSessionTitle.h" // AI_TITLES.md — the TAB TITLES section's AI title model (its default and the "" / "off" reading)
+#include "AgentMaster/NotificationCard.h" // NOTIFICATIONS.md §11 — the Notifications tab's STYLE choice (ParseNotificationStyle / NotificationStyleToken)
+#include "AgentMaster/NotificationSummary.h" // NOTIFICATIONS.md §11.4 — the AI summary model's default and its "" / "off" reading
 #include "AgentMaster/ClaudeSpawn.h" // NewSessionId (prompt ids)
 #include "AgentMaster/BundledMods.h" // BUNDLED_MODS.md — the Claude tab's MODS IN CLAUDE TABS switches and their status line
 #include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): the Presets tab (config, keys, placeholders) + the successor combos' preset entries
@@ -1951,6 +1953,19 @@ namespace winrt::TerminalApp::implementation
             {
                 _setNotifySound.IsEnabled(on);
             }
+            // NOTIFICATIONS.md §11: the style and the summary belong to the notifications too.
+            if (_setNotifyStyle)
+            {
+                _setNotifyStyle.IsEnabled(on);
+            }
+            if (_setNotifySummary)
+            {
+                _setNotifySummary.IsEnabled(on);
+            }
+            if (_setNotifySummaryModel)
+            {
+                _setNotifySummaryModel.IsEnabled(on && _setNotifySummary && _setNotifySummary.IsOn());
+            }
         });
         panel.Children().Append(_setNotifyEnabled);
         {
@@ -1974,6 +1989,32 @@ namespace winrt::TerminalApp::implementation
             mkStateBox(_setNotifyDone, L"Done", L"Notify on Running \x2192 Done \x2014 the session ended and claude exited.");
             mkStateBox(_setNotifyError, L"Error", L"Notify on Running \x2192 Error \x2014 the turn died on an API failure (rate limit, overloaded, prompt too long, \x2026).");
         }
+        // NOTIFICATIONS.md §11 (the user's picks of 2026-11-27): HOW a notification looks, and its AI summary. Greyed with the
+        // master like the rest of the notification's settings.
+        panel.Children().Append(SettingsSeparator(L"STYLE"));
+        _setNotifyStyle = ComboBox{};
+        _setNotifyStyle.Header(winrt::box_value(L"Notification style"));
+        _setNotifyStyle.Items().Append(winrt::box_value(L"Agentmaster's card (default)")); // index 0 == "card"
+        _setNotifyStyle.Items().Append(winrt::box_value(L"Windows notification")); // index 1 == "windows"
+        AgentSetTip(_setNotifyStyle, L"Agentmaster's card: the session's side panel card pops up in the main screen's bottom-right corner \x2014 its animated status icon, the state in its color, the AI summary, the prompt, Claude's reply, the queue \x2014 and the Windows notification goes quietly into the notification center (a click there brings the card back). A click on the card jumps to the tab; a right click opens the tab's own menu. With Do not disturb, Focus or a full-screen app, Windows' own notification is shown instead.\n\nWindows notification: Windows' own notification, with the card's animated status icon beside the title.");
+        panel.Children().Append(_setNotifyStyle);
+        _setNotifySummary = ToggleSwitch{};
+        _setNotifySummary.Header(winrt::box_value(L"Write an AI summary on each notification"));
+        AgentSetTip(_setNotifySummary, L"When a turn ends, a small model reads it and writes one or two lines of fast context \x2014 what was done and what the session needs from you now \x2014 for the notification. The notification waits for it (at most 20 seconds) and goes out without it after that. Each summary is one hidden Claude Code call on this PC's login: the turn that just ended is sent, as the turn itself already was. Default on.");
+        _setNotifySummary.Toggled([this](const IInspectable&, const RoutedEventArgs&) {
+            // The model only matters while summaries are written (and while notifications are on at all).
+            if (_setNotifySummaryModel && _setNotifySummary && _setNotifyEnabled)
+            {
+                _setNotifySummaryModel.IsEnabled(_setNotifyEnabled.IsOn() && _setNotifySummary.IsOn());
+            }
+        });
+        panel.Children().Append(_setNotifySummary);
+        _setNotifySummaryModel = ComboBox{};
+        _setNotifySummaryModel.Header(winrt::box_value(L"AI summary model"));
+        _setNotifySummaryModel.Items().Append(winrt::box_value(L"Haiku 5.5 (default, fastest)")); // index 0 == claude-haiku-5-5
+        _setNotifySummaryModel.Items().Append(winrt::box_value(L"Sonnet 5.5")); // index 1 == claude-sonnet-5-5
+        AgentSetTip(_setNotifySummaryModel, L"The model that writes the summary. The notification waits for it, so the fastest is the default.");
+        panel.Children().Append(_setNotifySummaryModel);
         panel.Children().Append(SettingsSeparator(L"DELIVERY"));
         _setNotifySuppressFocused = ToggleSwitch{};
         _setNotifySuppressFocused.Header(winrt::box_value(L"Skip when the tab is focused"));
@@ -2910,7 +2951,7 @@ namespace winrt::TerminalApp::implementation
             _setSidePanelCard.Items().Append(winrt::box_value(L"Cognac & Cream")); // index 0 == SidePanelCardLeather::Cognac (default)
             _setSidePanelCard.Items().Append(winrt::box_value(L"Charcoal & Silver")); // index 1 == SidePanelCardLeather::Charcoal
             _setSidePanelCard.VerticalAlignment(VerticalAlignment::Center);
-            AgentSetTip(_setSidePanelCard, L"The leather of the small card a collapsed side panel leaves on the terminal's edge (\x22ef \x2192 Collapse the side panel): Cognac & Cream (default, cream stitches on saddle leather) or Charcoal & Silver (silver stitches on pebbled gray, the app's own color). The card hides itself until the pointer comes near the edge; a click on it expands the panel. Every window's card follows on Save.");
+            AgentSetTip(_setSidePanelCard, L"The leather of the small card a collapsed side panel leaves on the terminal's edge (\x22ef \x2192 Collapse the side panel): Cognac & Cream (default, cream stitches on saddle leather) or Charcoal & Silver (silver stitches on pebbled gray, the app's own color). The card hides itself until the pointer comes near the edge (once a window's panel goes unopened for more than 5 days of use, near the card itself); a click on it expands the panel. Every window's card follows on Save.");
             // The preview follows the box at once (a pick before Save shows what Save will give).
             _setSidePanelCard.SelectionChanged([this](const IInspectable&, const SelectionChangedEventArgs&) { _UpdateSidePanelCardPreview(); });
             row.Children().Append(_setSidePanelCard);
@@ -3553,6 +3594,45 @@ namespace winrt::TerminalApp::implementation
         if (_setNotifySound)
         {
             _setNotifySound.IsOn(_appSettings.notifySound);
+        }
+        // NOTIFICATIONS.md §11: the style (anything but "windows" is the card, ParseNotificationStyle), the summary switch and its
+        // model, and their enabled state against the master (seeded explicitly, like the rest of this tab).
+        if (_setNotifyStyle)
+        {
+            _setNotifyStyle.SelectedIndex(::Agentmaster::ParseNotificationStyle(_appSettings.notificationStyle) == ::Agentmaster::NotificationStyle::Windows ? 1 : 0);
+            _setNotifyStyle.IsEnabled(_appSettings.notificationsEnabled);
+        }
+        if (_setNotifySummary)
+        {
+            _setNotifySummary.IsOn(_appSettings.notifySummary);
+            _setNotifySummary.IsEnabled(_appSettings.notificationsEnabled);
+        }
+        if (_setNotifySummaryModel)
+        {
+            // Items: 0 Haiku 5.5 (the default, also for "" and "off"), 1 Sonnet 5.5, and a third one for any other id the file
+            // names — shown as it is and written back by the Save (the AI title model's rule). A third item an earlier open added
+            // goes first: the cog seeds again on every open.
+            while (_setNotifySummaryModel.Items().Size() > 2)
+            {
+                _setNotifySummaryModel.Items().RemoveAtEnd();
+            }
+            _notifySummaryModelCustom.clear();
+            const std::wstring model = ::Agentmaster::NotifySummaryModelOrDefault(_appSettings.notifySummaryModel);
+            if (model == ::Agentmaster::kNotifySummaryDefaultModel)
+            {
+                _setNotifySummaryModel.SelectedIndex(0);
+            }
+            else if (model == L"claude-sonnet-5-5")
+            {
+                _setNotifySummaryModel.SelectedIndex(1);
+            }
+            else
+            {
+                _notifySummaryModelCustom = model;
+                _setNotifySummaryModel.Items().Append(winrt::box_value(winrt::hstring{ model }));
+                _setNotifySummaryModel.SelectedIndex(2);
+            }
+            _setNotifySummaryModel.IsEnabled(_appSettings.notificationsEnabled && _appSettings.notifySummary);
         }
         if (_setMsgEnabled)
         {
@@ -4937,6 +5017,24 @@ namespace winrt::TerminalApp::implementation
         if (_setNotifySound)
         {
             _appSettings.notifySound = _setNotifySound.IsOn();
+        }
+        // NOTIFICATIONS.md §11: the style, the summary and its model — read back even while greyed (they still hold the user's
+        // stored choice, the checkboxes' rule above).
+        if (_setNotifyStyle)
+        {
+            _appSettings.notificationStyle = std::wstring{ ::Agentmaster::NotificationStyleToken(_setNotifyStyle.SelectedIndex() == 1 ? ::Agentmaster::NotificationStyle::Windows : ::Agentmaster::NotificationStyle::Card) };
+        }
+        if (_setNotifySummary)
+        {
+            _appSettings.notifySummary = _setNotifySummary.IsOn();
+        }
+        if (_setNotifySummaryModel)
+        {
+            // No selection (-1) reads as the default, like a missing field; the third item writes back the id it shows.
+            const int32_t pick = _setNotifySummaryModel.SelectedIndex();
+            _appSettings.notifySummaryModel = pick == 1                                         ? std::wstring{ L"claude-sonnet-5-5" } :
+                                              (pick == 2 && !_notifySummaryModelCustom.empty()) ? _notifySummaryModelCustom :
+                                                                                                  std::wstring{ ::Agentmaster::kNotifySummaryDefaultModel };
         }
         if (_setMsgEnabled)
         {

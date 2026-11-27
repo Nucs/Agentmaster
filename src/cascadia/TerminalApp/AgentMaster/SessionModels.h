@@ -3544,6 +3544,23 @@ namespace Agentmaster
         // thread); unframed, DWM's live preview returns. PER WINDOW, unlike the count; independent of the count and of
         // the toasts. OFF unframes every window at once (Save + the cross-window broadcast). Default ON; missing => ON.
         bool taskbarUnreadThumbnailFrame{ true };
+        // Agentmaster (NOTIFICATIONS.md §11; the user's picks of 2026-11-27): HOW a completion notification looks. "card" (the
+        // default): Agentmaster's own small window pops up in the main screen's bottom-right corner — the session's side panel
+        // card, live and animated, with everything a glance needs inside it — and the Windows notification goes SILENTLY into
+        // the notification center beside it (a click there brings the card back on screen). "windows": Windows' own notification
+        // with its banner, the card's animated status icon beside the title. Read through ParseNotificationStyle
+        // (NotificationCard.h): anything but "windows" is the card, so a garbled or newer word never switches the style. With Do
+        // not disturb, Focus or a full-screen app, the card stays away and Windows' own notification is posted instead
+        // (DecideNotificationRoute). A missing key => "card".
+        std::wstring notificationStyle{ L"card" };
+        // Agentmaster (NOTIFICATIONS.md §11.4): an AI SUMMARY of the turn that just ended — one or two short lines, what was done
+        // and what the session needs now — written by a hidden `claude -p` (NotificationSummarizer) and shown on the notification,
+        // which WAITS for it at most kNotifySummaryWaitMs (20 s) and goes out without it after that. One small model call per
+        // notification. Default ON (the user's request); a missing key => ON.
+        bool notifySummary{ true };
+        // The model the summary is asked from ("" or "off" = the default, Haiku 5.5 — the fastest, since the notification waits;
+        // NotifySummaryModelOrDefault). A missing key => the default.
+        std::wstring notifySummaryModel{ L"claude-haiku-5-5" };
 
         // --- Slash commands (COMMANDS.md §6a; the cog's "Commands" tab) ---
         // Agentmaster's /handover command family is user-customizable: each command can be RENAMED

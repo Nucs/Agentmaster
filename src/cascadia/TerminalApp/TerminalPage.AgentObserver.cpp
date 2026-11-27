@@ -67,8 +67,15 @@
 #include "AgentMaster/TranscriptStore.h" // Agentmaster (tab color modes): LoadOrRefreshSessionIndex + InferWorkingDirectory (the inferred-workdir scan)
 #include <winrt/Windows.UI.Xaml.Shapes.h> // Agentmaster (tab tooltip): the header state-dot Ellipse in the summary card
 
-#include <mmsystem.h> // PlaySoundW — the prompt-nav boundary sound (alt+up/down at the ends)
+#include <mmsystem.h> // PlaySoundW — the prompt-nav boundary sound (alt+up/down at the ends); the card notification's sound (NOTIFICATIONS.md §11)
 #pragma comment(lib, "winmm.lib")
+#include <condition_variable> // Agentmaster (NOTIFICATIONS.md §11): the composed notification's wait for its AI summary
+#include <mutex>
+#include <shellapi.h> // SHQueryUserNotificationState — a full-screen app or a presentation keeps the card away (NOTIFICATIONS.md §11)
+#include <ShellScalingApi.h> // GetDpiForMonitor — the notification picture is drawn for the main screen's scale
+#pragma comment(lib, "Shcore.lib")
+#pragma comment(lib, "shell32.lib")
+#include "AgentMaster/NotificationCard.h" // ParseNotificationStyle / DecideNotificationRoute / ToastLaunchToShowCard / the card's words (NOTIFICATIONS.md §11)
 
 using namespace winrt;
 using namespace winrt::Microsoft::Management::Deployment;
@@ -3015,6 +3022,9 @@ namespace winrt::TerminalApp::implementation
             _agentNotifyRunningSinceMs.erase(sessionId);
             _agentToastHeld.erase(sessionId); // an archived session's held toast dies with it (no deferred "completed" off a previous life)
             _agentToastLastShownMs.erase(sessionId);
+            // NOTIFICATIONS.md §11: a closed session's notification has nothing left to open — its card closes, a waiting one is
+            // dropped, and its entry leaves the notification center. Cheap when it has none.
+            _ForgetAgentNotification(sessionId, /*removeFromCenter*/ true);
         }
         const auto it = _claudeTabs.find(sessionId);
         if (it == _claudeTabs.end())
@@ -4286,6 +4296,13 @@ namespace winrt::TerminalApp::implementation
                                                   std::to_wstring((TtNowMs() - heldIt->second.heldAtMs) / 1000) + L"s), spurious completion suppressed\n");
                 _agentToastHeld.erase(heldIt);
             }
+            // NOTIFICATIONS.md §11: running again, a notification still waiting for its summary is stale (dropped) and a card on
+            // screen would show a finished turn that is not finished any more (closed). Its entry in the notification center stays
+            // until the session is read (the ring's stop does that).
+            if (_agentNotifyPending.count(sessionId) != 0 || _agentNotifyLastCard.count(sessionId) != 0)
+            {
+                _ForgetAgentNotification(sessionId, /*removeFromCenter*/ false);
+            }
             // Entering Running: stamp the entry time — but only on a SEEN edge. A session first
             // observed already-Running (adopted / moved in mid-turn) gets no stamp; its completion
             // toast then omits the "after <duration>" clause instead of under-reporting a span
@@ -4511,18 +4528,17 @@ namespace winrt::TerminalApp::implementation
                 }
             }
         }
-        // Typographic quotes mark it as the user's own words rather than more status prose (the same
-        // convention the cog's tooltip uses when it quotes a toast). PromptPreviewLine already
-        // returned "" for an all-whitespace prompt, so an empty quote can never render.
-        const std::wstring line3 = prompt.empty() ? std::wstring{} : (L"\x201C" + prompt + L"\x201D");
-
         ::Agentmaster::AppendStateLog(L"hooks.log",
                                       L"[notify] " + ::Agentmaster::ShortId(sessionId) + L" running -> " + TtStateLabel(state) +
                                           (span.empty() ? std::wstring{} : (L" (after " + span + L")")) +
                                           (heldForMs > 0 ? (L" (held " + std::to_wstring(heldForMs / 1000) + L"s)") : std::wstring{}) +
-                                          (line3.empty() ? L" (no prompt line)" : L"") + L"\n");
+                                          (prompt.empty() ? L" (no prompt line)" : L"") + L"\n");
         _agentToastLastShownMs[sessionId] = now;
-        _ShowAgentSessionToast(sessionId, title, body, line3, !_appSettings.notifySound);
+        // NOTIFICATIONS.md §11 (2026-11-27): the notification is COMPOSED, not shown at once — it waits for its AI summary (at
+        // most kNotifySummaryWaitMs, the user's "wait for the summary") and its status icon picture, then goes out as
+        // Agentmaster's card or as Windows' own notification (_DeliverAgentNotification). The double-toast stamp above is taken
+        // NOW, at the decision, so a flap during the wait cannot compose a second one.
+        _ComposeAgentNotification(sessionId, state, std::move(title), std::move(body), std::move(span), std::move(prompt));
     }
 
     // Agentmaster (System notifications): sweep the HELD completion toasts on the liveness tick
@@ -4636,7 +4652,7 @@ namespace winrt::TerminalApp::implementation
     // Best-effort by design: CreateToastNotifier throws on a build with no package identity (no AUMID,
     // e.g. unpackaged test hosts) and Show can fail when notifications are disabled system-wide —
     // swallowed, logged once.
-    void TerminalPage::_ShowAgentSessionToast(const std::wstring& sessionId, const std::wstring& title, const std::wstring& body, const std::wstring& detail, bool silent)
+    void TerminalPage::_ShowAgentSessionToast(const std::wstring& sessionId, const std::wstring& title, const std::wstring& body, const std::wstring& detail, bool silent, const AgentToastExtras& extras)
     {
         try
         {
@@ -4650,6 +4666,12 @@ namespace winrt::TerminalApp::implementation
             if (!detail.empty())
             {
                 xml += L"<text></text>";
+            }
+            // NOTIFICATIONS.md §11.3: the side panel card's animated status icon, in the square Windows keeps for a picture on the
+            // left of the text (placement "appLogoOverride"); its src is set through the DOM below, like every other value.
+            if (!extras.logoUri.empty())
+            {
+                xml += LR"(<image placement="appLogoOverride"/>)";
             }
             xml += L"</binding></visual>";
             if (silent)
@@ -4667,14 +4689,29 @@ namespace winrt::TerminalApp::implementation
             {
                 texts.Item(2).AppendChild(doc.CreateTextNode(winrt::hstring{ detail }));
             }
+            if (!extras.logoUri.empty())
+            {
+                const auto images = doc.GetElementsByTagName(L"image");
+                if (images.Size() > 0)
+                {
+                    images.Item(0).as<winrt::Windows::Data::Xml::Dom::XmlElement>().SetAttribute(L"src", winrt::hstring{ extras.logoUri });
+                }
+            }
             // The activation payload: which session to surface. Set as an ATTRIBUTE VALUE via the DOM
             // (like the text nodes) so a session id can never break the markup. It comes back verbatim
             // as Activate()'s invokedArgs — a session id is a plain GUID, so no encoding is needed.
-            doc.DocumentElement().SetAttribute(L"launch", winrt::hstring{ sessionId });
+            // NOTIFICATIONS.md §11: a card-style notification's silent post carries "card:<id>" instead (ParseToastLaunch), so a
+            // click on it in the notification center brings the card back on screen rather than jumping.
+            const std::wstring launch = extras.launch.empty() ? sessionId : extras.launch;
+            const bool showsCard = ::Agentmaster::ParseToastLaunch(launch).showCard;
+            doc.DocumentElement().SetAttribute(L"launch", winrt::hstring{ launch });
 
             winrt::Windows::UI::Notifications::ToastNotification toast{ doc };
             toast.Tag(winrt::hstring{ ::Agentmaster::ShortId(sessionId) });
             toast.Group(L"agentmaster");
+            // NOTIFICATIONS.md §11: the card style's Windows notification goes straight into the notification center — the card is
+            // the pop-up, and two pop-ups for one turn would be one too many.
+            toast.SuppressPopup(extras.suppressPopup);
             // Elevated (see above): the COM activator registered, but no click can reach it from the shell's normal rights, so the
             // in-process handler is the click's only way to this window. Never both for a normal instance: they would double-jump.
             if (!::Agentmaster::ToastActivator::IsRegistered() || IsRunningElevated())
@@ -4692,10 +4729,25 @@ namespace winrt::TerminalApp::implementation
                 // the same way (_FocusClaudeSessionTab(id, /*bringWindowToFront*/ true) on both ends).
                 const auto dispatcher = Dispatcher(); // agile — safe to call into from the callback thread
                 const auto weakThis = get_weak();
-                toast.Activated([weakThis, dispatcher, sessionId](const winrt::Windows::UI::Notifications::ToastNotification&, const winrt::Windows::Foundation::IInspectable&) {
-                    dispatcher.RunAsync(CoreDispatcherPriority::Normal, [weakThis, sessionId]() {
+                toast.Activated([weakThis, dispatcher, sessionId, showsCard](const winrt::Windows::UI::Notifications::ToastNotification&, const winrt::Windows::Foundation::IInspectable&) {
+                    dispatcher.RunAsync(CoreDispatcherPriority::Normal, [weakThis, sessionId, showsCard]() {
                         if (auto self = weakThis.get())
                         {
+                            if (showsCard)
+                            {
+                                // NOTIFICATIONS.md §11: the card style's silent notification, clicked in the notification center —
+                                // the card comes back on screen like a new notification (the window hosting the tab shows it).
+                                ::Agentmaster::LogNav(L"notify-click " + ::Agentmaster::ShortId(sessionId) + L" (silent notification -> the card again)");
+                                if (self->_claudeTabs.count(sessionId))
+                                {
+                                    self->_ShowAgentNotificationCardAgain(sessionId);
+                                }
+                                else
+                                {
+                                    ::Agentmaster::RequestSessionActionInWindows(sessionId, L"notify-card", L"", {});
+                                }
+                                return;
+                            }
                             // Nav audit: the user clicked a session's completion toast — the shell-side
                             // jump into the fleet (the toast twin of the board/tree "activate" lines).
                             ::Agentmaster::LogNav(L"notify-click " + ::Agentmaster::ShortId(sessionId) + L" (toast -> foreground window + jump to tab)");
@@ -4717,6 +4769,578 @@ namespace winrt::TerminalApp::implementation
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify] toast failed (no package identity / notifications unavailable) - further failures muted\n");
                 ::Agentmaster::AgentLogCaughtException(L"notify toast Show"); // full detail (hr/msg/stack) for the ONE logged failure
             }
+        }
+    }
+
+    // ===== NOTIFICATIONS.md §11 — the CARD notification: compose, wait, deliver, forget (the user's picks of 2026-11-27) =====
+
+    namespace
+    {
+        /// <summary>
+        /// Windows' notification mode right now (Do not disturb and Focus restrict it): ToastNotificationManager::GetDefault()
+        /// .NotificationMode() — Windows 11 only; Windows 10 answers E_NOINTERFACE, which reads Unknown (logged once: it is the
+        /// expected answer there, not an error).
+        /// </summary>
+        /// <returns>The mode.</returns>
+        ::Agentmaster::SystemNotifyMode AgentSystemNotifyMode() noexcept
+        {
+            static bool logged = false; // UI thread only
+            try
+            {
+                const auto mode = winrt::Windows::UI::Notifications::ToastNotificationManager::GetDefault().NotificationMode();
+                return ::Agentmaster::SystemNotifyModeFromValue(static_cast<int>(mode));
+            }
+            catch (...)
+            {
+                if (!logged)
+                {
+                    logged = true;
+                    // Rule #18 (once): Windows 10 has no notification mode; the route then treats it as unrestricted.
+                    ::Agentmaster::AgentLogCaughtException(L"notify: ToastNotificationManager.NotificationMode (Windows 10 has none)");
+                }
+                return ::Agentmaster::SystemNotifyMode::Unknown;
+            }
+        }
+
+        /// <summary>What the shell says about notifying now: a full-screen app, a presentation, quiet time (SHQueryUserNotificationState).</summary>
+        /// <returns>The folded state.</returns>
+        ::Agentmaster::ShellNotifyState AgentShellNotifyState() noexcept
+        {
+            QUERY_USER_NOTIFICATION_STATE state{};
+            if (FAILED(::SHQueryUserNotificationState(&state)))
+            {
+                return ::Agentmaster::ShellNotifyState::Unknown;
+            }
+            return ::Agentmaster::ShellNotifyStateFromQuns(static_cast<int>(state));
+        }
+
+        /// <summary>
+        /// The folder the notification pictures are kept in, and the URI prefix a notification names them by. Packaged (every
+        /// install that can post a notification at all): the package's own LocalState\notify-icons, named
+        /// "ms-appdata:///local/notify-icons/…" — Windows' documented way for a packaged app's runtime picture (the docs limit
+        /// file:/// to unpackaged apps). Unpackaged: the profile's notify-icons and a file:/// URI. Read once per process.
+        /// </summary>
+        /// <param name="folder">Receives the folder.</param>
+        /// <param name="uriPrefix">Receives the URI prefix ("ms-appdata:///local/notify-icons/" or "" = a file:/// path).</param>
+        void AgentNotifyIconFolder(std::wstring& folder, std::wstring& uriPrefix)
+        {
+            static std::wstring cachedFolder;
+            static std::wstring cachedPrefix;
+            static bool resolved = false; // UI thread only
+            if (!resolved)
+            {
+                if (!::Agentmaster::Profiles::PackageFamilyName().empty())
+                {
+                    try
+                    {
+                        cachedFolder = std::wstring{ winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path() } + L"\\notify-icons";
+                        cachedPrefix = L"ms-appdata:///local/notify-icons/";
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"notify: the package's LocalState"); // Rule #18. Recovery: the profile's folder below
+                    }
+                }
+                if (cachedFolder.empty())
+                {
+                    cachedFolder = ::Agentmaster::AgentmasterStateDir() + L"\\notify-icons";
+                    cachedPrefix.clear();
+                }
+                resolved = true;
+            }
+            folder = cachedFolder;
+            uriPrefix = cachedPrefix;
+        }
+
+        /// <summary>The URI a notification names a picture by (AgentNotifyIconFolder's scheme).</summary>
+        /// <param name="path">The picture's full path ("" = none).</param>
+        /// <param name="uriPrefix">AgentNotifyIconFolder's prefix ("" = file:///).</param>
+        /// <returns>The URI, or "".</returns>
+        std::wstring AgentNotifyIconUri(const std::wstring& path, const std::wstring& uriPrefix)
+        {
+            if (path.empty())
+            {
+                return {};
+            }
+            if (!uriPrefix.empty())
+            {
+                return uriPrefix + std::filesystem::path{ path }.filename().wstring();
+            }
+            std::wstring uri = L"file:///" + path;
+            std::replace(uri.begin() + 8, uri.end(), L'\\', L'/');
+            return uri;
+        }
+
+        /// <summary>The main screen's scale (1.0 at 96 DPI): Windows draws a notification there, and its picture is drawn for it.</summary>
+        /// <returns>The scale.</returns>
+        double AgentMainScreenScale() noexcept
+        {
+            UINT dpiX = 96;
+            UINT dpiY = 96;
+            const HMONITOR primary = ::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+            if (FAILED(::GetDpiForMonitor(primary, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) || dpiX == 0)
+            {
+                return 1.0;
+            }
+            return dpiX / 96.0;
+        }
+
+        /// <summary>A folder's last name ("K:\\source\\Agentmaster\\" -> "Agentmaster"); "" for "".</summary>
+        /// <param name="dir">The folder.</param>
+        /// <returns>Its leaf.</returns>
+        std::wstring AgentNotifyLeaf(const std::wstring& dir)
+        {
+            std::wstring d = dir;
+            while (!d.empty() && (d.back() == L'\\' || d.back() == L'/'))
+            {
+                d.pop_back();
+            }
+            const size_t cut = d.find_last_of(L"\\/");
+            return cut == std::wstring::npos ? d : d.substr(cut + 1);
+        }
+
+        /// <summary>The picture square's side in pixels: Windows' banner draws it at 60 DIP, so it is drawn for the main screen's scale.</summary>
+        constexpr double kNotifyIconSideDip = 60.0;
+        /// <summary>The age past which a cached notification picture is deleted (a week of looks is plenty).</summary>
+        constexpr int64_t kNotifyIconMaxAgeMs = 7ll * 24 * 3600 * 1000;
+    }
+
+    void TerminalPage::_ComposeAgentNotification(const std::wstring& sessionId, ::Agentmaster::SessionState state, std::wstring title, std::wstring body, std::wstring span, std::wstring prompt) noexcept
+    {
+        try
+        {
+            AgentPendingNotify pending;
+            pending.token = ++_agentNotifyTokenSeq;
+            pending.state = state;
+            pending.title = std::move(title);
+            pending.body = std::move(body);
+            pending.span = std::move(span);
+            pending.prompt = std::move(prompt);
+            const uint64_t token = pending.token;
+
+            std::optional<::Agentmaster::SessionInfo> info;
+            if (_sessionRegistry)
+            {
+                info = _sessionRegistry->Get(sessionId);
+            }
+            // The AI summary: asked for when the cog's switch is on and the session is Claude (a Codex rollout is not a transcript
+            // the summary reads). What it is told besides the turn: the facts a glance needs.
+            std::optional<::Agentmaster::NotifySummaryRequest> request;
+            if (_appSettings.notifySummary && info && info->kind == ::Agentmaster::AgentKind::Claude)
+            {
+                ::Agentmaster::NotifySummaryRequest r;
+                r.sessionId = sessionId;
+                r.forkParentId = info->forkParentId;
+                r.model = _appSettings.notifySummaryModel;
+                r.facts.title = pending.title;
+                r.facts.folder = ::Agentmaster::EffectiveWorkingDir(_appSettings.tabColorMode, *info);
+                r.facts.stateLabel = TtStateLabel(state);
+                r.facts.span = pending.span;
+                if (state == ::Agentmaster::SessionState::Error)
+                {
+                    r.facts.needs = info->errorMessage;
+                }
+                else if (state == ::Agentmaster::SessionState::NeedsApproval)
+                {
+                    r.facts.needs = L"the user's approval of a tool call";
+                }
+                request = std::move(r);
+            }
+            // The picture's look: what the session's side panel card shows now (its ring, its crown, its draft dots), matted on
+            // the dark notification Windows draws (the user's PC runs Windows in dark mode; a light one reads it too: only the
+            // anti-aliased edges are blended, the rest is transparent).
+            ::Agentmaster::StatusIconLook look;
+            const auto stateColor = AgentStatusColorFor(state);
+            look.stateArgb = (uint32_t{ stateColor.A } << 24) | (uint32_t{ stateColor.R } << 16) | (uint32_t{ stateColor.G } << 8) | stateColor.B;
+            look.ring = _flashingSessions.count(sessionId) != 0 || _manualUnreadSessions.count(sessionId) != 0;
+            const auto ringColor = ParseArgbHexColor(_appSettings.flashRingColor, winrt::Windows::UI::ColorHelper::FromArgb(0xCC, 0xFF, 0x00, 0x00));
+            look.ringArgb = (uint32_t{ ringColor.A } << 24) | (uint32_t{ ringColor.R } << 16) | (uint32_t{ ringColor.G } << 8) | ringColor.B;
+            const winrt::Windows::UI::Color toastBg{ 0xFF, 0x1C, 0x1C, 0x1C };
+            if (info)
+            {
+                look.warm = ::Agentmaster::ServerCacheStillWarm(*info, _appSettings.serverCacheMinutes ? _appSettings.serverCacheMinutes : 5, TtNowMs());
+                look.draft = !info->pendingInput.empty();
+                look.draftPulses = info->started || info->external;
+            }
+            const auto warm = CacheWarmSparkColorFor(toastBg);
+            look.warmArgb = (uint32_t{ warm.A } << 24) | (uint32_t{ warm.R } << 16) | (uint32_t{ warm.G } << 8) | warm.B;
+            const auto dots = PendingDotsColorFor(toastBg, _appSettings.pendingDotsLightColor, _appSettings.pendingDotsDarkColor);
+            look.draftArgb = (uint32_t{ dots.A } << 24) | (uint32_t{ dots.R } << 16) | (uint32_t{ dots.G } << 8) | dots.B;
+            look.matteArgb = 0xFF1C1C1C;
+            look.animate = AgentAnimationsEnabled(); // Windows' "Animation effects" off: one still frame
+            std::wstring folder;
+            std::wstring uriPrefix;
+            AgentNotifyIconFolder(folder, uriPrefix);
+            const int sidePx = static_cast<int>(std::lround(kNotifyIconSideDip * AgentMainScreenScale()));
+            _agentNotifyPending[sessionId] = std::move(pending);
+            _AwaitAgentNotificationAsync(sessionId, token, std::move(request), look, sidePx, folder);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: this notification is lost (the tab's ring, the taskbar count and the side panel still say it).
+            ::Agentmaster::AgentLogCaughtException(L"_ComposeAgentNotification");
+        }
+    }
+
+    winrt::fire_and_forget TerminalPage::_AwaitAgentNotificationAsync(std::wstring sessionId, uint64_t token, std::optional<::Agentmaster::NotifySummaryRequest> summaryRequest, ::Agentmaster::StatusIconLook look, int iconSidePx, std::wstring iconFolder)
+    {
+        // WEAK across the wait (up to kNotifySummaryWaitMs): a strong reference released on a pool thread could tear the
+        // whole page down there (the CLAUDE.md fire_and_forget gotcha), and a window closed meanwhile should deliver nothing.
+        const auto weakThis = get_weak();
+        const auto dispatcher = Dispatcher(); // agile: resumed onto from the pool thread below
+        try
+        {
+            // The summary's hand-off: the summarizer's thread fills it, this coroutine waits for it until the deadline. Shared, so a
+            // summary that lands after the deadline writes into an object that is still alive (and read by nobody).
+            struct SummaryWait
+            {
+                std::mutex m;
+                std::condition_variable cv;
+                bool done{ false };
+                std::wstring summary;
+            };
+            const auto wait = std::make_shared<SummaryWait>();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{ ::Agentmaster::kNotifySummaryWaitMs };
+            bool asked = false;
+            if (summaryRequest)
+            {
+                asked = ::Agentmaster::RequestNotificationSummary(*summaryRequest, [wait](const ::Agentmaster::NotifySummaryOutcome& o) {
+                    {
+                        std::lock_guard lk{ wait->m };
+                        wait->done = true;
+                        if (o.ok)
+                        {
+                            wait->summary = o.summary;
+                        }
+                    }
+                    wait->cv.notify_all();
+                });
+            }
+            if (!asked)
+            {
+                wait->done = true; // nothing to wait for: the switch is off, a Codex session, or the request was refused
+            }
+
+            co_await winrt::resume_background();
+            // The picture, drawn on this pool thread while the summary is written (reused when the same look was drawn before).
+            static std::atomic<bool> pruned{ false };
+            if (!pruned.exchange(true))
+            {
+                ::Agentmaster::PruneStatusIconPictures(iconFolder, kNotifyIconMaxAgeMs); // once per process: the cache holds a week of looks
+            }
+            std::wstring iconPath;
+            const auto picture = ::Agentmaster::EnsureStatusIconPicture(look, iconSidePx, iconFolder);
+            if (picture.ok)
+            {
+                iconPath = picture.path;
+            }
+            else
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify] " + ::Agentmaster::ShortId(sessionId) + L" no status icon picture: " + picture.error + L"\n");
+            }
+            std::wstring summary;
+            {
+                std::unique_lock lk{ wait->m };
+                wait->cv.wait_until(lk, deadline, [&wait] { return wait->done; }); // a pool thread blocked ≤ kNotifySummaryWaitMs
+                summary = wait->summary;
+            }
+
+            co_await wil::resume_foreground(dispatcher);
+            if (const auto self = weakThis.get())
+            {
+                self->_DeliverAgentNotification(sessionId, token, summary, iconPath);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: this notification is lost (the ring, the taskbar count and the side panel still say it).
+            ::Agentmaster::AgentLogCaughtException(L"_AwaitAgentNotificationAsync");
+        }
+    }
+
+    void TerminalPage::_DeliverAgentNotification(const std::wstring& sessionId, uint64_t token, const std::wstring& summary, const std::wstring& iconPath) noexcept
+    {
+        try
+        {
+            const auto it = _agentNotifyPending.find(sessionId);
+            if (it == _agentNotifyPending.end() || it->second.token != token)
+            {
+                // Read meanwhile (forgotten), or a newer notification of the session replaced this one: nothing to deliver.
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify-drop] " + ::Agentmaster::ShortId(sessionId) + L" its notification was read or replaced while it waited\n");
+                return;
+            }
+            const AgentPendingNotify pending = std::move(it->second);
+            _agentNotifyPending.erase(it);
+            const auto info = _sessionRegistry ? _sessionRegistry->Get(sessionId) : std::nullopt;
+            if (!info || !info->live || !_claudeTabs.count(sessionId) || info->state == ::Agentmaster::SessionState::Running)
+            {
+                // Closed, moved to another window, or running again while the summary was written: the notification is stale.
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify-drop] " + ::Agentmaster::ShortId(sessionId) + L" no longer due when its summary was ready (" +
+                                                                (!info || !info->live ? L"closed" : (!_claudeTabs.count(sessionId) ? L"not hosted here" : L"running again")) + L")\n");
+                return;
+            }
+            const auto style = ::Agentmaster::ParseNotificationStyle(_appSettings.notificationStyle);
+            const auto mode = AgentSystemNotifyMode();
+            const auto shell = AgentShellNotifyState();
+            const auto route = ::Agentmaster::DecideNotificationRoute(style, mode, shell);
+            std::wstring folder;
+            std::wstring uriPrefix;
+            AgentNotifyIconFolder(folder, uriPrefix);
+            const std::wstring logoUri = AgentNotifyIconUri(iconPath, uriPrefix);
+            // Line 3: the summary when there is one (the fast context), else the quoted prompt — as before this feature.
+            const std::wstring detail = !summary.empty() ? summary : (pending.prompt.empty() ? std::wstring{} : (L"\x201C" + pending.prompt + L"\x201D"));
+            if (route == ::Agentmaster::NotificationRoute::CardAndSilentToast)
+            {
+                auto card = _BuildAgentNotificationCard(*info, pending.state, pending.span, pending.prompt, summary);
+                _agentNotifyLastCard[sessionId] = card;
+                AgentNotificationCards::ForThisThread().Show(std::move(card), _AgentNotificationCardHandlers());
+                if (_appSettings.notifySound)
+                {
+                    // Windows' own notification sound (the user's sound scheme): the silent post below plays none.
+                    ::PlaySoundW(L"Notification.Default", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+                }
+                _ShowAgentSessionToast(sessionId, pending.title, pending.body, detail, /*silent*/ true, AgentToastExtras{ logoUri, /*suppressPopup*/ true, ::Agentmaster::ToastLaunchToShowCard(sessionId) });
+            }
+            else
+            {
+                _ShowAgentSessionToast(sessionId, pending.title, pending.body, detail, !_appSettings.notifySound, AgentToastExtras{ logoUri, false, std::wstring{} });
+            }
+            _agentNotifyPosted.insert(sessionId);
+            const auto modeWord = mode == ::Agentmaster::SystemNotifyMode::Unrestricted ? L"unrestricted" :
+                                  mode == ::Agentmaster::SystemNotifyMode::PriorityOnly ? L"priority only" :
+                                  mode == ::Agentmaster::SystemNotifyMode::AlarmsOnly   ? L"alarms only" :
+                                                                                          L"unknown";
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[notify-route] " + ::Agentmaster::ShortId(sessionId) +
+                                              (route == ::Agentmaster::NotificationRoute::CardAndSilentToast ? L" card + a silent Windows notification" : L" Windows' own notification") +
+                                              L" (style " + std::wstring{ ::Agentmaster::NotificationStyleToken(style) } + L", Windows " + modeWord +
+                                              (shell == ::Agentmaster::ShellNotifyState::Busy ? L", the shell is busy (full screen / presentation)" : L"") + L"; " +
+                                              (summary.empty() ? L"no summary" : L"a summary") + L", " + (logoUri.empty() ? L"no picture" : L"the animated icon") + L")\n");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: this notification is lost (the ring, the taskbar count and the side panel still say it).
+            ::Agentmaster::AgentLogCaughtException(L"_DeliverAgentNotification");
+        }
+    }
+
+    AgentNotificationCardData TerminalPage::_BuildAgentNotificationCard(const ::Agentmaster::SessionInfo& info, ::Agentmaster::SessionState state, const std::wstring& span, const std::wstring& prompt, const std::wstring& summary)
+    {
+        using ::Agentmaster::SessionState;
+        AgentNotificationCardData d;
+        d.sessionId = info.id;
+        d.title = info.title.empty() ? info.id : info.title;
+        // The band: the session's resolved color (the GLOBAL tab-color mode, Rule #12) with the side panel's ink rule.
+        if (const std::wstring bandHex = ::Agentmaster::ResolveSessionColorHex(_appSettings.tabColorMode, info); !bandHex.empty())
+        {
+            d.hasBand = true;
+            d.bandColor = ParseArgbHexColor(bandHex, winrt::Windows::UI::ColorHelper::FromArgb(0xFF, 0x3A, 0x3A, 0x3A));
+            d.darkInk = BackgroundIsLight(d.bandColor);
+        }
+        if (const auto tags = ::Agentmaster::GetSessionTags(info.id); !tags.empty())
+        {
+            const auto colors = ::Agentmaster::LoadAllTagColors(); // one read for every tag of the card (Rule #17's one resolver below)
+            for (const auto& tag : tags)
+            {
+                d.tags.push_back(AgentNotificationCardTag{ tag, ResolveTagDisplayColor(tag, colors) });
+            }
+        }
+        d.hasNote = !::Agentmaster::GetSessionNote(info.id).text.empty();
+        d.pinned = ::Agentmaster::IsSidePanelPinStamp(info.sidePanelPinnedAtUnixMs);
+        d.stateLabel = TtStateLabel(state);
+        d.stateColor = AgentStatusColorFor(state);
+        // The icon shows what the session's side panel card shows: the ring while it is unread, the crown while the cache is
+        // warm, the dots while a draft waits — read NOW, at delivery (the session may have been read during the wait).
+        d.ring = _flashingSessions.count(info.id) != 0 || _manualUnreadSessions.count(info.id) != 0;
+        if (d.ring)
+        {
+            _EnsureFlashRingBrush();
+            d.ringBrush = _flashRingBrush; // the window's ONE ring brush: a color change in the cog recolors the card's ring too
+        }
+        const winrt::Windows::UI::Color cardBody{ 0xFF, 0x33, 0x33, 0x33 }; // the card's body (the side panel card's), what the picks judge
+        d.warm = ::Agentmaster::ServerCacheStillWarm(info, _appSettings.serverCacheMinutes ? _appSettings.serverCacheMinutes : 5, TtNowMs());
+        d.warmColor = CacheWarmSparkColorFor(cardBody);
+        d.draft = !info.pendingInput.empty();
+        d.draftColor = PendingDotsColorFor(cardBody, _appSettings.pendingDotsLightColor, _appSettings.pendingDotsDarkColor);
+        d.draftPulses = (info.started || info.external) && AgentAnimationsEnabled();
+        d.codex = info.kind == ::Agentmaster::AgentKind::Codex;
+        d.span = span.empty() ? std::wstring{} : (L"after " + span);
+        d.modelEffort = ::Agentmaster::JoinNotificationParts({ info.model.empty() ? std::wstring{} : ::Agentmaster::ShortModelName(info.model), info.effort });
+        d.folderLine = ::Agentmaster::JoinNotificationParts({ AgentNotifyLeaf(::Agentmaster::EffectiveWorkingDir(_appSettings.tabColorMode, info)) });
+        if (!info.branch.empty())
+        {
+            d.folderLine += (d.folderLine.empty() ? L"" : L" / ") + info.branch;
+        }
+        d.summary = summary;
+        d.prompt = ::Agentmaster::NotificationOneLine(prompt, 240);
+        // What came back: the error for an Error, Claude's last words otherwise ("WAITS ON" while it needs an approval).
+        if (state == SessionState::Error && !info.errorMessage.empty())
+        {
+            d.replyLabel = L"FAILED";
+            d.reply = ::Agentmaster::NotificationOneLine(info.errorMessage, 240);
+        }
+        else if (state == SessionState::NeedsApproval)
+        {
+            d.replyLabel = L"WAITS ON";
+            d.reply = info.lastAssistantText.empty() ? std::wstring{ L"your approval of a tool call" } : ::Agentmaster::NotificationOneLine(info.lastAssistantText, 240);
+        }
+        else if (!info.lastAssistantText.empty())
+        {
+            d.replyLabel = L"CLAUDE";
+            d.reply = ::Agentmaster::NotificationOneLine(info.lastAssistantText, 240);
+        }
+        size_t pendingCount = 0;
+        std::wstring next;
+        for (const auto& q : info.queue)
+        {
+            if (q.status == ::Agentmaster::PromptStatus::Pending)
+            {
+                if (pendingCount++ == 0)
+                {
+                    next = !q.text.empty() ? q.text : q.label;
+                }
+            }
+        }
+        d.queueLine = ::Agentmaster::NotificationQueueLine(pendingCount, next, 80);
+        d.accessibleText = L"Agentmaster: " + d.title + L", " + d.stateLabel + (d.span.empty() ? std::wstring{} : (L", " + d.span)) + L". " +
+                           (summary.empty() ? d.prompt : summary);
+        return d;
+    }
+
+    AgentNotificationCardHandlers TerminalPage::_AgentNotificationCardHandlers()
+    {
+        AgentNotificationCardHandlers h;
+        const auto weakThis = get_weak();
+        h.activate = [weakThis](const std::wstring& sessionId) {
+            if (const auto self = weakThis.get())
+            {
+                // This window when it hosts the tab, else whichever window does (a tab dragged away since the card showed).
+                if (!self->_FocusClaudeSessionTab(sessionId, /*bringWindowToFront*/ true))
+                {
+                    ::Agentmaster::ActivateSessionInOtherWindows(sessionId, self->_windowId);
+                }
+            }
+        };
+        h.contextMenu = [weakThis](const std::wstring& sessionId, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::Foundation::Point& at) {
+            const auto self = weakThis.get();
+            return self ? self->_ShowTabMenuOnNotificationCard(sessionId, anchor, at) : winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutBase{ nullptr };
+        };
+        return h;
+    }
+
+    winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutBase TerminalPage::_ShowTabMenuOnNotificationCard(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::Foundation::Point& at) noexcept
+    {
+        try
+        {
+            const auto it = _claudeTabs.find(sessionId);
+            if (it == _claudeTabs.end())
+            {
+                return nullptr;
+            }
+            const auto tab = it->second.get();
+            if (!tab)
+            {
+                return nullptr;
+            }
+            const auto menu = tab.TabViewItem().ContextFlyout();
+            if (!menu)
+            {
+                return nullptr;
+            }
+            // The tab's own menu, moved to the card: its XAML root becomes the card's island, and it may draw outside the card
+            // (a windowed popup) — the menu is far taller than the card. Both are put back when it closes, so the next right
+            // click on the tab opens it in the tab's window, as always.
+            const auto pageRoot = XamlRoot();
+            const bool constrained = menu.ShouldConstrainToRootBounds();
+            menu.XamlRoot(anchor.XamlRoot());
+            menu.ShouldConstrainToRootBounds(false);
+            auto token = std::make_shared<winrt::event_token>();
+            *token = menu.Closed([weakMenu = winrt::make_weak(menu), token, pageRoot, constrained](const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::Foundation::IInspectable&) {
+                if (const auto m = weakMenu.get())
+                {
+                    m.Closed(*token); // one-shot
+                    try
+                    {
+                        m.ShouldConstrainToRootBounds(constrained);
+                        m.XamlRoot(pageRoot);
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: the tab's next right click opens the menu wherever XAML can (it re-roots on show).
+                        ::Agentmaster::AgentLogCaughtException(L"notification card: the tab menu handed back");
+                    }
+                }
+            });
+            winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutShowOptions options;
+            options.Position(at);
+            options.ShowMode(winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutShowMode::Standard);
+            menu.ShowAt(anchor, options);
+            ::Agentmaster::LogNav(L"notify-card menu " + ::Agentmaster::ShortId(sessionId) + L" (the tab's own menu on the card)");
+            return menu;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no menu on the card (the tab's own right click still has it).
+            ::Agentmaster::AgentLogCaughtException(L"_ShowTabMenuOnNotificationCard");
+            return nullptr;
+        }
+    }
+
+    void TerminalPage::_ForgetAgentNotification(const std::wstring& sessionId, bool removeFromCenter) noexcept
+    {
+        try
+        {
+            _agentNotifyPending.erase(sessionId); // a notification still waiting for its summary never goes out now
+            if (_agentNotifyLastCard.erase(sessionId) != 0 || removeFromCenter)
+            {
+                AgentNotificationCards::ForThisThread().Close(sessionId); // cheap: at most three cards and their line
+            }
+            if (removeFromCenter && _agentNotifyPosted.erase(sessionId) != 0)
+            {
+                // The user's "Remove it": the session was read, so its notification leaves Windows' notification center.
+                winrt::Windows::UI::Notifications::ToastNotificationManager::History().Remove(winrt::hstring{ ::Agentmaster::ShortId(sessionId) }, L"agentmaster");
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the notification stays in the center until the user dismisses it.
+            ::Agentmaster::AgentLogCaughtException(L"_ForgetAgentNotification");
+        }
+    }
+
+    void TerminalPage::_ShowAgentNotificationCardAgain(const std::wstring& sessionId) noexcept
+    {
+        try
+        {
+            if (const auto it = _agentNotifyLastCard.find(sessionId); it != _agentNotifyLastCard.end())
+            {
+                AgentNotificationCards::ForThisThread().Show(it->second, _AgentNotificationCardHandlers());
+                return;
+            }
+            // No card kept (Agentmaster restarted since, or a card from before this window hosted the tab): one built now from
+            // the registry — the session as it is, no summary, no span.
+            if (!_sessionRegistry)
+            {
+                return;
+            }
+            const auto info = _sessionRegistry->Get(sessionId);
+            if (!info || !info->live)
+            {
+                return;
+            }
+            std::wstring prompt;
+            if (const auto* p = ::Agentmaster::LastDeliveredPrompt(info->queue))
+            {
+                prompt = ::Agentmaster::PromptPreviewLine(!p->text.empty() ? p->text : p->label, ::Agentmaster::kNotifyPromptPreviewChars);
+            }
+            auto card = _BuildAgentNotificationCard(*info, info->state, std::wstring{}, prompt, std::wstring{});
+            _agentNotifyLastCard[sessionId] = card;
+            AgentNotificationCards::ForThisThread().Show(std::move(card), _AgentNotificationCardHandlers());
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no card; the click did nothing.
+            ::Agentmaster::AgentLogCaughtException(L"_ShowAgentNotificationCardAgain");
         }
     }
 
@@ -4754,6 +5378,9 @@ namespace winrt::TerminalApp::implementation
                     _SetTabFlashRing(tab, false); // hide the red ring (the dot's own black stroke + fill stay)
                 }
             }
+            // NOTIFICATIONS.md §11 (the user's "Remove it"): the ring stopped — the session was read (or runs again) — so its card
+            // closes and its notification leaves Windows' notification center.
+            _ForgetAgentNotification(sessionId, /*removeFromCenter*/ true);
         }
         if (_flashingSessions.empty() && _manualUnreadSessions.empty())
         {
@@ -4938,6 +5565,7 @@ namespace winrt::TerminalApp::implementation
                     _SetTabFlashRing(tab, false);
                 }
             }
+            _ForgetAgentNotification(sessionId, /*removeFromCenter*/ true); // NOTIFICATIONS.md §11: the ring stopped = read
         }
         if (_flashingSessions.empty() && _manualUnreadSessions.empty())
         {
@@ -4962,6 +5590,9 @@ namespace winrt::TerminalApp::implementation
             _MarkSessionRead(id); // Agentmaster (unread model): visiting the tab = reading it (stamp readUnixMs, so a past-timeout Waiting-for-you card may now decay)
             _StopAgentFlash(id); // clear the automatic flash...
             _ClearSessionUnread(id); // ...AND any manual Mark Unread — a visit clears both (the leave-then-return that ends a marked tab)
+            // NOTIFICATIONS.md §11: a visit reads the session even when nothing rang (a Done or an Error never rings): its card
+            // closes and its notification leaves the notification center. Cheap when it has none.
+            _ForgetAgentNotification(id, /*removeFromCenter*/ true);
         }
     }
 
@@ -5147,6 +5778,7 @@ namespace winrt::TerminalApp::implementation
             {
                 _MarkSessionRead(id);
                 _StopAgentFlash(id);
+                _ForgetAgentNotification(id, /*removeFromCenter*/ true); // NOTIFICATIONS.md §11: back in the window = the shown tab is read
             }
         }
         // Agentmaster (TAB_TRAIL.md): one tab trail across windows — coming to this window is arriving at the tab it shows (a

@@ -207,6 +207,12 @@ Shift+Tab cycle inside the card.
 - `taskbarUnreadBadge` (true): the taskbar button's unread count (§8).
 - `taskbarUnreadThumbnailFrame` (true): the flash-colored frame on a window's taskbar / Alt+Tab preview
   while it holds an unread tab (§9).
+- `notificationStyle` ("card"): STYLE ▸ Notification style (§11). `card` = Agentmaster's own card pops up on the main
+  screen, the Windows notification goes silently into the notification center; `windows` = Windows' own notification
+  with the animated status icon beside the title. Anything but `windows` reads as `card`. Greyed with the master.
+- `notifySummary` (true) and `notifySummaryModel` ("claude-haiku-5-5"): STYLE ▸ the AI summary on each notification
+  (one hidden `claude -p` per notification; the notification waits for it at most 20 s) and its model (Haiku 5.5,
+  Sonnet 5.5, or a hand-written id kept as is; "" / "off" = Haiku) (§11.4).
 
 ## Messaging ([MESSAGING.md](MESSAGING.md) §21)
 

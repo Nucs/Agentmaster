@@ -3,6 +3,12 @@
 > **Also here: the taskbar unread count (§8)** — a red number on Agentmaster's taskbar button counting the
 > unread sessions across every window (an `ITaskbarList3` overlay icon). In release 0.6.8.13 since 2026-09-27.
 >
+> **And the CARD NOTIFICATION (§11, 2026-11-27, NOT BUILT)** — the notification is the session's side panel card: Agentmaster's
+> own window on the main screen with the live animated status icon, an AI summary of the turn, the prompt, the reply, the queue;
+> a right click opens the tab's menu; the Windows notification goes silently into the notification center. The other style puts
+> the card's animated icon beside the title of Windows' own notification. §11.1 records what Windows' notification can and cannot
+> do, measured on Windows 11 25H2.
+>
 > **And the unread FRAME on a window's taskbar preview (§9)** — when you hover Agentmaster's taskbar button, each
 > window that holds an unread tab shows its preview inside a frame in the flash-ring color (red by default); the
 > frame goes away when every tab of that window is read. Also in Alt+Tab. Written 2026-10-06, NOT BUILT yet.
@@ -605,6 +611,157 @@ to the give-up toast and to every completion toast that lands in Error (`_FireAg
 no-op, logged `[notify-throttle] <sid8> give-up toast not shown: a toast of the same error type (http 529) showed within the
 last 5 min` or `[notify-throttle] <sid8> running -> error not shown: …`. Toasts of other states are never throttled. Tests:
 `TestErrorToastThrottle` (`tests_rewind.cpp`).
+
+## 11. The card notification: the side panel card as the notification (2026-11-27, NOT BUILT)
+
+**The request (2026-11-27):** "Can the title in windows notifications have on their left the status indicator AS IS from the
+sidemenu cards, and same coloring and effect and everything? also blinking and status below is colored like gold for
+'waiting-for-you'". Then, over four rounds of design questions with real screenshots: "Lets compare and consider if we can just
+make the entire card the notification (but we can configure back to the one we are using now)", "suggest features inside the
+card and not outside it. it should fill window's notification", "Clicking on a notifications brings it back to the screen like
+new notification. Right click should be exactly like on a tab", and "an agent like the one that does titles but for
+notifications that will produce these summaries that fit nicely into a notification for fast context".
+
+### 11.1 What Windows' notification can and cannot do (measured on a Windows 11 25H2 test desktop)
+
+Every row was tried on a disposable Windows 11 25H2 (26200) desktop of the claude-fleet, dark mode, 100% scaling, with a
+PowerShell sender (its header reads "Windows PowerShell"; Agentmaster's reads its package's DisplayName, **Agentmaster** or
+**Agentmaster Dev**).
+
+| Question | Answer |
+|---|---|
+| A picture left of the title | Yes: `<image placement="appLogoOverride">`, a square Windows draws at **60 px** in the banner and **48 px** in the notification center (100%); the title's capital letters sit at 11-24% of its height. |
+| Does an animated GIF play there? | **Yes**: a two-color GIF and the full icon (ring, glow, sparks, draft dots) animated in the banner; the GIF written by `StatusIconPicture.cpp` itself was shown and animated too. |
+| Color one word of the text | **No.** No text color exists in the toast schema. A picture of the line is the only way (tried: it works, at the bottom only). |
+| Where a body picture goes | An inline picture is drawn **under every text line**, full width (332 px at 100%), scaled to fit; the "hero" picture is drawn at the **top, edge to edge**, in a fixed ~2:1 box (362 x 178) that scales and crops anything else. |
+| No text at all | **No.** No text element, a blank one, only an attribution line or only an adaptive picture group: Windows writes "&lt;app&gt; / New notification" itself. An invisible character (U+200B) leaves an empty line's gap instead. |
+| Remove the header row (icon, name, ··· and ✕) | **No**: "the attribution area is configured by the shell and can't be overridden" (Microsoft's toast content docs). |
+| Custom right-click menu | No: Windows' own menu (turn off notifications, settings). |
+| Update the picture after it pops up | No: only data-bound text and progress values update. |
+| Do not disturb, readable by an app | **Yes, on Windows 11**: `ToastNotificationManager::GetDefault().NotificationMode()` read `Unrestricted` with Do not disturb off and `PriorityOnly` with it on (Windows 10: E_NOINTERFACE). `SHQueryUserNotificationState` did NOT see Do not disturb (it read "accepts" with it on); it reports full-screen apps, presentations and quiet time. |
+| Automatic Do not disturb on a fresh desktop | The banners were held until the four automatic rules (duplicating the display, a game, a full-screen app, the first hour after a feature update) were unticked. |
+
+The research (2026-11-27): no supported way exists to put an app's own UI inside a Windows notification. The pattern apps use
+for "our own design, still Windows notifications" is an own pop-up window plus the Windows notification posted with
+`SuppressPopup = true` (silently into the notification center): OneTaskBar does it (up to three cards, no focus taken, the
+timeout paused on hover, the entry kept in history); Teams classic offered "built-in" banners or Windows ones (Microsoft later
+defaulted to Windows' for Focus Assist and the notification center); Telegram Desktop draws its own and reads Focus through an
+undocumented interface (`IQuietHoursSettings`, tdesktop PR 31443).
+
+### 11.2 The user's picks
+
+- The icon **as on the card** (not scaled up), every motion.
+- The whole card **is** the notification: **Agentmaster's own card window** (the comparison against a card picture inside
+  Windows' notification showed Windows' header row and a mandatory text line outside the card), with a setting back to the
+  Windows style.
+- On screen: the **main screen** ("like Windows, where Windows"), **up to three**, the same time on screen as Windows'.
+- A click on the silent notification in the notification center **brings the card back** like a new notification.
+- A right click on the card opens **exactly the tab's menu**.
+- **Remove it when read**: once the session is read, its notification leaves the notification center.
+- Inside the card: the title band, the animated icon and the state in its color (always), plus the prompt, Claude's reply,
+  what it waits on or what failed, how long the turn ran, the folder and branch, the model and effort, the queue — and an
+  **AI summary** written by **Haiku 5.5**, which the notification **waits for** (at most 20 s).
+
+### 11.3 The two styles and the route
+
+`AppSettings::notificationStyle` (`NotificationCard.h`, pure, harness-tested):
+
+| Style | What shows | Where the history is |
+|---|---|---|
+| `card` (default) | Agentmaster's card window, bottom-right of the main screen | the Windows notification, posted **silently** (`SuppressPopup`), launch `card:<id>` |
+| `windows` | Windows' own notification with its banner, the animated status icon beside the title (appLogoOverride), line 3 = the summary, else the prompt | the same notification |
+
+`DecideNotificationRoute`: the card shows only while Windows notifies freely (`NotificationMode` Unrestricted, or unreadable on
+Windows 10) AND the shell accepts (no full-screen app, presentation or quiet time). Otherwise the Windows notification is posted
+**with** its banner: Windows holds it, shows it to a priority app, or queues it for after the full-screen app — so a card never
+breaks through Do not disturb, and Agentmaster never needs the priority list.
+
+**The animated icon picture** (`StatusIconAnimation.h` the timeline, `StatusIconPicture.{h,cpp}` the drawing): Direct2D draws
+the card icon's frames (the twin's geometry, `AgentStatusGlyph.cpp`) into WIC bitmaps, WIC's GIF encoder writes them — 168
+frames of 50 ms in an 8.4 s loop that holds every motion a whole number of times (the ring's 1200 ms and the glow's 2800 ms
+exactly, the sparks' 1150 ms as 1200, the dots' 1000 ms as 1050), a loop-forever extension, the background transparent and
+the anti-aliased edges blended over Windows' dark banner (#1C1C1C; a GIF has one bit of transparency). The square is drawn at
+60 DIP for the main screen's scale. One file per look, cached: packaged in the package's `LocalState\notify-icons`, named
+`ms-appdata:///local/notify-icons/…` (Microsoft documents file:/// for unpackaged apps only), else the profile's
+`notify-icons`; pictures older than a week are pruned once per process. With Windows' "Animation effects" off: one still frame.
+
+### 11.4 The AI summary
+
+`NotificationSummary.h` (pure) + `NotificationSummarizer.{h,cpp}`: the session's newest turn at Compact (`TranscriptTurns`,
+`lastTurnOnly`: the user's message, each tool call as a line with Claude's reason, the final reply; head and tail kept within
+16,000 characters) goes to a hidden `claude -p` with AI titles' clean recipe (stream-json on standard input, no tools, no MCP,
+no settings sources, no session file, effort low, `AM_HARNESS=notify-summary`), system prompt
+`<profile>\notify-summary\system.txt`: at most two sentences, 200 characters, what was done then what it needs now, in the
+language of the user's messages, nothing invented. The answer is cleaned (`CleanNotifySummary`: labels, quotes, Markdown,
+one line, ≤ 220 characters). At most three calls run at once (a fourth notification goes out without one). The notification
+waits at most `kNotifySummaryWaitMs` (20 s); the call itself is ended at 18 s. Settings: `notifySummary` (on),
+`notifySummaryModel` (Haiku 5.5). Codex sessions get none.
+
+### 11.5 The card window
+
+`AgentNotificationCards.{h,cpp}`: a top-level popup window per card (a tool window: no taskbar button, no Alt+Tab; topmost;
+shown with `SWP_NOACTIVATE`, so the user's typing never moves; Windows 11 rounded corners, a dark frame, a drop shadow) hosting
+a `DesktopWindowXamlSource` — a XAML island of its own on the UI thread every window shares, so the card is built from the side
+panel's pieces and its `AgentStatusGlyph` animates on the same compositor. At most three windows are ever made; they are kept
+hidden between cards and reused. One host per UI thread, never destroyed.
+
+- **Content** (364 DIP wide, Windows' banner width; the side panel card's body #333333): the band (the session's color, the
+  title in its ink, the note mark, up to five tag ribbons, the pushpin, ✕); the state row (the live icon at 1.25×, the state in
+  its color, the codex pill, "· after 3m12s", the model · effort on the right); the folder / branch line; the AI summary;
+  "YOU" the prompt; "CLAUDE" the reply, "WAITS ON" (needs approval) or "FAILED" (the error); the queue line.
+- **Placement** (`LayoutNotificationCards`): right-aligned in the main screen's work area, 12 DIP in, the newest at the
+  bottom, 8 DIP apart; re-placed on a DPI, display or work-area change.
+- **Time** (`NotificationCardClock`): 25 s (Windows' "long", what the toast has used since §4), standing still while the
+  pointer rests on the card or the tab's menu is open on it. A fourth card waits in line until one leaves; a second card of
+  the same session replaces the first and becomes the newest.
+- **Gestures**: a click closes the card and jumps to the tab (`_FocusClaudeSessionTab`, else the activate fan-out); ✕ closes
+  the card only; a right click shows the tab's own MenuFlyout on the card (`_ShowTabMenuOnNotificationCard`: its `XamlRoot`
+  moved to the card's island, `ShouldConstrainToRootBounds(false)` because the menu is taller than the card, both put back
+  when it closes); Alt+F4 on an activated card closes it.
+- **Sound**: `PlaySoundW("Notification.Default", SND_ALIAS | SND_ASYNC | SND_NODEFAULT)` when `notifySound` (the silent post
+  plays none). **Narrator**: the card raises a UIA notification with its accessible text when it appears.
+- AutomationIds: `am.notify.card.<id8>`, `am.notify.close.<id8>`.
+
+### 11.6 The flow (TerminalPage.AgentObserver.cpp)
+
+```
+_EvaluateAgentNotification (the Running -> X edge, unchanged gates) -> _FireAgentCompletionToast (unchanged gates, the [notify] line)
+  └─ _ComposeAgentNotification: the facts under a new token in _agentNotifyPending; the summary request; the picture's look
+       └─ _AwaitAgentNotificationAsync (fire_and_forget, the page held WEAKLY): the picture drawn on a pool thread while the
+          summary is written; wait ≤ 20 s; back on the UI thread
+            └─ _DeliverAgentNotification: still the newest, live, hosted here, not running again? -> the route:
+                 card: AgentNotificationCards::Show + the sound + _ShowAgentSessionToast(silent, SuppressPopup, "card:<id>", the picture)
+                 windows: _ShowAgentSessionToast(banner, the session id, the picture; line 3 = the summary, else the prompt)
+```
+
+- **Read = removed** (`_ForgetAgentNotification`): the ring stops (`_StopAgentFlash`, `_ClearSessionUnread`), the tab is
+  visited (`_VisitTabClearFlash`, also for Done / Error, which never ring), or its window is activated on it
+  (`_OnAgentWindowActivated`) → a waiting notification is dropped, the card closes, the entry leaves the notification center
+  (`ToastNotificationManager::History().Remove(<id8>, "agentmaster")`, only for sessions in `_agentNotifyPosted`). A new
+  Running edge drops a waiting one and closes the card; a closed session's goes everywhere.
+- **The silent notification's click**: the COM activator parses `card:<id>` (`ParseToastLaunch`) and asks the windows
+  (`RequestSessionActionInWindows(id, "notify-card")`); the hosting window shows its last card again with a fresh clock
+  (`_ShowAgentNotificationCardAgain`; none kept → one built from the registry, no summary). A bare id still jumps, as every
+  older notification.
+
+**Logs** (hooks.log): `[notify]` (the decision, as before), `[notify-summary] <id8> written (…)` / `none: <why>`,
+`[notify-route] <id8> card + a silent Windows notification | Windows' own notification (style …, Windows …; a summary | no
+summary, the animated icon | no picture)`, `[notify-drop] <id8> …` (read, replaced or no longer due while it waited),
+`[nav] notify-card click|menu …`, `[nav] notify-click <id8> (silent notification -> the card again)`.
+
+### 11.7 Verification
+
+- **Done:** `TestNotifyCard` (tests_notify_card.cpp, 124 checks): the style word, the route matrix, the payload, the stack, the
+  clock, the card's words, the three settings, the summary's model / cut / prompt / cleaning, the picture's timeline (no seam),
+  and real GIFs drawn and decoded back with WIC (168 frames, 5-hundredth delays, the loop extension, the dot's color, a
+  transparent corner, the cache and its prune). The GIF `StatusIconPicture.cpp` writes was shown in a real Windows 11
+  notification and animated. Every changed unit passed a syntax-only compile with the last Release build's command lines
+  (`/W3 /WX`). The isolated full harness: 16,605 checks, only the 3 known TaskbarBadge failures.
+- **Owed (NOT BUILT; a purge build — SessionModels.h's AppSettings, TerminalPage.h and AgentManagerContent.h changed):** the
+  card window on a real desktop (placement, the live icon, the 25 s and the hover pause, three at once, the line, ✕, the click,
+  the tab's menu on the card and back on the tab), the silent notification in the notification center and its click bringing
+  the card back, the route under Do not disturb and a full-screen app, the sound, the summary's text and its wait, the
+  removal on read, Narrator's announcement, the Windows style's picture through `ms-appdata:///local/`, a 150% main screen.
 
 ## Follow-ups (non-blocking)
 
