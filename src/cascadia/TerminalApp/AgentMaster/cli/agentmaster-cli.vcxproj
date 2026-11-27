@@ -93,6 +93,13 @@
     <ClCompile Include="..\FleetDb.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <!-- CLI.md section 5: show's "last" and "turn" flags print turns through the app's own transcript renderer (the text of
+         Copy > Transcript, TranscriptTurns.h's TurnsSelection) - plain C++ + Win32 like the units above, and it calls only
+         into units this project already compiles (ClaudeSpawn's LogSwallowedException, ProcessInspect's readers). An XML
+         comment cannot hold two hyphens in a row, hence the flags' names without them. -->
+    <ClCompile Include="..\TranscriptTurns.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
   </ItemGroup>
 
   <Import Project="$(OpenConsoleDir)src\common.build.post.props" />

@@ -11,7 +11,10 @@
 // responder, so it works whether or not the app is running — the Fleet Observer's pull model
 // (OBSERVER.md), run one-shot from a separate process.
 //
-// Verbs: show <ref> | list | sessions | tabs | windows | external   (+ --self / --json).
+// Verbs: show <ref> | list | sessions | tabs | windows | external   (+ --self / --json), and the session database's
+// search | sql | sessdb (SESSIONS_DB.md §8.3). `show` also prints a session's newest turns or one turn by its number
+// (--last [N] / --turn K, rendered by the app's own TranscriptTurns — the text of Copy ▸ Transcript) and can wait for a
+// status event first (--wait [SECONDS]: the turn ended, the session needs the user, or no claude runs it; CliShowTurns.h).
 // Control (restore/archive) is P2 — it rides the WM_COPYDATA handoff, not this reader.
 //
 // Build: standalone via cli/_compile.bat (the tests/ harness pattern). Packaged: a console
@@ -37,6 +40,7 @@
 
 #include "../Activity.h"
 #include "../ClaudeSpawn.h"
+#include "../CliShowTurns.h" // `show --last [N] | --turn K | --wait`: the counts, the wait's verdicts and exit codes (pure)
 #include "../Json.h"
 #include "../Persistence.h"
 #include "../InstallHandoff.h" // the all-users copy's CLI hands every call to the user's own install (wmain's first step)
@@ -47,6 +51,7 @@
 #include "../SessionModels.h"
 #include "../SessionScanner.h"
 #include "../TranscriptStore.h"
+#include "../TranscriptTurns.h" // `show --last / --turn`: the app's transcript renderer, with its turn selection (TurnsSelection)
 
 using namespace Agentmaster;
 namespace json = Agentmaster::json;
@@ -424,23 +429,20 @@ namespace
         return ResolveSessionId(fx.cwd, fx.startUnixMs);
     }
 
-    Fleet GatherFleet()
+    // The live-claude census: every claude.exe that is a user's session (not a subagent, not the Claude desktop app, not a
+    // harness child), bound to its CURRENT conversation (ResolveLiveId) with its heartbeat status and its conversation's
+    // timing. GatherFleet's survey, and `show --wait`'s fallback when a session's claude has no heartbeat row of its own
+    // (WatchSession). COST: one Toolhelp snapshot plus a PEB read of every claude (tens of ms with ~80 claudes) — never in a
+    // tight loop.
+    //   presence — the heartbeat rows (ReadSessionPresence), read by the caller so GatherFleet keeps them in the Fleet.
+    // Returns the claudes in snapshot order. Throws std::bad_alloc only (every OS read degrades to "unknown").
+    std::vector<LiveClaude> SurveyLiveClaudes(const std::vector<SessionPresenceRow>& presence)
     {
-        Fleet f;
-        f.nowMs = NowUnixMs();
-        f.sessions = LoadSessions();
-        f.windows = LoadWindowRecords();
-        f.presence = ReadSessionPresence();
-
-        for (size_t i = 0; i < f.sessions.size(); ++i)
-        {
-            f.sessionById[f.sessions[i].id] = i;
-        }
-
+        std::vector<LiveClaude> live;
         std::unordered_map<uint32_t, const SessionPresenceRow*> presByPid;
-        for (const auto& p : f.presence)
+        for (const auto& p : presence)
         {
-            presByPid[p.pid] = &p; // f.presence is stable after load (not reallocated below)
+            presByPid[p.pid] = &p; // `presence` is the caller's, stable for this call (not reallocated here)
         }
 
         const auto snap = SnapshotProcesses();
@@ -505,8 +507,25 @@ namespace
                     lc.lastActivityMs = mtimeLast;
                 }
             }
-            f.live.push_back(std::move(lc));
+            live.push_back(std::move(lc));
         }
+        return live;
+    }
+
+    Fleet GatherFleet()
+    {
+        Fleet f;
+        f.nowMs = NowUnixMs();
+        f.sessions = LoadSessions();
+        f.windows = LoadWindowRecords();
+        f.presence = ReadSessionPresence();
+
+        for (size_t i = 0; i < f.sessions.size(); ++i)
+        {
+            f.sessionById[f.sessions[i].id] = i;
+        }
+
+        f.live = SurveyLiveClaudes(f.presence);
         for (size_t i = 0; i < f.live.size(); ++i)
         {
             if (!f.live[i].sessionId.empty())
@@ -1232,6 +1251,21 @@ namespace
         std::wstring stateFilter;
         std::wstring dirFilter;
         std::wstring windowFilter;
+        // ---- `show`'s turns (CLI.md §5; CliShowTurns.h) — every one refused on another verb (wmain) ----
+        int lastTurns{ 0 }; // --last [N] / --last-turn: the newest N entries (TurnsSelection::lastTurns); 0 = not asked
+        int turnNumber{ 0 }; // --turn K: only "Turn K" (TurnsSelection::turnNumber); 0 = not asked
+        TurnsLevel level{ TurnsLevel::Default }; // --minimal / --compact / --full / --max; Default = the steps view, the renderer's own default
+        bool levelGiven{ false }; // a level flag was typed (two are a usage error, like transcript_turns.py's)
+        bool noAgents{ false }; // --no-agents: the turns without each spawned agent's entry (TurnsOptions::agents off)
+        bool utc{ false }; // --utc: the turns' times in UTC instead of this machine's local time
+        bool wait{ false }; // --wait [SECONDS]: poll until a status event first (CliShowTurns::DecideWait)
+        int waitSeconds{ CliShowTurns::kDefaultWaitSeconds }; // the wait's limit; 0 = none
+
+        // Whether `show` prints rendered turns (--last or --turn was given).
+        bool TurnsAsked() const noexcept
+        {
+            return lastTurns > 0 || turnNumber > 0;
+        }
     };
 
     int EmitJson(const json::Value& v)
@@ -1463,6 +1497,301 @@ namespace
         return 0;
     }
 
+    // ===== show --last [N] | --turn K | --wait [SECONDS] (CLI.md §5; CliShowTurns.h) ========
+    // The turns are the app's own render (TranscriptTurns: the text of Copy ▸ Transcript at the asked level, each turn with its
+    // number in the WHOLE conversation), cut to the asked turns by TurnsSelection. The wait polls the one session it shows,
+    // never the fleet: its claude's liveness and heartbeat file, its transcript's tail, and — for --turn — a cheap re-count
+    // of its turns only when the transcript changed.
+
+    // What `show` prints for --last / --turn.
+    struct ShownTurns
+    {
+        bool rendered{ false }; // the transcript was read and rendered (false: none yet, or unreadable)
+        bool found{ false }; // the asked turns exist: --turn K within the conversation, --last with any entry at all
+        std::wstring markdown; // the printed turns, as the renderer wrote them ("" when nothing was rendered)
+        TurnsRenderFacts facts; // the conversation's turn count and the entries printed
+    };
+
+    // Renders the turns `a` asks for (--last N or --turn K, at its level, with or without agents, local time or UTC).
+    //   transcriptPath — the session's .jsonl; "" (no transcript yet: a session that was never prompted) renders nothing.
+    //   a              — the parsed flags; TurnsAsked() must be true.
+    // Returns what was rendered and found; nothing rendered when the transcript is missing or unreadable (the renderer logs a
+    // fault other than an unreadable file to the profile's hooks.log, Rule #18). Throws std::bad_alloc only.
+    ShownTurns RenderAskedTurns(const std::wstring& transcriptPath, const Args& a)
+    {
+        ShownTurns out;
+        if (transcriptPath.empty())
+        {
+            return out;
+        }
+        TurnsOptions opts = TurnsOptionsForLevel(a.level);
+        if (a.noAgents)
+        {
+            opts.agents = false; // the lead's own work only: an agent's entry can outweigh the turn that spawned it
+        }
+        TurnsSelection select;
+        select.turnNumber = a.turnNumber;
+        select.lastTurns = a.turnNumber > 0 ? 0 : a.lastTurns; // wmain refuses both at once; turnNumber would win anyway
+        if (auto text = RenderTranscriptTurnsFileSelected(std::filesystem::path{ transcriptPath }, opts, select, a.utc, &out.facts))
+        {
+            out.rendered = true;
+            out.markdown = std::move(*text);
+        }
+        // --turn K exists when the conversation reaches it; --last finds something whenever the conversation has any entry
+        // ("Work before the first prompt" included: a transcript that opens mid-turn has no Turn 1 yet, but has work to show).
+        out.found = out.rendered && (a.turnNumber > 0 ? out.facts.turnCount >= a.turnNumber : !out.facts.shownTurns.empty());
+        return out;
+    }
+
+    // The `turns` member of `show --json`: what was asked, what the conversation holds, and the Markdown.
+    //   t — RenderAskedTurns' answer; a — the flags that asked.
+    // Returns the object. Throws std::bad_alloc only.
+    json::Value JTurns(const ShownTurns& t, const Args& a)
+    {
+        auto o = json::Value::MkObj();
+        o.Set(L"selection", json::Value::MkStr(a.turnNumber > 0 ? L"turn" : L"last"));
+        if (a.turnNumber > 0)
+        {
+            o.Set(L"turn", json::Value::MkNum(a.turnNumber));
+        }
+        else
+        {
+            o.Set(L"last", json::Value::MkNum(a.lastTurns));
+        }
+        o.Set(L"level", json::Value::MkStr(TurnsLevelName(a.level)));
+        o.Set(L"agents", json::Value::MkBool(!a.noAgents));
+        o.Set(L"utc", json::Value::MkBool(a.utc));
+        o.Set(L"rendered", json::Value::MkBool(t.rendered));
+        o.Set(L"found", json::Value::MkBool(t.found));
+        o.Set(L"turnCount", json::Value::MkNum(t.facts.turnCount));
+        o.Set(L"prePromptWork", json::Value::MkBool(t.facts.prePromptWork));
+        auto shown = json::Value::MkArr();
+        for (const int number : t.facts.shownTurns)
+        {
+            shown.Push(json::Value::MkNum(number)); // 0 = the work before the first prompt
+        }
+        o.Set(L"shown", std::move(shown));
+        // Only what was asked: a --turn K that is not there prints no turn, so no notes or legend a caller could mistake for it.
+        o.Set(L"markdown", json::Value::MkStr(t.found ? t.markdown : std::wstring{}));
+        return o;
+    }
+
+    // The one session `show --wait` watches between polls.
+    struct SessionWatch
+    {
+        std::wstring id; // the conversation
+        uint32_t pid{}; // the claude that runs it; 0 = none known
+        int64_t pidStartMs{}; // that claude's creation time, the pid-reuse guard; 0 = unknown
+        std::wstring presence; // its heartbeat status (busy / idle / waiting / shell); "" = no heartbeat row of its own
+        std::wstring transcriptPath; // "" until the conversation has a transcript (a session never prompted)
+        ULONGLONG lastSurveyTick{}; // when the census (SurveyLiveClaudes) last ran; 0 = never
+        ULONGLONG lastPathTick{}; // when a missing transcript was last looked for; 0 = never
+    };
+
+    // One poll of a watched session: is a claude running it, and what does that claude's heartbeat say? Cheapest first:
+    //   1. the claude already known — alive, the SAME process (a reused pid has another creation time), still on this
+    //      conversation (a /clear or an in-session /resume moves a claude to another id);
+    //   2. claude's own heartbeat rows (FindLiveClaudeOnConversation: one small file per live claude) — a claude that started
+    //      since: a Restart, the automatic restart, a resume, a dormant tab that was shown;
+    //   3. the whole census (SurveyLiveClaudes), at most every 10 s — a claude with no heartbeat row (still starting, or one
+    //      bound only by its command line), which steps 1-2 cannot see.
+    // A missing transcript path is looked up again at most every 5 s (a session's first prompt creates it).
+    //   w — the watch; updated in place.
+    // Returns true while a claude runs the conversation (DeriveState's `alive`). Throws std::bad_alloc only (every OS read
+    // degrades to "no claude").
+    bool RefreshSessionWatch(SessionWatch& w)
+    {
+        constexpr ULONGLONG kSurveyEveryMs = 10000;
+        constexpr ULONGLONG kPathEveryMs = 5000;
+        const ULONGLONG now = ::GetTickCount64();
+        if (w.transcriptPath.empty() && (w.lastPathTick == 0 || now - w.lastPathTick >= kPathEveryMs))
+        {
+            w.lastPathTick = now;
+            w.transcriptPath = ResolveClaudeTranscriptPath(w.id); // a glob over every project folder: never every poll
+        }
+
+        if (w.pid != 0)
+        {
+            // -1 = gone; 0 = alive but its creation time is unreadable (then the pid is trusted, as the census trusts it).
+            const int64_t start = ProcessAlive(w.pid) ? ProcessStartUnixMs(w.pid) : -1;
+            const bool sameProcess = start == 0 || (start > 0 && (w.pidStartMs == 0 || start == w.pidStartMs));
+            if (sameProcess)
+            {
+                SessionPresenceRow row;
+                if (ReadSessionPresenceForPid(w.pid, row) && PresenceRowMatchesProcess(row, w.pidStartMs))
+                {
+                    if (IEquals(row.sessionId, w.id))
+                    {
+                        w.presence = row.status;
+                        return true;
+                    }
+                    // The claude now runs ANOTHER conversation (/clear, /resume): it no longer runs this one. Fall through.
+                }
+                else
+                {
+                    // It lives but has no heartbeat row of its own (still starting, or too old to write one): the transcript
+                    // tail alone says what it does (DeriveState with no presence).
+                    w.presence.clear();
+                    return true;
+                }
+            }
+            w.pid = 0;
+            w.pidStartMs = 0;
+            w.presence.clear();
+        }
+
+        if (const auto holder = FindLiveClaudeOnConversation(w.id))
+        {
+            w.pid = holder->pid;
+            w.pidStartMs = holder->startUnixMs;
+            SessionPresenceRow row;
+            w.presence = (ReadSessionPresenceForPid(w.pid, row) && PresenceRowMatchesProcess(row, w.pidStartMs)) ? row.status : std::wstring{};
+            return true;
+        }
+
+        if (w.lastSurveyTick == 0 || now - w.lastSurveyTick >= kSurveyEveryMs)
+        {
+            w.lastSurveyTick = now;
+            for (const LiveClaude& lc : SurveyLiveClaudes(ReadSessionPresence()))
+            {
+                if (IEquals(lc.sessionId, w.id))
+                {
+                    w.pid = lc.pid;
+                    w.pidStartMs = lc.facts.startUnixMs;
+                    w.presence = lc.presence;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // `show --turn K --wait`'s count of the conversation's turns between polls. A render walks the chain and parses every
+    // turn (about a second for a long chain), so it runs only when the transcript CHANGED — and while the session runs, at
+    // most every 10 s (a busy claude writes every second; the count matters there only for "a later turn exists").
+    struct TurnsProbe
+    {
+        bool ran{ false }; // a count was taken at least once
+        int64_t size{ -1 }; // the transcript's size at the last count
+        int64_t writeTime{ 0 }; // its last-write time then (FILETIME ticks)
+        ULONGLONG tick{ 0 }; // when the last count ran
+        TurnsRenderFacts facts; // the last count (turnCount 0 until one succeeds)
+    };
+
+    // Counts the conversation's turns again when the transcript changed (see TurnsProbe).
+    //   p              — the probe; updated in place.
+    //   transcriptPath — the session's .jsonl ("" = none yet: nothing to count).
+    //   turnNumber     — the K asked for: the render prints only that turn, the count covers them all.
+    //   running        — the session runs now (DeriveState): counts are then spaced 10 s apart.
+    // A count that fails (the file locked mid-write, a render fault) keeps the previous facts and is tried again at the next
+    // poll — its file stamp is not recorded, so a turn's FINAL write is never skipped. Throws std::bad_alloc only.
+    void RefreshTurnsProbe(TurnsProbe& p, const std::wstring& transcriptPath, int turnNumber, bool running)
+    {
+        constexpr ULONGLONG kRunningProbeEveryMs = 10000;
+        if (transcriptPath.empty())
+        {
+            return;
+        }
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!::GetFileAttributesExW(transcriptPath.c_str(), GetFileExInfoStandard, &data))
+        {
+            return; // gone or unreadable this instant: keep the last count, look again next poll
+        }
+        const int64_t size = (static_cast<int64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        const int64_t written = (static_cast<int64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+        if (p.ran && size == p.size && written == p.writeTime)
+        {
+            return; // unchanged since the last count
+        }
+        const ULONGLONG now = ::GetTickCount64();
+        if (p.ran && running && now - p.tick < kRunningProbeEveryMs)
+        {
+            return;
+        }
+        TurnsOptions counting = TurnsOptionsForLevel(TurnsLevel::Minimal);
+        counting.agents = false; // an agent adds an entry to its turn, never a turn: counting needs none of their transcripts
+        TurnsSelection select;
+        select.turnNumber = turnNumber; // print one turn at most; the facts count every turn anyway
+        TurnsRenderFacts facts;
+        p.tick = now;
+        if (RenderTranscriptTurnsFileSelected(std::filesystem::path{ transcriptPath }, counting, select, /*utc*/ false, &facts))
+        {
+            p.facts = std::move(facts);
+            p.ran = true;
+            p.size = size;
+            p.writeTime = written;
+        }
+    }
+
+    // How a `show --wait` ended.
+    struct WaitResult
+    {
+        CliShowTurns::WaitOutcome outcome{ CliShowTurns::WaitOutcome::TimedOut }; // why it ended; its exit code is ExitCodeFor(outcome)
+        ULONGLONG waitedMs{}; // from the first poll to the verdict
+        std::wstring lastState; // the derived state at the verdict
+    };
+
+    // Polls the session `show` resolved, once a second, until CliShowTurns::DecideWait ends the wait or `a.waitSeconds` pass.
+    // One stderr line says what it waits for, the first time it has to wait (a wait the first poll already ends prints none).
+    //   f              — the fleet `show` resolved against: the claude it saw is the watch's start.
+    //   s              — the session (managed, or synthesized from a live claude).
+    //   transcriptPath — its transcript ("" = none yet; looked for again while waiting).
+    //   a              — the flags (turnNumber, waitSeconds).
+    // Returns the outcome; the caller prints the session as it is THEN (a fresh GatherFleet). Throws std::bad_alloc only.
+    // ⚠ Never with --self (wmain refuses it): this session's own turn runs until the command returns, so the wait could only
+    // time out.
+    WaitResult WaitForStatusEvent(const Fleet& f, const SessionInfo& s, const std::wstring& transcriptPath, const Args& a)
+    {
+        constexpr ULONGLONG kPollMs = 1000;
+        SessionWatch w;
+        w.id = s.id;
+        w.transcriptPath = transcriptPath;
+        if (const auto it = f.liveById.find(s.id); it != f.liveById.end())
+        {
+            const LiveClaude& lc = f.live[it->second];
+            w.pid = lc.pid;
+            w.pidStartMs = lc.facts.startUnixMs;
+            w.presence = lc.presence;
+        }
+        TurnsProbe probe;
+        const ULONGLONG started = ::GetTickCount64();
+        const ULONGLONG limitMs = a.waitSeconds > 0 ? static_cast<ULONGLONG>(a.waitSeconds) * 1000ULL : 0; // 0 = no limit
+        bool announced = false;
+        for (;;)
+        {
+            const bool alive = RefreshSessionWatch(w);
+            const DerivedState ds = DeriveState(w.transcriptPath, w.presence, alive, nullptr);
+            bool turnExists = false;
+            bool laterTurnExists = false;
+            if (a.turnNumber > 0)
+            {
+                RefreshTurnsProbe(probe, w.transcriptPath, a.turnNumber, ds.state == L"Running");
+                turnExists = probe.facts.turnCount >= a.turnNumber;
+                laterTurnExists = probe.facts.turnCount > a.turnNumber;
+            }
+            const CliShowTurns::WaitVerdict verdict = CliShowTurns::DecideWait(ds.state, a.turnNumber > 0, turnExists, laterTurnExists);
+            const ULONGLONG waited = ::GetTickCount64() - started;
+            if (verdict.done)
+            {
+                return { verdict.outcome, waited, ds.state };
+            }
+            if (limitMs != 0 && waited >= limitMs)
+            {
+                return { CliShowTurns::WaitOutcome::TimedOut, waited, ds.state };
+            }
+            if (!announced)
+            {
+                const std::wstring limit = limitMs == 0 ? std::wstring{ L"with no time limit" } : L"up to " + std::to_wstring(a.waitSeconds) + L" s";
+                const std::wstring what = a.turnNumber > 0 ? L"turn " + std::to_wstring(a.turnNumber) + L" of '" + s.title + L"' to end" :
+                                                             L"'" + s.title + L"' to stop running";
+                Err(L"show: waiting " + limit + L" for " + what + L" (now " + ds.state + L")");
+                announced = true;
+            }
+            const ULONGLONG left = limitMs == 0 ? kPollMs : std::min<ULONGLONG>(kPollMs, limitMs - waited);
+            ::Sleep(static_cast<DWORD>(left));
+        }
+    }
+
     int CmdShow(const Fleet& f, const Args& a)
     {
         std::wstring ref = a.ref;
@@ -1498,11 +1827,12 @@ namespace
         std::vector<std::wstring> candidates;
         const int idx = ResolveSessionRef(f, ref, candidates);
 
-        json::Value js;
+        // The session to show, kept BY VALUE: `--wait` shows it again from a fresh fleet once the wait ends.
+        SessionInfo session;
         bool have = false;
         if (idx >= 0)
         {
-            js = JSession(f, f.sessions[idx], true, a.tail);
+            session = f.sessions[idx];
             have = true;
         }
         else if (candidates.empty())
@@ -1512,14 +1842,12 @@ namespace
             // a record and reuse the rich JSession (the queue is simply empty).
             if (const LiveClaude* lc = FindLiveByRef(f, ref))
             {
-                SessionInfo synth;
-                synth.id = lc->sessionId;
-                synth.workingDir = lc->facts.cwd;
-                synth.external = true;
+                session.id = lc->sessionId;
+                session.workingDir = lc->facts.cwd;
+                session.external = true;
                 const auto info = ReadTranscriptInfo(lc->facts.cwd, lc->sessionId, 65536, 1);
-                synth.title = TranscriptDisplayTitle(info);
-                synth.branch = info.gitBranch;
-                js = JSession(f, synth, true, a.tail);
+                session.title = TranscriptDisplayTitle(info);
+                session.branch = info.gitBranch;
                 have = true;
             }
         }
@@ -1540,11 +1868,114 @@ namespace
             return 1;
         }
 
+        // --wait: poll until a status event (the turn ended, the session waits on the user, no claude runs it) or the time
+        // runs out, then show the session as it is THEN — from a fresh fleet, so its state, heartbeat, placement and queue are
+        // current, and from the profile's record as the app saved it meanwhile (a synthesized session keeps its own).
+        std::optional<WaitResult> waited;
+        Fleet after;
+        const Fleet* shownFleet = &f;
+        if (a.wait)
+        {
+            waited = WaitForStatusEvent(f, session, ResolveClaudeTranscriptPath(session.id), a);
+            after = GatherFleet();
+            shownFleet = &after;
+            if (const auto it = after.sessionById.find(session.id); it != after.sessionById.end())
+            {
+                session = after.sessions[it->second];
+            }
+        }
+        const json::Value js = JSession(*shownFleet, session, true, a.tail);
+
+        // --last / --turn: the asked turns, from the transcript the session view resolved.
+        ShownTurns turns;
+        if (a.TurnsAsked())
+        {
+            turns = RenderAskedTurns(js.StrAt(L"transcriptPath"), a);
+        }
+
+        // The exit code (CliShowTurns.h): a wait's outcome when it waited; else 1 when the asked turns are not there (--turn K
+        // beyond the conversation, --last before any entry, no readable transcript); else 0. A script reads WHY from it; the
+        // reason in words goes to stderr, so stdout stays the output alone.
+        const bool turnsMissing = a.TurnsAsked() && !turns.found;
+        const int exitCode = waited ? CliShowTurns::ExitCodeFor(waited->outcome) : (turnsMissing ? CliShowTurns::kExitNotFound : CliShowTurns::kExitOk);
+        const std::wstring title = js.StrAt(L"title");
+        // One stderr line says why, never two: after a wait the wait's own line says it (with the turn's part in it), and the
+        // turns section on stdout says "not there"; without a wait a missing turn gets its own line.
+        if (turnsMissing && !waited)
+        {
+            const std::wstring tpath = js.StrAt(L"transcriptPath");
+            if (!turns.rendered)
+            {
+                Err(tpath.empty() ? L"show: '" + title + L"' has no transcript yet (it was never prompted)" :
+                                    L"show: the transcript of '" + title + L"' could not be read: " + tpath);
+            }
+            else if (a.turnNumber > 0)
+            {
+                Err(L"show: turn " + std::to_wstring(a.turnNumber) + L" does not exist: '" + title + L"' has " +
+                    (turns.facts.turnCount == 0 ? std::wstring{ L"no turn yet" } :
+                                                  std::to_wstring(turns.facts.turnCount) + (turns.facts.turnCount == 1 ? L" turn" : L" turns")));
+            }
+            else
+            {
+                Err(L"show: '" + title + L"' has no turn yet");
+            }
+        }
+        if (waited && waited->outcome != CliShowTurns::WaitOutcome::TurnEnded)
+        {
+            const double seconds = static_cast<double>(waited->waitedMs) / 1000.0;
+            wchar_t took[32];
+            swprintf_s(took, L"%.0f s", seconds);
+            switch (waited->outcome)
+            {
+            case CliShowTurns::WaitOutcome::NeedsYou:
+                Err(L"show: '" + title + L"' waits on you (a question or a permission) after " + took);
+                break;
+            case CliShowTurns::WaitOutcome::NoClaude:
+                Err(L"show: no claude runs '" + title + L"' (closed, a dormant tab, or its claude exited) after " + took);
+                break;
+            default:
+            {
+                // What the time ran out on: the asked turn not started yet, the asked turn still running, or (no turn asked)
+                // the session still running.
+                std::wstring what;
+                if (a.turnNumber > 0)
+                {
+                    const int count = turns.facts.turnCount;
+                    what = turnsMissing ? L": turn " + std::to_wstring(a.turnNumber) + L" has not started (" + std::to_wstring(count) + (count == 1 ? L" turn" : L" turns") + L" so far)" :
+                                          L": turn " + std::to_wstring(a.turnNumber) + L" has not ended";
+                }
+                Err(L"show: timed out after " + std::wstring{ took } + what + L" (now " + waited->lastState + L")");
+                break;
+            }
+            }
+        }
+
         if (a.json)
         {
             auto root = EnvelopeBase();
             root.Set(L"session", js);
-            return EmitJson(root);
+            if (a.TurnsAsked())
+            {
+                root.Set(L"turns", JTurns(turns, a));
+            }
+            if (waited)
+            {
+                auto w = json::Value::MkObj();
+                w.Set(L"seconds", json::Value::MkNum(a.waitSeconds)); // the limit asked; 0 = none
+                w.Set(L"waitedMs", json::Value::MkNum(static_cast<double>(waited->waitedMs)));
+                w.Set(L"outcome", json::Value::MkStr(CliShowTurns::OutcomeName(waited->outcome)));
+                w.Set(L"state", json::Value::MkStr(waited->lastState)); // the derived state at the verdict
+                w.Set(L"exitCode", json::Value::MkNum(exitCode));
+                root.Set(L"wait", std::move(w));
+            }
+            EmitJson(root);
+            return exitCode;
+        }
+        if (turnsMissing && !waited)
+        {
+            // The human view of a turn that is not there: nothing on stdout (a script captures only what exists), the reason on
+            // stderr above, exit 1. After a wait the session view still prints: it says what the wait ended on.
+            return exitCode;
         }
 
         // human detail (rendered from `js`, so it works for managed AND live-synthesized sessions)
@@ -1619,7 +2050,27 @@ namespace
         }
 
         // conversation
-        if (const auto* conv = js.Find(L"conversation"); conv && !conv->arr.empty())
+        if (a.TurnsAsked())
+        {
+            // --last / --turn: the rendered turns REPLACE the text-block tail below (they hold the same messages, whole, per
+            // turn). The heading says what was asked and how many turns the conversation has; the Markdown follows unindented,
+            // exactly as Copy ▸ Transcript writes it, so it can be pasted or cited as it is ("### Turn 31").
+            OutLn(L"");
+            const int count = turns.facts.turnCount;
+            const std::wstring inAll = std::to_wstring(count) + (count == 1 ? L" turn" : L" turns") + L" in the conversation";
+            if (turns.found)
+            {
+                OutLn(L"  " + CliShowTurns::SectionTitle(a.lastTurns, a.turnNumber) + L" · " + inAll + L" · " + TurnsLevelName(a.level) + L" level");
+                OutLn(L"");
+                Out(turns.markdown);
+            }
+            else
+            {
+                // Reached only after a wait (without one, a missing turn returned above): say what is not there yet.
+                OutLn(L"  " + CliShowTurns::SectionTitle(a.lastTurns, a.turnNumber) + L": not there (" + (turns.rendered ? inAll : std::wstring{ L"no readable transcript" }) + L")");
+            }
+        }
+        else if (const auto* conv = js.Find(L"conversation"); conv && !conv->arr.empty())
         {
             OutLn(L"");
             OutLn(L"  CONVERSATION (last " + std::to_wstring(conv->arr.size()) + L" turns)");
@@ -1636,7 +2087,7 @@ namespace
             OutLn(L"  LAST REPLY:");
             OutLn(L"    " + Trunc(js.StrAt(L"lastAssistantReply"), 600));
         }
-        return 0;
+        return exitCode;
     }
 
     // ===== the session database (SESSIONS_DB.md §8.3) =====
@@ -1854,6 +2305,12 @@ namespace
         OutLn(L"");
         OutLn(L"usage: agentmaster <verb> [args] [--json]");
         OutLn(L"  show <ref> [--tail N]   full introspection of one session (id/prefix/title, or --self)");
+        OutLn(L"       --last [N]         + its N newest turns (default 1), rendered like Copy > Transcript (also --last-turn)");
+        OutLn(L"       --turn K           + only Turn K; exit 1 when the conversation has no Turn K");
+        OutLn(L"       --minimal | --compact | --full | --max   the turns' level (default: every call on one line)");
+        OutLn(L"       --no-agents --utc  the turns without agents' entries / with times in UTC");
+        OutLn(L"       --wait [SECONDS]   first wait for a status event: the turn ended (0), the session needs you (4),");
+        OutLn(L"                          no claude runs it (5), or the time ran out (3); default 600 s, 0 = no limit");
         OutLn(L"  list                    fleet overview: windows, tabs, sessions");
         OutLn(L"  sessions [--archived]   managed sessions (default: open only) [--state S] [--dir D]");
         OutLn(L"  tabs [--window W]       every tab across windows");
@@ -1864,6 +2321,7 @@ namespace
         OutLn(L"  sessdb [status|stop|resync|rebuild]  the session database service");
         OutLn(L"");
         OutLn(L"global: --json  --self  --profile <dir>  --instance dev|release  --help (-h -? /?)  --version (-v)");
+        OutLn(L"exit:   0 ok · 1 no match, ambiguous, or no such turn · 2 usage · show --wait: 3 timed out, 4 needs you, 5 no claude");
         OutLn(L"");
         // The rule the launcher and the app apply (CliDispatch.h): this text is what `agentmaster --help` prints now, so
         // it says where every other command line goes, as Windows Terminal's help box did.
@@ -1932,6 +2390,68 @@ int wmain(int argc, wchar_t** argv)
         else if (arg == L"--instance")
         {
             instance = next();
+        }
+        else if (arg == L"--last" || arg == L"--last-turn")
+        {
+            // `show`'s newest turns. The count is OPTIONAL, so only an all-digit token right after `--last` is taken as it
+            // (CliShowTurns::ParsePositiveCount): `--last kvnode` leaves "kvnode" to be the ref. `--last-turn` takes none.
+            a.lastTurns = 1;
+            if (arg == L"--last" && i + 1 < argc)
+            {
+                if (const auto count = CliShowTurns::ParsePositiveCount(argv[i + 1], CliShowTurns::kMaxTurnNumber))
+                {
+                    a.lastTurns = *count;
+                    ++i;
+                }
+            }
+        }
+        else if (arg == L"--turn")
+        {
+            // `show`'s one turn by its number; the number is required (a missing or bad one is a usage error, never a ref).
+            const std::wstring value = next();
+            const auto number = CliShowTurns::ParsePositiveCount(value, CliShowTurns::kMaxTurnNumber);
+            if (!number)
+            {
+                Err(L"--turn needs a turn number, 1 or more (got '" + value + L"')");
+                return CliShowTurns::kExitUsage;
+            }
+            a.turnNumber = *number;
+        }
+        else if (arg == L"--minimal" || arg == L"--compact" || arg == L"--full" || arg == L"--max")
+        {
+            // The level of `show`'s turns: one at a time, as transcript_turns.py's mutually exclusive level flags.
+            if (a.levelGiven)
+            {
+                Err(L"one level at a time: --minimal, --compact, --full or --max");
+                return CliShowTurns::kExitUsage;
+            }
+            a.levelGiven = true;
+            a.level = arg == L"--minimal" ? TurnsLevel::Minimal :
+                      arg == L"--compact" ? TurnsLevel::Compact :
+                      arg == L"--full"    ? TurnsLevel::Full :
+                                            TurnsLevel::Max;
+        }
+        else if (arg == L"--no-agents")
+        {
+            a.noAgents = true;
+        }
+        else if (arg == L"--utc")
+        {
+            a.utc = true;
+        }
+        else if (arg == L"--wait")
+        {
+            // `show --wait [SECONDS]`: the limit is OPTIONAL, read like --last's count (0 = no limit).
+            a.wait = true;
+            a.waitSeconds = CliShowTurns::kDefaultWaitSeconds;
+            if (i + 1 < argc)
+            {
+                if (const auto seconds = CliShowTurns::ParseWaitSeconds(argv[i + 1]))
+                {
+                    a.waitSeconds = *seconds;
+                    ++i;
+                }
+            }
         }
         else if (arg == L"--help" || arg == L"-h" || arg == L"-?" || arg == L"/?")
         {
@@ -2021,6 +2541,33 @@ int wmain(int argc, wchar_t** argv)
     if (positionals.size() > 1)
     {
         a.ref = positionals[1];
+    }
+
+    // `show`'s turn and wait flags belong to `show` alone, and some combinations ask two things at once: refused as usage
+    // errors (exit 2) BEFORE the fleet is gathered, so a mistyped command costs nothing and never waits.
+    {
+        const bool turnShaping = a.levelGiven || a.noAgents || a.utc;
+        if (a.verb != L"show" && (a.TurnsAsked() || turnShaping || a.wait))
+        {
+            Err(L"--last, --turn, --minimal/--compact/--full/--max, --no-agents, --utc and --wait are show's: agentmaster show <ref> --last");
+            return CliShowTurns::kExitUsage;
+        }
+        if (a.lastTurns > 0 && a.turnNumber > 0)
+        {
+            Err(L"--last and --turn pick turns two ways: give one");
+            return CliShowTurns::kExitUsage;
+        }
+        if (turnShaping && !a.TurnsAsked())
+        {
+            Err(L"a level, --no-agents and --utc shape the printed turns: add --last [N] or --turn K");
+            return CliShowTurns::kExitUsage;
+        }
+        if (a.wait && a.self)
+        {
+            // This session's own turn runs until this command returns: a wait on it could only time out.
+            Err(L"--wait with --self would wait for the turn that runs this command: name another session");
+            return CliShowTurns::kExitUsage;
+        }
     }
 
     // The session database's verbs read the database, not the live fleet (SESSIONS_DB.md §8.3).

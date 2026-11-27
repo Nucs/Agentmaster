@@ -17,6 +17,7 @@
 // RenderTranscriptDiff document on a synthetic session). Shared CHECK/fixtures/decls live in m5_tests.h.
 #include "m5_tests.h"
 
+#include "../CliShowTurns.h" // `agentmaster show --last / --turn / --wait`: counts, the wait's verdicts, exit codes (TestCliShowTurns)
 #include "../SummaryConversation.h" // BuildSummaryConversation / CodexSummaryConversation / SummarySeparatorLabel (TestSummaryConversation, TestConversationUpstream)
 #include "../TranscriptLevelGuide.h" // kTranscriptLevelGuide / TranscriptLevelTip (TestTranscriptLevelGuide)
 #include "../TranscriptTurns.h"
@@ -795,6 +796,424 @@ void TestTranscriptTurnsLastTurn()
         const std::wstring none = RenderTranscriptTurns({}, opts, /*utc*/ true);
         CHECK(none.find(L"### Turn") == std::wstring::npos, "TurnsLastTurn: a transcript with no turn renders no turn");
     }
+}
+
+namespace
+{
+    // ---- the turn selection (TurnsSelection): what a golden says a selection prints ----
+
+    // One printable ENTRY of a golden: a "### Turn N" or the "### Work before the first prompt" pseudo-turn. Its text starts at
+    // its "_Before this turn: ..._" note when it has one (RenderTurn writes it above the heading, a blank line between), else at
+    // its heading, and ends where the next thing in the body starts: the next entry, a session heading ("## Session k of M"),
+    // the "After the last turn:" paragraph, or the golden's end. So every entry's text ends in "\n\n" (its own last line's
+    // "\n" plus Document's join), exactly as a selected render lays two printed entries out.
+    struct GoldenEntry
+    {
+        size_t start = 0; // the first character of the entry's text (its note, else its heading)
+        size_t end = 0; // one past its last character
+        int number = 0; // "Turn N" -> N; 0 = the work before the first prompt
+    };
+
+    // A golden cut into what a selection keeps or drops.
+    struct GoldenLayout
+    {
+        std::vector<GoldenEntry> entries; // in order
+        bool hasFirstNotes = false; // a "Before the first turn: ..." head paragraph (kept only with the first entry)
+        size_t afterNotes = std::wstring::npos; // where "After the last turn: ..." starts (kept only with the last entry)
+    };
+
+    // Every offset in `text` where a line starts with `lead` (offset 0 counts as a line start).
+    std::vector<size_t> TurnsLineStartsWith(const std::wstring& text, std::wstring_view lead)
+    {
+        std::vector<size_t> starts;
+        for (size_t at = 0; at < text.size();)
+        {
+            if (text.compare(at, lead.size(), lead) == 0)
+            {
+                starts.push_back(at);
+            }
+            const size_t nl = text.find(L'\n', at);
+            if (nl == std::wstring::npos)
+            {
+                break;
+            }
+            at = nl + 1;
+        }
+        return starts;
+    }
+
+    // Cuts a golden into entries, its first-turn notes and its after-notes (see GoldenEntry). A quoted or indented "### Turn"
+    // (a reply, an agent's report, a written file) never starts a line, so only real headings count.
+    GoldenLayout LayoutOfTurnsGolden(const std::wstring& golden)
+    {
+        GoldenLayout layout;
+        std::vector<std::pair<size_t, int>> headings; // (offset, number)
+        for (const size_t at : TurnsLineStartsWith(golden, L"### Turn "))
+        {
+            headings.emplace_back(at, std::stoi(golden.substr(at + 9, golden.find_first_not_of(L"0123456789", at + 9) - (at + 9))));
+        }
+        for (const size_t at : TurnsLineStartsWith(golden, L"### Work before the first prompt"))
+        {
+            headings.emplace_back(at, 0);
+        }
+        std::sort(headings.begin(), headings.end());
+        // Everything that ends an entry: the next entry's start (its note or heading), a session heading, the after-notes.
+        std::vector<size_t> boundaries = TurnsLineStartsWith(golden, L"## Session ");
+        const std::vector<size_t> after = TurnsLineStartsWith(golden, L"After the last turn: ");
+        if (!after.empty())
+        {
+            layout.afterNotes = after.back();
+            boundaries.push_back(layout.afterNotes);
+        }
+        for (const auto& [heading, number] : headings)
+        {
+            size_t start = heading;
+            // "_Before this turn: X._\n\n### Turn 3": the note's own line, a blank line above the heading.
+            if (heading >= 3 && golden.compare(heading - 2, 2, L"\n\n") == 0)
+            {
+                const size_t previousEnd = golden.rfind(L'\n', heading - 3);
+                const size_t lineStart = previousEnd == std::wstring::npos ? 0 : previousEnd + 1;
+                if (golden.compare(lineStart, 19, L"_Before this turn: ") == 0)
+                {
+                    start = lineStart;
+                }
+            }
+            layout.entries.push_back({ start, golden.size(), number });
+            boundaries.push_back(start);
+        }
+        for (auto& entry : layout.entries)
+        {
+            for (const size_t boundary : boundaries)
+            {
+                if (boundary > entry.start && boundary < entry.end)
+                {
+                    entry.end = boundary;
+                }
+            }
+        }
+        layout.hasFirstNotes = !TurnsLineStartsWith(golden, L"Before the first turn: ").empty();
+        return layout;
+    }
+
+    // What a selection of the entries [from, to) prints after its head paragraphs: each entry's text in order (the session
+    // headings between them are not in any entry's text, so they drop out by themselves), then the after-notes when `withAfter`.
+    std::wstring GoldenEntriesText(const std::wstring& golden, const GoldenLayout& layout, size_t from, size_t to, bool withAfter)
+    {
+        std::wstring text;
+        for (size_t i = from; i < to && i < layout.entries.size(); ++i)
+        {
+            text += golden.substr(layout.entries[i].start, layout.entries[i].end - layout.entries[i].start);
+        }
+        if (withAfter && layout.afterNotes != std::wstring::npos)
+        {
+            text += golden.substr(layout.afterNotes);
+        }
+        if (text.empty())
+        {
+            text = L"\n"; // Document with an empty body: "" joined, plus its final "\n"
+        }
+        return text;
+    }
+
+    // The entry numbers a layout holds from `from` on, as TurnsRenderFacts::shownTurns lists them.
+    std::vector<int> GoldenEntryNumbers(const GoldenLayout& layout, size_t from, size_t to)
+    {
+        std::vector<int> numbers;
+        for (size_t i = from; i < to && i < layout.entries.size(); ++i)
+        {
+            numbers.push_back(layout.entries[i].number);
+        }
+        return numbers;
+    }
+}
+
+// Agentmaster (TurnsSelection - the agentmaster CLI's `show <ref> --last [N]` / `--turn K`, CLI.md §5, the user's request of
+// 2026-11-27): NOT part of the port, so - like Last Turn above - it is pinned by CUTTING the reference's goldens. For every one
+// of the 11 fixtures at each of the 5 levels: the default selection prints the golden byte for byte and counts its turns;
+// `--last 1` prints exactly lastTurnOnly's text (the selection generalizes it); `--last N` for every N from 1 to past the
+// whole conversation prints the golden's last N entries with no session heading and no chain block, the first-turn notes only
+// when the first entry is printed; `--turn K` for every K prints that entry alone, and K past the end prints no turn and still
+// counts them all. Then the after-notes on a synthetic transcript, a missing file, and the facts reset.
+void TestTranscriptTurnsSelection()
+{
+    std::wprintf(L"\n[TranscriptTurns] turn selection (TurnsSelection, `agentmaster show --last [N] / --turn K`): the goldens cut to the asked turns\n");
+
+    const fs::path root = TurnsHarnessDir() / L"turns";
+    if (!fs::is_directory(root / L"expected"))
+    {
+        CHECK(false, "TurnsSelection: tests\\turns\\expected is missing (the fixtures ship beside m5_tests.exe)");
+        return;
+    }
+    // make_goldens.py's FIXTURES, as TestTranscriptTurns lists them.
+    static const wchar_t* const kFixtures[] = {
+        L"fixture_session.jsonl",
+        L"fixture_compaction.jsonl",
+        L"fixture_malformed.jsonl",
+        L"fixture_questions.jsonl",
+        L"fixture_preserved.jsonl",
+        L"chain/a4a4a4a4-0000-4000-8000-000000000004.jsonl",
+        L"chain/a1a1a1a1-0000-4000-8000-000000000001.jsonl",
+        L"chain/b2b2b2b2-0000-4000-8000-000000000002.jsonl",
+        L"chain/b3b3b3b3-0000-4000-8000-000000000003.jsonl",
+        L"agents/c1c1c1c1-0000-4000-8000-000000000001.jsonl",
+        L"agents/c2c2c2c2-0000-4000-8000-000000000002.jsonl",
+    };
+    static const std::pair<const wchar_t*, TurnsLevel> kLevels[] = {
+        { L"minimal", TurnsLevel::Minimal },
+        { L"compact", TurnsLevel::Compact },
+        { L"default", TurnsLevel::Default },
+        { L"full", TurnsLevel::Full },
+        { L"max", TurnsLevel::Max },
+    };
+    int checked = 0;
+    int failed = 0;
+    for (const wchar_t* fixture : kFixtures)
+    {
+        const fs::path file = root / fs::path{ fixture };
+        const fs::path birthsFile = file.parent_path() / L"births.json";
+        // As TestTranscriptTurns renders it: a chained fixture from its FILE with the pinned creation times, any other from its
+        // lines alone.
+        const bool chained = fs::is_regular_file(birthsFile);
+        const auto births = chained ? LoadTurnsBirths(birthsFile) : std::map<std::wstring, double>{};
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        const auto lines = chained ? std::vector<json::Value>{} : ParseTranscriptJsonl(ReadTurnsFileBytes(file));
+        for (const auto& [levelName, level] : kLevels)
+        {
+            const std::wstring golden = WidenTurnsUtf8(ReadTurnsFileBytes(root / L"expected" / TurnsGoldenName(fixture, levelName)));
+            const GoldenLayout layout = LayoutOfTurnsGolden(golden);
+            const size_t entries = layout.entries.size();
+            int turnCount = 0;
+            for (const auto& entry : layout.entries)
+            {
+                turnCount += entry.number > 0 ? 1 : 0;
+            }
+            const std::string where = NarrowAsciiForCheck(TurnsGoldenName(fixture, levelName));
+            const auto render = [&](const TurnsSelection& select, TurnsRenderFacts& facts) {
+                const TurnsOptions opts = TurnsOptionsForLevel(level);
+                return chained ? RenderTranscriptTurnsFileSelected(file, opts, select, /*utc*/ true, &facts, born).value_or(L"<the render failed>") :
+                                 RenderTranscriptTurnsSelected(lines, opts, select, /*utc*/ true, &facts);
+            };
+            // One case's verdict: counted, and on a failure its first difference printed (a golden mismatch is otherwise blind).
+            const auto verdict = [&](bool ok, const std::string& label, const std::wstring& got, const std::wstring& want) {
+                ++checked;
+                CHECK(ok, label.c_str());
+                if (!ok)
+                {
+                    ++failed;
+                    PrintFirstTurnsDifference(got, want);
+                }
+            };
+
+            // ---- the default selection: the reference's document, and every turn counted ----
+            {
+                TurnsRenderFacts facts;
+                const std::wstring all = render(TurnsSelection{}, facts);
+                verdict(!golden.empty() && all == golden && facts.turnCount == turnCount && facts.shownTurns == GoldenEntryNumbers(layout, 0, entries) &&
+                            facts.prePromptWork == (entries > 0 && layout.entries[0].number == 0),
+                        "TurnsSelection: no selection prints " + where + " byte for byte and counts its turns",
+                        all,
+                        golden);
+            }
+
+            // ---- --last 1 is lastTurnOnly ----
+            {
+                TurnsRenderFacts facts;
+                const std::wstring one = render(TurnsSelection{ 1, 0 }, facts);
+                TurnsOptions legacyOpts = TurnsOptionsForLevel(level);
+                legacyOpts.lastTurnOnly = true;
+                const std::wstring legacy = chained ? RenderTranscriptTurnsFile(file, legacyOpts, /*utc*/ true, born).value_or(L"<the render failed>") :
+                                                      RenderTranscriptTurns(lines, legacyOpts, /*utc*/ true);
+                verdict(one == legacy, "TurnsSelection: --last 1 of " + where + " is lastTurnOnly's text", one, legacy);
+            }
+
+            // ---- --last N, for every N up to one past the whole conversation ----
+            for (size_t n = 1; n <= entries + 1; ++n)
+            {
+                TurnsRenderFacts facts;
+                std::wstring got = render(TurnsSelection{ static_cast<int>(n), 0 }, facts);
+                const size_t from = n >= entries ? 0 : entries - n;
+                bool headsInGolden = true;
+                const bool tookFirstNotes = TakeHeadParagraph(got, golden, L"Before the first turn: ", headsInGolden);
+                TakeHeadParagraph(got, golden, L"Paths like ", headsInGolden);
+                const std::wstring want = GoldenEntriesText(golden, layout, from, entries, /*withAfter*/ true);
+                const bool ok = headsInGolden && tookFirstNotes == (layout.hasFirstNotes && (from == 0 || entries == 0)) && got == want &&
+                                facts.turnCount == turnCount && facts.shownTurns == GoldenEntryNumbers(layout, from, entries) &&
+                                got.find(L"## Session ") == std::wstring::npos && got.find(L"**Session chain**") == std::wstring::npos;
+                verdict(ok, "TurnsSelection: --last " + std::to_string(n) + " of " + where + " is the golden's last entries, no session heading", got, want);
+            }
+
+            // ---- --turn K, for every K, and one past the end ----
+            for (size_t index = 0; index < entries; ++index)
+            {
+                const int k = layout.entries[index].number;
+                if (k == 0)
+                {
+                    continue; // the work before the first prompt has no number: --turn never reaches it
+                }
+                TurnsRenderFacts facts;
+                std::wstring got = render(TurnsSelection{ 0, k }, facts);
+                bool headsInGolden = true;
+                const bool tookFirstNotes = TakeHeadParagraph(got, golden, L"Before the first turn: ", headsInGolden);
+                TakeHeadParagraph(got, golden, L"Paths like ", headsInGolden);
+                const std::wstring want = GoldenEntriesText(golden, layout, index, index + 1, /*withAfter*/ index + 1 == entries);
+                const bool ok = headsInGolden && tookFirstNotes == (layout.hasFirstNotes && index == 0) && got == want && facts.turnCount == turnCount &&
+                                facts.shownTurns == std::vector<int>{ k };
+                verdict(ok, "TurnsSelection: --turn " + std::to_string(k) + " of " + where + " is that entry of the golden alone", got, want);
+            }
+            {
+                TurnsRenderFacts facts;
+                const std::wstring beyond = render(TurnsSelection{ 0, turnCount + 1 }, facts);
+                verdict(beyond.find(L"### ") == std::wstring::npos && facts.turnCount == turnCount && facts.shownTurns.empty(),
+                        "TurnsSelection: --turn " + std::to_string(turnCount + 1) + " of " + where + " prints no turn and still counts " + std::to_string(turnCount),
+                        beyond,
+                        L"(no turn heading)");
+            }
+            // An explicit selection wins over lastTurnOnly, so a caller's options never narrow what the CLI asked for.
+            if (turnCount >= 2)
+            {
+                TurnsRenderFacts facts;
+                TurnsOptions withLast = TurnsOptionsForLevel(level);
+                withLast.lastTurnOnly = true;
+                const TurnsSelection firstTurn{ 0, 1 };
+                const std::wstring got = chained ? RenderTranscriptTurnsFileSelected(file, withLast, firstTurn, /*utc*/ true, &facts, born).value_or(L"") :
+                                                   RenderTranscriptTurnsSelected(lines, withLast, firstTurn, /*utc*/ true, &facts);
+                verdict(facts.shownTurns == std::vector<int>{ 1 } && got.find(L"### Turn 1 ") != std::wstring::npos,
+                        "TurnsSelection: --turn 1 wins over lastTurnOnly in " + where,
+                        got,
+                        L"### Turn 1 ...");
+            }
+        }
+    }
+    std::wprintf(L"  %d selection cases against the goldens, %d failed\n", checked, failed);
+
+    // ---- a three-session chain: --last 2 crosses the fork with no session heading and no chain block ----
+    {
+        const fs::path chain = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl";
+        const auto births = LoadTurnsBirths(root / L"chain" / L"births.json");
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        TurnsRenderFacts facts;
+        const std::wstring two = RenderTranscriptTurnsFileSelected(chain, TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 2, 0 }, /*utc*/ true, &facts, born).value_or(L"");
+        CHECK(two.rfind(L"### Turn 4 ", 0) == 0 && two.find(L"### Turn 5 ") != std::wstring::npos && two.find(L"### Turn 3") == std::wstring::npos &&
+                  two.find(L"## Session") == std::wstring::npos && two.find(L"Session chain") == std::wstring::npos && facts.turnCount == 5 &&
+                  facts.shownTurns == std::vector<int>({ 4, 5 }),
+              "TurnsSelection: a three-session chain's --last 2 = Turns 4 and 5 (sessions 2 and 3), numbered in the whole chain, no heading between them");
+    }
+
+    // ---- the notes after the last turn follow the last turn ----
+    {
+        // fixture_session with a /cost run after its last (interrupted) turn: the reference prints it as "After the last turn"
+        // at every level with notes (checked against transcript_turns.py v11 on 2026-11-27).
+        std::string bytes = ReadTurnsFileBytes(root / L"fixture_session.jsonl");
+        bytes += "{\"type\":\"user\",\"uuid\":\"u90\",\"parentUuid\":\"u33\",\"isSidechain\":false,\"sessionId\":\"11111111-2222-3333-4444-555555555555\","
+                 "\"timestamp\":\"2026-01-02T10:20:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>/cost</command-name>\\n"
+                 "            <command-message>cost</command-message>\\n            <command-args></command-args>\"}}\n"
+                 "{\"type\":\"user\",\"uuid\":\"u91\",\"parentUuid\":\"u90\",\"isSidechain\":false,\"sessionId\":\"11111111-2222-3333-4444-555555555555\","
+                 "\"timestamp\":\"2026-01-02T10:20:00.500Z\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Total cost: $0.20</local-command-stdout>\"}}\n";
+        const auto withAfter = ParseTranscriptJsonl(bytes);
+        const TurnsOptions opts = TurnsOptionsForLevel(TurnsLevel::Default);
+        const std::wstring kAfter = L"After the last turn: Jan 02 10:20 - the user ran `/cost`; it replied: Total cost: $0.20.\n";
+        TurnsRenderFacts facts;
+        const std::wstring all = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{}, /*utc*/ true, &facts);
+        const std::wstring last = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{ 1, 0 }, /*utc*/ true, &facts);
+        const std::wstring third = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{ 0, 3 }, /*utc*/ true, &facts);
+        const std::wstring second = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{ 0, 2 }, /*utc*/ true, &facts);
+        CHECK(all.find(kAfter) != std::wstring::npos, "TurnsSelection: the synthetic /cost after the last turn renders as \"After the last turn\" (the reference's text)");
+        CHECK(last.find(kAfter) != std::wstring::npos && third.find(kAfter) != std::wstring::npos,
+              "TurnsSelection: --last and --turn 3 (the last turn) keep the notes after it");
+        CHECK(second.find(L"After the last turn") == std::wstring::npos && second.find(L"### Turn 2 ") != std::wstring::npos && second.find(L"### Turn 3") == std::wstring::npos,
+              "TurnsSelection: --turn 2 leaves the notes after the last turn out (they follow turn 3)");
+        CHECK(second.find(L"Before the first turn") == std::wstring::npos && second.find(L"_Before this turn") == std::wstring::npos,
+              "TurnsSelection: --turn 2 has neither the notes before the first turn nor turn 3's own note");
+        CHECK(third.rfind(L"_Before this turn: Jan 02 10:08", 0) == 0, "TurnsSelection: --turn 3 opens with its own \"_Before this turn\" note (the /cost before it)");
+    }
+
+    // ---- the facts are reset by every call: a missing file and a failed parse leave zeros, never an earlier count ----
+    {
+        TurnsRenderFacts facts;
+        facts.turnCount = 99;
+        facts.prePromptWork = true;
+        facts.shownTurns = { 7 };
+        const auto missing = RenderTranscriptTurnsFileSelected(root / L"no-such-transcript.jsonl", TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 1, 0 }, /*utc*/ true, &facts);
+        CHECK(!missing && facts.turnCount == 0 && !facts.prePromptWork && facts.shownTurns.empty(),
+              "TurnsSelection: a missing transcript renders nothing and leaves the facts zeroed (the CLI's --wait reuses them)");
+        facts.turnCount = 99;
+        const std::wstring empty = RenderTranscriptTurnsSelected({}, TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 3, 0 }, /*utc*/ true, &facts);
+        CHECK(empty == L"\n" && facts.turnCount == 0 && facts.shownTurns.empty(), "TurnsSelection: a transcript with no line renders \"\\n\" and counts no turn");
+        const std::wstring nullFacts = RenderTranscriptTurnsSelected({}, TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 0, 1 }, /*utc*/ true, nullptr);
+        CHECK(nullFacts == L"\n", "TurnsSelection: facts are optional (null)");
+    }
+}
+
+// CliShowTurns.h - the pure rules of `agentmaster show --last [N] | --turn K | --wait [SECONDS]` (CLI.md §5): which tokens
+// are a count or a wait, which state ends a wait with which outcome, each outcome's exit code and name, and the human
+// view's section heading.
+void TestCliShowTurns()
+{
+    std::wprintf(L"\n[CliShowTurns] show --last / --turn / --wait: counts, the wait's verdicts, exit codes\n");
+    namespace st = Agentmaster::CliShowTurns;
+
+    // ---- counts: an all-digit token in [1, max], nothing else (so `--last kvnode` leaves the ref alone) ----
+    CHECK(st::ParsePositiveCount(L"1", 10) == 1 && st::ParsePositiveCount(L"3", 10) == 3 && st::ParsePositiveCount(L"10", 10) == 10,
+          "CliShowTurns: 1, 3 and the maximum are counts");
+    CHECK(!st::ParsePositiveCount(L"0", 10) && !st::ParsePositiveCount(L"11", 10) && !st::ParsePositiveCount(L"", 10),
+          "CliShowTurns: 0, past the maximum and empty are not counts");
+    CHECK(!st::ParsePositiveCount(L"-1", 10) && !st::ParsePositiveCount(L"+2", 10) && !st::ParsePositiveCount(L"2 ", 10) && !st::ParsePositiveCount(L"3f2a", 10) &&
+              !st::ParsePositiveCount(L"kvnode", 10),
+          "CliShowTurns: a sign, a space, an id prefix and a title are not counts");
+    CHECK(!st::ParsePositiveCount(L"99999999999", st::kMaxTurnNumber) && st::ParsePositiveCount(L"000003", st::kMaxTurnNumber) == 3,
+          "CliShowTurns: eleven digits are refused without overflowing; leading zeros read as the number");
+    CHECK(st::ParsePositiveCount(L"1000000", st::kMaxTurnNumber) == st::kMaxTurnNumber && !st::ParsePositiveCount(L"1000001", st::kMaxTurnNumber),
+          "CliShowTurns: kMaxTurnNumber is the largest --last / --turn");
+
+    // ---- --wait's seconds: 0 = no limit, else a count up to a week ----
+    CHECK(st::ParseWaitSeconds(L"0") == 0 && st::ParseWaitSeconds(L"600") == 600 && st::ParseWaitSeconds(L"604800") == 604800,
+          "CliShowTurns: --wait 0 (no limit), 600 and a week are wait limits");
+    CHECK(!st::ParseWaitSeconds(L"604801") && !st::ParseWaitSeconds(L"kvnode") && !st::ParseWaitSeconds(L"") && !st::ParseWaitSeconds(L"-5"),
+          "CliShowTurns: past a week, a ref, empty and a sign are not wait limits (the token stays the ref)");
+    CHECK(st::kDefaultWaitSeconds == 600, "CliShowTurns: a bare --wait waits 600 s");
+
+    // ---- the wait's verdicts ----
+    const auto is = [](st::WaitVerdict v, bool done, st::WaitOutcome outcome) { return v.done == done && (!done || v.outcome == outcome); };
+    // Without a turn asked: the session stops running.
+    CHECK(is(st::DecideWait(L"Running", false, false, false), false, {}), "CliShowTurns: Running keeps a bare wait waiting");
+    CHECK(is(st::DecideWait(L"WaitingForInput", false, false, false), true, st::WaitOutcome::TurnEnded) &&
+              is(st::DecideWait(L"Idle", false, false, false), true, st::WaitOutcome::TurnEnded),
+          "CliShowTurns: WaitingForInput and Idle end a bare wait: the turn ended (exit 0)");
+    CHECK(is(st::DecideWait(L"NeedsApproval", false, false, false), true, st::WaitOutcome::NeedsYou), "CliShowTurns: NeedsApproval ends a wait: needs you (exit 4)");
+    CHECK(is(st::DecideWait(L"Archived", false, false, false), true, st::WaitOutcome::NoClaude), "CliShowTurns: Archived ends a bare wait: no claude (exit 5)");
+    // With --turn K.
+    CHECK(is(st::DecideWait(L"Idle", true, false, false), false, {}) && is(st::DecideWait(L"WaitingForInput", true, false, false), false, {}),
+          "CliShowTurns: at rest, a turn not there yet keeps waiting (a queued prompt starts it later)");
+    CHECK(is(st::DecideWait(L"Idle", true, true, false), true, st::WaitOutcome::TurnEnded), "CliShowTurns: at rest with turn K there: it ended");
+    CHECK(is(st::DecideWait(L"Running", true, true, false), false, {}), "CliShowTurns: running turn K (nothing after it) keeps waiting");
+    CHECK(is(st::DecideWait(L"Running", true, true, true), true, st::WaitOutcome::TurnEnded), "CliShowTurns: a later turn running means turn K ended");
+    CHECK(is(st::DecideWait(L"Running", true, false, false), false, {}), "CliShowTurns: running an earlier turn keeps waiting for K");
+    CHECK(is(st::DecideWait(L"NeedsApproval", true, false, false), true, st::WaitOutcome::NeedsYou),
+          "CliShowTurns: NeedsApproval ends a --turn wait even before K starts (its prompt cannot be sent)");
+    CHECK(is(st::DecideWait(L"Archived", true, false, false), false, {}) && is(st::DecideWait(L"Archived", true, true, false), true, st::WaitOutcome::NoClaude),
+          "CliShowTurns: with no claude, a missing turn keeps waiting (a resume may start it); a present one ends with no-claude");
+    CHECK(is(st::DecideWait(L"", false, false, false), false, {}) && is(st::DecideWait(L"Done", false, false, false), false, {}),
+          "CliShowTurns: a state the rule does not know never ends a wait");
+
+    // ---- exit codes and names ----
+    CHECK(st::ExitCodeFor(st::WaitOutcome::TurnEnded) == 0 && st::ExitCodeFor(st::WaitOutcome::TimedOut) == 3 && st::ExitCodeFor(st::WaitOutcome::NeedsYou) == 4 &&
+              st::ExitCodeFor(st::WaitOutcome::NoClaude) == 5 && st::ExitCodeFor(static_cast<st::WaitOutcome>(42)) == 3,
+          "CliShowTurns: exit codes 0 / 3 / 4 / 5; an unknown outcome reads as timed out, never ok");
+    CHECK(st::kExitNotFound == 1 && st::kExitUsage == 2, "CliShowTurns: 1 = not found (also a missing turn without --wait), 2 = usage");
+    CHECK(std::wstring{ st::OutcomeName(st::WaitOutcome::TurnEnded) } == L"turn-ended" && std::wstring{ st::OutcomeName(st::WaitOutcome::NeedsYou) } == L"needs-you" &&
+              std::wstring{ st::OutcomeName(st::WaitOutcome::NoClaude) } == L"no-claude" && std::wstring{ st::OutcomeName(st::WaitOutcome::TimedOut) } == L"timed-out",
+          "CliShowTurns: the --json outcome names");
+
+    // ---- the section heading ----
+    CHECK(st::SectionTitle(1, 0) == L"LAST TURN" && st::SectionTitle(3, 0) == L"LAST 3 TURNS" && st::SectionTitle(0, 12) == L"TURN 12" &&
+              st::SectionTitle(3, 12) == L"TURN 12" && st::SectionTitle(0, 0) == L"TURNS",
+          "CliShowTurns: LAST TURN / LAST 3 TURNS / TURN 12 (a turn number wins)");
 }
 
 void TestTranscriptLevelGuide()

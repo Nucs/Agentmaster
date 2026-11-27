@@ -344,6 +344,8 @@ sink, no `SessionInfo` change — a small additive intercept in commandline pars
 
 ```
 agentmaster show <ref> [--tail N] [--json]   # full introspection of one session/tab — the heart
+            show <ref> --last [N] | --turn K  # + its N newest turns / Turn K, rendered like Copy ▸ Transcript (§5a)
+                 [--minimal|--compact|--full|--max] [--no-agents] [--utc] [--wait [SECONDS]]
             list                              # fleet overview: windows → tabs → sessions, by state
             sessions [--state S] [--dir D] [--archived]   # --dir D: substring on workingDir, slash-INSENSITIVE (/ ≡ \)
             tabs [--window W]                 # every tab across windows (claude + shells), kind, link (--window: --json only, §11)
@@ -378,6 +380,84 @@ whether `AppSettings::sessionDbMode` is Off or not (a service started this way s
 (All reads are already offline-style — persisted + OS-observable state only — so there is no
 distinct online mode; `--offline` is reserved as a shim dispatch token, not yet a parsed flag.)
 
+### 5a. `show --last [N]`, `--turn K` and `--wait` (2026-11-27, NOT BUILT)
+
+**Why.** The user's request of 2026-11-27: "I need am cli to be able to return last turn". `show --tail N` counts text
+BLOCKS in the last 512 KiB (§11), so a chatty reply crowds the prompt out and a tool-only turn shows nothing; the whole
+conversation was printable only by the skill's `transcript_turns.py`. The user picked (their answers to the design
+questions): flags on `show`, not a new verb; `--last [N]` plus `--turn K`; the steps view as the default level; and
+"`--turn 100` exits by whether the turn exists and prints the content; with `--wait` you get polling to a status event and
+return or time out, the exit code accordingly".
+
+**What prints.** `show` keeps its whole report and, in place of its CONVERSATION tail, prints the asked turns under a
+heading (`LAST TURN · 58 turns in the conversation · default level`), then the Markdown exactly as Copy ▸ Transcript writes
+it: the app's own renderer (`TranscriptTurns.cpp`, now compiled into `agentmaster-cli.exe`) with a turn selection
+(`TranscriptTurns.h` `TurnsSelection`, `RenderTranscriptTurnsFileSelected`, which also reports `TurnsRenderFacts`: the turn
+count and the entries printed).
+
+| flag | prints |
+|---|---|
+| `--last` (or `--last-turn`, `--last 1`) | the newest entry: the turn running now, as far as it got, or the one that ended last |
+| `--last N` | the newest N entries; an N past the conversation prints all of them ("Work before the first prompt" is an entry too) |
+| `--turn K` | Turn K alone; numbers are the WHOLE conversation's (a fork's turns continue its parent's numbering) |
+| `--minimal` · `--compact` · `--full` · `--max` | the level (one at a time); none = the steps view, the renderer's own default |
+| `--no-agents` | without each spawned agent's entry |
+| `--utc` | times in UTC |
+
+- A selected render leaves out what describes the whole conversation: the "Session chain" block, the per-session headings,
+  the notes before the first turn unless the first entry is printed, the notes after the last turn unless the last one is.
+  `--last 1` prints exactly Telegram's 📜 All Screen ▸ Last Turn (`TurnsOptions::lastTurnOnly` is the selection "the newest
+  one entry").
+- **Put the ref right after `show`.** `--last` and `--wait` take their number OPTIONALLY, so only an all-digit token after
+  them is eaten as it (`CliShowTurns::ParsePositiveCount`): `show --last kvnode` works, but `show --last 1234` reads 1234 as
+  the count.
+- Refused as usage errors (exit 2), before anything is read: these flags on another verb, `--last` with `--turn`, two levels,
+  a level / `--no-agents` / `--utc` without `--last` or `--turn`, `--turn` without a number, and `--wait` with `--self` (this
+  session's own turn runs until the command returns, so it could only time out).
+- **Cost.** The render parses the whole conversation (the numbers need every turn; the chain walk reads the older
+  transcripts of the project folder). Measured on an optimized build: a 181 MB transcript of 58 turns rendered in about 2 s
+  on top of `show`'s own ~1.7 s; the reference script renders the whole of it at `--minimal` in 1.7 s.
+
+**`--wait [SECONDS]`** (default 600, `0` = no limit, at most a week) polls the one session, once a second, until a STATUS
+EVENT ends the wait (`CliShowTurns::DecideWait`), then prints the session as it is THEN (a fresh fleet gather):
+
+| the derived state | ends the wait | exit |
+|---|---|---|
+| `WaitingForInput` / `Idle` | when no turn was asked, or turn K exists | 0 |
+| `NeedsApproval` | always: nothing goes on without the user (also before K starts: its prompt cannot be sent) | 4 |
+| `Archived` (no claude runs it: closed, a dormant tab, its claude exited) | when no turn was asked, or turn K exists; a missing K keeps waiting (a resume may start it) | 5 |
+| `Running` | only when turn K exists AND a later turn does (K is over) | 0 |
+| — | the time ran out first | 3 |
+
+- Each poll: the claude the fleet bound (alive, the same process by its creation time, its heartbeat row still naming this
+  conversation: a `/clear` moves a claude away), else claude's heartbeat rows (`FindLiveClaudeOnConversation`), else the
+  whole census at most every 10 s; then `DeriveState` over the transcript's tail. For `--turn K`, a cheap count (Minimal, no
+  agents) only when the transcript changed, and while the session runs at most every 10 s.
+- One stderr line when it starts waiting (`show: waiting up to 600 s for turn 59 of '<title>' to end (now Idle)`), one when
+  it ends on anything but 0 (`show: timed out after 600 s: turn 59 has not started (58 turns so far) (now Idle)`); stdout
+  stays the report. A poll may run past the limit by one count of the turns (about a second on a long chain).
+- **Waiting for the reply to a prompt you queued:** `show <ref> --last --wait` returns at once while the session still rests
+  (the Prompt Queue Runner waits 40 s at rest before it sends). Read the turn count first (`show <ref> --last --json` →
+  `turns.turnCount`), then wait for the NEXT turn: `show <ref> --turn <count+1> --wait 900`.
+
+**Exit codes.** 0 printed (or the wait ended on rest) · 1 no match, ambiguous, `--self` without a claude, or — without
+`--wait` — the asked turn is not there (`--turn K` beyond the conversation, `--last` before any entry, no readable
+transcript; stdout then stays EMPTY and the reason goes to stderr: `show: turn 999 does not exist: '<title>' has 58 turns`)
+· 2 usage · with `--wait`: 3 timed out, 4 waits on you, 5 no claude runs it (the report and whatever exists of the turn
+still print).
+
+**`--json`** adds two members beside `session` (schema 2 stays: nothing existing changed): `turns` = `{selection: "last" |
+"turn", last | turn, level, agents, utc, rendered, found, turnCount, prePromptWork, shown: [29, 30, 31] (0 = the work before
+the first prompt), markdown}` (`markdown` is "" when not `found`), and with `--wait`, `wait` = `{seconds, waitedMs, outcome:
+"turn-ended" | "needs-you" | "no-claude" | "timed-out", state, exitCode}`. A `--turn K` that is not there still prints the
+JSON (`found: false`), exit 1.
+
+**Where the rules live.** `AgentMaster/CliShowTurns.h` (pure, header-only: the counts, the wait's verdicts, the exit codes
+and names, the section heading; `TestCliShowTurns`); the selection in `TranscriptTurns.cpp` `Renderer::Document`
+(`TestTranscriptTurnsSelection` pins it by cutting every golden: no selection = the golden byte for byte, `--last N` for
+every N, `--turn K` for every K, at all 5 levels of all 11 fixtures); the polling in `agentcli.cpp`
+(`RefreshSessionWatch`, `RefreshTurnsProbe`, `WaitForStatusEvent`).
+
 `--help` and `--version` reach the CLI behind a verb or a CLI-only flag (`agentmaster tabs
 --help`, `agentmaster --json --version` → `agentmaster-cli schema 2`). As the FIRST token they were
 an ordinary non-CLI commandline, so the launcher forwarded them to the running GUI (§7), which showed
@@ -411,7 +491,8 @@ A faithful render of the per-tab overlay + Prompt Queue + Triage card combined:
   *As built* (§11): the tail is the last *N* TEXT BLOCKS (`--tail N`, default 8 — each user prompt
   and each assistant text line is one entry, though the human view heads them "last N turns"), the
   pending tool is only its NAME (`AskUserQuestion`), and the last turn's tool calls are collected but
-  never emitted. For the whole conversation turn by turn, the reference renderer is
+  never emitted. Whole turns, with their tool calls, are `show --last [N]` / `--turn K` (§5a, 2026-11-27, NOT BUILT).
+  For the whole conversation turn by turn, the reference renderer is
   `transcript_turns.py` in the user-local agent skill (§11): one choice of detail level, from
   `--minimal` (each turn's message and final reply) through the default steps view (every tool call
   on one line) to `--max` (verbatim Bash, first output lines, written files, a stats line per turn).
@@ -552,7 +633,8 @@ beats none).
   disk-poll confirm → `restore` / `archive`.
 - **P3 — designed + deferred:** a `watch` event stream, and **prompt control** (`enqueue` / `send-now` /
   `set-autorunner`) so an agent can *drive* other sessions — higher-stakes (it injects prompts), so it
-  is deliberately a separate phase.
+  is deliberately a separate phase. One piece of "watch" exists since 2026-11-27 (NOT BUILT): `show <ref> --wait` waits
+  for ONE session's next status event (§5a), by polling, with no stream.
 
 ## 10. Invariants (do not regress)
 
@@ -612,15 +694,17 @@ list when `agentcli.cpp` changes, and drop a gap once it is fixed.
 - **Designed in §5 but not emitted:** the pending question's text (`pendingInteractiveTool` is
   only the tool's name), the last turn's tool calls (`lastTurnTools` is never written, and it
   only ever holds interactive tool names, because `ParseTranscriptDelta` reports no other tool),
-  and hook provenance (`hookWired`). The conversation tail counts text blocks, not turns.
+  and hook provenance (`hookWired`). The conversation tail counts text blocks, not turns. (Since 2026-11-27, NOT BUILT:
+  `show --last [N]` and `--turn K` print whole turns, their tool calls included, §5a.)
 - **Codex is mostly invisible** (read from the code; no Codex tab was open to test). A managed
   Codex tab reads `kind: "shell"` with no id, and `external` lists claudes only.
 - **Not in the CLI at all:** unsent drafts, tags, favorites, API errors (an errored session reads
   Idle or WaitingForInput), and a background shell job (heartbeat `shell` → Idle).
 - **`--help` / `--version` as the first token go to the GUI** (§5): the running app shows a
-  message box. Put a verb or a CLI-only flag first. (FIXED in code 2026-10-31, NOT BUILT: §2c. Until a
-  build with the fix is installed, the text above holds; through an unpackaged copy first on PATH, the
-  box comes after a "profile in use" dialog.)
+  message box. Put a verb or a CLI-only flag first. (FIXED in code 2026-10-31, §2c, commit 81df9c3be: in production
+  0.8.0.18 and dev 0.0.1.45 through their aliases, checked 2026-11-27 by `git merge-base`. NOT in the all-users copy
+  0.8.1.0 in `C:\Program Files\Agentmaster`, which a bare `agentmaster` finds first on this PC: through it the text above
+  still holds, after a "profile in use" dialog.)
 
 ### Found 2026-10-09 (release 0.6.8.18, dev 0.0.1.4, schema 2)
 
@@ -662,6 +746,10 @@ on both installs. Each item says how it is known: **measured** (run on the live 
     profile). The skill's `am_inspect.py --dev` fails for the same reason (`tabs --json exited
     3221226505`); run it as `AGENTMASTER_PROFILE=<dev profile> am_inspect.py --cli <a release
     agentmaster-cli.exe>`.
+  - **2026-11-27 (measured):** dev 0.0.1.45 — the build server's Debug build `w20261113-5`, not a local link — answered
+    `agentmasterdev windows`, `sessions --json` (complete JSON, written to a file) and `show --self --json` with exit 0.
+    Whether its link avoids the fault or the fault was merely not hit was not established; re-check after the next Debug
+    install before relying on it (`agentmasterdev windows > /dev/null; echo $?`).
 - **A release CLI without package identity reads the DEV profile.** (measured; FIXED in code
   2026-10-23, NOT BUILT: the brand is now defined only for the dev identity, §7 step 4; until a
   release-identity build with it is installed, the text below holds)
@@ -765,8 +853,9 @@ on both installs. Each item says how it is known: **measured** (run on the live 
   browser's search) and `ProcessInspect.Summary.cpp` (the session summary analyzer) are compiled
   into `agentmaster-cli.exe`, but no verb runs them: the `search` verb (2026-10-15) asks the session
   database instead, and there is no summary in `show`. The turns
-  renderer (`TranscriptTurns.cpp`, the app's Copy ▸ Transcript) is not in the project, so the
-  CLI cannot print a whole conversation.
+  renderer (`TranscriptTurns.cpp`, the app's Copy ▸ Transcript) was not in the project, so the
+  CLI could not print a conversation. Since 2026-11-27 (NOT BUILT) the project compiles it, for `show --last [N]` /
+  `--turn K` (§5a); a large N prints every turn (without the chain block and the session headings).
 - **A turn that a shutdown cut off does not read Error.** (read) Since 2026-10-09 the app shows
   `Error` for a session whose last turn never finished and that no process can be running
   (HOOKS.md "Cut-off turns"). The CLI's `DeriveState` has no such rule. While the tab is dormant

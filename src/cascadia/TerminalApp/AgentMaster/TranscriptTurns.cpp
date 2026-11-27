@@ -4512,6 +4512,17 @@ namespace Agentmaster
                     }
                 }
 
+                // Agentmaster (TurnsSelection, not in the reference): which turns Document prints, and where it reports what it
+                // found. Call before Document; without a call Document prints every turn (or, with lastTurnOnly, the newest).
+                //   select - the turns to print (TurnsSelection's rules); a default one selects nothing.
+                //   facts  - receives the turn count and the printed entries when Document runs; null = not wanted. The caller
+                //            keeps it alive until Document returns (RenderHistory's frame does).
+                void Select(const TurnsSelection& select, TurnsRenderFacts* facts) noexcept
+                {
+                    _select = select;
+                    _facts = facts;
+                }
+
                 // document(): the whole session (with a chain: the whole chain, headed per session).
                 std::wstring Document(const TurnsSession& session)
                 {
@@ -4522,20 +4533,44 @@ namespace Agentmaster
                     std::vector<std::wstring> body;
                     int number = 0; // real turns only: the pre-prompt pseudo-turn doesn't take "Turn 1"
                     std::optional<int> shownOrigin;
-                    // Agentmaster (lastTurnOnly, not in the reference): every turn is still counted, so the newest keeps its number
-                    // in the whole conversation, but only that one - the last of the chain's turns - is rendered. Its session's
-                    // heading belongs to the whole chain and goes with the rest (one turn under "Session 3 of 3" would point at
-                    // sessions the picture does not show).
-                    const Turn* const onlyTurn = (_opt.lastTurnOnly && !session.turns.empty()) ? &session.turns.back() : nullptr;
-                    for (const Turn& turn : session.turns)
+                    // Agentmaster (TurnsSelection and lastTurnOnly, not in the reference): every turn is still COUNTED, so a printed
+                    // one keeps its number in the whole conversation, but only the selected entries are rendered. What describes the
+                    // whole conversation goes with the rest: a session's heading ("Session 3 of 3" over one turn would point at
+                    // sessions the render does not show), the chain block, and the notes before the first / after the last turn
+                    // unless that entry is printed. lastTurnOnly (All Screen's Last Turn) is the selection "the newest one entry",
+                    // and with every flag at its default no turn is skipped: the reference's document, byte for byte.
+                    const TurnsSelection select = EffectiveSelection();
+                    const bool selecting = select.turnNumber > 0 || select.lastTurns > 0;
+                    // lastTurns: the first entry index printed (the whole list when N reaches past its start).
+                    const size_t firstPrintedIndex = (select.turnNumber <= 0 && select.lastTurns > 0 && static_cast<size_t>(select.lastTurns) < session.turns.size()) ?
+                                                         session.turns.size() - static_cast<size_t>(select.lastTurns) :
+                                                         0;
+                    bool firstEntrySelected = false; // the conversation's first entry is among the selected ones
+                    bool lastEntrySelected = false; // ... and its last one
+                    if (_facts != nullptr)
                     {
+                        _facts->prePromptWork = !session.turns.empty() && session.turns.front().continued;
+                    }
+                    for (size_t index = 0; index < session.turns.size(); ++index)
+                    {
+                        const Turn& turn = session.turns[index];
                         if (!turn.continued)
                         {
                             ++number; // numbered across the whole chain: it is one conversation
                         }
-                        if (_opt.lastTurnOnly && &turn != onlyTurn)
+                        if (selecting)
                         {
-                            continue;
+                            // turnNumber wins over lastTurns (TurnsSelection); the pre-prompt pseudo-turn has no number of its own,
+                            // so only lastTurns can reach it.
+                            const bool picked = select.turnNumber > 0 ? (!turn.continued && number == select.turnNumber) : index >= firstPrintedIndex;
+                            if (!picked)
+                            {
+                                continue;
+                            }
+                            // Decided by the SELECTION, not by what the turn prints below (a one-sided render can leave a picked
+                            // turn empty): the notes' rules below follow lastTurnOnly's, which never looked at the chunks.
+                            firstEntrySelected = firstEntrySelected || index == 0;
+                            lastEntrySelected = lastEntrySelected || index + 1 == session.turns.size();
                         }
                         // Agentmaster (userInputs / peerInputs / finalReplies, not in the reference): the turn is rendered
                         // BEFORE its session's heading is decided, because a one-sided render can leave it with nothing to
@@ -4549,7 +4584,13 @@ namespace Agentmaster
                         {
                             continue;
                         }
-                        if (headed && !_opt.lastTurnOnly && turn.origin && turn.origin != shownOrigin && static_cast<size_t>(*turn.origin) < links.size())
+                        if (_facts != nullptr)
+                        {
+                            // The pseudo-turn sits only at index 0 (ParseTurns opens it when no turn exists yet), so its "number"
+                            // is 0 there: the same 0 TurnsRenderFacts::shownTurns documents for it.
+                            _facts->shownTurns.push_back(turn.continued ? 0 : number);
+                        }
+                        if (headed && !selecting && turn.origin && turn.origin != shownOrigin && static_cast<size_t>(*turn.origin) < links.size())
                         {
                             body.push_back(SessionHeader(links, static_cast<size_t>(*turn.origin)));
                             shownOrigin = turn.origin;
@@ -4559,20 +4600,28 @@ namespace Agentmaster
                             body.push_back(std::move(chunk));
                         }
                     }
+                    if (_facts != nullptr)
+                    {
+                        _facts->turnCount = number; // every real turn was counted above, printed or not
+                    }
                     const std::wstring after = NotesText(session.notesLast);
-                    if (!after.empty())
+                    // Agentmaster (selection): the notes after the last turn follow that turn - kept when it is printed (always for
+                    // lastTurns / lastTurnOnly, whose newest entry is printed; for turnNumber only when K is the last turn) or when
+                    // the conversation has no turn at all (they are then all there is, as in the reference).
+                    if (!after.empty() && (!selecting || session.turns.empty() || lastEntrySelected))
                     {
                         body.push_back(L"After the last turn: " + after + L".\n");
                     }
                     std::vector<std::wstring> head;
-                    // Agentmaster (lastTurnOnly): the chain block describes the whole conversation, and the notes before the first
-                    // turn belong to that first turn - kept only when the newest turn is the only one (then it IS the first).
-                    if (chained && !_opt.lastTurnOnly)
+                    // Agentmaster (selection, lastTurnOnly): the chain block describes the whole conversation, and the notes before the
+                    // first turn belong to that first turn - kept only when the first entry is printed (for lastTurnOnly: when the
+                    // newest turn is the only one, so it IS the first) or when there is no turn at all.
+                    if (chained && !selecting)
                     {
                         head.push_back(ChainBlock(links));
                     }
                     const std::wstring first = NotesText(session.notesFirst);
-                    if (!first.empty() && (!_opt.lastTurnOnly || session.turns.size() <= 1))
+                    if (!first.empty() && (!selecting || session.turns.empty() || firstEntrySelected))
                     {
                         head.push_back(L"Before the first turn: " + first + L".\n");
                     }
@@ -5001,6 +5050,24 @@ namespace Agentmaster
                 std::vector<std::wstring> _ids;
                 std::wstring _tmpRoot; // the first shortened prefix, remembered for the legend
                 std::vector<std::wstring> _tmpRoots; // every distinct shortened prefix (a chain has one per session)
+                // Agentmaster (TurnsSelection, not in the reference): Select's turns to print (default: none selected = every
+                // turn) and where Document reports what it found (null = nobody asked). Document reads the selection through
+                // EffectiveSelection, which folds lastTurnOnly in.
+                TurnsSelection _select{};
+                TurnsRenderFacts* _facts = nullptr;
+
+                // The selection Document applies: Select's when it picks anything, else - for TurnsOptions::lastTurnOnly (📜 All
+                // Screen's Last Turn) - "the newest one entry", else none. An explicit selection wins over lastTurnOnly, so the CLI
+                // never has to care how a caller's options were built. Never throws.
+                TurnsSelection EffectiveSelection() const noexcept
+                {
+                    TurnsSelection effective = _select;
+                    if (effective.turnNumber <= 0 && effective.lastTurns <= 0 && _opt.lastTurnOnly)
+                    {
+                        effective.lastTurns = 1;
+                    }
+                    return effective;
+                }
 
                 // (plain-dashes, v11) The SEPARATOR the view writes itself between the parts of a line ("**Bash** - why",
                 // "10:00 - the user ran", "session 2 · id - forked …"): the plain hyphen, or the em dash v10 and earlier wrote.
@@ -6242,7 +6309,9 @@ namespace Agentmaster
 
             // render_history(): walks the live branch, parses and renders a history (one transcript,
             // or a merged chain). Throws std::bad_alloc only.
-            std::wstring RenderHistory(const History& history, const TurnsOptions& opt, bool utc)
+            //   select - Agentmaster (not in the reference): which turns to print (TurnsSelection); the default prints every turn.
+            //   facts  - Agentmaster: receives the turn count and the printed entries (TurnsRenderFacts); null = not wanted.
+            std::wstring RenderHistory(const History& history, const TurnsOptions& opt, bool utc, const TurnsSelection& select = {}, TurnsRenderFacts* facts = nullptr)
             {
                 std::optional<UuidSet> live;
                 if (opt.liveBranch)
@@ -6270,6 +6339,7 @@ namespace Agentmaster
                     ids.push_back(session.sessionId);
                 }
                 Renderer renderer(opt, std::move(ids), utc);
+                renderer.Select(select, facts);
                 return renderer.Document(session);
             }
 
@@ -6752,6 +6822,79 @@ namespace Agentmaster
         {
             // Rule #18: never lose a swallowed exception. Recovery = no render (the caller copies nothing).
             LogSwallowedException(L"RenderTranscriptTurnsFile");
+            return std::nullopt;
+        }
+    }
+
+    std::wstring RenderTranscriptTurnsSelected(const std::vector<json::Value>& lines,
+                                               const TurnsOptions& opts,
+                                               const TurnsSelection& select,
+                                               bool utc,
+                                               TurnsRenderFacts* facts) noexcept
+    {
+        // The facts are reset first, so a render that fails below reports zeros, never a previous call's numbers.
+        if (facts != nullptr)
+        {
+            *facts = TurnsRenderFacts{};
+        }
+        try
+        {
+            tt::History history;
+            history.lines = tt::PointersTo(lines);
+            history.edgeLines = history.lines;
+            return tt::RenderHistory(history, opts, utc, select, facts);
+        }
+        catch (...)
+        {
+            // Rule #18: never lose a swallowed exception. Recovery = an empty render with zeroed facts (the CLI reports that
+            // nothing could be rendered).
+            LogSwallowedException(L"RenderTranscriptTurnsSelected");
+            if (facts != nullptr)
+            {
+                facts->turnCount = 0;
+                facts->prePromptWork = false;
+                facts->shownTurns.clear();
+            }
+            return {};
+        }
+    }
+
+    std::optional<std::wstring> RenderTranscriptTurnsFileSelected(const std::filesystem::path& transcript,
+                                                                  const TurnsOptions& opts,
+                                                                  const TurnsSelection& select,
+                                                                  bool utc,
+                                                                  TurnsRenderFacts* facts,
+                                                                  const TurnsBirthFn& born) noexcept
+    {
+        // Reset first: an unreadable transcript (nullopt below) must not leave a previous probe's turn count behind — the CLI's
+        // --wait loop reuses one TurnsRenderFacts across its probes.
+        if (facts != nullptr)
+        {
+            *facts = TurnsRenderFacts{};
+        }
+        try
+        {
+            const TurnsBirthFn birth = born ? born : TurnsBirthFn{ [](const std::filesystem::path& path) { return TranscriptFileBirth(path); } };
+            const tt::History history = tt::LoadHistory(transcript, opts, birth);
+            return tt::RenderHistory(history, opts, utc, select, facts);
+        }
+        catch (const tt::TurnsReadError&)
+        {
+            // Expected control flow, not a fault: the transcript (or its creation time) can't be read — gone, locked, or
+            // never written (a session with no prompt yet). The caller says so; the facts stay zeroed.
+            return std::nullopt;
+        }
+        catch (...)
+        {
+            // Rule #18: never lose a swallowed exception. Recovery = no render, zeroed facts (a render that threw half-way
+            // may have counted part of the conversation).
+            LogSwallowedException(L"RenderTranscriptTurnsFileSelected");
+            if (facts != nullptr)
+            {
+                facts->turnCount = 0;
+                facts->prePromptWork = false;
+                facts->shownTurns.clear();
+            }
             return std::nullopt;
         }
     }

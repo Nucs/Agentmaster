@@ -63,6 +63,10 @@
 // (📜 All Screen's File Diffs and Last Turn boxes), and TurnsOptions::userInputs / peerInputs /
 // finalReplies (the transcript overlay's one-sided tabs, User Only and Assistant Only). No level and no
 // preset changes them from their defaults, so every level still renders the reference's text, byte for byte.
+// Nor is the TURN SELECTION (TurnsSelection, RenderTranscriptTurnsSelected / RenderTranscriptTurnsFileSelected:
+// the agentmaster CLI's `show <ref> --last [N]` and `--turn K`, CLI.md §5): which turns a render prints, and the
+// turn count it found (TurnsRenderFacts). Its default selects every turn, the reference's document; lastTurnOnly is
+// the selection "the newest one entry".
 
 #pragma once
 
@@ -254,6 +258,85 @@ namespace Agentmaster
                                                           const TurnsOptions& opts,
                                                           bool utc,
                                                           const TurnsBirthFn& born = {}) noexcept;
+
+    // =============================================================================================
+    // Agentmaster — WHICH turns a render prints: the agentmaster CLI's `show <ref> --last [N]` and `--turn K` (CLI.md §5,
+    // the user's request of 2026-11-27). NOT part of the port: the reference has no such option, so the harness pins it
+    // against the reference's goldens by cutting them (TestTranscriptTurnsSelection).
+    // =============================================================================================
+
+    // Which turns a render prints. Kept OUT of TurnsOptions on purpose: TurnsOptions says what each turn SHOWS (the reference's
+    // features and rules plus Agentmaster's switches, every one a bool — the harness compares them member by member and checks
+    // the struct's size, SameTurnsOptions), this says which turns are printed at all. The default selects nothing, which prints
+    // every turn: the reference's document, byte for byte.
+    //
+    // A SELECTED render (either member set) prints only the picked turns, each with its own number in the WHOLE conversation
+    // ("Turn 31", never renumbered "Turn 1") and with what belongs to it (its "_Before this turn_" note, its agents). What
+    // describes the whole conversation goes: the "Session chain" block, the per-session headings ("## Session 2 of 3 · …",
+    // which point at sessions the render does not show), the notes before the first turn unless the first entry is printed,
+    // and the notes after the last turn unless the last entry is printed. The path legend stays (it describes the paths the
+    // printed turns show). TurnsOptions::lastTurnOnly is exactly the selection { lastTurns = 1 }.
+    // COST: a selected render still walks the chain and parses EVERY turn (the numbers need them); it saves only the rendering.
+    struct TurnsSelection
+    {
+        // Only the conversation's newest N ENTRIES (N >= 1): the turn running now or the one that ended last, and the N - 1
+        // before it. "Work before the first prompt" (a transcript that opens mid-turn) is an entry too, reached only when N
+        // covers the whole conversation. An N larger than the conversation prints every entry (still without the chain block
+        // and the session headings). 0 (or negative) = no count.
+        int lastTurns = 0;
+        // Only "Turn K" (K >= 1, numbered as in the whole conversation); a K the conversation does not have prints no turn —
+        // TurnsRenderFacts::turnCount says how many there are. 0 (or negative) = none. Wins over lastTurns when both are set (the
+        // CLI refuses that combination as a usage error before it renders).
+        int turnNumber = 0;
+    };
+
+    // What a render FOUND, whatever it printed: the CLI's `show --turn K` exits by it (does turn K exist?), and its `--json`
+    // reports it. Filled by the *Selected entry points below; reset by them before the render, so a failed render leaves zeros.
+    struct TurnsRenderFacts
+    {
+        // The conversation's real turns ("Turn 1" .. "Turn N", numbered across the whole chain); 0 for none. "Work before the
+        // first prompt" is not one.
+        int turnCount = 0;
+        // True when the conversation opens with work before its first prompt ("### Work before the first prompt").
+        bool prePromptWork = false;
+        // The entries the render printed, in order, by their number ("Turn 31" -> 31); 0 = the work before the first prompt.
+        // An entry the selection picked but that had nothing to print (a one-sided render: TurnsOptions::userInputs ...) is not
+        // listed.
+        std::vector<int> shownTurns;
+    };
+
+    // RenderTranscriptTurns, printing only the turns `select` picks (TurnsSelection) and reporting what it found.
+    //   lines  — every line of the transcript, in file order (ParseTranscriptJsonl).
+    //   opts   — the features and rules (TurnsOptionsForLevel).
+    //   select — which turns to print; a default TurnsSelection prints every turn (then the text equals RenderTranscriptTurns').
+    //   utc    — print times in UTC (the tests) instead of this machine's local time.
+    //   facts  — receives the turn count and the printed entries; null = not wanted.
+    // Returns the Markdown — at least "\n" when nothing was printed; EMPTY when the render failed (out of memory; logged to
+    // hooks.log, Rule #18, and `facts` left zeroed). Never throws.
+    std::wstring RenderTranscriptTurnsSelected(const std::vector<json::Value>& lines,
+                                               const TurnsOptions& opts,
+                                               const TurnsSelection& select,
+                                               bool utc,
+                                               TurnsRenderFacts* facts) noexcept;
+
+    // RenderTranscriptTurnsFile, printing only the turns `select` picks and reporting what it found — the agentmaster CLI's
+    // `show --last [N]` / `--turn K` and its `--wait` probe. The same reads and COST as RenderTranscriptTurnsFile (the chain
+    // walk included: the turn numbers are the whole conversation's) — call it OFF a UI thread.
+    //   transcript — the session's .jsonl (ResolveClaudeTranscriptPath).
+    //   opts       — the features and rules (TurnsOptionsForLevel).
+    //   select     — which turns to print (TurnsSelection); a default one prints every turn.
+    //   utc        — print times in UTC instead of local time.
+    //   facts      — receives the turn count and the printed entries; null = not wanted.
+    //   born       — file creation times; empty = TranscriptFileBirth. The harness pins them.
+    // Returns the Markdown, or nullopt when the transcript can't be read (gone, locked, its creation time unreadable) or the
+    // render failed — a failure other than an unreadable file is logged to hooks.log (Rule #18); `facts` is then left zeroed.
+    // Never throws.
+    std::optional<std::wstring> RenderTranscriptTurnsFileSelected(const std::filesystem::path& transcript,
+                                                                  const TurnsOptions& opts,
+                                                                  const TurnsSelection& select,
+                                                                  bool utc,
+                                                                  TurnsRenderFacts* facts,
+                                                                  const TurnsBirthFn& born = {}) noexcept;
 
     // =============================================================================================
     // Agentmaster — the transcript overlay's DIFF tab (TRANSCRIPT_OVERLAY.md §3l). NOT part of the port.
