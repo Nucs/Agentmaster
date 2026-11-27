@@ -68,7 +68,7 @@ either changes nothing: build sends nothing; install stages the free slot, check
 ### A.1 The tool and the sites
 
 ```bash
-AMB='/q/tmp/buildserver-build/Amb.Cli/bin/Debug/net10.0-windows/win-x64/amb.exe'   # the live CLI (two sites)
+AMB='/q/tmp/buildserver-build/Amb.Cli/bin/Debug/net10.0-windows/win-x64/amb.exe'   # the live CLI (home, worker, worker2)
 "$AMB" --help     # every command and option; an unknown option is refused and nothing is sent
 "$AMB" status     # the worker site: its coordinator, free memory, active requests, slots
 "$AMB" builds     # its builds: id, version, time, zip, commit ("snapshot of …" for a snapshot)
@@ -77,6 +77,10 @@ AMB='/q/tmp/buildserver-build/Amb.Cli/bin/Debug/net10.0-windows/win-x64/amb.exe'
 - **Sites:** the worker is the default (build ids `w…`). This PC's WSL site is `--site home` (build ids `b…`), the
   second choice for a build: it builds in this PC's memory (8 GB beyond Windows' 6 GB) and waits while this PC has
   too little free. A build id goes to the site its letter names.
+- **worker2** (since 2026-11-27; buildserver/README.md "The worker2 site"): `--site worker2` (build ids `x…`) builds
+  on the Mumbai server's CT 903 in an 80-vCPU, 96 GB VM with 8 × 10 compilers. Ask for it by name; worker1 stays the
+  default. `amb install x…` pulls its layout home like a worker build. ⚠ The live `amb.exe` knows worker2 only once
+  it was rebuilt from commit `5e53f8581` or later (`"$AMB" --help` lists `worker2`).
 - **The worker cannot read K::** `amb build` pushes the commit to it first, a git bundle of only what its mirror
   lacks (kilobytes for a day's commits).
 - **When the worker cannot be used** (`amb status` fails: the link home down, CT 803 stopped): build at home

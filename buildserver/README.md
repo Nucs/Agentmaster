@@ -456,7 +456,20 @@ python buildserver/image/images.py --site worker2 base | e2e | build-image | che
   its SSH alias, CT, URL and settings file; every other file is worker1's), `images.py --site worker2`.
 - **Made on 2026-11-27** with this section's commands: `create-ct903.sh` (template download, create, start: under a
   minute; the internet and home's Technitium answered at once), `provision` 5.5 s, `deploy` 59 s; `amb status --site
-  worker2` then read "host: 120.6 of 125.5 GB available … 104 vCPU, 637.1 GB disk".
+  worker2` then read "host: 120.6 of 125.5 GB available … 104 vCPU, 637.1 GB disk"; `images.py --site worker2 base`
+  8.9 min and `build-image` 12.7 min (worker1 12.1 and 22.4; no `am-e2e` here yet: `e2e` makes it when an e2e run
+  needs it).
+- **Its first builds (DESIGN.md §16.20; 5e53f8581, purged, no install):** Release × release `x20261127-1` in **20.8 min
+  of build, 27.0 min from request to build id** (the whole history pushed first: 177.4 MB in 23.4 s); Debug × dev
+  `x20261127-2` in **19.5 min, 22.3 min**. worker1's last purged Release took 40.4 / 45 min (1.94× / 1.67×). Each one's
+  m5 harness in a fresh `am-base` VM: 16,436 checks, only the 3 TaskbarBadge failures (162 s and 122 s).
+- ⚠ **The 80 vCPUs mostly idle:** the build's container used a mean of **~6 of the host's 104 threads** during either
+  build step (Proxmox's RRD: 5.8 % Release, 4.7 % Debug; max 19 %). The solution builds as one chain (TerminalControl →
+  Settings.Model → Settings.Editor → TerminalAppLib → TerminalApp → Agentmaster.exe), each link mostly alone, with at
+  most `CL_MPCount` compilers inside it, so more vCPUs or more parallel projects do not shorten it. homepc's cold Debug
+  build with 9 compilers took 20.6 min of build: worker2's is only 1.06× faster. The 96 GB were touched anyway (host
+  MemAvailable down to 16-24 GB), and a TraderLab job (CT 901, up to 95 % of the host) ran beside the Debug build.
+  What would shorten it, and a smaller VM, are open (DESIGN.md §16.20, "Open").
 
 ## What exists
 

@@ -1184,6 +1184,64 @@ again from nothing with its own tools, from the proxmox repository's session:
   drive 1 was OK in 79 minutes and BUSY in one (its writes averaging 61 ms, the worst second 0.7 s, while drive 2
   took ~40 MB/s at 93-98 % busy). The Crucial had slowed drive 1's writes to 120-420 ms in 15 of 35 minutes.
 
+### 16.20 worker2's site and its first two builds: 80 vCPUs, ~6 of them busy (2026-11-27)
+
+The owner's request: a build-server build on the new worker2 (HostDZire's R640 in Mumbai: 2× Xeon Platinum 8269CY, 104
+threads, 125 GB; `K:\source\proxmox\worker2`) with "80 threads in worker2 parallelism"; then, asked, "Set up worker2
+now", "80 vCPUs, 96 GB, 80 cl", "Both" builds, "Measure performance and time". The site (README.md, "The worker2 site";
+commit 5e53f8581): CT 903 at 192.168.50.29, `AMB_BUILD_MEMORY_MIB=98304`, `AMB_BUILD_VCPUS=80`,
+`AMB_BUILD_PARALLELISM=8x10` (msbuild `/m:8`, `CL_MPCount` 10). Both builds are of 5e53f8581, purged, in a cold
+worktree each. The host was sampled every 10 s (`/proc/stat`, load, MemAvailable, drive 2's sectors; the script was
+the session's scratchpad `w2-sampler.sh`), and each container's CPU read from Proxmox's own RRD (`pvesh get
+/nodes/worker2/lxc/<ct>/rrddata --timeframe hour`), which tells the build's share from the host's other guests.
+
+| Setting the site up (UTC) | worker2 | worker1 (§16.19, new drive) | homepc |
+|---|---|---|---|
+| `create-ct903.sh` (template download, create, start) | under 1 min | - | - |
+| `worker.py provision` / `deploy` | 5.5 s / 59 s | - / 68 s | - |
+| `am-base` (Tiny11 Core, the ISO download included) | **8.9 min** (the guest ready 485 s after the slot) | 12.1 min | 16.5 min |
+| `am-build` (VS Build Tools 2022) | **12.7 min** | 22.4 min | 22.4 min |
+| a guest's boot to its hello (`am-base` 8 vCPU / the build VM 80 vCPU) | 21 s / 57 s (32 s the second time) | 46-54 s (128-262 s on the old drive) | 27-37 s (the build VM) |
+
+| The builds (5e53f8581, purged, `/m:8`, `CL_MPCount` 10) | `x20261127-1` Release × release | `x20261127-2` Debug × dev |
+|---|---|---|
+| push to the empty mirror (the whole history + the submodule) | 177.4 MB in 23.4 s + 0.4 MB in 0.9 s | (already there) |
+| request → build id | **27.0 min** (15:42:57 → 16:09:59) | **22.3 min** (16:10:28 → 16:32:45) |
+| guest ready / disk / checkout | 57 s / 10.6 s / 16.3 s | 32 s / 7.3 s / 14.9 s |
+| **build step** | **20.8 min** | **19.5 min** |
+| m5 compile (tests step) / package / collect | 63.4 s / 122.8 s / 1.7 min | 23.9 s / 76.4 s / 0.2 min |
+| the build container's CPU during the build step (RRD) | **mean 5.8 % of 104 threads (~6), max 19 %** | **mean 4.7 % (~5), max 13 %** |
+| the host's other guests then | idle | TraderLab's CT 901 ran a job 16:17-16:23: mean 37.9 %, max 95 % |
+| host MemAvailable, least (from ~120 GB) | 23.7 GB | 16.1 GB |
+| drive 2 read / written during the build step | 25.7 / 39.5 GB | 5.2 / 29.6 GB |
+| artifact | portable zip 224 MB | portable zip 137 MB |
+| `amb test <id> m5` in a fresh `am-base` VM | 162 s, 16,436 checks, 3 failures (the TaskbarBadge baseline), slot peak 4.58 GB | 122 s, 16,436 checks, the same 3 failures, slot peak 4.87 GB |
+
+**The comparison.** worker1's last purged Release build (`w20261126-1`, 32 GB / 16 vCPUs, `/m:4` × 3, on its new drive
+2) took 40.4 min of build and 45 min to its build id: worker2 is **1.94× faster at the build step, 1.67× end to end**.
+homepc's cold Release build (§16.12, `/m:2` × 2, 2026-10-26) took 38.0 min of build. But homepc's cold DEBUG build
+(16 GB, `/m:3` × 3, b20261026-4) took 20.6 min of build and 23.9 min to its id: worker2's Debug, with ~9× the compilers,
+is only 1.06× faster.
+
+**Why the 80 vCPUs idle: the build is one long chain.** The time each project first reported its output (the
+request's `progress` lines; the session's scratchpad `project_timeline.py`), Release: the console libraries by 3.9 min,
+TerminalControl 6.4, Settings.Model 8.9, **Settings.Editor 12.7 (+3.4)**, **TerminalAppLib 16.1 (+3.4)**, TerminalApp.dll
+17.9 (+1.8, the LTCG link), Agentmaster.exe 19.3, the rest by 20.3; Debug the same shape (Settings.Editor +3.6,
+TerminalAppLib +3.5, its link only +0.3, which is why Debug is not much faster than Release). Each link waits for the one
+before, builds mostly alone, and inside it at most `CL_MPCount` (10) compilers run, after a serial PCH (`pch.cpp`), the
+XAML compiler and the projection. Even the console host's libraries, which wait for none of these, finished only at 18.0
+min. So the build's total CPU work is small (~6 threads × 20 min ≈ 2 core-hours), and its time is the chain's: more
+vCPUs or more parallel projects (the 8 of `/m:8`) do not shorten it; more compilers PER project and faster cores would.
+
+**Memory.** The VM's 96 GB were touched as the build went (host MemAvailable from ~120 GB down to 16-24 GB), though
+~6 busy threads need ~15-25 GB (2-2.3 GB per compiler with TerminalApp's PCH, §3.1). With TraderLab's tl-worker-2
+allowed 80 GiB, a large backtest during a build can run worker2 short; the coordinator's 8 GB reserve admits by the
+host's available memory at the start only.
+
+**Open, the owner's call (not run):** a split with more compilers per project for the chain's big links (`/m:2` × 40 or
+`/m:4` × 20; TerminalAppLib has ~150 units), a smaller build VM (32-48 GB) that leaves TraderLab its room, `/cgthreads`
+for the Release LTCG link, and the incremental builds that follow on these two worktrees (10-12 min elsewhere).
+
 ## 17. Evidence
 
 - **The scripts:** [`measure/README.md`](measure/README.md), one per measurement.
