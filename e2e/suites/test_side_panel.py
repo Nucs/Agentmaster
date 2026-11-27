@@ -388,7 +388,12 @@ def test_more_menu_holds_the_header_controls(am, s2):
     panel = w.side_panel
     wait_until(lambda: sorted(panel.titles()) == ["t1", "t2"], 10, what="both cards", describe=panel.titles)
     settings = am.profile.settings()
-    order_word = {token: word for word, token in ORDER_TOKENS.items()}.get(settings.get("boardSort", "active"), "MOST ACTIVE")
+    # The word the app shows for the stored order (SidePanelOrderLabel): an absent key reads as the default MOST RECENT
+    # (AppSettings::boardSort), a stray "pid" wears MOST ACTIVE, and any other word the app does not know reads as the
+    # default too (ExplorerSortFromString).
+    stored_order = settings.get("boardSort", "recent")
+    order_word = {token: word for word, token in ORDER_TOKENS.items()}.get(
+        stored_order, "MOST ACTIVE" if stored_order == "pid" else "MOST RECENT")
     scroll_on = settings.get("sidePanelScrollToSelectedTab", True)
     assert panel.dock_side() == "left"
 

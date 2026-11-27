@@ -175,7 +175,9 @@ it), `AgentLaunchBar.{h,cpp}` (the launch row), `TabManagement.cpp` (closing tab
   mid-turn tool calls and side-file writes never move it; no Running pin) · A–Z · BY PID (externals by
   their host shell's pid, managed sessions by the claude pid; then most active). It orders folders and
   rows in every scope (`SortKey` / `MakeSortKey` / `SortKeyLess`); the board and side panel share
-  `boardSort` (MOST ACTIVE · MOST RECENT · NEWEST · OLDEST · A–Z).
+  `boardSort` (MOST ACTIVE · MOST RECENT · NEWEST · OLDEST · A–Z). Both start on **MOST RECENT** (the
+  `AppSettings` defaults, an absent key and an unknown stored word alike); a click steps on from there
+  (the tree to A–Z, the board to NEWEST), and a profile that saved its settings keeps the order it stored.
 - **A new session or fork sorts at the top:** the launch seam (`_LaunchClaudeSession` /
   `_LaunchCodexSession`, not on restore) stamps its `lastActivityUnixMs` with its creation time.
 - **↻** (`_treeRefreshBtn`) redraws at once and fires `_RefreshObserverData`: a full Fleet Observer

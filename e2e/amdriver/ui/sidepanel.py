@@ -33,8 +33,9 @@ then "codex", "unread", "unsent draft", "cache warm", "tags: …", "selected" as
 The ⋯ menu (SIDE_PANEL.md §2i; a build of 2026-11-03 or later — NOT in 0.8.x): the header line is only '+' · 'Sum' ·
 '⋯' (button "More options", am.side.more). The ⋯ opens a MenuFlyout whose items keep the ids of the buttons they
 replaced: 'Scroll to the selected tab' (am.side.scrollToTab, a ToggleMenuFlyoutItem: its toggle state is the setting) ·
-'Card scope: LOCAL' ▸ (am.side.scope; entries am.side.scope.local / .global) · 'Card order: MOST ACTIVE' ▸ (am.side.sort;
-entries am.side.sort.<active | recent | newest | oldest | alpha>, the settings.json tokens) · a separator (not reported) ·
+'Card scope: LOCAL' ▸ (am.side.scope; entries am.side.scope.local / .global) · 'Card order: <the order's word>' ▸
+(MOST RECENT unless settings.json's boardSort stores another; am.side.sort; entries am.side.sort.<active | recent |
+newest | oldest | alpha>, the settings.json tokens) · a separator (not reported) ·
 'Dock on the right' / 'Dock on the left' (am.side.dock) · 'Collapse the side panel' (am.side.collapse). The panel's own
 methods (scope, toggle_scope, set_scope, flip_dock, collapse) work on both header shapes: through the ⋯ menu when the
 build has it, through the old buttons otherwise. A build of 2026-11-20 or later (NOT BUILT on that day) ends the menu with

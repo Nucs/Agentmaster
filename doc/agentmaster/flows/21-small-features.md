@@ -56,7 +56,8 @@
 > **Since** 0.7.9 · **P1** · **Needs** mock, F-S2 + 3 sessions · **Spec** CLAUDE.md *C1 UI* (the sort toggle)
 
 **Phases**
-1. **Pick MOST RECENT** on the board (and the side panel follows). *Do:* session A runs a long turn of 30 tool calls
+1. **Pick MOST RECENT** on the board (and the side panel follows; it is the default of both sorts, so a profile that never
+   saved its settings is on it already). *Do:* session A runs a long turn of 30 tool calls
    (`[[mock bash "1"; bash "2"; …; reply "a"]]`) while B's turn starts after A's. *Expect:* B above A during A's tool calls
    (tool calls and side-file writes never move a card); when A's turn ends, A on top.
 2. **New session / fork.** *Do:* launch a session; fork one. *Expect:* each new card at the TOP in MOST RECENT (and under the

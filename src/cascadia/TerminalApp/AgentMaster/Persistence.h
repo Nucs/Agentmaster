@@ -57,6 +57,12 @@ namespace Agentmaster
     std::wstring ToString(PromptOrigin o);
     PromptOrigin PromptOriginFromString(std::wstring_view s);
     std::wstring ToString(ExplorerSort s);
+    // Agentmaster: the stored word of a sort order (settings.json's treeSort / boardSort) back to its order — the
+    // inverse of ToString(ExplorerSort). A word this build does not know reads as MostRecent, the default of both
+    // settings, so a hand-edited or newer-build value shows the order a fresh profile starts on.
+    //   s       — the stored word (case-sensitive): newest / oldest / active / recent / alpha / pid.
+    //   returns — the order the word names; ExplorerSort::MostRecent for any other word, the empty one included.
+    //   throws  — nothing (compares views; allocates nothing).
     ExplorerSort ExplorerSortFromString(std::wstring_view s);
     std::wstring ToString(TabRenameCommitMode m);
     TabRenameCommitMode TabRenameCommitModeFromString(std::wstring_view s);

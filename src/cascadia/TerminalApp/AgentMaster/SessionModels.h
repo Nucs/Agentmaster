@@ -186,13 +186,17 @@ namespace Agentmaster
     // Agentmaster: session ordering — the basis for BOTH sort toggles. (1) The Explorer Tree's sort
     // (AppSettings::treeSort) after its LOCAL/GLOBAL/EXTERNAL scope toggle, ordering the directory
     // groups AND the rows within each (and the EXTERNAL census); it cycles Newest -> Oldest ->
-    // MostActive -> MostRecent -> Alpha -> ByPid. (2) The Triage Board's sort (AppSettings::boardSort)
-    // after its LOCAL/GLOBAL toggle, ordering the cards within each state column — and the SIDE PANEL's
-    // card list, which shares it; it cycles MostActive (its DEFAULT) -> MostRecent -> Newest -> Oldest
-    // -> Alpha — the tree's set minus ByPid (host/shell grouping is meaningless once cards are split
-    // across state columns). Both are GLOBAL app settings, persisted to settings.json so the choice is
-    // shared by every window and survives restart. One ExplorerSort comparator (SortKeyLess) serves
-    // both consumers.
+    // MostActive -> MostRecent -> Alpha -> ByPid -> Newest. (2) The Triage Board's sort
+    // (AppSettings::boardSort) after its LOCAL/GLOBAL toggle, ordering the cards within each state
+    // column — and the SIDE PANEL's card list and its closed sessions, which share it; it cycles
+    // MostActive -> MostRecent -> Newest -> Oldest -> Alpha -> MostActive — the tree's set minus ByPid
+    // (host/shell grouping is meaningless once cards are split across state columns). Both start on
+    // MostRecent (the owner's pick, 2026-11-27: every sort that offers MOST RECENT defaults to it), and
+    // an unknown stored token reads as MostRecent too (ExplorerSortFromString). Both are GLOBAL app
+    // settings, persisted to settings.json so the choice is shared by every window and survives
+    // restart. ⚠ Every save writes both keys, so a new default reaches only a profile that never saved
+    // its settings: a profile that did keeps the order it stored. One ExplorerSort comparator
+    // (SortKeyLess) serves both consumers.
     enum class ExplorerSort
     {
         Newest, // most recently created first (conversation ctime, desc); a fresh/never-prompted session floats up
@@ -3343,16 +3347,22 @@ namespace Agentmaster
         uint32_t sessionDbThreads{ 4 };
         uint32_t sessionDbMemoryMb{ 1024 };
         // Agentmaster: Explorer Tree sort order (the toggle after the scope toggle). GLOBAL — it
-        // applies to every window's tree and persists here. Default Newest. See ExplorerSort.
-        ExplorerSort treeSort{ ExplorerSort::Newest };
+        // applies to every window's tree and persists here. Default MostRecent (the newest turn boundary
+        // or needs-approval edge first; Persistence.cpp reads an absent key as "recent" to match). A
+        // default only reaches a profile that never saved its settings: every save writes this key, so a
+        // saved profile keeps its stored order (Newest, the earlier default, included). See ExplorerSort.
+        ExplorerSort treeSort{ ExplorerSort::MostRecent };
         // Agentmaster: Triage Board sort order (the toggle after the board's LOCAL/GLOBAL scope toggle)
-        // — orders the cards WITHIN each state column. A SEPARATE global setting from treeSort, so the
+        // — orders the cards WITHIN each state column, and the side panel's card list and its closed
+        // sessions (⋯ ▸ Card order sets this same value). A SEPARATE global setting from treeSort, so the
         // board and the tree sort independently and each remembers its own choice. GLOBAL like treeSort:
         // shared by every window, persisted here, survives restart (the changing window re-sorts live;
-        // others adopt it on next launch). Default MostActive == most-recently-active first. The board
-        // cycles MostActive/Newest/Oldest/Alpha — the tree's set minus ByPid (pid grouping is meaningless
-        // once cards are split across state columns).
-        ExplorerSort boardSort{ ExplorerSort::MostActive };
+        // others adopt it on next launch). Default MostRecent (the newest turn boundary or needs-approval
+        // edge first; Persistence.cpp reads an absent key as "recent" to match); like treeSort, a saved
+        // profile keeps its stored order (MostActive, the earlier default, included). The board cycles
+        // MostActive/MostRecent/Newest/Oldest/Alpha — the tree's set minus ByPid (pid grouping is
+        // meaningless once cards are split across state columns).
+        ExplorerSort boardSort{ ExplorerSort::MostRecent };
         // Agentmaster: which tab the Manager's bottom-right pane shows. Its top line is a two-state
         // [Summary | Prompt Queue] segmented toggle ("Auto Testing" until 2026-10-09 — hence this
         // field's name, which is also its settings.json key and therefore stays); true == the Summary

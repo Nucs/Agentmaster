@@ -890,8 +890,8 @@ void TestAppSettings()
         in.tabMinHeight = 44; // non-default (default 32)
         in.waitingForYouTimeoutMinutes = 0; // 0 = never decay — MUST round-trip as 0, not fall back to the default
         in.serverCacheMinutes = 17; // non-default (default 5) — the ⚡ "still cached" window
-        in.treeSort = ExplorerSort::ByPid; // non-default (default Newest) — Explorer Tree sort
-        in.boardSort = ExplorerSort::Newest; // non-default (default MostActive) — Triage Board sort
+        in.treeSort = ExplorerSort::ByPid; // non-default (default MostRecent) — Explorer Tree sort
+        in.boardSort = ExplorerSort::Newest; // non-default (default MostRecent) — Triage Board sort
         in.autoTestingShowsSummary = false; // non-default (default true = Summary) — Manager Auto-Testing pane tab
         // System notifications (the cog's "Notifications" tab): every switch defaults ON, so store OFF.
         in.notificationsEnabled = false;
@@ -1164,8 +1164,13 @@ void TestAppSettings()
         CHECK(out.flashRingColor == L"#CCFF0000", "settings flashRingColor default (80% red) on empty");
         CHECK(out.pendingDotsLightColor == L"#FFE0A92B", "settings pendingDotsLightColor default (gold, on dark) on empty");
         CHECK(out.pendingDotsDarkColor == L"#FF5A3E00", "settings pendingDotsDarkColor default (amber, on light) on empty");
-        CHECK(out.treeSort == ExplorerSort::Newest, "settings treeSort default (Newest) on empty");
-        CHECK(out.boardSort == ExplorerSort::MostActive, "settings boardSort default (MostActive) on empty");
+        // Every sort that offers MOST RECENT starts on it (the owner's pick, 2026-11-27): the tree, and the board with the
+        // side panel's card order, which share boardSort. An absent key reads as the same default a fresh AppSettings has.
+        CHECK(out.treeSort == ExplorerSort::MostRecent, "settings treeSort default (MostRecent) on empty");
+        CHECK(out.boardSort == ExplorerSort::MostRecent, "settings boardSort default (MostRecent) on empty");
+        const AppSettings fresh{};
+        CHECK(fresh.treeSort == ExplorerSort::MostRecent && fresh.boardSort == ExplorerSort::MostRecent,
+              "AppSettings' own sort defaults are MostRecent, the same as an absent key");
         CHECK(out.autoTestingShowsSummary == true, "settings autoTestingShowsSummary default (Summary) on empty");
         // System notifications: a pre-feature settings.json gets the default rule — a toast on
         // Running -> ANYTHING else (master + every target state + skip-focused + sound all ON).
@@ -1227,7 +1232,8 @@ void TestAppSettings()
     }
 
     // ExplorerSort token parsing for treeSort/boardSort: each token -> its mode; an unknown token falls
-    // back to Newest. boardSort additionally defaults to MostActive when the KEY is absent (above).
+    // back to MostRecent, the default of both, as an absent KEY does (above). A stored "newest" or "active" (the
+    // earlier defaults, written by every save before 2026-11-27) is a choice and keeps its order.
     {
         const auto a = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"alpha\",\"treeSort\":\"active\"}}");
         CHECK(a.boardSort == ExplorerSort::Alpha, "settings boardSort 'alpha' honored");
@@ -1242,8 +1248,18 @@ void TestAppSettings()
         CHECK(recBack.boardSort == ExplorerSort::MostRecent && recBack.treeSort == ExplorerSort::MostRecent, "settings MostRecent round-trips through its 'recent' token for both sorts");
         const auto recTok = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"recent\",\"treeSort\":\"recent\"}}");
         CHECK(recTok.boardSort == ExplorerSort::MostRecent && recTok.treeSort == ExplorerSort::MostRecent, "settings 'recent' token -> MostRecent for both sorts");
-        const auto bad = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"bogus\"}}");
-        CHECK(bad.boardSort == ExplorerSort::Newest, "settings boardSort unknown token -> Newest");
+        const auto bad = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"bogus\",\"treeSort\":\"\"}}");
+        CHECK(bad.boardSort == ExplorerSort::MostRecent, "settings boardSort unknown token -> MostRecent (the default)");
+        CHECK(bad.treeSort == ExplorerSort::MostRecent, "settings treeSort empty token -> MostRecent (the default)");
+        const auto earlier = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"active\",\"treeSort\":\"newest\"}}");
+        CHECK(earlier.boardSort == ExplorerSort::MostActive && earlier.treeSort == ExplorerSort::Newest,
+              "settings a stored earlier default ('active' board, 'newest' tree) is kept, never moved to the new default");
+        CHECK(ExplorerSortFromString(L"newest") == ExplorerSort::Newest && ExplorerSortFromString(L"Newest") == ExplorerSort::MostRecent,
+              "ExplorerSortFromString: 'newest' by name; a word in another case is unknown -> MostRecent");
+        for (const auto order : { ExplorerSort::Newest, ExplorerSort::Oldest, ExplorerSort::MostActive, ExplorerSort::MostRecent, ExplorerSort::Alpha, ExplorerSort::ByPid })
+        {
+            CHECK(ExplorerSortFromString(ToString(order)) == order, "ExplorerSortFromString(ToString(order)) round-trips every order");
+        }
     }
 
     // tabRenameCommitMode: each token parses to its mode; an unknown token falls back to the default.

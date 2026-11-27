@@ -1357,7 +1357,8 @@ namespace winrt::TerminalApp::implementation
 
     // Agentmaster: advance the Triage Board sort MOST ACTIVE -> MOST RECENT -> NEWEST -> OLDEST -> A-Z ->
     // MOST ACTIVE (it never visits BY PID — pid grouping is meaningless once cards split across the state
-    // columns). MOST RECENT orders by the newest TURN BOUNDARY or NEEDS-APPROVAL EDGE only
+    // columns). The board starts on MOST RECENT (AppSettings::boardSort's default), so a fresh profile's first
+    // click goes on to NEWEST. MOST RECENT orders by the newest TURN BOUNDARY or NEEDS-APPROVAL EDGE only
     // (SessionInfo::turnStart/EndUnixMs — the user's last prompt SENT / the assistant's last turn FINISHED —
     // and needsApprovalEdgeUnixMs — the session last asked for an approval or was answered), never mid-turn tool or subagent
     // activity and with no Running pin — the sharper twin of MOST ACTIVE. The side panel's ⋯ ▸ Card order
@@ -1366,6 +1367,9 @@ namespace winrt::TerminalApp::implementation
     // remember their own order. Like treeSort it is GLOBAL + persisted: mutate _appSettings.boardSort,
     // refresh the label, push it through the settings sink (the page persists settings.json), so the
     // choice survives restart and seeds every other / future window; _Refresh re-sorts THIS window's board now.
+    //   returns - nothing.
+    //   throws  - what the settings sink and _Refresh throw (bad_alloc, hresult_error), to its callers: the board button's
+    //             Click handler and CycleBoardSort.
     void AgentManagerContent::_CycleBoardSort()
     {
         using ::Agentmaster::ExplorerSort;
@@ -1384,9 +1388,14 @@ namespace winrt::TerminalApp::implementation
             _appSettings.boardSort = ExplorerSort::Alpha;
             break;
         case ExplorerSort::Alpha:
-        case ExplorerSort::ByPid: // not produced by the board cycle, but treat as "wrap to the default"
-        default:
+            // The cycle's own wrap: A-Z goes back round to MOST ACTIVE, which leads on to MOST RECENT again.
             _appSettings.boardSort = ExplorerSort::MostActive;
+            break;
+        case ExplorerSort::ByPid: // not produced by the board cycle (a hand-edit): wrap to the default
+        default:
+            // A stray BY PID wears the MOST ACTIVE label (_UpdateBoardSortButton), and the default MOST RECENT is also the
+            // order that follows MOST ACTIVE, so the click reads as one step of the cycle — never the same word again.
+            _appSettings.boardSort = ExplorerSort::MostRecent;
             break;
         }
         _UpdateBoardSortButton();
@@ -1429,14 +1438,15 @@ namespace winrt::TerminalApp::implementation
             const wchar_t* label = (_appSettings.boardSort == ExplorerSort::Newest)     ? L"NEWEST"
                                    : (_appSettings.boardSort == ExplorerSort::Oldest)     ? L"OLDEST"
                                    : (_appSettings.boardSort == ExplorerSort::Alpha)      ? L"A\x2013Z"
-                                   : (_appSettings.boardSort == ExplorerSort::MostRecent) ? L"MOST RECENT"
-                                                                                          : L"MOST ACTIVE"; // MostActive (default) + any stray ByPid
+                                   : (_appSettings.boardSort == ExplorerSort::MostRecent) ? L"MOST RECENT" // the default
+                                                                                          : L"MOST ACTIVE"; // MostActive + any stray ByPid
             _boardSortBtn.Content(winrt::box_value(label));
         }
     }
 
     // Agentmaster: advance the Explorer Tree sort NEWEST -> OLDEST -> MOST ACTIVE -> MOST RECENT -> A-Z ->
-    // BY PID -> NEWEST. The sort is a GLOBAL setting: mutate _appSettings.treeSort, refresh the label, then push
+    // BY PID -> NEWEST. The tree starts on MOST RECENT (AppSettings::treeSort's default), so a fresh profile's
+    // first click goes on to A-Z. The sort is a GLOBAL setting: mutate _appSettings.treeSort, refresh the label, then push
     // it through the settings sink (the page persists it to settings.json and re-materializes), so the
     // choice survives restart and seeds every other / future window. _Refresh re-sorts THIS window's
     // tree (and re-renders the board/plan) immediately.

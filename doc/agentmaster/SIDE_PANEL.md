@@ -180,7 +180,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   `AgentManagerContent::SetBoardSort` (the board's own `_CycleBoardSort` tail: persist through the settings sink,
   broadcast, re-sort the board) and applied with the board's own `MakeSortKey`/`SortKeyLess` — one sort
   spec, two surfaces, zero drift. The orders, in the board button's cycle sequence, are MOST ACTIVE · **MOST RECENT** ·
-  NEWEST · OLDEST · A–Z. **MOST RECENT** orders by the newest **turn boundary** only — `SessionInfo::turnStartUnixMs`
+  NEWEST · OLDEST · A–Z; **MOST RECENT is the default** (`boardSort`'s, shared with the board; a profile that saved its
+  settings keeps the order it stored). **MOST RECENT** orders by the newest **turn boundary** only — `SessionInfo::turnStartUnixMs`
   (the user's last prompt SENT: a prompt-carrying `UserPromptSubmit`, the scanner's pull-echo of a
   real prompt line, or the observer's transcript-tail read) and `turnEndUnixMs` (the assistant's
   last turn END: a real `Stop`, a terminal `stop_reason` line, or the `[Request interrupted…]`
@@ -1376,9 +1377,9 @@ Docked LEFT (the default):
  ┌───────────────────────────────────┐
  │  ✓  ⌖  Scroll to the selected tab │
  │     ⧉  Card scope: LOCAL        › │──► ✓ LOCAL — this window's sessions
- │     ⇅  Card order: MOST ACTIVE  › │      GLOBAL — every window's sessions
+ │     ⇅  Card order: MOST RECENT  › │      GLOBAL — every window's sessions
  │ ───────────────────────────────── │
- │     ⇄  Dock on the right          │    Card order ›: ✓ MOST ACTIVE · MOST RECENT · NEWEST · OLDEST · A–Z
+ │     ⇄  Dock on the right          │    Card order ›: MOST ACTIVE · ✓ MOST RECENT · NEWEST · OLDEST · A–Z
  │     «  Collapse the side panel    │
  │ ───────────────────────────────── │
  │     ⟲  Sessions…                  │    (2026-11-24, NOT BUILT: the Sessions browser, the tab row ▾ menu's item — below)
@@ -1393,7 +1394,7 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
  ┌───────────────────────────────────┐
  │  ✓  ⌖  Scroll to the selected tab │
  │     ⧉  Card scope: LOCAL        › │
- │     ⇅  Card order: MOST ACTIVE  › │
+ │     ⇅  Card order: MOST RECENT  › │
  │ ───────────────────────────────── │
  │     ⇄  Dock on the left           │
  │     »  Collapse the side panel    │
@@ -1411,7 +1412,8 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
      window, §2).
   3. **Card order: <the order> ▸** (`⇅`) — the five orders in the board cycle's sequence, the current one checked, each with
      a tooltip saying what it sorts by (`_SidePanelSetSort` → `AgentManagerContent::SetBoardSort`: GLOBAL, shared with the
-     Triage Board, §2). A stray stored BY PID reads MOST ACTIVE, as on the board, and a pick of MOST ACTIVE then sets it.
+     Triage Board, §2). MOST RECENT is the default (a profile that saved its settings keeps the order it stored). A stray
+     stored BY PID reads MOST ACTIVE, as on the board, and a pick of MOST ACTIVE then sets it.
   4. a separator, then **Dock on the right** / **Dock on the left** (`⇄`) — the dock flip (`_SidePanelFlipDock`, GLOBAL),
      worded as where the panel goes.
   5. **Collapse the side panel** (`«` docked left, `»` docked right — toward the docked edge, like the chevron it

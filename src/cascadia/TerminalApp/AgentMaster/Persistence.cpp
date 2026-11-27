@@ -246,6 +246,8 @@ namespace Agentmaster
     }
     ExplorerSort ExplorerSortFromString(std::wstring_view s)
     {
+        if (s == L"newest")
+            return ExplorerSort::Newest;
         if (s == L"oldest")
             return ExplorerSort::Oldest;
         if (s == L"active")
@@ -256,7 +258,10 @@ namespace Agentmaster
             return ExplorerSort::Alpha;
         if (s == L"pid")
             return ExplorerSort::ByPid;
-        return ExplorerSort::Newest;
+        // A word this build does not know (a hand edit, a newer build's order) reads as the default of BOTH sorts that
+        // store this token — treeSort and boardSort start on MostRecent — so an unreadable choice shows the same order a
+        // fresh profile does. "newest" is matched by name above: it no longer falls through to here.
+        return ExplorerSort::MostRecent;
     }
 
     std::wstring ToString(TabRenameCommitMode m)
@@ -1343,11 +1348,14 @@ namespace Agentmaster
         s.sessionDbRefreshSeconds = ClampSessionDbRefreshSeconds(v.U32At(L"sessionDbRefreshSeconds", 5));
         s.sessionDbThreads = ClampSessionDbThreads(v.U32At(L"sessionDbThreads", 4));
         s.sessionDbMemoryMb = ClampSessionDbMemoryMb(v.U32At(L"sessionDbMemoryMb", 1024));
-        s.treeSort = ExplorerSortFromString(v.StrAt(L"treeSort", L"newest"));
-        // Triage Board sort (a separate global from treeSort). Absent => the board's MostActive default
-        // (most-recently-active first). A stored "pid" would deserialize fine but the board never
-        // produces it (its cycle skips ByPid), so it can only arrive via a hand-edit.
-        s.boardSort = ExplorerSortFromString(v.StrAt(L"boardSort", L"active"));
+        // Explorer Tree sort. Absent => the tree's MostRecent default (AppSettings::treeSort), the token a fresh
+        // AppSettings would write. A stored token always wins, "newest" (the earlier default) included.
+        s.treeSort = ExplorerSortFromString(v.StrAt(L"treeSort", L"recent"));
+        // Triage Board sort (a separate global from treeSort; the side panel's card order too). Absent => the
+        // board's MostRecent default (AppSettings::boardSort); a stored token wins, "active" (the earlier default)
+        // included. A stored "pid" would deserialize fine but the board never produces it (its cycle skips ByPid),
+        // so it can only arrive via a hand-edit.
+        s.boardSort = ExplorerSortFromString(v.StrAt(L"boardSort", L"recent"));
         // Manager Auto-Testing pane tab (Agentmaster): absent => Summary (true), the default tab.
         // MIGRATION: renamed from "flightPlanShowsSummary" (Flight Plan -> Auto Testing). Fall back
         // to the old key when the new one is absent so a pre-rename choice survives.

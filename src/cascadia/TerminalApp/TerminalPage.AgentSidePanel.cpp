@@ -392,8 +392,8 @@ namespace
         return (order == ExplorerSort::Newest)     ? L"NEWEST" :
                (order == ExplorerSort::Oldest)     ? L"OLDEST" :
                (order == ExplorerSort::Alpha)      ? L"A\x2013Z" :
-               (order == ExplorerSort::MostRecent) ? L"MOST RECENT" : // the turn-boundary order
-                                                     L"MOST ACTIVE"; // MostActive (the default) + a stray ByPid
+               (order == ExplorerSort::MostRecent) ? L"MOST RECENT" : // the turn-boundary order (the default)
+                                                     L"MOST ACTIVE"; // MostActive + a stray ByPid
     }
 
     // A ⋯ menu item's icon: `glyph` drawn in Segoe UI Symbol, left of the item's text. The family is named on purpose: a
@@ -1804,7 +1804,7 @@ namespace winrt::TerminalApp::implementation
         uint32_t scopes{ 0 }; // the hover panel's scopes (SidePanelHistory.h's kSidePanelHistoryScope* bits)
         ::Agentmaster::SidePanelFilters filters; // the window's record (the matcher reduces it to what applies)
         int64_t nowMs{ 0 }; // the clock Active within judges against
-        ::Agentmaster::ExplorerSort order{ ::Agentmaster::ExplorerSort::MostActive }; // the ⋯ ▸ Card order (AppSettings::boardSort)
+        ::Agentmaster::ExplorerSort order{ ::Agentmaster::ExplorerSort::MostRecent }; // the ⋯ ▸ Card order (AppSettings::boardSort; its default until the capture sets it)
         ::Agentmaster::TabColorMode colorMode{ ::Agentmaster::TabColorMode::WorkingDirectory }; // what keys a band's color
         std::unordered_set<std::wstring> hidden; // the Sessions page's "Hide from list" ids, folded (SidePanelFoldId)
         bool forkFamilyApplies{ false }; // the Fork family facet applies: `forkFamily` holds its members
@@ -4574,7 +4574,8 @@ namespace winrt::TerminalApp::implementation
     // SidePanelMenuGlyph) and the tooltip of the button it replaced (3 s of rest, kSidePanelButtonTipDelay):
     //   ⌖ Scroll to the selected tab — a check item, checked while the GLOBAL setting is on;
     //   ⧉ Card scope: LOCAL ▸        — LOCAL / GLOBAL for this window's list, the current one checked;
-    //   ⇅ Card order: MOST ACTIVE ▸  — the five board orders, the current one checked, each with what it sorts by;
+    //   ⇅ Card order: MOST RECENT ▸  — the five board orders, the current one checked, each with what it sorts by
+    //                                  (a fresh profile's reads MOST RECENT, AppSettings::boardSort's default);
     //   ─────
     //   ⇄ Dock on the right / left   — the dock flip, worded as where the panel goes;
     //   « Collapse the side panel    — the glyph points toward the docked edge, like the chevron it replaced;

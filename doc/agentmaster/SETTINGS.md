@@ -369,7 +369,9 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
 
 ## Written outside the cog
 
-- `treeSort` (Newest) and `boardSort` (MostActive): the tree's and the board's / side panel's sort.
+- `treeSort` (MostRecent) and `boardSort` (MostRecent): the tree's and the board's / side panel's sort (every sort that
+  offers MOST RECENT starts on it; an unknown stored word reads as MostRecent too). Every save writes both keys, so a
+  saved profile keeps the order it stored.
 - `autoTestingShowsSummary` (true): the Prompt Queue pane opens on its Summary tab.
 - The summary panel: `showSummaryPanel` (true), `summaryPanelWrapNewlines` (false),
   `summaryPanelTruncate` (true), `summaryPanelShowHistory` (true), `summaryPanelWidthFraction` /

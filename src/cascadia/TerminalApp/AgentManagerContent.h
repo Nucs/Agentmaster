@@ -391,7 +391,8 @@ namespace winrt::TerminalApp::implementation
         // "selected/active" pill when nothing is hovered.
         winrt::hstring SelectedSessionId() const noexcept { return winrt::hstring{ _selectedId }; }
         // Agentmaster (SIDE PANEL): advance the GLOBAL Triage-Board card sort (AppSettings::boardSort,
-        // MOST ACTIVE -> NEWEST -> OLDEST -> A-Z -> wrap) — the SAME cycle + persist + re-sort path the
+        // MOST ACTIVE -> MOST RECENT -> NEWEST -> OLDEST -> A-Z -> wrap; it starts on its default, MOST RECENT,
+        // and a stray BY PID goes to that default) — the SAME cycle + persist + re-sort path the
         // board header's own sort toggle runs (_CycleBoardSort: mutate, persist via the settings sink
         // — which preserves out-of-form fields, saves settings.json, and broadcasts to other windows —
         // then refresh this lens). Exposed so the side panel's order button shared ONE sort spec with
@@ -683,13 +684,15 @@ namespace winrt::TerminalApp::implementation
         void _ToggleTreeScope();
         void _UpdateTreeScopeButton();
         // Agentmaster: Explorer Tree sort toggle, after the scope toggle, cycling NEWEST -> OLDEST ->
-        // MOST ACTIVE -> A-Z. The sort is a GLOBAL setting (AppSettings::treeSort): _CycleTreeSort
+        // MOST ACTIVE -> MOST RECENT -> A-Z -> BY PID (default MOST RECENT). The sort is a GLOBAL setting
+        // (AppSettings::treeSort): _CycleTreeSort
         // advances it, persists it through the settings sink (so every window + a relaunch pick it
         // up), and rebuilds; _UpdateTreeSortButton refreshes the toggle button's label.
         void _CycleTreeSort();
         void _UpdateTreeSortButton();
         // Agentmaster: Triage Board sort toggle, after the board's LOCAL/GLOBAL scope toggle, cycling
-        // MOST ACTIVE -> NEWEST -> OLDEST -> A-Z (the tree's set minus BY PID; default MOST ACTIVE). A
+        // MOST ACTIVE -> MOST RECENT -> NEWEST -> OLDEST -> A-Z (the tree's set minus BY PID; default
+        // MOST RECENT). A
         // SEPARATE GLOBAL setting from treeSort (AppSettings::boardSort): _CycleBoardSort advances +
         // persists it through the settings sink (shared by every window, adopted on relaunch) and
         // re-sorts the board; _UpdateBoardSortButton refreshes the toggle's label.
@@ -1458,7 +1461,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::TextBlock _boardScope{ nullptr }; // Agentmaster: "[scope: <dir>]" — shown ONLY while a directory is scoped (the old "[all directories]" placeholder is gone; it was display-only)
         winrt::Windows::UI::Xaml::Controls::Button _showAllBtn{ nullptr }; // Agentmaster: the board's "Show all" — collapsed while already showing all (empty scope), shown once a dir is scoped
         winrt::Windows::UI::Xaml::Controls::Button _boardScopeBtn{ nullptr }; // Agentmaster: the board's LOCAL/GLOBAL toggle after the "TRIAGE BOARD" title — same state as _treeScopeBtn (External reads GLOBAL)
-        winrt::Windows::UI::Xaml::Controls::Button _boardSortBtn{ nullptr }; // Agentmaster: the board's MOST ACTIVE/NEWEST/OLDEST/A-Z sort toggle after the scope toggle (global, persisted; AppSettings::boardSort, separate from _treeSortBtn)
+        winrt::Windows::UI::Xaml::Controls::Button _boardSortBtn{ nullptr }; // Agentmaster: the board's MOST ACTIVE/MOST RECENT/NEWEST/OLDEST/A-Z sort toggle after the scope toggle (global, persisted, default MOST RECENT; AppSettings::boardSort, separate from _treeSortBtn)
         winrt::Windows::UI::Xaml::Controls::Button _boardRefreshBtn{ nullptr }; // Agentmaster: the board's ↻ refresh button after the sort toggle (re-scan + redraw the whole tab; twin of _treeRefreshBtn)
         winrt::Windows::UI::Xaml::Controls::Button _clearSelBtn{ nullptr }; // Agentmaster: the board's "Clear" button next to LOCAL/GLOBAL — deselect the current card/row; hidden while nothing is selected (synced by _RebuildBoard, like _showAllBtn)
         // Agentmaster (bookmark tags): the board header's TAG FILTER chips row, mounted in the header
@@ -1469,7 +1472,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ScrollViewer _boardTagChipsScroll{ nullptr };
         winrt::Windows::UI::Xaml::Controls::StackPanel _boardTagChipsPanel{ nullptr };
         winrt::Windows::UI::Xaml::Controls::Button _treeScopeBtn{ nullptr }; // Agentmaster: the LOCAL/GLOBAL/EXTERNAL toggle after the "EXPLORER TREE" title
-        winrt::Windows::UI::Xaml::Controls::Button _treeSortBtn{ nullptr }; // Agentmaster: the NEWEST/OLDEST/MOST ACTIVE/A-Z sort toggle after the scope toggle (global, persisted)
+        winrt::Windows::UI::Xaml::Controls::Button _treeSortBtn{ nullptr }; // Agentmaster: the NEWEST/OLDEST/MOST ACTIVE/MOST RECENT/A-Z/BY PID sort toggle after the scope toggle (global, persisted, default MOST RECENT; AppSettings::treeSort)
         winrt::Windows::UI::Xaml::Controls::Button _treeRefreshBtn{ nullptr }; // Agentmaster: the ↻ refresh button after the sort toggle (reload the current scope's data)
         winrt::Windows::UI::Xaml::Controls::StackPanel _treeHost{ nullptr };
         // Agentmaster: id -> the live board card / tree row Button, repopulated on every _Refresh

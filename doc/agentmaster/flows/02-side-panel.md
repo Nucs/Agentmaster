@@ -99,7 +99,7 @@ click back into the terminal; double-click jumps to a card's tab.
    Tabs; **Tabs to the Right** asks once ("Close N tabs?") and closes only the tabs right of B's tab.
    *Check:* [LOG] `[nav] session-menu close right <B8>`, then `close-all begin`.
 8. **A card menu's action keeps the card and the list** (2026-10-24, NOT BUILT; SP-K3's fix). *Do:* 20+ sessions
-   in this window, tab A selected (MOST ACTIVE: A's card at the top); scroll the list down; right-click the 5th
+   in this window, tab A selected (⋯ ▸ Card order ▸ MOST ACTIVE: A's card at the top); scroll the list down; right-click the 5th
    visible card B (Waiting for you) → **Move to Idle/Done**. *Expect:* B's card stays selected and its state turns
    Idle; the list does not scroll; the summary shows B. *Do:* right-click B's card again and close the menu WITHOUT a
    choice (Esc; again, a click on the panel's count line). *Expect:* the same each time: B stays selected, the list
@@ -420,7 +420,8 @@ of its text and the current state in its text or its check; each item does exact
 1. **The line.** *Expect:* docked left (the default) `⋯ Sum +` from the window's left edge, whole on a narrow panel; ⋯ is
    named "More options" (`am.side.more`); its tip opens after 3 s.
 2. **The menu.** *Do:* click ⋯. *Expect:* below the button, its left edge on ⋯'s, inside the panel: `Scroll to the
-   selected tab` (checked: ⌖ is on by default) · `Card scope: LOCAL ›` · `Card order: MOST ACTIVE ›` · a separator · `Dock
+   selected tab` (checked: ⌖ is on by default) · `Card scope: LOCAL ›` · `Card order: MOST RECENT ›` (the default; the
+   order settings.json's `boardSort` stores, when it stores one) · a separator · `Dock
    on the right` · `Collapse the side panel` · (2026-11-20, NOT BUILT) a separator · (2026-11-24, NOT BUILT) `Sessions…`
    (SP-20) · `Settings` (SP-19). *Do:* Esc.
    *Expect:* the menu closes and nothing changed (no keystroke reached the terminal).
