@@ -1238,9 +1238,37 @@ vCPUs or more parallel projects (the 8 of `/m:8`) do not shorten it; more compil
 allowed 80 GiB, a large backtest during a build can run worker2 short; the coordinator's 8 GB reserve admits by the
 host's available memory at the start only.
 
+**The first incremental build (2026-11-28): `x20261128-1`, 5.8 min of build, 8.9 min to its id.** The owner: "lets build
+release again (no debug). Lets see how fast it is with a prebuilt older version". HEAD d2658872f went onto the Release ×
+release worktree that `x20261127-1` (5e53f8581) left, with `--purge none`. Three code commits lay between them (36
+files, +6,114 lines; `SessionModels.h` +31, `TerminalPage.h` +112, `AgentManagerContent.h` +4; no `.idl`): a delta the
+purge rule (CLAUDE.md *Building FAST* #5) would purge.
+
+| `x20261128-1` (d2658872f, incremental, `/m:8`, `CL_MPCount` 10) | time |
+|---|---|
+| request → build id | **8.9 min** (03:11:41 → 03:20:37 UTC) |
+| guest ready / disk / checkout | 22 s (Windows up 18 s) / 6.1 s / 4.6 s |
+| **build step** | **5.8 min** |
+| in it: TerminalControl, Settings.Model, Settings.Editor up to date | by +0.4 min |
+| in it: TerminalAppLib's first unit (after its XAML compiler and projection) / its `.lib` | +1.1 / +3.2 min |
+| in it: TerminalApp.dll (the LTCG link) | +4.8 min (1.6 min) |
+| in it: Agentmaster.exe / the CLI / the session database's exe | +4.9 / +5.2 / +5.5 min |
+| m5 compile (tests step) / package | 24.0 s / 123.7 s |
+| `amb test x20261128-1 m5` in a fresh `am-base` VM | 123 s, 16,674 checks, the 3 TaskbarBadge failures |
+
+**What it recompiled.** MSBuild recompiled 97 of TerminalAppLib's 135 units, plus the engine units that read
+`SessionModels.h` in the two other projects that compile them (the CLI and the session database). The 38 units it
+skipped are upstream Windows Terminal units, `pch.cpp` among them. An independent walk of the quoted-include graph
+(`stale_units.py` in the session's scratchpad) finds that none of them reaches any of the three changed headers. A
+negative control run of the same walk flagged `TerminalPage.cpp` and `TabManagement.cpp`.
+
+**The comparison.** Against the purged 20.8 / 27.0 min, this incremental Release build is 3.6× faster at the build step
+and 3.0× end to end. The package step's 2 min are now a quarter of the request. worker1's last incremental build
+(`w20261126-2`, 4 units and some method declarations) took 6.1 min of build and ~11 min to its id.
+
 **Open, the owner's call (not run):** a split with more compilers per project for the chain's big links (`/m:2` × 40 or
 `/m:4` × 20; TerminalAppLib has ~150 units), a smaller build VM (32-48 GB) that leaves TraderLab its room, `/cgthreads`
-for the Release LTCG link, and the incremental builds that follow on these two worktrees (10-12 min elsewhere).
+for the Release LTCG link, and the incremental build that follows on the Debug worktree (the Release one: above).
 
 ## 17. Evidence
 
