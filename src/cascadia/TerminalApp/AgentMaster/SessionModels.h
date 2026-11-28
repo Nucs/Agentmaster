@@ -4371,17 +4371,22 @@ namespace Agentmaster
         bool favorite{ false }; // the flag "Favorite": only ★ favorites (FAVORITES.md)
         uint32_t activeWithinMinutes{ 0 }; // Active within: 0 = any time; else only sessions active in the last N minutes
         // By Branch (SIDE_PANEL.md §2l "The card's Filter menu" — the user's pick of 2026-11-12, "Branch and fork family"):
-        // only sessions on this git branch (SessionInfo::branch, compared EXACTLY: git refs are case-sensitive, as the
-        // Sessions page's "By Same Branch" compares them). Empty = no branch constraint. ONE branch, set from a card's
-        // right-click menu alone — the funnel's panel has no row for it (a branch only makes sense "like this card's").
+        // only sessions on one of these git branches (SessionInfo::branch, compared EXACTLY: git refs are case-sensitive, as
+        // the Sessions page's "By Same Branch" compares them), OR between them. Empty = no branch constraint. Set from a
+        // card's (or a tab's) right-click menu alone — the funnel's panel has no row for it (a branch only makes sense "like
+        // this card's"). SEVERAL since the user's request of 2026-11-28 ("ALL those filters there should not be replacing
+        // but appending themselves to existing filter"): a second card's Branch line ADDS its branch, like a second state.
         // ⚠ The branch NAME alone: "main" lists the sessions on main of EVERY repository; narrow it with By Folder.
-        std::wstring branch;
-        // Fork family (the same pick): the id of the session whose FORK FAMILY is listed — that session, the session it
-        // was forked from and their forks: the connected component of the fork links (SidePanelForkFamily). Empty = no
-        // constraint. ⚠ The ANCHOR's id, never the member list: the family is worked out again whenever the list updates
-        // (the panel reads the links from the process's session index and the registry), so a fork made later joins it and
-        // a restart needs nothing but this id. Set from a card's right-click menu alone, like `branch`.
-        std::wstring forkFamilyOf;
+        // Saved as "branch" (the first, which every build reads) + "branches" (all, only with two or more: what a build of
+        // the one-branch record could not keep) — SidePanelFiltersToJson says how an older build's edit is recognized.
+        std::vector<std::wstring> branches;
+        // Fork family (the same pick): the ids of the sessions whose FORK FAMILIES are listed — each session, the session
+        // it was forked from and their forks: the connected component of the fork links (SidePanelForkFamilies), OR between
+        // the families. Empty = no constraint. ⚠ The ANCHORS' ids, never the member list: the families are worked out again
+        // whenever the list updates (the panel reads the links from the process's session index and the registry), so a
+        // fork made later joins them and a restart needs nothing but these ids. Set from a card's (or a tab's) right-click
+        // menu alone, like `branches`; several since 2026-11-28, like `branches` (saved as "forkFamilyOf" + "forkFamiliesOf").
+        std::vector<std::wstring> forkFamiliesOf;
         // The chips SWITCHED OFF one by one (a click on a chip — the user's "clicking each filter item with x toggle it",
         // 2026-11-12): SidePanelFacetBit bits (SidePanelFilters.h) of State, Tag, Draft, Unread, Pinned, Favorite, Active,
         // Branch and ForkFamily (kSidePanelOffFacetBits). A facet whose bit is set keeps its picks and its chip, dimmed,

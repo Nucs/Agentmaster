@@ -1762,21 +1762,23 @@ namespace
         }
     }
 
-    // The members of ONE session's fork family (SIDE_PANEL.md §2l "The card's Filter menu"), ids FOLDED, worked out from
-    // every fork link known NOW: the session index's (a transcript that is a fork copy names the session it was copied
-    // from — every session on disk) and the links the panel saw on the registry (a fork with no transcript of its own
-    // yet, and the bridge until the index reads the fork's first transcript). Work over what it is given, and nothing
-    // else: no cache and no page state are read or written — so the LIST's cached family (TerminalPage::
-    // _SidePanelForkFamilyIds) and the card menu's count, which may be of another family, each ask for their own anchor
+    // The members of SEVERAL sessions' fork families as one set (SIDE_PANEL.md §2l "The card's Filter menu": the Fork family
+    // facet holds several anchors since the user's request of 2026-11-28, a pick adds), ids FOLDED, worked out from every
+    // fork link known NOW: the session index's (a transcript that is a fork copy names the session it was copied from —
+    // every session on disk) and the links the panel saw on the registry (a fork with no transcript of its own yet, and
+    // the bridge until the index reads the fork's first transcript). ONE pass over the index and ONE walk for every anchor
+    // (SidePanelForkFamilies), so three picked families cost what one did. Work over what it is given, and nothing else:
+    // no cache and no page state are read or written — so the LIST's cached families (TerminalPage::
+    // _SidePanelForkFamilyIds) and the card menu's count, which may be of another family, each ask for their own anchors
     // and never disturb each other.
-    //   anchorFolded - the session the family is of, folded (SidePanelFoldId).
-    //   index        - the session index as published (SessionCatalogKeeper::Current); null = none was built yet.
-    //   linksSeen    - the registry's links: child (folded) -> parent (folded).
-    //   returns      - the family; it always holds the anchor.
-    //   throws       - std::bad_alloc.
-    std::unordered_set<std::wstring> SidePanelWorkOutForkFamily(const std::wstring& anchorFolded,
-                                                                const ::Agentmaster::SessionCatalog* index,
-                                                                const std::unordered_map<std::wstring, std::wstring>& linksSeen)
+    //   anchorsFolded - the sessions the families are of, folded (SidePanelFoldId); an empty id is skipped.
+    //   index         - the session index as published (SessionCatalogKeeper::Current); null = none was built yet.
+    //   linksSeen     - the registry's links: child (folded) -> parent (folded).
+    //   returns       - the union of the families; it always holds every non-empty anchor.
+    //   throws        - std::bad_alloc.
+    std::unordered_set<std::wstring> SidePanelWorkOutForkFamilies(const std::vector<std::wstring>& anchorsFolded,
+                                                                  const ::Agentmaster::SessionCatalog* index,
+                                                                  const std::unordered_map<std::wstring, std::wstring>& linksSeen)
     {
         std::vector<::Agentmaster::SidePanelForkLink> links;
         links.reserve(linksSeen.size() + 64);
@@ -1795,7 +1797,21 @@ namespace
         {
             links.push_back(::Agentmaster::SidePanelForkLink{ child, parent });
         }
-        return ::Agentmaster::SidePanelForkFamily(anchorFolded, links);
+        return ::Agentmaster::SidePanelForkFamilies(anchorsFolded, links);
+    }
+
+    // The members of ONE session's fork family: SidePanelWorkOutForkFamilies for that one anchor (the card menu's Fork
+    // family line counts ITS card's family with it, and finds through it which of the filter's anchors name that family).
+    //   anchorFolded - the session the family is of, folded (SidePanelFoldId).
+    //   index        - the session index as published (SessionCatalogKeeper::Current); null = none was built yet.
+    //   linksSeen    - the registry's links: child (folded) -> parent (folded).
+    //   returns      - the family; it always holds the anchor (an empty anchor names no session: the set is then empty).
+    //   throws       - std::bad_alloc.
+    std::unordered_set<std::wstring> SidePanelWorkOutForkFamily(const std::wstring& anchorFolded,
+                                                                const ::Agentmaster::SessionCatalog* index,
+                                                                const std::unordered_map<std::wstring, std::wstring>& linksSeen)
+    {
+        return SidePanelWorkOutForkFamilies(std::vector<std::wstring>{ anchorFolded }, index, linksSeen);
     }
 }
 
@@ -11103,14 +11119,14 @@ namespace winrt::TerminalApp::implementation
         // and is recorded (Rule #18).
         try
         {
-            if (_sidePanelFilters.forkFamilyOf.empty())
+            if (_sidePanelFilters.forkFamiliesOf.empty())
             {
                 _sidePanelForkFamilyIds.clear();
-                _sidePanelForkFamilyAnchor.clear();
+                _sidePanelForkFamilyAnchors.clear();
             }
             else
             {
-                (void)_SidePanelForkFamilyIds(_sidePanelFilters.forkFamilyOf);
+                (void)_SidePanelForkFamilyIds(_sidePanelFilters.forkFamiliesOf);
             }
         }
         catch (...)
@@ -11176,14 +11192,14 @@ namespace winrt::TerminalApp::implementation
         // The two facets a card's Filter menu sets (SIDE_PANEL.md §2l "The card's Filter menu"), each read only while the
         // record holds a pick for it — like the folder keys above: a branch copy and a set lookup per session per update
         // are for the windows that filter by them.
-        if (!_sidePanelFilters.branch.empty())
+        if (!_sidePanelFilters.branches.empty())
         {
             f.branch = s.branch; // the registry's branch: live from the transcript, saved for a tab not started yet
         }
-        if (!_sidePanelFilters.forkFamilyOf.empty())
+        if (!_sidePanelFilters.forkFamiliesOf.empty())
         {
-            // The family's members were brought up to date for this record's anchor by _SidePanelSyncFactCaches, which every
-            // caller runs before it judges a session — once per update, never per session. Here: one set lookup.
+            // The families' members were brought up to date for this record's anchors by _SidePanelSyncFactCaches, which
+            // every caller runs before it judges a session — once per update, never per session. Here: one set lookup.
             f.inForkFamily = _sidePanelForkFamilyIds.count(::Agentmaster::SidePanelFoldId(s.id)) != 0;
         }
         return f;
@@ -11290,7 +11306,7 @@ namespace winrt::TerminalApp::implementation
             const bool folderKeys = !_sidePanelFilters.folders.empty();
             for (const auto& row : history->candidates)
             {
-                const bool inFamily = !_sidePanelFilters.forkFamilyOf.empty() && _sidePanelForkFamilyIds.count(::Agentmaster::SidePanelFoldId(row.id)) != 0;
+                const bool inFamily = !_sidePanelFilters.forkFamiliesOf.empty() && _sidePanelForkFamilyIds.count(::Agentmaster::SidePanelFoldId(row.id)) != 0;
                 const auto facts = ::Agentmaster::SidePanelHistoryFactsOf(row, folderKeys, inFamily);
                 const uint32_t passed = matcher.Passed(facts, /*textOk*/ true);
                 if (passed == ::Agentmaster::kSidePanelAllFacets)
@@ -12401,7 +12417,12 @@ namespace winrt::TerminalApp::implementation
     // WHAT (the user's request of 2026-11-12): "Now add filters to right-click menu on cards. You need to suggest me what we
     // can put there." Their picks from six suggestions (design-ask with mockups): "Folder, state, tags", "Parent folders
     // too", "Pause / Resume and Clear" and "Branch and fork family" — not the card's flags, not "hide sessions like this";
-    // a pick does "Start over" (it replaces the whole filter with that one thing); the line sits "Under Tags".
+    // the line sits "Under Tags". A pick did "Start over" (it replaced the whole filter with that one thing) until the user's
+    // request of 2026-11-28: "When I right click a card in sidemenu and pick filter, ALL those filters there should not be
+    // replacing but appending themselves to existing filter" (and "Also tab menu context filter should be fixed"): a pick
+    // now ADDS, like a funnel pick — the other filters and the typed text stay, a checked line (its pick in effect) takes
+    // its pick out, a dimmed pick picked again is switched on (SidePanelApplyCardPick). Branch and Fork family hold several
+    // values since then, so a second card's branch or family widens the filter like a second state does.
     // HOW: the shared session menu calls the card's host hook right under Tags (SessionMenuHost::afterTags), which appends
     // ONE "Filter" line whose submenu is filled from the session as it is at the open. Each line is a plain value
     // (SidePanelCardPick); its click, one tick later, hands it to SidePanelApplyCardPick and the result to the one writer.
@@ -12452,9 +12473,16 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    const std::unordered_set<std::wstring>& TerminalPage::_SidePanelForkFamilyIds(const std::wstring& anchorId)
+    const std::unordered_set<std::wstring>& TerminalPage::_SidePanelForkFamilyIds(const std::vector<std::wstring>& anchorIds)
     {
-        const std::wstring anchor = ::Agentmaster::SidePanelFoldId(anchorId);
+        // The anchors folded, in the record's order: the cache's key. The record keeps each anchor once (normalized), so
+        // the same picks always make the same key; a family added or taken out by a Filter line makes another.
+        std::vector<std::wstring> anchors;
+        anchors.reserve(anchorIds.size());
+        for (const auto& id : anchorIds)
+        {
+            anchors.push_back(::Agentmaster::SidePanelFoldId(id));
+        }
         // The session index as it is PUBLISHED NOW — never waited for (Current reads nothing). Null until some search, or a
         // fork family pick, asked for its first build; a build publishes what it has after each step, newest sessions first.
         std::shared_ptr<const ::Agentmaster::SessionCatalog> index;
@@ -12464,15 +12492,16 @@ namespace winrt::TerminalApp::implementation
         }
         const int64_t builtMs = index ? index->gatheredUnixMs : 0;
         const size_t indexSize = index ? index->entries.size() : 0;
-        if (anchor == _sidePanelForkFamilyAnchor && builtMs == _sidePanelForkFamilyIndexBuiltMs && indexSize == _sidePanelForkFamilyIndexSize &&
+        if (anchors == _sidePanelForkFamilyAnchors && builtMs == _sidePanelForkFamilyIndexBuiltMs && indexSize == _sidePanelForkFamilyIndexSize &&
             _sidePanelForkLinksSeen.size() == _sidePanelForkFamilyLinksSeenSize)
         {
-            return _sidePanelForkFamilyIds; // the same anchor over the same links: the set stands
+            return _sidePanelForkFamilyIds; // the same anchors over the same links: the set stands
         }
-        // Every link known — the index's, then the ones seen on the registry (SidePanelWorkOutForkFamily).
-        // Assigned whole, then stamped: a throw leaves the old set with its old stamps (it is still the set they name).
-        _sidePanelForkFamilyIds = SidePanelWorkOutForkFamily(anchor, index.get(), _sidePanelForkLinksSeen);
-        _sidePanelForkFamilyAnchor = anchor;
+        // Every link known — the index's, then the ones seen on the registry — walked once for every anchor
+        // (SidePanelWorkOutForkFamilies). Assigned whole, then stamped: a throw leaves the old set with its old stamps (it is
+        // still the set they name).
+        _sidePanelForkFamilyIds = SidePanelWorkOutForkFamilies(anchors, index.get(), _sidePanelForkLinksSeen);
+        _sidePanelForkFamilyAnchors = std::move(anchors);
         _sidePanelForkFamilyIndexBuiltMs = builtMs;
         _sidePanelForkFamilyIndexSize = indexSize;
         _sidePanelForkFamilyLinksSeenSize = _sidePanelForkLinksSeen.size();
@@ -12544,20 +12573,16 @@ namespace winrt::TerminalApp::implementation
             {
                 return;
             }
-            const bool textActive = !::Agentmaster::ParseSessionQuery(_sidePanelSearchText).empty();
+            // A COPY is edited: a throw inside the rule (out of memory) leaves the window's record as it was.
             auto next = _sidePanelFilters;
-            const SidePanelCardPickOutcome outcome = ::Agentmaster::SidePanelApplyCardPick(next, textActive, pick);
+            const SidePanelCardPickOutcome outcome = ::Agentmaster::SidePanelApplyCardPick(next, pick);
             if (outcome == SidePanelCardPickOutcome::Nothing)
             {
                 return; // the line names nothing a filter can hold (the session's facts changed since the menu was filled)
             }
-            // START OVER (the user's pick): every other chip goes — the typed text is a chip too, so the box is emptied
-            // (its mirror at once; a no-op when the box is empty, as it is whenever the line was the whole filter).
-            _SidePanelClearFilterText();
-            // Did the text chip go? Told to the writer: a pick that leaves the RECORD as it was (the filter was this very
-            // pick plus typed text) must still write its nav line and re-filter at once, not when the box's own
-            // TextChanged arrives (it is asynchronous).
-            const bool textDropped = textActive && ::Agentmaster::ParseSessionQuery(_sidePanelSearchText).empty();
+            // A PICK ADDS (the user's request of 2026-11-28): the filter box is left alone — its text is a filter the user
+            // set, and stays one beside the pick (the 11-12 "start over" emptied it). So the writer is never told that the
+            // text chip moved: every outcome but Nothing changes the record itself.
             // What the line did, by its kind alone (never a folder, a tag or a branch name: the nav trail keeps them out).
             const wchar_t* kind = L"state";
             switch (pick.kind)
@@ -12581,25 +12606,39 @@ namespace winrt::TerminalApp::implementation
             default:
                 break;
             }
-            const bool startedOver = outcome == SidePanelCardPickOutcome::StartedOver;
-            // "card menu: start over with ..." as before the tab menu existed; "tab menu: ..." from a tab's Filter line.
-            _SidePanelSetFilters(std::move(next), std::wstring{ ::Agentmaster::SidePanelFilterMenuName(from) } + (startedOver ? L": start over with " : L": drop ") + kind, textDropped);
+            // The verb: "add" a pick that was not there, "switch on" one that was there but did not apply (dimmed, or a
+            // paused row), "take out" one that applied — "card menu: add state -> 2 filters on".
+            const wchar_t* verb = L": add ";
+            switch (outcome)
+            {
+            case SidePanelCardPickOutcome::SwitchedOn:
+                verb = L": switch on ";
+                break;
+            case SidePanelCardPickOutcome::Removed:
+                verb = L": take out ";
+                break;
+            case SidePanelCardPickOutcome::Added:
+            default:
+                break;
+            }
+            // "card menu: ..." as before the tab menu existed; "tab menu: ..." from a tab's Filter line.
+            _SidePanelSetFilters(std::move(next), std::wstring{ ::Agentmaster::SidePanelFilterMenuName(from) } + verb + kind, /*textChipMoved*/ false);
             if (from == ::Agentmaster::SidePanelFilterMenu::Tab)
             {
                 // The user's "Show the result": a pick from a TAB's menu brings the cards on screen (a collapsed panel
-                // expands, the AI view goes back to the cards unless its box holds an unsent request) — for a drop too, so
-                // the list it widened is seen. After the record changed, so the update it owes is paid once, on the list the
-                // user then sees. Never throws.
+                // expands, the AI view goes back to the cards unless its box holds an unsent request) — for a take-out too,
+                // so the list it widened is seen. After the record changed, so the update it owes is paid once, on the list
+                // the user then sees. Never throws.
                 _SidePanelShowCardsForTabMenu();
             }
-            if (!startedOver)
+            if (outcome == SidePanelCardPickOutcome::Removed)
             {
-                return;
+                return; // a pick taken out is no pick: no history, no index refresh
             }
             if (pick.kind == SidePanelCardPickKind::Folder)
             {
                 // By Folder's pick history (SIDE_PANEL.md §2l "The By Folder submenu"), the user's "repicking moves to
-                // top": a folder picked from a card is a pick like one made in the folder card. Never throws.
+                // top": a folder added (or switched on) from a card is a pick like one made in the folder card. Never throws.
                 _SidePanelRememberFolderPick(pick.value, pick.includeSubfolders);
             }
             else if (pick.kind == SidePanelCardPickKind::ForkFamily)
@@ -12611,8 +12650,8 @@ namespace winrt::TerminalApp::implementation
         }
         catch (...)
         {
-            // The record was not set by this call (the writer contains its own failures); the box may already be emptied,
-            // and its own TextChanged then re-filters. The row shows the filter as it is. Recorded (Rule #18).
+            // The record was not set by this call (the rule edits a copy; the writer contains its own failures). The row
+            // shows the filter as it is. Recorded (Rule #18).
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelApplyCardFilterPick");
         }
     }
@@ -12628,7 +12667,7 @@ namespace winrt::TerminalApp::implementation
         filterIcon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ kSidePanelFluentFont });
         filterIcon.Glyph(kSidePanelFilterGlyph);
         filterSub.Icon(filterIcon);
-        AgentSetTip(filterSub, L"Filter the cards to sessions like this one: its folder, its state, a tag, its branch or its fork family. A pick starts the filter over \x2014 it replaces whatever was filtering.");
+        AgentSetTip(filterSub, L"Filter the cards to sessions like this one: its folder, its state, a tag, its branch or its fork family. A pick is added to the filters already set \x2014 a second pick of one kind widens the filter (\x201CRunning or Waiting for you\x201D), a pick of another kind narrows it. A checked line is a filter in effect: click it to take it out.");
         AgentSetAutomationId(filterSub, ::Agentmaster::SidePanelFilterMenuAutomationStem(::Agentmaster::SidePanelFilterMenu::Card));
         if (_SidePanelFillFilterLines(filterSub.Items(), id, ::Agentmaster::SidePanelFilterMenu::Card, menu))
         {
@@ -12666,10 +12705,14 @@ namespace winrt::TerminalApp::implementation
             icon.Glyph(glyph);
             return icon;
         };
-        // One PICK line: its words (checked when the line is the whole filter), its icon, a dim hint at its right end, its
-        // tip, its id — and its click, which runs one tick later through the ⋯ menu's command helper (inside the Click the
-        // menu is still closing and hands focus back as it closes). The pick, the menu's kind and the menu's name are captured
-        // BY VALUE; the page weakly.
+        // One PICK line: its words (checked while its pick is in effect), its icon, a dim hint at its right end, its tip,
+        // its id — and its click, which runs one tick later through the ⋯ menu's command helper (inside the Click the menu
+        // is still closing and hands focus back as it closes). The pick, the menu's kind and the menu's name are captured BY
+        // VALUE; the page weakly.
+        // A LINE HAS THREE STATES against the filter as it is at the open (the user's request of 2026-11-28: a pick adds):
+        // IN EFFECT — checked; its click takes that one pick out (SidePanelCardPickApplies) —, picked but OFF — its chip
+        // dimmed, or the row paused; its click switches it on — and not picked — its click adds it beside the other
+        // filters. The tip says which, so the click is never a surprise.
         const auto addPick = [&](const winrt::Windows::Foundation::Collections::IVector<MenuFlyoutItemBase>& items,
                                  const std::wstring& words,
                                  const FontIcon& icon,
@@ -12677,9 +12720,10 @@ namespace winrt::TerminalApp::implementation
                                  const SidePanelCardPick& pick,
                                  const std::wstring& what,
                                  std::wstring_view automationId) {
-            const bool whole = ::Agentmaster::SidePanelCardPickIsWholeFilter(_sidePanelFilters, textActive, pick);
+            const bool applies = ::Agentmaster::SidePanelCardPickApplies(_sidePanelFilters, pick);
+            const bool pickedOff = !applies && ::Agentmaster::SidePanelCardPickPicked(_sidePanelFilters, pick);
             MenuFlyoutItem item;
-            item.Text(winrt::hstring{ (whole ? L"\x2713 " : L"") + words });
+            item.Text(winrt::hstring{ (applies ? L"\x2713 " : L"") + words });
             if (icon)
             {
                 item.Icon(icon);
@@ -12690,10 +12734,11 @@ namespace winrt::TerminalApp::implementation
                 // deep one cut in the middle), or how many sessions a fork family holds. No key is bound to it.
                 item.KeyboardAcceleratorTextOverride(winrt::hstring{ hint });
             }
-            AgentSetTip(item, winrt::hstring{ whole ? L"This is the whole filter now. Click to drop it: the list shows every session again." :
-                                                       L"Start the filter over with " + what + L". Every other filter is dropped, and the filter box is emptied." });
+            AgentSetTip(item, winrt::hstring{ applies   ? L"This filter is on: " + what + L". Click to take it out \x2014 the other filters stay." :
+                                              pickedOff ? L"In the filter but switched off (its chip is dimmed, or the filter is paused): " + what + L". Click to switch it on." :
+                                                          L"Add to the filter: " + what + L". The filters already set stay." });
             AgentSetAutomationId(item, automationId);
-            AgentSetItemStatus(item, whole ? L"checked" : L"");
+            AgentSetItemStatus(item, applies ? L"checked" : L"");
             item.Click([weakThis, pick, from, menuName](const IInspectable&, const RoutedEventArgs&) {
                 if (const auto self = weakThis.get())
                 {
@@ -12710,17 +12755,19 @@ namespace winrt::TerminalApp::implementation
         const auto levels = ::Agentmaster::SidePanelFolderLevels(::Agentmaster::EffectiveWorkingDir(_appSettings.tabColorMode, *lean));
         if (!levels.empty())
         {
-            // The Folder line's own pick — the very pick of the submenu's first line — checked when it is the whole filter,
-            // like every pick line (the first line then reads checked too: both name one filter).
+            // The Folder line's own pick — the very pick of the submenu's first line — checked while it is in effect, like
+            // every pick line (the first line then reads checked too: both name one filter), with the same three states.
             const SidePanelCardPick folderLinePick = ::Agentmaster::SidePanelFolderLinePick(levels);
-            const bool folderLineWhole = ::Agentmaster::SidePanelCardPickIsWholeFilter(_sidePanelFilters, textActive, folderLinePick);
+            const bool folderLineOn = ::Agentmaster::SidePanelCardPickApplies(_sidePanelFilters, folderLinePick);
+            const bool folderLineOff = !folderLineOn && ::Agentmaster::SidePanelCardPickPicked(_sidePanelFilters, folderLinePick);
             MenuFlyoutSubItem folderSub;
-            folderSub.Text(folderLineWhole ? L"\x2713 Folder" : L"Folder");
+            folderSub.Text(folderLineOn ? L"\x2713 Folder" : L"Folder");
             folderSub.Icon(fontIcon(kSidePanelFluentFont, kSidePanelFolderGlyph));
-            AgentSetTip(folderSub, winrt::hstring{ folderLineWhole ? L"This folder and every folder under it are the whole filter now. Click to drop it: the list shows every session again. Rest on it, or press \x2192, for the folders above it." :
-                                                                     L"Click: the sessions that work in " + levels.front() + L" or in any folder under it. Rest on it, or press \x2192, to choose a folder above it, or this one exactly." });
+            AgentSetTip(folderSub, winrt::hstring{ folderLineOn  ? L"The filter holds " + levels.front() + L" and every folder under it. Click to take it out \x2014 the other filters stay. Rest on it, or press \x2192, for the folders above it." :
+                                                   folderLineOff ? L"The filter holds " + levels.front() + L" and every folder under it, switched off (its chip is dimmed, or the filter is paused). Click to switch it on. Rest on it, or press \x2192, for the folders above it." :
+                                                                   L"Click: add the sessions that work in " + levels.front() + L" or in any folder under it to the filter (the filters already set stay). Rest on it, or press \x2192, to choose a folder above it, or this one exactly." });
             AgentSetAutomationId(folderSub, idStem + L".folder");
-            AgentSetItemStatus(folderSub, folderLineWhole ? L"checked" : L"");
+            AgentSetItemStatus(folderSub, folderLineOn ? L"checked" : L"");
             // THE LINE'S OWN CLICK (the user's request of 2026-11-14: "If i click Folder -> then i should get the full working
             // dir opened, i dont have to go to -> items"; their pick "Folder + subfolders"). ⚠ A MenuFlyoutSubItem raises no
             // Click: AgentWireSubmenuHeaderClick (AgentMenuHeaderClick.h, shared with both Deactivate ▸ lines) arms on the
@@ -12839,10 +12886,19 @@ namespace winrt::TerminalApp::implementation
             }
             SidePanelCardPick pick;
             pick.kind = SidePanelCardPickKind::ForkFamily;
-            // The family is one whoever of it names it: when the filter already is this card's family — named by another
-            // member — the line stands for THAT pick, so it reads checked and its click drops the filter.
-            const std::wstring& current = _sidePanelFilters.forkFamilyOf;
-            pick.value = (!current.empty() && family.count(::Agentmaster::SidePanelFoldId(current)) != 0) ? current : id;
+            // A click ADDS this card's own id (a pick adds since 2026-11-28). But a family is one whoever of it names it:
+            // the filter may already name this card's family through another member (picked from another fork's card) —
+            // even twice, when two picks turned out to be one family once the session index read the link between them.
+            // Every such anchor is the line's too (SidePanelCardPick::familyAnchors): the line reads checked while one of
+            // them applies, and its click then takes them all out, never just one of two.
+            pick.value = id;
+            for (const auto& anchor : _sidePanelFilters.forkFamiliesOf)
+            {
+                if (family.count(::Agentmaster::SidePanelFoldId(anchor)) != 0)
+                {
+                    pick.familyAnchors.push_back(anchor);
+                }
+            }
             addPick(lines, L"Fork family", fontIcon(kSidePanelFluentFont, kSidePanelForkGlyph), members <= 1 ? std::wstring{ L"this session alone" } : std::to_wstring(members) + L" sessions", pick,
                     L"this session's fork family: the session, the one it was forked from, and their forks", idStem + L".family");
         }
@@ -12927,7 +12983,7 @@ namespace winrt::TerminalApp::implementation
                 // Set at the fill, not when the tab was made: the strip holds hundreds of tabs, and a tab whose menu never
                 // opens should carry no tooltip state (AgentSetTip writes its text again at each open; the hover handlers are
                 // hooked once).
-                AgentSetTip(filterLine, L"Filter the side panel's cards to sessions like this tab's: its folder, its state, a tag, its branch or its fork family. A pick starts the filter over \x2014 it replaces whatever was filtering \x2014 and brings the cards on screen: a collapsed panel expands, and the AI search view goes back to the cards (unless its box holds a request you have not sent).");
+                AgentSetTip(filterLine, L"Filter the side panel's cards to sessions like this tab's: its folder, its state, a tag, its branch or its fork family. A pick is added to the filters already set (a checked line is a filter in effect: click it to take it out) and brings the cards on screen: a collapsed panel expands, and the AI search view goes back to the cards (unless its box holds a request you have not sent).");
                 AgentSetAutomationId(filterLine, ::Agentmaster::SidePanelFilterMenuAutomationStem(::Agentmaster::SidePanelFilterMenu::Tab));
             }
             filterLine.Visibility(filled ? Visibility::Visible : Visibility::Collapsed);
@@ -12973,9 +13029,12 @@ namespace winrt::TerminalApp::implementation
             }
             else if (reveal.aiViewKept)
             {
-                // Switching the view off would make that text the filter box's text, and the pick's start over would empty
-                // it: the user's unsent request lost. The filter stays set behind the view; the length only, never the words
-                // (the nav trail keeps the user's words out, like the AI toggle's own lines).
+                // Switching the view off would make that text the filter box's text (the box keeps its text both ways): the
+                // cards would be filtered by the words of a request the user never sent, and the request would leave the AI
+                // line. (Under the 11-14 "start over" the pick also emptied the box; since 2026-11-28 a pick ADDS and keeps
+                // the box's text, which is exactly why the unsent request must not turn into a filter by accident.) The
+                // filter stays set behind the view; the length only, never the words (the nav trail keeps the user's words
+                // out, like the AI toggle's own lines).
                 ::Agentmaster::LogNav(L"sidepanel filter tab menu: the AI view stays (its box holds a request of " + std::to_wstring(aiBoxText.size()) + L" characters)");
             }
             // 2. Then the expand (saved for this window and as the default, like the strip's chevron; it logs "sidepanel
@@ -14539,20 +14598,24 @@ namespace winrt::TerminalApp::implementation
         }
         // The CHIPS LINE shows while a filter is PICKED or text is typed (the user's "a row only shown when filter is on", now
         // the second line of the row) — applied or not: a pick that is off keeps its chip, dimmed, so a paused row stays on
-        // screen with the way back in it. The fork family chip names the session the family is OF by its title AS IT IS NOW (a rename shows at the next
-        // update; the words are part of the row's signature below): one lean registry read, only while a family is picked.
-        // A session the registry does not know (its record gone) leaves the chip reading "fork family".
+        // screen with the way back in it. The fork family chip names each session a family is OF by its title AS IT IS NOW (a
+        // rename shows at the next update; the words are part of the row's signature below): one lean registry read per
+        // picked family (a few at most: each is a user's pick), only while a family is picked. A session the registry does
+        // not know (its record gone) leaves its name "" — the chip reads "fork family" for one such family, the id's start
+        // among several (SidePanelFilterChips).
         // On ONE line (OneLine): a title may hold line breaks (the rename boxes accept Return), and a chip is one line —
         // the board's cards and the tree's rows present a title the same way.
-        std::wstring familyName;
-        if (!_sidePanelFilters.forkFamilyOf.empty() && _sessionRegistry)
+        std::vector<std::wstring> familyNames;
+        if (!_sidePanelFilters.forkFamiliesOf.empty() && _sessionRegistry)
         {
-            if (const auto anchor = _sessionRegistry->GetWithoutQueue(_sidePanelFilters.forkFamilyOf))
+            familyNames.reserve(_sidePanelFilters.forkFamiliesOf.size());
+            for (const auto& anchorId : _sidePanelFilters.forkFamiliesOf)
             {
-                familyName = std::wstring{ OneLine(anchor->title) };
+                const auto anchor = _sessionRegistry->GetWithoutQueue(anchorId);
+                familyNames.push_back(anchor ? std::wstring{ OneLine(anchor->title) } : std::wstring{}); // aligned with the anchors
             }
         }
-        const auto chips = ::Agentmaster::SidePanelFilterChips(_sidePanelFilters, textActive ? SidePanelAiTrim(_sidePanelSearchText) : std::wstring{}, _sidePanelFilterTextOff, familyName);
+        const auto chips = ::Agentmaster::SidePanelFilterChips(_sidePanelFilters, textActive ? SidePanelAiTrim(_sidePanelSearchText) : std::wstring{}, _sidePanelFilterTextOff, familyNames);
         // THE STATS LINE (SIDE_PANEL.md §2s — the user's "a whole row dedicated to stats", shown "Always, in card mode"): the
         // circles and the count, edited in place (cheap when nothing moved). Its count reads "N of M" exactly while the
         // chips line below shows (a filter picked or text typed — the old chips row's "N of M", which "stays"), else "N

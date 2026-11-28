@@ -1267,18 +1267,22 @@ namespace winrt::TerminalApp::implementation
         // ✕ is not: dropping chip after chip with quick clicks worked before the toggles existed, and still does.
         uint64_t _sidePanelFilterRemoveTick{ 0 };
         // --- The card's Filter menu: the FORK FAMILY (SIDE_PANEL.md §2l "The card's Filter menu") ---
-        // The user's pick of 2026-11-12 ("Branch and fork family"). The record names the session a family is OF
-        // (SidePanelFilters::forkFamilyOf); WHO is in it is worked out here, from the fork links: a session's fork parent is
-        // not kept on its registry record once the fork has a transcript of its own (SessionInfo::forkParentId is cleared at
-        // its first turn), so the links come from the process's session index (SharedSessionCatalogKeeper: every session on
-        // disk, TranscriptStats::forkedFromId) plus the registry's link of a fork with no transcript yet.
-        // The members of the family the FILTER names, as last worked out (ids FOLDED, SidePanelFoldId): what a list update
-        // and the funnel panel's counts look every session up in while a family is picked. Valid for the anchor and the
-        // links named by the three stamps below; worked out again when any of them moved (_SidePanelForkFamilyIds).
-        // ⚠ The filter's family only: the card menu's "Fork family" line, which may be of another family, works its own
+        // The user's pick of 2026-11-12 ("Branch and fork family"). The record names the sessions families are OF
+        // (SidePanelFilters::forkFamiliesOf — several since the user's request of 2026-11-28, a pick adds); WHO is in them is
+        // worked out here, from the fork links: a session's fork parent is not kept on its registry record once the fork
+        // has a transcript of its own (SessionInfo::forkParentId is cleared at its first turn), so the links come from the
+        // process's session index (SharedSessionCatalogKeeper: every session on disk, TranscriptStats::forkedFromId) plus
+        // the registry's link of a fork with no transcript yet.
+        // The members of the families the FILTER names, as last worked out (ids FOLDED, SidePanelFoldId; the union of the
+        // families): what a list update and the funnel panel's counts look every session up in while a family is picked.
+        // Valid for the anchors and the links named by the stamps below; worked out again when any of them moved
+        // (_SidePanelForkFamilyIds).
+        // ⚠ The filter's families only: the card menu's "Fork family" line, which may be of another family, works its own
         // set out and never touches this one.
         std::unordered_set<std::wstring> _sidePanelForkFamilyIds;
-        std::wstring _sidePanelForkFamilyAnchor; // the folded id the set was worked out for ("" = none yet)
+        // The folded ids the set was worked out for, in the record's order (empty = none yet). The whole list is the key:
+        // a family added or taken out by a card's Filter line moves it, so the next update works the union out again.
+        std::vector<std::wstring> _sidePanelForkFamilyAnchors;
         // Which session index the set's links came from, by its build time and its size — never by its address: a freed
         // index's address can be given to the next one, and holding the index itself would keep 40-60 MB alive per window.
         int64_t _sidePanelForkFamilyIndexBuiltMs{ 0 };
@@ -5174,12 +5178,13 @@ namespace winrt::TerminalApp::implementation
         // --- The card's Filter menu (SIDE_PANEL.md §2l "The card's Filter menu") ---
         // The user's request of 2026-11-12: "Now add filters to right-click menu on cards"; their picks: this card's folder
         // and each folder above it, its state, its tags, its branch and its fork family, plus Pause filter / Resume filter
-        // and Clear; a pick STARTS THE FILTER OVER; the line sits under Tags.
+        // and Clear; the line sits under Tags. Since their request of 2026-11-28 ("ALL those filters there should not be
+        // replacing but appending themselves to existing filter") a pick ADDS to the filter (it no longer starts it over).
         // Append the card menu's "Filter ▸" submenu to `menu` (the session menu's afterTags hook; the menu's last item is
         // Tags): Folder ▸ (the card's folder and each folder above it, then "<folder> (exactly)"), State, one line per tag
         // (or Untagged), Branch, Fork family — each read from the session AS IT IS NOW (the menu is filled at its open) —
-        // then, while the row holds a chip, Pause filter / Resume filter and Clear all filters. The line that is the whole
-        // filter is checked. Every click runs one tick later (_SidePanelRunMenuCommand). Appends nothing for a session
+        // then, while the row holds a chip, Pause filter / Resume filter and Clear all filters. A line whose pick is in
+        // effect is checked. Every click runs one tick later (_SidePanelRunMenuCommand). Appends nothing for a session
         // that is unknown or closed since its card was drawn.
         // The lines themselves are _SidePanelFillFilterLines' (shared with a tab's menu); this builds the Filter line around
         // them and appends it only when they were filled.
@@ -5191,8 +5196,9 @@ namespace winrt::TerminalApp::implementation
         // §2l: a side panel card's, and a tab's since the user's request of 2026-11-14, "works exactly like filter in card
         // sidemenu menu items"): Folder ▸ (the session's effective folder and each folder above it, then "<folder>
         // (exactly)"), State, one line per tag (or Untagged), Branch, Fork family — each read from the session AS IT IS NOW
-        // — then, while the filter row holds a chip, Pause filter / Resume filter and Clear all filters. The line that is
-        // the whole filter is checked; every click runs one tick later (_SidePanelRunMenuCommand), carrying `from`.
+        // — then, while the filter row holds a chip, Pause filter / Resume filter and Clear all filters. A line whose pick
+        // is in effect is checked (SidePanelCardPickApplies) and its click takes that pick out; any other line's click adds
+        // its pick to the filter; every click runs one tick later (_SidePanelRunMenuCommand), carrying `from`.
         // The Folder line answers a mouse or pen CLICK on itself (the user's request of 2026-11-14: "If i click Folder ->
         // then i should get the full working dir opened, i dont have to go to -> items"): it closes `rootMenu` and picks the
         // session's own folder with its subfolders (SidePanelFolderLinePick); resting on it, the keyboard and a finger's
@@ -5231,14 +5237,15 @@ namespace winrt::TerminalApp::implementation
         // AFTER the line's change, so the list update the change owes is paid once, on the list the user then sees.
         // Never throws (logged; the filter is set either way).
         void _SidePanelShowCardsForTabMenu() noexcept;
-        // A click on a line of the card's Filter menu — the user's "Start over": the filter becomes EXACTLY that pick
-        // (every other chip dropped, the typed text emptied, the pause lifted), or, when it already was exactly that
-        // pick, is dropped (SidePanelApplyCardPick). A folder picked this way joins By Folder's pick history, like a
-        // folder picked in the folder card; a fork family asks the session index to refresh. Through
-        // _SidePanelSetFilters. From a TAB's menu, the cards then come on screen (_SidePanelShowCardsForTabMenu) when the
-        // pick changed the record. Never throws (a failure is logged and nothing changes).
+        // A click on a line of a card's or a tab's Filter menu — the user's "appending themselves to existing filter"
+        // (2026-11-28; it was "Start over" before): the line's pick JOINS the filter (every other pick, every other chip's
+        // switch and the typed text stay); a pick in effect is taken out instead, and a pick that is in the filter but off
+        // is switched on — either way a paused row resumes (SidePanelApplyCardPick). A folder added or switched on this way
+        // joins By Folder's pick history, like a folder picked in the folder card; a fork family added or switched on asks
+        // the session index to refresh. Through _SidePanelSetFilters. From a TAB's menu, the cards then come on screen
+        // (_SidePanelShowCardsForTabMenu). Never throws (a failure is logged and nothing changes).
         //   pick - the line (plain values captured when the menu was filled).
-        //   from - the menu the line sat in: named in the [nav] line ("sidepanel filter tab menu: start over with ...").
+        //   from - the menu the line sat in: named in the [nav] line ("sidepanel filter tab menu: add state ...").
         void _SidePanelApplyCardFilterPick(const ::Agentmaster::SidePanelCardPick& pick, ::Agentmaster::SidePanelFilterMenu from) noexcept;
         // Drop every filter and empty the filter box — what the chips row's Clear does — from a Filter menu's "Clear all
         // filters"; from a TAB's menu, the cards then come on screen (_SidePanelShowCardsForTabMenu). Never throws (logged).
@@ -5250,15 +5257,16 @@ namespace winrt::TerminalApp::implementation
         // index has it).
         //   snap - the live sessions of this update (SnapshotLiveForCards).
         void _SidePanelNoteForkLinks(const std::vector<::Agentmaster::SessionInfo>& snap) noexcept;
-        // The members of the fork family the FILTER names (ids FOLDED), cached: worked out from the process's session
-        // index as it is published now (never waited for; null = not built yet) and the links seen on the registry, and
-        // kept until the anchor, the index or the seen links change. Called once per list update or count walk
-        // (_SidePanelSyncFactCaches), never per session. ⚠ For the filter's anchor only: asking for another session's
-        // family would replace the cached set under the list (the card menu works its own out instead).
-        //   anchorId - the session the family is of (SidePanelFilters::forkFamilyOf).
-        //   returns  - the cached set; the reference stays valid until the next call.
-        //   throws   - std::bad_alloc (the caller contains it; the old set and its stamps then stand).
-        const std::unordered_set<std::wstring>& _SidePanelForkFamilyIds(const std::wstring& anchorId);
+        // The members of the fork families the FILTER names (ids FOLDED; the union of every picked family since several
+        // can be picked, 2026-11-28), cached: worked out in one walk from the process's session index as it is published
+        // now (never waited for; null = not built yet) and the links seen on the registry, and kept until the anchors,
+        // the index or the seen links change. Called once per list update or count walk (_SidePanelSyncFactCaches), never
+        // per session. ⚠ For the filter's anchors only: asking for another session's family would replace the cached set
+        // under the list (the card menu works its own out instead).
+        //   anchorIds - the sessions the families are of (SidePanelFilters::forkFamiliesOf), in the record's order.
+        //   returns   - the cached set; the reference stays valid until the next call.
+        //   throws    - std::bad_alloc (the caller contains it; the old set and its stamps then stand).
+        const std::unordered_set<std::wstring>& _SidePanelForkFamilyIds(const std::vector<std::wstring>& anchorIds);
         // Ask the process's session index to refresh, in the background, for the fork family: at a pick, at once when
         // this window never asked, then at most once in five minutes while the facet applies (a refresh copies the
         // whole index). Returns at once; starts the index's first build when no search ever did. Never throws (logged).

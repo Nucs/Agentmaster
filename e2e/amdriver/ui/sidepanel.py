@@ -92,9 +92,12 @@ THE CARD'S FILTER MENU (SIDE_PANEL.md §2l; a build of 2026-11-12 or later — N
 right-click menu has 'Filter' under Tags (CARD_FILTER_ID), a submenu of the card's own values: Folder (a submenu: the
 card's folder, each folder above it, then '<leaf> (exactly)'), 'State: <state>', 'Tag: <tag>' per tag or 'Untagged',
 'Branch: <branch>', 'Fork family', and — while the row holds a chip — 'Pause filter' / 'Resume filter' and 'Clear all
-filters'. A pick STARTS THE FILTER OVER: exactly that one chip is left, and the filter box is emptied. The line that is
-the whole filter has ItemStatus 'checked' and its words start with '✓ '; a click on it drops the filter. Branch and fork
-family are chips of their own (am.side.chip.branch, am.side.chip.family). An AI search result card's menu has no Filter.
+filters'. A pick ADDS to the filter (a build of 2026-11-28 or later; before, a pick STARTED THE FILTER OVER: one chip
+left, the filter box emptied): the other chips and the typed text stay, a second pick of one kind widens that kind's
+chip ('Running or Waiting for you'). A line whose pick is in effect has ItemStatus 'checked' and its words start with
+'✓ ' — several lines can be checked at once —; a click on it takes that one pick out. Branch and fork family are chips of
+their own (am.side.chip.branch, am.side.chip.family), each ONE chip naming every branch / family picked. An AI search
+result card's menu has no Filter.
 
 THE COLLAPSED STRIP HIDES ITSELF (SIDE_PANEL.md §2m; a build of 2026-11-12 or later): a collapsed panel takes no column.
 Its 20 px strip floats over the content's docked edge, hidden, and shows while the pointer is within 40 px of it (60 px

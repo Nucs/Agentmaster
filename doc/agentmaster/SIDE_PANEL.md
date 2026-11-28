@@ -1901,7 +1901,7 @@ same, in the window that hosts the card's tab.
     strip of the window they were used in.
   - No `[exc] _SidePanelLaunchNextToTab` line in hooks.log.
 
-### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet)
+### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet)
 
 The user's request: "In sidemenu, we need to introduce ability to filter, Filter by folder and even have like the +, but a
 button for FILTER and in it have menu appear on click and then By Folder -> <the picker of +>. The row below the filter with
@@ -2358,6 +2358,12 @@ same day to the three design questions (asked with mockups):
 
 #### The card's Filter menu (2026-11-12, NOT BUILT yet)
 
+> **2026-11-28: a pick no longer starts the filter over — it ADDS** (*A pick adds to the filter* below; the user's "ALL
+> those filters there should not be replacing but appending themselves to existing filter"). The "Start over" answer, the
+> checked "whole filter" line, the emptied filter box, the one-value Branch / Fork family and the `start over with …` log
+> lines described in this subsection are superseded there; the lines, their order, the folders, the two facets' matching
+> and the fork family's links are unchanged.
+
 The user's request: "Now add filters to right-click menu on cards. You need to suggest me what we can put there". Six
 suggestions were shown as mockups; their answers the same day:
 
@@ -2527,6 +2533,10 @@ suggestions were shown as mockups; their answers the same day:
 
 #### The Folder line's own click, and the tab menu's Filter (2026-11-14, NOT BUILT yet)
 
+> **2026-11-28:** where this subsection says a line "starts the filter over" or "drops" it, read *A pick adds to the
+> filter* below: the Folder line's click ADDS the folder (a checked Folder line takes it out), and a tab menu's lines add
+> as a card menu's do. The click itself, the submenu, the tab menu's line and "Show the result" are unchanged.
+
 The user's two requests of 2026-11-14:
 1. "In sidemenu, right clicking a card and clicking Filter->, If i click Folder -> then i should get the full working dir
    opened, i dont have to go to -> items."
@@ -2628,6 +2638,104 @@ Their answers the same day (asked with mockups):
     with an empty box, pick: the cards come back filtered (AI off). Type a request without sending it, pick: the AI view
     stays with the request in the box; turning AI off later shows the filter.
   - No `[exc] … Folder line …` / `_SidePanelFillTabFilterMenu` / `_SidePanelShowCardsForTabMenu` line in hooks.log.
+
+#### A pick adds to the filter — a card's and a tab's Filter menus (2026-11-28, NOT BUILT yet)
+
+The user's requests of 2026-11-28: "When I right click a card in sidemenu and pick filter, ALL those filters there should
+not be replacing but appending themselves to existing filter", then, while it was being made, "Also tab menu context
+filter should be fixed". It replaces the 11-12 "Start over" (*The card's Filter menu* above). Nothing was asked back:
+"ALL" settled the one open point — Branch and Fork family held one value each, so a second pick of either would still
+have replaced the first; both hold several values now — and the menu stays the regular right-click menu it was.
+
+```
+ before (11-12 "start over")                       now (a pick adds)
+ row: [Running] [e2e] "login"                      row: [Running] [e2e] "login"
+ a card ▸ Filter ▸ Tag: release                    a card ▸ Filter ▸ Tag: release
+ row: [release]               (the box emptied)    row: [Running] [e2e] [release] "login"
+ another card ▸ Filter ▸ Branch: main, then        another card ▸ Filter ▸ Branch: main, then
+ a third ▸ Branch: agentmaster → [⎇ agentmaster]   a third ▸ Branch: agentmaster → [⎇ main or agentmaster]
+```
+
+- **What a line does** (`SidePanelApplyCardPick`, one rule for both menus; its answer `SidePanelCardPickOutcome`):
+  - **Added** — the pick was not in the filter: it joins it, as a funnel pick would. Every other pick, every chip's switch
+    and the typed text stay. A pick of a kind already picked WIDENS that kind (OR: "Running or Waiting for you", two
+    folders, two tags, two branches, two families); a pick of another kind narrows the list together with the rest
+    (AND). A folder already picked with its OTHER choice takes this one in its place (one folder is one pick, as in the
+    folder card).
+  - **Removed** — the pick was IN EFFECT (in the filter, its chip on, the row not paused): its line showed **✓**, and the
+    click takes THAT pick out — one state, one tag, one folder, one branch, one family —, never the facet's other picks.
+  - **SwitchedOn** — the pick was in the filter but off (its chip dimmed, or the row paused): its line showed no ✓, and the
+    click switches its chip on.
+  - Whatever is added or switched on also resumes a paused row (the user's "A pick resumes", 2026-11-12).
+- **The check** (`SidePanelCardPickApplies`; `SidePanelCardPickPicked` for "in the filter at all"): ✓ on every line whose
+  pick is in effect, several at once now (State, a Tag and Folder can all be checked); the Folder line itself and its
+  submenu's first line together, as before. Judged by identity: a folder by its key AND its choice, a tag folded, a branch
+  exactly, a fork family by any id it goes by. The line's tip says which of the three its click will do.
+- **The typed text stays** in the filter box (the 11-12 rule emptied it, its text being a chip like the others), so the
+  writer is never told that the text chip moved (`textChipMoved` false). The tab menu's "Show the result" still keeps an
+  AI view whose box holds an unsent request: turning the view off would make that request the filter box's text, and the
+  cards would be filtered by the words of a request nobody sent.
+- **Branch and Fork family hold SEVERAL values** (`SidePanelFilters::branches`, `::forkFamiliesOf`; OR between them):
+  - ONE chip each, naming them all ("⎇ main or agentmaster", "fork family: Login page or Summary panel"; among several, a
+    family the registry no longer knows is named by its id's first 8 characters); its ✕ drops them all, like the State
+    chip's; a Filter line takes one out;
+  - the matcher lists a session on any picked branch (each still compared exactly); the families are the UNION of the
+    anchors' families, worked out in ONE walk over the links whatever their number (`SidePanelForkFamilies`,
+    `SidePanelWorkOutForkFamilies`), cached for the record's list of anchors (`_SidePanelForkFamilyIds`,
+    `_sidePanelForkFamilyAnchors`); the chip's names are one lean registry read per picked family;
+  - the **Fork family** line adds the card's own id. When the filter already names the card's family through other
+    members (picked from another fork's card), those anchors are the line's too (`SidePanelCardPick::familyAnchors`, filled
+    by the menu builder from the card's family): it reads ✓, and its click takes them ALL out — a family that two picks
+    turned out to name (the session index read the link between them later) goes in one click, never two.
+  - **Saved** (the window record's `sidePanelFilters`): ONE value exactly as before (`"branch": "main"`, `"forkFamilyOf":
+    "<id>"`), so a single pick writes the file a build of the one-value record wrote. Two or more add the whole list beside
+    the first: `"branches": ["main", "agentmaster"]`, `"forkFamiliesOf": [...]`. ⚠ Never the list alone and never
+    `"branch"` retyped into an array (PERSISTENCE.md §17: a newer build adds a key, never retypes one): a build that knows
+    only the one-value key reads — and filters by — the first value, and keeps the list as residue. The loader trusts the
+    list only while its FIRST entry is the one-value key's value (the same branch exactly, the same id folded), so an
+    older build's edit — another branch picked there (the head differs), the facet cleared there (no one-value key) — is
+    read as that edit. The list key is asked for at every load (`StateCompat.h`'s `LookedKeys`), so a stale list is never
+    kept as residue. Not caught: an older build that cleared the facet and then picked the list's first value again
+    brings the list's other values back (each a visible chip the user can drop).
+- **Logs:** `[nav] sidepanel filter <card menu | tab menu>: add <folder (with subfolders) | folder (exactly) | state | tag |
+  untagged | branch | fork family> -> N filters on`, `... switch on <kind> -> ...`, `... take out <kind> -> ...` (the
+  `start over with …` / `drop …` lines are gone); `... the Folder line's own click` and `clear (card menu)` as before. A
+  failure is an `[exc] _SidePanelApplyCardFilterPick` line, and the record is left as it was (the rule edits a copy).
+- **UI Automation** (E2E_TESTING.md §6.3): the ids are unchanged; a pick line's ItemStatus is "checked" while its pick is
+  in effect, so several lines can be checked at once.
+- **The menu still closes at each pick.** It is the shared right-click menu, and a MenuFlyout closes at every click: picks
+  from one card take one right-click each. A Filter that stays open would be a popup card in the submenu's place (the
+  funnel panel's recipe) — not built, not asked for.
+- **Not changed:** the funnel's panel (its picks always added), the chips' ✕ and click, Pause filter / Resume filter,
+  Clear all filters, the lines offered and their order, By Folder's pick history (a folder added or switched on from a
+  menu goes on top; one taken out does not), the fork index's refresh at a family pick (added or switched on).
+- **Tested** (no build): the m5 harness on an isolated copy of HEAD's TerminalApp folder with the six changed files
+  (`TestSidePanelFilters`: +57 / −21 CHECK statements — every kind added beside a busy filter, the check, the take-out of
+  one pick, the switch-on of a dimmed and of a paused pick, a folder's two lines, identity in any spelling, a family
+  named through other members taken out in one click, several branches and families through the record, the matcher, the
+  chips, the resume rule, the JSON — one value, several, a list an older build left stale or dropped, a list of the wrong
+  type — and normalizing, the union of several families) — 16,757 checks, 3 failures, the known `TestTaskbarBadge`
+  ones. `cl /Zs` with the clean Release worktree's recorded lines and a PCH rebuilt into scratch from its `/Yc` line:
+  `TerminalPage.AgentSidePanel.cpp` (TerminalAppLib, `/W3 /WX` + the `/we` list) and agentmaster-cli's `Persistence.cpp`
+  (`/W4 /WX`) — the only two units that include `SidePanelFilters.h` — pass; three planted controls fail where planted
+  (C2039 inside the new pick handler, C2338 on a symbol only the new header and the new record have, in both units).
+  ⚠ NOT tested: anything on screen, and no e2e test is written (flows/02 SP-17 and flows/23 TCM-10 are the specs).
+- **Check after the build** (purged anyway: `SessionModels.h`'s `SidePanelFilters` and `TerminalPage.h`'s members changed
+  — and earlier commits owe one):
+  - With State set from a card, right-click a card in another state ▸ Filter ▸ State: one chip "`<a>` or `<b>`";
+    right-click again: "✓ State: `<b>`"; its click leaves "`<a>`".
+  - Type a word in the filter box, then pick Tag: `<tag>` from a card: the word stays in the box (its chip too) and the tag
+    chip joins.
+  - Folder ▸ e2e, then Folder ▸ Agentmaster on another card: two folder chips. Folder ▸ e2e (exactly) on a card whose e2e
+    is picked with subfolders: the one e2e chip turns "(exactly)".
+  - Branch from two cards on different branches: one chip "⎇ `<a>` or `<b>`", both branches' sessions listed; its ✕ drops
+    both. Fork family from two unrelated forks: one chip naming both, both families listed; "✓ Fork family" on either
+    takes only that family out.
+  - Pause filter, then pick a line whose pick is in the filter: the row resumes. Dim a chip by a click, then pick its
+    line: it lights again, and another dimmed chip stays dimmed.
+  - From a tab's menu: all of the above, and the cards come on screen as before.
+  - Restart a window filtered by two branches: both come back; `windows/<id>.json` holds `"branch"` and `"branches"`.
+  - hooks.log: the nav lines read `add` / `switch on` / `take out`; no `[exc] _SidePanelApplyCardFilterPick`.
 
 ### 2m. The collapsed strip hides itself — it floats in when the pointer comes within 40 DIPs (2026-11-12; in dev 0.0.1.45 and production 0.8.0.16)
 
@@ -3600,7 +3708,7 @@ below).
 | the header's **Sess** toggle (§2r) | `WindowRecord::sidePanelHistory` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelHistory` (false = **the open cards alone, the default**) |
 | the Sess hover panel's scopes (§2r) | `WindowRecord::sidePanelHistoryScopes` (-1 = unset; written only when set, as TOKENS — `"paths prompts replies fuzzy"`, `""` = none chosen; a non-string value reads unset, an unknown token is skipped) | `AppSettings::sidePanelHistoryScopes` (no scope = **names, folders, branches, ids — the default**; stored as tokens) |
 | a card's **Pin to Top** (§2j) | — | — **per SESSION instead**: sessions.json's `SessionInfo::sidePanelPinnedAtUnixMs` (absent / 0 = not pinned), so the pin follows the session into every window's list and through a restart |
-| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
+| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update); since 2026-11-28 each may hold several values (§2l *A pick adds to the filter*): the first stays in that key, and two or more add the whole list as `"branches"` / `"forkFamiliesOf"`, trusted only while its first entry is that key's value | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
 | the collapsed card's **reach** count (§2t) | `WindowRecord::sidePanelCardLastDay` (`"yyyy-mm-dd"`, the local day the count last moved) + `sidePanelCardDaysUnopened` (the distinct days of use with the panel collapsed since it was last open), written together and only once the count moved; absent or damaged = 0 days, the whole edge | — **none by design** (the user's "Each window its own"): a new window starts at 0 |
 
 - **The card scope is the one field with NO last-one-wins export**: `_SidePanelSetScope`
@@ -3862,13 +3970,15 @@ below).
   `e2e/amdriver/ui/sidepanel.py` (`filter_chips` without the new ids, `pause_link`, `filter_paused`, `chip_toggle`,
   `paused_chips`), `e2e/README.md` (the driver's table).
   The card's Filter menu (§2l): `AgentManagerContent.{h,Tree.cpp}` (`SessionMenuHost::afterTags`, called right under the
-  Tags item of `_PopulateSessionMenu`), `AgentMaster/SessionModels.h` (`SidePanelFilters::branch` / `forkFamilyOf`),
-  `AgentMaster/SidePanelFilters.h` (the facets `Branch` and `ForkFamily` — their bits, chips, switches and JSON —,
-  `SidePanelOneLineOrEmpty`, `SidePanelFoldId`, `SidePanelForkLink` / `SidePanelForkFamily`, `SidePanelFolderLevels`,
-  `SidePanelFolderHint`, `SidePanelCardPick` / `SidePanelFiltersForCardPick` / `SidePanelCardPickIsWholeFilter` /
-  `SidePanelApplyCardPick`; the matcher's two new facts), `TerminalPage.AgentSidePanel.cpp` (`_SidePanelAppendFilterItems`,
-  `_SidePanelApplyCardFilterPick`, `_SidePanelClearAllFilters`, `_SidePanelNoteForkLinks`, `_SidePanelForkFamilyIds`,
-  `_SidePanelEnsureForkIndex`, the file-local `SidePanelWorkOutForkFamily`; the card's `afterTags` hook; the fork family
+  Tags item of `_PopulateSessionMenu`), `AgentMaster/SessionModels.h` (`SidePanelFilters::branches` / `forkFamiliesOf`,
+  several values each since 2026-11-28), `AgentMaster/SidePanelFilters.h` (the facets `Branch` and `ForkFamily` — their
+  bits, chips, switches and JSON —, `SidePanelOneLineOrEmpty`, `SidePanelFoldId`, `SidePanelForkLink` /
+  `SidePanelForkFamilies` / `SidePanelForkFamily`, `SidePanelFolderLevels`, `SidePanelFolderHint`, `SidePanelCardPick` /
+  `SidePanelCardPickFacet` / `SidePanelFiltersForCardPick` / `SidePanelCardPickPicked` / `SidePanelCardPickApplies` /
+  `SidePanelApplyCardPick` (a pick adds, since 2026-11-28); the matcher's two new facts), `TerminalPage.AgentSidePanel.cpp`
+  (`_SidePanelAppendFilterItems`, `_SidePanelApplyCardFilterPick`, `_SidePanelClearAllFilters`, `_SidePanelNoteForkLinks`,
+  `_SidePanelForkFamilyIds`, `_SidePanelEnsureForkIndex`, the file-local `SidePanelWorkOutForkFamilies` /
+  `SidePanelWorkOutForkFamily`; the card's `afterTags` hook; the fork family
   in `_SidePanelSyncFactCaches`, `_SidePanelFilterFactsOf`, the list update's own index stamps and the periodic tick's
   belt; the two chips' glyphs and ids), `TerminalPage.h` (the fork family's cache members and the list's stamps, the
   declarations, a forward declaration), `tests/tests_sidepanel.cpp`

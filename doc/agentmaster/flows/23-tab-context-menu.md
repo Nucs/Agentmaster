@@ -302,20 +302,23 @@ between the board's columns without touching its claude.
 > Filter*; the lines themselves: SP-17
 
 **Promise.** A session tab's menu has **Filter ▸** right under Tags, with exactly the lines a side panel card's Filter
-offers for that session; a pick filters THIS window's side panel the way the card's pick does (it starts the filter
-over; the line that is the whole filter shows ✓ and drops it), and brings the cards on screen: a collapsed panel
-expands, and the AI search view goes back to the cards — unless its box holds a request not sent yet, which is never
-emptied (the view then stays, the filter set behind it).
+offers for that session; a pick filters THIS window's side panel the way the card's pick does (since 2026-11-28, NOT
+BUILT: it ADDS to the filter — the other chips and the typed text stay; a line whose pick is in effect shows ✓ and takes
+that pick out; SP-17), and brings the cards on screen: a collapsed panel expands, and the AI search view goes back to the
+cards — unless its box holds a request not sent yet, which is never emptied (the view then stays, the filter set
+behind it).
 
 **Phases**
 1. **Where it is.** *Do:* right-click A's tab. *Expect:* "Filter" (`am.tabmenu.filter`) right under Tags; its lines
    are SP-17 phase 1's, with the stem `am.tabmenu.filter` (`…folder`, `…state`, `…tag.<folded name>` or `…untagged`,
    `…branch`, `…family`). *Do:* right-click the shell tab. *Expect:* no Filter line.
 2. **A pick.** *Do:* A's tab ▸ Filter › State. *Expect:* the menu closes; the side panel's row shows one chip, A's
-   state; `[nav] sidepanel filter tab menu: start over with state -> 1 filter on`.
-3. **Folder's own click.** *Do:* A's tab ▸ Filter › click Folder (no waiting). *Expect:* one chip, A's folder (with its
-   subfolders); `[nav] sidepanel filter tab menu: the Folder line's own click`. *Do:* open the menu again. *Expect:*
-   "✓ Folder" (ItemStatus "checked"); a click on it drops the filter.
+   state; `[nav] sidepanel filter tab menu: add state -> 1 filter on`. *Do:* B's tab ▸ Filter › State. *Expect:* one
+   state chip naming both states (OR).
+3. **Folder's own click.** *Do:* A's tab ▸ Filter › click Folder (no waiting). *Expect:* A's folder (with its
+   subfolders) joins the state chip; `[nav] sidepanel filter tab menu: the Folder line's own click`, then `... add folder
+   (with subfolders)`. *Do:* open the menu again. *Expect:* "✓ Folder" (ItemStatus "checked") and "✓ State: `<A's
+   state>`"; a click on Folder takes the folder out, the state chip stays.
 4. **Collapsed.** *Do:* collapse the panel (⋯ ▸ Collapse); A's tab ▸ Filter › State. *Expect:* the panel expands with
    the filter applied; `[nav] sidepanel expand`.
 5. **The AI view.** *Do:* turn the AI toggle on with an empty box; B's tab ▸ Filter › State. *Expect:* the cards come

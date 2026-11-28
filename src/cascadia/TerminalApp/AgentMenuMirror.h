@@ -139,7 +139,7 @@ namespace winrt::TerminalApp::implementation
         //   - the tooltip, through the islands-safe AgentSetTip and never a ToolTip per element: this menu is rebuilt at every
         //     right click, and a per-element ToolTip on a rebuilt surface leaks until the process dies (CLAUDE.md Gotcha);
         //   - the automation id (the same one: the card is a window of its own, and the copy and the tab's menu are never open
-        //     together), the item status ("checked" on a Filter line that is the whole filter), a name set by hand;
+        //     together), the item status ("checked" on a Filter line whose pick is in effect), a name set by hand;
         //   - whether it is enabled: a grayed source line is a grayed copy, so a pick never meets a refusal.
         //   from    - the source line.
         //   to      - its copy.

@@ -96,12 +96,16 @@
 // toggle judged against the record as it is, a line turned off turning back on as it was, the removal by any spelling, the
 // line's words, and a line's coverage equal to the matcher's By Folder verdict for that folder alone. And THE CARD'S FILTER
 // MENU (the user's request of 2026-11-12): the two facets only a card sets, Branch and ForkFamily (the record, what applies,
-// the matcher - a branch exactly, a family by membership -, their chips after the folders', their x and click, a pick
-// resuming, their JSON and what normalizing keeps); the fork family as the connected component of the fork links, ids in
-// any case; the Folder submenu's levels (nearest first, no drive or share root, any spelling, the cap) and a line's dim hint
-// (a short path whole, a deep one cut in the middle around an ellipsis, never longer than its cap); and a card pick - the
-// record of each line, the filter started over whatever it held, the check on the line that is the whole filter (by
-// identity, only while it applies and no text is typed), the drop on its second click, a line that names nothing.
+// the matcher - a branch exactly, a family by membership; several of each since 2026-11-28, OR between them -, their chips
+// after the folders' (one chip naming every value), their x and click, a pick resuming, their JSON - one value as before,
+// several with the list beside it, and the list an older build left stale - and what normalizing keeps); the fork family
+// as the connected component of the fork links, ids in any case, and the union of several families in one walk; the Folder
+// submenu's levels (nearest first, no drive or share root, any spelling, the cap) and a line's dim hint (a short path whole,
+// a deep one cut in the middle around an ellipsis, never longer than its cap); and a card pick - since the user's request
+// of 2026-11-28 ("ALL those filters there should not be replacing but appending themselves to existing filter") a pick
+// ADDS: the record of each line, each kind added beside whatever the filter holds (the other picks, the switches and the
+// typed text untouched), the check while a pick is in effect (by identity), its click taking that one pick out, a dimmed
+// or paused pick switched on, a fork family named twice taken out in one click, a line that names nothing.
 //
 // TestSidePanelStripReveal pins WHEN the collapsed panel's card shows (AgentMaster/SidePanelStripReveal.h, SIDE_PANEL.md
 // sections 2m and 2q; the user's requests of 2026-11-12 and 2026-11-20): near = within 25 DIPs of the 12 DIP card (37 from
@@ -2603,37 +2607,48 @@ void TestSidePanelFilters()
 
     // THE CARD'S FILTER MENU (SIDE_PANEL.md section 2l "The card's Filter menu"; the user's request of 2026-11-12): the two
     // facets only a card sets (Branch, ForkFamily), the fork family itself, the Folder submenu's levels and a line's dim
-    // hint, and a pick that starts the filter over.
+    // hint, and a pick that ADDS to the filter (the user's request of 2026-11-28; it started the filter over before).
     {
         // Branch and ForkFamily as facets of the record.
         {
             SidePanelFilters f;
-            f.branch = L"agentmaster";
+            f.branches = { L"agentmaster" };
             CHECK(SidePanelFiltersActive(f) && SidePanelActiveFacets(f, false) == SidePanelFacetBit(SidePanelFacet::Branch) && SidePanelFacetPicked(f, SidePanelFacet::Branch),
                   "card facets: a branch alone is the Branch facet");
-            f.forkFamilyOf = L"11111111-aaaa-bbbb-cccc-000000000001";
+            f.forkFamiliesOf = { L"11111111-aaaa-bbbb-cccc-000000000001" };
             CHECK(SidePanelActiveFacets(f, false) == (SidePanelFacetBit(SidePanelFacet::Branch) | SidePanelFacetBit(SidePanelFacet::ForkFamily)) && SidePanelFiltersStatusText(f) == L"2 filters on",
                   "card facets: a fork family is a facet of its own (two filters on)");
             CHECK(SidePanelFiltersInEffect(f) == f, "card facets: both apply while nothing is off");
             auto off = f;
             off.offFacets = SidePanelFacetBit(SidePanelFacet::Branch);
             const auto applied = SidePanelFiltersInEffect(off);
-            CHECK(applied.branch.empty() && applied.forkFamilyOf == f.forkFamilyOf && !SidePanelFacetInEffect(off, SidePanelFacet::Branch) && SidePanelFacetInEffect(off, SidePanelFacet::ForkFamily),
+            CHECK(applied.branches.empty() && applied.forkFamiliesOf == f.forkFamiliesOf && !SidePanelFacetInEffect(off, SidePanelFacet::Branch) && SidePanelFacetInEffect(off, SidePanelFacet::ForkFamily),
                   "card facets: the branch chip switched off leaves the branch out and the fork family in");
             CHECK((kSidePanelOffFacetBits & SidePanelFacetBit(SidePanelFacet::Branch)) != 0 && (kSidePanelOffFacetBits & SidePanelFacetBit(SidePanelFacet::ForkFamily)) != 0,
                   "card facets: both chips can be switched off by a click");
+            auto two = f;
+            two.branches = { L"agentmaster", L"main" };
+            CHECK(SidePanelFiltersStatusText(two) == L"2 filters on", "card facets: two branches are still ONE filter (one facet), like two states");
             // The matcher.
             auto here = FilterFacts(L"", L"");
             here.branch = L"agentmaster";
             auto elsewhere = FilterFacts(L"", L"");
             elsewhere.branch = L"Agentmaster";
             SidePanelFilters onlyBranch;
-            onlyBranch.branch = L"agentmaster";
+            onlyBranch.branches = { L"agentmaster" };
             const SidePanelFilterMatcher bm{ onlyBranch, kNow };
             CHECK(bm.NeedsBranch() && !bm.NeedsForkFamily() && bm.Matches(here, true) && !bm.Matches(elsewhere, true) && !bm.Matches(FilterFacts(L"", L""), true),
                   "card facets matcher: a branch matches exactly - another case and an unknown branch do not");
+            // Several branches: OR between them (a pick adds since 2026-11-28), each still exact.
+            auto onMain = FilterFacts(L"", L"");
+            onMain.branch = L"main";
+            SidePanelFilters twoBranches;
+            twoBranches.branches = { L"agentmaster", L"main" };
+            const SidePanelFilterMatcher tm{ twoBranches, kNow };
+            CHECK(tm.Matches(here, true) && tm.Matches(onMain, true) && !tm.Matches(elsewhere, true) && !tm.Matches(FilterFacts(L"", L""), true),
+                  "card facets matcher: two branches list the sessions on either, and still nothing in another case or unknown");
             SidePanelFilters onlyFamily;
-            onlyFamily.forkFamilyOf = L"anchor";
+            onlyFamily.forkFamiliesOf = { L"anchor" };
             const SidePanelFilterMatcher fm{ onlyFamily, kNow };
             auto member = FilterFacts(L"", L"");
             member.inForkFamily = true;
@@ -2647,10 +2662,10 @@ void TestSidePanelFilters()
             // The chips: after the folders, before the states.
             SidePanelFilters row;
             SidePanelAddFolderFilter(row, L"K:\\source\\Agentmaster", true);
-            row.branch = L"agentmaster";
-            row.forkFamilyOf = L"anchor";
+            row.branches = { L"agentmaster" };
+            row.forkFamiliesOf = { L"anchor" };
             SidePanelToggleState(row, SidePanelStateBit(SessionState::Running));
-            const auto chips = SidePanelFilterChips(row, L"login", false, L"login page e2e");
+            const auto chips = SidePanelFilterChips(row, L"login", false, std::vector<std::wstring>{ L"login page e2e" });
             std::wstring kinds;
             for (const auto& c : chips)
             {
@@ -2660,24 +2675,42 @@ void TestSidePanelFilters()
             CHECK(chips.size() == 5 && chips[1].text == L"agentmaster" && chips[2].text == L"fork family: login page e2e" && chips[2].tip.find(L"login page e2e") != std::wstring::npos,
                   "card chips: the branch chip shows the branch, the family chip the session it is the family of");
             CHECK(SidePanelFilterChips(row, L"").size() == 4 && SidePanelFilterChips(row, L"")[2].text == L"fork family", "card chips: with no name known the family chip reads 'fork family'");
-            CHECK(chips.size() == 5 && SidePanelFiltersWithoutChip(row, chips[1]).branch.empty() && SidePanelFiltersWithoutChip(row, chips[1]).forkFamilyOf == L"anchor" && SidePanelFiltersWithoutChip(row, chips[2]).forkFamilyOf.empty() && SidePanelFiltersWithoutChip(row, chips[2]).branch == L"agentmaster",
+            CHECK(chips.size() == 5 && SidePanelFiltersWithoutChip(row, chips[1]).branches.empty() && SidePanelFiltersWithoutChip(row, chips[1]).forkFamiliesOf == std::vector<std::wstring>({ L"anchor" }) &&
+                      SidePanelFiltersWithoutChip(row, chips[2]).forkFamiliesOf.empty() && SidePanelFiltersWithoutChip(row, chips[2]).branches == std::vector<std::wstring>({ L"agentmaster" }),
                   "card chips x: each of the two chips drops its own pick alone");
             bool textOff = false;
             auto toggled = row;
             CHECK(chips.size() == 5 && SidePanelToggleChip(toggled, chips[2], true, textOff) && toggled.offFacets == SidePanelFacetBit(SidePanelFacet::ForkFamily) && SidePanelFilterChips(toggled, L"")[2].off && !SidePanelFilterChips(toggled, L"")[1].off,
                   "card chips: a click on the family chip switches it off alone");
             CHECK(SidePanelChipFacet(SidePanelChipKind::Branch) == SidePanelFacet::Branch && SidePanelChipFacet(SidePanelChipKind::ForkFamily) == SidePanelFacet::ForkFamily, "card chips: the new kinds map to their facets");
+            // Several values: ONE chip naming them all (like the State chip), its x dropping them all.
+            auto many = row;
+            many.branches = { L"agentmaster", L"main" };
+            many.forkFamiliesOf = { L"anchor", L"0123456789abcdef" };
+            const auto manyChips = SidePanelFilterChips(many, L"", false, std::vector<std::wstring>{ L"login page e2e" });
+            CHECK(manyChips.size() == 4 && manyChips[1].text == L"agentmaster or main" && manyChips[1].tip.find(L"any of the git branches agentmaster or main") != std::wstring::npos,
+                  "card chips: two branches are one chip that names both");
+            CHECK(manyChips.size() == 4 && manyChips[2].text == L"fork family: login page e2e or 01234567" && manyChips[2].tip.find(L"\x201Clogin page e2e\x201D and 01234567") != std::wstring::npos,
+                  "card chips: two families are one chip naming each - a title, or (unknown) the id's first 8 characters");
+            CHECK(manyChips.size() == 4 && SidePanelFiltersWithoutChip(many, manyChips[1]).branches.empty() && SidePanelFiltersWithoutChip(many, manyChips[2]).forkFamiliesOf.empty(),
+                  "card chips x: the chip of several values drops them all");
             // A pick resumes.
             auto pausedRow = row;
             pausedRow.paused = true;
             pausedRow.offFacets = SidePanelFacetBit(SidePanelFacet::Branch);
             auto otherBranch = pausedRow;
-            otherBranch.branch = L"main";
+            otherBranch.branches = { L"agentmaster", L"main" };
             const auto resumed = SidePanelFiltersAfterPick(pausedRow, otherBranch);
-            CHECK(!resumed.paused && resumed.offFacets == 0, "card facets resume: another branch picked switches the branch chip on and resumes the row");
+            CHECK(!resumed.paused && resumed.offFacets == 0, "card facets resume: another branch added switches the branch chip on and resumes the row");
             auto noBranch = pausedRow;
-            noBranch.branch.clear();
+            noBranch.branches.clear();
             CHECK(SidePanelFiltersAfterPick(pausedRow, noBranch).paused, "card facets resume: the branch dropped leaves the row paused");
+            auto otherFamily = pausedRow;
+            otherFamily.forkFamiliesOf = { L"ANCHOR", L"second" };
+            CHECK(!SidePanelFiltersAfterPick(pausedRow, otherFamily).paused, "card facets resume: another family added resumes the row");
+            auto sameFamily = pausedRow;
+            sameFamily.forkFamiliesOf = { L"ANCHOR" };
+            CHECK(SidePanelFiltersAfterPick(pausedRow, sameFamily).paused, "card facets resume: the same anchor in another case adds nothing (ids compare folded)");
         }
 
         // The JSON of the two facets, and what normalizing accepts.
@@ -2687,20 +2720,41 @@ void TestSidePanelFilters()
                 return v ? *v : json::Value{};
             };
             SidePanelFilters f;
-            f.branch = L"feature/side-panel";
-            f.forkFamilyOf = L"11111111-aaaa-bbbb-cccc-000000000001";
+            f.branches = { L"feature/side-panel" };
+            f.forkFamiliesOf = { L"11111111-aaaa-bbbb-cccc-000000000001" };
             f.offFacets = SidePanelFacetBit(SidePanelFacet::Branch) | SidePanelFacetBit(SidePanelFacet::ForkFamily);
             const auto text = json::Dump(SidePanelFiltersToJson(f));
             CHECK(SidePanelFiltersFromJson(parse(text)) == f, "card facets json: the branch, the family's session and both switches round-trip");
             CHECK(text.find(L"\"branch\":\"feature/side-panel\"") != std::wstring::npos && text.find(L"\"forkFamilyOf\":\"11111111-aaaa-bbbb-cccc-000000000001\"") != std::wstring::npos && text.find(L"\"off\":[\"branch\",\"family\"]") != std::wstring::npos,
                   "card facets json: stored as the branch's name, the session's id and the two facets' tokens");
+            CHECK(text.find(L"\"branches\"") == std::wstring::npos && text.find(L"\"forkFamiliesOf\"") == std::wstring::npos,
+                  "card facets json: ONE value writes no list - the file is what a build of the one-value record wrote");
             const auto odd = SidePanelFiltersFromJson(parse(LR"({"branch":7,"forkFamilyOf":["x"],"draft":true})"));
-            CHECK(odd.branch.empty() && odd.forkFamilyOf.empty() && odd.draft, "card facets json: a branch or an id that is not a string reads as not set");
+            CHECK(odd.branches.empty() && odd.forkFamiliesOf.empty() && odd.draft, "card facets json: a branch or an id that is not a string reads as not set");
+            // SEVERAL values (a pick adds since 2026-11-28): the first in the one-value key, the whole list beside it.
+            SidePanelFilters multi;
+            multi.branches = { L"main", L"feature/x" };
+            multi.forkFamiliesOf = { L"aaaa", L"bbbb", L"cccc" };
+            const auto multiText = json::Dump(SidePanelFiltersToJson(multi));
+            CHECK(multiText.find(L"\"branch\":\"main\"") != std::wstring::npos && multiText.find(L"\"branches\":[\"main\",\"feature/x\"]") != std::wstring::npos &&
+                      multiText.find(L"\"forkFamilyOf\":\"aaaa\"") != std::wstring::npos && multiText.find(L"\"forkFamiliesOf\":[\"aaaa\",\"bbbb\",\"cccc\"]") != std::wstring::npos,
+                  "card facets json: several values write the first as before plus the whole list");
+            CHECK(SidePanelFiltersFromJson(parse(multiText)) == multi, "card facets json: several branches and families round-trip");
+            // A build that knows only the one-value key reads the first value and keeps the list as residue; its edits are
+            // recognized by the list's head.
+            const auto stale = SidePanelFiltersFromJson(parse(LR"({"branch":"other","branches":["main","feature/x"],"forkFamilyOf":"AAAA","forkFamiliesOf":["aaaa","bbbb"]})"));
+            CHECK(stale.branches == std::vector<std::wstring>({ L"other" }), "card facets json: a list whose head is not the one value (an older build picked another branch) is stale - the one value alone");
+            CHECK(stale.forkFamiliesOf == std::vector<std::wstring>({ L"aaaa", L"bbbb" }), "card facets json: an id list's head matches its one value whatever the case");
+            const auto dropped = SidePanelFiltersFromJson(parse(LR"({"branches":["main","feature/x"],"draft":true})"));
+            CHECK(dropped.branches.empty() && dropped.draft, "card facets json: a list with no one value beside it (an older build cleared the facet) is stale - no branch");
+            const auto junk = SidePanelFiltersFromJson(parse(LR"({"branch":"main","branches":"main"})"));
+            CHECK(junk.branches == std::vector<std::wstring>({ L"main" }), "card facets json: a list of the wrong type is ignored - the one value stands");
             SidePanelFilters raw;
-            raw.branch = L"  main \t";
-            raw.forkFamilyOf = L"abc\ndef";
+            raw.branches = { L"  main \t", L"main", L"Main", L"" };
+            raw.forkFamiliesOf = { L"abc\ndef", L"ABCD", L"abcd" };
             const auto n = NormalizeSidePanelFilters(raw);
-            CHECK(n.branch == L"main" && n.forkFamilyOf.empty(), "card facets normalize: blanks are cut; a value with a line break is not kept");
+            CHECK(n.branches == std::vector<std::wstring>({ L"main", L"Main" }) && n.forkFamiliesOf == std::vector<std::wstring>({ L"ABCD" }),
+                  "card facets normalize: blanks are cut, a value with a line break or none is dropped, a branch kept once exactly (case matters), an id once folded (the first spelling kept)");
             CHECK(SidePanelOneLineOrEmpty(std::wstring(300, L'x'), kSidePanelBranchMaxChars).empty() && SidePanelOneLineOrEmpty(L"   ", 10).empty() && SidePanelOneLineOrEmpty(L"a b", 10) == L"a b",
                   "card facets normalize: a value past the length cap or all blanks is not kept; an inner space is");
         }
@@ -2720,6 +2774,13 @@ void TestSidePanelFilters()
             const auto folded = SidePanelForkFamily(L"ROOT", messy);
             CHECK(folded.size() == 2 && folded.count(L"a") && folded.count(L"root"), "fork family: ids compare whatever their case; a duplicate, a self link and a half link are harmless");
             CHECK(SidePanelFoldId(L"11AA-bbCC") == L"11aa-bbcc", "fork family: an id folds its ASCII letters to lower case");
+            // SEVERAL families (the facet holds several anchors since 2026-11-28): the union, in one walk.
+            const auto both = SidePanelForkFamilies({ L"A1", L"c" }, links);
+            CHECK(both.size() == 6 && both.count(L"a1") && both.count(L"root") && both.count(L"b") && both.count(L"c") && both.count(L"other") && !both.count(L"lone"),
+                  "fork families: two anchors list both families (any case), nothing else");
+            CHECK(SidePanelForkFamilies({ L"a1", L"b" }, links) == family, "fork families: two anchors of one family are that family once");
+            const auto withLone = SidePanelForkFamilies({ L"", L"lone", L"lone" }, links);
+            CHECK(withLone.size() == 1 && withLone.count(L"lone") && SidePanelForkFamilies({}, links).empty(), "fork families: an empty id is skipped, a repeated anchor is harmless, no anchor is no family");
         }
 
         // The Folder submenu's levels: the card's folder and each folder above it, the root left out.
@@ -2765,7 +2826,8 @@ void TestSidePanelFilters()
             CHECK(shorter, "folder hint: at every cap the hint fits, is shorter than the path, holds the ellipsis and ends as the path ends");
         }
 
-        // A pick starts the filter over.
+        // A pick ADDS to the filter (the user's request of 2026-11-28: "ALL those filters there should not be replacing but
+        // appending themselves to existing filter"; a pick started the filter over before).
         {
             const auto pickOf = [](SidePanelCardPickKind kind, std::wstring value, bool subfolders = true, uint32_t stateBit = 0) {
                 SidePanelCardPick p;
@@ -2776,6 +2838,7 @@ void TestSidePanelFilters()
                 return p;
             };
             const uint32_t waiting = SidePanelStateBit(SessionState::WaitingForInput);
+            const uint32_t running = SidePanelStateBit(SessionState::Running);
             const auto folderPick = pickOf(SidePanelCardPickKind::Folder, L"K:\\source\\Agentmaster\\e2e");
             const auto exactPick = pickOf(SidePanelCardPickKind::Folder, L"K:\\source\\Agentmaster\\e2e", false);
             const auto statePick = pickOf(SidePanelCardPickKind::State, L"", true, waiting);
@@ -2783,57 +2846,110 @@ void TestSidePanelFilters()
             const auto untaggedPick = pickOf(SidePanelCardPickKind::Untagged, L"");
             const auto branchPick = pickOf(SidePanelCardPickKind::Branch, L"agentmaster");
             const auto familyPick = pickOf(SidePanelCardPickKind::ForkFamily, L"11111111-AAAA-bbbb-cccc-000000000001");
-            // The record of each line: exactly that one thing.
+            // The record of each line: exactly that one thing (the value its click adds).
             const auto folderOnly = SidePanelFiltersForCardPick(folderPick);
             CHECK(folderOnly.folders.size() == 1 && folderOnly.folders[0].includeSubfolders && SidePanelActiveFacets(folderOnly, false) == SidePanelFacetBit(SidePanelFacet::Folder), "card pick: a folder line is that folder with its subfolders, alone");
             CHECK(!SidePanelFiltersForCardPick(exactPick).folders[0].includeSubfolders, "card pick: the 'exactly' line is that folder without its subfolders");
             CHECK(SidePanelFiltersForCardPick(statePick).states == waiting && SidePanelFiltersForCardPick(tagPick).tags == std::vector<std::wstring>({ L"Release" }) && SidePanelFiltersForCardPick(untaggedPick).untagged,
                   "card pick: a state, a tag and Untagged each make their one pick");
-            CHECK(SidePanelFiltersForCardPick(branchPick).branch == L"agentmaster" && SidePanelFiltersForCardPick(familyPick).forkFamilyOf == L"11111111-AAAA-bbbb-cccc-000000000001", "card pick: a branch and a fork family each make their one pick");
+            CHECK(SidePanelFiltersForCardPick(branchPick).branches == std::vector<std::wstring>({ L"agentmaster" }) &&
+                      SidePanelFiltersForCardPick(familyPick).forkFamiliesOf == std::vector<std::wstring>({ L"11111111-AAAA-bbbb-cccc-000000000001" }),
+                  "card pick: a branch and a fork family each make their one pick");
             CHECK(!SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::Folder, L"relative"))) && !SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::Tag, L"  "))) &&
                       !SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::Branch, L""))) && !SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::State, L"", true, 1u << 20))),
                   "card pick: a line that names nothing a filter can hold makes no filter");
-            // Start over: whatever the filter held, it becomes exactly the pick.
+            CHECK(SidePanelCardPickFacet(SidePanelCardPickKind::Untagged) == SidePanelFacet::Tag && SidePanelCardPickFacet(SidePanelCardPickKind::Folder) == SidePanelFacet::Folder &&
+                      SidePanelCardPickFacet(SidePanelCardPickKind::Branch) == SidePanelFacet::Branch && SidePanelCardPickFacet(SidePanelCardPickKind::ForkFamily) == SidePanelFacet::ForkFamily,
+                  "card pick: each line lands in its facet - Untagged in By Tag");
+            // ADD: beside whatever the filter holds.
             SidePanelFilters busy;
             SidePanelAddFolderFilter(busy, L"K:\\work\\webapp", true);
-            SidePanelToggleState(busy, SidePanelStateBit(SessionState::Running));
-            SidePanelToggleState(busy, waiting);
+            SidePanelToggleState(busy, running);
             busy.unread = true;
-            busy.branch = L"main";
-            busy.offFacets = SidePanelFacetBit(SidePanelFacet::State);
-            busy.paused = true;
+            busy.branches = { L"main" };
             auto record = busy;
-            CHECK(SidePanelApplyCardPick(record, true, statePick) == SidePanelCardPickOutcome::StartedOver && record == SidePanelFiltersForCardPick(statePick),
-                  "card pick start over: every other pick, every chip's switch and the pause are dropped - the filter is exactly the pick");
-            CHECK(SidePanelFiltersNarrow(record) && SidePanelFiltersStatusText(record) == L"1 filter on", "card pick start over: the one pick applies");
-            // The line that IS the whole filter shows a check, and its click drops the filter.
-            CHECK(SidePanelCardPickIsWholeFilter(record, false, statePick) && !SidePanelCardPickIsWholeFilter(record, true, statePick), "card pick check: the line that is the whole filter is checked - never while text is typed (a chip too)");
-            CHECK(!SidePanelCardPickIsWholeFilter(record, false, tagPick) && !SidePanelCardPickIsWholeFilter(busy, false, statePick), "card pick check: another line, or a filter that holds more, is not checked");
+            CHECK(SidePanelApplyCardPick(record, statePick) == SidePanelCardPickOutcome::Added && record.states == (running | waiting) && record.folders == busy.folders && record.unread && record.branches == busy.branches,
+                  "card pick add: a second state widens By State (OR); every other pick stays");
+            CHECK(SidePanelFiltersStatusText(record) == L"4 filters on" && SidePanelCardPickApplies(record, statePick), "card pick add: still one State filter (four filters on), and the line now reads checked");
+            auto added = busy;
+            CHECK(SidePanelApplyCardPick(added, folderPick) == SidePanelCardPickOutcome::Added && added.folders.size() == 2 && added.folders[0].path == L"K:\\work\\webapp" && added.folders[1].includeSubfolders,
+                  "card pick add: a folder joins the folders already picked (OR)");
+            CHECK(SidePanelApplyCardPick(added, tagPick) == SidePanelCardPickOutcome::Added && added.tags == std::vector<std::wstring>({ L"Release" }), "card pick add: a tag");
+            CHECK(SidePanelApplyCardPick(added, untaggedPick) == SidePanelCardPickOutcome::Added && added.untagged && added.tags.size() == 1, "card pick add: Untagged beside the tags (OR within By Tag)");
+            CHECK(SidePanelApplyCardPick(added, branchPick) == SidePanelCardPickOutcome::Added && added.branches == std::vector<std::wstring>({ L"main", L"agentmaster" }),
+                  "card pick add: a second branch widens By Branch (OR), in the order picked");
+            CHECK(SidePanelApplyCardPick(added, familyPick) == SidePanelCardPickOutcome::Added && added.forkFamiliesOf.size() == 1, "card pick add: a fork family");
+            CHECK(added.unread && added.states == running && SidePanelFiltersStatusText(added) == L"6 filters on", "card pick add: the other picks never moved - six facets now");
+            // A pick IN EFFECT is checked, and its click takes that one pick out.
+            auto out = record;
+            CHECK(SidePanelApplyCardPick(out, statePick) == SidePanelCardPickOutcome::Removed && out.states == running && out.folders == busy.folders && out.unread && out.branches == busy.branches,
+                  "card pick take out: a click on the checked line takes that one state out; the other picks stay");
+            CHECK(!SidePanelCardPickApplies(out, statePick) && !SidePanelCardPickPicked(out, statePick), "card pick take out: the line then reads unchecked");
+            auto lastOne = SidePanelFiltersForCardPick(statePick);
+            CHECK(SidePanelApplyCardPick(lastOne, statePick) == SidePanelCardPickOutcome::Removed && lastOne == SidePanelFilters{}, "card pick take out: the filter's only pick taken out leaves no filter");
+            // A pick in the filter but OFF reads unchecked, and its click switches it on - and resumes a paused row.
             auto dimmed = record;
-            dimmed.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+            dimmed.offFacets = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::Unread);
+            CHECK(SidePanelCardPickPicked(dimmed, statePick) && !SidePanelCardPickApplies(dimmed, statePick), "card pick check: a pick whose chip is dimmed is picked but not in effect - unchecked");
+            CHECK(SidePanelApplyCardPick(dimmed, statePick) == SidePanelCardPickOutcome::SwitchedOn && dimmed.offFacets == SidePanelFacetBit(SidePanelFacet::Unread) && dimmed.states == (running | waiting),
+                  "card pick switch on: the click switches its own chip on; another dimmed chip stays dimmed");
             auto held = record;
             held.paused = true;
-            CHECK(!SidePanelCardPickIsWholeFilter(dimmed, false, statePick) && !SidePanelCardPickIsWholeFilter(held, false, statePick), "card pick check: a pick that is switched off or paused is not checked (it must apply)");
-            CHECK(SidePanelApplyCardPick(dimmed, false, statePick) == SidePanelCardPickOutcome::StartedOver && dimmed.offFacets == 0 && SidePanelFiltersNarrow(dimmed), "card pick start over: picking a dimmed pick again applies it");
-            auto drop = record;
-            CHECK(SidePanelApplyCardPick(drop, false, statePick) == SidePanelCardPickOutcome::Dropped && drop == SidePanelFilters{}, "card pick drop: a click on the checked line drops the filter");
+            CHECK(!SidePanelCardPickApplies(held, statePick) && SidePanelApplyCardPick(held, statePick) == SidePanelCardPickOutcome::SwitchedOn && !held.paused && held.states == (running | waiting),
+                  "card pick switch on: a pick in a paused row resumes the row (a pick resumes)");
+            auto pausedAdd = busy;
+            pausedAdd.paused = true;
+            pausedAdd.offFacets = SidePanelFacetBit(SidePanelFacet::Branch);
+            CHECK(SidePanelApplyCardPick(pausedAdd, branchPick) == SidePanelCardPickOutcome::Added && !pausedAdd.paused && pausedAdd.offFacets == 0 && pausedAdd.branches.size() == 2,
+                  "card pick add: a pick added to a paused row resumes it and switches its facet's chip on");
+            auto dimFolder = busy;
+            SidePanelAddFolderFilter(dimFolder, L"K:\\source\\Agentmaster\\e2e", true);
+            dimFolder.folders[1].off = true;
+            CHECK(!SidePanelCardPickApplies(dimFolder, folderPick) && SidePanelApplyCardPick(dimFolder, folderPick) == SidePanelCardPickOutcome::SwitchedOn && !dimFolder.folders[1].off && dimFolder.folders.size() == 2,
+                  "card pick switch on: a dimmed folder picked again is switched on in its place");
+            // A folder's two lines: the same folder, two picks.
+            auto both = busy;
+            CHECK(SidePanelApplyCardPick(both, exactPick) == SidePanelCardPickOutcome::Added && both.folders.size() == 2 && !both.folders[1].includeSubfolders && SidePanelCardPickApplies(both, exactPick) &&
+                      !SidePanelCardPickApplies(both, folderPick),
+                  "card pick folder: the 'exactly' line adds the folder without its subfolders; its other line reads unchecked");
+            CHECK(SidePanelApplyCardPick(both, folderPick) == SidePanelCardPickOutcome::Added && both.folders.size() == 2 && both.folders[1].includeSubfolders,
+                  "card pick folder: the other line of a folder already picked takes its place with its own choice (one folder is one pick)");
             // Identity, not spelling.
             SidePanelFilters spelled;
             SidePanelAddFolderFilter(spelled, L"k:/SOURCE/agentmaster/E2E/", true);
-            CHECK(SidePanelCardPickIsWholeFilter(spelled, false, folderPick) && !SidePanelCardPickIsWholeFilter(spelled, false, exactPick), "card pick check: a folder is the same in any spelling; its 'exactly' twin is another pick");
+            CHECK(SidePanelCardPickApplies(spelled, folderPick) && !SidePanelCardPickApplies(spelled, exactPick), "card pick check: a folder is the same in any spelling; its 'exactly' twin is another pick");
+            CHECK(SidePanelApplyCardPick(spelled, folderPick) == SidePanelCardPickOutcome::Removed && spelled.folders.empty(), "card pick take out: a folder in another spelling is taken out by its line");
             SidePanelFilters tagged;
             SidePanelToggleTag(tagged, L"release");
-            CHECK(SidePanelCardPickIsWholeFilter(tagged, false, tagPick), "card pick check: a tag is the same in any case");
+            CHECK(SidePanelCardPickApplies(tagged, tagPick) && SidePanelApplyCardPick(tagged, tagPick) == SidePanelCardPickOutcome::Removed && tagged.tags.empty(), "card pick check: a tag is the same in any case");
             SidePanelFilters family;
-            family.forkFamilyOf = L"11111111-aaaa-BBBB-cccc-000000000001";
-            CHECK(SidePanelCardPickIsWholeFilter(family, false, familyPick), "card pick check: a session id is the same in any case");
-            // A line that names nothing leaves the record alone.
+            family.forkFamiliesOf = { L"11111111-aaaa-BBBB-cccc-000000000001" };
+            CHECK(SidePanelCardPickApplies(family, familyPick), "card pick check: a session id is the same in any case");
+            SidePanelFilters caseBranch;
+            caseBranch.branches = { L"Agentmaster" };
+            CHECK(!SidePanelCardPickPicked(caseBranch, branchPick) && SidePanelApplyCardPick(caseBranch, branchPick) == SidePanelCardPickOutcome::Added && caseBranch.branches.size() == 2,
+                  "card pick check: a branch is compared exactly - another case is another branch");
+            // A fork family the filter names through OTHER members (SidePanelCardPick::familyAnchors): the line is checked,
+            // and its click takes every such anchor out at once.
+            SidePanelFilters named;
+            named.forkFamiliesOf = { L"parent-of-card", L"other-family", L"fork-of-card" };
+            auto cardFamily = pickOf(SidePanelCardPickKind::ForkFamily, L"the-card");
+            CHECK(!SidePanelCardPickPicked(named, cardFamily), "card pick family: with no anchor of its family known, the card's own id is not in the filter");
+            cardFamily.familyAnchors = { L"PARENT-OF-CARD", L"fork-of-card" };
+            CHECK(SidePanelCardPickApplies(named, cardFamily), "card pick family: the filter names the card's family through other members - the line reads checked");
+            CHECK(SidePanelApplyCardPick(named, cardFamily) == SidePanelCardPickOutcome::Removed && named.forkFamiliesOf == std::vector<std::wstring>({ L"other-family" }),
+                  "card pick family: its click takes out every anchor of that family in one click; another family stays");
+            CHECK(SidePanelApplyCardPick(named, cardFamily) == SidePanelCardPickOutcome::Added && named.forkFamiliesOf == std::vector<std::wstring>({ L"other-family", L"the-card" }),
+                  "card pick family: clicked again, it adds the card's own id beside the other family");
+            // A line that names nothing leaves the record alone, and is never checked.
             auto untouched = busy;
-            CHECK(SidePanelApplyCardPick(untouched, false, pickOf(SidePanelCardPickKind::Folder, L"not a path")) == SidePanelCardPickOutcome::Nothing && untouched == busy, "card pick: a line that names nothing changes nothing");
+            CHECK(SidePanelApplyCardPick(untouched, pickOf(SidePanelCardPickKind::Folder, L"not a path")) == SidePanelCardPickOutcome::Nothing && untouched == busy, "card pick: a line that names nothing changes nothing");
+            CHECK(!SidePanelCardPickPicked(busy, pickOf(SidePanelCardPickKind::Branch, L"")) && !SidePanelCardPickApplies(busy, pickOf(SidePanelCardPickKind::Branch, L"")), "card pick: a line that names nothing is never checked");
         }
 
         // The Folder line's OWN click (the user's request of 2026-11-14, their pick "Folder + subfolders"): the card's own
-        // folder, its full working folder, with its subfolders - the very pick of the submenu's first line.
+        // folder, its full working folder, with its subfolders - the very pick of the submenu's first line; like every line
+        // it ADDS since 2026-11-28.
         {
             const std::vector<std::wstring> levels = SidePanelFolderLevels(L"K:\\source\\Agentmaster\\e2e");
             const SidePanelCardPick line = SidePanelFolderLinePick(levels);
@@ -2844,18 +2960,20 @@ void TestSidePanelFilters()
             first.value = levels.front();
             first.includeSubfolders = true;
             CHECK(SidePanelFiltersForCardPick(line) == SidePanelFiltersForCardPick(first), "folder line click: the same filter as the submenu's first line");
+            const uint32_t running = SidePanelStateBit(SessionState::Running);
             SidePanelFilters record;
-            CHECK(SidePanelApplyCardPick(record, false, line) == SidePanelCardPickOutcome::StartedOver && SidePanelCardPickIsWholeFilter(record, false, first),
-                  "folder line click: it starts the filter over, and the submenu's first line then reads checked");
-            CHECK(SidePanelCardPickIsWholeFilter(record, false, line) && SidePanelApplyCardPick(record, false, first) == SidePanelCardPickOutcome::Dropped && record == SidePanelFilters{},
-                  "folder line click: the line itself reads checked too, and a click on the first line drops what the folder line set");
+            SidePanelToggleState(record, running);
+            CHECK(SidePanelApplyCardPick(record, line) == SidePanelCardPickOutcome::Added && SidePanelCardPickApplies(record, first) && record.states == running && record.folders.size() == 1,
+                  "folder line click: it adds the folder beside the filter already set, and the submenu's first line then reads checked");
+            CHECK(SidePanelCardPickApplies(record, line) && SidePanelApplyCardPick(record, first) == SidePanelCardPickOutcome::Removed && record.folders.empty() && record.states == running,
+                  "folder line click: the line itself reads checked too, and a click on the first line takes out what the folder line added - the state stays");
             SidePanelFilters exactly;
             SidePanelAddFolderFilter(exactly, levels.front(), false);
-            CHECK(!SidePanelCardPickIsWholeFilter(exactly, false, line), "folder line click: the folder 'exactly' is another filter - the line is not checked");
+            CHECK(!SidePanelCardPickApplies(exactly, line), "folder line click: the folder 'exactly' is another filter - the line is not checked");
             SidePanelFilters other;
             SidePanelAddFolderFilter(other, L"K:\\work", true);
             const SidePanelFilters before = other;
-            CHECK(SidePanelFolderLinePick({}).value.empty() && SidePanelApplyCardPick(other, false, SidePanelFolderLinePick({})) == SidePanelCardPickOutcome::Nothing && other == before,
+            CHECK(SidePanelFolderLinePick({}).value.empty() && SidePanelApplyCardPick(other, SidePanelFolderLinePick({})) == SidePanelCardPickOutcome::Nothing && other == before,
                   "folder line click: no level names nothing, and changes nothing");
         }
 
@@ -4447,7 +4565,7 @@ void TestSidePanelHistory()
         CHECK(SidePanelFilterMatcher(folder, kNow).Matches(facts, true), "history facts: By Folder (exactly) covers the row through its inferred folder");
         CHECK(!SidePanelFilterMatcher(folder, kNow).Matches(noKeys, true), "history facts: without folder keys By Folder covers nothing (the caller must ask for them)");
         SidePanelFilters branch;
-        branch.branch = L"main";
+        branch.branches = { L"main" };
         CHECK(SidePanelFilterMatcher(branch, kNow).Matches(facts, true), "history facts: By Branch reads the row's branch");
         CHECK(!SidePanelFilterMatcher(none, kNow).Matches(facts, false), "history facts: the text's verdict still decides");
     }

@@ -249,8 +249,9 @@ terminal's edge and hides itself, showing while the pointer is within 25 DIPs of
 itself once the window's panel went unopened for more than 5 days of use), and a press near the edge that is
 not on the card goes to the terminal (SP-16; SIDE_PANEL.md §2m, §2q, §2t) · a side-panel card's right-click menu has Filter › under
 Tags — the card's folder and the folders above it, its state, its tags, its branch and its fork family (two new kinds of
-filter), plus Pause filter / Resume filter and Clear — and a pick starts the filter over with that one thing (SP-17;
-SIDE_PANEL.md §2l; no test written yet) · a click on that menu's Folder line itself picks the session's whole working
+filter), plus Pause filter / Resume filter and Clear — and a pick ADDS to the filter (since 2026-11-28; it started the
+filter over with that one thing before), a checked line taking its pick out (SP-17; SIDE_PANEL.md §2l *A pick adds to
+the filter*; no test written yet) · a click on that menu's Folder line itself picks the session's whole working
 folder with its subfolders, and a tab's right-click menu has the same Filter › under its Tags, whose picks also bring the
 side panel's cards on screen (SP-17 phases 10–11, TCM-10; SIDE_PANEL.md §2l; no test written yet) · the session menu
 (a side panel card, a board card, a tree row) reads in the tab menu's order and gains Mark Unread, Open In Explorer and
