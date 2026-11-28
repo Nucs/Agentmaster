@@ -2710,11 +2710,30 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (NOTIFICATIONS.md §11): the card's gestures for this window: a click jumps to the tab (this window, else the
         // activate fan-out), a right click opens the tab's own menu on the card. Held weakly: a closed window's card does nothing.
         AgentNotificationCardHandlers _AgentNotificationCardHandlers();
-        // Agentmaster (NOTIFICATIONS.md §11, "Right click should be exactly like on a tab"): shows the session's TAB context menu —
-        // the very MenuFlyout its tab shows — on its notification card at `at`: moved into the card's XAML root, unconstrained
-        // (the menu is far taller than the card), and handed back to the tab's window, as it was, when it closes. Returns the menu
-        // shown, or null when the session has no tab here or the menu could not open. UI thread; never throws.
+        // Agentmaster (NOTIFICATIONS.md §11.5 "The card's right click"; the user's "Right click should be exactly like on a tab"
+        // and "same menu context"): shows the session's TAB context menu on its notification card at `at`, as a COPY. The tab's
+        // own MenuFlyout belongs to the tab's window for good (tools/xaml-menu-mirror-probe: "Cannot change XamlRoot when it is
+        // already set"). The tab's menu is made ready first exactly as its right click makes it (_PrepareTabContextMenu), then
+        // copied line by line into the card's window (AgentMirrorMenu), unconstrained (the menu is far taller than the card). A
+        // pick runs once the copy has closed (_RunNotificationCardMenuPick), through the TAB'S OWN line.
+        //   sessionId - the card's session.
+        //   anchor    - the card's root (the copy shows in its window).
+        //   at        - the right click's point in `anchor`.
+        //   returns   - the copy shown, or null when this window hosts no tab of the session or the copy could not open
+        //               (logged). UI thread.
+        //   throws    - nothing.
         winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutBase _ShowTabMenuOnNotificationCard(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::Foundation::Point& at) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11.5): run a line picked on a card's copy of the tab menu as the right click on the tab
+        // would run it. The card closes (the user acted on the notification; its Windows notification stays in the
+        // notification center until the session is read). The tab's window comes to the front with the tab revealed in the
+        // strip, NOT selected, since a right click on a tab never selects it. So Rename, Set Note, Tags and Change tab color
+        // open at the tab, and a dialog shows in its window. One tick later (Low, once the strip laid the tab out), the tab's
+        // own line is invoked (AgentInvokeMenuItem), so its own handlers do the work. Logged: [nav] notify-card menu ...
+        //   sessionId - the card's session.
+        //   line      - the TAB menu's line that the copy's pick stands for; null = nothing runs.
+        //   returns   - nothing. UI thread.
+        //   throws    - nothing (a failure is logged, Rule #18).
+        void _RunNotificationCardMenuPick(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem& line) noexcept;
         // Agentmaster (NOTIFICATIONS.md §11, the user's "Remove it" pick): the session was READ (its ring stopped, its tab was
         // visited, its window came back to it) — a waiting notification is dropped, its card closes, and, when `removeFromCenter`,
         // its Windows notification leaves the notification center. Cheap for a session with nothing posted. UI thread; never throws.
@@ -5749,6 +5768,11 @@ namespace winrt::TerminalApp::implementation
         void _InitializeTab(winrt::com_ptr<Tab> newTabImpl, uint32_t insertPosition = -1);
         void _RegisterTerminalEvents(Microsoft::Terminal::Control::TermControl term);
         void _RegisterTabEvents(Tab& hostingTab);
+        // Agentmaster: make a tab's context menu ready to show (its session lines, labels, model submenus, Filter lines and
+        // grays, read as they are now). Run by the menu's own Opening and by the notification card's right click, which shows
+        // a copy of it (NOTIFICATIONS.md §11.5), so both show the same lines. UI thread. Throws what its XAML writes throw
+        // (winrt::hresult_error) and std::bad_alloc.
+        void _PrepareTabContextMenu(Tab& tab);
 
         void _DismissTabContextMenus();
         void _FocusCurrentTab(const bool focusAlways);

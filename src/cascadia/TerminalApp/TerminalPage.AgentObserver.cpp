@@ -38,6 +38,7 @@
 #include "AgentCatchLog.h" // AgentLogCaughtException — full-detail swallowed-exception forensics (type/hr/msg + throw stacks)
 #include "AgentClaudeTabIndex.h" // AgentClaudeTabIndex — tab -> bound session from ONE pass over _claudeTabs (the observer lane's two passes, UI_THREAD.md §19)
 #include "AgentManagerContent.h" // push the External census / RefreshNow
+#include "AgentMenuMirror.h" // AgentMirrorMenu / AgentInvokeMenuItem — the notification card's copy of the tab menu, its picks run through the tab's own lines (NOTIFICATIONS.md §11.5)
 #include "AgentPanelFocus.h" // Agentmaster (TCM-K2): who holds the keyboard while the Tags panel is up, and where it goes when the panel closes
 #include "AgentStatusColors.h" // AgentStatusColorFor — the shared state->color palette (tab dot); TagColorFor (bookmark tags)
 #include "AgentTipHelpers.h" // AgentSetTip — the islands-safe hover tooltips on the Tags panel's controls (AgentSetTip with kTagPanelTipDelay; AgentCloseTipsIn ends them when the panel closes)
@@ -5238,59 +5239,125 @@ namespace winrt::TerminalApp::implementation
 
     winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutBase TerminalPage::_ShowTabMenuOnNotificationCard(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::Foundation::Point& at) noexcept
     {
+        using winrt::Windows::UI::Xaml::Controls::MenuFlyout;
+        using winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem;
         try
         {
             const auto it = _claudeTabs.find(sessionId);
-            if (it == _claudeTabs.end())
+            const auto tab = (it != _claudeTabs.end()) ? it->second.get() : nullptr;
+            const auto tabImpl = tab ? _GetTabImpl(tab) : nullptr;
+            const auto source = tab ? tab.TabViewItem().ContextFlyout().try_as<MenuFlyout>() : nullptr;
+            if (!tabImpl || !source)
             {
+                // A card outlives a tab dragged to another window or closed: this window has no menu to show for it.
+                ::Agentmaster::LogNav(L"notify-card menu " + ::Agentmaster::ShortId(sessionId) + L": no tab of it in this window (no menu)");
                 return nullptr;
             }
-            const auto tab = it->second.get();
-            if (!tab)
-            {
-                return nullptr;
-            }
-            const auto menu = tab.TabViewItem().ContextFlyout();
-            if (!menu)
-            {
-                return nullptr;
-            }
-            // The tab's own menu, moved to the card: its XAML root becomes the card's island, and it may draw outside the card
-            // (a windowed popup) — the menu is far taller than the card. Both are put back when it closes, so the next right
-            // click on the tab opens it in the tab's window, as always.
-            const auto pageRoot = XamlRoot();
-            const bool constrained = menu.ShouldConstrainToRootBounds();
-            menu.XamlRoot(anchor.XamlRoot());
-            menu.ShouldConstrainToRootBounds(false);
+            // 1. The tab's own menu made ready exactly as a right click on the tab makes it: its Opening runs this same function
+            //    (which session lines show, the labels, the model submenus, the Filter lines, the grays).
+            _PrepareTabContextMenu(*tabImpl);
+            // 2. A COPY of it for the card's window (AgentMenuMirror.h: the tab's own menu cannot leave the tab's window). A
+            //    pick only RECORDS the tab's line it stands for; it runs after the copy has closed.
+            const auto picked = std::make_shared<winrt::weak_ref<MenuFlyoutItem>>();
+            const auto copy = AgentMirrorMenu(source, [picked](const MenuFlyoutItem& line) { *picked = winrt::make_weak(line); });
+            copy.XamlRoot(anchor.XamlRoot()); // never shown, so it can still take a root: once, the card's
+            copy.ShouldConstrainToRootBounds(false); // a windowed popup: the menu is far taller than the card
+            // 3. Its close: a recorded pick runs one dispatcher tick later. The presenter's Unloaded raises Closed, and the pick
+            //    closes the card and brings another window forward, which must not happen inside that event.
             auto token = std::make_shared<winrt::event_token>();
-            *token = menu.Closed([weakMenu = winrt::make_weak(menu), token, pageRoot, constrained](const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::Foundation::IInspectable&) {
-                if (const auto m = weakMenu.get())
+            *token = copy.Closed([weakThis = get_weak(), sessionId, picked, token, weakCopy = winrt::make_weak(copy)](const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::Foundation::IInspectable&) {
+                try
                 {
-                    m.Closed(*token); // one-shot
-                    try
+                    if (const auto c = weakCopy.get())
                     {
-                        m.ShouldConstrainToRootBounds(constrained);
-                        m.XamlRoot(pageRoot);
+                        c.Closed(*token); // one-shot: the copy is never shown again
                     }
-                    catch (...)
+                    const auto line = picked->get();
+                    const auto self = weakThis.get();
+                    if (!line || !self)
                     {
-                        // Rule #18. Recovery: the tab's next right click opens the menu wherever XAML can (it re-roots on show).
-                        ::Agentmaster::AgentLogCaughtException(L"notification card: the tab menu handed back");
+                        return; // dismissed without a pick (or the window is gone): nothing runs
                     }
+                    self->Dispatcher().RunAsync(CoreDispatcherPriority::Normal, [weakThis, sessionId, weakLine = winrt::make_weak(line)]() {
+                        if (const auto s = weakThis.get())
+                        {
+                            s->_RunNotificationCardMenuPick(sessionId, weakLine.get());
+                        }
+                    });
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the pick does not run (the card stays; a click on it still jumps).
+                    ::Agentmaster::AgentLogCaughtException(L"notification card menu: the copy closed");
                 }
             });
             winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutShowOptions options;
             options.Position(at);
             options.ShowMode(winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutShowMode::Standard);
-            menu.ShowAt(anchor, options);
-            ::Agentmaster::LogNav(L"notify-card menu " + ::Agentmaster::ShortId(sessionId) + L" (the tab's own menu on the card)");
-            return menu;
+            copy.ShowAt(anchor, options);
+            ::Agentmaster::LogNav(L"notify-card menu " + ::Agentmaster::ShortId(sessionId) + L" (a copy of the tab's menu on the card, " + std::to_wstring(copy.Items().Size()) + L" lines)");
+            return copy;
         }
         catch (...)
         {
             // Rule #18. Recovery: no menu on the card (the tab's own right click still has it).
             ::Agentmaster::AgentLogCaughtException(L"_ShowTabMenuOnNotificationCard");
             return nullptr;
+        }
+    }
+
+    void TerminalPage::_RunNotificationCardMenuPick(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem& line) noexcept
+    {
+        try
+        {
+            if (!line)
+            {
+                return; // the tab (and its menu) went away between the pick and this tick
+            }
+            const std::wstring words{ line.Text() };
+            ::Agentmaster::LogNav(L"notify-card menu " + ::Agentmaster::ShortId(sessionId) + L": \"" + words + L"\" picked (the window to the front, the tab revealed)");
+            // The user acted on the notification: its card goes, as after a click. Its Windows notification stays in the
+            // notification center until the session is read, as after the card's X.
+            AgentNotificationCards::ForThisThread().Close(sessionId);
+            // Where a right click on the tab happens: the tab in view in the strip (never SELECTED, since a right click on a
+            // tab does not select it), its window in front, restored if minimized. The front step is _FocusClaudeSessionTab's
+            // own; SwitchToThisWindow covers a shell that refuses the hand-off.
+            const auto it = _claudeTabs.find(sessionId);
+            if (const auto tab = (it != _claudeTabs.end()) ? it->second.get() : nullptr)
+            {
+                _RevealTabInStrip(tab, /*leaveFullyVisibleInPlace*/ true);
+            }
+            if (_hostingHwnd)
+            {
+                const HWND hwnd = *_hostingHwnd;
+                if (::IsIconic(hwnd))
+                {
+                    ::ShowWindow(hwnd, SW_RESTORE);
+                }
+                ::SetForegroundWindow(hwnd);
+                if (::GetForegroundWindow() != hwnd)
+                {
+                    ::SwitchToThisWindow(hwnd, TRUE);
+                }
+            }
+            // The tab's own line, one tick later at Low: the strip has laid the revealed tab out by then, so a renamer or a
+            // panel anchored at the tab finds it on screen. Its own Click handlers do the work, as from the tab's menu.
+            Dispatcher().RunAsync(CoreDispatcherPriority::Low, [weakThis = get_weak(), sessionId, weakLine = winrt::make_weak(line), words]() {
+                const auto self = weakThis.get();
+                const auto l = weakLine.get();
+                if (!self || !l)
+                {
+                    return;
+                }
+                const bool ran = AgentInvokeMenuItem(l);
+                ::Agentmaster::LogNav(L"notify-card menu " + ::Agentmaster::ShortId(sessionId) + L": \"" + words + L"\" " +
+                                      (ran ? L"ran through the tab's own line" : L"did not run (the line is grayed now, or could not be invoked)"));
+            });
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the pick does not run; the tab's own right click still offers it.
+            ::Agentmaster::AgentLogCaughtException(L"_RunNotificationCardMenuPick");
         }
     }
 

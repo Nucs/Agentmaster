@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Agentmaster (tools/xaml-menu-mirror-probe, README.md): an unpackaged exe may host a XAML island only when its manifest
+  says it was tested on Windows 10 1903 (10.0.18362) or later; without this, WindowsXamlManager::InitializeForCurrentThread
+  fails.
+-->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <maxversiontested Id="10.0.18362.0"/>
+    </application>
+  </compatibility>
+</assembly>

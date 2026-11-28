@@ -184,6 +184,10 @@
     <ClInclude Include="AgentPanelFocus.h" />
     <ClInclude Include="AgentClaudeTabIndex.h" />
     <ClInclude Include="AgentMenuHeaderClick.h" />
+    <!-- Agentmaster (NOTIFICATIONS.md section 11.5): a COPY of a menu for another window - the notification card's right click
+         shows the tab's menu that way (tools/xaml-menu-mirror-probe: a menu cannot leave its window); picks run through the
+         source lines' own handlers. -->
+    <ClInclude Include="AgentMenuMirror.h" />
     <ClInclude Include="AgentStatusColors.h" />
     <ClInclude Include="AgentTipHelpers.h" />
     <ClInclude Include="AgentTabOverlay.h" />

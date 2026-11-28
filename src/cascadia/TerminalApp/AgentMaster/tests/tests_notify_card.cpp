@@ -236,6 +236,14 @@ namespace
             const auto rects = LayoutNotificationCards(work, 455, { 150 }, 15, 10);
             CHECK(rects.size() == 1 && rects[0].right == 2545 && rects[0].left == 2090 && rects[0].bottom == 1425 && rects[0].top == 1275, "stack: the work area's own edges");
         }
+        {
+            // The card's width (the owner's "add 20% width", 2026-11-28): Windows' 364 DIP banner + 20 %, and a stack at
+            // that width keeps its right edge, so the card grows to the left.
+            CHECK(kNotificationCardWidthDip == 437.0, "width: Windows' 364 DIP banner + 20 % = 437 DIP");
+            const NotifyPixelRect work{ 0, 0, 1920, 1032 };
+            const auto rects = LayoutNotificationCards(work, static_cast<int>(kNotificationCardWidthDip), { 100 }, 12, 8);
+            CHECK(rects.size() == 1 && rects[0].right == 1908 && rects[0].left == 1471, "width: the wider card keeps the right edge and grows to the left");
+        }
 
         // The clock: 25 s, standing still while hovered.
         {

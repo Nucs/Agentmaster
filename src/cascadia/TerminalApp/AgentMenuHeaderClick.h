@@ -24,13 +24,62 @@
 // What stays the item's own: RESTING on the line (its hover delay opens the submenu), the KEYBOARD (Enter, Space and →
 // open the submenu, whose lines include the click's own action) and a finger's TAP (a finger cannot hover, so the tap is
 // its only way into the submenu: a touch press never arms).
+// A wired line is MARKED (AgentSubmenuHeaderClickProperty), so a copy of its menu shown in another window — the
+// notification card's right click, AgentMenuMirror.h — can wire its own copy of the line the same way.
 #pragma once
 
 #include <functional>
 #include <memory> // std::shared_ptr — the arm flag shared by the line's handlers
 #include <utility> // std::exchange — every release ends the arm
 
+// The pch pulls the Xaml SUB-namespaces but not these two, which the marker's attached-property registration needs (the
+// AgentTipHelpers.h idiom): the base namespace header defines PropertyMetadata and DependencyProperty's statics, Interop
+// defines xaml_typename.
+#include <winrt/Windows.UI.Xaml.h>
+#include <winrt/Windows.UI.Xaml.Interop.h>
+
 #include "AgentCatchLog.h" // AgentLogCaughtException — a contained failure stays diagnosable in hooks.log (Rule #18)
+
+// The mark AgentWireSubmenuHeaderClick puts on every line it wires: true = "a click on this line itself does something".
+// Read by the notification card's menu copy (AgentMenuMirror.h), which cannot reach the original line's click (it lives in
+// the four handlers' closures) and wires its copy to the line's twin instead (AgentIsSubmenuHeaderClickable). Registered
+// ONCE per process (a thread-safe function-local static, AgentTipHelpers.h's recipe; the "Agentmaster*" name cannot collide
+// with anything the framework registers). A plain property-store value: setting it creates no framework-side registration,
+// and it is released with the line.
+//   returns - the attached property. Throws what DependencyProperty::RegisterAttached throws (winrt::hresult_error) on the
+//             first call only; every caller sits on a contained path.
+inline winrt::Windows::UI::Xaml::DependencyProperty AgentSubmenuHeaderClickProperty()
+{
+    static const auto prop = winrt::Windows::UI::Xaml::DependencyProperty::RegisterAttached(
+        L"AgentmasterSubmenuHeaderClick",
+        winrt::xaml_typename<bool>(),
+        winrt::xaml_typename<winrt::Windows::UI::Xaml::FrameworkElement>(),
+        winrt::Windows::UI::Xaml::PropertyMetadata{ winrt::box_value(false) });
+    return prop;
+}
+
+// Whether `line` answers a click on itself, i.e. AgentWireSubmenuHeaderClick wired it.
+// ⚠ A COPY of the line (AgentMenuMirror.h) clicks the line's FIRST VISIBLE submenu line, because the original click's
+// action cannot be read back. That is the click's action for every line wired today: the Filter menu's Folder line picks
+// what its first line picks ("whose first line is this very pick"), and both Deactivate ▸ lines park the tab, like their
+// first line "Deactivate Tab". A new caller whose click differs from its first line must keep that true, or teach
+// AgentMenuMirror.h its own twin.
+//   line    - the submenu line; null allowed.
+//   returns - true for a wired line; false otherwise, and when the read fails (logged: the copy then keeps a plain
+//             submenu line, whose submenu still holds the action). Throws nothing.
+inline bool AgentIsSubmenuHeaderClickable(const winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem& line) noexcept
+{
+    try
+    {
+        return line && winrt::unbox_value_or<bool>(line.GetValue(AgentSubmenuHeaderClickProperty()), false);
+    }
+    catch (...)
+    {
+        // Rule #18. Recovery: "not clickable" — the copied line opens its submenu, which holds the same action.
+        ::Agentmaster::AgentLogCaughtException(L"AgentIsSubmenuHeaderClickable");
+        return false;
+    }
+}
 
 // Make `line` answer a mouse or pen click on itself with `onClick`, keeping its submenu (see the header comment).
 //   line       - the submenu line (its Text, Icon and Items are the caller's; nothing of them is touched).
@@ -62,6 +111,9 @@ inline void AgentWireSubmenuHeaderClick(const winrt::Windows::UI::Xaml::Controls
 
     const auto armed = std::make_shared<bool>(false);
     const auto weakMenu = winrt::make_weak(rootMenu);
+
+    // The mark first (AgentIsSubmenuHeaderClickable): a copy of this menu in another window wires its own copy of the line.
+    line.SetValue(AgentSubmenuHeaderClickProperty(), winrt::box_value(true));
 
     // THE PRESS: decides afresh whether this press may click.
     line.AddHandler(

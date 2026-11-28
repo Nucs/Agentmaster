@@ -3198,133 +3198,149 @@ namespace winrt::TerminalApp::implementation
                 auto tab{ weakTab.get() };
                 if (page && tab)
                 {
-                    const auto sid = page->_ClaudeSessionForTab(*tab);
-                    const bool isSession = !sid.empty();
-                    // Agentmaster: resolve the session's agent so the "Copy >" submenu offers ONLY the
-                    // matching launch-CLI item (Codex CLI for a Codex session, Claude CLI otherwise).
-                    // Agentmaster (deactivate): also capture whether it is ADOPTED (external) — the
-                    // "Deactivate ▸" submenu below hides for those (their ConPTY is the user's shell).
-                    bool isCodex = false;
-                    bool isExternal = false;
-                    if (isSession && page->_sessionRegistry)
-                    {
-                        if (const auto info = page->_sessionRegistry->Get(sid))
-                        {
-                            isCodex = info->kind == ::Agentmaster::AgentKind::Codex;
-                            isExternal = info->external;
-                        }
-                    }
-                    tab->SetAgentCopyMenuVisible(isSession, isCodex);
-                    // Agentmaster (launch-model picker): (re)populate the "New Session Here" AND
-                    // "Fork session" model submenus from the LIVE settings list each open — the cog
-                    // edits it without a restart, and the tab's agent kind picks each form (a Codex
-                    // tab keeps both plain items: the models are Claude models, and neither a codex
-                    // spawn nor `codex fork` takes --model; a shell tab gets the New-Session submenu
-                    // — spawning Claude in its cwd — but keeps the plain "Fork session", which for it
-                    // is really WT's duplicate-tab). The Tab change-gates the rebuilds, so an
-                    // unchanged list costs only the one parse.
-                    const auto launchModels = ::Agentmaster::LaunchMenuEntries(page->_appSettings.launchModels);
-                    // The "Specify..." item's opener is the PAGE's prompt (a Tab has no visual root
-                    // of its own to host a modal in) — handed over here so the tab menu's submenus
-                    // show the very same card the Manager and Sessions surfaces do. Same for the
-                    // PRESETS "Add presets…" item: the page's opener, decided here at flyout-open
-                    // (empty while the user has any preset, so the item is left out).
-                    const auto addPresets = page->_AddPresetsOpener();
-                    tab->SetNewSessionModels(launchModels, isCodex, page->_ModelSpecifyOpener(), addPresets);
-                    tab->SetForkSessionModels(launchModels, isSession && !isCodex, page->_ModelSpecifyOpener(), addPresets);
-                    tab->SetAgentMarkUnreadVisible(isSession); // Agentmaster: "Mark Unread" is session-only too
-                    tab->SetAgentOpenInExplorerVisible(isSession); // Agentmaster: "Open In Explorer" is session-only too (opens the session's EFFECTIVE work dir — inferred → cwd — like the overlay Open Path)
-                    tab->SetAgentFavoriteState(isSession, isSession && ::Agentmaster::IsSessionFavorite(sid)); // Agentmaster (FAVORITES.md): session-only; label reflects the current star
-                    tab->SetAgentTagVisible(isSession); // Agentmaster (bookmark tags): "Tag" is session-only too
-                    // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under Rename — session-only; its label says
-                    // "Edit Note…" once the session has a note (one record-cache read per open, like the ★ above).
-                    tab->SetAgentNoteState(isSession, isSession && !::Agentmaster::GetSessionNote(sid).text.empty());
-                    // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"; the user's request of 2026-11-14): "Filter ▸"
-                    // right under Tags — the side panel card menu's Filter lines for THIS tab's session (its folder and the
-                    // folders above it, its state, its tags, its branch, its fork family; Pause / Resume and Clear while the
-                    // panel's filter row holds a chip), filled now from the session and the filter as they are, and hidden on
-                    // a tab with no managed session (sid empty), like Tags. Never throws (a failure hides the line, logged).
-                    page->_SidePanelFillTabFilterMenu(*tab, sid);
-                    // Agentmaster (tab color modes — NoColor/"Remove colors"): NO tab can be
-                    // recolored while the mode loads no colors — shell and Manager tabs included
-                    // ("remove colors" is strip-wide; a color set anyway would only be parked by
-                    // the _OnClaudeTabColorChanged chokepoint). Refresh the gray at open — the
-                    // GLOBAL mode can change after the sweep/seed that last set it.
-                    tab->SetColorPickerEnabled(page->_appSettings.tabColorMode != ::Agentmaster::TabColorMode::NoColor);
-                    // Agentmaster (eager-init): "Activate Tab" — shown ONLY when this session is DORMANT (its
-                    // claude hasn't started: the control is still NotConnected). Read the live control state
-                    // (the authority), so a tab that started since the last reconcile stops offering it.
-                    bool dormant = false;
-                    if (isSession)
-                    {
-                        if (const auto ctrl = page->_ControlForSession(sid))
-                        {
-                            dormant = ctrl.ConnectionState() == winrt::Microsoft::Terminal::TerminalConnection::ConnectionState::NotConnected;
-                        }
-                    }
-                    tab->SetAgentActivateVisible(dormant);
-                    // Agentmaster (Waiting-for-you + Error triage): the status-adaptive "Move to Idle/Done" /
-                    // "Move to Waiting-for-you" item — shown only when this session is in a triage state.
-                    // Waiting-for-you -> offer the demote ("Move to Idle/Done"); Error -> offer the same
-                    // demote as the error DISMISSAL (error-specific tooltip); Idle/Done -> offer the plain
-                    // promote ("Move to Waiting-for-you"); Running / NeedsApproval -> hidden.
-                    bool triageVisible = false;
-                    bool triageToIdle = false;
-                    bool triageFromError = false;
-                    if (isSession && page->_sessionRegistry)
-                    {
-                        if (const auto triageInfo = page->_sessionRegistry->Get(sid))
-                        {
-                            switch (triageInfo->state)
-                            {
-                            case ::Agentmaster::SessionState::WaitingForInput:
-                                triageVisible = true;
-                                triageToIdle = true;
-                                break;
-                            case ::Agentmaster::SessionState::Error:
-                                triageVisible = true;
-                                triageToIdle = true;
-                                triageFromError = true;
-                                break;
-                            case ::Agentmaster::SessionState::Idle:
-                            case ::Agentmaster::SessionState::Done:
-                                triageVisible = true;
-                                triageToIdle = false;
-                                break;
-                            default:
-                                break;
-                            }
-                        }
-                    }
-                    tab->SetAgentTriageMoveState(triageVisible, triageToIdle, triageFromError);
-                    // Agentmaster (FAVORITES.md): "★ Favorite & close all tabs" is a WINDOW-scope action —
-                    // show it whenever this window hosts >=1 managed session (not just when THIS tab is one),
-                    // since it stars every session in the window. Nothing to favorite otherwise -> hidden.
-                    tab->SetFavoriteAndCloseAllVisible(page->_WindowHasManagedSession());
-                    // Agentmaster: "Close > Of Same Folder" / "Other of Same Folder" are session-scoped
-                    // (they close every live session sharing THIS session's effective work dir) — shown
-                    // only when this tab IS a managed session.
-                    tab->SetAgentFolderCloseVisible(isSession);
-                    // Agentmaster (deactivate): the "Deactivate ▸" submenu directly above "Close ▸" —
-                    // shown for a managed session tab, but never an ADOPTED one (its ConPTY hosts the
-                    // user's own shell — not ours to swap a dormant connection into). `dormant`
-                    // (computed above for "Activate Tab") grays its "Deactivate Tab" item when this
-                    // session is already parked; the batch items stay clickable (other tabs may run).
-                    tab->SetAgentDeactivateState(isSession && !isExternal, dormant);
-                    // Agentmaster (deactivate — "Deactivate All Idle Tabs" and, since 2026-11-04, "Deactivate All
-                    // Waiting-for-you"): each grayed while no window holds a tab it would park — this window's list
-                    // (_StateTabsToDeactivate, the one the click acts on) or the other windows' (_StateSessionsElsewhere,
-                    // which the click offers under "All windows"; read only when this window has none), both through
-                    // _AnyStateTabToDeactivate with the item's state, the gate the session menu's provider uses too.
-                    // Counted only when the submenu shows at all, so a shell or adopted tab's menu pays nothing for
-                    // either.
-                    if (isSession && !isExternal)
-                    {
-                        tab->SetAgentDeactivateIdleEnabled(page->_AnyStateTabToDeactivate(::Agentmaster::SessionState::Idle));
-                        tab->SetAgentDeactivateWaitingEnabled(page->_AnyStateTabToDeactivate(::Agentmaster::SessionState::WaitingForInput));
-                    }
+                    // The lines are made ready by _PrepareTabContextMenu, which the notification card's copy of this menu
+                    // shares (NOTIFICATIONS.md §11.5, the card's right click), so a tab and its card show the same menu.
+                    page->_PrepareTabContextMenu(*tab);
                 }
             });
+        }
+    }
+
+    // Agentmaster: make THIS tab's context menu ready to show: which session lines show, their labels, the launch-model
+    // submenus, the Filter lines and the grays, read from the session and the settings as they are now. Two callers: the
+    // tab menu's own Opening (every right click on the tab, wired in _RegisterTabEvents above), and the notification card's
+    // right click, which shows a COPY of the menu made ready here (_ShowTabMenuOnNotificationCard, NOTIFICATIONS.md §11.5:
+    // the tab's menu itself belongs to the tab's window for good), so both always show the same lines. UI thread.
+    //   tab     - the tab whose menu is made ready (any tab of this window; a shell tab gets every session line hidden).
+    //   returns - nothing.
+    //   throws  - what its setters' XAML writes throw (winrt::hresult_error) and std::bad_alloc: the Opening lets that reach
+    //             XAML as it always did, and the card's caller contains it.
+    void TerminalPage::_PrepareTabContextMenu(Tab& tab)
+    {
+        const auto sid = _ClaudeSessionForTab(tab);
+        const bool isSession = !sid.empty();
+        // Agentmaster: resolve the session's agent so the "Copy >" submenu offers ONLY the
+        // matching launch-CLI item (Codex CLI for a Codex session, Claude CLI otherwise).
+        // Agentmaster (deactivate): also capture whether it is ADOPTED (external) — the
+        // "Deactivate ▸" submenu below hides for those (their ConPTY is the user's shell).
+        bool isCodex = false;
+        bool isExternal = false;
+        if (isSession && _sessionRegistry)
+        {
+            if (const auto info = _sessionRegistry->Get(sid))
+            {
+                isCodex = info->kind == ::Agentmaster::AgentKind::Codex;
+                isExternal = info->external;
+            }
+        }
+        tab.SetAgentCopyMenuVisible(isSession, isCodex);
+        // Agentmaster (launch-model picker): (re)populate the "New Session Here" AND
+        // "Fork session" model submenus from the LIVE settings list each open — the cog
+        // edits it without a restart, and the tab's agent kind picks each form (a Codex
+        // tab keeps both plain items: the models are Claude models, and neither a codex
+        // spawn nor `codex fork` takes --model; a shell tab gets the New-Session submenu
+        // — spawning Claude in its cwd — but keeps the plain "Fork session", which for it
+        // is really WT's duplicate-tab). The Tab change-gates the rebuilds, so an
+        // unchanged list costs only the one parse.
+        const auto launchModels = ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels);
+        // The "Specify..." item's opener is the PAGE's prompt (a Tab has no visual root
+        // of its own to host a modal in) — handed over here so the tab menu's submenus
+        // show the very same card the Manager and Sessions surfaces do. Same for the
+        // PRESETS "Add presets…" item: the page's opener, decided here at flyout-open
+        // (empty while the user has any preset, so the item is left out).
+        const auto addPresets = _AddPresetsOpener();
+        tab.SetNewSessionModels(launchModels, isCodex, _ModelSpecifyOpener(), addPresets);
+        tab.SetForkSessionModels(launchModels, isSession && !isCodex, _ModelSpecifyOpener(), addPresets);
+        tab.SetAgentMarkUnreadVisible(isSession); // Agentmaster: "Mark Unread" is session-only too
+        tab.SetAgentOpenInExplorerVisible(isSession); // Agentmaster: "Open In Explorer" is session-only too (opens the session's EFFECTIVE work dir — inferred → cwd — like the overlay Open Path)
+        tab.SetAgentFavoriteState(isSession, isSession && ::Agentmaster::IsSessionFavorite(sid)); // Agentmaster (FAVORITES.md): session-only; label reflects the current star
+        tab.SetAgentTagVisible(isSession); // Agentmaster (bookmark tags): "Tag" is session-only too
+        // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under Rename — session-only; its label says
+        // "Edit Note…" once the session has a note (one record-cache read per open, like the ★ above).
+        tab.SetAgentNoteState(isSession, isSession && !::Agentmaster::GetSessionNote(sid).text.empty());
+        // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"; the user's request of 2026-11-14): "Filter ▸"
+        // right under Tags — the side panel card menu's Filter lines for THIS tab's session (its folder and the
+        // folders above it, its state, its tags, its branch, its fork family; Pause / Resume and Clear while the
+        // panel's filter row holds a chip), filled now from the session and the filter as they are, and hidden on
+        // a tab with no managed session (sid empty), like Tags. Never throws (a failure hides the line, logged).
+        _SidePanelFillTabFilterMenu(tab, sid);
+        // Agentmaster (tab color modes — NoColor/"Remove colors"): NO tab can be
+        // recolored while the mode loads no colors — shell and Manager tabs included
+        // ("remove colors" is strip-wide; a color set anyway would only be parked by
+        // the _OnClaudeTabColorChanged chokepoint). Refresh the gray at open — the
+        // GLOBAL mode can change after the sweep/seed that last set it.
+        tab.SetColorPickerEnabled(_appSettings.tabColorMode != ::Agentmaster::TabColorMode::NoColor);
+        // Agentmaster (eager-init): "Activate Tab" — shown ONLY when this session is DORMANT (its
+        // claude hasn't started: the control is still NotConnected). Read the live control state
+        // (the authority), so a tab that started since the last reconcile stops offering it.
+        bool dormant = false;
+        if (isSession)
+        {
+            if (const auto ctrl = _ControlForSession(sid))
+            {
+                dormant = ctrl.ConnectionState() == winrt::Microsoft::Terminal::TerminalConnection::ConnectionState::NotConnected;
+            }
+        }
+        tab.SetAgentActivateVisible(dormant);
+        // Agentmaster (Waiting-for-you + Error triage): the status-adaptive "Move to Idle/Done" /
+        // "Move to Waiting-for-you" item — shown only when this session is in a triage state.
+        // Waiting-for-you -> offer the demote ("Move to Idle/Done"); Error -> offer the same
+        // demote as the error DISMISSAL (error-specific tooltip); Idle/Done -> offer the plain
+        // promote ("Move to Waiting-for-you"); Running / NeedsApproval -> hidden.
+        bool triageVisible = false;
+        bool triageToIdle = false;
+        bool triageFromError = false;
+        if (isSession && _sessionRegistry)
+        {
+            if (const auto triageInfo = _sessionRegistry->Get(sid))
+            {
+                switch (triageInfo->state)
+                {
+                case ::Agentmaster::SessionState::WaitingForInput:
+                    triageVisible = true;
+                    triageToIdle = true;
+                    break;
+                case ::Agentmaster::SessionState::Error:
+                    triageVisible = true;
+                    triageToIdle = true;
+                    triageFromError = true;
+                    break;
+                case ::Agentmaster::SessionState::Idle:
+                case ::Agentmaster::SessionState::Done:
+                    triageVisible = true;
+                    triageToIdle = false;
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+        tab.SetAgentTriageMoveState(triageVisible, triageToIdle, triageFromError);
+        // Agentmaster (FAVORITES.md): "★ Favorite & close all tabs" is a WINDOW-scope action —
+        // show it whenever this window hosts >=1 managed session (not just when THIS tab is one),
+        // since it stars every session in the window. Nothing to favorite otherwise -> hidden.
+        tab.SetFavoriteAndCloseAllVisible(_WindowHasManagedSession());
+        // Agentmaster: "Close > Of Same Folder" / "Other of Same Folder" are session-scoped
+        // (they close every live session sharing THIS session's effective work dir) — shown
+        // only when this tab IS a managed session.
+        tab.SetAgentFolderCloseVisible(isSession);
+        // Agentmaster (deactivate): the "Deactivate ▸" submenu directly above "Close ▸" —
+        // shown for a managed session tab, but never an ADOPTED one (its ConPTY hosts the
+        // user's own shell — not ours to swap a dormant connection into). `dormant`
+        // (computed above for "Activate Tab") grays its "Deactivate Tab" item when this
+        // session is already parked; the batch items stay clickable (other tabs may run).
+        tab.SetAgentDeactivateState(isSession && !isExternal, dormant);
+        // Agentmaster (deactivate — "Deactivate All Idle Tabs" and, since 2026-11-04, "Deactivate All
+        // Waiting-for-you"): each grayed while no window holds a tab it would park — this window's list
+        // (_StateTabsToDeactivate, the one the click acts on) or the other windows' (_StateSessionsElsewhere,
+        // which the click offers under "All windows"; read only when this window has none), both through
+        // _AnyStateTabToDeactivate with the item's state, the gate the session menu's provider uses too.
+        // Counted only when the submenu shows at all, so a shell or adopted tab's menu pays nothing for
+        // either.
+        if (isSession && !isExternal)
+        {
+            tab.SetAgentDeactivateIdleEnabled(_AnyStateTabToDeactivate(::Agentmaster::SessionState::Idle));
+            tab.SetAgentDeactivateWaitingEnabled(_AnyStateTabToDeactivate(::Agentmaster::SessionState::WaitingForInput));
         }
     }
 

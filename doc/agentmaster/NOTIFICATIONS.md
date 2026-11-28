@@ -612,7 +612,7 @@ no-op, logged `[notify-throttle] <sid8> give-up toast not shown: a toast of the 
 last 5 min` or `[notify-throttle] <sid8> running -> error not shown: …`. Toasts of other states are never throttled. Tests:
 `TestErrorToastThrottle` (`tests_rewind.cpp`).
 
-## 11. The card notification: the side panel card as the notification (2026-11-27, NOT BUILT)
+## 11. The card notification: the side panel card as the notification (2026-11-27; in production 0.8.0.19 since 2026-11-28, build x20261128-1 of d2658872f; the wider card and the right click's fix of 2026-11-28 NOT BUILT)
 
 **The request (2026-11-27):** "Can the title in windows notifications have on their left the status indicator AS IS from the
 sidemenu cards, and same coloring and effect and everything? also blinking and status below is colored like gold for
@@ -661,6 +661,8 @@ undocumented interface (`IQuietHoursSettings`, tdesktop PR 31443).
 - Inside the card: the title band, the animated icon and the state in its color (always), plus the prompt, Claude's reply,
   what it waits on or what failed, how long the turn ran, the folder and branch, the model and effort, the queue — and an
   **AI summary** written by **Haiku 5.5**, which the notification **waits for** (at most 20 s).
+- Once it ran (2026-11-28): "I want you to add 20% width" (364 → 437 DIP) and "Add right-click exactly like rightclicking the
+  tab, same menu context" (the right click had shown nothing: §11.5 *The card's right click*).
 
 ### 11.3 The two styles and the route
 
@@ -705,7 +707,8 @@ a `DesktopWindowXamlSource` — a XAML island of its own on the UI thread every 
 panel's pieces and its `AgentStatusGlyph` animates on the same compositor. At most three windows are ever made; they are kept
 hidden between cards and reused. One host per UI thread, never destroyed.
 
-- **Content** (364 DIP wide, Windows' banner width; the side panel card's body #333333): the band (the session's color, the
+- **Content** (437 DIP wide: Windows' 364 DIP banner width + 20 %, the user's ask of 2026-11-28, `kNotificationCardWidthDip`;
+  the stack keeps its right edge, so the extra width grows to the left; the side panel card's body #333333): the band (the session's color, the
   title in its ink, the note mark, up to five tag ribbons, the pushpin, ✕); the state row (the live icon at 1.25×, the state in
   its color, the codex pill, "· after 3m12s", the model · effort on the right); the folder / branch line; the AI summary;
   "YOU" the prompt; "CLAUDE" the reply, "WAITS ON" (needs approval) or "FAILED" (the error); the queue line.
@@ -715,12 +718,51 @@ hidden between cards and reused. One host per UI thread, never destroyed.
   pointer rests on the card or the tab's menu is open on it. A fourth card waits in line until one leaves; a second card of
   the same session replaces the first and becomes the newest.
 - **Gestures**: a click closes the card and jumps to the tab (`_FocusClaudeSessionTab`, else the activate fan-out); ✕ closes
-  the card only; a right click shows the tab's own MenuFlyout on the card (`_ShowTabMenuOnNotificationCard`: its `XamlRoot`
-  moved to the card's island, `ShouldConstrainToRootBounds(false)` because the menu is taller than the card, both put back
-  when it closes); Alt+F4 on an activated card closes it.
+  the card only; a right click shows the TAB's menu on the card, as a copy (below); Alt+F4 on an activated card closes it.
 - **Sound**: `PlaySoundW("Notification.Default", SND_ALIAS | SND_ASYNC | SND_NODEFAULT)` when `notifySound` (the silent post
   plays none). **Narrator**: the card raises a UIA notification with its accessible text when it appears.
 - AutomationIds: `am.notify.card.<id8>`, `am.notify.close.<id8>`.
+
+#### The card's right click: a copy of the tab's menu (2026-11-28)
+
+**What went wrong first.** The first build gave the TAB's own `MenuFlyout` the card's `XamlRoot` and showed it on the card.
+In production 0.8.0.19 every right click showed nothing: `[exc] _ShowTabMenuOnNotificationCard: swallowed
+winrt::hresult_error hr=0x8000FFFF msg="Cannot change XamlRoot when it is already set"`. `tools/xaml-menu-mirror-probe`
+(two hidden islands on one thread) shows why and what works:
+
+- A flyout takes the `XamlRoot` of the element it is attached to at the moment it is attached, so a tab's menu belongs to its
+  window before it ever opens, and no later root is accepted.
+- An element MOVED into the card's menu fails silently: a submenu line that once opened in its window shows an empty submenu
+  on the card.
+- A menu item whose menu is closed still runs its own `Click` when its automation peer is invoked
+  (`IInvokeProvider::Invoke`; a check-mark line's `IToggleProvider::Toggle`); a disabled one is refused
+  (`UIA_E_ELEMENTNOTENABLED`).
+- A fresh menu, never shown, takes the card's root and opens there with its submenus, and the tab's own menu keeps working
+  in its window.
+
+**How it works** (`_ShowTabMenuOnNotificationCard`, `AgentMenuMirror.h`):
+
+1. The tab's own menu is made ready exactly as a right click on the tab makes it: `TerminalPage::_PrepareTabContextMenu`, the
+   body of the tab menu's `Opening`, moved into a method both call (which session lines show, the labels, the model
+   submenus, the Filter lines, the grays).
+2. `AgentMirrorMenu` copies it into NEW elements, line by line: the words, icons (FontIcon / SymbolIcon / BitmapIcon, their
+   own color where set), the enabled state, check marks, separators, submenus, the accelerator column (a Filter line's
+   folder), the tooltips (through the islands-safe `AgentSetTip`: the copy is rebuilt at every right click), the
+   AutomationIds and item status. Hidden lines are left out. The two submenu lines that also act on a click on themselves
+   (Deactivate ▸ and the Filter menu's Folder ▸, marked by `AgentWireSubmenuHeaderClick`:
+   `AgentIsSubmenuHeaderClickable`) get the same click on the copy, which picks their first visible line, exactly what
+   their own click does. Deactivate's is grayed while its "Deactivate Tab" is.
+3. The copy gets the card's root and `ShouldConstrainToRootBounds(false)` (the menu is far taller than the card), and opens
+   at the right click's point. Its clock pause and the card side stay as before (`menuOpen`).
+4. A pick only RECORDS the tab line it stands for. After the copy's `Closed`, one dispatcher tick later,
+   `_RunNotificationCardMenuPick` runs it as the right click on the tab would: the card closes (its Windows notification
+   stays in the notification center until the session is read, as after ✕); the tab's window comes to the front (restored
+   if minimized) with the tab revealed in the strip, NOT selected, since a right click on a tab never selects it. So Rename,
+   Set Note, Tags and Change tab color open at the tab, and a dialog (a Restart question, a close confirm) shows in its
+   window. One more tick later (Low, once the strip laid the tab out) the TAB's own line is invoked through its automation
+   peer (`AgentInvokeMenuItem`): its own Click handlers do the work.
+5. A card whose session has no tab in this window any more (dragged to another window, closed) shows no menu, with a
+   `[nav]` line.
 
 ### 11.6 The flow (TerminalPage.AgentObserver.cpp)
 
@@ -747,7 +789,10 @@ _EvaluateAgentNotification (the Running -> X edge, unchanged gates) -> _FireAgen
 **Logs** (hooks.log): `[notify]` (the decision, as before), `[notify-summary] <id8> written (…)` / `none: <why>`,
 `[notify-route] <id8> card + a silent Windows notification | Windows' own notification (style …, Windows …; a summary | no
 summary, the animated icon | no picture)`, `[notify-drop] <id8> …` (read, replaced or no longer due while it waited),
-`[nav] notify-card click|menu …`, `[nav] notify-click <id8> (silent notification -> the card again)`.
+`[nav] notify-card click …`, `[nav] notify-click <id8> (silent notification -> the card again)`. The right click: `[nav]
+notify-card menu <id8> (a copy of the tab's menu on the card, N lines)` | `…: no tab of it in this window (no menu)`, then for
+a pick `…: "<line>" picked (the window to the front, the tab revealed)` and `…: "<line>" ran through the tab's own line` |
+`… did not run (the line is grayed now, or could not be invoked)`.
 
 ### 11.7 Verification
 
@@ -757,11 +802,24 @@ summary, the animated icon | no picture)`, `[notify-drop] <id8> …` (read, repl
   transparent corner, the cache and its prune). The GIF `StatusIconPicture.cpp` writes was shown in a real Windows 11
   notification and animated. Every changed unit passed a syntax-only compile with the last Release build's command lines
   (`/W3 /WX`). The isolated full harness: 16,605 checks, only the 3 known TaskbarBadge failures.
-- **Owed (NOT BUILT; a purge build — SessionModels.h's AppSettings, TerminalPage.h and AgentManagerContent.h changed):** the
-  card window on a real desktop (placement, the live icon, the 25 s and the hover pause, three at once, the line, ✕, the click,
-  the tab's menu on the card and back on the tab), the silent notification in the notification center and its click bringing
-  the card back, the route under Do not disturb and a full-screen app, the sound, the summary's text and its wait, the
-  removal on read, Narrator's announcement, the Windows style's picture through `ms-appdata:///local/`, a 150% main screen.
+- **Seen in production 0.8.0.19 (2026-11-28, hooks.log):** four cards with summaries (Haiku 5.5, written in 2.7–3.3 s, 152–218
+  characters), routed `card + a silent Windows notification (style card, Windows unrestricted; a summary, the animated icon)`,
+  and two card clicks that jumped to their tabs. The right click failed every time (above): fixed 2026-11-28, not built yet.
+- **The right click's fix and the wider card (2026-11-28):** `tools/xaml-menu-mirror-probe` (README.md: the failure reproduced,
+  the peer invocation of closed items, the copy on a second island, the tab's menu afterwards, the moved submenu's silent
+  failure). `TestNotifyCard` 126 checks (the width: 437 DIP, a stack that keeps its right edge). Syntax-only compiles at the
+  Release build's `/W3 /WX`: `TerminalPage.AgentObserver.cpp` (the copy's first unit; a planted error in `AgentMenuMirror.h`
+  fails at its line), `AgentNotificationCards.cpp`; `TerminalPage.cpp`'s diagnostics equal HEAD's copy's (the worktree's stale
+  projection), with two planted errors firing inside the moved `_PrepareTabContextMenu`; `Tab.cpp`,
+  `TerminalPage.AgentSidePanel.cpp` and `AgentManagerContent.Tree.cpp` produce nothing with the new `AgentMenuHeaderClick.h`
+  that HEAD's copy of it does not.
+- **Owed after a build:** the card window on a real desktop (placement at the new width, the live icon, the 25 s and the hover
+  pause, three at once, the line, ✕, the click); the right click's copy (every line of the tab's menu with its icons, the
+  Filter and model submenus, a Deactivate ▸ click, a pick bringing the window forward with the tab revealed, Rename / Set
+  Note / Tags opening at the tab, a Restart question in the window, the tab's own right click unchanged afterwards); the
+  silent notification in the notification center and its click bringing the card back, the route under Do not disturb and a
+  full-screen app, the sound, the removal on read, Narrator's announcement, the Windows style's picture through
+  `ms-appdata:///local/`, a 150% main screen.
 
 ## Follow-ups (non-blocking)
 

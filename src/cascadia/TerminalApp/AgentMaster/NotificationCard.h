@@ -257,8 +257,13 @@ namespace Agentmaster
     /// </summary>
     inline constexpr int64_t kNotificationCardOnScreenMs = 25000;
 
-    /// <summary>The card's width in DIPs: Windows 11's notification banner width (measured 362-364 px at 100% on 25H2).</summary>
-    inline constexpr double kNotificationCardWidthDip = 364.0;
+    /// <summary>
+    /// The card's width in DIPs: Windows 11's notification banner width (measured 362-364 px at 100% on 25H2) plus 20 %, by
+    /// the owner's "add 20% width" of 2026-11-28 once the card ran (364 x 1.2 = 436.8, rounded). Everything inside the card
+    /// sizes from it (its columns are star / auto, the YOU / CLAUDE label column a fixed 62), so a wider card is only fewer
+    /// wrapped lines; the stack keeps its right edge, so the extra width grows to the LEFT.
+    /// </summary>
+    inline constexpr double kNotificationCardWidthDip = 437.0;
 
     /// <summary>The gap between the cards and the work area's right and bottom edges, in DIPs (Windows 11's banners sit ~12 DIP in).</summary>
     inline constexpr double kNotificationCardEdgeGapDip = 12.0;
