@@ -209,7 +209,9 @@ Shift+Tab cycle inside the card.
   while it holds an unread tab (§9).
 - `notificationStyle` ("card"): STYLE ▸ Notification style (§11). `card` = Agentmaster's own card pops up on the main
   screen, the Windows notification goes silently into the notification center; `windows` = Windows' own notification
-  with the animated status icon beside the title. Anything but `windows` reads as `card`. Greyed with the master.
+  with the animated status icon beside the title; `original` (2026-11-28) = Windows' own notification as before the
+  card, no picture (the AI summary switch still applies; removed once read like the others). Anything but `windows` or
+  `original` reads as `card`. Greyed with the master.
 - `notifySummary` (true) and `notifySummaryModel` ("claude-haiku-5-5"): STYLE ▸ the AI summary on each notification
   (one hidden `claude -p` per notification; the notification waits for it at most 20 s) and its model (Haiku 5.5,
   Sonnet 5.5, or a hand-written id kept as is; "" / "off" = Haiku) (§11.4).

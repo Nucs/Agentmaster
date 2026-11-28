@@ -1773,7 +1773,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::CheckBox _setNotifyError{ nullptr }; // Running -> Error
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySuppressFocused{ nullptr }; // skip the toast when the session's tab is focused in the active window (default ON)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySound{ nullptr }; // play the Windows notification sound (OFF => <audio silent/>; default ON)
-        winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifyStyle{ nullptr }; // NOTIFICATIONS.md §11: 0 = Agentmaster's card (default), 1 = Windows' notification (AppSettings::notificationStyle)
+        winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifyStyle{ nullptr }; // NOTIFICATIONS.md §11: 0 = Agentmaster's card (default), 1 = Windows' notification with the card's animated icon, 2 = Windows' notification as before the card (AppSettings::notificationStyle)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySummary{ nullptr }; // NOTIFICATIONS.md §11.4: the AI summary on each notification (AppSettings::notifySummary; default ON)
         winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifySummaryModel{ nullptr }; // its model: 0 = Haiku 5.5 (default), 1 = Sonnet 5.5, 2 = another id the file names (kept as is)
         std::wstring _notifySummaryModelCustom; // the id the summary model's third item shows ("" = no third item)

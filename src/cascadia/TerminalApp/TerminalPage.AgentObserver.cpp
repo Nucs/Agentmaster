@@ -4980,7 +4980,10 @@ namespace winrt::TerminalApp::implementation
             std::wstring folder;
             std::wstring uriPrefix;
             AgentNotifyIconFolder(folder, uriPrefix);
-            const int sidePx = static_cast<int>(std::lround(kNotifyIconSideDip * AgentMainScreenScale()));
+            // The original Windows notification (NOTIFICATIONS.md §11.3, the user's pick of 2026-11-28) carries no picture: a
+            // side of 0 tells the wait to draw none. Every other style draws it at the main screen's scale.
+            const bool wantsPicture = ::Agentmaster::NotificationStyleShowsPicture(::Agentmaster::ParseNotificationStyle(_appSettings.notificationStyle));
+            const int sidePx = wantsPicture ? static_cast<int>(std::lround(kNotifyIconSideDip * AgentMainScreenScale())) : 0;
             _agentNotifyPending[sessionId] = std::move(pending);
             _AwaitAgentNotificationAsync(sessionId, token, std::move(request), look, sidePx, folder);
         }
@@ -5032,20 +5035,24 @@ namespace winrt::TerminalApp::implementation
 
             co_await winrt::resume_background();
             // The picture, drawn on this pool thread while the summary is written (reused when the same look was drawn before).
-            static std::atomic<bool> pruned{ false };
-            if (!pruned.exchange(true))
-            {
-                ::Agentmaster::PruneStatusIconPictures(iconFolder, kNotifyIconMaxAgeMs); // once per process: the cache holds a week of looks
-            }
+            // A side of 0 (the original Windows notification) draws none: nothing would show it.
             std::wstring iconPath;
-            const auto picture = ::Agentmaster::EnsureStatusIconPicture(look, iconSidePx, iconFolder);
-            if (picture.ok)
+            if (iconSidePx > 0)
             {
-                iconPath = picture.path;
-            }
-            else
-            {
-                ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify] " + ::Agentmaster::ShortId(sessionId) + L" no status icon picture: " + picture.error + L"\n");
+                static std::atomic<bool> pruned{ false };
+                if (!pruned.exchange(true))
+                {
+                    ::Agentmaster::PruneStatusIconPictures(iconFolder, kNotifyIconMaxAgeMs); // once per process: the cache holds a week of looks
+                }
+                const auto picture = ::Agentmaster::EnsureStatusIconPicture(look, iconSidePx, iconFolder);
+                if (picture.ok)
+                {
+                    iconPath = picture.path;
+                }
+                else
+                {
+                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify] " + ::Agentmaster::ShortId(sessionId) + L" no status icon picture: " + picture.error + L"\n");
+                }
             }
             std::wstring summary;
             {
@@ -5095,7 +5102,9 @@ namespace winrt::TerminalApp::implementation
             std::wstring folder;
             std::wstring uriPrefix;
             AgentNotifyIconFolder(folder, uriPrefix);
-            const std::wstring logoUri = AgentNotifyIconUri(iconPath, uriPrefix);
+            // The style read NOW decides the picture too: a switch to the original Windows notification during the summary's
+            // wait leaves a picture drawn for the old style unattached.
+            const std::wstring logoUri = ::Agentmaster::NotificationStyleShowsPicture(style) ? AgentNotifyIconUri(iconPath, uriPrefix) : std::wstring{};
             // Line 3: the summary when there is one (the fast context), else the quoted prompt — as before this feature.
             const std::wstring detail = !summary.empty() ? summary : (pending.prompt.empty() ? std::wstring{} : (L"\x201C" + pending.prompt + L"\x201D"));
             if (route == ::Agentmaster::NotificationRoute::CardAndSilentToast)

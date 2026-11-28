@@ -663,6 +663,10 @@ undocumented interface (`IQuietHoursSettings`, tdesktop PR 31443).
   **AI summary** written by **Haiku 5.5**, which the notification **waits for** (at most 20 s).
 - Once it ran (2026-11-28): "I want you to add 20% width" (364 → 437 DIP) and "Add right-click exactly like rightclicking the
   tab, same menu context" (the right click had shown nothing: §11.5 *The card's right click*).
+- The same day: "Can we in settings return back to the original notification using windows builtin? it should be allowed."
+  Their picks: **a third style**, "Windows notification (original)" (beside the card and the Windows style with the icon,
+  which stays), with the AI summary switch still applying ("write an ai summary should be true by default"), and **removed
+  once read** like the others (§11.3).
 
 ### 11.3 The two styles and the route
 
@@ -672,8 +676,9 @@ undocumented interface (`IQuietHoursSettings`, tdesktop PR 31443).
 |---|---|---|
 | `card` (default) | Agentmaster's card window, bottom-right of the main screen | the Windows notification, posted **silently** (`SuppressPopup`), launch `card:<id>` |
 | `windows` | Windows' own notification with its banner, the animated status icon beside the title (appLogoOverride), line 3 = the summary, else the prompt | the same notification |
+| `original` (2026-11-28) | Windows' own notification **as before the card**: its banner, the title, "Has completed after … and is …", line 3 = the summary while its switch is on (the user's note: on by default), else the quoted prompt; **no picture** (none is drawn: `NotificationStyleShowsPicture`) | the same notification, removed once the session is read (the user's pick) |
 
-`DecideNotificationRoute`: the card shows only while Windows notifies freely (`NotificationMode` Unrestricted, or unreadable on
+`DecideNotificationRoute`: both Windows styles always post Windows' own notification. The card shows only while Windows notifies freely (`NotificationMode` Unrestricted, or unreadable on
 Windows 10) AND the shell accepts (no full-screen app, presentation or quiet time). Otherwise the Windows notification is posted
 **with** its banner: Windows holds it, shows it to a priority app, or queues it for after the full-screen app — so a card never
 breaks through Do not disturb, and Agentmaster never needs the priority list.
@@ -813,7 +818,14 @@ a pick `…: "<line>" picked (the window to the front, the tab revealed)` and `�
   projection), with two planted errors firing inside the moved `_PrepareTabContextMenu`; `Tab.cpp`,
   `TerminalPage.AgentSidePanel.cpp` and `AgentManagerContent.Tree.cpp` produce nothing with the new `AgentMenuHeaderClick.h`
   that HEAD's copy of it does not.
-- **Owed after a build:** the card window on a real desktop (placement at the new width, the live icon, the 25 s and the hover
+- **The original style (2026-11-28):** `TestNotifyCard` 148 checks (the word "original", near misses read the card, every
+  style's word round-trips, the original always routed to Windows' own notification under every mode and shell state, no
+  picture for it alone, the setting's round trip with the summary on). Syntax-only compiles at the Release `/W3 /WX`:
+  `TerminalPage.AgentObserver.cpp`, `AgentManagerContent.Settings.cpp`, `AgentNotificationCards.cpp` (each names something
+  only the new header has, so the new rule is what compiled).
+- **Owed after a build:** the original style on screen (the cog's third choice, the banner with no picture, the summary as
+  line 3 and the prompt with the summary off, the sound switch, removed once read, a click jumping to the tab); the card
+  window on a real desktop (placement at the new width, the live icon, the 25 s and the hover
   pause, three at once, the line, ✕, the click); the right click's copy (every line of the tab's menu with its icons, the
   Filter and model submenus, a Deactivate ▸ click, a pick bringing the window forward with the tab revealed, Rename / Set
   Note / Tags opening at the tab, a Restart question in the window, the tab's own right click unchanged afterwards); the

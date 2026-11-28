@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Agentmaster — the completion notification's PURE rules (doc/agentmaster/NOTIFICATIONS.md §11, the user's picks of
-// 2026-11-27): which of the two STYLES a notification takes, how it is ROUTED around Windows' Do not disturb and a
+// 2026-11-27): which of the three STYLES a notification takes, how it is ROUTED around Windows' Do not disturb and a
 // full-screen app, what its click PAYLOAD means, and how Agentmaster's own CARDS stack and time out on the main screen.
 //
-// THE TWO STYLES (AppSettings::notificationStyle):
+// THE THREE STYLES (AppSettings::notificationStyle):
 //   - Card (the default): Agentmaster's own small window — the session's side panel card, live and animated — pops up in the
 //     main screen's bottom-right corner, and the Windows notification is posted beside it SILENTLY (SuppressPopup: straight
 //     into the notification center, no banner), so Windows still keeps the history. Clicking that silent notification brings
 //     the card back on screen like a new notification.
 //   - Windows: Windows' own notification, its banner included, with the side panel's animated status icon beside the title
 //     (the first design of the same day).
+//   - WindowsOriginal ("original", the user's pick of 2026-11-28): Windows' own notification as it was before the card — no
+//     picture. Its line 3 is still the AI summary while that switch is on, and it still leaves the notification center once
+//     the session is read.
 //
 // WHY A ROUTE: Windows' banner obeys Do not disturb, Focus and the user's priority list by itself; Agentmaster's card window
 // must ask. Windows 11 answers through ToastNotificationManager::GetDefault().NotificationMode (Unrestricted / PriorityOnly /
@@ -36,22 +39,52 @@ namespace Agentmaster
 {
     // ===== the style ====================================================================================================
 
-    /// <summary>The two ways a completion notification looks (AppSettings::notificationStyle; see the header).</summary>
+    /// <summary>The three ways a completion notification looks (AppSettings::notificationStyle; see the header).</summary>
     enum class NotificationStyle
     {
         Card, // Agentmaster's own card window + the Windows notification posted silently beside it (the default)
         Windows, // Windows' own notification with its banner, the animated status icon beside the title
+        // Windows' own notification as it was before the card (the user's "return back to the original notification using
+        // windows builtin", 2026-11-28): its banner and its three lines, no picture. What the user kept from the card days
+        // stays: line 3 is the AI summary while its switch is on (their note: on by default), and the notification leaves
+        // the notification center once the session is read (their pick "Remove it once read").
+        WindowsOriginal,
     };
 
     /// <summary>The settings token of NotificationStyle::Card ("card"), what settings.json holds.</summary>
     inline constexpr std::wstring_view kNotificationStyleCardToken = L"card";
     /// <summary>The settings token of NotificationStyle::Windows ("windows").</summary>
     inline constexpr std::wstring_view kNotificationStyleWindowsToken = L"windows";
+    /// <summary>The settings token of NotificationStyle::WindowsOriginal ("original").</summary>
+    inline constexpr std::wstring_view kNotificationStyleOriginalToken = L"original";
 
     /// <summary>
-    /// Reads the style a settings token names. Case and surrounding blanks are ignored; ONLY "windows" picks the Windows style,
-    /// and everything else — "card", an empty or missing key, a token a newer build wrote — reads as the default Card, so a
-    /// garbled file can never switch a user's notifications to the other style by accident.
+    /// Whether `word` is `token`, letter case ignored (ASCII tokens only: every style token is ASCII lower case).
+    /// </summary>
+    /// <param name="word">The trimmed settings word.</param>
+    /// <param name="token">A style token, lower case.</param>
+    /// <returns>True when they match.</returns>
+    inline bool NotificationStyleWordIs(std::wstring_view word, std::wstring_view token) noexcept
+    {
+        if (word.size() != token.size())
+        {
+            return false;
+        }
+        for (size_t i = 0; i < word.size(); ++i)
+        {
+            if (std::towlower(word[i]) != token[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the style a settings token names. Case and surrounding blanks are ignored; ONLY "windows" picks the Windows style
+    /// and ONLY "original" the original Windows notification. Everything else — "card", an empty or missing key, a token a
+    /// newer build wrote — reads as the default Card, so a garbled file can never switch a user's notifications to another
+    /// style by accident.
     /// </summary>
     /// <param name="token">AppSettings::notificationStyle.</param>
     /// <returns>The style.</returns>
@@ -69,26 +102,44 @@ namespace Agentmaster
             --b;
         }
         const std::wstring_view word = token.substr(a, b - a);
-        if (word.size() != kNotificationStyleWindowsToken.size())
+        if (NotificationStyleWordIs(word, kNotificationStyleWindowsToken))
         {
-            return NotificationStyle::Card;
+            return NotificationStyle::Windows;
         }
-        for (size_t i = 0; i < word.size(); ++i)
+        if (NotificationStyleWordIs(word, kNotificationStyleOriginalToken))
         {
-            if (std::towlower(word[i]) != kNotificationStyleWindowsToken[i])
-            {
-                return NotificationStyle::Card;
-            }
+            return NotificationStyle::WindowsOriginal;
         }
-        return NotificationStyle::Windows;
+        return NotificationStyle::Card;
     }
 
-    /// <summary>The settings token of a style — the inverse of ParseNotificationStyle for the two known styles.</summary>
+    /// <summary>The settings token of a style — the inverse of ParseNotificationStyle for the three known styles.</summary>
     /// <param name="style">The style.</param>
-    /// <returns>"card" or "windows".</returns>
+    /// <returns>"card", "windows" or "original".</returns>
     inline std::wstring_view NotificationStyleToken(NotificationStyle style) noexcept
     {
-        return style == NotificationStyle::Windows ? kNotificationStyleWindowsToken : kNotificationStyleCardToken;
+        switch (style)
+        {
+        case NotificationStyle::Windows:
+            return kNotificationStyleWindowsToken;
+        case NotificationStyle::WindowsOriginal:
+            return kNotificationStyleOriginalToken;
+        default:
+            return kNotificationStyleCardToken;
+        }
+    }
+
+    /// <summary>
+    /// Whether a style's notifications carry the animated status icon picture (drawn, then named as the Windows notification's
+    /// appLogoOverride): every style but the original, which looks as Windows' notification did before the card. The card
+    /// style needs it too, for its silent post in the notification center and for Windows' own notification it falls back to
+    /// under Do not disturb or a full-screen app. A false answer also spares the drawing (TerminalPage skips the picture).
+    /// </summary>
+    /// <param name="style">The style.</param>
+    /// <returns>True when the picture is drawn and attached.</returns>
+    inline bool NotificationStyleShowsPicture(NotificationStyle style) noexcept
+    {
+        return style != NotificationStyle::WindowsOriginal;
     }
 
     // ===== the route ====================================================================================================
@@ -168,7 +219,8 @@ namespace Agentmaster
     };
 
     /// <summary>
-    /// Decides how a notification is delivered. The Windows style always posts Windows' own notification. The Card style pops
+    /// Decides how a notification is delivered. Both Windows styles (with the icon, and the original) always post Windows' own
+    /// notification. The Card style pops
     /// the card up only while Windows notifies freely (Unrestricted, or a mode that cannot be read) AND the shell accepts
     /// notifications (or cannot say); anything else — Do not disturb, Focus, alarms only, a full-screen app, a presentation,
     /// quiet time — falls back to Windows' own notification with its banner, which Windows holds, shows to a priority app, or
@@ -180,7 +232,7 @@ namespace Agentmaster
     /// <returns>The route.</returns>
     inline NotificationRoute DecideNotificationRoute(NotificationStyle style, SystemNotifyMode mode, ShellNotifyState shell) noexcept
     {
-        if (style == NotificationStyle::Windows)
+        if (style == NotificationStyle::Windows || style == NotificationStyle::WindowsOriginal)
         {
             return NotificationRoute::WindowsToast;
         }

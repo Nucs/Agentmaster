@@ -1076,7 +1076,7 @@ namespace Agentmaster
         o.Set(L"notifySound", json::Value::MkBool(s.notifySound));
         o.Set(L"taskbarUnreadBadge", json::Value::MkBool(s.taskbarUnreadBadge)); // the taskbar-button unread count (NOTIFICATIONS.md section 8)
         o.Set(L"taskbarUnreadThumbnailFrame", json::Value::MkBool(s.taskbarUnreadThumbnailFrame)); // the per-window taskbar preview frame (NOTIFICATIONS.md section 9)
-        o.Set(L"notificationStyle", json::Value::MkStr(s.notificationStyle)); // "card" / "windows" (NOTIFICATIONS.md section 11)
+        o.Set(L"notificationStyle", json::Value::MkStr(s.notificationStyle)); // "card" / "windows" / "original" (NOTIFICATIONS.md section 11)
         o.Set(L"notifySummary", json::Value::MkBool(s.notifySummary)); // the AI summary on a notification (NOTIFICATIONS.md section 11.4)
         o.Set(L"notifySummaryModel", json::Value::MkStr(s.notifySummaryModel));
         auto hidden = json::Value::MkArr();
@@ -1442,8 +1442,9 @@ namespace Agentmaster
         s.taskbarUnreadThumbnailFrame = v.BoolAt(L"taskbarUnreadThumbnailFrame", true);
         // NOTIFICATIONS.md section 11 (2026-11-27): the notification's style and its AI summary. Absent in every older
         // settings.json: missing => the user's picks of that day — Agentmaster's own card, a summary written by Haiku 5.5.
-        // The style word is kept as stored (ParseNotificationStyle reads anything but "windows" as the card, so a garbled or
-        // newer word can never switch the style); an empty model reads as the default through NotifySummaryModelOrDefault.
+        // The style word is kept as stored (ParseNotificationStyle reads anything but "windows" or "original" as the card, so a
+        // garbled or newer word can never switch the style); an empty model reads as the default through
+        // NotifySummaryModelOrDefault.
         s.notificationStyle = v.StrAt(L"notificationStyle", L"card");
         s.notifySummary = v.BoolAt(L"notifySummary", true);
         s.notifySummaryModel = v.StrAt(L"notifySummaryModel", L"claude-haiku-5-5");

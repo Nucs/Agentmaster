@@ -1995,8 +1995,12 @@ namespace winrt::TerminalApp::implementation
         _setNotifyStyle = ComboBox{};
         _setNotifyStyle.Header(winrt::box_value(L"Notification style"));
         _setNotifyStyle.Items().Append(winrt::box_value(L"Agentmaster's card (default)")); // index 0 == "card"
-        _setNotifyStyle.Items().Append(winrt::box_value(L"Windows notification")); // index 1 == "windows"
-        AgentSetTip(_setNotifyStyle, L"Agentmaster's card: the session's side panel card pops up in the main screen's bottom-right corner \x2014 its animated status icon, the state in its color, the AI summary, the prompt, Claude's reply, the queue \x2014 and the Windows notification goes quietly into the notification center (a click there brings the card back). A click on the card jumps to the tab; a right click opens the tab's own menu. With Do not disturb, Focus or a full-screen app, Windows' own notification is shown instead.\n\nWindows notification: Windows' own notification, with the card's animated status icon beside the title.");
+        _setNotifyStyle.Items().Append(winrt::box_value(L"Windows notification, with the card's animated icon")); // index 1 == "windows"
+        // Index 2 == "original" (the user's "return back to the original notification using windows builtin", 2026-11-28):
+        // Windows' notification as it was before the card, with no picture. The AI summary switch below still applies (their
+        // note: "write an ai summary should be true by default"), so it stays enabled for this style too.
+        _setNotifyStyle.Items().Append(winrt::box_value(L"Windows notification (original)"));
+        AgentSetTip(_setNotifyStyle, L"Agentmaster's card: the session's side panel card pops up in the main screen's bottom-right corner \x2014 its animated status icon, the state in its color, the AI summary, the prompt, Claude's reply, the queue \x2014 and the Windows notification goes quietly into the notification center (a click there brings the card back). A click on the card jumps to the tab; a right click opens the tab's own menu. With Do not disturb, Focus or a full-screen app, Windows' own notification is shown instead.\n\nWindows notification, with the card's animated icon: Windows' own notification, with the card's animated status icon beside the title.\n\nWindows notification (original): Windows' own notification as it was before the card: the session's title, \x201CHas completed after \x2026 and is \x2026\x201D and your prompt, with no picture. With the AI summary on, the summary takes the prompt's line. Like the others, it leaves the notification center once you read the session.");
         panel.Children().Append(_setNotifyStyle);
         _setNotifySummary = ToggleSwitch{};
         _setNotifySummary.Header(winrt::box_value(L"Write an AI summary on each notification"));
@@ -3595,11 +3599,14 @@ namespace winrt::TerminalApp::implementation
         {
             _setNotifySound.IsOn(_appSettings.notifySound);
         }
-        // NOTIFICATIONS.md §11: the style (anything but "windows" is the card, ParseNotificationStyle), the summary switch and its
-        // model, and their enabled state against the master (seeded explicitly, like the rest of this tab).
+        // NOTIFICATIONS.md §11: the style (anything but "windows" or "original" is the card, ParseNotificationStyle), the summary
+        // switch and its model, and their enabled state against the master (seeded explicitly, like the rest of this tab).
         if (_setNotifyStyle)
         {
-            _setNotifyStyle.SelectedIndex(::Agentmaster::ParseNotificationStyle(_appSettings.notificationStyle) == ::Agentmaster::NotificationStyle::Windows ? 1 : 0);
+            const auto style = ::Agentmaster::ParseNotificationStyle(_appSettings.notificationStyle);
+            _setNotifyStyle.SelectedIndex(style == ::Agentmaster::NotificationStyle::Windows         ? 1 :
+                                          style == ::Agentmaster::NotificationStyle::WindowsOriginal ? 2 :
+                                                                                                       0);
             _setNotifyStyle.IsEnabled(_appSettings.notificationsEnabled);
         }
         if (_setNotifySummary)
@@ -5022,7 +5029,12 @@ namespace winrt::TerminalApp::implementation
         // stored choice, the checkboxes' rule above).
         if (_setNotifyStyle)
         {
-            _appSettings.notificationStyle = std::wstring{ ::Agentmaster::NotificationStyleToken(_setNotifyStyle.SelectedIndex() == 1 ? ::Agentmaster::NotificationStyle::Windows : ::Agentmaster::NotificationStyle::Card) };
+            // The list's order is the style's: 0 card, 1 Windows with the icon, 2 the original Windows notification (anything
+            // else, e.g. no selection, saves the default card).
+            const auto index = _setNotifyStyle.SelectedIndex();
+            _appSettings.notificationStyle = std::wstring{ ::Agentmaster::NotificationStyleToken(index == 1 ? ::Agentmaster::NotificationStyle::Windows :
+                                                                                                 index == 2 ? ::Agentmaster::NotificationStyle::WindowsOriginal :
+                                                                                                              ::Agentmaster::NotificationStyle::Card) };
         }
         if (_setNotifySummary)
         {

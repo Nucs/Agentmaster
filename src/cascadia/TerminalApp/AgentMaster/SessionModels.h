@@ -3548,8 +3548,9 @@ namespace Agentmaster
         // default): Agentmaster's own small window pops up in the main screen's bottom-right corner — the session's side panel
         // card, live and animated, with everything a glance needs inside it — and the Windows notification goes SILENTLY into
         // the notification center beside it (a click there brings the card back on screen). "windows": Windows' own notification
-        // with its banner, the card's animated status icon beside the title. Read through ParseNotificationStyle
-        // (NotificationCard.h): anything but "windows" is the card, so a garbled or newer word never switches the style. With Do
+        // with its banner, the card's animated status icon beside the title. "original" (2026-11-28): Windows' own notification
+        // as before the card, no picture. Read through ParseNotificationStyle (NotificationCard.h): anything but "windows" or
+        // "original" is the card, so a garbled or newer word never switches the style. With Do
         // not disturb, Focus or a full-screen app, the card stays away and Windows' own notification is posted instead
         // (DecideNotificationRoute). A missing key => "card".
         std::wstring notificationStyle{ L"card" };

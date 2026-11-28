@@ -2708,8 +2708,9 @@ namespace winrt::TerminalApp::implementation
         // passed. UI thread. Never throws (a failure is logged; the notification then goes out without what failed).
         void _ComposeAgentNotification(const std::wstring& sessionId, ::Agentmaster::SessionState state, std::wstring title, std::wstring body, std::wstring span, std::wstring prompt) noexcept;
         // Agentmaster (NOTIFICATIONS.md §11): the wait of one composed notification, OFF the UI thread: the picture is drawn on a
-        // pool thread while the summary is written, the summary is awaited until the deadline, then _DeliverAgentNotification runs
-        // back on this window's UI thread (the page held WEAKLY across the wait: a window closed meanwhile delivers nothing).
+        // pool thread while the summary is written (none when iconSidePx is 0: the original Windows notification shows none),
+        // the summary is awaited until the deadline, then _DeliverAgentNotification runs back on this window's UI thread (the
+        // page held WEAKLY across the wait: a window closed meanwhile delivers nothing).
         winrt::fire_and_forget _AwaitAgentNotificationAsync(std::wstring sessionId, uint64_t token, std::optional<::Agentmaster::NotifySummaryRequest> summaryRequest, ::Agentmaster::StatusIconLook look, int iconSidePx, std::wstring iconFolder);
         // Agentmaster (NOTIFICATIONS.md §11): deliver a composed notification when it is still the session's newest and still due
         // (live, hosted here, not running again): DecideNotificationRoute picks Agentmaster's card + a silent Windows notification,

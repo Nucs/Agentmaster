@@ -179,6 +179,20 @@ namespace
         CHECK(ParseNotificationStyle(L"popup-v2") == NotificationStyle::Card, "style: a newer build's word reads Card");
         CHECK(NotificationStyleToken(NotificationStyle::Windows) == L"windows" && NotificationStyleToken(NotificationStyle::Card) == L"card", "style: the words written back");
         CHECK(ParseNotificationStyle(NotificationStyleToken(NotificationStyle::Windows)) == NotificationStyle::Windows, "style: the word round-trips");
+        // The original Windows notification (the user's pick of 2026-11-28): only "original" picks it.
+        CHECK(ParseNotificationStyle(L"original") == NotificationStyle::WindowsOriginal, "style: \"original\" reads the original Windows notification");
+        CHECK(ParseNotificationStyle(L" Original\t") == NotificationStyle::WindowsOriginal, "style: the original's word ignores case and blanks");
+        CHECK(ParseNotificationStyle(L"origin") == NotificationStyle::Card && ParseNotificationStyle(L"originals") == NotificationStyle::Card,
+              "style: a near miss of \"original\" reads Card");
+        CHECK(NotificationStyleToken(NotificationStyle::WindowsOriginal) == L"original", "style: the original's word written back");
+        for (const auto style : { NotificationStyle::Card, NotificationStyle::Windows, NotificationStyle::WindowsOriginal })
+        {
+            CHECK(ParseNotificationStyle(NotificationStyleToken(style)) == style, "style: every style's word round-trips");
+        }
+        // The picture: every style but the original carries it (the card's silent post and its Do-not-disturb fallback too).
+        CHECK(NotificationStyleShowsPicture(NotificationStyle::Card) && NotificationStyleShowsPicture(NotificationStyle::Windows),
+              "picture: the card and the Windows style carry the animated icon");
+        CHECK(!NotificationStyleShowsPicture(NotificationStyle::WindowsOriginal), "picture: the original Windows notification carries none");
 
         // Windows' mode and the shell's state, folded.
         CHECK(SystemNotifyModeFromValue(0) == SystemNotifyMode::Unrestricted, "mode: 0 = Unrestricted");
@@ -200,6 +214,14 @@ namespace
         CHECK(DecideNotificationRoute(NotificationStyle::Card, SystemNotifyMode::AlarmsOnly, ShellNotifyState::Accepts) == R::WindowsToast, "route: alarms only -> Windows'");
         CHECK(DecideNotificationRoute(NotificationStyle::Card, SystemNotifyMode::Unrestricted, ShellNotifyState::Busy) == R::WindowsToast, "route: a full-screen app -> Windows' (it queues it)");
         CHECK(DecideNotificationRoute(NotificationStyle::Windows, SystemNotifyMode::Unrestricted, ShellNotifyState::Accepts) == R::WindowsToast, "route: the Windows style is always Windows'");
+        for (const auto mode : { SystemNotifyMode::Unrestricted, SystemNotifyMode::PriorityOnly, SystemNotifyMode::AlarmsOnly, SystemNotifyMode::Unknown })
+        {
+            for (const auto shell : { ShellNotifyState::Accepts, ShellNotifyState::Busy, ShellNotifyState::Unknown })
+            {
+                CHECK(DecideNotificationRoute(NotificationStyle::WindowsOriginal, mode, shell) == R::WindowsToast,
+                      "route: the original Windows notification is always Windows' own, never the card");
+            }
+        }
 
         // The click payload.
         CHECK(ToastLaunchToShowCard(L"abc-123") == L"card:abc-123", "launch: the card payload");
@@ -313,6 +335,12 @@ namespace
         odd.notificationStyle = L"something-newer";
         CHECK(ParseNotificationStyle(AppSettingsFromJson(ToJson(odd)).notificationStyle) == NotificationStyle::Card,
               "settings: an unknown stored style reads as the card");
+        // The original Windows notification survives a save and a load, with the summary left on (the user's note: on by default).
+        AppSettings original;
+        original.notificationStyle = std::wstring{ NotificationStyleToken(NotificationStyle::WindowsOriginal) };
+        const AppSettings originalBack = AppSettingsFromJson(ToJson(original));
+        CHECK(ParseNotificationStyle(originalBack.notificationStyle) == NotificationStyle::WindowsOriginal && originalBack.notifySummary,
+              "settings: the original style round-trips, its summary still on by default");
     }
 
     void TestNotificationSummaryRules()
