@@ -172,6 +172,7 @@ int wmain(int argc, wchar_t** argv)
     TestTranscriptViews(); // the overlay's box tabs: names, the twelve boxes, options, ticks, tips, Custom == each level's golden (tests_turns.cpp)
     TestTranscriptDiff(); // the overlay's Diff tab: unified diffs, the net change per turn, the cards' arithmetic, the document (tests_turns.cpp)
     TestSummaryConversation(); // the summary's numbered conversation list, pure (tests_turns.cpp)
+    TestSummaryMessageOrder(); // every summary list drawn newest first, each message keeping its number (tests_turns.cpp)
     TestConversationUpstream(); // the summary's whole conversation: the chain walk end to end (tests_turns.cpp)
     TestMarkdownBlocks(); // the transcript overlay's Markdown flattener — a skip without the vcpkg cmark (tests_markdown.cpp)
     TestAnalyzeFootprint();

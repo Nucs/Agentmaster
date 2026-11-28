@@ -529,7 +529,9 @@ waits for that session (`_tabTooltipSummaryWaiters[session][surface]`, each in i
 the open-swap grant and never kicks another analysis (the 2026-08-29 loop rule). The body's Messages are
 the WHOLE conversation, numbered 1..N like the summary panel's (every part before each `/compact` and the
 earlier sessions it continues, under labeled rules; HANDOVER_tab-tooltip.md §7) — until 2026-11-20 only the
-part after the last `/compact`, so a card compacted since its last prompt listed none. The wheel's offset
+part after the last `/compact`, so a card compacted since its last prompt listed none. Since 2026-11-28 (NOT
+BUILT yet) the card draws them NEWEST FIRST like every summary (`N. … 1.`, each keeping its number; the wheel
+reaches the older ones: TAB_OVERLAY.md §13e *Newest first*). The wheel's offset
 math, scrollbar sync and fade are the shared `_ScrollSessionToolTipBody`.
 
 **Surface keys.** The signature and the scroll state are kept per SURFACE: a tab's under its session
@@ -3491,8 +3493,12 @@ same-id rebind just kicks the cheap mtime-gated `RefreshSummaryContent`.
 **The whole conversation.** The Messages list reads as ONE conversation: every prompt of the
 sessions this one continues — a fork's parent, a plan-mode restart's parent, a `/clear`
 predecessor, a `/handover` origin, followed **upstream only** — numbered 1..N straight through,
-with a thin separator naming each earlier session's id (first 8 characters) after its last
-prompt. Clicking a separator copies that full id and pops "Copied session id of up to here".
+with a thin separator naming each earlier session's id (first 8 characters) at the boundary of
+its last prompt. Since 2026-11-28 (the owner's request, NOT BUILT yet) the list is drawn NEWEST
+FIRST — the latest message right under the Recap, `N. … 2. 1.` down the area, each message
+keeping its number, the older ones reached by scrolling — so a separator sits ABOVE the earlier
+session's part it names. Clicking a separator copies that full id and pops "Copied the session id
+of the conversation below" (TAB_OVERLAY.md §13e *Newest first*).
 Wherever a `/compact` cut the conversation, a dim, unclickable rule says so between the prompts
 it separated — `─ compacted · auto · 923k→27k ─────` (2026-11-20, NOT BUILT yet; several in a row
 share one `×N` line, and the numbers run straight past it). The Sum-off rich card (the tab's card,

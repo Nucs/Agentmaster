@@ -53,10 +53,15 @@ AgentTabOverlay (summary panel UI)                     TerminalApp
 - **Overlay UI** (`AgentTabOverlay.cpp`) — `_SetSummaryContent` renders each ` N. <prompt>` line as a
   2-column Grid (▸ button + wrapping text); `_LoadSummaryAsync` stashes the raw prompts (`_summaryUserMsgs`,
   aligned with the numbering) so the button resolves the right prompt; a hit plays the confirmation chime.
-  Message-start detection is **sequence-number-guarded** (the renderer numbers prompts strictly 1..N, so a
+  Message-start detection is **sequence-number-guarded** (the renderer numbers prompts strictly, so a
   line is a real message only when its number is the next expected one) — so in **wrap-ON** mode a
   multi-line prompt's continuation line that merely looks like `2. foo` is not mis-detected as a numbered
-  message and mis-mapped to the wrong prompt. Since 2026-10-03 the list is the **whole conversation**
+  message and mis-mapped to the wrong prompt, unless it reads exactly the next expected number. Since
+  2026-11-28 the list is drawn **newest first** (`N. … 1.`, TAB_OVERLAY.md §13e *Newest first*), so the next
+  expected number counts DOWN: the matcher counts the lines matched from the top and asks
+  `SummaryDisplayIndex` (the renderer's own rule) for the row the next line belongs to; `_summaryPromptRows`
+  stays in time order (row k = the prompt numbered k + 1), so the ▸ jump, Copy Prompt and the jump band
+  are unchanged. Since 2026-10-03 the list is the **whole conversation**
   (TAB_OVERLAY.md §13e): earlier sessions' prompts come first and the numbers count 1..N straight through
   them, so a number is NOT an index into `_summaryUserMsgs`. Each rendered line is matched, in order, to the
   row it was rendered from (`_summaryPromptRows`), and the row carries `headIndex` — the prompt's index in

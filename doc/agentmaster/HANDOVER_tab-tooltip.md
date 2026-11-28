@@ -96,6 +96,14 @@ load-bearing.
 > Skills / Files lists one line per item, cut with `…`, instead of wrapping long paths. §6 `TtBuildSummaryBody`;
 > TAB_OVERLAY.md *Compaction lines*. The times line and clicks on the card were not picked.
 
+> **2026-11-28 — the card's Messages newest first (NOT BUILT yet).** The owner: "In the tooltip of a session we have 1.
+> 2. 3. ... messages. this order should be reversed" — and the same for the side panel's Sum and the summary panel.
+> Picked: keep each number, everywhere. The loader passes `kSummaryListOrder` (NewestFirst) to
+> `RenderSessionSummaryBox` / `RenderCodexSummaryBox`: the card's first body line is the latest prompt, the list
+> reads `N. … 1.` and the wheel reaches the older ones; the labeled rules land mirrored, still between the same two
+> prompts. The body's line cap (`kTtBodyMaxLines`) therefore cuts the OLDEST prompts of a very long conversation,
+> never the latest. §7; TAB_OVERLAY.md §13e *Newest first*.
+
 ---
 
 ## 0. Scope & what this is NOT
@@ -672,8 +680,10 @@ set as `Content` on two ToolTips would corrupt. Keep builders returning fresh tr
   (the earlier sessions this one continues — a fork's parent, a plan-restart parent, the recorded /clear
   and /handover predecessors — through `TtRecordedPredecessorLookup`, the twin of the panel's
   `MakeRecordedPredecessorLookup`) → `BuildSummaryConversation(a, upstream, showHistory, TtSessionTitleOf)`
-  → `RenderSessionSummaryBox(…, &rows)`: every prompt numbered 1..N straight through — the same numbers the
-  panel shows — each earlier session closed by a `\x1E<label>` separator (the rows' ids replaced by their
+  → `RenderSessionSummaryBox(…, &rows, kSummaryListOrder)`: every prompt numbered 1..N straight through — the
+  same numbers the panel shows — drawn NEWEST FIRST since 2026-11-28 (the latest prompt is the body's first line,
+  the numbers counting down: TAB_OVERLAY.md §13e *Newest first*; a Codex card's prompts likewise, through
+  `RenderCodexSummaryBox(…, kSummaryListOrder)`), each earlier session closed by a `\x1E<label>` separator (the rows' ids replaced by their
   `SummarySeparatorLabel(row, 8)`, "fork 358db618", before rendering: the card's rule is inert), and each
   point a `/compact` cut the conversation marked by a `\x1D<label>` line (a compaction row; TAB_OVERLAY.md
   *Compaction lines*). It follows

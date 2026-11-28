@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Agentmaster — the summary panel's CONVERSATION LIST: every prompt of a session's whole conversation,
-// oldest first, numbered 1..N as ONE conversation, with a session separator after the last prompt of
-// each earlier session the current one continues (a fork's parent, a plan-restart parent, a /clear
+// built oldest first and numbered 1..N as ONE conversation, with a session separator after the last prompt
+// of each earlier session the current one continues (a fork's parent, a plan-restart parent, a /clear
 // predecessor, a /handover origin). The per-tab summary panel, the side panel's summary and the copied
 // Summary all build their Messages section from these rows (AgentTabOverlay.Internal.h RenderSummaryBox).
+// The rows stay in that time order; every summary DRAWS them newest first (kSummaryListOrder, the owner's
+// pick of 2026-11-28 — the latest message on top, each message keeping its number), through the display-order
+// rules below (SummaryDisplayIndex, SummaryMessageNumbering), which every renderer and line matcher shares.
 //
 // Deliberately LIGHT: plain C++, no WinRT, and only forward declarations of the engine types, because
 // AgentTabOverlay.h (included by TerminalPage.cpp and five more TUs) keeps the rows of its current render
@@ -29,13 +32,16 @@ namespace Agentmaster
     struct SessionSummary; // ProcessInspect.h — the analyzed current session
     struct ConversationUpstream; // TranscriptTurns.h — the earlier sessions of its chain
 
-    // ONE row of the conversation list — a numbered PROMPT, a SESSION SEPARATOR (sessionId non-empty) drawn
+    // ONE row of the conversation list — a numbered PROMPT, a SESSION SEPARATOR (sessionId non-empty) placed
     // after the last prompt of an earlier session the current one continues, or a COMPACTION line
     // (compactions non-empty) where a /compact cut the conversation. RenderSummaryBox renders a prompt row as
-    // one " N. " line (N counting 1.. across every session — a compaction line never interrupts the count), a
-    // separator as a lone `\x1E<full id>` line and a compaction as a lone `\x1D<label>` line
-    // (SummaryCompactionLabel); the panel matches the prompt and separator lines back to their rows, in order,
-    // and draws a compaction line from its own text.
+    // one " N. " line (N = the prompt's place among the list's prompts, counting 1.. across every session — a
+    // compaction line never interrupts the count), a separator as a lone `\x1E<full id>` line and a compaction
+    // as a lone `\x1D<label>` line (SummaryCompactionLabel); the panel matches the prompt and separator lines
+    // back to their rows, in the order they were drawn, and draws a compaction line from its own text. The
+    // positions above ("after the last prompt") are the list's TIME order, the order the rows are kept in; the
+    // summaries draw the rows newest first (kSummaryListOrder), so on screen a separator sits ABOVE that last
+    // prompt and a compaction line above the part it summarized.
     struct SummaryConversationRow
     {
         // Prompt row: the prompt exactly as the summary lists it — unescaped and uncapped (the panel's
@@ -62,6 +68,108 @@ namespace Agentmaster
         // SummaryCompactionLabel(compactions).
         std::vector<std::wstring> compactions;
     };
+
+    // Agentmaster (the summary's message order, 2026-11-28 — the owner's request: "In the tooltip of a session we have
+    // 1. 2. 3. ... messages. this order should be reversed"): which end of the conversation a summary's Messages list
+    // starts with. Every message KEEPS ITS NUMBER either way — its place in the conversation, 1 = the first message
+    // ever typed (the owner's pick over "renumber, newest = 1") — so "Copy prompt N", the ▸ jump, the separators and
+    // every copy name one message by one number whichever way the list reads. The session separators and compaction
+    // lines stay between the same two messages; read newest first, a separator has its successor's part ABOVE it and
+    // the earlier session's own part BELOW it, and a compaction line has the part it summarized below it, so every
+    // hover text that says where a part lies must ask the order (the panel's separator and compaction tips do).
+    enum class SummaryMessageOrder : unsigned char
+    {
+        OldestFirst, // " 1. … 2. … N." from the top — the transcript's own (time) order
+        NewestFirst, // " N. … 2. … 1." from the top — the latest message on top, the older ones below it
+    };
+
+    // The order EVERY summary list of a session's messages is drawn in (the owner's pick of 2026-11-28, "Everywhere"):
+    // the per-tab summary panel and the side panel's Sum area (one AgentTabOverlay), the rich hover card (the tab's and
+    // the Sum-off side-panel card's), Copy ▸ Summary (every copy menu's "Summary") and the Sessions page's detail box —
+    // the latest message on top, so a reader sees it without scrolling and scrolls DOWN to older ones. The one switch:
+    // each of those callers passes this, never a literal, so the surfaces can never read two ways. NOT the Agent
+    // Manager's Summary tab: it reverses its own list and numbers it 1 = newest, as it did before this rule existed
+    // (left as it was by the owner's same pick). OldestFirst remains every renderer's DEFAULT argument, so a caller
+    // that passes nothing (that tab, the renderers' unit tests) keeps the transcript's order.
+    inline constexpr SummaryMessageOrder kSummaryListOrder = SummaryMessageOrder::NewestFirst;
+
+    // Which ITEM the `k`-th Messages line from the top shows, for a list of `count` items kept in time order (a
+    // conversation's rows, SessionSummary::userMsgs, a Codex rollout's prompts): `k` itself for OldestFirst, the
+    // mirror `count - 1 - k` for NewestFirst. Every summary renderer walks its list through it, and every reader that
+    // matches the rendered lines back to their rows (the panel's _SetSummaryContent, the copy's separator rewrite)
+    // walks its rows through it too — the one rule that keeps a line and its row together whichever way the list
+    // reads. Pure; header-only (the agentmaster CLI links the engine's box renderer but not TranscriptTurns.cpp).
+    //   k     — the line's position from the top of the list, 0-based; must be < count.
+    //   count — how many items the list holds; must be > 0.
+    //   order — the order the list is drawn in.
+    // Returns the item's index in the time-ordered list (0-based). Never throws; a `k` >= `count` is the caller's bug
+    // (OldestFirst then answers `k`, NewestFirst wraps around below zero), so every caller bounds `k` first.
+    constexpr size_t SummaryDisplayIndex(size_t k, size_t count, SummaryMessageOrder order) noexcept
+    {
+        return order == SummaryMessageOrder::NewestFirst ? count - 1 - k : k;
+    }
+
+    // The numbers a Messages list shows, top to bottom: the TOP line's number and the step to the next line's. A
+    // message's number is its place in the time-ordered list (1-based) in either order, so an OldestFirst list counts
+    // 1, 2, 3 … down the page and a NewestFirst list counts promptCount, promptCount - 1 … 1 — the same numbers, read
+    // the other way. Session separators and compaction lines take no number (the count runs straight past them).
+    struct SummaryNumbering
+    {
+        int first{ 1 }; // the number of the top prompt line
+        int step{ 1 }; // added after each prompt line: +1 (OldestFirst) or -1 (NewestFirst)
+    };
+
+    // The numbering of a Messages list of `promptCount` prompts drawn in `order` (see SummaryNumbering). Pure;
+    // header-only, beside SummaryDisplayIndex, which picks the item each numbered line shows.
+    //   promptCount — how many PROMPT lines the list has (SummaryConversationPromptCount for conversation rows, the
+    //                 size of a plain prompt list); 0 yields a numbering no line ever uses.
+    //   order       — the order the list is drawn in.
+    // Returns { 1, +1 } for OldestFirst, { promptCount, -1 } for NewestFirst. Never throws.
+    constexpr SummaryNumbering SummaryMessageNumbering(int promptCount, SummaryMessageOrder order) noexcept
+    {
+        return order == SummaryMessageOrder::NewestFirst ? SummaryNumbering{ promptCount, -1 } : SummaryNumbering{ 1, 1 };
+    }
+
+    // Which side of a mark in a Messages list (a session separator, a compaction line) the EARLIER part of the
+    // conversation lies on, as the word a hover text says: "above" when the list reads oldest first, "below" when it
+    // reads newest first. The panel's separator and compaction tips say where the part a mark closes lies through it
+    // (and through SummaryLaterPartSide for the part that came after), so a list drawn in either order never points
+    // a reader the wrong way. Pure; header-only.
+    //   order — the order the list is drawn in (the panel passes kSummaryListOrder).
+    // Returns a static, never-null string: L"above" or L"below". Never throws.
+    constexpr const wchar_t* SummaryEarlierPartSide(SummaryMessageOrder order) noexcept
+    {
+        return order == SummaryMessageOrder::NewestFirst ? L"below" : L"above";
+    }
+
+    // The mirror of SummaryEarlierPartSide: the side of a mark the LATER part lies on — "below" when the list reads
+    // oldest first, "above" when it reads newest first (a separator's successor session: "The session above is a fork
+    // of it."). Pure; header-only.
+    //   order — the order the list is drawn in.
+    // Returns a static, never-null string: L"below" or L"above". Never throws.
+    constexpr const wchar_t* SummaryLaterPartSide(SummaryMessageOrder order) noexcept
+    {
+        return order == SummaryMessageOrder::NewestFirst ? L"above" : L"below";
+    }
+
+    // How many PROMPT rows a conversation list holds — the rows a renderer numbers: neither a session separator
+    // (sessionId non-empty) nor a compaction line (compactions non-empty), the renderers' own two discriminators. It is
+    // the highest number the list shows, where a NewestFirst list starts counting down (SummaryMessageNumbering).
+    // Pure; header-only.
+    //   rows — a conversation list (BuildSummaryConversation, CodexSummaryConversation), in any order.
+    // Returns the prompt count (0 for an empty list, or one of separators and compaction lines only). Never throws.
+    inline int SummaryConversationPromptCount(const std::vector<SummaryConversationRow>& rows) noexcept
+    {
+        int prompts = 0;
+        for (const auto& row : rows)
+        {
+            if (row.sessionId.empty() && row.compactions.empty())
+            {
+                ++prompts;
+            }
+        }
+        return prompts;
+    }
 
     // How many compactions' numbers a merged COMPACTION line lists one by one (SummaryCompactionLabel): up to this
     // many, all of them; past it the first and the last around "…" ("917k→23k, …, 930k→26k"). A long autonomous turn
@@ -238,10 +346,12 @@ namespace Agentmaster
     std::vector<SummaryConversationRow> CodexSummaryConversation(const std::vector<std::wstring>& prompts);
 
     // The text a SESSION SEPARATOR's rule shows: the session's id, led by the word "fork" when the session
-    // below is a FORK of it ("fork 358db618" — the user's request of 2026-10-12: a fork's separator read
-    // like any other, so nothing on the rule said that the conversation below is a fork of this one). A
+    // that continued it is a FORK of it ("fork 358db618" — the user's request of 2026-10-12: a fork's
+    // separator read like any other, so nothing on the rule said that the conversation past it is a fork of
+    // this one). The label names the link, not a direction, so it reads the same in either display order
+    // (kSummaryListOrder: newest first, the fork's part above the rule and the parent's below). A
     // plan-mode restart, a /clear, a /handover and an unknown link keep the bare id; the separator's hover
-    // text names every kind of link. The ONE rule behind both renderings of a separator — the panel's
+    // text names every kind of link, and where each part lies. The ONE rule behind both renderings of a separator — the panel's
     // clickable rule (AgentTabOverlay::_MakeSessionSeparator, 8 characters) and the copied Summary's
     // plain-text rule (CopySummaryAsync, the whole id) — so the two can never name a link differently.
     // The word is display only: a click on the rule still copies the bare id.

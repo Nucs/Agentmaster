@@ -75,6 +75,11 @@
 - **Opened sessions get more:** a session that is currently OPEN in this app (live in the
   registry) renders enriched — its **per-working-dir tab color** chip, the live **state glyph**,
   and Jump-to-tab; see §6.6 for the full row-affordance matrix.
+- **The detail pane's summary box** (`_LoadSessionsSummary`, the engine's `RenderSessionSummaryBox` with `full = true`)
+  lists the session's messages **newest first** since 2026-11-28 (NOT BUILT yet; the owner's "everywhere"): the latest
+  message is the first numbered line, the numbers count down to 1 and each keeps its time-order number — the order of
+  every summary (`kSummaryListOrder`, TAB_OVERLAY.md §13e *Newest first*). The box lists the part after the last
+  `/compact`, as before.
 - **Edit title (rename in place):** a row's **right-click → "Edit Title"** OR a **"slow double-click"**
   (re-clicking the already-selected row — the Windows-Explorer rename gesture, disambiguated from a fast
   double-click by an OS-`GetDoubleClickTime` timer that a `DoubleTapped`=resume disarms) swaps the row's

@@ -3067,7 +3067,11 @@ namespace winrt::TerminalApp::implementation
                         planFile = ::Agentmaster::FindPlanFileInTranscript(parentPath);
                     }
                 }
-                text = ::Agentmaster::RenderSessionSummaryBox(a, sessionId, dir, path, L"claude --resume " + sessionId, L"" /* no live glyph */, L"" /* empty label => header only for plan */, planFile, /*full*/ true, wrapNewlines, truncate);
+                // Newest first, like every summary list (kSummaryListOrder — the owner's pick of 2026-11-28,
+                // "Everywhere"): the detail box's latest message is its first numbered line and the numbers count
+                // down to 1, each message keeping the number it has in time order. No conversation rows here (null):
+                // the box lists the part after the last /compact, as it always has.
+                text = ::Agentmaster::RenderSessionSummaryBox(a, sessionId, dir, path, L"claude --resume " + sessionId, L"" /* no live glyph */, L"" /* empty label => header only for plan */, planFile, /*full*/ true, wrapNewlines, truncate, nullptr /* the classic list */, ::Agentmaster::kSummaryListOrder);
             }
         }
         catch (...)

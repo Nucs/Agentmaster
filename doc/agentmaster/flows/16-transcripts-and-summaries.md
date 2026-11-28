@@ -121,17 +121,22 @@ transcript, including the sessions it continues and the subagents it spawned.
 
 **Phases**
 1. **A fork.** *Do:* open the summary panel (the badge's pencil) of F-CHAIN's fork. *Expect:* Messages numbered 1..N straight
-   through: the parent's prompts first, then a thin rule `─ fork <parent id8> ─────`, then the fork's own prompts; each
+   through and drawn NEWEST FIRST (since 2026-11-28, TAB_OVERLAY.md §13e *Newest first*): the fork's own prompts first, the
+   latest on top (`N.`), then a thin rule `─ fork <parent id8> ─────`, then the parent's prompts down to `1.`; each
    prompt listed once (the fork's copies of the parent's prompts appear under the parent, keeping their ▸ when this
    terminal shows them).
-2. **The separator.** *Do:* hover it; click it. *Expect:* the tooltip names the session, its title and "a fork"; the click
-   copies the parent's FULL id (never the word `fork`) with the chime and the tip "Copied session id of up to here".
+2. **The separator.** *Do:* hover it; click it. *Expect:* the tooltip names the session, its title, that the conversation
+   below the line is its own, and that the session above is "a fork of it"; the click copies the parent's FULL id (never
+   the word `fork`) with the chime and the tip "Copied the session id of the conversation below".
 3. **Other links.** *Expect:* a plan-mode restart, a `/clear` successor and a `/handover` successor each show their
-   predecessor's part above a bare-id separator (no `fork` word).
+   predecessor's part below a bare-id separator (no `fork` word).
 4. **The ⏮ toggle.** *Do:* click ⏮ (leftmost in the times bar). *Expect:* only the part after the last compaction is listed;
    the setting is global (`summaryPanelShowHistory`, default ON) and survives a restart.
-5. **Copy ▸ Summary.** *Expect:* the whole conversation, each separator a `──── <full id> ────` rule (`──── fork <full id>
-   ────` for a fork).
+5. **Copy ▸ Summary.** *Expect:* the whole conversation, newest first like the panel (`N.` on top), each separator a
+   `──── <full id> ────` rule (`──── fork <full id> ────` for a fork).
+6. **Newest first everywhere.** *Expect:* the tab's hover card, the side panel's Sum area and the Sessions page's detail
+   box list the same session's messages latest-first with the same numbers; the Agent Manager's Summary tab is the one
+   exception (newest first, numbered 1 = newest). A compaction line's hover says it summarized everything below.
 
 **Edge cases**
 - **E1 Upstream only** → the PARENT's summary never lists its fork's prompts.

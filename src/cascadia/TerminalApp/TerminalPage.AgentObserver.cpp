@@ -4007,7 +4007,9 @@ namespace winrt::TerminalApp::implementation
                     if (codex)
                     {
                         const auto cinfo = ::Agentmaster::ReadCodexRolloutInfo(path, 0 /* whole file */, 200 /* prompts */);
-                        body = ::Agentmaster::RenderCodexSummaryBox(cinfo, std::wstring{}, dir, path, std::wstring{}, std::wstring{}, std::wstring{}, /*full*/ false);
+                        // Newest first like every summary list (kSummaryListOrder, the owner's pick of 2026-11-28): the
+                        // latest prompt is the card's first body line, the numbers counting down to 1.
+                        body = ::Agentmaster::RenderCodexSummaryBox(cinfo, std::wstring{}, dir, path, std::wstring{}, std::wstring{}, std::wstring{}, /*full*/ false, ::Agentmaster::kSummaryListOrder);
                     }
                     else
                     {
@@ -4035,7 +4037,13 @@ namespace winrt::TerminalApp::implementation
                                 row.sessionId = ::Agentmaster::SummarySeparatorLabel(row, 8);
                             }
                         }
-                        body = ::Agentmaster::RenderSessionSummaryBox(a, std::wstring{}, dir, path, std::wstring{}, std::wstring{}, std::wstring{}, a.planFilePath, /*full*/ false, wrapNewlines, truncate, &rows);
+                        // Newest first (kSummaryListOrder — the owner's request of 2026-11-28: "In the tooltip of a session
+                        // we have 1. 2. 3. ... messages. this order should be reversed"): the latest prompt is the card's
+                        // first body line and the older ones are below it, reached with the wheel; every prompt keeps the
+                        // summary panel's number for it (the list reads N … 1). The labeled rules land mirrored, still
+                        // between the same two prompts. The body's line cap (TtBuildTooltipCard's kTtBodyMaxLines) now
+                        // cuts the OLDEST prompts of a very long conversation, never the latest.
+                        body = ::Agentmaster::RenderSessionSummaryBox(a, std::wstring{}, dir, path, std::wstring{}, std::wstring{}, std::wstring{}, a.planFilePath, /*full*/ false, wrapNewlines, truncate, &rows, ::Agentmaster::kSummaryListOrder);
                     }
                     rendered = true;
                 }

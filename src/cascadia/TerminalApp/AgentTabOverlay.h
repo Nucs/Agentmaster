@@ -57,10 +57,12 @@ namespace Agentmaster
 namespace winrt::TerminalApp::implementation
 {
     // Agentmaster (the summary's conversation chain): ONE row of the summary panel's conversation list —
-    // a numbered PROMPT, or a SESSION SEPARATOR (sessionId non-empty) drawn after the last prompt of an
-    // earlier session the current one continues. Built off-thread by BuildSummaryConversation, rendered to
-    // text by RenderSummaryBox (a prompt row is one " N. " line, numbered as ONE conversation; a separator
-    // is a lone kSessionSepMark + id line), then matched back to its line, in order, by _SetSummaryContent.
+    // a numbered PROMPT, or a SESSION SEPARATOR (sessionId non-empty) placed after the last prompt of an
+    // earlier session the current one continues (in time order). Built off-thread by BuildSummaryConversation,
+    // rendered to text by RenderSummaryBox (a prompt row is one " N. " line, numbered as ONE conversation; a
+    // separator is a lone kSessionSepMark + id line) NEWEST FIRST (kSummaryListOrder, 2026-11-28: the latest
+    // prompt on top, the numbers counting down), then matched back to its line, in that drawn order, by
+    // _SetSummaryContent.
     // The type is ENGINE-owned (AgentMaster/SummaryConversation.h — light, no WinRT) so the m5 harness can
     // test the builder; the overlay keeps the rows of its current render as members under this name.
     using SummaryConversationRow = ::Agentmaster::SummaryConversationRow;
@@ -341,13 +343,16 @@ namespace winrt::TerminalApp::implementation
         void _UpdateRestartText();
         void _CopyField(int which); // row 3 copy menu: 0=Session Id 1=Copy Path 2=Copy Branch 3=Claude CLI 4=Codex CLI 5=Transcript 6=Summary (full textual box)
         void _BuildSummaryPanel(); // build the summary panel element (the 2nd slot), collapsed
-        void _SetSummaryContent(const std::wstring& text); // fill the panel StackPanel: text runs -> TextBlocks (wrapping; the "* item" file/skill lists NoWrap + clipped), separator sentinels -> full-width Border rules, each numbered conversation line -> a row matched IN ORDER to _summaryPromptRows (▸ jump button when its headIndex >= 0), each session-separator line -> the clickable id rule matched in order to _summarySeparatorRows
-        // Agentmaster (the summary's conversation chain): build the clickable SESSION SEPARATOR drawn after
-        // an earlier session's last prompt — a thin rule carrying the first 8 characters of `row.sessionId`,
-        // led by "fork " when the session below is a fork of it (SummarySeparatorLabel).
-        // A click copies the FULL id (with the copy chime) and pops the tooltip "Copied session id of up to
-        // here"; hovering shows which session the conversation up to that point belongs to. UI thread only;
-        // throws only what XAML element creation throws (the caller renders on the UI thread).
+        void _SetSummaryContent(const std::wstring& text); // fill the panel StackPanel: text runs -> TextBlocks (wrapping; the "* item" file/skill lists NoWrap + clipped), separator sentinels -> full-width Border rules, each numbered conversation line -> a row matched to _summaryPromptRows in the order the text drew them (kSummaryListOrder: newest first, so the top line is the LAST row; ▸ jump button when its headIndex >= 0), each session-separator line -> the clickable id rule matched the same way to _summarySeparatorRows
+        // Agentmaster (the summary's conversation chain): build the clickable SESSION SEPARATOR drawn at the
+        // boundary of an earlier session's last prompt — a thin rule carrying the first 8 characters of
+        // `row.sessionId`, led by "fork " when the session that continued it is a fork of it (SummarySeparatorLabel).
+        // The list reads newest first (kSummaryListOrder, 2026-11-28), so the session the rule names owns the part
+        // BELOW it and its successor the part ABOVE it. A click copies the FULL id (with the copy chime) and pops the
+        // tooltip "Copied the session id of the conversation below"; hovering shows which session the part below
+        // belongs to and how the session above continued it (the side words from SummaryEarlierPartSide /
+        // SummaryLaterPartSide). UI thread only; throws only what XAML element creation throws (the caller renders
+        // on the UI thread).
         //   row — the separator row (sessionId non-empty; continuedBy picks the rule's "fork" word, and with
         //         the title feeds the hover text).
         // Returns the element to append to the panel body.
@@ -493,9 +498,11 @@ namespace winrt::TerminalApp::implementation
         // transcript (no jump buttons then).
         std::vector<std::wstring> _summaryUserMsgs;
         // Agentmaster (the summary's conversation chain): the rows the CURRENT render was built from, split
-        // by kind but each in display order — the k-th numbered line ( " k+1. " ) is _summaryPromptRows[k],
-        // the j-th session-separator line is _summarySeparatorRows[j]. Set by _LoadSummaryAsync's publish
-        // BEFORE _SetSummaryContent, which matches the rendered lines back to them in order.
+        // by kind, each in TIME order — _summaryPromptRows[k] is the prompt numbered " k+1. " (what its Copy
+        // Prompt copies), _summarySeparatorRows[j] the j-th separator of the conversation. The text draws them
+        // in kSummaryListOrder (newest first since 2026-11-28: the top numbered line is the LAST prompt row);
+        // _SetSummaryContent matches the drawn lines back to them in that drawn order (SummaryDisplayIndex). Set
+        // by _LoadSummaryAsync's publish BEFORE _SetSummaryContent.
         std::vector<SummaryConversationRow> _summaryPromptRows;
         std::vector<SummaryConversationRow> _summarySeparatorRows;
         // Agentmaster (the summary's conversation chain): the text the panel body was last built from. A

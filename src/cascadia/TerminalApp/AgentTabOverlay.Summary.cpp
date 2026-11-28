@@ -190,8 +190,9 @@ namespace winrt::TerminalApp::implementation
         // strip (left of truncate). Collapsed until a load finds earlier history to show — an earlier session
         // this one continues (a fork's parent, a plan-restart parent, a /clear predecessor, a /handover
         // origin) or a part a /compact summarized away; with nothing earlier the toggle would change
-        // nothing. ON (the default) lists that history above the current part, numbered 1..N as ONE
-        // conversation with a session-id separator between sessions; OFF lists only the part after the last
+        // nothing. ON (the default) lists that history with the current part, numbered 1..N as ONE
+        // conversation with a session-id separator between sessions — BELOW the current part, since the list
+        // reads newest first (kSummaryListOrder, 2026-11-28); OFF lists only the part after the last
         // compaction. A GLOBAL setting (AppSettings::summaryPanelShowHistory) flipped via the page
         // (_onToggleSummaryHistory) so it broadcasts to every linked overlay. Same glyph size + scale as the
         // wrap/truncate toggles.
@@ -715,8 +716,9 @@ namespace winrt::TerminalApp::implementation
                     // "Copy Prompt": resolve the right-clicked row's prompt (_ctxPromptIndex, stamped by the
                     // element handler that showed this menu) and CAPTURE its exact text. Re-validated against
                     // the live row list, so a stale index from an earlier render can never copy anything. The
-                    // row index IS the displayed number minus one: the k-th numbered line reads " k+1. ",
-                    // continuous across the sessions of the chain.
+                    // row index IS the displayed number minus one: row k (time order) reads " k+1. ", continuous
+                    // across the sessions of the chain, wherever the list draws it (newest first: the top line is
+                    // the last row, so its number is the highest).
                     pendingPrompt->clear();
                     const int promptIdx = self->_ctxPromptIndex;
                     if (promptIdx >= 0 && promptIdx < static_cast<int>(self->_summaryPromptRows.size()))
@@ -1256,7 +1258,10 @@ namespace winrt::TerminalApp::implementation
         labelText.Text(winrt::hstring{ label });
         Grid::SetColumn(labelText, 1);
         g.Children().Append(labelText);
-        AgentSetTip(g, winrt::hstring{ L"Claude Code compacted the conversation here: it summarized everything above to free its context.\n"
+        // The part the compaction summarized is the one that came BEFORE it — below the line now that the list reads
+        // newest first (kSummaryListOrder, 2026-11-28), above it in time order: the tip asks the order for the word.
+        AgentSetTip(g, winrt::hstring{ std::wstring{ L"Claude Code compacted the conversation here: it summarized everything " } +
+                                       ::Agentmaster::SummaryEarlierPartSide(::Agentmaster::kSummaryListOrder) + L" to free its context.\n"
                                        L"auto = it ran by itself, manual = /compact; the numbers are the context's tokens before \x2192 after." });
         return g;
     }
@@ -1460,18 +1465,41 @@ namespace winrt::TerminalApp::implementation
         };
         size_t i = 0;
         // Agentmaster (the summary's conversation chain): the rendered lines are matched back to the rows
-        // they were rendered from, IN ORDER — RenderSummaryBox writes one " N. " line per prompt row and one
-        // kSessionSepMark line per separator row, both in row order:
-        //  * promptCursor — the next prompt row (0-based). The numbers count 1..N continuously across the
-        //    sessions of the chain, so a line is that row's START only when its number is exactly
-        //    promptCursor + 1: in wrap-ON mode a multi-line prompt's continuation line that merely LOOKS
-        //    like "2. foo" can never steal a row (and mis-map "Copy Prompt" / the ▸ jump).
-        //  * sepCursor — the next separator row. A kSessionSepMark line is that separator only when it
-        //    carries the row's id, so a prompt's own text can never pose as one.
+        // they were rendered from, IN THE ORDER THEY WERE DRAWN — RenderSummaryBox writes one " N. " line per
+        // prompt row and one kSessionSepMark line per separator row, walking the rows in kSummaryListOrder
+        // (NEWEST FIRST since 2026-11-28: from the last row to the first), while _summaryPromptRows /
+        // _summarySeparatorRows keep the TIME order (row k is the prompt numbered k + 1). So the matcher counts
+        // the lines it has matched from the top and asks SummaryDisplayIndex — the renderer's own rule — which
+        // row the next line belongs to:
+        //  * promptLinesSeen — the numbered lines matched so far. The next one must START the row
+        //    expectedPromptRow() names (newest first: the last row, then the one before it …), and a line is
+        //    that row's start only when its number is exactly that row's number (its index + 1): the numbers
+        //    run N … 1 down the list, each prompt keeping its time-order number. In wrap-ON mode a multi-line
+        //    prompt's continuation line is therefore taken for a prompt only when it reads EXACTLY the next
+        //    expected number (newest first: the number one below the prompt it belongs to) — any other number,
+        //    "2. foo" included, can never steal a row and mis-map "Copy Prompt" / the ▸ jump.
+        //  * sepLinesSeen — the separator lines matched so far. A kSessionSepMark line is the separator
+        //    expectedSeparatorRow() names only when it carries that row's id, so a prompt's own text can never
+        //    pose as one.
         // A kCompactionMark line (a compaction row) needs no cursor: it carries its whole label and takes no
         // number, so the prompt numbering runs straight past it.
-        int promptCursor = 0;
-        size_t sepCursor = 0;
+        const size_t promptRowCount = _summaryPromptRows.size();
+        const size_t separatorRowCount = _summarySeparatorRows.size();
+        size_t promptLinesSeen = 0;
+        size_t sepLinesSeen = 0;
+        // The prompt row (an index into _summaryPromptRows) the next numbered line must start, or -1 once every
+        // prompt row has its line (any further numbered-looking line is then plain text).
+        const auto expectedPromptRow = [&]() -> int {
+            return promptLinesSeen < promptRowCount ?
+                       static_cast<int>(::Agentmaster::SummaryDisplayIndex(promptLinesSeen, promptRowCount, ::Agentmaster::kSummaryListOrder)) :
+                       -1;
+        };
+        // The separator row the next kSessionSepMark line must carry, or null once every separator row has its line.
+        const auto expectedSeparatorRow = [&]() -> const SummaryConversationRow* {
+            return sepLinesSeen < separatorRowCount ?
+                       &_summarySeparatorRows[::Agentmaster::SummaryDisplayIndex(sepLinesSeen, separatorRowCount, ::Agentmaster::kSummaryListOrder)] :
+                       nullptr;
+        };
         // Agentmaster: the section's first line is a bare "<Label>:" LIST header (IsSummaryListHeader —
         // Files Created / Edited / Read, Skills Loaded, …): its "* " item lines render as a NoWrap +
         // clipped run instead of wrapping. Decided by the section's FIRST line after each rule, so a "* "
@@ -1503,28 +1531,28 @@ namespace winrt::TerminalApp::implementation
                 sectionIsList = false; // a new section opens below this rule; the next line names its kind
                 sectionKindPending = true;
             }
-            else if (!lineStr.empty() && lineStr[0] == kSessionSepMark && sepCursor < _summarySeparatorRows.size() &&
-                     lineStr.compare(1, std::wstring::npos, _summarySeparatorRows[sepCursor].sessionId) == 0)
+            else if (!lineStr.empty() && lineStr[0] == kSessionSepMark && expectedSeparatorRow() &&
+                     lineStr.compare(1, std::wstring::npos, expectedSeparatorRow()->sessionId) == 0)
             {
-                flushSeg(); // close the run above: the separator follows the earlier session's last prompt
-                _summaryStack.Children().Append(_MakeSessionSeparator(_summarySeparatorRows[sepCursor]));
-                ++sepCursor;
+                flushSeg(); // close the run above: the separator sits between the successor's part and the earlier session's own
+                _summaryStack.Children().Append(_MakeSessionSeparator(*expectedSeparatorRow()));
+                ++sepLinesSeen; // only now: expectedSeparatorRow() names the row this line matched until the count moves
             }
             else if (!lineStr.empty() && lineStr[0] == kCompactionMark)
             {
                 // A compaction line (the summary's compaction lines): drawn from its own text — the label rides
                 // the line, so unlike a separator it needs no row back. Only RenderSummaryBox writes the mark
                 // (a lone line it opens), and transcript text never holds \x1D, so a prompt cannot pose as one.
-                flushSeg(); // close the run above: the line follows the last prompt before the compaction
+                flushSeg(); // close the run above: the line sits between the two prompts the compaction separated
                 const Grid line = MakeSummaryCompactionLine(lineStr.substr(1));
                 _WireSummaryContextMenu(line, -1); // right-click => the shared menu (no "Copy Prompt": not a prompt)
                 _summaryStack.Children().Append(line);
             }
-            else if (promptCursor < static_cast<int>(_summaryPromptRows.size()) && ParseSummaryMsgIndex(lineStr) == promptCursor)
+            else if (expectedPromptRow() >= 0 && ParseSummaryMsgIndex(lineStr) == expectedPromptRow())
             {
                 flushSeg(); // close the run above this numbered prompt; render it as its own row
-                _summaryStack.Children().Append(makePromptRow(lineStr, promptCursor));
-                ++promptCursor; // the next prompt-start must be the following number
+                _summaryStack.Children().Append(makePromptRow(lineStr, expectedPromptRow())); // the row's time-order index: Copy Prompt + its number
+                ++promptLinesSeen; // the next prompt-start must be the next row in the drawn order (newest first: the number below)
             }
             else
             {
@@ -1550,11 +1578,14 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Agentmaster (the summary's conversation chain): the clickable SESSION SEPARATOR (see the declaration).
-    // Drawn as a rule — a short dash, the id's first 8 characters (led by "fork " when the session below is a
-    // fork of this one), a dash to the right edge — in the panel's own rule + dim-text colors, so it reads as
-    // a mark INSIDE one conversation rather than a new section.
+    // Drawn as a rule — a short dash, the id's first 8 characters (led by "fork " when the session that
+    // continued this one is a fork of it), a dash to the right edge — in the panel's own rule + dim-text colors,
+    // so it reads as a mark INSIDE one conversation rather than a new section.
     // It is a Button with the jump buttons' recipe (a transparent but hit-testable fill whose stock
     // hover/press highlight is the "clickable" cue; never a tab stop — keyboard focus stays on the ConPTY).
+    // Agentmaster (the summary's message order, 2026-11-28): the list reads newest first (kSummaryListOrder), so the
+    // session this rule names owns the part BELOW it and its successor the part ABOVE it; the hover text and the click's
+    // confirmation take their side words from SummaryEarlierPartSide / SummaryLaterPartSide, which follow the order.
     winrt::Windows::UI::Xaml::UIElement AgentTabOverlay::_MakeSessionSeparator(const SummaryConversationRow& row)
     {
         const std::wstring id = row.sessionId;
@@ -1562,34 +1593,40 @@ namespace winrt::TerminalApp::implementation
         // (SummarySeparatorLabel), so the copied Summary's plain-text rule names the link the same way.
         // Display only: the click below still copies the bare id.
         const std::wstring ruleText = ::Agentmaster::SummarySeparatorLabel(row, 8);
+        // Where this session's own part lies (earlier: below the rule, newest first) and where its successor's lies
+        // (later: above it).
+        const std::wstring earlierSide{ ::Agentmaster::SummaryEarlierPartSide(::Agentmaster::kSummaryListOrder) };
+        const std::wstring laterSide{ ::Agentmaster::SummaryLaterPartSide(::Agentmaster::kSummaryListOrder) };
 
-        // The hover text: whose conversation it is up to here, how the session below continued it, and
-        // what a click does. A via the chain did not name ("" or an unexpected token) reads neutrally.
-        std::wstring how = L"The session below continues it.";
+        // The hover text: whose conversation the part on this session's side is, how the session on the other side
+        // continued it, and what a click does. A via the chain did not name ("" or an unexpected token) reads neutrally.
+        std::wstring how = L"The session " + laterSide + L" continues it.";
         if (row.continuedBy == L"fork")
         {
-            how = L"The session below is a fork of it.";
+            how = L"The session " + laterSide + L" is a fork of it.";
         }
         else if (row.continuedBy == L"plan")
         {
-            how = L"The session below restarted it from plan mode.";
+            how = L"The session " + laterSide + L" restarted it from plan mode.";
         }
         else if (row.continuedBy == L"clear")
         {
-            how = L"The session below continued it after /clear.";
+            how = L"The session " + laterSide + L" continued it after /clear.";
         }
         else if (row.continuedBy == L"handover")
         {
-            how = L"The session below took it over with /handover.";
+            how = L"The session " + laterSide + L" took it over with /handover.";
         }
         std::wstring hover = L"Session " + id;
         if (!row.sessionTitle.empty())
         {
             hover += L"\n\x201C" + row.sessionTitle + L"\x201D";
         }
-        hover += L"\nThe conversation up to here is this session. " + how;
+        hover += L"\nThe conversation " + earlierSide + L" this line is this session's. " + how;
         hover += L"\nClick to copy its session id.";
         const winrt::hstring hoverTip{ hover };
+        // The confirmation a click pops (see the handler): names the part whose id was copied by its side of the rule.
+        const winrt::hstring copiedTip{ L"Copied the session id of the conversation " + earlierSide };
 
         // [10-px dash][id][dash to the edge] — the dashes are 1-px rules centered on the id's line.
         Grid g{};
@@ -1636,7 +1673,7 @@ namespace winrt::TerminalApp::implementation
         btn.Margin(ThicknessHelper::FromLengths(0, 3, 0, 3));
         btn.Content(g);
         AgentSetTip(btn, hoverTip);
-        btn.Click([weak = get_weak(), id](const IInspectable& sender, const RoutedEventArgs&) {
+        btn.Click([weak = get_weak(), id, copiedTip](const IInspectable& sender, const RoutedEventArgs&) {
             // CONTAINED: a XAML event handler — an escape is a stowed-exception fail-fast of the whole app.
             try
             {
@@ -1650,7 +1687,7 @@ namespace winrt::TerminalApp::implementation
                 }
                 if (const auto el = sender.try_as<UIElement>())
                 {
-                    AgentShowTipNow(el, copied ? winrt::hstring{ L"Copied session id of up to here" } :
+                    AgentShowTipNow(el, copied ? copiedTip :
                                                  winrt::hstring{ L"Could not copy the session id: another app holds the clipboard. Click again." });
                 }
                 if (const auto self = weak.get())
@@ -2300,7 +2337,9 @@ namespace winrt::TerminalApp::implementation
                     createdMs = info.createdUnixMs;
                     lastActivityMs = info.lastActivityUnixMs;
                     lastUserMs = 0; // a rollout carries no per-message timestamp for the last human prompt
-                    text = RenderCodexSummary(info, sessionId, cwd, path, L"", liveGlyph, liveLabel, /*full*/ false, wrapNewlines, truncate);
+                    // Newest first (kSummaryListOrder, the owner's pick of 2026-11-28): the latest prompt on top. The
+                    // rows stay in the rollout's order; _SetSummaryContent walks them in this same order.
+                    text = RenderCodexSummary(info, sessionId, cwd, path, L"", liveGlyph, liveLabel, /*full*/ false, wrapNewlines, truncate, ::Agentmaster::kSummaryListOrder);
                     rows = ::Agentmaster::CodexSummaryConversation(info.userPrompts); // the rows RenderCodexSummary numbered (Copy Prompt per line; no jump, no chain)
                 }
                 else
@@ -2335,7 +2374,11 @@ namespace winrt::TerminalApp::implementation
                             planFile = ::Agentmaster::FindPlanFileInTranscript(parentPath);
                         }
                     }
-                    text = RenderSummaryBox(a, sessionId, cwd, path, L"", liveGlyph, liveLabel, planFile, /*full*/ false, wrapNewlines, truncate, rows);
+                    // Newest first (kSummaryListOrder — the owner's request of 2026-11-28: the latest message showing at
+                    // the top, the older ones reached by scrolling): the rows stay in time order, the text draws them
+                    // from the last to the first with their own numbers, and _SetSummaryContent walks the rows in that
+                    // same order to match each drawn line back to its row.
+                    text = RenderSummaryBox(a, sessionId, cwd, path, L"", liveGlyph, liveLabel, planFile, /*full*/ false, wrapNewlines, truncate, rows, ::Agentmaster::kSummaryListOrder);
                 }
                 timesComputed = true;
             }
@@ -2368,9 +2411,12 @@ namespace winrt::TerminalApp::implementation
                     if (timesComputed)
                     {
                         // Agentmaster (the summary's conversation chain): split the rows by kind, each kept in
-                        // display order — _SetSummaryContent matches the k-th numbered line to promptRows[k]
-                        // and the j-th session-separator line to sepRows[j]. Both, like the jump list, are set
-                        // BEFORE _SetSummaryContent so every rebuilt row resolves the right prompt.
+                        // TIME order (the conversation's own: promptRows[k] is the prompt numbered k+1) —
+                        // _SetSummaryContent walks both lists in the order the text drew them (kSummaryListOrder,
+                        // newest first since 2026-11-28, through SummaryDisplayIndex), so the TOP numbered line
+                        // is matched to the LAST prompt row and the top session-separator line to the last
+                        // separator row. Both, like the jump list, are set BEFORE _SetSummaryContent so every
+                        // rebuilt row resolves the right prompt.
                         std::vector<SummaryConversationRow> promptRows;
                         std::vector<SummaryConversationRow> sepRows;
                         for (const auto& row : rows)

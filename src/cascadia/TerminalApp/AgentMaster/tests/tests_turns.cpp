@@ -11,14 +11,16 @@
 // turns\make_goldens.py writes by running the reference script itself. A mismatch prints the first differing
 // line of each side. Plus focused checks of the level ladder, the timestamp reader and the JSONL reader.
 // Plus the summary panel's WHOLE-CONVERSATION view, which reuses this port's chain walk (section 8):
-// TestSummaryConversation (SummaryConversation.h's numbered list, pure) and TestConversationUpstream
+// TestSummaryConversation (SummaryConversation.h's numbered list, pure), TestSummaryMessageOrder (every summary
+// drawn newest first, each message keeping its number: the display-order rules and the engine's renderers in both
+// orders) and TestConversationUpstream
 // (CollectConversationUpstream end to end on synthetic transcripts — every kind of link, never downstream,
 // the cache rules). Plus the transcript overlay's DIFF tab (TestTranscriptDiff: TranscriptDiff.h's pure half and the
 // RenderTranscriptDiff document on a synthetic session). Shared CHECK/fixtures/decls live in m5_tests.h.
 #include "m5_tests.h"
 
 #include "../CliShowTurns.h" // `agentmaster show --last / --turn / --wait`: counts, the wait's verdicts, exit codes (TestCliShowTurns)
-#include "../SummaryConversation.h" // BuildSummaryConversation / CodexSummaryConversation / SummarySeparatorLabel (TestSummaryConversation, TestConversationUpstream)
+#include "../SummaryConversation.h" // BuildSummaryConversation / CodexSummaryConversation / SummarySeparatorLabel (TestSummaryConversation, TestConversationUpstream); the display order (TestSummaryMessageOrder)
 #include "../TranscriptLevelGuide.h" // kTranscriptLevelGuide / TranscriptLevelTip (TestTranscriptLevelGuide)
 #include "../TranscriptTurns.h"
 #include "../TranscriptDiff.h" // the overlay's Diff tab: unified diffs, the net change per turn, the cards' arithmetic (TestTranscriptDiff)
@@ -1769,6 +1771,174 @@ void TestSummaryConversation()
             CHECK(mergedBox.find(std::wstring{ kSummaryCompactionMark } + SummaryCompactionLabel({ autoA, autoB }) + L"\n 3. now") != std::wstring::npos,
                   "summary-box: a row of several compactions is ONE line with the merged label");
         }
+    }
+}
+
+// Agentmaster (the summary's message order, 2026-11-28 — the owner's request: "In the tooltip of a session we have 1. 2.
+// 3. ... messages. this order should be reversed", then the picks "keep each number" and "Everywhere"): every summary
+// list of a session's messages is drawn NEWEST FIRST, each message keeping its time-order number. Pins
+// SummaryConversation.h's display-order rules — kSummaryListOrder (the one switch every named surface passes),
+// SummaryDisplayIndex (the mirror), SummaryMessageNumbering (N … 1), SummaryConversationPromptCount, the side words the
+// panel's tips say — and the engine's two box renderers in BOTH orders: a whole conversation of every row kind (its
+// separator and compaction lines mirrored, still between the same two prompts), the walk a line matcher does to find
+// each drawn line's row (the panel's _SetSummaryContent and the copy's separator rewrite use exactly that walk), the
+// classic `userMsgs` list (the Sessions page's detail box), only the Messages moving (the Recap above and the Files below
+// stay put), and a Codex rollout's prompts (the hover card of a Codex session). The default argument stays OldestFirst,
+// so a caller that passes nothing (the Agent Manager's Summary tab) keeps the time order.
+void TestSummaryMessageOrder()
+{
+    std::wprintf(L"\n[SummaryMessageOrder] every summary lists the newest message first, each keeping its number\n");
+
+    // The owner's pick, pinned: the hover card, the Sum area, the per-tab panel, Copy > Summary and the Sessions page all
+    // pass this one constant, so it alone decides their order.
+    CHECK(kSummaryListOrder == SummaryMessageOrder::NewestFirst, "summary-order: every summary list is drawn NEWEST FIRST (the owner's pick of 2026-11-28)");
+
+    // SummaryDisplayIndex: the identity oldest first, the mirror newest first; a one-item list reads the same both ways.
+    CHECK(SummaryDisplayIndex(0, 3, SummaryMessageOrder::OldestFirst) == 0 && SummaryDisplayIndex(1, 3, SummaryMessageOrder::OldestFirst) == 1 &&
+              SummaryDisplayIndex(2, 3, SummaryMessageOrder::OldestFirst) == 2,
+          "summary-order: OldestFirst draws item k as the k-th line (the time order)");
+    CHECK(SummaryDisplayIndex(0, 3, SummaryMessageOrder::NewestFirst) == 2 && SummaryDisplayIndex(1, 3, SummaryMessageOrder::NewestFirst) == 1 &&
+              SummaryDisplayIndex(2, 3, SummaryMessageOrder::NewestFirst) == 0,
+          "summary-order: NewestFirst draws the LAST item first and the first item last");
+    CHECK(SummaryDisplayIndex(0, 1, SummaryMessageOrder::NewestFirst) == 0 && SummaryDisplayIndex(0, 1, SummaryMessageOrder::OldestFirst) == 0,
+          "summary-order: a one-item list is the same in both orders");
+
+    // SummaryMessageNumbering: the top line's number and the step to the next — the same numbers read the other way.
+    {
+        const SummaryNumbering up = SummaryMessageNumbering(5, SummaryMessageOrder::OldestFirst);
+        const SummaryNumbering down = SummaryMessageNumbering(5, SummaryMessageOrder::NewestFirst);
+        CHECK(up.first == 1 && up.step == 1, "summary-order: OldestFirst numbers 1, 2, 3 ... down the list");
+        CHECK(down.first == 5 && down.step == -1, "summary-order: NewestFirst numbers N, N-1 ... 1 down the list (each message keeps its number)");
+    }
+
+    // The side words the panel's separator and compaction tips say: where the EARLIER part lies, and the later part.
+    CHECK(std::wstring{ SummaryEarlierPartSide(SummaryMessageOrder::NewestFirst) } == L"below" &&
+              std::wstring{ SummaryLaterPartSide(SummaryMessageOrder::NewestFirst) } == L"above",
+          "summary-order: newest first, the earlier part lies BELOW a separator or compaction line and the later part ABOVE it");
+    CHECK(std::wstring{ SummaryEarlierPartSide(SummaryMessageOrder::OldestFirst) } == L"above" &&
+              std::wstring{ SummaryLaterPartSide(SummaryMessageOrder::OldestFirst) } == L"below",
+          "summary-order: oldest first, the mirror (the earlier part above, the later part below)");
+
+    // A conversation of every row kind, in TIME order — the shape BuildSummaryConversation builds (TestSummaryConversation
+    // pins the builder): a fork's parent's prompt, the parent's own compaction, the parent's separator, the fork's first
+    // prompt, the fork's compaction, then its current prompt (the one with a jump index).
+    const std::wstring dot = L" \x00B7 ";
+    const std::wstring arrow = L"\x2192";
+    const std::wstring parentCompaction = L"compacted" + dot + L"manual" + dot + L"30k" + arrow + L"5k";
+    const std::wstring ownCompaction = L"compacted" + dot + L"auto" + dot + L"917k" + arrow + L"23k";
+    const std::wstring parentId = L"dddddddd-0000-4000-8000-000000000004";
+    std::vector<SummaryConversationRow> rows;
+    {
+        SummaryConversationRow p1;
+        p1.text = L"parent prompt";
+        SummaryConversationRow c1;
+        c1.compactions = { parentCompaction };
+        SummaryConversationRow s1;
+        s1.sessionId = parentId;
+        s1.continuedBy = L"fork";
+        SummaryConversationRow p2;
+        p2.text = L"first";
+        SummaryConversationRow c2;
+        c2.compactions = { ownCompaction };
+        SummaryConversationRow p3;
+        p3.text = L"now";
+        p3.headIndex = 0;
+        rows = { p1, c1, s1, p2, c2, p3 };
+    }
+    CHECK(SummaryConversationPromptCount(rows) == 3, "summary-order: the prompt count leaves out separator and compaction rows (3 of 6)");
+    CHECK(SummaryConversationPromptCount({}) == 0, "summary-order: an empty list has no prompt");
+    {
+        // Built outside the CHECK: a braced list's comma would split the macro's arguments.
+        const std::vector<SummaryConversationRow> marksOnly{ rows[1], rows[2] };
+        CHECK(SummaryConversationPromptCount(marksOnly) == 0, "summary-order: a list of marks only (a compaction and a separator) numbers nothing");
+    }
+
+    const std::wstring compactionMark{ kSummaryCompactionMark };
+    const std::wstring sessionMark{ kSummarySessionSepMark };
+    SessionSummary bare; // no header, Tasks, Recap or files: the box is the Messages list alone
+    const auto oldestBox = RenderSessionSummaryBox(bare, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, &rows);
+    const auto newestBox = RenderSessionSummaryBox(bare, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, &rows,
+                                                   SummaryMessageOrder::NewestFirst);
+    CHECK(oldestBox == L" 1. parent prompt\n" + compactionMark + parentCompaction + L"\n" + sessionMark + parentId + L"\n 2. first\n" + compactionMark +
+                           ownCompaction + L"\n 3. now",
+          "summary-order: the DEFAULT (no order passed) keeps the time order, numbered 1..3 - the Agent Manager's Summary tab and every older caller");
+    CHECK(newestBox == L" 3. now\n" + compactionMark + ownCompaction + L"\n 2. first\n" + sessionMark + parentId + L"\n" + compactionMark +
+                           parentCompaction + L"\n 1. parent prompt",
+          "summary-order: NewestFirst draws the latest prompt on top and counts down to 1; each separator and compaction line lands mirrored, between the same two prompts");
+
+    // The walk a line matcher does (the panel's _SetSummaryContent, the copy's separator rewrite): the k-th numbered line
+    // from the top belongs to prompt row SummaryDisplayIndex(k, prompts, order), and carries that row's number (index + 1);
+    // the k-th separator line belongs to separator row SummaryDisplayIndex(k, separators, order). Both renderer and matcher
+    // ask the one rule, so every drawn line meets its own row.
+    {
+        std::vector<SummaryConversationRow> promptRows;
+        std::vector<SummaryConversationRow> separatorRows;
+        for (const auto& row : rows)
+        {
+            if (!row.compactions.empty())
+            {
+                continue; // the publish keeps compaction rows out of both lists (their lines carry their whole label)
+            }
+            (row.sessionId.empty() ? promptRows : separatorRows).push_back(row);
+        }
+        size_t promptLines = 0;
+        size_t separatorLines = 0;
+        bool everyLineMet = true;
+        size_t start = 0;
+        while (start <= newestBox.size())
+        {
+            const size_t nl = newestBox.find(L'\n', start);
+            const std::wstring line = newestBox.substr(start, (nl == std::wstring::npos ? newestBox.size() : nl) - start);
+            if (!line.empty() && line[0] == kSummarySessionSepMark)
+            {
+                const bool inRange = separatorLines < separatorRows.size();
+                everyLineMet = everyLineMet && inRange &&
+                               line.substr(1) == separatorRows[SummaryDisplayIndex(separatorLines, separatorRows.size(), SummaryMessageOrder::NewestFirst)].sessionId;
+                ++separatorLines;
+            }
+            else if (!line.empty() && line[0] == L' ')
+            {
+                const bool inRange = promptLines < promptRows.size();
+                const size_t row = inRange ? SummaryDisplayIndex(promptLines, promptRows.size(), SummaryMessageOrder::NewestFirst) : 0;
+                everyLineMet = everyLineMet && inRange && line == L" " + std::to_wstring(row + 1) + L". " + promptRows[row].text;
+                ++promptLines;
+            }
+            if (nl == std::wstring::npos)
+            {
+                break;
+            }
+            start = nl + 1;
+        }
+        CHECK(everyLineMet && promptLines == 3 && separatorLines == 1,
+              "summary-order: walked with SummaryDisplayIndex, every drawn prompt line meets its own row (its number = the row's index + 1) and the separator line its own id");
+    }
+
+    // The classic list (no conversation: the Sessions page's detail box), in both orders, and only the Messages move:
+    // the Recap above them and the Files below them stay where they are.
+    {
+        SessionSummary classic;
+        classic.userMsgs = { L"one", L"two", L"three" };
+        CHECK(RenderSessionSummaryBox(classic, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false) == L" 1. one\n 2. two\n 3. three",
+              "summary-order: the classic list keeps its time order by default");
+        CHECK(RenderSessionSummaryBox(classic, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, nullptr, SummaryMessageOrder::NewestFirst) ==
+                  L" 3. three\n 2. two\n 1. one",
+              "summary-order: the classic list NewestFirst - the latest message on top, each keeping its number");
+        classic.awaySummary = L"where we are";
+        classic.filesEdited = { L"x.cpp" };
+        const std::wstring sectionMark{ kSummarySepMark };
+        CHECK(RenderSessionSummaryBox(classic, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, nullptr, SummaryMessageOrder::NewestFirst) ==
+                  L"Recap: where we are\n" + sectionMark + L"\n 3. three\n 2. two\n 1. one\n" + sectionMark + L"\nFiles Edited:\n* x.cpp",
+              "summary-order: only the Messages section flips - the Recap stays above it and the Files below it");
+    }
+
+    // A Codex rollout's prompts (the hover card of a managed Codex session).
+    {
+        CodexRolloutInfo info;
+        info.userPrompts = { L"alpha", L"beta" };
+        CHECK(RenderCodexSummaryBox(info, L"", L"K:\\x", L"r.jsonl", L"", L"", L"", /*full*/ false) == L" 1. alpha\n 2. beta",
+              "summary-order: a Codex box keeps the rollout's order by default");
+        CHECK(RenderCodexSummaryBox(info, L"", L"K:\\x", L"r.jsonl", L"", L"", L"", /*full*/ false, SummaryMessageOrder::NewestFirst) == L" 2. beta\n 1. alpha",
+              "summary-order: a Codex box NewestFirst - the latest prompt on top, numbers kept");
     }
 }
 

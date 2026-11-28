@@ -26,6 +26,11 @@
 #include <vector>
 
 #include "Activity.h" // ClaudeProcessFacts, RunningApp
+// Agentmaster (the summary's message order, 2026-11-28): the box renderers below take a SummaryMessageOrder with a
+// DEFAULT argument, which needs the enum's enumerators, so the full header comes in (a forward declaration of the
+// row type used to be enough). It is as light as this header (only <functional> / <string> / <string_view> /
+// <vector>, all included above, and no other engine header), so no unit that includes ProcessInspect.h grows.
+#include "SummaryConversation.h" // SummaryConversationRow, SummaryMessageOrder — the Messages list's rows and order
 
 namespace Agentmaster
 {
@@ -842,8 +847,9 @@ namespace Agentmaster
     constexpr wchar_t kSummarySepMark = L'\x1F'; // ASCII Unit Separator — never occurs in transcript content
     // Agentmaster (the summary's conversation chain): the SESSION-separator sentinel of a whole-conversation
     // Messages list. RenderSessionSummaryBox, given a `conversation`, writes each separator row as a line of
-    // its own — this mark, then the earlier session's FULL id — right after that session's last prompt
-    // ("the conversation up to here is <id>"). The same mark and line shape as the per-tab summary panel's
+    // its own — this mark, then the earlier session's FULL id — at the boundary after that session's last prompt
+    // ("the conversation up to here is <id>" in time order; drawn newest first, `order` NewestFirst, the line sits
+    // ABOVE that prompt and names the part below it). The same mark and line shape as the per-tab summary panel's
     // own renderer (AgentTabOverlay.Internal.h kSessionSepMark), so one display convention serves both. \x1E
     // (ASCII Record Separator) never occurs in transcript content, and a session id never contains it.
     constexpr wchar_t kSummarySessionSepMark = L'\x1E';
@@ -853,7 +859,8 @@ namespace Agentmaster
     // a /compact cut the conversation. Every display draws it as a dim labeled rule (the summary panel, the rich hover
     // card), the copied Summary as a plain-text rule. \x1D (ASCII Group Separator) never occurs in transcript content.
     constexpr wchar_t kSummaryCompactionMark = L'\x1D';
-    struct SummaryConversationRow; // SummaryConversation.h — one row of a whole-conversation Messages list
+    // (SummaryConversationRow — one row of a whole-conversation Messages list — comes from SummaryConversation.h,
+    // included at the top for SummaryMessageOrder.)
     // Agentmaster: `wrapNewlines` / `truncate` are the GLOBAL summary-panel toggles (AppSettings:
     // summaryPanelWrapNewlines / summaryPanelTruncate). The defaults reproduce the prior session-end.js
     // look (collapse newlines to a literal "\n"; cap each numbered message at ~240 chars) so existing
@@ -867,7 +874,17 @@ namespace Agentmaster
     // default) the list is `a.userMsgs` alone — only the part after the LAST /compact, so a session
     // compacted since its last prompt lists no message at all. Each prompt honors `wrapNewlines` /
     // `truncate` like a `userMsgs` one. The rows are only read here; the pointer is not kept.
-    std::wstring RenderSessionSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines = false, bool truncate = true, const std::vector<SummaryConversationRow>* conversation = nullptr);
+    // `order` (Agentmaster, the summary's message order, 2026-11-28): which end of the Messages list is drawn on
+    // top — `conversation` and `a.userMsgs` alike. NewestFirst (kSummaryListOrder: the rich hover card, the Sessions
+    // page's detail box) walks the list backwards, so the latest prompt is the first line and the numbers count DOWN
+    // to 1 — each prompt keeps the number OldestFirst gives it — and every separator / compaction line lands mirrored,
+    // still between the same two prompts. OldestFirst (the DEFAULT, so a caller that passes nothing keeps the
+    // transcript's order: the Agent Manager's Summary tab, which reverses `a.userMsgs` itself and numbers it 1 =
+    // newest, and the renderer's tests) is the time order. Only the Messages section moves: the header, Tasks, the
+    // Recap above it and the Skills / Files lists below it read the same in both.
+    // Returns the box text ("" when a throw was contained and logged). Never throws: an exception inside is caught,
+    // logged to hooks.log (LogSwallowedException) and answered with "".
+    std::wstring RenderSessionSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines = false, bool truncate = true, const std::vector<SummaryConversationRow>* conversation = nullptr, SummaryMessageOrder order = SummaryMessageOrder::OldestFirst);
 
     // Port of session-end.js formatDuration: "2h 12m (20:21 -> 22:33)" from two ISO timestamps, the
     // HH:MM shown in LOCAL time (like the hook). Empty if either timestamp is missing/unparseable.
@@ -995,10 +1012,15 @@ namespace Agentmaster
     // file) -> ParseCodexRolloutText. Filesystem only. (Phase C1)
     CodexRolloutInfo ReadCodexRolloutInfo(std::wstring_view rolloutPath, size_t maxBytes, size_t maxPrompts);
 
-    // Agentmaster: the Codex analog of RenderSessionSummaryBox (shared by the overlay's summary
-    // panel; the Sessions page is Claude-only so it never calls this). full=false = prompts only;
+    // Agentmaster: the Codex analog of RenderSessionSummaryBox (the rich hover card's body for a managed
+    // Codex session; the Sessions page is Claude-only so it never calls this). full=false = prompts only;
     // full=true = the complete box (header + id + Dir + Folder + Resume + Model + Branch + prompts).
-    std::wstring RenderCodexSummaryBox(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full);
+    // `order` (the summary's message order, 2026-11-28): which end of the rollout's prompt list is drawn on top —
+    // NewestFirst (kSummaryListOrder, the hover card) puts the latest prompt first and counts the numbers DOWN to 1,
+    // each prompt keeping the number the rollout's order gives it; OldestFirst (the DEFAULT) is the rollout's order.
+    // Returns the box text ("" when a throw was contained and logged). Never throws: an exception inside is caught,
+    // logged to hooks.log (LogSwallowedException) and answered with "".
+    std::wstring RenderCodexSummaryBox(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full, SummaryMessageOrder order = SummaryMessageOrder::OldestFirst);
 
     // ===== Codex turn-state (Phase C2): rollout-tail -> Running / Waiting / Idle ===============
     // Codex's turn lifecycle is EXPLICIT in the rollout (no stop_reason guessing): the event_msg

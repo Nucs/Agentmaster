@@ -419,16 +419,17 @@ before. Codex renders a reduced box
 (`RenderCodexSummary`: model/effort + prompts).
 
 **The WHOLE conversation (2026-10-03, the `⏮` toggle).** The Messages list is no longer only the current
-session's file: it lists **every prompt of the conversation the session continues**, oldest first,
-**numbered 1..N as ONE conversation**, and a **session separator** closes each earlier session's part — a
-thin rule carrying the session id's first 8 characters (`─ 1a2b3c4d ─────`). When the session below is a
-**fork** of it, the id is led by the word `fork` (`─ fork 358db618 ─────`; 2026-10-12, NOT BUILT yet — the
-user's request: a fork's separator read like any other, so nothing on the rule said that a fork begins
-there). A plan-mode restart, a `/clear` and a `/handover` keep the bare id. Clicking a separator copies
-that session's FULL id — the bare id, never the `fork` word — (with the copy chime) and pops **"Copied
-session id of up to here"**; hovering it
-names the session, its title, and how the session below continued it (a fork / a plan-mode restart /
-`/clear` / `/handover`). The chain is followed **upstream only** — a session that forked from, was handed
+session's file: it lists **every prompt of the conversation the session continues** (built oldest first;
+drawn **newest first** since 2026-11-28 — *Newest first* below), **numbered 1..N as ONE conversation**, and a
+**session separator** closes each earlier session's part — a thin rule carrying the session id's first 8
+characters (`─ 1a2b3c4d ─────`). When the session that continued it is a **fork** of it, the id is led by the
+word `fork` (`─ fork 358db618 ─────`; 2026-10-12 — the user's request: a fork's separator read like any other,
+so nothing on the rule said that a fork begins there). A plan-mode restart, a `/clear` and a `/handover` keep
+the bare id. Clicking a separator copies that session's FULL id — the bare id, never the `fork` word — (with
+the copy chime) and pops **"Copied the session id of the conversation below"** (until 2026-11-28 "Copied
+session id of up to here"); hovering it names the session, its title, that the conversation below the line is
+this session's, and how the session above continued it (a fork / a plan-mode restart / `/clear` /
+`/handover`). The chain is followed **upstream only** — a session that forked from, was handed
 over from, or `/clear`-ed out of THIS one belongs to its own summary — through four kinds of link:
 
 | Link | How it is found | Where |
@@ -488,6 +489,51 @@ the engine's `kSummaryCompactionMark`, checked by a `static_assert`); the line c
 `_summaryPromptRows` / `_summarySeparatorRows` (an empty-text row among the prompt rows would shift every later
 prompt's Copy Prompt and ▸ jump). The copied `Summary` turns each into a plain `──── compacted · … ────` rule.
 The rich hover card shows the same lines (HANDOVER_tab-tooltip.md §6).
+
+**Newest first (2026-11-28, the owner's request; NOT BUILT yet).** *"In the tooltip of a session we have 1. 2. 3.
+... messages. this order should be reversed. the order in sum in sidemenu and overlay - all should be reversed -
+latest showing at the top while others require scrolling."* Asked two questions with mock panels, the owner picked
+**keep each number** (over "renumber, newest = 1") and **everywhere** (over "only the three named" and "also the
+copy"). So every list of a session's messages is drawn with the LATEST message on top and the older ones below it,
+reached by scrolling down, each message keeping its time-order number — the list reads `N. … 2. 1.`:
+
+| Surface | Renderer | Order passed |
+|---|---|---|
+| this per-tab summary panel and the side panel's Sum area (one `AgentTabOverlay`) | `RenderSummaryBox` / `RenderCodexSummary` (`_LoadSummaryAsync`) | `kSummaryListOrder` |
+| Copy ▸ Summary (the panel's right-click, every copy menu's `Summary`) | the same, `full = true` (`CopySummaryAsync`) | `kSummaryListOrder` |
+| the rich hover card (the tab's, the Sum-off side-panel card's) | the engine's `RenderSessionSummaryBox` / `RenderCodexSummaryBox` (`_EnsureTabTooltipSummary`) | `kSummaryListOrder` |
+| the Sessions page's detail box | the engine's `RenderSessionSummaryBox` (`_LoadSessionsSummary`) | `kSummaryListOrder` |
+| the Agent Manager's Summary tab | the engine's renderer, after reversing `userMsgs` itself (1 = newest) | none: the default, `OldestFirst` |
+
+- **One switch** (`SummaryConversation.h`): `kSummaryListOrder` = `SummaryMessageOrder::NewestFirst`, passed by every
+  caller above; the renderers' DEFAULT stays `OldestFirst`, so the Manager's Summary tab (left as it was: newest first
+  but numbered 1 = newest, as every option of the question stated) and the renderers' tests keep the time order.
+- **The rows stay in time order.** `BuildSummaryConversation` is unchanged; a renderer walks the rows through
+  `SummaryDisplayIndex(k, count, order)` (k-th line from the top → the row `count - 1 - k` newest first) and numbers them
+  from `SummaryMessageNumbering(promptCount, order)` (`{ N, -1 }` newest first; `SummaryConversationPromptCount` leaves
+  out separator and compaction rows). A separator or compaction row walks in the same mirror, so it still sits between
+  the same two prompts: a separator has its successor's part ABOVE it and its own session's part BELOW it, and a
+  compaction line has the part it summarized below it. Only the Messages section moves: the Recap above it and the
+  Skills / Files lists below it stay where they were.
+- **Matching lines back to rows** (`_SetSummaryContent`, the copy's separator rewrite): `_summaryPromptRows` /
+  `_summarySeparatorRows` keep the time order (row k is the prompt numbered k + 1, what its Copy Prompt copies and its
+  "Copy prompt N" tip names); the matcher counts the lines it matched from the top and asks `SummaryDisplayIndex` for
+  the row the next line must belong to — the renderer's own rule. A numbered line is a row's start only when it
+  carries that row's number exactly, so in wrap-ON mode a continuation line is taken for a prompt only when it reads
+  the next expected number (newest first: one below the prompt it belongs to) — the same exposure the old ascending
+  walk had (one above).
+- **The hover texts follow the order**: the separator's says the conversation **below** the line is that session's
+  and the session **above** continued it; its click pops "Copied the session id of the conversation below"; the
+  compaction line's says the compaction summarized everything **below**. The words come from
+  `SummaryEarlierPartSide` / `SummaryLaterPartSide`, so a change of `kSummaryListOrder` turns them too.
+- **Scrolling:** nothing scrolls the panel by itself — a fresh panel (the side panel builds one per selection) opens at
+  its top, so the latest message is the first thing in it; a reload while you read further down keeps your offset (the
+  new message pushes the list down by its height); a reload that changes nothing does not rebuild at all.
+- **The hover card's line cap** (`TtBuildTooltipCard`, `kTtBodyMaxLines`) now cuts the OLDEST prompts of a very long
+  conversation (and the Files lists below them), never the latest.
+- Tests: `TestSummaryMessageOrder` (tests_turns.cpp): the constant, the index mirror, the numbering, the prompt count,
+  the side words, and the engine's renderers in both orders — a conversation of every row kind, the matcher's walk
+  meeting every drawn line's own row, the classic `userMsgs` list with only the Messages moving, a Codex rollout.
 
 **A fork with no messages yet.** A `--fork-session` fork writes no transcript until its first message, so
 the panel summarizes its fork source's transcript (`SessionInfo::forkParentId`) — since 88cb5e415, and never
