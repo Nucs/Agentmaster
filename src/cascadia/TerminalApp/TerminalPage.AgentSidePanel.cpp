@@ -3833,6 +3833,8 @@ namespace winrt::TerminalApp::implementation
     // A COLLAPSED panel takes no column at all (SIDE_PANEL.md §2m): its way back is the floating leather
     // card, _sidePanelStripHost (§2q), which this puts in the tree (Visible) and on the docked side; whether the
     // card SHOWS is the auto-hide's opacity (_SidePanelStripApply), which this never touches.
+    // Last, it re-tells the auto-hiding tab row's window host where the open panel's column now is (_ApplyTabRowAutoHide:
+    // the top edge above it never reveals the row — TAB_STRIP.md "Never from above the open side panel").
     void TerminalPage::_SidePanelApplyLayout()
     {
         if (!_sidePanelBuilt)
@@ -3972,6 +3974,13 @@ namespace winrt::TerminalApp::implementation
         // SizeChanged tick): an unchanged leather, dock and display scale write nothing. The collapse's twin, pointing
         // TOWARD the edge, is the ⋯ menu's item, whose glyph that menu picks from the dock when it opens.
         _SidePanelStripSkin();
+
+        // The auto-hiding tab row (TAB_STRIP.md "Never from above the open side panel"; the user's request of 2026-11-28):
+        // the window host must not bring the row out from the top edge above this panel's column, and every change of that
+        // column — an expand or a collapse, a dock flip, a width drag, a window resize — passes through here, so the page
+        // re-tells it now. The column widths written above are what it measures (_TabRowNoRevealEnds), not yet laid out;
+        // change-gated (a pass that moved nothing raises nothing) and free while auto-hide is off. noexcept.
+        _ApplyTabRowAutoHide();
     }
 
     // The collapsed card's leather (SIDE_PANEL.md §2q): TerminalPage.h has the contract.

@@ -179,6 +179,7 @@ row starts to leave and come back the moment it has landed.
 - A window that cannot show its title bar (minimized, focus mode, full screen without tabs) forgets everything: the row is
   hidden at once and nothing stays pending. Full screen WITH tabs (`showTabsFullscreen`) auto-hides against the screen's
   top edge.
+- **Never from above the open side panel** (below): the top edge over the expanded side panel's column brings nothing.
 
 **The motion:** a 0.15 s composition slide of the bar's `Translation` (`UIElement::StartAnimation`, eased out coming, in
 going), placed at once while Windows' "Animation effects" are off (`SPI_GETCLIENTAREAANIMATION`). It is one-shot: XAML
@@ -186,7 +187,8 @@ follows the Translation for hit testing during those 0.15 s only — not the amb
 off XAML elements. A slide reversed midway leaves from where it got to; at its end (a one-shot `WM_TIMER`) the static
 Translation is pinned, which ends the animation for good.
 
-**The window host's half** (`NonClientIslandWindow`: `SetTitlebarAutoHide(enabled, hold)`, `PeekTitlebar(ms, instant)`):
+**The window host's half** (`NonClientIslandWindow`: `SetTitlebarAutoHide(enabled, hold, noRevealLeftDip,
+noRevealRightDip)`, `PeekTitlebar(ms, instant)`; the two ends: *Never from above the open side panel* below):
 
 - **When it looks:** every 100 ms (`kTabRowWatchMs`, a `WM_TIMER`) while the row is out and not held — the pointer can
   leave through the drag bar window (an HWND) without any XAML event — and exactly at the end of a rest, a hide delay or a
@@ -197,7 +199,8 @@ Translation is pinned, which ends the animation for good.
 - **What it reads:** `GetCursorPos` + `WindowFromPoint` (another window covering ours never counts; a windowed popup
   ours owns does), the client area's top and width, the island's rectangle, `GetAsyncKeyState` for the buttons, where the
   held button went down (a XAML press: the row or the content), the focus (`FocusManager::GetFocusedElement`) walked up to
-  the bar or to an open popup's child, and each open popup's rectangle (`GetOpenPopupsForXamlRoot`).
+  the bar or to an open popup's child, each open popup's rectangle (`GetOpenPopupsForXamlRoot`), and the page's no-reveal
+  ends (the open side panel's column, which the edge band leaves out).
 - **What follows the row:** the drag bar window (the caption buttons, the window drag, the top resize band, Snap Layouts)
   is hidden while the row is away and comes back at the slide's end; `_OnNcHitTest` stops calling the band under an away
   row a caption; `GetTotalNonClientExclusiveSize` stops counting the bar's height (window sizing, snap to grid).
@@ -207,12 +210,14 @@ Translation is pinned, which ends the animation for good.
 - A hidden row re-parks at its new height when its height changes (a DPI change, the cog's tab height); every away
   position comes from one helper, `_AutoHideAwayY` (-(height + `kTabRowAwayExtraDip`)).
 - **Logs** (hooks.log, through the EXE-safe `Startup::Note`): `[tabrow] auto-hide on` / `off`, `held out` / `hold
-  released`, `reveal (<why>)`, `hide`, and every caught failure as `[tabrow] <context> threw (0x…)`.
+  released`, `reveal (<why>)`, `hide`, the no-reveal ends' lines (below), and every caught failure as `[tabrow] <context>
+  threw (0x…)`.
 
 **The page's half** (`TerminalPage.AgentTabRow.cpp`): `_ApplyTabRowAutoHide` decides on (the setting AND tabs in the
-title bar) and held (on AND the Agent Manager page on screen) and raises `TabRowAutoHideChanged` → `TerminalWindow` →
-AppHost → `SetTitlebarAutoHide`; `_PeekTabRow` raises `TabRowPeekRequested` → `PeekTitlebar`. Applied at engine init,
-by the setting's writer, by the cross-window broadcast, and by `_ShowManagerPage` / `_HideManagerPage`. Peeks: `nextTab`,
+title bar), held (on AND the Agent Manager page on screen) and the no-reveal ends (the open side panel, below) and raises
+`TabRowAutoHideChanged` → `TerminalWindow` → AppHost → `SetTitlebarAutoHide`; `_PeekTabRow` raises `TabRowPeekRequested`
+→ `PeekTitlebar`. Applied at engine init, by the setting's writer, by the cross-window broadcast, by `_ShowManagerPage` /
+`_HideManagerPage`, and wherever the side panel's column or its cover changes (below). Peeks: `nextTab`,
 `prevTab` and `switchToTab` (Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Alt+1…9: `kTabRowPeekMs`, 1.5 s, sliding); the launcher opened
 from the strip (`_LauncherOpenFromTabStrip`: `kTabRowLauncherPeekMs`, placed at once, so `+` is where the card's anchor
 measures it — Ctrl+Shift+T on a hidden row; the card's own keyboard then holds the row while it is open).
@@ -268,6 +273,54 @@ with animation effects off; the row staying under the `▾` menu, a tab's menu, 
 selection pulled to the top row; Ctrl+Tab's peek; the Agent Manager page's hold; the caption buttons, Snap Layouts, the
 window drag and the top resize band on an out row, and none of them on an away one; the cog's switch and the menu item in
 step across two windows; the terminal's size unchanged by every reveal.
+
+### Never from above the open side panel
+
+Built 2026-11-28, NOT BUILT yet (the next build must PURGE: `TerminalPage.idl`, `TerminalWindow.idl` and `TerminalPage.h`'s
+data members changed). The user's request: "When sidemenu is open but top bar is auto-collapsed, dont let top bar open if
+its above side menu". The side panel's header (`+`, the funnel, Sum, Closed, `⋯`) sits right under the window's top edge,
+so a pointer heading for it — or overshooting to the top on the way — rested in the 4-DIP band and the row slid down over
+the very buttons it was going for.
+
+- **What changed:** while the side panel is EXPANDED and on screen, the top edge above its column and its 3-DIP splitter
+  never brings the row out: neither a rest (mouse, pen) nor a finger's tap in the top 16 DIPs. A rest that started above
+  the terminal and slides over the panel's part is cancelled, like a rest that left the edge. The rest of the edge works
+  as before.
+- **What did not:** everything else that brings the row (a rest above the terminal, Ctrl+Tab's peek, the keyboard, the
+  Agent Manager page's hold), and the STAY rule: once out, the row stays while the pointer is anywhere in it, above the
+  panel included. Home, `‹ ›` and the first tabs lie there when the panel is docked left, the caption buttons when it is
+  docked right. ⚠ So with a right-docked panel, a maximized window's top-right corner no longer reveals the row: come down
+  at the top above the terminal, then move along the row to ✕.
+- **When it does not apply:** the panel collapsed (its leather card takes no column), not built, or covered by the
+  Sessions page (a full-window page over the whole content: the whole edge reveals while it shows). Agentmaster's settings
+  over a tab dim the panel but leave it in place, so the rule holds then.
+- **The page's half** (`TerminalPage.AgentTabRow.cpp`): `_TabRowNoRevealEnds` measures the edge's NO-REVEAL ENDS — the
+  panel's column plus the splitter column in DIPs, at the window edge it is docked to, read from `ContentArea`'s column
+  definitions (which `_SidePanelApplyLayout` writes in pixels before the layout pass that applies them). `_ApplyTabRowAutoHide`
+  sends them with the setting and the hold (`TabRowAutoHideChanged` → `TerminalWindow::TabRowNoRevealLeftDip` /
+  `TabRowNoRevealRightDip` → AppHost → `SetTitlebarAutoHide(enabled, hold, noRevealLeftDip, noRevealRightDip)`), measured
+  only while auto-hide is on, and raised only when an end moved by half a DIP or more. It is re-applied at the end of every
+  `_SidePanelApplyLayout` (an expand or a collapse, a dock flip, a width drag, a window resize), by the Sessions page's show
+  and hide, and by the page overlays' dismiss (a tab switch) and restore (back on the Manager page).
+- **The window host's half** (`NonClientIslandWindow`): the look narrows its edge band to `TabRowRevealSpan` (the client
+  width minus the ends, in whole screen pixels; the stay band keeps the whole width). A pointer move near the top tests the
+  ends in DIPs first (`TabRowInNoRevealEnd`, `kTabRowNoRevealSlackDip` = 1 DIP inside an end), so a move along the top of the
+  panel costs one coordinate read and no look, and the slack keeps the DIP test from ever skipping a look the pixel rule
+  would reveal on (the harness sweeps every common scale for it). A finger's tap uses the exact DIP test. The frame border
+  row's moves look as before; the look itself applies the ends.
+- **Logs:** `[tabrow] the top edge never reveals the row over the left 323 DIPs (the open side panel)` when WHICH ends are
+  quiet changes (the panel opened, closed or moved to the other edge; added to `auto-hide on` when it turns on with a panel
+  open), and `[tabrow] the whole top edge reveals the row` when they go. A width change alone logs nothing: a window resize
+  moves it.
+- **Tests:** `TestTabRowAutoHide`'s no-reveal block (the span at every dock, scale and broken input, the DIP test, a
+  1.4-million-point sweep proving the move filter never skips a revealing look, which fails 72 times without the slack) and a
+  visit beside a left-docked panel (no rest above the panel, a reveal above the terminal, staying over the panel's part,
+  a rest slid into the panel cancelled, a finger's tap on the header). E2E: flows TAB-13 E9 (spec only).
+- **Owed after a build (PURGED):** with the panel docked left and then right, a rest at the top above it brings nothing
+  while a rest above the terminal brings the row, which then stays while the pointer moves along it over the panel; the
+  boundary at the splitter at 100 % and 150 %; a finger's tap on the panel's header; a collapse, an expand and a dock flip
+  moving the quiet part at once (their `[tabrow]` lines); the Sessions page lifting it; a window resize keeping it on the
+  panel's new width.
 
 ## The header
 

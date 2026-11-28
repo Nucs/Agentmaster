@@ -6,10 +6,13 @@
 // behavior with no line left behind - rest 0.15 s in the top 4 pixels and the row slides out over the terminal, 0.6 s after
 // the pointer leaves it slides away - plus a 1.5 s peek on a keyboard tab switch and the row staying out on the Agent
 // Manager page). Pinned here: the screen bands (the edge band, the finger's band, the stay band, DIPs to pixels at every
-// scale and for every broken input), the rule's named cases (a rest, a crossing, a drag from the terminal and a drag from
-// elsewhere, a tab drag, the hold, the peeks, the keyboard, the popups, a window that cannot show the row, a finger's taps,
-// clocks that run backwards), an exhaustive sweep of every input combination over a grid of states against a second
-// statement of the rule plus its invariants, and one user's whole visit, event by event. Shared CHECK/decls: m5_tests.h.
+// scale and for every broken input), the top edge's NO-REVEAL ENDS (the user's request of 2026-11-28, "dont let top bar open
+// if its above side menu": the open side panel's column takes its part off the edge band, in pixels and in DIPs, and the
+// cheap DIP filter never skips a look the pixel rule would reveal on), the rule's named cases (a rest, a crossing, a drag
+// from the terminal and a drag from elsewhere, a tab drag, the hold, the peeks, the keyboard, the popups, a window that
+// cannot show the row, a finger's taps, clocks that run backwards), an exhaustive sweep of every input combination over a
+// grid of states against a second statement of the rule plus its invariants, and two users' whole visits, event by event
+// (the second beside an open side panel). Shared CHECK/decls: m5_tests.h.
 
 #include "m5_tests.h"
 
@@ -164,6 +167,113 @@ void TestTabRowAutoHide()
         // Negative screen coordinates (a monitor left of or above the primary) work like any other.
         CHECK(TabRowBandContains(TabRowEdgeBand(-1920, -1080, 0, 1.0), -1, -1077) && !TabRowBandContains(TabRowEdgeBand(-1920, -1080, 0, 1.0), 0, -1080),
               "band: a monitor at negative coordinates");
+    }
+
+    // --- the top edge's no-reveal ends: never from above the open side panel (2026-11-28) ------------------------------
+    {
+        static_assert(kTabRowNoRevealSlackDip >= 1.0 && kTabRowNoRevealSlackDip <= 2.0, "the move filter keeps one DIP or so inside an end");
+        // A restored window spanning x 100..1100 at 100%, its side panel docked LEFT: 300 DIPs of column + the 3-DIP splitter.
+        const auto span = TabRowRevealSpan(100, 1100, 1.0, 303.0, 0.0);
+        CHECK((span == TabRowScreenSpan{ 403, 1100 }), "no-reveal: a left-docked panel's 303 DIPs leave x 403..1100 to reveal from");
+        const auto edge = TabRowEdgeBand(span.left, 50, span.right, 1.0);
+        CHECK(!TabRowBandContains(edge, 100, 50) && !TabRowBandContains(edge, 250, 52) && !TabRowBandContains(edge, 402, 53),
+              "no-reveal: the top edge above the panel and its splitter reveals nothing (its first column to its last)");
+        CHECK(TabRowBandContains(edge, 403, 50) && TabRowBandContains(edge, 1099, 53), "no-reveal: the top edge above the terminal still reveals, up to the window's right");
+        CHECK(!TabRowBandContains(edge, 700, 54), "no-reveal: the band keeps its height (4 rows at 100%)");
+        // The stay band is NOT narrowed: a row that is out stays over the panel's part too (Home, the first tabs).
+        CHECK(TabRowBandContains(TabRowStayBand(100, 50, 1100, 90, 1.0), 150, 60), "no-reveal: the stay band still spans the panel's part");
+        // Docked RIGHT at 150%: 200 DIPs are 300 pixels at the right end; a monitor at negative coordinates.
+        CHECK((TabRowRevealSpan(0, 3000, 1.5, 0.0, 200.0) == TabRowScreenSpan{ 0, 2700 }), "no-reveal: a right-docked panel at 150% takes 300 pixels off the right");
+        CHECK((TabRowRevealSpan(-2560, 0, 1.25, 0.0, 195.0) == TabRowScreenSpan{ -2560, -244 }), "no-reveal: a right-docked panel on a monitor at negative coordinates (195 DIPs = 244 px at 125%)");
+        CHECK((TabRowRevealSpan(-2560, 0, 1.25, 195.0, 0.0) == TabRowScreenSpan{ -2316, 0 }), "no-reveal: a left-docked panel on a monitor at negative coordinates");
+        // No panel (collapsed, closed, under the Sessions page): the whole width.
+        CHECK((TabRowRevealSpan(100, 1100, 1.0, 0.0, 0.0) == TabRowScreenSpan{ 100, 1100 }), "no-reveal: no end, the whole top edge reveals");
+        CHECK((TabRowRevealSpan(100, 1100, 2.0, 0.0, 0.0) == TabRowScreenSpan{ 100, 1100 }), "no-reveal: no end at 200% either");
+        // Both ends at once (the host takes any pair; the page sends one).
+        CHECK((TabRowRevealSpan(0, 1000, 1.0, 100.0, 200.0) == TabRowScreenSpan{ 100, 800 }), "no-reveal: two ends take both sides off");
+        // Rounding: an end is rounded to whole pixels like every band (half up).
+        CHECK((TabRowRevealSpan(0, 1000, 1.25, 194.0, 0.0) == TabRowScreenSpan{ 243, 1000 }), "no-reveal: 194 DIPs at 125% are 242.5 -> 243 pixels");
+        // Broken inputs: a negative, zero or NaN end is no end; a NaN or zero scale counts as 100%.
+        {
+            const double nan = std::nan("");
+            CHECK((TabRowRevealSpan(100, 1100, 1.0, -5.0, nan) == TabRowScreenSpan{ 100, 1100 }), "no-reveal: a negative or NaN end is no end");
+            CHECK((TabRowRevealSpan(100, 1100, nan, 300.0, 0.0) == TabRowScreenSpan{ 400, 1100 }), "no-reveal: a NaN scale counts as 100%");
+            CHECK((TabRowRevealSpan(100, 1100, 0.0, 0.0, 300.0) == TabRowScreenSpan{ 100, 800 }), "no-reveal: a zero scale counts as 100%");
+        }
+        // Ends wider than the window (a window narrower than its panel): EMPTY, never inverted, and an empty band holds nothing.
+        const auto all = TabRowRevealSpan(100, 1100, 1.0, 800.0, 800.0);
+        CHECK(all.left == all.right && all.left >= 100 && all.right <= 1100, "no-reveal: ends wider than the window together leave an empty span, never an inverted one");
+        CHECK(!TabRowBandContains(TabRowEdgeBand(all.left, 50, all.right, 1.0), 600, 50) && !TabRowBandContains(TabRowEdgeBand(all.left, 50, all.right, 1.0), all.left, 50),
+              "no-reveal: ...and no point of the edge reveals then");
+        CHECK((TabRowRevealSpan(100, 1100, 1.0, 5000.0, 0.0) == TabRowScreenSpan{ 1100, 1100 }), "no-reveal: one end wider than the window empties the span at the far side");
+        CHECK((TabRowRevealSpan(100, 1100, 1.0, 1e12, 1e12) == TabRowScreenSpan{ 1100, 1100 }), "no-reveal: absurd ends saturate, never overflow");
+        // A client area that is empty or inverted (not laid out, a bad rectangle): an empty span at its left.
+        CHECK((TabRowRevealSpan(500, 400, 1.0, 0.0, 0.0) == TabRowScreenSpan{ 500, 500 }) && (TabRowRevealSpan(500, 500, 1.0, 10.0, 0.0) == TabRowScreenSpan{ 500, 500 }),
+              "no-reveal: an inverted or empty client area gives an empty span");
+
+        // The DIP test (the island's own coordinates: the move filter and a finger's tap).
+        CHECK(TabRowInNoRevealEnd(0.0, 1000.0, 303.0, 0.0) && TabRowInNoRevealEnd(302.99, 1000.0, 303.0, 0.0) && !TabRowInNoRevealEnd(303.0, 1000.0, 303.0, 0.0),
+              "dip test: the left end holds 0 up to (not including) its width");
+        CHECK(TabRowInNoRevealEnd(800.0, 1000.0, 0.0, 200.0) && TabRowInNoRevealEnd(999.9, 1000.0, 0.0, 200.0) && !TabRowInNoRevealEnd(799.9, 1000.0, 0.0, 200.0),
+              "dip test: the right end holds its width from the right edge on");
+        CHECK(!TabRowInNoRevealEnd(500.0, 1000.0, 303.0, 0.0) && !TabRowInNoRevealEnd(500.0, 1000.0, 0.0, 200.0) && !TabRowInNoRevealEnd(10.0, 1000.0, 0.0, 0.0),
+              "dip test: the terminal's part, and no end at all, are in no end");
+        CHECK(!TabRowInNoRevealEnd(302.5, 1000.0, 303.0, 0.0, kTabRowNoRevealSlackDip) && TabRowInNoRevealEnd(301.9, 1000.0, 303.0, 0.0, kTabRowNoRevealSlackDip),
+              "dip test: with the slack, the left end's last DIP still takes a look");
+        CHECK(!TabRowInNoRevealEnd(800.5, 1000.0, 0.0, 200.0, kTabRowNoRevealSlackDip) && TabRowInNoRevealEnd(801.0, 1000.0, 0.0, 200.0, kTabRowNoRevealSlackDip),
+              "dip test: with the slack, the right end's first DIP still takes a look");
+        {
+            const double nan = std::nan("");
+            CHECK(!TabRowInNoRevealEnd(nan, 1000.0, 303.0, 200.0) && !TabRowInNoRevealEnd(900.0, nan, 0.0, 200.0) && !TabRowInNoRevealEnd(10.0, 1000.0, nan, nan),
+                  "dip test: a NaN point, width or end is in no end (the edge decides as without ends)");
+            CHECK(TabRowInNoRevealEnd(10.0, 1000.0, 303.0, 0.0, nan) && TabRowInNoRevealEnd(10.0, 1000.0, 303.0, 0.0, -4.0),
+                  "dip test: a NaN or negative inset counts as 0");
+            CHECK(!TabRowInNoRevealEnd(-1.0, 1000.0, -5.0, 0.0), "dip test: a negative end is no end");
+        }
+
+        // THE SLACK'S PROMISE: the move filter (the DIP test with kTabRowNoRevealSlackDip) never calls a point quiet whose
+        // pixel the look's own rule (TabRowRevealSpan) reveals on — at every common scale, window width and end, for any
+        // position inside the pixel (a precise pointer reports fractions). And it is useful: most of an end is skipped.
+        int sweepPoints = 0;
+        int skippedReveals = 0;
+        int skippedQuiet = 0;
+        int quietPixels = 0;
+        bool wholeWidthWithoutEnds = true;
+        const double scales[] = { 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5 };
+        const int32_t widthsPx[] = { 800, 1921, 2560 };
+        const double ends[][2] = { { 195.0, 0.0 }, { 303.4, 0.0 }, { 0.0, 195.0 }, { 0.0, 377.7 }, { 0.0, 0.0 }, { 251.25, 99.5 } };
+        const double fractions[] = { 0.0, 0.25, 0.5, 0.75, 0.999 };
+        for (const double s : scales)
+        {
+            for (const int32_t widthPx : widthsPx)
+            {
+                const int32_t clientLeft = 137; // any screen offset: the island's DIP 0 is the client's left
+                const auto reveal = TabRowRevealSpan(clientLeft, clientLeft + widthPx, s, 0.0, 0.0);
+                for (const auto& end : ends)
+                {
+                    const auto revealSpan = TabRowRevealSpan(clientLeft, clientLeft + widthPx, s, end[0], end[1]);
+                    for (int32_t p = 0; p < widthPx; ++p)
+                    {
+                        const bool pixelReveals = clientLeft + p >= revealSpan.left && clientLeft + p < revealSpan.right;
+                        quietPixels += (!pixelReveals && (end[0] > 0.0 || end[1] > 0.0)) ? 1 : 0;
+                        for (const double f : fractions)
+                        {
+                            ++sweepPoints;
+                            const double xDip = (static_cast<double>(p) + f) / s;
+                            const bool filterQuiet = TabRowInNoRevealEnd(xDip, static_cast<double>(widthPx) / s, end[0], end[1], kTabRowNoRevealSlackDip);
+                            skippedReveals += (filterQuiet && pixelReveals) ? 1 : 0;
+                            skippedQuiet += (filterQuiet && !pixelReveals) ? 1 : 0;
+                        }
+                    }
+                }
+                wholeWidthWithoutEnds = wholeWidthWithoutEnds && (reveal == TabRowScreenSpan{ clientLeft, clientLeft + widthPx });
+            }
+        }
+        std::wprintf(L"  no-reveal sweep: %d points, %d skipped looks that would have revealed, %d of %d quiet pixel-points skipped\n",
+                     sweepPoints, skippedReveals, skippedQuiet, quietPixels * 5);
+        CHECK(wholeWidthWithoutEnds, "no-reveal sweep: without an end every scale and width keeps the whole width");
+        CHECK(skippedReveals == 0, "no-reveal sweep: the move filter never skips a look the pixel rule would reveal on, at any scale, width or end");
+        CHECK(skippedQuiet * 10 > quietPixels * 5 * 9, "no-reveal sweep: ...and it still skips over 90% of the ends' points (a move along the panel's top costs no look)");
     }
 
     // --- a rest at the edge, and a crossing -----------------------------------------------------------------------------
@@ -550,5 +660,69 @@ void TestTabRowAutoHide()
         CHECK(step.reveal && step.wakeAtMs == 21500, "visit: Ctrl+Tab peeks");
         step = NextTabRowAutoHide(step.state, Quiet(21500));
         CHECK(step.hide, "visit: ...and the peek ends at 21500");
+    }
+
+    // --- a second visit, beside an OPEN SIDE PANEL (the user's request of 2026-11-28) ----------------------------------
+    {
+        // A maximized 1920-pixel window at 125%, its side panel docked LEFT: 320 DIPs of column + the 3-DIP splitter, 404
+        // pixels (323 x 1.25 = 403.75, rounded). The row is 40 DIPs tall when out. Every look composes the bands exactly as
+        // the window host's _AutoHideSample does: the edge band over TabRowRevealSpan's width, the stay band over the whole.
+        constexpr int32_t kLeft = 0;
+        constexpr int32_t kTop = 0;
+        constexpr int32_t kRight = 1920;
+        constexpr double kScale = 1.25;
+        constexpr double kPanelDip = 323.0;
+        const int32_t rowBottom = kTop + TabRowDipToPixels(40.0, kScale, 0);
+        const auto look = [&](uint64_t nowMs, int32_t x, int32_t y) {
+            auto in = Quiet(nowMs);
+            const auto reveal = TabRowRevealSpan(kLeft, kRight, kScale, kPanelDip, 0.0);
+            in.atEdge = TabRowBandContains(TabRowEdgeBand(reveal.left, kTop, reveal.right, kScale), x, y);
+            in.inRow = TabRowBandContains(TabRowStayBand(kLeft, kTop, kRight, rowBottom, kScale), x, y);
+            return in;
+        };
+        CHECK((TabRowRevealSpan(kLeft, kRight, kScale, kPanelDip, 0.0) == TabRowScreenSpan{ 404, 1920 }), "panel visit: the edge reveals from pixel 404 on");
+        TabRowAutoHideState s{};
+        // The pointer goes up to the screen's top above the panel's header (heading for its ⋯ at the window's left) and stays.
+        auto step = NextTabRowAutoHide(s, look(1000, 40, 0));
+        CHECK(!step.reveal && step.state.edgeSinceMs == 0 && step.wakeAtMs == 0, "panel visit: at the top above the panel no rest starts, nothing pending");
+        step = NextTabRowAutoHide(step.state, look(5000, 40, 0));
+        CHECK(!step.reveal && !step.state.shown, "panel visit: four seconds there and the row is still away (the header stays usable)");
+        // Along the top to the terminal's part: the rest starts there, and the row comes out 0.15 s later.
+        step = NextTabRowAutoHide(step.state, look(6000, 900, 0));
+        CHECK(!step.reveal && step.state.edgeSinceMs == 6000 && step.wakeAtMs == 6150, "panel visit: above the terminal the rest starts");
+        step = NextTabRowAutoHide(step.state, look(6150, 900, 0));
+        CHECK(step.reveal && step.state.shown, "panel visit: ...and the row comes out above the terminal");
+        // Out, the row stays while the pointer is anywhere in it, above the panel included (Home sits at the left).
+        step = NextTabRowAutoHide(step.state, look(6400, 30, 20));
+        CHECK(step.state.shown && step.state.awaySinceMs == 0, "panel visit: moving left along the row over the panel keeps it out (Home is there)");
+        step = NextTabRowAutoHide(step.state, look(6500, 30, 0));
+        CHECK(step.state.shown && step.state.awaySinceMs == 0, "panel visit: even the top edge above the panel keeps an OUT row (it is in the row)");
+        // Down into the panel's cards: the hide clock, then away.
+        step = NextTabRowAutoHide(step.state, look(7000, 200, 300));
+        CHECK(step.state.shown && step.state.awaySinceMs == 7000 && step.wakeAtMs == 7600, "panel visit: down into the panel starts the hide clock");
+        step = NextTabRowAutoHide(step.state, look(7600, 200, 300));
+        CHECK(step.hide && !step.state.shown, "panel visit: ...and the row goes 0.6 s later");
+        // A rest that starts above the terminal and slides into the panel's part before its end is cancelled, never fired.
+        step = NextTabRowAutoHide(step.state, look(9000, 410, 1));
+        CHECK(step.state.edgeSinceMs == 9000, "panel visit: a rest starts at the terminal's first revealing pixel");
+        step = NextTabRowAutoHide(step.state, look(9150, 403, 1)); // the rest's wake finds it one pixel into the panel's part
+        CHECK(!step.reveal && step.state.edgeSinceMs == 0 && step.wakeAtMs == 0, "panel visit: the rest's wake over the panel's part cancels it");
+        // A finger's tap on the panel's header at the top (island DIPs, the host's exact test) brings nothing; above the
+        // terminal it does.
+        const bool tapOnHeader = 10.0 < kTabRowTouchEdgeDip && !TabRowInNoRevealEnd(150.0, 1920.0 / kScale, kPanelDip, 0.0);
+        step = TabRowAutoHideFingerPress(step.state, 10000, tapOnHeader, false);
+        CHECK(!tapOnHeader && !step.reveal && !step.state.shown, "panel visit: a finger's tap on the panel's header at the top leaves the row away");
+        const bool tapAboveTerminal = 10.0 < kTabRowTouchEdgeDip && !TabRowInNoRevealEnd(900.0, 1920.0 / kScale, kPanelDip, 0.0);
+        step = TabRowAutoHideFingerPress(step.state, 11000, tapAboveTerminal, false);
+        CHECK(tapAboveTerminal && step.reveal && step.state.touchShown, "panel visit: a finger's tap at the top above the terminal still brings it out");
+        // The panel collapses (the page sends no end): the whole edge reveals again, at the far left too.
+        TabRowAutoHideState c{};
+        auto whole = Quiet(20000);
+        whole.atEdge = TabRowBandContains(TabRowEdgeBand(kLeft, kTop, kRight, kScale), 40, 0);
+        whole.inRow = true;
+        step = NextTabRowAutoHide(c, whole);
+        whole.nowMs = 20150;
+        step = NextTabRowAutoHide(step.state, whole);
+        CHECK(whole.atEdge && step.reveal, "panel visit: with the panel collapsed, resting at the far left brings the row as before");
     }
 }

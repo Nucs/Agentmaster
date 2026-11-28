@@ -17,10 +17,21 @@
 // NonClientIslandWindow (the window host, WindowsTerminal.exe) owns the title bar and applies this rule; the page
 // (TerminalApp) only says whether the setting is on, whether the row must stay out (the Agent Manager page), and when to peek.
 //
+// The user's request of 2026-11-28: "When sidemenu is open but top bar is auto-collapsed, dont let top bar open if its above
+// side menu". The side panel's header (+, the funnel, Sum, Closed, ⋯) sits at the top of its column, right under the window's
+// top edge, so a pointer heading for it could rest in the edge band and bring the row down over the very buttons it was
+// going for. While the panel is open the page therefore names the ENDS of the top edge that must not reveal the row — the
+// panel's column and its splitter, at the window edge the panel is docked to — and the edge band shrinks by them
+// (TabRowRevealSpan). Only the reveal changes: a row that came out (over the terminal's part of the edge, a peek, the
+// keyboard) stays while the pointer is anywhere in it, above the panel included — Home and the first tabs sit there when the
+// panel is docked left, the caption buttons when it is docked right.
+//
 // This header is the rule alone — pure functions over plain numbers, pinned by the m5 harness (TestTabRowAutoHide,
 // tests_tabrow.cpp):
 //   - TabRowEdgeBand / TabRowStayBand / TabRowTouchEdgeBand / TabRowBandContains: where the pointer has to be, in screen
 //     pixels, for "at the top edge", "in the row" and "a finger's tap at the top".
+//   - TabRowRevealSpan / TabRowInNoRevealEnd: the part of the width whose top edge reveals the row, once the page's no-reveal
+//     ends (the open side panel) are taken off — in screen pixels for the look, in DIPs for the island's pointer events.
 //   - NextTabRowAutoHide: the row's next state for one look at the inputs (a pointer event, the watch's tick, a setting).
 //   - TabRowAutoHidePeek: a peek (a keyboard tab switch, the launcher opened by its keys).
 //   - TabRowAutoHideFingerPress / TabRowAutoHideMouseMoved: a finger cannot hover, so a tap stands in for the approach.
@@ -28,7 +39,9 @@
 // The rule in words:
 //   - HIDDEN, the row comes out when the pointer RESTS at the window's top edge — the top kTabRowEdgeDip of the window, its
 //     one-pixel frame border included — for kTabRowRevealDelayMs, with no button held from a press in the terminal. A pointer
-//     that only crosses the edge (leaving the window upward) never brings it: the rest is what tells the two apart.
+//     that only crosses the edge (leaving the window upward) never brings it: the rest is what tells the two apart. The edge
+//     counts only outside the page's no-reveal ends (the open side panel's column): resting there, or a finger's tap there,
+//     brings nothing, and a rest that wanders into an end is cancelled like a rest that left the edge.
 //   - A drag that started in the terminal (a text selection pulled to the top row) never brings it out, and it stays away
 //     until the pointer has left the edge band and come back — the side panel strip's rule (SidePanelStripReveal.h). A drag
 //     that started elsewhere (a folder dragged from Explorer onto +) brings it out like a plain approach.
@@ -93,6 +106,13 @@ namespace Agentmaster
     // event reaching the window (the drag bar and the caption buttons are a separate input window, and a pointer that leaves
     // the window sends nothing more), so a shown row is watched; a hidden one is driven by events and the reveal's one-shot.
     inline constexpr uint64_t kTabRowWatchMs = 100;
+
+    // How far INSIDE a no-reveal end (the open side panel's column) an island pointer event must be before the window host
+    // skips the look it would take for a move near the top, in DIPs. The look itself judges in whole screen pixels
+    // (TabRowRevealSpan rounds each end to pixels), the event comes in DIPs; one DIP of slack is more than the rounding can
+    // move the boundary at any scale of 0.5 or more, so the cheap DIP test never skips a look the pixel rule would reveal on
+    // (pinned by the harness's sweep). Tradeoff: a move in the end's last DIP still costs a look, which then finds nothing.
+    inline constexpr double kTabRowNoRevealSlackDip = 1.0;
 
     // A rectangle of screen pixels, half-open like pixels: left <= x < right and top <= y < bottom are inside.
     struct TabRowScreenBand
@@ -175,6 +195,74 @@ namespace Agentmaster
         return x >= band.left && x < band.right && y >= band.top && y < band.bottom;
     }
 
+    // A horizontal run of screen pixels, half-open like pixels: left <= x < right is inside; empty when left == right.
+    struct TabRowScreenSpan
+    {
+        int32_t left{ 0 };
+        int32_t right{ 0 };
+
+        constexpr bool operator==(const TabRowScreenSpan&) const noexcept = default;
+    };
+
+    // The part of the client width whose top edge REVEALS the row: the whole width minus the page's no-reveal ends — the open
+    // side panel's column and its splitter, measured from the window edge it is docked to (the user's request of 2026-11-28,
+    // the file header). Feed the result to TabRowEdgeBand in place of the client's left and right; the stay band keeps the
+    // whole width (a row that is out stays over the panel too).
+    //   clientLeft, clientRight - the client area's left and right edges in screen pixels (right is exclusive). The island
+    //                             spans the whole client width, so its DIP 0 is clientLeft.
+    //   scale                   - pixels per DIP (see TabRowDipToPixels).
+    //   noRevealLeftDip         - how many DIPs from the left edge the top edge stays quiet (a panel docked left); 0 = none.
+    //   noRevealRightDip        - the same from the right edge (a panel docked right); 0 = none.
+    //                             Each is rounded to whole pixels like every band here; a negative or NaN value counts as 0.
+    //   returns                 - the span, never inverted: ends wider than the client together leave an EMPTY span (no
+    //                             pointer reveals the row from the edge then — a window narrower than its side panel; peeks,
+    //                             the keyboard and the hold still bring it), and an inverted client area yields an empty span
+    //                             at clientLeft.
+    //   throws                  - nothing.
+    [[nodiscard]] constexpr TabRowScreenSpan TabRowRevealSpan(int32_t clientLeft, int32_t clientRight, double scale, double noRevealLeftDip, double noRevealRightDip) noexcept
+    {
+        if (clientRight <= clientLeft)
+        {
+            return { clientLeft, clientLeft }; // no width to reveal from (a window not laid out yet, a bad rectangle)
+        }
+        const int32_t width = clientRight - clientLeft;
+        // TabRowDipToPixels neutralizes NaN and negatives (0) and saturates absurd lengths, so the sums below stay in range.
+        int32_t leftPx = TabRowDipToPixels(noRevealLeftDip, scale, 0);
+        int32_t rightPx = TabRowDipToPixels(noRevealRightDip, scale, 0);
+        if (leftPx > width)
+        {
+            leftPx = width;
+        }
+        if (rightPx > width - leftPx)
+        {
+            rightPx = width - leftPx; // the two ends meet: nothing in between reveals, and the span is empty, not inverted
+        }
+        return { clientLeft + leftPx, clientRight - rightPx };
+    }
+
+    // Does a point given in the island's DIPs lie in one of the top edge's no-reveal ends? The island's pointer events come
+    // in DIPs (a move near the top, a finger's tap); the look's own test is TabRowRevealSpan's, in pixels.
+    //   xDip             - the point, DIPs from the island's left edge (the client area's left: TabRowRevealSpan).
+    //   widthDip         - the island's width, DIPs.
+    //   noRevealLeftDip  - the left end, DIPs (see TabRowRevealSpan); 0, a negative or NaN value = none.
+    //   noRevealRightDip - the right end, DIPs; 0, a negative or NaN value = none.
+    //   insetDip         - how far INSIDE an end the point must lie to count: 0 for an exact answer (a finger's tap, whose
+    //                      answer is final), kTabRowNoRevealSlackDip for a test that only decides whether to take a look —
+    //                      it then never calls a point quiet that the look's pixel rule would reveal on. A negative or NaN
+    //                      inset counts as 0.
+    //   returns          - true when the point is in an end (left of the left end's edge, or at or right of the right end's
+    //                      edge, by `insetDip` or more). A NaN point or width is in no end (the edge then decides as before).
+    //   throws           - nothing.
+    [[nodiscard]] constexpr bool TabRowInNoRevealEnd(double xDip, double widthDip, double noRevealLeftDip, double noRevealRightDip, double insetDip = 0.0) noexcept
+    {
+        // Every comparison is written so that a NaN operand fails it (a comparison with NaN is false): a NaN end is no end, and
+        // a NaN point or width lies in none.
+        const double inset = (insetDip > 0.0) ? insetDip : 0.0;
+        const bool inLeft = noRevealLeftDip > 0.0 && xDip < noRevealLeftDip - inset;
+        const bool inRight = noRevealRightDip > 0.0 && xDip >= widthDip - noRevealRightDip + inset;
+        return inLeft || inRight;
+    }
+
     // What the rule remembers between two looks. Owned by the window host; value-semantic so every transition is testable.
     struct TabRowAutoHideState
     {
@@ -207,7 +295,8 @@ namespace Agentmaster
         bool usable{ true };
         // The page keeps the row out: the window shows its Agent Manager page (the user's pick, "Stay out on the Manager page").
         bool hold{ false };
-        // The cursor is over THIS window (not over another window covering it) and inside the edge band.
+        // The cursor is over THIS window (not over another window covering it) and inside the edge band — the part of it that
+        // reveals (TabRowRevealSpan: outside the page's no-reveal ends, the open side panel's column).
         bool atEdge{ false };
         // The cursor is over this window and inside the stay band, or over one of this window's open popups.
         bool inRow{ false };
@@ -395,7 +484,8 @@ namespace Agentmaster
     // A finger went down somewhere in the window (a finger cannot hover: its tap stands in for the approach).
     //   now         - the state before the tap.
     //   nowMs       - the moment of the tap (GetTickCount64 ms).
-    //   atTouchEdge - the tap landed in the finger's top band (TabRowTouchEdgeBand).
+    //   atTouchEdge - the tap landed in the finger's top band (TabRowTouchEdgeBand), outside the page's no-reveal ends
+    //                 (TabRowInNoRevealEnd: a tap on the open side panel's header must not bring the row down over it).
     //   onRow       - the tap landed on the shown row or on one of the window's open popups.
     //   returns     - the step: a hidden row tapped at the top comes out and stays until a tap elsewhere (`touchShown`);
     //                 a shown row tapped elsewhere loses the finger's hold and starts its hide clock at this moment (the

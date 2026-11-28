@@ -111,6 +111,12 @@ namespace TerminalApp
         Boolean TabRowAutoHideHold { get; };
         UInt32 TabRowPeekMs { get; };
         Boolean TabRowPeekInstant { get; };
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row", "Never from above the open side panel"): forwarded from
+        // TerminalPage; the AppHost hands them to NonClientIslandWindow::SetTitlebarAutoHide with the two above on every
+        // TabRowAutoHideChanged — how many DIPs from the window's left / right edge the top edge must NOT bring the row out
+        // (the open side panel's column and splitter, docked left or right); 0 = none.
+        Double TabRowNoRevealLeftDip { get; };
+        Double TabRowNoRevealRightDip { get; };
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the AppHost reports NonClientIslandWindow's
         // TitlebarAwayChanged here — true when the auto-hiding row leaves, false once it is fully back — and the page keeps
         // the tabs' tag ribbons (popups that cannot follow the row's slide) closed meanwhile.
@@ -148,7 +154,7 @@ namespace TerminalApp
         event Windows.Foundation.TypedEventHandler<Object, Object> SetTaskbarProgress;
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadCountChanged; // Agentmaster: re-read TaskbarUnreadCount
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadFrameChanged; // Agentmaster: re-read TaskbarUnreadFrameArgb
-        event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold
+        event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold + TabRowNoRevealLeftDip + TabRowNoRevealRightDip
         event Windows.Foundation.TypedEventHandler<Object, Object> TabRowPeekRequested; // Agentmaster: re-read TabRowPeekMs + TabRowPeekInstant
         event Windows.Foundation.TypedEventHandler<Object, Object> IdentifyWindowsRequested;
         event Windows.Foundation.TypedEventHandler<Object, Object> IsQuakeWindowChanged;

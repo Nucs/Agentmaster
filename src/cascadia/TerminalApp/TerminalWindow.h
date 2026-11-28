@@ -129,6 +129,8 @@ namespace winrt::TerminalApp::implementation
         bool TabRowAutoHideHold(); // Agentmaster: the page holds the auto-hidden row out (its Agent Manager page is shown); false before the page exists
         uint32_t TabRowPeekMs(); // Agentmaster: the length of the page's last peek request, ms; 0 before the page exists
         bool TabRowPeekInstant(); // Agentmaster: whether that peek places the row at once (no slide); false before the page exists
+        double TabRowNoRevealLeftDip(); // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): how many DIPs from the window's left edge the top edge must not reveal the auto-hidden row (the open side panel docked left); 0 before the page exists
+        double TabRowNoRevealRightDip(); // Agentmaster: the same from the window's right edge (the open side panel docked right); 0 before the page exists
         void TabRowAwayChanged(bool away); // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hiding row left (true) or is fully back (false) — the page closes / re-places the tabs' tag ribbons; ignored before the page exists
         winrt::Windows::UI::Xaml::Media::Brush TitlebarBrush();
         winrt::Windows::UI::Xaml::Media::Brush FrameBrush();

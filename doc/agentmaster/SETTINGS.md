@@ -260,7 +260,8 @@ Shift+Tab cycle inside the card.
   `tabTitleFontSize`, `tabTitleFontWeight`, `tabMinHeight`: [TAB_STRIP.md](TAB_STRIP.md) *Size*).
 - `autoHideTabRow` (false): **Auto-hide the tab row** — the window's top row (the tabs, Home, `+` and `▾`, the minimize /
   maximize / close buttons) hides like the Windows taskbar and slides out over the terminal when the pointer rests at the
-  window's top edge ([TAB_STRIP.md](TAB_STRIP.md) *Auto-hiding the tab row*). GLOBAL. **Instant-apply**: the switch here
+  window's top edge ([TAB_STRIP.md](TAB_STRIP.md) *Auto-hiding the tab row*) — never above the open side panel (*Never from
+  above the open side panel*). GLOBAL. **Instant-apply**: the switch here
   and the strip's `▾` menu item are the two writers of the one field (`TerminalPage::_SetTabRowAutoHide`: a
   freshest-disk RMW, then a broadcast), so both stay in step and the cog's Save never writes it (both Save preserve blocks
   restore it from disk). Needs Windows Terminal's tabs in the title bar (`showTabsInTitlebar`, its default).

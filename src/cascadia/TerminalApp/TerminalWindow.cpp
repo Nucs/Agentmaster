@@ -1183,6 +1183,21 @@ namespace winrt::TerminalApp::implementation
         return _root ? _root->TabRowPeekInstant() : false;
     }
 
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row", "Never from above the open side panel"): the top edge's no-reveal
+    // ends the AppHost re-reads on TabRowAutoHideChanged — how many DIPs from the window's left / right edge the page's open
+    // side panel takes, where resting at the top must not bring the row out. Before the page exists there is no panel: 0
+    // (the whole edge reveals), and the page raises the event once its panel is laid out.
+    // Returns: the page's value, or 0 without a page. Never throws (member loads on the page).
+    double TerminalWindow::TabRowNoRevealLeftDip()
+    {
+        return _root ? _root->TabRowNoRevealLeftDip() : 0.0;
+    }
+
+    double TerminalWindow::TabRowNoRevealRightDip()
+    {
+        return _root ? _root->TabRowNoRevealRightDip() : 0.0;
+    }
+
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's report that its auto-hiding row left or came
     // fully back, relayed by the AppHost. Ignoring it before the page exists loses nothing: auto-hide is turned on BY the
     // page (TabRowAutoHideChanged, at its first layout), so the row cannot be away before there is a page — and the page

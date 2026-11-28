@@ -139,9 +139,11 @@ void AppHost::_TaskbarUnreadFrameChanged(const winrt::Windows::Foundation::IInsp
     }
 }
 
-// Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page's auto-hide setting or hold changed — re-read both (the
-// event carries none, the SetTaskbarProgress idiom) and hand them to the NonClientIslandWindow, which owns the title bar
-// that floats and hides. Only a window with tabs in the title bar has one: with the system title bar (showTabsInTitlebar
+// Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page's auto-hide setting, its hold or the top edge's no-reveal
+// ends changed — re-read all four (the event carries none, the SetTaskbarProgress idiom) and hand them to the
+// NonClientIslandWindow, which owns the title bar that floats and hides. The ends (TAB_STRIP.md "Never from above the open
+// side panel") are how many DIPs from the window's left / right edge the page's open side panel takes: the top edge there
+// never brings the row out. Only a window with tabs in the title bar has one: with the system title bar (showTabsInTitlebar
 // off, decided at this window's creation) the setting does nothing. UI thread (the page raises it from its dispatcher);
 // SetTitlebarAutoHide makes XAML and Win32 calls on this window only and never calls back into the page.
 // Arguments: both unused.
@@ -150,7 +152,7 @@ void AppHost::_TabRowAutoHideChanged(const winrt::Windows::Foundation::IInspecta
 {
     if (_useNonClientArea && _windowLogic && _window)
     {
-        static_cast<NonClientIslandWindow*>(_window.get())->SetTitlebarAutoHide(_windowLogic.TabRowAutoHide(), _windowLogic.TabRowAutoHideHold());
+        static_cast<NonClientIslandWindow*>(_window.get())->SetTitlebarAutoHide(_windowLogic.TabRowAutoHide(), _windowLogic.TabRowAutoHideHold(), _windowLogic.TabRowNoRevealLeftDip(), _windowLogic.TabRowNoRevealRightDip());
     }
 }
 

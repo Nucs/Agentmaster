@@ -91,6 +91,11 @@ namespace TerminalApp
         Boolean TabRowAutoHideHold { get; };
         UInt32 TabRowPeekMs { get; };
         Boolean TabRowPeekInstant { get; };
+        // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): how many DIPs from the window's left / right
+        // edge the top edge must not bring the auto-hidden row out — THIS window's side panel while it is open and on screen
+        // (its column and splitter, at the edge it is docked to); 0 = none. Re-read by the AppHost on TabRowAutoHideChanged.
+        Double TabRowNoRevealLeftDip { get; };
+        Double TabRowNoRevealRightDip { get; };
 
         Windows.UI.Xaml.Media.Brush TitlebarBrush { get; };
         void WindowActivated(Boolean activated);
@@ -106,7 +111,7 @@ namespace TerminalApp
         event Windows.Foundation.TypedEventHandler<Object, Object> SetTaskbarProgress;
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadCountChanged; // Agentmaster: re-read TaskbarUnreadCount
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadFrameChanged; // Agentmaster: re-read TaskbarUnreadFrameArgb
-        event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold
+        event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold + TabRowNoRevealLeftDip + TabRowNoRevealRightDip
         event Windows.Foundation.TypedEventHandler<Object, Object> TabRowPeekRequested; // Agentmaster: re-read TabRowPeekMs + TabRowPeekInstant
         event Windows.Foundation.TypedEventHandler<Object, Object> IdentifyWindowsRequested;
         event Windows.Foundation.TypedEventHandler<Object, RenameWindowRequestedArgs> RenameWindowRequested;

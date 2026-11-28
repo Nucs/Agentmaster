@@ -34,6 +34,12 @@
 //     terminal. The window host now reports the row's away state (NonClientIslandWindow::TitlebarAwayChanged → AppHost →
 //     TerminalWindow → TabRowAwayChanged), and every tab header keeps its ribbons closed while away and re-places them
 //     once the row is fully back (TabHeaderControl::SetTagRibbonsAway).
+//   - NEVER FROM ABOVE THE OPEN SIDE PANEL (the user's request of 2026-11-28: "When sidemenu is open but top bar is
+//     auto-collapsed, dont let top bar open if its above side menu"): the panel's header sits right under the window's top
+//     edge, so this page names the edge's NO-REVEAL ENDS — the expanded panel's column and splitter, at the edge it is
+//     docked to (_TabRowNoRevealEnds) — and sends them with the setting and the hold (TabRowAutoHideChanged →
+//     TabRowNoRevealLeftDip / TabRowNoRevealRightDip). The window host narrows its edge band by them; a row that is out
+//     still stays while the pointer is anywhere in it.
 
 #include "pch.h"
 #include "TerminalPage.h"
@@ -49,6 +55,8 @@
 #include "AgentMaster/TabRowAutoHide.h" // kTabRowPeekMs, kTabRowLauncherPeekMs
 
 #include <array> // kTabRowMenuColorKeys
+#include <cmath> // std::abs — the no-reveal ends' half-DIP change gate (_ApplyTabRowAutoHide)
+#include <utility> // std::pair — the no-reveal ends (_TabRowNoRevealEnds)
 
 using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
@@ -102,11 +110,26 @@ namespace winrt::TerminalApp::implementation
         return _tabRowPeekInstant;
     }
 
+    // Returns: how many DIPs from the window's left edge the top edge must not bring the row out (the open side panel docked
+    // left), as last told; 0 = none. Never throws.
+    double TerminalPage::TabRowNoRevealLeftDip() const noexcept
+    {
+        return _tabRowNoRevealLeftApplied;
+    }
+
+    // Returns: the same from the window's right edge (the open side panel docked right), as last told; 0 = none. Never throws.
+    double TerminalPage::TabRowNoRevealRightDip() const noexcept
+    {
+        return _tabRowNoRevealRightApplied;
+    }
+
     // ---- The setting, the hold, the peeks --------------------------------------------------------------------------
 
     // See TerminalPage.h. On = the setting AND tabs in the title bar (the only window that has a row to slide); held = on AND
-    // the Agent Manager page on screen. The raise reaches the AppHost synchronously, which reads both back and calls
-    // NonClientIslandWindow::SetTitlebarAutoHide — XAML and Win32 calls on this window only, never back into this page.
+    // the Agent Manager page on screen; the no-reveal ends = the open side panel's span (_TabRowNoRevealEnds), measured only
+    // while on — off, the window host never reads them, and a window without auto-hide pays no XAML read per layout apply.
+    // The raise reaches the AppHost synchronously, which reads all four back and calls NonClientIslandWindow::
+    // SetTitlebarAutoHide — XAML and Win32 calls on this window only, never back into this page.
     void TerminalPage::_ApplyTabRowAutoHide() noexcept
     {
         try
@@ -114,18 +137,65 @@ namespace winrt::TerminalApp::implementation
             const bool inTitlebar = _settings && _settings.GlobalSettings().ShowTabsInTitlebar();
             const bool on = _appSettings.autoHideTabRow && inTitlebar;
             const bool hold = on && _managerPageVisible;
-            if (on == _tabRowAutoHideApplied && hold == _tabRowAutoHideHoldApplied)
+            const auto [noRevealLeft, noRevealRight] = on ? _TabRowNoRevealEnds() : std::pair<double, double>{ 0.0, 0.0 };
+            // An end that moved by less than half a DIP is no change: the window host's band rounds to whole pixels anyway,
+            // and a raise costs it a look. Compared against the value last RAISED, so small steps cannot drift past it.
+            const bool endsMoved = std::abs(noRevealLeft - _tabRowNoRevealLeftApplied) >= 0.5 ||
+                                   std::abs(noRevealRight - _tabRowNoRevealRightApplied) >= 0.5;
+            if (on == _tabRowAutoHideApplied && hold == _tabRowAutoHideHoldApplied && !endsMoved)
             {
                 return; // nothing changed for the window host
             }
             _tabRowAutoHideApplied = on;
             _tabRowAutoHideHoldApplied = hold;
+            _tabRowNoRevealLeftApplied = noRevealLeft;
+            _tabRowNoRevealRightApplied = noRevealRight;
             TabRowAutoHideChanged.raise(*this, nullptr);
         }
         catch (...)
         {
             // The window host keeps what it had (the row as it was); the next apply retries (Rule #18: logged).
             ::Agentmaster::AgentLogCaughtException(L"_ApplyTabRowAutoHide");
+        }
+    }
+
+    // See TerminalPage.h. The panel's column is column 0 docked left and column 2 docked right, the splitter column 1
+    // (_SidePanelApplyDock); _SidePanelApplyLayout gives both pixel widths while the panel is expanded and 0 while it is
+    // collapsed, so only a PIXEL width counts here — a star or Auto column (the XAML's seed, before the first apply) is not
+    // the panel's measured column and counts as none.
+    std::pair<double, double> TerminalPage::_TabRowNoRevealEnds() noexcept
+    {
+        // The cheap gates first: no XAML read for a window whose panel is not open, or is under the Sessions page.
+        if (!_sidePanelBuilt || _sidePanelCollapsed || _sessionsPageVisible.load(std::memory_order_relaxed))
+        {
+            return { 0.0, 0.0 };
+        }
+        try
+        {
+            const auto area = ContentArea();
+            if (!area)
+            {
+                return { 0.0, 0.0 };
+            }
+            const auto cols = area.ColumnDefinitions();
+            if (cols.Size() < 3)
+            {
+                return { 0.0, 0.0 }; // the XAML's three-column contract broken: no column to measure
+            }
+            const auto pixels = [](const ColumnDefinition& col) {
+                const auto width = col.Width();
+                return (width.GridUnitType == GridUnitType::Pixel && width.Value > 0.0) ? width.Value : 0.0;
+            };
+            const bool left = _appSettings.sidePanelOnLeft;
+            const double span = pixels(cols.GetAt(left ? 0u : 2u)) + pixels(cols.GetAt(1u));
+            return left ? std::pair<double, double>{ span, 0.0 } : std::pair<double, double>{ 0.0, span };
+        }
+        catch (...)
+        {
+            // Answer "none": the row then reveals above the panel too (the behavior without this rule) until the next apply
+            // measures again. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_TabRowNoRevealEnds");
+            return { 0.0, 0.0 };
         }
     }
 
@@ -422,7 +492,9 @@ namespace winrt::TerminalApp::implementation
         autoHide.IsChecked(autoHideOn);
         autoHide.Icon(TabRowMenuGlyph(kTabRowMenuAutoHideGlyph));
         AgentSetAutomationId(autoHide, L"am.strip.menu.autoHide");
-        std::wstring tip{ L"Hide this row \x2014 the tabs, Home, + and \x25BE, and the minimize / maximize / close buttons \x2014 like the Windows taskbar's auto-hide: rest the pointer at the window's top edge and it slides out over the terminal (which never resizes); it slides away 0.6 s after the pointer leaves it. It stays while a menu from it is open, and while the Agent Manager page is shown; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Alt+1\x2026" L"9 show it for a moment.\nThe same switch as Agentmaster settings \x203A Tabs & Overlay \x203A TAB STRIP. Saved globally \x2014 every window follows it at once." };
+        // The words name the one place the edge does not work (TAB_STRIP.md "Never from above the open side panel"), so a
+        // rest there that brings nothing is not read as a broken setting.
+        std::wstring tip{ L"Hide this row \x2014 the tabs, Home, + and \x25BE, and the minimize / maximize / close buttons \x2014 like the Windows taskbar's auto-hide: rest the pointer at the window's top edge and it slides out over the terminal (which never resizes); it slides away 0.6 s after the pointer leaves it. Above the open side panel the edge does nothing, so the panel's header stays reachable. It stays while a menu from it is open, and while the Agent Manager page is shown; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Alt+1\x2026" L"9 show it for a moment.\nThe same switch as Agentmaster settings \x203A Tabs & Overlay \x203A TAB STRIP. Saved globally \x2014 every window follows it at once." };
         if (!inTitlebar)
         {
             // Without tabs in the title bar the window wears the system title bar, which cannot slide away.

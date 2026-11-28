@@ -913,6 +913,10 @@ namespace winrt::TerminalApp::implementation
             // Mark the page logically OPEN so leaving + returning to the Manager page restores it as left
             // (the tab-switch seam only collapses; this intent is what tells it to re-open on return).
             self->_SetAgentPageOverlayOpenIntent(&self->_sessionsPageVisible, true);
+            // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the page now covers the side panel, so the
+            // auto-hiding tab row may come out from the whole top edge again (_TabRowNoRevealEnds answers none while it
+            // shows). Change-gated, noexcept.
+            self->_ApplyTabRowAutoHide();
             ::Agentmaster::LogNav(L"sessions-page shown"); // END (pairs with open-begin): the page is up; rows render async next
             if (self->_sessionsSearchBox)
             {
@@ -951,6 +955,9 @@ namespace winrt::TerminalApp::implementation
                 self->_sessionsLocalTip.Hide();
                 self->_sessionsPageHost.Visibility(Visibility::Collapsed);
                 self->_sessionsPageVisible.store(false, std::memory_order_relaxed);
+                // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the side panel is on screen again, so
+                // the top edge above it stops revealing the auto-hidden tab row. Change-gated, noexcept.
+                self->_ApplyTabRowAutoHide();
                 // Agentmaster (the AI search): this page does not show it any more. When no window's
                 // page does, the agent frees its session index and parks its process.
                 self->_SessionsAiNotePageShown(false);

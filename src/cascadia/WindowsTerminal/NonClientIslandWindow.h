@@ -58,10 +58,16 @@ public:
     // it OUT, so the row leaves 0.6 s after the pointer is elsewhere (the user sees where it went). OFF puts it back above
     // the content (the content shrinks once). `hold` (the Agent Manager page is on screen) keeps the row out while it is set,
     // DOCKED in its own row above the page (the page's toolbar must not lie under it); released, it floats again.
-    // Idempotent: a call that changes neither value only re-evaluates the rule. Called by the AppHost on every
+    // `noRevealLeftDip` / `noRevealRightDip` (the user's request of 2026-11-28: "dont let top bar open if its above side menu")
+    // are the ends of the top edge that must NOT reveal the row — how many DIPs from the window's left / right edge the page's
+    // open side panel takes (its column and splitter; 0 = none, a negative or NaN value counts as 0). They only narrow the
+    // edge band (TabRowRevealSpan): a row that is out stays while the pointer is anywhere in it, above the panel included.
+    // Stored whatever `enabled` says (they matter only while it is on); a change of which ends are quiet is logged, a change
+    // of their width (every window resize moves it) is not.
+    // Idempotent: a call that changes none of the values only re-evaluates the rule. Called by the AppHost on every
     // TabRowAutoHideChanged. UI thread. Never throws: a XAML refusal is logged ("[tabrow] ... threw") and leaves the row
     // where it was.
-    void SetTitlebarAutoHide(const bool enabled, const bool hold);
+    void SetTitlebarAutoHide(const bool enabled, const bool hold, const double noRevealLeftDip, const double noRevealRightDip);
 
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): PEEK — bring an auto-hidden row out now and keep it out for
     // `durationMs` (a keyboard tab switch: 1.5 s; the launcher opened by its keys: a moment, then the card's own keyboard
@@ -109,6 +115,12 @@ private:
     bool _autoHideSliding{ false }; // a slide is running: the drag bar window waits for its end (kTabRowSlideEndTimerId)
     bool _autoHideAwayRaised{ false }; // the value TitlebarAwayChanged last carried (false = back, the state without auto-hide)
     bool _autoHideWatchArmed{ false }; // the watch timer (kTabRowWatchTimerId) is set
+    // The ends of the top edge that never reveal the row, DIPs from the window's left / right edge (SetTitlebarAutoHide's
+    // noReveal*Dip: the page's open side panel, docked left or right; 0 = none). Always >= 0, never NaN (sanitized on the way
+    // in). Read by every look (_AutoHideSample, through TabRowRevealSpan), by the move filter and by a finger's tap
+    // (TabRowInNoRevealEnd); the stay band ignores them.
+    double _autoHideNoRevealLeftDip{ 0.0 };
+    double _autoHideNoRevealRightDip{ 0.0 };
     // Where the mouse button now held went down: the row (a tab drag keeps the row out), the content (a selection pulled to
     // the top never brings it), or not seen (a press on the drag bar window or in a popup, or an OLE drag from another app).
     enum class AutoHidePress : uint8_t

@@ -101,6 +101,13 @@ model's answer and its list of sessions instead of the session cards; the summar
   which spans every column. Sharing one line with the buttons, the box was squeezed toward its minimum on a narrow panel
   while the buttons kept their natural widths. (Since §2r and §2s the line also holds Closed, right of Sum docked left:
   `⋯ Sum Closed ⏷ +` / `+ ⏷ Closed Sum ⋯`; it needs 190.7 DIPs, so the panel is never narrower than 192, `kSidePanelMinPx`.)
+- **The auto-hiding tab row never comes out above the open panel** (2026-11-28, NOT BUILT yet; the user's request: "When
+  sidemenu is open but top bar is auto-collapsed, dont let top bar open if its above side menu"; TAB_STRIP.md *Never from
+  above the open side panel*): with `autoHideTabRow` on, the window's top edge above the EXPANDED panel's column and its
+  splitter brings nothing (no rest, no finger's tap), so the header line right under it stays the header's. Above the
+  terminal the edge works as before, and a row that came out stays while the pointer moves along it over the panel. Every
+  layout apply re-tells the window host the panel's width and dock (`_SidePanelApplyLayout` → `_ApplyTabRowAutoHide` →
+  `_TabRowNoRevealEnds`); a collapsed panel, and one under the Sessions page, quiets nothing.
 - **Under the filter box, the stats row** (§2s): a circle per state with sessions — the tab's dot in the state's color —
   with its count, the closed sessions' half-filled dot, then "N sessions" / "N of M"; always in card mode. A click on a
   state's circle toggles that state in the funnel's By State. The chips line (§2l) sits under it while a filter is on.

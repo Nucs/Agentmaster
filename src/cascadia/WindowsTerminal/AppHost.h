@@ -83,9 +83,10 @@ private:
     // last one, or the frame setting / color changed — re-read the frame color and hand it to the IslandWindow, which
     // frames (or unframes) the window's taskbar / Alt+Tab preview. Both args are unused.
     void _TaskbarUnreadFrameChanged(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args);
-    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page's auto-hide setting or its hold (the Agent Manager page
-    // on screen) changed — re-read both and hand them to the NonClientIslandWindow, which floats and hides its title bar.
-    // A no-op for a window with the system title bar (showTabsInTitlebar off). Both args are unused.
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page's auto-hide setting, its hold (the Agent Manager page
+    // on screen) or the top edge's no-reveal ends (the open side panel's column) changed — re-read all four and hand them to
+    // the NonClientIslandWindow, which floats and hides its title bar. A no-op for a window with the system title bar
+    // (showTabsInTitlebar off). Both args are unused.
     void _TabRowAutoHideChanged(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args);
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page asked for a PEEK (a keyboard tab switch, the launcher
     // opened by its keys) — re-read its length and placement and hand them to the NonClientIslandWindow. Both args unused.

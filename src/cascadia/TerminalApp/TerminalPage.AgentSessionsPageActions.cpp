@@ -2159,6 +2159,10 @@ namespace winrt::TerminalApp::implementation
                 p.visibleMirror->store(false, std::memory_order_relaxed); // mirror == ON-SCREEN, now false
             }
         }
+        // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): a page that covered the side panel (the Sessions
+        // page) is gone, so the top edge above the panel stops revealing the auto-hidden tab row again. Once, after every
+        // page moved; change-gated (no page was showing: nothing raised), noexcept.
+        _ApplyTabRowAutoHide();
     }
 
     void TerminalPage::_RestoreAgentPageOverlays()
@@ -2187,6 +2191,10 @@ namespace winrt::TerminalApp::implementation
                 p.onRestore();
             }
         }
+        // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): a page brought back over the side panel (the
+        // Sessions page) covers it again, so the whole top edge may reveal the auto-hidden tab row. Once, after every page
+        // moved; change-gated, noexcept.
+        _ApplyTabRowAutoHide();
     }
 
     void TerminalPage::_SetAgentPageOverlayOpenIntent(std::atomic<bool>* visibleMirror, bool open)

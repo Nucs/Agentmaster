@@ -484,6 +484,8 @@ namespace winrt::TerminalApp::implementation
         bool TabRowAutoHideHold() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hidden row is held out — this window shows its Agent Manager page (the user's pick, "Stay out on the Manager page"). Only with TabRowAutoHide(); re-read on every TabRowAutoHideChanged
         uint32_t TabRowPeekMs() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the last peek's length, ms (TabRowAutoHide.h kTabRowPeekMs for a keyboard tab switch); re-read on every TabRowPeekRequested
         bool TabRowPeekInstant() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the last peek places the row at once, no slide (the launcher measures + right after); re-read on every TabRowPeekRequested
+        double TabRowNoRevealLeftDip() const noexcept; // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): how many DIPs from the window's LEFT edge the top edge must not bring the auto-hidden row out — the open side panel docked left (its column + splitter); 0 = none. Cached by _ApplyTabRowAutoHide (from _TabRowNoRevealEnds); re-read on every TabRowAutoHideChanged
+        double TabRowNoRevealRightDip() const noexcept; // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the same from the window's RIGHT edge — the open side panel docked right; 0 = none
         void TabRowAwayChanged(bool away) noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's auto-hiding row left (true) or is fully back (false), relayed by TerminalWindow — every tab header keeps its tag ribbons closed while away (TabHeaderControl::SetTagRibbonsAway: popups cannot follow the row's slide)
 
         void ShowKeyboardServiceWarning() const;
@@ -539,7 +541,7 @@ namespace winrt::TerminalApp::implementation
         til::typed_event<IInspectable, IInspectable> SetTaskbarProgress;
         til::typed_event<IInspectable, IInspectable> TaskbarUnreadCountChanged; // Agentmaster (taskbar unread badge): raised only when TaskbarUnreadCount() changes
         til::typed_event<IInspectable, IInspectable> TaskbarUnreadFrameChanged; // Agentmaster (taskbar preview frame): raised only when TaskbarUnreadFrameArgb() changes
-        til::typed_event<IInspectable, IInspectable> TabRowAutoHideChanged; // Agentmaster (the auto-hiding tab row): raised only when TabRowAutoHide() or TabRowAutoHideHold() changes
+        til::typed_event<IInspectable, IInspectable> TabRowAutoHideChanged; // Agentmaster (the auto-hiding tab row): raised only when TabRowAutoHide(), TabRowAutoHideHold() or a no-reveal end (TabRowNoRevealLeftDip / TabRowNoRevealRightDip, by half a DIP or more) changes
         til::typed_event<IInspectable, IInspectable> TabRowPeekRequested; // Agentmaster (the auto-hiding tab row): raised for every peek while TabRowAutoHide() is on
         til::typed_event<IInspectable, IInspectable> Initialized;
         til::typed_event<IInspectable, IInspectable> IdentifyWindowsRequested;
@@ -660,6 +662,12 @@ namespace winrt::TerminalApp::implementation
         bool _tabRowAutoHideHoldApplied{ false };
         uint32_t _tabRowPeekMs{ 0 };
         bool _tabRowPeekInstant{ false };
+        // Agentmaster (TAB_STRIP.md "Never from above the open side panel"; the user's request of 2026-11-28): the top edge's
+        // NO-REVEAL ENDS this window last told the AppHost — DIPs from its left / right edge where resting at the top must not
+        // bring the auto-hidden row out (the open side panel's column + splitter, _TabRowNoRevealEnds). 0 = none; both 0
+        // while auto-hide is off. Written only by _ApplyTabRowAutoHide, which raises when one moved by half a DIP or more.
+        double _tabRowNoRevealLeftApplied{ 0.0 };
+        double _tabRowNoRevealRightApplied{ 0.0 };
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's row is away (TabRowAwayChanged) — pushed to
         // every tab header, and to each new one (_ApplyTabRowAwayToHeader from _InitializeTab), so the tag ribbons stay closed.
         bool _tabRowAway{ false };
@@ -4835,11 +4843,27 @@ namespace winrt::TerminalApp::implementation
         // ---- Agentmaster: the AUTO-HIDING TAB ROW and the strip's ▾ menu (TerminalPage.AgentTabRow.cpp; TAB_STRIP.md
         // "Auto-hiding the tab row"). The window host (NonClientIslandWindow) floats and hides the title bar by the pure rule
         // AgentMaster/TabRowAutoHide.h; the page owns the setting, the hold, the peeks and the ▾ menu. UI thread, all.
-        // Decide what THIS window tells the AppHost — auto-hide on (AppSettings::autoHideTabRow, when tabs are in the title bar)
-        // and held out (the Agent Manager page on screen, the user's "Stay out on the Manager page") — and raise
-        // TabRowAutoHideChanged when either changed. Called at engine init, after every flip of the setting (this window's or a
-        // broadcast), and whenever the Agent Manager page shows or hides. Never throws (logged).
+        // Decide what THIS window tells the AppHost — auto-hide on (AppSettings::autoHideTabRow, when tabs are in the title bar),
+        // held out (the Agent Manager page on screen, the user's "Stay out on the Manager page") and the top edge's no-reveal
+        // ends (_TabRowNoRevealEnds: the open side panel; only while on) — and raise TabRowAutoHideChanged when any changed (an
+        // end by half a DIP or more). Called at engine init, after every flip of the setting (this window's or a broadcast),
+        // whenever the Agent Manager page shows or hides, at the end of every side panel layout apply (an expand or a
+        // collapse, a dock flip, a width drag, a window resize: _SidePanelApplyLayout), and whenever the Sessions page shows,
+        // hides, is dismissed by a tab switch or restored (it covers the panel). Cheap and change-gated, so a caller that
+        // changed nothing raises nothing. Never throws (logged).
         void _ApplyTabRowAutoHide() noexcept;
+        // The top edge's NO-REVEAL ENDS (TAB_STRIP.md "Never from above the open side panel"; the user's request of
+        // 2026-11-28: "When sidemenu is open but top bar is auto-collapsed, dont let top bar open if its above side menu"):
+        // the side panel's column plus its splitter, in DIPs from the window edge it is docked to, while the panel is
+        // EXPANDED and ON SCREEN — {0, 0} while it is collapsed (its leather card floats over the content and takes no
+        // column), not built yet, or covered by the Sessions page (a full-window page over ContentArea, the panel included).
+        // Read from ContentArea's column definitions, which _SidePanelApplyLayout writes in pixels before the layout pass
+        // that applies them, so it is current from inside that apply (an ActualWidth would still be the old one). Assumes,
+        // as the page's XAML has it, that ContentArea spans the island's whole width from its left edge.
+        //   returns - {DIPs from the left edge, DIPs from the right edge}; one of them is 0 (the panel has one dock).
+        //   throws  - nothing: a failed XAML read is logged (Rule #18) and answers {0, 0} — the row then reveals above the panel
+        //             too, the behavior without this rule, until the next apply.
+        std::pair<double, double> _TabRowNoRevealEnds() noexcept;
         // THE ONE WRITER of AppSettings::autoHideTabRow (the ▾ menu item, the cog's switch): a freshest-disk read-modify-write
         // of that one field, adopted here, applied to this window, broadcast to every other (each applies it live), and the
         // cog's switch re-synced. `source` names the writer in the [nav] line. No-op when the value is already `on`. Never
