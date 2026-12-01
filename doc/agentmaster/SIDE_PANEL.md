@@ -454,9 +454,10 @@ twice a second while sessions changed, and once more every 30 s to move the "ago
   `LoadDirColorIndex()` snapshot for every card's band color (`ResolveSessionColorHex`'s 3-argument
   overload — the same precedence as the 2-argument one, through one shared template), the tags from
   the per-card cache (§2b), the dots' color, and Windows' animation switch.
-- **Hover and selection read the card's model**, not a registry copy: the hover ring takes the state
+- **Hover reads the card's model**, not a registry copy: the hover ring takes the state
   color of the state the card shows, and the card remembers that it is hovered
-  (`AgentSidePanelCardView::hovered`), so a state change repaints the ring in the new color.
+  (`AgentSidePanelCardView::hovered`), so a state change repaints the ring in the new color. The selection
+  ring is one soft white on every state (§2u), so a state change leaves it as it is.
 - **The timing texts** ride the same update: the periodic tick runs it after ~30 s without one, and
   only the texts whose value moved are written.
 - **Tested** (no build needed): `TestKeyedListDiff` (`tests/tests_sidepanel.cpp`) replays every plan
@@ -3260,7 +3261,8 @@ offset the planner reads (`SidePanelUniformOffset`), the spacer on the band row'
 are realized (tested), so the content never shifts when the first closed card enters or leaves the realized range.
 
 **A closed card** is the session card (`_SidePanelCreateCardView`) with `model.closed`: its label reads **closed** in the AI
-view's closed gray (`kSidePanelAiClosedColor`, its dot and its ring too, `SidePanelCardRingColor`), the whole card is dimmed (ONE
+view's closed gray (`kSidePanelAiClosedColor`, its dot and its hover ring too, `SidePanelCardRingColor`; selected, it wears the
+soft-white ring of §2u), the whole card is dimmed (ONE
 group opacity of 0.55 on its root: one composition node per REALIZED closed card), its ItemStatus starts with "closed". Its
 gestures are a closed session's, judged at the gesture from what the card SHOWS (so a card whose session opened or closed since
 acts on what the user sees):
@@ -3572,6 +3574,55 @@ and its reach drawn dashed):
   - Two windows: opening the panel in one leaves the other window's count and reach as they were.
   - The `⋯` ▸ Collapse tip's last line, and the cog's Collapsed card tip.
   - No `[exc] sidepanel card reach: …` line in hooks.log.
+
+### 2u. The selected card's ring — 1 px of soft white (#DCDCDC) on every state (2026-12-01, NOT BUILT yet)
+
+The user's request: *"When a card is selected in sidemenu, we need to have it shown selected. i consider 1.5px thick white
+border, show me variations or other numbers or slightly grayer via html questions"*. Until then the selected card's 1 px
+border took the card's STATE color, which all but vanished as a gray line on an idle card (3.4:1 against the panel) and as a
+blue line on a blue band. Asked the same day with two questions. Each option was a page with two side panels drawn 1 DIP = 1
+device pixel (one with a card per folder, one with a run of one folder's same-color cards), an ×8 view of the selected cards'
+corners in true pixels, and a comparison table:
+
+| Question | Answer |
+|---|---|
+| How thick should the ring around the selected card be? (1 px · 1.5, which draws 2 px · 1 px + a half-strength pixel outside the card · 3 px · today's 1 px in the state color) | **1 px** (I had recommended 1.5) |
+| Which color should it be? (#FFFFFF · #F0F0F0, the titles' white · #DCDCDC · #C8C8C8 · #B4B4B4 · the state color, each at 2 px) | **#DCDCDC**, a soft white (my recommendation) |
+
+```
+ before: the state color                      now: #DCDCDC on every state
+╭───────────────────────────────────╮         ╭───────────────────────────────────╮
+│ Queue tickets              (band) │         │ Queue tickets              (band) │
+│ ● idle  created 3d, active 2h ago │         │ ● idle  created 3d, active 2h ago │
+│ queue-service / tickets           │         │ queue-service / tickets           │
+╰───────────────────────────────────╯         ╰───────────────────────────────────╯
+  a 1 px #808080 line: 3.4:1 on #2E2E2E       a 1 px #DCDCDC line: 9.9:1 on #2E2E2E
+```
+
+- **Why "1.5" was not a choice of its own.** XAML draws a Border's thickness in WHOLE pixels: WinUI's
+  `CBorder::GetLayoutRoundedThickness` rounds it at the screen's scale (`XcpRound`, a half rounds up), and its renderers
+  (`hwwalk.cpp`, `BaseContentRenderer.cpp`) draw the rounded value. At 100% — all three of the user's monitors, measured with
+  `GetDpiForMonitor` that day — 1.5 and 2 both draw 2 px, and 2.5 and 3 both draw 3 px; at 125%, 1.5 draws 2 px and 2 draws
+  3 px. The nearest thing to a real 1.5 px is a 1 px line with a half-strength pixel beside it (offered, not picked).
+- **What it does.** `SidePanelStyleCardBorder` paints a selected card's constant 1 DIP border (`cardBack`'s `BorderBrush`) in
+  `kSidePanelCardSelectedRingColor` (#DCDCDC, 9.9:1 against the panel's #2E2E2E). It is one color for every state, so the ring
+  says "selected" and nothing else; the dot and the label say the state. Selected wins over hover, as before.
+- **Not pure white.** #FFFFFF glares on the dark panel, and it is the color of Windows' keyboard-focus outline (a 2 px
+  #FFFFFF ring in dark mode, which the panel's buttons and filter box show).
+- **What stays.** The hover ring: the state color at half strength, or the closed gray at half strength on a closed card. The
+  border's width: a selection change never resizes a card, so the list never moves. The card's ItemStatus (`selected`).
+- **Where it applies.** Every card surface paints through that one function: the session cards, the closed cards below the
+  CLOSED divider (§2r; their whole card is dimmed to 0.55, the ring with it), and the AI view's result cards (§2h,
+  `_SidePanelAiRestyleSelection`). `SidePanelCardRingColor` and `SidePanelAiRingColor` now give only the hover ring's color.
+- **Tested.** Not compiled (no build without the user's word): the change is one constant written like
+  `kSidePanelCardBodyColor` beside it, and one brush built from it like the line it replaces. The previews' look was checked
+  in a headless Chrome at a device scale of 1.
+- **Check after the build** (no purge: no header, IDL or data member changed):
+  - Select a tab: its card wears a thin light-gray line all round, on an idle (gray) card and on a running (blue) card with a
+    blue band alike. A peeked card (a click) wears it; the card it left loses it.
+  - Hover another card: its half-strength state-color line, as before. Hover the selected card: it keeps the soft white.
+  - The AI view's result cards, and a selected closed card in the Closed list: the same ring (dimmed on the closed card).
+  - No card moves by a pixel when the selection moves.
 
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 

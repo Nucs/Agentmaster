@@ -23,7 +23,8 @@ before: SP-K4). 2026-11-20 (NOT BUILT): the ⋯ menu ends with **Settings**, the
 on screen — the tab stays, the keyboard goes into the card and back (SP-19). 2026-11-24 (NOT BUILT): **Sessions…** right
 above it, the tab row ▾ menu's item copied — the Sessions browser over the window (SP-20). 2026-11-26 (NOT BUILT): a STATS
 ROW under the filter box, always in card mode — a circle per state with its count, a click toggling that state's filter —
-over the chips; the header's Sess reads **Closed** (SP-21).
+over the chips; the header's Sess reads **Closed** (SP-21). 2026-12-01 (NOT BUILT): the selected card's 1 px ring is one
+soft white (#DCDCDC) on every state, no longer its state color (SP-02).
 
 ## Lifecycle model
 
@@ -80,7 +81,9 @@ folder color, draft dots, timing and tags; GLOBAL widens one window's list to ev
 click back into the terminal; double-click jumps to a card's tab.
 
 **Phases**
-1. **Follow.** *Do:* select tab A. *Expect:* A's card highlighted, the summary shows A.
+1. **Follow.** *Do:* select tab A. *Expect:* A's card highlighted, the summary shows A. Since 2026-12-01 (NOT BUILT;
+   SIDE_PANEL.md §2u) the highlight is a 1 px soft-white (#DCDCDC) ring, whatever A's state: an idle A's ring is as
+   plain as a running A's. Before, it was a 1 px line in A's state color.
 2. **Peek.** *Do:* click B's card. *Expect:* the summary shows B; tab A stays selected; the tab strip does
    NOT move.
 3. **Back to work.** *Do:* click into A's terminal. *Expect:* the summary snaps back to A.
@@ -169,6 +172,10 @@ click back into the terminal; double-click jumps to a card's tab.
   Top, no Filter: those two are the side panel's own).
 - **E14 Deactivate on a touch screen, or with the keyboard** → a tap, Enter, Space or → opens the submenu; nothing
   parks until Deactivate Tab is picked.
+- **E15 The selection ring and the hover** (2026-12-01, NOT BUILT; SIDE_PANEL.md §2u) → hovering another card shows its
+  half-strength state-color line, as before; hovering the selected card keeps its soft-white ring; when the selection
+  moves (a click, a tab switch), no card changes size and the list does not move. The AI view's result cards and a
+  selected card in the Closed list wear the same ring (the closed card's dimmed with it).
 
 ---
 

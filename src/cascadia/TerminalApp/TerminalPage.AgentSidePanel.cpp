@@ -248,6 +248,14 @@ namespace
     // (PendingDotsColorFor / CacheWarmSparkColorFor, the tab strip's own rules) always judge the color the card really has:
     // a tab picks against its rendered tab color, a card against this.
     constexpr Color kSidePanelCardBodyColor{ 0xFF, 0x33, 0x33, 0x33 };
+    // Agentmaster (SIDE_PANEL.md §2u, 2026-12-01): the SELECTED card's ring color, #DCDCDC, a soft white that is the same on
+    // every state. It recolors the card's constant 1 DIP border (kSidePanelCardBorderPx), so a selection change never resizes
+    // a card and the list never jiggles. The user picked it, with 1 px, from previews drawn in true pixels; the state color
+    // it replaces all but vanished as a gray line on an idle card and as a blue line on a blue band. Pure white was the
+    // other candidate: it glares on the dark panel and is the color of Windows' keyboard-focus outline. 9.9:1 against the
+    // panel's #2E2E2E. Only the selection uses it: the hover ring keeps the state color at half strength
+    // (SidePanelStyleCardBorder).
+    constexpr Color kSidePanelCardSelectedRingColor{ 0xFF, 0xDC, 0xDC, 0xDC };
     // The state line's gap above it (DIPs). 1, not the 3 it had before the status icon (§2g): the icon's 18 DIP cell
     // already holds 4 DIPs of air above its 10 DIP dot (the room the glow and the rising embers use), so the dot keeps
     // about the distance from the title band it had (5 DIPs, was ~5.6), and the card grows by ~6.7 DIPs instead of ~8.7.
@@ -1006,8 +1014,9 @@ namespace
         return std::wstring{ text.substr(a, b - a) };
     }
 
-    // The color a RESULT card's state shows — its dot, its label, its hover and selection ring: the live state's color for a
-    // session with a tab, the "closed" gray for one without (SIDE_PANEL.md §2h).
+    // The color a RESULT card's state shows — its dot, its label, its hover ring: the live state's color for a session with a
+    // tab, the "closed" gray for one without (SIDE_PANEL.md §2h). Not the selection ring's: that one is the same soft white on
+    // every card (kSidePanelCardSelectedRingColor, §2u), whatever this returns.
     //   view    - the result card (its `open` flag and the state of its model).
     //   returns - the color. Never throws.
     Color SidePanelAiRingColor(const winrt::TerminalApp::implementation::AgentSidePanelAiResultView& view) noexcept
@@ -1177,13 +1186,16 @@ namespace
         return true;
     }
 
-    // Paint one card's 1px border for its selection/hover state: selected == the full state color,
-    // hover == the state color at half alpha, rest == transparent. CONSTANT thickness on purpose —
-    // the board's 0/1/2px scheme reflows the column on hover; a fixed-width side list must not
-    // jiggle under the pointer.
+    // Paint one card's 1px border for its selection/hover state: selected == the soft-white selection ring
+    // (kSidePanelCardSelectedRingColor, the same color on every state — SIDE_PANEL.md §2u), hover == the state color
+    // at half alpha, rest == transparent. Selected wins over hover, so a hovered selected card keeps its ring.
+    // CONSTANT thickness on purpose — the board's 0/1/2px scheme reflows the column on hover; a fixed-width side
+    // list must not jiggle under the pointer, so neither the selection nor the hover ever resizes the border.
+    // Every card surface paints through here: the session cards, the closed (Sess) cards, whose whole-card dimming
+    // dims the ring with them, and the AI view's result cards.
     //   cardBack   — the card's CHILDLESS rounded background (AgentSidePanelCardView::cardBack), which draws the
     //                border; a null element is a no-op (a card torn down mid-event).
-    //   stateColor — the color of the state the card shows.
+    //   stateColor — the color of the state the card shows: the hover ring's color (the selection ring ignores it).
     //   selected   — the card is the selected one.
     //   hover      — the pointer is on the card.
     // Throws winrt::hresult_error only when XAML refuses the property write (a torn-down tree) — the list update's
@@ -1196,7 +1208,10 @@ namespace
         }
         if (selected)
         {
-            cardBack.BorderBrush(SolidColorBrush{ stateColor });
+            // ONE color for every selected card (SIDE_PANEL.md §2u): the ring says "selected" only, since the dot and the label
+            // already say the state. In the state color it said both, and it all but vanished on a gray (idle) card and on a
+            // blue band under a blue (running) line.
+            cardBack.BorderBrush(SolidColorBrush{ kSidePanelCardSelectedRingColor });
         }
         else if (hover)
         {
@@ -1956,8 +1971,9 @@ namespace winrt::TerminalApp::implementation
         // Transcripts per content-search range: each range's hits reach the list before the next range is read.
         constexpr size_t kSidePanelHistoryContentRange = 150;
 
-        // The color a CARD's state shows — its dot, its label, its hover and selection ring: the live state's color for an open
-        // card, the "closed" gray (the AI view's) for a closed one (SIDE_PANEL.md §2r).
+        // The color a CARD's state shows — its dot, its label, its hover ring: the live state's color for an open card, the
+        // "closed" gray (the AI view's) for a closed one (SIDE_PANEL.md §2r). Not the selection ring's: that one is the same soft
+        // white on every card (kSidePanelCardSelectedRingColor, §2u), whatever this returns.
         //   m       - the card's model.
         //   returns - the color. Never throws.
         Color SidePanelCardRingColor(const AgentSidePanelCardModel& m) noexcept
