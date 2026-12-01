@@ -117,7 +117,29 @@ center when the strip is hidden), placed by `PlacePointerCard` toward the window
   sets `VerticalAlignment Center` and drops their top / bottom padding (left / right kept, so the strip's horizontal
   layout and `TabDragMath` are unchanged), then latches; `[strip] scroll arrows centred on the tab row (level with +)`
   once per window. The walk visits the template only (it skips the `ScrollContentPresenter`, which holds every tab).
-  NOT BUILT yet.
+  In production from 0.8.0.14 on (777ce6b25).
+
+## ‹, › and Home, centred on the row
+
+- **The user's report (2026-12-01): "we sometimes have a tab with 2 or 3+ vertical lines. that causes the tabs row to
+  increase height. Problem is the buttons on the left "< > Home" are not vertically centering like the "+ V" on the
+  right side."** A tab whose title has two or more lines (the rename box takes a line break, and the user writes such
+  titles on purpose) is taller than a one-line tab, and the row grows to it.
+- **Why only the left ones sank.** MUX 2.8's TabView template (`Generic.xaml`: `TabContainerGrid`, one row) gives the
+  strip's header (`LeftContentPresenter`, `TabStripHeader`) and footer (`RightContentPresenter`, `TabStripFooter`) its
+  WHOLE height; only the tab list itself is top-aligned. In the footer, `+` (`NewTabButton`) and `▾`
+  (`TabRowMenuButton`) are `Height="24"` with `VerticalAlignment="Stretch"` — a fixed height under Stretch, which XAML
+  centres — so they always sat on the row's middle line. In the header, `‹` (`TabTrailBackButton`), `›`
+  (`TabTrailForwardButton`) and Home (`ManagerHomeButton`) were the same 24-DIP buttons with the same 4-DIP margins
+  above and below, but `VerticalAlignment="Bottom"`: identical on a one-line row of 32 DIPs, 4 DIPs off the bottom on
+  any taller one.
+- **Now** the three are `VerticalAlignment="Center"` (`TabRowControl.xaml`; no code sets their alignment, size or
+  margins). Both sides are placed at (row − 24) / 2: Center does that for every row height, and `+`'s Stretch does it
+  for every row of at least 32 DIPs — which the row always is, since the header alone asks for 32. The elevation shield
+  (`EA18`, shown only in an instance with administrator rights) was already on that line (a stretched icon with even
+  margins; its glyph sits in the icon's middle) and is unchanged. ⚠ A button added to the header takes the same
+  `Height`, margins and `Center`, or it leaves `+`'s line.
+- NOT BUILT yet (2026-12-01; no purge: only XAML attribute values and comments changed).
 
 ## Auto-hiding the tab row
 

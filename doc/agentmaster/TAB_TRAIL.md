@@ -37,6 +37,8 @@ How the picks were read:
 ## 2. What the user sees
 
 - **‹ ›** sit left of Home in the tab strip's header, the order a browser's toolbar uses.
+  - With Home, they sit on the row's middle line, level with `+` and `▾`, however tall a two- or three-line tab title
+    makes the row (TAB_STRIP.md "‹, › and Home, centred on the row").
   - A click goes one stop back or forward.
   - A right-click, Shift+F10, the Menu key, a finger's hold, or a mouse press held for half a second opens that
     direction's list. It works like the browser's back-button menu.

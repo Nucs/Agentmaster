@@ -57,7 +57,14 @@
                   not a tab: always shown (TerminalPage::_UpdateManagerNavButtons) and the ONLY way to
                   open the Agent Manager page; it paints as the active tab while the page is up, and on
                   the page it turns into the jump-back arrow (one button, two faces — there is no
-                  separate Jump Back button any more).  -->
+                  separate Jump Back button any more).
+                  ‹, › and Home are CENTRED on the row (VerticalAlignment="Center", Height 24, 4 DIPs above and below):
+                  the line "+" and ▾ sit on in the footer (a fixed Height under "Stretch", which XAML centres). MUX's
+                  template stretches this header and the footer over the row's whole height, and a two- or three-line tab
+                  title makes the row taller than the buttons' 32 DIPs: bottom-aligned, they sank below "+" (the user's
+                  report of 2026-12-01; TAB_STRIP.md "‹, › and Home, centred on the row"). Center puts them where "+"'s
+                  Stretch puts it for every row of 32 DIPs or more, and the row never is less (this header alone asks 32).
+                  ⚠ A new button here takes the same Height, margins and Center, or it leaves "+"'s line.  -->
             <StackPanel Orientation="Horizontal"
                         VerticalAlignment="Stretch">
                 <!--  EA18 is the "Shield" glyph  -->
@@ -72,7 +79,8 @@
                 <!--  Agentmaster (TAB_TRAIL.md, the user's pick of 2026-11-25: "‹ › in the tab row", left of Home as in a
                       browser's toolbar): BACK (E72B) and FORWARD (E72A) through the tabs visited, across every window. A click
                       steps; a right-click, Shift+F10 or a press held half a second opens the list of the stops that way
-                      (TerminalPage::_TabTrailWireButtons). Sized and drawn like Home beside them. TerminalPage sets their
+                      (TerminalPage::_TabTrailWireButtons). Sized, drawn and centred like Home beside them (the header's
+                      note above: Center keeps them level with "+" on a row a multi-line tab made taller). TerminalPage sets their
                       tooltips (AgentSetTip: the text names where a click goes), their AutomationIds (am.strip.back /
                       am.strip.forward) and their state (_TabTrailRefreshButtons) — never add a ToolTipService.ToolTip here:
                       the shared tip's open and close REPLACE and then CLEAR whatever tooltip a button carries. Disabled until
@@ -82,7 +90,7 @@
                         MinWidth="0"
                         Margin="2,4,0,4"
                         Padding="8,0"
-                        VerticalAlignment="Bottom"
+                        VerticalAlignment="Center"
                         AutomationProperties.Name="Back"
                         Background="Transparent"
                         BorderThickness="0"
@@ -97,7 +105,7 @@
                         MinWidth="0"
                         Margin="0,4,0,4"
                         Padding="8,0"
-                        VerticalAlignment="Bottom"
+                        VerticalAlignment="Center"
                         AutomationProperties.Name="Forward"
                         Background="Transparent"
                         BorderThickness="0"
@@ -116,7 +124,8 @@
                       Collapsed here until the window's Agent Manager page exists (TerminalPage shows it then,
                       for good), and TerminalPage wires the Click (like the New Tab button, in C++) — not here.
                       Flat/transparent so it reads as part of the tab strip beside the scroll arrows;
-                      sized/aligned to match the New Tab button. While the page is on screen TerminalPage paints
+                      sized like the New Tab button and centred on the row's middle line with it (the header's note
+                      above: a multi-line tab makes the row taller). While the page is on screen TerminalPage paints
                       its Background with the accent "selected" tint (the tabs are deselected then), in both faces.
                       ⚠ The glyph is flipped through the button's Content, so the FontIcon must stay its DIRECT
                       Content. The tooltip is set from C++ (AgentSetTip — its text follows the face and names the
@@ -127,7 +136,7 @@
                         MinWidth="0"
                         Margin="2,4,2,4"
                         Padding="8,0"
-                        VerticalAlignment="Bottom"
+                        VerticalAlignment="Center"
                         AutomationProperties.Name="Agent Manager"
                         Background="Transparent"
                         BorderThickness="0"
