@@ -10,9 +10,13 @@
 //
 // The same worker also runs /RETITLE (AI_TITLES.md §12, MESSAGING.md §21.63): a running session renamed on request from its
 // Telegram topic (RequestAiRetitle). It queues behind the first-prompt namings — still one naming call at a time — reads the
-// session's Minimal transcript and the titles of its folder's tabs and of the latest active tabs, asks the model through standard
-// input (the prompt is far past a command line's length), and renames the session only while its title is still the one the
-// model was shown; its caller hears how it ended through a callback.
+// session's Minimal transcript and the titles of its folder's tabs and of other folders' latest active tabs (the lists both
+// namings share), asks the model through standard input (the prompt is far past a command line's length), and renames the
+// session only while its title is still the one the model was shown; its caller hears how it ended through a callback.
+//
+// Both calls read the settings fresh per job: the model, and the INSTRUCTIONS — the system prompt the user may rewrite in the
+// cog's two boxes (AppSettings::aiTitleInstructions / aiRetitleInstructions, AI_TITLES.md §7a; "" = the built-in prompt) —
+// written to the profile's ai-title folder for the call to read.
 
 #pragma once
 
@@ -61,7 +65,8 @@ namespace Agentmaster
     /// already waiting (one model call at a time), and the worker reads the session fresh when it gets to it — its title then is
     /// "the title right now" the prompt names, and the guarded rename writes only while the title is still that one. Works
     /// whatever the cog's AI-title switches say (those decide only the automatic naming at a first prompt); the AI title model
-    /// setting is the model asked. Cheap and non-blocking: a lock, a queue push, maybe a thread start.
+    /// setting is the model asked, and the cog's /retitle instructions (aiRetitleInstructions, "" = the built-in prompt) are its
+    /// system prompt. Cheap and non-blocking: a lock, a queue push, maybe a thread start.
     /// </summary>
     /// <param name="sessionId">The session to rename.</param>
     /// <param name="wish">The user's wish for the new title (NormalizeAiRetitleWish's text; "" = none).</param>

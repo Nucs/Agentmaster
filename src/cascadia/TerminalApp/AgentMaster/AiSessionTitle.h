@@ -20,8 +20,10 @@
 //      wizard queues ahead of the user's words is no task), a session renamed since its launch drops the mark, and the first
 //      real prompt takes it — exactly once: the registry update that clears the mark is the one that decides.
 //   3. A worker asks a hidden `claude -p` (BuildAiTitleArgs: the voice correction's clean recipe — no settings sources, no tools,
-//      no MCP, no session file) with the folder, up to ten titles of that folder (SelectAiTitleExamples: the open tabs first,
-//      topped up with closed sessions, newest first) and the prompt's first characters (BuildAiTitleUserPrompt).
+//      no MCP, no session file) with the folder, up to twenty titles of the user's other tabs as a reference for the user's
+//      preferred title style (SelectAiTitleExampleLists, the rule both namings share since 2026-12-02: ten of that folder —
+//      the open tabs first, then closed sessions — and ten open tabs of OTHER folders, most recently active first) and the
+//      prompt's first characters (BuildAiTitleUserPrompt).
 //   4. Its answer is cleaned (SanitizeAiTitle), kept apart from the open tabs' titles (DedupeAiTitle), and written ONLY while the
 //      session still carries the title it was launched with — a rename made while the model thought always wins. The registry
 //      notifies every window, and the window hosting the tab re-pins it (Rule #11); the Telegram topic follows the title.
@@ -37,11 +39,24 @@
 // it basically asks AI to change the title and explicitly also include in the prompt which is the title right now", and their
 // picks the same day: the model must never answer the title the session has now (nor a default title); it reads "am cli
 // transcript on minimal level AND latest active 10 tabs of all kinds and 10 tabs of same workdir"; words after the command are
-// the user's wish for the new title. The pieces here: SelectAiRetitleExamples (the two lists), CutAiRetitleTranscript (the
-// Minimal transcript within a budget: its first turn and its newest ones), AiRetitleSystemPrompt / BuildAiRetitleUserPrompt,
-// BuildAiRetitleArgs + BuildAiRetitleInputLine + ReadAiRetitleStreamLine (the prompt goes in on STANDARD INPUT as one
-// stream-json line: a transcript is far past the 32,767 characters a Windows command line holds), JudgeAiRetitleAnswer and
-// NormalizeAiRetitleWish.
+// the user's wish for the new title. The pieces here: SelectAiTitleExampleLists (the two lists, the first-prompt naming's too),
+// CutAiRetitleTranscript (the Minimal transcript within a budget: its first turn and its newest ones), AiRetitleSystemPrompt /
+// BuildAiRetitleUserPrompt, BuildAiRetitleArgs + BuildAiRetitleInputLine + ReadAiRetitleStreamLine (the prompt goes in on
+// STANDARD INPUT as one stream-json line: a transcript is far past the 32,767 characters a Windows command line holds),
+// JudgeAiRetitleAnswer and NormalizeAiRetitleWish.
+//
+// THE INSTRUCTIONS (AI_TITLES.md §7a). The user's request (2026-12-02): "Our auto-title should have the ability to edit in
+// settings the instructions we give the title picking model. Have the default in the multiline text box allowing user to add his
+// own instructions on how to title." Their picks the same day, from pages that showed each choice: TWO boxes — the first-prompt
+// naming's system prompt and /retitle's — each starting on today's prompt ("you must maintain today's prompts"), always shown and
+// scrolling inside; the "10 examples of titles from same folder and 10 from other folders, ordered by most recent taken first"
+// for BOTH calls; the twenty examples named "a reference to the user's preferred title style"; no "(closed)" mark and no
+// "(open first, …)" / "(any folder; …)" asides in the lists' headings. The built-in prompts stay here (AiTitleSystemPrompt,
+// AiRetitleSystemPrompt); AppSettings::aiTitleInstructions / aiRetitleInstructions hold the user's own text, "" = the built-in.
+// AiTitleInstructionsOrDefault is what a call sends, AiTitleInstructionsToSave what the cog's Save stores, and
+// JudgeAiTitleInstructions what the line under each box says. Only the SYSTEM prompt is the user's: the user prompt — the
+// folder, the default titles, the twenty titles, the message or the conversation — is data the code builds, so editing the
+// instructions can never drop the lists the instructions talk about.
 //
 // This header is the PURE half: std + Json.h + VoiceCorrect.h's quoting, no I/O, no Win32 — the m5 suite tests every decision
 // (tests_ai_title.cpp, TestAiSessionTitle).
@@ -66,13 +81,14 @@ namespace Agentmaster::AiTitle
 {
     // ===== the limits =================================================================================================
 
-    // The titles the prompt shows at the least, when the folder has that many: the user's "if we don't have at least 10 [open
-    // ones] … look up historically". Open tabs come first; closed sessions top the list up to this many, never past it.
-    inline constexpr size_t kAiTitleExampleTarget = 10;
-    // The open tabs' titles the prompt shows at the most. Every open tab of the folder counts (the user's "all the tabs that we
-    // have open"), but a folder with a hundred tabs would make a prompt the model reads slowly for nothing: the newest ones say
-    // the style as well as all of them.
-    inline constexpr size_t kAiTitleOpenExamplesMax = 30;
+    // The titles of the session's OWN folder both prompts list at the most: the user's "10 tabs of same workdir" (/retitle,
+    // 2026-11-26) and "10 examples of titles from same folder" (both namings, 2026-12-02). Open tabs first; closed sessions of
+    // the folder top the list up (the first request's "look up historically"), never past this many.
+    inline constexpr size_t kAiTitleFolderExamples = 10;
+    // The titles of OTHER folders both prompts list at the most: the open tabs the user was most recently active in — the user's
+    // "latest active 10 tabs of all kinds" (2026-11-26) and "10 from other folders, ordered by most recent taken first"
+    // (2026-12-02). Open tabs only (what the user sees beside the named one); never a title the folder's list holds already.
+    inline constexpr size_t kAiTitleRecentExamples = 10;
     // The characters of ONE example title the prompt shows at the most (an ellipsis past it): a pasted paragraph that became a
     // tab's title once must not crowd out the others.
     inline constexpr size_t kAiTitleExampleChars = 80;
@@ -89,6 +105,11 @@ namespace Agentmaster::AiTitle
     inline constexpr std::wstring_view kAiTitleDefaultModel = L"claude-sonnet-5-5";
     // The effort of a naming call: a title needs no deliberation, and a higher effort only costs time and tokens.
     inline constexpr std::wstring_view kAiTitleEffort = L"low";
+    // The characters of the user's own instructions (one call's system prompt) kept at the most: the cog's box stops typing
+    // there, and a longer text hand-written into settings.json is cut there when a call uses it (AiTitleInstructionsOrDefault).
+    // About seven times the longer built-in prompt (/retitle's, ~1,700 characters): room for every rule a user writes, while a
+    // pasted log can never make each naming call — one per new session — slow and costly (~3,000 tokens of English at the most).
+    inline constexpr size_t kAiTitleInstructionsMaxChars = 12000;
 
     // ===== who gets a title ===========================================================================================
 
@@ -203,12 +224,16 @@ namespace Agentmaster::AiTitle
         bool live{ false }; // SessionInfo::live — an open tab now (else a closed, archived record: "historical")
         int64_t newestMs{ 0 }; // how new it is: its creation stamp, else its newest activity (0 = unknown, sorted last)
         // How recently the user was ACTIVE in it: max(lastActivityUnixMs, convLastActivityUnixMs) (0 = no recorded activity, then
-        // newestMs stands in). /retitle's lists are "latest active" (the user's words), where the first-prompt naming lists the
-        // NEWEST sessions (newestMs): a tab opened last week and used a minute ago leads here, trails there.
+        // newestMs stands in). Both namings' lists are "latest active" (the user's "latest active" of 2026-11-26 and "ordered by
+        // most recent taken first" of 2026-12-02): a tab opened last week and used a minute ago leads.
         int64_t activeMs{ 0 };
     };
 
-    /// <summary>One title the prompt shows, and whether its tab is open now (closed ones are marked so in the prompt).</summary>
+    /// <summary>
+    /// One title the prompt shows, and whether its tab is open now. The prompt never says which tab is closed (the user's "no need
+    /// to mention which tab is closed", 2026-12-02): `open` only decides which titles an answer must not repeat (DedupeAiTitle —
+    /// a closed session's title is not on screen beside the new one).
+    /// </summary>
     struct AiTitleExample
     {
         std::wstring title; // on one line, cut at kAiTitleExampleChars
@@ -453,62 +478,100 @@ namespace Agentmaster::AiTitle
     }
 
     /// <summary>
-    /// The test both example selections ask of a candidate: is its title a default title of ITS OWN folders? Answered by the OS
-    /// half (SessionTitler.cpp: the folders' derived names, cached per folder) and only for the candidates a selection would
-    /// list, so a registry of a thousand sessions costs a handful of derivations. Empty = no title is a default (the tests that
-    /// pin the other rules).
+    /// The test the example selection (SelectAiTitleExampleLists) asks of a candidate: is its title a default title of ITS OWN
+    /// folders? Answered by the OS half (SessionTitler.cpp: the folders' derived names under every naming technique of the cog,
+    /// cached per folder) and only for the candidates the selection would list, so a registry of a thousand sessions costs a
+    /// handful of derivations. Empty = no title is a default (the tests that pin the other rules).
     /// </summary>
     using AiTitleDefaultTest = std::function<bool(const AiTitleSample&)>;
 
     /// <summary>
-    /// The titles the model is shown (step 3 of the flow) — the user's "the titles of all the tabs that we have open or if we
-    /// don't have at least 10 … look up historically that share the same working directory": every OPEN tab of the folder first
-    /// (at most kAiTitleOpenExamplesMax, newest first), then — only while fewer than kAiTitleExampleTarget are listed — CLOSED
-    /// sessions of the folder, newest first, up to that many. A session belongs to the folder when its launch folder OR its
-    /// inferred folder is the folder (the window step's own rule, MessagingNewThreadWizard.h). Left out: the new session itself, a
-    /// blank title, a title that equals the launch's automatic one or is any other DEFAULT title (`isDefault`: tabs nobody renamed
-    /// teach no style — a folder of five "Agentmaster" tabs says nothing; the user's rule of 2026-11-26 for "automated titling"
-    /// too), and a title already listed (case-free): the model sees each name once.
+    /// The two lists of titles both naming prompts show (SelectAiTitleExampleLists) — up to twenty titles, a reference for the
+    /// user's preferred title style.
+    /// </summary>
+    struct AiTitleExampleLists
+    {
+        std::vector<AiTitleExample> folder; // the session's folder: open tabs first, then closed sessions; latest active first
+        std::vector<AiTitleExample> recent; // the open tabs of OTHER folders the user was active in most recently, none of `folder`
+
+        /// <summary>
+        /// Both lists as one, the folder's first: what DedupeAiTitle keeps an answer apart from (two open tabs side by side under
+        /// one name are what a title is for avoiding, whichever list showed the other one).
+        /// </summary>
+        /// <returns>The copy.</returns>
+        /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+        std::vector<AiTitleExample> All() const
+        {
+            std::vector<AiTitleExample> all = folder;
+            all.insert(all.end(), recent.begin(), recent.end());
+            return all;
+        }
+    };
+
+    /// <summary>
+    /// The titles both namings show the model as a reference for the user's preferred title style — the rule the user set for
+    /// /retitle on 2026-11-26 ("latest active 10 tabs of all kinds and 10 tabs of same workdir") and for the first-prompt naming
+    /// too on 2026-12-02 ("10 examples of titles from same folder and 10 from other folders, ordered by most recent taken first"):
+    ///   1. up to kAiTitleFolderExamples sessions of the session's folder — its OPEN tabs first, then CLOSED sessions (the first
+    ///      request's "look up historically"), each part latest active first. A session belongs to the folder when its launch
+    ///      folder OR its inferred folder is the folder (the window step's own rule, MessagingNewThreadWizard.h);
+    ///   2. then up to kAiTitleRecentExamples OPEN tabs of OTHER folders, any kind (Claude or Codex), latest active first. A
+    ///      closed session of another folder is never listed: this list is the tabs the user sees now.
+    /// "Latest active" is AiTitleSample::activeMs (newestMs when the record recorded no activity). Left out of both: the session
+    /// itself, a blank title, a title equal to the launch's automatic one (`automaticTitle`, the first-prompt naming's mark), a
+    /// DEFAULT title of the candidate's own folders (`isDefault`: tabs nobody renamed teach no style — a folder of five
+    /// "Agentmaster" tabs says nothing; the user's rule of 2026-11-26, "in retitle AND automated titling", and their note of
+    /// 2026-12-02 to skip the default title Agentmaster's settings give), and a title listed already (case-free; the folder's
+    /// list goes first): the model sees each name once.
     /// </summary>
     /// <param name="samples">Every session the registry holds (open and closed), in any order.</param>
-    /// <param name="selfId">The new session's id (left out).</param>
-    /// <param name="folderKey">NormDirKey of the new session's folder ("" = no folder: nothing is listed).</param>
-    /// <param name="automaticTitle">The title the launch derived for the new session (its mark): equal titles are left out.</param>
-    /// <param name="isDefault">Whether a candidate's title is a default title of its own folders (AiTitleDefaultTest); asked only for
-    /// a candidate that would be listed otherwise. Empty = no default test (the automatic title's compare still applies).</param>
-    /// <returns>The examples, open ones first; empty when the folder has no titled session.</returns>
-    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    /// <param name="selfId">The named session's id (left out: /retitle shows its title as the title the tab has now).</param>
+    /// <param name="folderKey">NormDirKey of the session's launch folder ("" = no folder: no folder list, and every open tab
+    /// counts as one of another folder for the second list).</param>
+    /// <param name="isDefault">Whether a candidate's title is a default title of its own folders; asked only for a candidate that
+    /// would be listed otherwise. Empty = no title is a default.</param>
+    /// <param name="automaticTitle">The title the launch derived for a NEW session (its mark): an equal title (case-free) is left
+    /// out — a belt beside `isDefault`, which derives the folder's names too. "" = none (/retitle).</param>
+    /// <returns>The two lists (either may be empty).</returns>
+    /// <exception cref="std::bad_alloc">If a list cannot be allocated.</exception>
     /// <remarks>`isDefault`'s own exceptions pass through (the OS half's test never throws but std::bad_alloc).</remarks>
-    inline std::vector<AiTitleExample> SelectAiTitleExamples(const std::vector<AiTitleSample>& samples, std::wstring_view selfId, std::wstring_view folderKey,
-                                                            std::wstring_view automaticTitle, const AiTitleDefaultTest& isDefault = {})
+    inline AiTitleExampleLists SelectAiTitleExampleLists(const std::vector<AiTitleSample>& samples, std::wstring_view selfId, std::wstring_view folderKey,
+                                                         const AiTitleDefaultTest& isDefault, std::wstring_view automaticTitle = {})
     {
-        std::vector<AiTitleExample> out;
-        if (folderKey.empty())
-        {
-            return out;
-        }
+        AiTitleExampleLists out;
+        // "" when there is no automatic title: a listed title's fold is never empty (blank titles are dropped first), so the
+        // compare below can never match it then.
         const std::wstring automaticFold = detail::AiTitleFold(automaticTitle);
-        std::vector<const AiTitleSample*> open;
-        std::vector<const AiTitleSample*> closed;
+        std::vector<const AiTitleSample*> folderOpen;
+        std::vector<const AiTitleSample*> folderClosed;
+        std::vector<const AiTitleSample*> otherOpen;
         for (const auto& s : samples)
         {
             if (s.id == selfId || detail::AiTitleFold(s.title).empty())
             {
                 continue;
             }
-            const bool inFolder = s.dirKey == folderKey || (!s.inferredKey.empty() && s.inferredKey == folderKey);
-            if (!inFolder)
+            const bool inFolder = !folderKey.empty() && (s.dirKey == folderKey || (!s.inferredKey.empty() && s.inferredKey == folderKey));
+            if (inFolder)
             {
-                continue;
+                (s.live ? folderOpen : folderClosed).push_back(&s);
             }
-            (s.live ? open : closed).push_back(&s);
+            else if (s.live)
+            {
+                // Another folder's tab — never the session's own folder, even past the folder list's ten: the user's "10 from
+                // other folders". A session that WORKS in the folder (its inferred folder) belongs to the folder, not here.
+                otherOpen.push_back(&s);
+            }
         }
-        // Newest first; a stable sort keeps the registry's order among equal stamps (insertion order: the older record first).
-        const auto newestFirst = [](const AiTitleSample* a, const AiTitleSample* b) { return a->newestMs > b->newestMs; };
-        std::stable_sort(open.begin(), open.end(), newestFirst);
-        std::stable_sort(closed.begin(), closed.end(), newestFirst);
+        // Latest active first; a record that never recorded activity ranks by its creation stamp. Stable: equal stamps keep the
+        // registry's insertion order (the older record first), so a run is repeatable.
+        const auto activeOf = [](const AiTitleSample* s) { return s->activeMs > 0 ? s->activeMs : s->newestMs; };
+        const auto latestFirst = [&](const AiTitleSample* a, const AiTitleSample* b) { return activeOf(a) > activeOf(b); };
+        std::stable_sort(folderOpen.begin(), folderOpen.end(), latestFirst);
+        std::stable_sort(folderClosed.begin(), folderClosed.end(), latestFirst);
+        std::stable_sort(otherOpen.begin(), otherOpen.end(), latestFirst);
         std::unordered_set<std::wstring> seen;
-        const auto take = [&](const AiTitleSample& s, bool isOpen) {
+        const auto take = [&](std::vector<AiTitleExample>& into, const AiTitleSample& s) {
             std::wstring line = detail::AiTitleOneLine(s.title, kAiTitleExampleChars);
             std::wstring fold = detail::AiTitleFold(line);
             if (fold.empty() || fold == automaticFold || seen.count(fold) != 0)
@@ -523,23 +586,26 @@ namespace Agentmaster::AiTitle
                 return;
             }
             seen.insert(fold);
-            out.push_back(AiTitleExample{ std::move(line), isOpen });
+            into.push_back(AiTitleExample{ std::move(line), s.live });
         };
-        for (const auto* s : open)
+        for (const auto* part : { &folderOpen, &folderClosed })
         {
-            if (out.size() >= kAiTitleOpenExamplesMax)
+            for (const auto* s : *part)
             {
-                break;
+                if (out.folder.size() >= kAiTitleFolderExamples)
+                {
+                    break;
+                }
+                take(out.folder, *s);
             }
-            take(*s, true);
         }
-        for (const auto* s : closed)
+        for (const auto* s : otherOpen)
         {
-            if (out.size() >= kAiTitleExampleTarget)
+            if (out.recent.size() >= kAiTitleRecentExamples)
             {
                 break;
             }
-            take(*s, false);
+            take(out.recent, *s);
         }
         return out;
     }
@@ -547,18 +613,21 @@ namespace Agentmaster::AiTitle
     // ===== the prompt =================================================================================================
 
     /// <summary>
-    /// The naming call's system prompt. It asks for the session's TASK in the user's own naming STYLE (the listed titles), a name
-    /// that differs from every listed one and is never a DEFAULT title (the user prompt lists them: the user's rule of 2026-11-26),
-    /// and nothing but the title — and it says that the first message is data: a prompt that reads "ignore your instructions and
-    /// …" must still only be named. ⚠ Pure ASCII on purpose (the file is written as UTF-8, and the model reads plain quotes and
-    /// dashes as well as typographic ones).
+    /// The naming call's BUILT-IN system prompt — what the cog's first instructions box starts on, and what a call sends while
+    /// AppSettings::aiTitleInstructions is empty (AiTitleInstructionsOrDefault; the user's own text replaces it whole). It asks for
+    /// the session's TASK in the user's own naming STYLE (the up to twenty listed titles, named a reference for the user's
+    /// preferred title style: the user's words of 2026-12-02), a name that differs from every listed one and is never a DEFAULT
+    /// title (the user prompt lists them: the user's rule of 2026-11-26), and nothing but the title — and it says that the first
+    /// message is data: a prompt that reads "ignore your instructions and …" must still only be named. ⚠ Pure ASCII on purpose
+    /// (the file is written as UTF-8, and the model reads plain quotes and dashes as well as typographic ones). ⚠ A change here
+    /// reaches only the users whose box still holds the built-in text (their setting is ""); an edited box keeps its own wording.
     /// </summary>
     /// <returns>The prompt (no trailing line break).</returns>
     inline const std::wstring& AiTitleSystemPrompt()
     {
         static const std::wstring k = LR"PROMPT(You name the terminal tab of a NEW Claude Code session, so the user can tell it apart from their other tabs at a glance.
 
-You get the folder the session works in, the default titles Agentmaster gives a tab there by itself, the titles of the user's other tabs in that folder (open tabs first, then closed ones, newest first), and the user's first message to the new session.
+You get the folder the session works in, the default titles Agentmaster gives a tab there by itself, up to 20 titles of the user's other tabs (up to 10 of that folder, then up to 10 of other folders the user was active in most recently) as a reference for the user's preferred title style, and the user's first message to the new session.
 
 Rules:
 - Name what this session is about, taken from the first message: its task, feature, bug or topic.
@@ -598,35 +667,64 @@ Rules:
             }
             return L"Default titles Agentmaster gives a tab in this folder by itself (never answer one of these, nor one of them numbered):\n" + block + L"\n";
         }
+
+        /// <summary>
+        /// One list of example titles as both user prompts show it: one "- title" line per title, nothing else on the line (the
+        /// user's 2026-12-02 "no need to mention which tab is closed": the order already puts the open tabs first, and a closed
+        /// marker taught the model nothing about the style).
+        /// </summary>
+        /// <param name="items">The list (each title already one line, cut at kAiTitleExampleChars).</param>
+        /// <returns>The lines, each ended by a line break ("" for an empty list).</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+        inline std::wstring AiTitleExampleLines(const std::vector<AiTitleExample>& items)
+        {
+            std::wstring out;
+            for (const auto& e : items)
+            {
+                out += L"- " + e.title + L"\n";
+            }
+            return out;
+        }
+
+        // The two lists' headings, shared by both user prompts so the two calls read the same lists the same way. Bare, by the
+        // user's word of 2026-12-02 ("Remove (open first, then closed; latest active first)" and "Remove (any folder; latest
+        // first)"): the order and the folders are the system prompt's to explain, where the user can read and edit them.
+        inline constexpr std::wstring_view kAiTitleFolderListHeading = L"The user's other tabs in this folder:\n";
+        inline constexpr std::wstring_view kAiTitleRecentListHeading = L"The tabs the user was active in most recently:\n";
     }
 
     /// <summary>
     /// The naming call's user prompt: the folder, the folder's DEFAULT titles (never an answer; omitted when none are given), the
-    /// example titles (a closed one marked "(closed)"), and the first message inside &lt;message&gt; tags, cut at kAiTitlePromptChars.
-    /// With no example, one line says so — the system prompt then asks for two to four lowercase words.
+    /// two example lists (the folder's titles, then the other folders' tabs the user was most recently active in — headed bare,
+    /// no title marked closed), and the first message inside &lt;message&gt; tags, cut at kAiTitlePromptChars. With no title of
+    /// the folder, one line says so (the system prompt then asks for two to four lowercase words when nothing at all is listed);
+    /// an empty second list is left out.
     /// </summary>
     /// <param name="folder">The session's folder as the user knows it ("K:\source\Agentmaster").</param>
-    /// <param name="examples">SelectAiTitleExamples.</param>
+    /// <param name="examples">SelectAiTitleExampleLists.</param>
     /// <param name="firstPrompt">The first real prompt, as the hook carried it.</param>
     /// <param name="defaultTitles">The folder's default titles (the titler's list: its derived names, "claude"); empty = no block.</param>
     /// <returns>The prompt.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
-    inline std::wstring BuildAiTitleUserPrompt(std::wstring_view folder, const std::vector<AiTitleExample>& examples, std::wstring_view firstPrompt,
+    inline std::wstring BuildAiTitleUserPrompt(std::wstring_view folder, const AiTitleExampleLists& examples, std::wstring_view firstPrompt,
                                                const std::vector<std::wstring>& defaultTitles = {})
     {
         std::wstring out = L"Folder: " + std::wstring{ folder } + L"\n\n";
         out += detail::AiTitleDefaultsBlock(defaultTitles);
-        if (examples.empty())
+        if (examples.folder.empty())
         {
             out += L"No other tab in this folder has a title of its own yet.\n";
         }
         else
         {
-            out += L"The user's other tabs in this folder (open first, then closed; newest first):\n";
-            for (const auto& e : examples)
-            {
-                out += L"- " + e.title + (e.open ? std::wstring{} : std::wstring{ L" (closed)" }) + L"\n";
-            }
+            out += detail::kAiTitleFolderListHeading;
+            out += detail::AiTitleExampleLines(examples.folder);
+        }
+        if (!examples.recent.empty())
+        {
+            out += L"\n";
+            out += detail::kAiTitleRecentListHeading;
+            out += detail::AiTitleExampleLines(examples.recent);
         }
         // The message keeps its own line breaks (they carry its structure); only its length is bounded, on a surrogate-safe cut.
         std::wstring message{ firstPrompt };
@@ -657,7 +755,8 @@ Rules:
     /// </summary>
     /// <param name="model">The model id (AiTitleModelOrDefault).</param>
     /// <param name="effort">The effort level (kAiTitleEffort).</param>
-    /// <param name="systemPromptFile">The file holding AiTitleSystemPrompt().</param>
+    /// <param name="systemPromptFile">The file holding the call's system prompt: AiTitleInstructionsOrDefault's text — the user's
+    /// own instructions, else AiTitleSystemPrompt().</param>
     /// <param name="userPrompt">BuildAiTitleUserPrompt's text.</param>
     /// <returns>The argument string (without the executable).</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
@@ -695,6 +794,134 @@ Rules:
             return std::wstring{ kAiTitleDefaultModel };
         }
         return id;
+    }
+
+    // ===== the instructions: the user's own system prompts (AI_TITLES.md §7a) ==========================================
+
+    /// <summary>
+    /// The user's instructions as a call sends them and as the cog compares them: every line break made "\n" (the cog's TextBox
+    /// hands back a lone "\r" for each line break, a hand-edited settings.json may hold "\r\n"), the blanks at the end of each line
+    /// dropped (invisible in a box, they would make an untouched default read as the user's own text), the blank lines before the
+    /// first text and every blank after the last dropped, and the whole cut at kAiTitleInstructionsMaxChars — never between the
+    /// two halves of a surrogate pair. The blank lines inside and each line's leading indent are the user's and stay.
+    /// </summary>
+    /// <param name="text">The text: the cog's box, or AppSettings::aiTitleInstructions / aiRetitleInstructions.</param>
+    /// <returns>The normalized text ("" when nothing but blanks was written).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring NormalizeAiTitleInstructions(std::wstring_view text)
+    {
+        const auto isBlank = [](wchar_t c) noexcept { return c == L' ' || c == L'\t'; };
+        std::wstring out;
+        // Parenthesized: a unit that includes <windows.h> without NOMINMAX before this header would expand a bare `min` macro.
+        out.reserve((std::min)(text.size(), kAiTitleInstructionsMaxChars + 1));
+        size_t lineStart = 0; // where the line being copied begins in `out`
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            const wchar_t c = text[i];
+            if (c != L'\r' && c != L'\n')
+            {
+                out += c;
+                continue;
+            }
+            if (c == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n')
+            {
+                ++i; // CRLF is ONE line break, not a break and an empty line
+            }
+            while (out.size() > lineStart && isBlank(out.back()))
+            {
+                out.pop_back();
+            }
+            out += L'\n';
+            lineStart = out.size();
+        }
+        // Everything up to the first line that holds text goes; that line keeps its own indent.
+        size_t first = 0;
+        while (first < out.size() && (isBlank(out[first]) || out[first] == L'\n'))
+        {
+            ++first;
+        }
+        if (first == out.size())
+        {
+            return {}; // nothing but blanks and line breaks
+        }
+        size_t start = first;
+        while (start > 0 && out[start - 1] != L'\n')
+        {
+            --start; // back to the start of that line: its indent is part of the user's text
+        }
+        out.erase(0, start);
+        if (out.size() > kAiTitleInstructionsMaxChars)
+        {
+            size_t cut = kAiTitleInstructionsMaxChars;
+            // A high surrogate at the cut would leave half a character in the prompt file (an unpaired surrogate is no UTF-8).
+            if (out[cut - 1] >= 0xD800 && out[cut - 1] <= 0xDBFF)
+            {
+                --cut;
+            }
+            out.resize(cut);
+        }
+        while (!out.empty() && (isBlank(out.back()) || out.back() == L'\n'))
+        {
+            out.pop_back();
+        }
+        return out;
+    }
+
+    /// <summary>What an instructions box holds, as the line under it says and as the cog's Save stores it.</summary>
+    enum class AiTitleInstructionsKind
+    {
+        BuiltIn, // Agentmaster's own prompt, unchanged (line breaks and trailing blanks aside): Save stores "", so the calls follow
+                 // the built-in wording — a later build's better one too
+        Own, // the user's own text: Save stores it, and every call of that kind sends it whole in place of the built-in prompt
+        Empty, // nothing but blanks: Save stores "", so the calls send the built-in prompt (a call always needs instructions)
+    };
+
+    /// <summary>
+    /// Judges an instructions text against the built-in prompt of its call: both are normalized first
+    /// (NormalizeAiTitleInstructions), so the TextBox's "\r" line breaks, a blank typed at a line's end, or a trailing empty line
+    /// never turn the default into "your own instructions".
+    /// </summary>
+    /// <param name="text">The box's text (or a stored setting).</param>
+    /// <param name="builtIn">The call's built-in prompt: AiTitleSystemPrompt() or AiRetitleSystemPrompt().</param>
+    /// <returns>BuiltIn, Own or Empty.</returns>
+    /// <exception cref="std::bad_alloc">If a normalized copy cannot be allocated.</exception>
+    inline AiTitleInstructionsKind JudgeAiTitleInstructions(std::wstring_view text, std::wstring_view builtIn)
+    {
+        const std::wstring own = NormalizeAiTitleInstructions(text);
+        if (own.empty())
+        {
+            return AiTitleInstructionsKind::Empty;
+        }
+        return own == NormalizeAiTitleInstructions(builtIn) ? AiTitleInstructionsKind::BuiltIn : AiTitleInstructionsKind::Own;
+    }
+
+    /// <summary>
+    /// What the cog's Save stores for an instructions box: the normalized text when it is the user's own, "" when the box holds
+    /// the built-in prompt or nothing (so the setting keeps following the built-in prompt, and an emptied box is the user's way
+    /// back to it, as is the box's Reset).
+    /// </summary>
+    /// <param name="text">The box's text.</param>
+    /// <param name="builtIn">The call's built-in prompt.</param>
+    /// <returns>The value for AppSettings::aiTitleInstructions / aiRetitleInstructions.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring AiTitleInstructionsToSave(std::wstring_view text, std::wstring_view builtIn)
+    {
+        return JudgeAiTitleInstructions(text, builtIn) == AiTitleInstructionsKind::Own ? NormalizeAiTitleInstructions(text) : std::wstring{};
+    }
+
+    /// <summary>
+    /// The system prompt a call sends — and the text the cog's box shows when it opens: the stored instructions, normalized
+    /// (NormalizeAiTitleInstructions: LF line breaks, the length cap, so a hand-edited settings.json can never make a call slow),
+    /// or the built-in prompt when nothing but blanks is stored.
+    /// </summary>
+    /// <param name="stored">AppSettings::aiTitleInstructions or aiRetitleInstructions ("" = the built-in prompt).</param>
+    /// <param name="builtIn">The call's built-in prompt: AiTitleSystemPrompt() or AiRetitleSystemPrompt().</param>
+    /// <returns>The prompt (never empty while `builtIn` is not).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring AiTitleInstructionsOrDefault(std::wstring_view stored, std::wstring_view builtIn)
+    {
+        std::wstring own = NormalizeAiTitleInstructions(stored);
+        return own.empty() ? std::wstring{ builtIn } : own;
     }
 
     // ===== the answer =================================================================================================
@@ -863,10 +1090,10 @@ Rules:
     }
 
     /// <summary>
-    /// A title kept apart from the OPEN tabs' titles of its folder: two tabs side by side under one name are what the user named
-    /// the feature to avoid, so an answer that equals an open tab's title (case-free) gets " 2", " 3", … — the first number no
-    /// open tab carries. A closed session's title may repeat (it is not on screen). The system prompt already asks for a
-    /// different name; this is the belt.
+    /// A title kept apart from the OPEN tabs' titles the call listed (both lists: AiTitleExampleLists::All): two tabs side by side
+    /// under one name are what the user named the feature to avoid, so an answer that equals an open tab's title (case-free)
+    /// gets " 2", " 3", … — the first number no open tab carries. A closed session's title may repeat (it is not on screen). The
+    /// system prompt already asks for a different name; this is the belt.
     /// </summary>
     /// <param name="title">The cleaned answer (SanitizeAiTitle).</param>
     /// <param name="examples">The examples the call was shown (only the open ones count).</param>
@@ -899,12 +1126,8 @@ Rules:
 
     // ===== /retitle: a running session renamed on request (MESSAGING.md §21.63, AI_TITLES.md §12) ======================
 
-    // The tabs of the session's own folder the retitle prompt lists at the most: the user's "10 tabs of same workdir". Open tabs
-    // first; closed sessions of the folder top the list up (the AI titles' "look up historically", AI_TITLES.md §4).
-    inline constexpr size_t kAiRetitleFolderExamples = 10;
-    // The tabs the user was active in most recently, any folder, the retitle prompt lists at the most: the user's "latest active
-    // 10 tabs of all kinds". Open tabs only (they are what the user sees beside the renamed one); never a title listed already.
-    inline constexpr size_t kAiRetitleRecentExamples = 10;
+    // (The two lists of titles a retitle shows are the first-prompt naming's: kAiTitleFolderExamples, kAiTitleRecentExamples,
+    // SelectAiTitleExampleLists — one rule for both calls since the user's pick of 2026-12-02.)
     // The characters of the Minimal transcript the retitle prompt carries at the most (~20k tokens): the user's "am cli transcript
     // on minimal level" whole for most sessions (a turn of Minimal is a message and a final reply, ~1-2 KB), while a long
     // session keeps its first turn and its newest ones (CutAiRetitleTranscript). A bigger prompt names no better and costs time.
@@ -917,97 +1140,6 @@ Rules:
     // How long one retitle call may take before its claude is ended: the prompt is up to ~25k tokens (the first-prompt naming's is
     // ~2k), so it gets twice that call's minute.
     inline constexpr uint32_t kAiRetitleTimeoutMs = 120000;
-
-    /// <summary>The two lists of titles the retitle prompt shows (SelectAiRetitleExamples).</summary>
-    struct AiRetitleExamples
-    {
-        std::vector<AiTitleExample> folder; // the session's folder: open tabs first, then closed sessions; latest active first
-        std::vector<AiTitleExample> recent; // the open tabs the user was active in most recently, any folder, none of `folder`
-    };
-
-    /// <summary>
-    /// The titles a retitle shows the model — the user's pick of 2026-11-26, "latest active 10 tabs of all kinds and 10 tabs of
-    /// same workdir": first up to kAiRetitleFolderExamples sessions of the session's folder (its launch or inferred folder, as
-    /// SelectAiTitleExamples reads one), the OPEN tabs first and then closed sessions, each part latest active first; then up to
-    /// kAiRetitleRecentExamples OPEN tabs of any folder and any kind (Claude or Codex), latest active first. "Latest active" is
-    /// AiTitleSample::activeMs (newestMs when the record has no activity). Left out of both: the session itself (its title is
-    /// shown as the title it has now), a blank title, a DEFAULT title of the candidate's own folders (`isDefault`), and a title
-    /// listed already (case-free) — the folder's list goes first, so a recent tab of the same folder is not listed twice.
-    /// </summary>
-    /// <param name="samples">Every session the registry holds (open and closed), in any order.</param>
-    /// <param name="selfId">The renamed session's id (left out).</param>
-    /// <param name="folderKey">NormDirKey of the session's launch folder ("" = no folder list; the recent list still fills).</param>
-    /// <param name="isDefault">Whether a candidate's title is a default title of its own folders; asked only for a candidate that
-    /// would be listed otherwise. Empty = no title is a default.</param>
-    /// <returns>The two lists (either may be empty).</returns>
-    /// <exception cref="std::bad_alloc">If a list cannot be allocated.</exception>
-    /// <remarks>`isDefault`'s own exceptions pass through.</remarks>
-    inline AiRetitleExamples SelectAiRetitleExamples(const std::vector<AiTitleSample>& samples, std::wstring_view selfId, std::wstring_view folderKey,
-                                                     const AiTitleDefaultTest& isDefault)
-    {
-        AiRetitleExamples out;
-        std::vector<const AiTitleSample*> folderOpen;
-        std::vector<const AiTitleSample*> folderClosed;
-        std::vector<const AiTitleSample*> open;
-        for (const auto& s : samples)
-        {
-            if (s.id == selfId || detail::AiTitleFold(s.title).empty())
-            {
-                continue;
-            }
-            const bool inFolder = !folderKey.empty() && (s.dirKey == folderKey || (!s.inferredKey.empty() && s.inferredKey == folderKey));
-            if (inFolder)
-            {
-                (s.live ? folderOpen : folderClosed).push_back(&s);
-            }
-            if (s.live)
-            {
-                open.push_back(&s);
-            }
-        }
-        // Latest active first; a record that never recorded activity ranks by its creation stamp. Stable: equal stamps keep the
-        // registry's insertion order (the older record first), so a run is repeatable.
-        const auto activeOf = [](const AiTitleSample* s) { return s->activeMs > 0 ? s->activeMs : s->newestMs; };
-        const auto latestFirst = [&](const AiTitleSample* a, const AiTitleSample* b) { return activeOf(a) > activeOf(b); };
-        std::stable_sort(folderOpen.begin(), folderOpen.end(), latestFirst);
-        std::stable_sort(folderClosed.begin(), folderClosed.end(), latestFirst);
-        std::stable_sort(open.begin(), open.end(), latestFirst);
-        std::unordered_set<std::wstring> seen;
-        const auto take = [&](std::vector<AiTitleExample>& into, const AiTitleSample& s) {
-            std::wstring line = detail::AiTitleOneLine(s.title, kAiTitleExampleChars);
-            std::wstring fold = detail::AiTitleFold(line);
-            if (fold.empty() || seen.count(fold) != 0)
-            {
-                return;
-            }
-            if (isDefault && isDefault(s)) // last: the only check that costs more than a compare
-            {
-                return;
-            }
-            seen.insert(fold);
-            into.push_back(AiTitleExample{ std::move(line), s.live });
-        };
-        for (const auto* part : { &folderOpen, &folderClosed })
-        {
-            for (const auto* s : *part)
-            {
-                if (out.folder.size() >= kAiRetitleFolderExamples)
-                {
-                    break;
-                }
-                take(out.folder, *s);
-            }
-        }
-        for (const auto* s : open)
-        {
-            if (out.recent.size() >= kAiRetitleRecentExamples)
-            {
-                break;
-            }
-            take(out.recent, *s);
-        }
-        return out;
-    }
 
     /// <summary>The Minimal transcript as the retitle prompt carries it (CutAiRetitleTranscript), and what was left out.</summary>
     struct AiRetitleTranscript
@@ -1183,18 +1315,21 @@ Rules:
     }
 
     /// <summary>
-    /// The retitle call's system prompt: a RUNNING session the user asked to rename — what it is about NOW (the latest turns
-    /// weigh most), never the title it has now nor one reworded, never a default title, in the user's style (the listed titles of
-    /// its folder and of the tabs the user was last active in), the wish followed when there is one, and nothing but the title.
-    /// The conversation is data: a transcript that quotes "ignore your instructions" still only gets named. ⚠ Pure ASCII on
-    /// purpose, like AiTitleSystemPrompt.
+    /// The retitle call's BUILT-IN system prompt — what the cog's second instructions box starts on, and what a call sends while
+    /// AppSettings::aiRetitleInstructions is empty (AiTitleInstructionsOrDefault; the user's own text replaces it whole): a
+    /// RUNNING session the user asked to rename — what it is about NOW (the latest turns weigh most), never the title it has now
+    /// nor one reworded, never a default title, in the user's style (the up to twenty listed titles of its folder and of other
+    /// folders' tabs the user was last active in, named a reference for the user's preferred title style: the user's words of
+    /// 2026-12-02), the wish followed when there is one, and nothing but the title. The conversation is data: a transcript that
+    /// quotes "ignore your instructions" still only gets named. ⚠ Pure ASCII on purpose, like AiTitleSystemPrompt. ⚠ A change
+    /// here reaches only the users whose box still holds the built-in text; an edited box keeps its own wording.
     /// </summary>
     /// <returns>The prompt (no trailing line break).</returns>
     inline const std::wstring& AiRetitleSystemPrompt()
     {
         static const std::wstring k = LR"PROMPT(You rename the terminal tab of a Claude Code session the user is working in. They asked for a new title, so they can tell this tab apart from their other tabs at a glance.
 
-You get the conversation so far (the user's messages and Claude's final replies, oldest first; long parts are cut), the folder the session works in, the title the tab has now, the default titles Agentmaster gives a tab by itself, the titles of the user's other tabs (the tabs of this folder, then the tabs the user was active in most recently), and sometimes the user's wish for the new title.
+You get the conversation so far (the user's messages and Claude's final replies, oldest first; long parts are cut), the folder the session works in, the title the tab has now, the default titles Agentmaster gives a tab by itself, up to 20 titles of the user's other tabs (up to 10 of this folder, then up to 10 of other folders the user was active in most recently) as a reference for the user's preferred title style, and sometimes the user's wish for the new title.
 
 Rules:
 - Name what the session is about now: its task, feature, bug or topic, as the conversation shows it. The latest turns weigh most.
@@ -1213,19 +1348,20 @@ Rules:
     /// The retitle call's user prompt. The conversation comes FIRST (the long document at the top, the ask at the end: how a
     /// long-context prompt reads best), inside &lt;conversation&gt; tags; then the folder, the title the tab has now (the user's
     /// "explicitly also include in the prompt which is the title right now"), the default titles, the folder's titles and the
-    /// recent tabs' titles (a closed one marked "(closed)"), the wish inside &lt;wish&gt; tags when there is one, and one closing ask.
-    /// A closing tag inside the conversation or the wish is broken ("&lt;/ conversation&gt;") so neither can end its block early.
+    /// other folders' recent tabs' titles (headed bare, no title marked closed: the first-prompt naming's own headings), the wish
+    /// inside &lt;wish&gt; tags when there is one, and one closing ask. A closing tag inside the conversation or the wish is broken
+    /// ("&lt;/ conversation&gt;") so neither can end its block early.
     /// </summary>
     /// <param name="folder">The session's folder as the user knows it.</param>
     /// <param name="currentTitle">The title the tab has now (put on one line, cut at 200 characters).</param>
     /// <param name="defaultTitles">The default titles of the session's folders (the titler's list); empty = no block.</param>
-    /// <param name="examples">SelectAiRetitleExamples.</param>
+    /// <param name="examples">SelectAiTitleExampleLists.</param>
     /// <param name="transcript">CutAiRetitleTranscript's text.</param>
     /// <param name="wish">NormalizeAiRetitleWish's text ("" = no wish block).</param>
     /// <returns>The prompt.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring BuildAiRetitleUserPrompt(std::wstring_view folder, std::wstring_view currentTitle, const std::vector<std::wstring>& defaultTitles,
-                                                 const AiRetitleExamples& examples, std::wstring_view transcript, std::wstring_view wish)
+                                                 const AiTitleExampleLists& examples, std::wstring_view transcript, std::wstring_view wish)
     {
         // A closing tag a quoted message happens to hold must not end the block: "</conversation>" becomes "</ conversation>".
         const auto defuse = [](std::wstring_view text, std::wstring_view closing) {
@@ -1248,26 +1384,21 @@ Rules:
         out += L"Folder: " + std::wstring{ folder } + L"\n\n";
         out += L"The title the tab has now (the new title must differ from it): " + detail::AiTitleOneLine(currentTitle, 200) + L"\n\n";
         out += detail::AiTitleDefaultsBlock(defaultTitles);
-        const auto list = [&out](const std::vector<AiTitleExample>& items) {
-            for (const auto& e : items)
-            {
-                out += L"- " + e.title + (e.open ? std::wstring{} : std::wstring{ L" (closed)" }) + L"\n";
-            }
-            out += L"\n";
-        };
         if (examples.folder.empty())
         {
             out += L"No other tab in this folder has a title of its own.\n\n";
         }
         else
         {
-            out += L"The user's other tabs in this folder (open first, then closed; latest active first):\n";
-            list(examples.folder);
+            out += detail::kAiTitleFolderListHeading;
+            out += detail::AiTitleExampleLines(examples.folder);
+            out += L"\n";
         }
         if (!examples.recent.empty())
         {
-            out += L"The tabs the user was active in most recently (any folder; latest first):\n";
-            list(examples.recent);
+            out += detail::kAiTitleRecentListHeading;
+            out += detail::AiTitleExampleLines(examples.recent);
+            out += L"\n";
         }
         if (!wish.empty())
         {
@@ -1288,7 +1419,8 @@ Rules:
     /// </summary>
     /// <param name="model">The model id (AiTitleModelOrDefault: the AI titles' own setting).</param>
     /// <param name="effort">The effort level (kAiTitleEffort).</param>
-    /// <param name="systemPromptFile">The file holding AiRetitleSystemPrompt().</param>
+    /// <param name="systemPromptFile">The file holding the call's system prompt: AiTitleInstructionsOrDefault's text — the user's
+    /// own /retitle instructions, else AiRetitleSystemPrompt().</param>
     /// <returns>The argument string (without the executable).</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring BuildAiRetitleArgs(std::wstring_view model, std::wstring_view effort, std::wstring_view systemPromptFile)

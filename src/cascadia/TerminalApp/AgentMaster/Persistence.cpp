@@ -1160,6 +1160,10 @@ namespace Agentmaster
         o.Set(L"aiTitleTelegramSessions", json::Value::MkBool(s.aiTitleTelegramSessions));
         o.Set(L"aiTitleOtherSessions", json::Value::MkBool(s.aiTitleOtherSessions));
         o.Set(L"aiTitleModel", json::Value::MkStr(s.aiTitleModel));
+        // AI_TITLES.md §7a: the user's own instructions for the two naming calls, written as kept — "" (the built-in prompt) too,
+        // so the file says plainly which call follows Agentmaster's wording. Multi-line text is one JSON string ("\n" escaped).
+        o.Set(L"aiTitleInstructions", json::Value::MkStr(s.aiTitleInstructions));
+        o.Set(L"aiRetitleInstructions", json::Value::MkStr(s.aiRetitleInstructions));
         return o;
     }
 
@@ -1586,6 +1590,12 @@ namespace Agentmaster
         s.aiTitleTelegramSessions = v.BoolAt(L"aiTitleTelegramSessions", true);
         s.aiTitleOtherSessions = v.BoolAt(L"aiTitleOtherSessions", false);
         s.aiTitleModel = v.StrAt(L"aiTitleModel", L"claude-sonnet-5-5");
+        // AI_TITLES.md §7a. Absent or "" => the built-in prompts. A hand-edited text is kept exactly as written here: the naming
+        // call and the cog normalize it when they use it (AiTitleInstructionsOrDefault: LF line breaks, the length cap), so this
+        // loader needs nothing of AiSessionTitle.h, and the other writers' read-modify-writes of settings.json carry the text as
+        // it is; only the cog's Save writes it back normalized (AiTitleInstructionsToSave, from what its box shows).
+        s.aiTitleInstructions = v.StrAt(L"aiTitleInstructions");
+        s.aiRetitleInstructions = v.StrAt(L"aiRetitleInstructions");
         return s;
     }
 

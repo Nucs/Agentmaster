@@ -1971,6 +1971,38 @@ namespace winrt::TerminalApp::implementation
         // settings.json named — kept and written back as it is, so a Save never replaces an id the user chose outside the cog.
         winrt::Windows::UI::Xaml::Controls::ComboBox _setAiTitleModel{ nullptr };
         std::wstring _aiTitleModelCustom; // that model id ("" = none: the combo has its two items only)
+        // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): two always-shown multi-line boxes holding the
+        // SYSTEM PROMPT of each naming call — the first-prompt naming's (AppSettings::aiTitleInstructions) and Telegram's
+        // /retitle's (aiRetitleInstructions). Each opens on the stored text, or the built-in prompt while the key is empty, and its
+        // Save stores "" again when the box still holds the built-in text or nothing (AiTitleInstructionsToSave), so the default
+        // keeps following later builds. Under each box a status line (the built-in text / your own / empty) beside a Reset link
+        // that refills the box with the built-in prompt (form only: Save commits, Cancel discards).
+        winrt::Windows::UI::Xaml::Controls::TextBox _setAiTitleInstructions{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock _setAiTitleInstructionsStatus{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBox _setAiRetitleInstructions{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock _setAiRetitleInstructionsStatus{ nullptr };
+        /// <summary>
+        /// Builds one instructions box into the TAB TITLES section: a multi-line, wrapping, fixed-height TextBox (it scrolls inside
+        /// past ~9 lines — the user's pick "Shown, scrolls"), then a row with its status line and a "Reset to the default
+        /// instructions" link. The box starts EMPTY: _ShowSettings seeds it on every open (the stored text, else the built-in
+        /// prompt). Its TextChanged and the link's Click reach the page through a weak reference (the overlay is the page's own).
+        /// </summary>
+        /// <param name="panel">The Tabs &amp; Overlay panel the box, the row and nothing else are appended to.</param>
+        /// <param name="retitle">false = the first-prompt naming's box (AiTitleSystemPrompt); true = /retitle's
+        /// (AiRetitleSystemPrompt): its header, tip, Reset text and the [nav] log word.</param>
+        /// <param name="box">Receives the TextBox (one of the two members above).</param>
+        /// <param name="status">Receives the status TextBlock (one of the two members above).</param>
+        /// <exception cref="winrt::hresult_error">If a XAML element cannot be created or appended (the cog's build lets it pass,
+        /// as for every other control it builds).</exception>
+        void _BuildAiTitleInstructionsBox(const winrt::Windows::UI::Xaml::Controls::StackPanel& panel, bool retitle,
+                                          winrt::Windows::UI::Xaml::Controls::TextBox& box, winrt::Windows::UI::Xaml::Controls::TextBlock& status);
+        /// <summary>
+        /// Re-renders both boxes' status lines from their CURRENT (unsaved) text — "The default instructions." / "Your own
+        /// instructions — …" (amber) / "Empty: …" (JudgeAiTitleInstructions) — on every TextChanged, every Reset and the seed on
+        /// open. Null-safe: a box or line not built yet is skipped.
+        /// </summary>
+        /// <exception cref="winrt::hresult_error">If a XAML property cannot be set (not expected on the UI thread).</exception>
+        void _RefreshAiTitleInstructionsStatus();
         winrt::Windows::UI::Xaml::Controls::ComboBox _setFavoriteIcon{ nullptr }; // TABS: the FAVORITE marker glyph on a live session's tab — Crown (default) / Star (FAVORITES.md §5a); GLOBAL
         // TABS -> SIDE PANEL (SIDE_PANEL.md §2q): the collapsed side panel's card leather — item 0 Cognac & Cream (the default),
         // item 1 Charcoal & Silver (the SidePanelCardLeather order). GLOBAL; the Save sink and the cross-window broadcast re-skin

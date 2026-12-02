@@ -9460,12 +9460,15 @@ the message, and never holds it for the session (replayed at the bind it would r
   (`CutAiRetitleTranscript`);
 - the folder, the title the tab has now ("the new title must differ from it"), the default titles of its folders;
 - up to 10 titles of the folder's tabs (open first, then closed; latest active first) and up to 10 of the latest active OPEN
-  tabs of any folder (`SelectAiRetitleExamples`) — never a default title, never a title listed twice;
+  tabs of OTHER folders (`SelectAiTitleExampleLists`, the first-prompt naming's rule too since 2026-12-02, AI_TITLES.md §4) —
+  never a default title, never a title listed twice; under bare headings, nothing marked closed; a reference for the user's
+  preferred title style, the system prompt says;
 - the wish, inside `<wish>` tags (one line, at most 300 characters, `NormalizeAiRetitleWish`).
 
 **Whatever the switches say.** The cog's two AI-title switches decide only the automatic naming at a new session's first
 prompt; `/retitle` is the user's explicit ask and always runs. The cog's **AI title model** (Sonnet 5.5 by default) is the model
-asked.
+asked, and its **AI title instructions — Telegram's /retitle** box is the call's system prompt (`aiRetitleInstructions`, `""` =
+the built-in prompt; AI_TITLES.md §7a).
 
 **The call** (the titler's worker, one model call at a time behind any first-prompt naming; `RequestAiRetitle`,
 SessionTitler.cpp): a hidden `claude -p` in stream-json mode with the AI titles' clean recipe, the prompt on STANDARD INPUT (a
@@ -9488,7 +9491,7 @@ shown: a rename the user made meanwhile always wins.
 - `[nav] remote telegram /retitle <sid8> -> queued` (`with a wish (N chars)`), `-> renamed`, `-> kept`, `-> refused:<why>`;
   a new thread's `[nav] remote telegram new-thread <thread> /retitle -> refused:new-thread` / `refused:starting`;
 - hooks.log: `[ai-title] <sid8> retitle asked …`, then `[ai-title] <sid8> retitle "<old>" -> "<new>" (<model>, <ms> ms, N turns
-  (L left out), C characters of transcript, F folder and R recent example titles[, a wish])` or `[ai-title] <sid8> retitle
+  (L left out), C characters of transcript, F folder and R recent example titles[, a wish][, your own instructions])` or `[ai-title] <sid8> retitle
   kept "<title>": <why>`; `[msg] <sid8> retitled from topic …` / `retitle from topic … kept the title: <why>`.
 
 **Tests** (`TestAiSessionTitle`, `tests_ai_title.cpp` sections 7–9): the default titles; both example lists (the order, the

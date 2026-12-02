@@ -105,9 +105,12 @@ namespace Agentmaster
 
         /// <summary>
         /// A system prompt's file in the profile's ai-title folder, written when missing or different (a byte compare): claude reads
-        /// it at every call, and a prompt an update changed must reach the very next call. One writer at a time (a static mutex) —
-        /// the titler's single worker is the only caller today; the lock keeps a second one safe. Two files live there: system.txt
-        /// (the first-prompt naming, AiTitleSystemPrompt) and retitle-system.txt (/retitle, AiRetitleSystemPrompt).
+        /// it at every call, and a prompt an update changed — or the user's own instructions, saved in the cog a moment ago — must
+        /// reach the very next call. One writer at a time (a static mutex) — the titler's single worker is the only caller today;
+        /// the lock keeps a second one safe. Two files live there: system.txt (the first-prompt naming: the user's
+        /// aiTitleInstructions, else AiTitleSystemPrompt) and retitle-system.txt (/retitle: aiRetitleInstructions, else
+        /// AiRetitleSystemPrompt). ⚠ The files are only the call's copy of the setting: settings.json is the source, and an edit
+        /// made in a file here is overwritten by the next call.
         /// </summary>
         /// <param name="profileDir">The active profile.</param>
         /// <param name="leaf">The file's name inside &lt;profile&gt;\ai-title.</param>
@@ -136,13 +139,25 @@ namespace Agentmaster
             return out ? file.wstring() : std::wstring{};
         }
 
-        /// <summary>The first-prompt naming's system prompt file (&lt;profile&gt;\ai-title\system.txt, AiTitleSystemPrompt).</summary>
+        /// <summary>
+        /// The first-prompt naming's system prompt file (&lt;profile&gt;\ai-title\system.txt), holding the prompt this call sends:
+        /// AiTitleInstructionsOrDefault of the user's aiTitleInstructions and AiTitleSystemPrompt.
+        /// </summary>
         /// <param name="profileDir">The active profile.</param>
+        /// <param name="prompt">The system prompt to send (never empty: the built-in prompt stands in for blank instructions).</param>
         /// <returns>The file's full path, or "" when it could not be written.</returns>
         /// <exception cref="std::bad_alloc">If a path or the prompt's bytes cannot be allocated.</exception>
-        std::wstring EnsureAiTitleSystemPromptFile(const std::wstring& profileDir)
+        std::wstring EnsureAiTitleSystemPromptFile(const std::wstring& profileDir, const std::wstring& prompt)
         {
-            return EnsurePromptFile(profileDir, L"system.txt", AiTitleSystemPrompt());
+            return EnsurePromptFile(profileDir, L"system.txt", prompt);
+        }
+
+        /// <summary>The words a log line adds when a call sent the user's own instructions ("" for the built-in prompt).</summary>
+        /// <param name="kind">JudgeAiTitleInstructions of the stored setting against the call's built-in prompt.</param>
+        /// <returns>", your own instructions" or "".</returns>
+        const wchar_t* InstructionsLogNote(AiTitleInstructionsKind kind) noexcept
+        {
+            return kind == AiTitleInstructionsKind::Own ? L", your own instructions" : L"";
         }
 
         // Every naming technique the cog offers (TabTitleNaming). A tab keeps the name its technique gave it when it opened, after
@@ -281,9 +296,13 @@ namespace Agentmaster
                 {
                     return; // the engine is gone (process teardown): nothing to rename
                 }
-                // The settings are read fresh: a model chosen in the cog a moment ago applies to the very next title.
+                // The settings are read fresh: a model or instructions saved in the cog a moment ago apply to the very next title.
                 const AppSettings settings = LoadAppSettings();
                 const std::wstring model = AiTitleModelOrDefault(settings.aiTitleModel);
+                // The system prompt: the user's own instructions (AI_TITLES.md §7a), else the built-in prompt. Judged once for the
+                // log line, so hooks.log tells which wording named a tab.
+                const std::wstring instructions = AiTitleInstructionsOrDefault(settings.aiTitleInstructions, AiTitleSystemPrompt());
+                const AiTitleInstructionsKind instructionsKind = JudgeAiTitleInstructions(settings.aiTitleInstructions, AiTitleSystemPrompt());
                 // Copied once: the UI thread writes it only on a Settings save that changes the claude path (the Telegram /status
                 // and Search workers read it the same way).
                 const std::wstring claudeExe = SharedEngine().claudeExePath;
@@ -292,21 +311,22 @@ namespace Agentmaster
                     TitleLog(tag + L"kept \x201C" + job.from + L"\x201D: Claude Code was not found on this PC");
                     return;
                 }
-                // The examples: every record's name and folders (a lean copy), the folder's open tabs first, closed ones after —
-                // never a DEFAULT title (the user's rule of 2026-11-26, "in retitle AND automated titling"): a tab nobody renamed
-                // teaches no style.
+                // The examples, a reference for the user's preferred title style: every record's name and folders (a lean copy),
+                // then the rule both namings share (the user's pick of 2026-12-02) — ten of the folder (its open tabs first, closed
+                // ones after) and ten open tabs of other folders, most recently active first — never a DEFAULT title (the user's
+                // rule of 2026-11-26, "in retitle AND automated titling"): a tab nobody renamed teaches no style.
                 const std::vector<SessionTitleSample> registrySamples = registry->TitleSamples();
                 const std::vector<AiTitleSample> samples = ToAiTitleSamples(registrySamples);
                 DefaultTitleLister defaults;
-                const std::vector<AiTitleExample> examples = SelectAiTitleExamples(samples, job.sessionId, job.folder.empty() ? std::wstring{} : NormDirKey(job.folder),
-                                                                                   job.from, defaults.TestFor(registrySamples));
+                const AiTitleExampleLists examples = SelectAiTitleExampleLists(samples, job.sessionId, job.folder.empty() ? std::wstring{} : NormDirKey(job.folder),
+                                                                               defaults.TestFor(registrySamples), job.from);
                 // The session's own default titles: its folder's names under every technique, "claude", and the mark itself (the
                 // title the launch derived — a default by definition, whatever the folder lookup gives). The prompt lists them as
                 // never-answers, and an answer that is one of them is refused below.
                 std::vector<std::wstring> ownDefaults = defaults.OfSession(job.folder, std::wstring{});
                 ownDefaults.push_back(job.from);
                 const std::wstring profileDir = AgentmasterStateDir();
-                const std::wstring systemFile = EnsureAiTitleSystemPromptFile(profileDir);
+                const std::wstring systemFile = EnsureAiTitleSystemPromptFile(profileDir, instructions);
                 if (systemFile.empty())
                 {
                     TitleLog(tag + L"kept \x201C" + job.from + L"\x201D: the system prompt's file could not be written");
@@ -345,7 +365,9 @@ namespace Agentmaster
                     TitleLog(tag + L"kept \x201C" + job.from + L"\x201D: the model answered a default title (\x201C" + *cleaned + L"\x201D)");
                     return;
                 }
-                const std::wstring title = DedupeAiTitle(*cleaned, examples);
+                // Kept apart from every OPEN tab the prompt listed (both lists): two tabs side by side under one name are what a
+                // title is for avoiding.
+                const std::wstring title = DedupeAiTitle(*cleaned, examples.All());
                 // The guarded rename. A lean pre-check first: Update notifies every observer (each window, the bot, the autosave)
                 // even when its mutation changes nothing, and a session the user renamed meanwhile needs no notification at all.
                 // The same compare runs again INSIDE the update, which is what decides: a rename that lands between the two
@@ -368,13 +390,9 @@ namespace Agentmaster
                     TitleLog(tag + L"kept the title: renamed while the model named it");
                     return;
                 }
-                size_t openExamples = 0;
-                for (const auto& e : examples)
-                {
-                    openExamples += e.open ? 1 : 0;
-                }
                 TitleLog(tag + L"\x201C" + job.from + L"\x201D -> \x201C" + title + L"\x201D (" + model + L", " + std::to_wstring(run.tookMs) + L" ms, " +
-                         std::to_wstring(openExamples) + L" open and " + std::to_wstring(examples.size() - openExamples) + L" closed example titles)");
+                         std::to_wstring(examples.folder.size()) + L" folder and " + std::to_wstring(examples.recent.size()) + L" recent example titles" +
+                         InstructionsLogNote(instructionsKind) + L")");
             }
             catch (...)
             {
@@ -473,20 +491,24 @@ namespace Agentmaster
                 o.turns = transcript.turns;
                 o.turnsLeftOut = transcript.turnsLeftOut;
 
-                // The titles: the folder's tabs and the latest active open tabs, never a default title of their own folders; and
-                // the session's own default titles, listed as never-answers and refused below.
+                // The titles, a reference for the user's preferred title style: the folder's tabs and the latest active open tabs
+                // of other folders (the rule both namings share, SelectAiTitleExampleLists), never a default title of their own
+                // folders; and the session's own default titles, listed as never-answers and refused below.
                 const std::vector<SessionTitleSample> registrySamples = registry->TitleSamples();
                 const std::vector<AiTitleSample> samples = ToAiTitleSamples(registrySamples);
                 DefaultTitleLister defaults;
-                const AiRetitleExamples examples =
-                    SelectAiRetitleExamples(samples, s->id, s->workingDir.empty() ? std::wstring{} : NormDirKey(s->workingDir), defaults.TestFor(registrySamples));
+                const AiTitleExampleLists examples =
+                    SelectAiTitleExampleLists(samples, s->id, s->workingDir.empty() ? std::wstring{} : NormDirKey(s->workingDir), defaults.TestFor(registrySamples));
                 const std::vector<std::wstring> ownDefaults = defaults.OfSession(s->workingDir, s->inferredWorkingDir);
 
-                // The settings are read fresh: a model chosen in the cog a moment ago applies to this very call.
+                // The settings are read fresh: a model or /retitle instructions saved in the cog a moment ago apply to this very
+                // call. The system prompt is the user's own /retitle instructions (AI_TITLES.md §7a), else the built-in prompt.
                 const AppSettings settings = LoadAppSettings();
                 o.model = AiTitleModelOrDefault(settings.aiTitleModel);
+                const AiTitleInstructionsKind instructionsKind = JudgeAiTitleInstructions(settings.aiRetitleInstructions, AiRetitleSystemPrompt());
                 const std::wstring profileDir = AgentmasterStateDir();
-                const std::wstring systemFile = EnsurePromptFile(profileDir, L"retitle-system.txt", AiRetitleSystemPrompt());
+                const std::wstring systemFile =
+                    EnsurePromptFile(profileDir, L"retitle-system.txt", AiTitleInstructionsOrDefault(settings.aiRetitleInstructions, AiRetitleSystemPrompt()));
                 if (systemFile.empty())
                 {
                     kept(L"its system prompt's file could not be written");
@@ -568,9 +590,7 @@ namespace Agentmaster
                 }
                 // Kept apart from every OPEN tab the prompt listed (both lists): two tabs side by side under one name are what a
                 // title is for avoiding.
-                std::vector<AiTitleExample> listed = examples.folder;
-                listed.insert(listed.end(), examples.recent.begin(), examples.recent.end());
-                const std::wstring title = DedupeAiTitle(*cleaned, listed);
+                const std::wstring title = DedupeAiTitle(*cleaned, examples.All());
                 o.to = title;
                 // The guarded rename, as NameOneSession's: a lean pre-check spares a notification when the user renamed meanwhile;
                 // the compare inside the update decides.
@@ -599,7 +619,8 @@ namespace Agentmaster
                          std::to_wstring(transcript.turns) + L" turns" +
                          (transcript.turnsLeftOut ? L" (" + std::to_wstring(transcript.turnsLeftOut) + L" left out)" : std::wstring{}) + L", " +
                          std::to_wstring(transcript.text.size()) + L" characters of transcript, " + std::to_wstring(examples.folder.size()) + L" folder and " +
-                         std::to_wstring(examples.recent.size()) + L" recent example titles" + (job.wish.empty() ? std::wstring{} : L", a wish") + L")");
+                         std::to_wstring(examples.recent.size()) + L" recent example titles" + (job.wish.empty() ? std::wstring{} : L", a wish") +
+                         InstructionsLogNote(instructionsKind) + L")");
             }
             catch (...)
             {

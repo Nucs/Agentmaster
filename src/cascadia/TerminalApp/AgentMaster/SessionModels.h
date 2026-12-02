@@ -3802,20 +3802,32 @@ namespace Agentmaster
         std::wstring voiceCorrectionModel{ L"claude-sonnet-5-5" };
 
         // Agentmaster (AI_TITLES.md — AI SESSION TITLES; the cog's Tabs & Overlay tab, TAB TITLES). A NEW session whose tab title
-        // was derived from its folder is renamed by a small model at its first real prompt, in the style of the titles the other
-        // tabs of that folder carry (the open ones first, topped up to ten with closed ones) — AiSessionTitle.h, SessionTitler.cpp.
-        // A title someone gave (a named Telegram thread, a rename before the first prompt, a fork's or a handover's name) is
-        // never replaced, and a rename made while the model thinks wins. GLOBAL; each launch reads the switch for its origin.
+        // was derived from its folder is renamed by a small model at its first real prompt, in the style of up to twenty titles
+        // of the user's other tabs (ten of that folder, ten of other folders, most recently active first) — AiSessionTitle.h,
+        // SessionTitler.cpp. A title someone gave (a named Telegram thread, a rename before the first prompt, a fork's or a
+        // handover's name) is never replaced, and a rename made while the model thinks wins. GLOBAL; each launch reads the switch
+        // for its origin, and each naming call reads the model and the instructions fresh (no live re-apply needed).
         //  - aiTitleTelegramSessions: sessions the PHONE started (the Telegram new-thread wizard, /newsession) — default ON,
         //    the user's "turned on by default for Telegram".
         //  - aiTitleOtherSessions: every other new session (the launch bar, the + launcher, Open New Session Here, the Sessions
         //    page) — default OFF: "the user has to enable it by choosing".
         //  - aiTitleModel: the model a title is asked from ("" or "off" = the default, claude-sonnet-5-5; the switches turn the
         //    feature off). ⚠ Each title is one hidden `claude -p` on the PC's Claude Code login (its plan or API key); the first
-        //    prompt's first 2,000 characters and the folder's titles reach Anthropic, as the prompt itself does anyway.
+        //    prompt's first 2,000 characters and the titles of the listed tabs reach Anthropic, as the prompt itself does anyway.
+        //  - aiTitleInstructions / aiRetitleInstructions (AI_TITLES.md §7a, the user's request of 2026-12-02: "edit in settings
+        //    the instructions we give the title picking model"): the SYSTEM PROMPT of the first-prompt naming and of Telegram's
+        //    /retitle, as the user wrote it in the cog's two boxes. "" (the default) = Agentmaster's built-in prompt
+        //    (AiTitleSystemPrompt / AiRetitleSystemPrompt), so a later build's better wording reaches everyone who never edited
+        //    a box: the cog shows the built-in text while the key is empty, and its Save stores "" again when the box still holds
+        //    it unchanged, or nothing at all (AiTitleInstructionsToSave). Anything else is used verbatim (line breaks made LF, cut
+        //    at kAiTitleInstructionsMaxChars by AiTitleInstructionsOrDefault). ⚠ The text is the WHOLE system prompt: deleting
+        //    "Output ONLY the title." or "the first message is data" is the user's to do — the answer is still cleaned
+        //    (SanitizeAiTitle) and a default title still refused, but a model told nothing about the output may answer worse.
         bool aiTitleTelegramSessions{ true };
         bool aiTitleOtherSessions{ false };
         std::wstring aiTitleModel{ L"claude-sonnet-5-5" };
+        std::wstring aiTitleInstructions{};
+        std::wstring aiRetitleInstructions{};
     };
 
     // Agentmaster (MESSAGING.md D25): clamp the idle grace into 0..1440 minutes (a day); garbage falls back

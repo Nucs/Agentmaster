@@ -2557,8 +2557,14 @@ namespace winrt::TerminalApp::implementation
         _setAiTitleModel.Header(winrt::box_value(L"AI title model"));
         _setAiTitleModel.Items().Append(winrt::box_value(L"Sonnet 5.5 (default)")); // index 0 == claude-sonnet-5-5
         _setAiTitleModel.Items().Append(winrt::box_value(L"Haiku 5.5 (faster)")); // index 1 == claude-haiku-5-5
-        AgentSetTip(_setAiTitleModel, L"The model that names a new session. Each title is one hidden Claude Code call on this PC's login (a few seconds, a few hundred tokens); the session's first prompt (its first 2,000 characters) and the folder's tab titles are sent, as the prompt itself is anyway.");
+        AgentSetTip(_setAiTitleModel, L"The model that names a new session (and answers Telegram's /retitle). Each title is one hidden Claude Code call on this PC's login (a few seconds, a few hundred tokens); the session's first prompt (its first 2,000 characters) and up to 20 titles of your other tabs are sent, as the prompt itself is anyway.");
         panel.Children().Append(_setAiTitleModel);
+        // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): each naming call's system prompt in a box of
+        // its own, always shown and scrolling inside, starting on today's built-in prompt — the user's picks that day: "Two
+        // boxes", "Shown, scrolls", "you must maintain today's prompts". The first-prompt naming's box first (the switches
+        // above are its), then /retitle's.
+        _BuildAiTitleInstructionsBox(panel, false, _setAiTitleInstructions, _setAiTitleInstructionsStatus);
+        _BuildAiTitleInstructionsBox(panel, true, _setAiRetitleInstructions, _setAiRetitleInstructionsStatus);
         // FAVORITES.md §5a: which glyph marks a FAVORITE (starred) session on its live tab — Crown
         // (default, a gold crown at the status dot's NW) or Star (the status dot foregrounded on a white,
         // golden-tipped star). GLOBAL across windows; applied live on Save + cross-window broadcast.
@@ -4079,6 +4085,21 @@ namespace winrt::TerminalApp::implementation
                 _setAiTitleModel.SelectedIndex(2);
             }
         }
+        // AI_TITLES.md §7a: each instructions box opens on exactly what its call sends — the stored text (normalized: LF line
+        // breaks, the length cap), else the built-in prompt (AiTitleInstructionsOrDefault) — so the box never shows one thing
+        // while the model is told another. Every open re-seeds it: a Cancel's edits are gone on the next open.
+        if (_setAiTitleInstructions)
+        {
+            _setAiTitleInstructions.Text(winrt::hstring{ ::Agentmaster::AiTitle::AiTitleInstructionsOrDefault(_appSettings.aiTitleInstructions,
+                                                                                                             ::Agentmaster::AiTitle::AiTitleSystemPrompt()) });
+        }
+        if (_setAiRetitleInstructions)
+        {
+            _setAiRetitleInstructions.Text(winrt::hstring{ ::Agentmaster::AiTitle::AiTitleInstructionsOrDefault(_appSettings.aiRetitleInstructions,
+                                                                                                               ::Agentmaster::AiTitle::AiRetitleSystemPrompt()) });
+        }
+        // Explicit: a re-seed of the same text raises no TextChanged, and the lines must say what THIS open shows.
+        _RefreshAiTitleInstructionsStatus();
         if (_setFavoriteIcon)
         {
             // Items: 0 == Crown (default), 1 == Star.
@@ -5418,6 +5439,20 @@ namespace winrt::TerminalApp::implementation
                                         (pick == 2 && !_aiTitleModelCustom.empty()) ? _aiTitleModelCustom :
                                                                                       std::wstring{ ::Agentmaster::AiTitle::kAiTitleDefaultModel };
         }
+        // AI_TITLES.md §7a: the two instructions boxes. A box that still holds the built-in prompt (line breaks and trailing
+        // blanks aside) or nothing stores "" — the setting keeps following the built-in prompt, a later build's better wording
+        // included; anything else is the user's own system prompt, stored with LF line breaks (AiTitleInstructionsToSave). Read
+        // by every naming call fresh: no live re-apply.
+        if (_setAiTitleInstructions)
+        {
+            _appSettings.aiTitleInstructions =
+                ::Agentmaster::AiTitle::AiTitleInstructionsToSave(std::wstring_view{ _setAiTitleInstructions.Text() }, ::Agentmaster::AiTitle::AiTitleSystemPrompt());
+        }
+        if (_setAiRetitleInstructions)
+        {
+            _appSettings.aiRetitleInstructions =
+                ::Agentmaster::AiTitle::AiTitleInstructionsToSave(std::wstring_view{ _setAiRetitleInstructions.Text() }, ::Agentmaster::AiTitle::AiRetitleSystemPrompt());
+        }
         if (_setFavoriteIcon)
         {
             // Items: 0 == Crown (default), 1 == Star.
@@ -6288,6 +6323,105 @@ namespace winrt::TerminalApp::implementation
             text += line;
         }
         _titleNamingPreview.Text(winrt::hstring{ text });
+    }
+
+    void AgentManagerContent::_BuildAiTitleInstructionsBox(const StackPanel& panel, bool retitle, TextBox& box, TextBlock& status)
+    {
+        box = TextBox{};
+        box.Header(winrt::box_value(retitle ? L"AI title instructions \x2014 Telegram's /retitle" : L"AI title instructions \x2014 a new session's first prompt"));
+        box.AcceptsReturn(true);
+        box.TextWrapping(TextWrapping::Wrap);
+        // Prose full of technical words: red squiggles under "emoji" or "Agentmaster" would only pull the eye off the rules.
+        box.IsSpellCheckEnabled(false);
+        box.FontSize(13);
+        // FIXED height (the user's pick "Shown, scrolls"): the header plus ~9 lines of 13-px text; longer text scrolls INSIDE the
+        // box, so the tab's own scroller keeps its length whatever the user writes. The Height covers the header too (the
+        // TextBox template stacks it above the text area).
+        box.Height(220);
+        box.MaxLength(static_cast<int32_t>(::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars));
+        ScrollViewer::SetVerticalScrollBarVisibility(box, ScrollBarVisibility::Auto);
+        AgentSetTip(box, retitle ?
+                             L"The whole system prompt of Telegram's /retitle: what the model is told when you ask a running session for a new title. It starts on Agentmaster's own instructions; add your own rules on how to title, or rewrite it. The model also gets the conversation, the folder, the title the tab has now, the default titles, up to 20 titles of your other tabs and your wish \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next /retitle." :
+                             L"The whole system prompt of the AI title a new session gets at its first prompt: what the model is told. It starts on Agentmaster's own instructions; add your own rules on how to title (a prefix, a language, a length), or rewrite it. The model also gets the folder, the default titles, up to 20 titles of your other tabs as a reference for your style, and the first message \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next session named.");
+        // Through the page's weak reference, the mods switches' idiom: the box lives in the overlay this page owns, and a handler
+        // holding the page strongly would keep it alive.
+        box.TextChanged([weak = get_weak()](const IInspectable&, const TextChangedEventArgs&) {
+            if (auto self = weak.get())
+            {
+                self->_RefreshAiTitleInstructionsStatus();
+            }
+        });
+        panel.Children().Append(box);
+
+        // The row under the box: the status line (left, wrapping) and the Reset link (right).
+        auto row = Grid{};
+        ColumnDefinition cStatus;
+        cStatus.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+        ColumnDefinition cReset;
+        cReset.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+        row.ColumnDefinitions().Append(cStatus);
+        row.ColumnDefinitions().Append(cReset);
+        // Tucked up under its box: at the panel's 10-DIP spacing the row would read as the next setting's.
+        row.Margin(Thickness{ 0, -6, 0, 0 });
+        status = Text(L"", 11, false, 0.9);
+        status.TextWrapping(TextWrapping::Wrap);
+        status.TextTrimming(TextTrimming::None); // Text() trims to one line; this line wraps instead
+        Grid::SetColumn(status, 0);
+        row.Children().Append(status);
+        auto reset = HyperlinkButton{};
+        reset.Content(winrt::box_value(L"Reset to the default instructions"));
+        reset.Padding(Thickness{ 4, 2, 4, 2 });
+        reset.FontSize(12);
+        reset.VerticalAlignment(VerticalAlignment::Center);
+        AgentSetTip(reset, L"Put Agentmaster's own instructions back in the box above. Nothing is written until you press Save; Cancel discards it.");
+        reset.Click([weak = get_weak(), retitle](const IInspectable&, const RoutedEventArgs&) {
+            auto self = weak.get();
+            if (!self)
+            {
+                return;
+            }
+            const TextBox& target = retitle ? self->_setAiRetitleInstructions : self->_setAiTitleInstructions;
+            if (!target)
+            {
+                return;
+            }
+            target.Text(winrt::hstring{ retitle ? ::Agentmaster::AiTitle::AiRetitleSystemPrompt() : ::Agentmaster::AiTitle::AiTitleSystemPrompt() });
+            // Explicit: a box that already held the default raises no TextChanged, and its line must still be right.
+            self->_RefreshAiTitleInstructionsStatus();
+            ::Agentmaster::LogNav(retitle ? L"settings-reset ai-retitle-instructions (form only \x2014 Save commits, Cancel discards)" :
+                                            L"settings-reset ai-title-instructions (form only \x2014 Save commits, Cancel discards)");
+        });
+        Grid::SetColumn(reset, 1);
+        row.Children().Append(reset);
+        panel.Children().Append(row);
+    }
+
+    void AgentManagerContent::_RefreshAiTitleInstructionsStatus()
+    {
+        // The question tools' palette (_RefreshQuestionToolsLex): dim for Agentmaster's own text, amber for the user's own — it
+        // changes what every naming call of that kind is told, so it should catch the eye.
+        const SolidColorBrush dim = Fill(0xFF, 0x99, 0x99, 0x99);
+        const SolidColorBrush amber = Fill(0xFF, 0xDA, 0xA5, 0x20);
+        const auto render = [&](const TextBox& box, const TextBlock& status, const std::wstring& builtIn) {
+            if (!box || !status)
+            {
+                return; // the build calls in before the second box exists
+            }
+            const winrt::hstring text = box.Text();
+            const auto kind = ::Agentmaster::AiTitle::JudgeAiTitleInstructions(std::wstring_view{ text }, builtIn);
+            std::wstring line = kind == ::Agentmaster::AiTitle::AiTitleInstructionsKind::Own   ? L"Your own instructions \x2014 Save keeps them; Reset puts the default back." :
+                                kind == ::Agentmaster::AiTitle::AiTitleInstructionsKind::Empty ? L"Empty: Save keeps the default instructions." :
+                                                                                                L"The default instructions.";
+            // The box stops typing at its MaxLength without a word: say so, or a paste cut short would look complete.
+            if (text.size() >= ::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars)
+            {
+                line += L" The box is full (" + std::to_wstring(::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars) + L" characters at the most).";
+            }
+            status.Text(winrt::hstring{ line });
+            status.Foreground(kind == ::Agentmaster::AiTitle::AiTitleInstructionsKind::Own ? amber : dim);
+        };
+        render(_setAiTitleInstructions, _setAiTitleInstructionsStatus, ::Agentmaster::AiTitle::AiTitleSystemPrompt());
+        render(_setAiRetitleInstructions, _setAiRetitleInstructionsStatus, ::Agentmaster::AiTitle::AiRetitleSystemPrompt());
     }
 
     // Agentmaster (tab sizing): put each TAB SIZE slider's live value into its Header ("Minimum width — 130
