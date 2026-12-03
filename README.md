@@ -96,7 +96,7 @@ Turn on the **Telegram** bot (**Settings → Messaging**, with a bot of your own
 
 ## <a href="#-status"><img src="doc/agentmaster/img/icons/status.png" width="30" height="30" align="absmiddle" alt=""></a> Status
 
-In active use, shipping regular [**releases**](https://github.com/Nucs/Agentmaster/releases). The full pipeline runs end-to-end in the packaged app; the standalone engine harness passes **15,000+** checks.
+In active use, shipping regular [**releases**](https://github.com/Nucs/Agentmaster/releases). The full pipeline runs end-to-end in the packaged app; the standalone engine harness passes **16,000+** checks.
 
 - **Claude Code** — fully managed: launch · observe · drive · persist · restore.
 - **Codex** (OpenAI Codex CLI) — managed for observe + state + the full launch / restore / adopt lifecycle (driving its TUI is next).

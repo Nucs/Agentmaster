@@ -1,10 +1,23 @@
 <!-- Agentmaster 0.10.0 release notes — STABLE (replaces 0.9.0 as Latest).
      The owner: "Lets prepare to release" (2026-12-03); picked in the question card: "Stable v0.10.0", the gate
      "Build server -> production" (note: "woker2": the build on the worker2 site), and the commit "HEAD 49db039f0".
-     STATUS: DRAFT - not tagged, not published. Gate in progress: the purged Release x release build of 49db039f0 on
-     worker2 (request r20261203-160302-e45488), then its m5 harness and an e2e smoke, then an install into production for
-     the owner to use the code commits no build ever ran before the tag (7c90a1998, 3aefd680e, 3693e5ac2, e9bebffbf,
-     5baaf6876, 09797fee0, 425b1000e).
+     STATUS: DRAFT - not tagged, not published. The gate (2026-12-03, all on build x20261203-1):
+       - BUILD x20261203-1: the purged Release x release build of 49db039f0 on worker2 (request r20261203-160302-e45488,
+         20.3 min of build; Agentmaster_0.0.1.0_x64.zip 225 MB; m5 tests compiled in 0.8 min).
+       - m5 (r20261203-162915-99d00c, a fresh am-base VM, 124 s): 16,804 checks, 3 failures = the known TestTaskbarBadge
+         baseline (disc rim pixel, rim alpha, glyph centring; test bugs, memory taskbar-badge-test-failures).
+       - e2e (r20261203-163627-9a2bed, the suite of 49db039f0): suites/test_smoke.py + suites/test_cli.py, 2 passed
+         (17.7 s + 1.0 s). Its first try (r20261203-162921-4a93a9) never booted: worker2 had NO am-e2e image (the README's
+         "e2e makes it when an e2e run needs it" is not what the coordinator does: it fails "image am-e2e has no
+         windows.base"); `images.py --site worker2 e2e` made it over am-base in 2.2 min.
+       - The production install's dry run (r20261203-163143-3a47a0): every check passed - Release-B, 0.8.0.20, 289
+         files = production's 289, TerminalApp.dll bakes 49db039f0. Its first try (r20261203-163033-4fb68b) failed at
+         "pwsh.exe ... Exec format error": the WSL VM had lost its WSLInterop binfmt entry (the running Ubuntu distro's
+         systemd-binfmt clears the shared table at its boot; microsoft/WSL#8843); re-registered with
+         ':WSLInterop:M::MZ::/init:PF' (lasts until Ubuntu's next boot; a permanent fix is Ubuntu's
+         /etc/binfmt.d/WSLInterop.conf, not made - the owner's distro).
+       - Then `amb install x20261203-1 --instance production --wait-others 30`, for the owner to use the code commits no
+         build ever ran before the tag (7c90a1998, 3aefd680e, 3693e5ac2, e9bebffbf, 5baaf6876, 09797fee0, 425b1000e).
      Range: v0.9.0..49db039f0 = 90 commits. Baseline = the last stable 0.9.0. No pre-release since 0.9.0, so nothing
      to merge (release-notes §6); the one release since, v0.9.1-prerelease-nightly (from e9bebffbf, 2026-11-28), is a
      NIGHTLY and invisible to baselines (§2), so everything it shipped is listed here again. The rows are that nightly's
