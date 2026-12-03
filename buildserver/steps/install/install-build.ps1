@@ -28,7 +28,11 @@
          swap on this PC takes it.
       9. The swap: tools\Swap-AgentmasterLayout.ps1 (the committed copy), run in this process so its result object
          comes back: stamp, stop the GUI only, drain, register, launch; on any failure after the stop it brings the old
-         version back itself and throws. The staged slot is then put back too.
+         version back itself and throws. The staged slot is then put back too. From just before its stop until its
+         launch it holds the app's profile lock, so a launch meanwhile (a taskbar click: 2026-12-03) exits at the app's
+         guard instead of starting the old version and keeping the package in use; it lets the lock go on every way
+         out, so this script's watch meets no held profile. Its "rollback: relaunching is not needed: ... already runs"
+         line counts as a rollback below, like "rollback: relaunching the ...".
      10. The watch: the new GUI must still run 60 s later; a "Reopen your N previous Agentmaster windows?" dialog (it
          holds the restore until someone answers) and the instance's new trouble lines in hooks.log are reported.
     Every line goes to standard output (the coordinator streams it as the request's progress); the last one is

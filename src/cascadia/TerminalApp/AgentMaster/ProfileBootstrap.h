@@ -1820,6 +1820,10 @@ namespace Agentmaster::Profiles
         /// <param name="profileDir">The resolved profile folder.</param>
         /// <returns>Both names.</returns>
         /// <exception cref="std::bad_alloc">The normalization or a name could not be allocated.</exception>
+        /// <remarks>tools\Swap-AgentmasterLayout.ps1 computes these names too (Get-ProfileLockNames, a C# copy of NormPathKey and
+        /// Fnv1a64) and holds them while it swaps an install, so a launch meanwhile exits here instead of starting the old version
+        /// again (2026-12-03). A change to the names breaks that lock silently: the m5 harness and
+        /// tools\tests\Test-SwapProfileLock.ps1 both pin C:\Users\x\.agentmaster's names as a literal; change all three.</remarks>
         inline ProfileMutexNames ProfileMutexNamesFor(const std::wstring& profileDir)
         {
             wchar_t hash[20];
@@ -1881,7 +1885,11 @@ namespace Agentmaster::Profiles
         /// here, so a launch that lost holds nothing.</param>
         /// <returns>The name's state.</returns>
         /// <remarks>Never throws: plain Win32 calls. The last error is cleared before the create, because a NEW mutex is not
-        /// documented to reset it, and a stale ERROR_ALREADY_EXISTS from an earlier call must not read as "held elsewhere".</remarks>
+        /// documented to reset it, and a stale ERROR_ALREADY_EXISTS from an earlier call must not read as "held elsewhere".
+        /// The verdict reads whether the NAME exists, never who owns the mutex — and tools\Swap-AgentmasterLayout.ps1 relies on
+        /// that: its profile lock is nothing but UNOWNED handles to these names, held from the stop until the launch. A check of
+        /// ownership here (a wait, an abandoned-state test) would quietly let a launch during a swap start the old version again
+        /// (the m5 harness's "unowned handle" check guards it).</remarks>
         inline ProfileMutexState TakeProfileMutexName(const std::wstring& name, bool probeRefusedCreate, HANDLE& created) noexcept
         {
             created = nullptr;

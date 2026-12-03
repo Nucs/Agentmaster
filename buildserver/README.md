@@ -196,8 +196,9 @@ to use artifacts for tests and e2e that are produced by the build step").
   else the `claude.exe` its `CLAUDE_PID` names (Claude Code sets it in every tool call; `bash script.sh` breaks the
   process chain, `ProcessAncestry.cs`), and prints which. The other sessions' running turns are cut off (the owner's
   choice of 2026-10-20) and named, unless `--wait-others MIN`. (5) The build-launch mutex, and the
-  registration checked again under it. (6) The swap: stamp, stop the GUI only, drain, register, launch; a failure after
-  the stop relaunches the old version. (7) A 60 s watch: the new GUI alive, a "Reopen your N windows?" dialog (it holds
+  registration checked again under it. (6) The swap: stamp, stop the GUI only, drain, register, launch, holding the
+  app's profile lock from just before the stop to the launch (a launch meanwhile exits at the app's guard, and the swap
+  closes it); a failure after the stop relaunches the old version, unless one already runs. (7) A 60 s watch: the new GUI alive, a "Reopen your N windows?" dialog (it holds
   the restore until answered), the instance's new trouble lines in `hooks.log`. Any failure before the swap's success
   puts the folder back as it was; a folder the instance runs from is never removed.
 - **Refused before anything is staged:** a build without a layout zip (an import), a build of the other identity

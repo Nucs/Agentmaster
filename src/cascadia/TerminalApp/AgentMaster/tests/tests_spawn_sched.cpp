@@ -1310,6 +1310,11 @@ void TestProfileBootstrap()
             ::swprintf_s(legacy, L"Local\\Agentmaster.profile.%016llx", static_cast<unsigned long long>(P::detail::Fnv1a64(P::detail::NormPathKey(L"C:\\Users\\x\\.agentmaster"))));
             CHECK(names.local == legacy, "names: the local name is the pre-2026-11-23 name, byte for byte");
         }
+        // The names as LITERALS. tools\Swap-AgentmasterLayout.ps1 computes them on its own (its profile lock keeps a launch
+        // out while a swap runs, 2026-12-03) and tools\tests\Test-SwapProfileLock.ps1 pins this same literal: a change to
+        // NormPathKey or Fnv1a64 changes the names, and the swap script's copy (Get-ProfileLockNames) must change with them.
+        CHECK(names.global == L"Global\\Agentmaster.profile.1389fba184fa59a1" && names.local == L"Local\\Agentmaster.profile.1389fba184fa59a1",
+              "names: C:\\Users\\x\\.agentmaster's pinned names, which the swap script computes too");
         // The real kernel: a Global\ mutex created by this (normal-rights) process, then met again — the second take reads held
         // elsewhere and holds nothing, which is what a later launch of the same profile sees. A test-only name, never a profile's.
         {
@@ -1330,6 +1335,26 @@ void TestProfileBootstrap()
             if (third)
             {
                 ::CloseHandle(third);
+            }
+        }
+        // What the swap's profile lock relies on: the verdict reads whether the NAME exists, never who owns it. The swap
+        // (tools\Swap-AgentmasterLayout.ps1, Enter-ProfileLock) holds the names with UNOWNED handles, so a name kept alive
+        // by nothing but an unowned handle must still read held elsewhere — or a launch during a swap would start the old
+        // version again and keep the package in use until the swap rolled back (2026-12-03).
+        {
+            const std::wstring testName = L"Global\\Agentmaster.m5test.unowned." + std::to_wstring(::GetCurrentProcessId()) + L"." + std::to_wstring(::GetTickCount64());
+            const HANDLE unowned = ::CreateMutexW(nullptr, FALSE, testName.c_str());
+            HANDLE taken = nullptr;
+            const auto takenState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, taken);
+            CHECK(unowned != nullptr && takenState == S::HeldElsewhere && taken == nullptr,
+                  "kernel: a name held only by an unowned handle (the swap's profile lock) reads held elsewhere, and the take keeps no handle");
+            if (unowned)
+            {
+                ::CloseHandle(unowned);
+            }
+            if (taken)
+            {
+                ::CloseHandle(taken);
             }
         }
     }

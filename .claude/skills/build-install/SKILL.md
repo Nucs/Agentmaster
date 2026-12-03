@@ -164,8 +164,9 @@ woken by amb; it starts no VM for an install) then runs `buildserver\steps\insta
 - the instance's free slot (`Q:\agentmaster-layouts\…`), the zip staged into it (an older build there moved aside);
 - the checks: the package, the version, the build's commit baked into `TerminalApp.dll`, no binary missing;
 - a wait for the requesting session's turn, then the `build-launch` mutex;
-- `tools\Swap-AgentmasterLayout.ps1`: GUI-only stop, drain, register, launch; a failure after the stop brings the old
-  version back;
+- `tools\Swap-AgentmasterLayout.ps1`: GUI-only stop, drain, register, launch, holding the profile lock from just before
+  the stop to the launch (a launch meanwhile exits at the app's guard and is closed); a failure after the stop brings the
+  old version back (not when one already runs);
 - a 60-s watch of the new instance.
 
 The rules:
@@ -526,8 +527,18 @@ bash tools/am-lock.sh release --token "$TOKEN"
   installed package's removal), the script brings the old version back on its own before
   rethrowing: it relaunches the still-registered version, or reinstalls `-RollbackBundle` once an
   installed package is gone.
-- ⚠ **Both production swaps after 2026-10-20 FAILED** (CLAUDE.md *The swap script* → *Output,
+- ⚠ **Three production swaps after 2026-10-20 FAILED** (CLAUDE.md *The swap script* → *Output,
   failure and undo* and *Measured runs*):
+  - **2026-12-03: a taskbar click DURING the swap started the OLD version again.** `amb install x20261203-1`
+    stopped production at 19:10:46 (after waiting 30 min for 5 running turns); the user, seeing every window
+    gone, clicked the taskbar at 19:11:08, which started 0.8.0.19 from the old folder (still the registered
+    one). It held the package, so the register was refused 13 times over two minutes (`0x80073D02`, "1
+    process(es) left under the old folder"), the swap rolled back, and its relaunch was handed to the clicked
+    instance, which opened one more window. No crash: no WER event, no dump. Fixed the same day: the swap
+    holds the app's own profile lock from just before the stop until its launch, so such a launch exits at
+    the guard (and is closed), and a rollback relaunches nothing that already runs
+    (`tools\tests\Test-SwapProfileLock.ps1`). A user report of "production crashed" with no WER event:
+    `amb list --site home` first.
   - **2026-10-24: production ran the INSTALLED v0.8.0 MSIX.** Windows registers no loose layout over
     an installed package of the same family (`0x80073CFB`, AppXDeployment-Server event 409), and no
     installed package over a loose one either. The swap stopped production, was refused, and

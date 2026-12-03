@@ -933,6 +933,13 @@ Same-rights launches are unchanged: they hand their command line to the running 
 Open in Agentmaster). The UI-stall auto-restart, the updater and the swap script relaunch only after the old process ended,
 so they never meet the guard.
 
+A launch made DURING a swap meets it on purpose: `tools\Swap-AgentmasterLayout.ps1` holds the profile's two names (unowned
+handles; the guard reads only whether a name exists) from just before its stop until its launch, so such a launch exits here
+instead of starting the old, still-registered version, which would keep the package in use until the swap rolled back
+(2026-12-03, a taskbar click 22 s after the stop). The swap closes such a launch at once, its box included (the script's
+help, *The profile lock*). The swap computes the names itself: `ProfileMutexNamesFor` and its copy are pinned to one literal
+by the m5 harness and `tools\tests\Test-SwapProfileLock.ps1`.
+
 **Checks.**
 - Done: the isolated m5 run (14,749 checks; the 3 known TaskbarBadge failures only). `cl /Zs` with the release flags
   against a PCH rebuilt with today's MSVC: WindowEmperor.cpp (through a shadow of the worktree's EXE folder, with a negative
