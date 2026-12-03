@@ -61,6 +61,8 @@ You never have to open the Manager to read a session. Every classified tab wears
 ### <a href="#-your-fleet-in-your-pocket"><img src="doc/agentmaster/img/icons/pocket.png" width="24" height="24" align="absmiddle" alt=""></a> Your fleet in your pocket
 Turn on the **Telegram** bot (**Settings → Messaging**, with a bot of your own; only your account is answered) and every working session becomes a topic on your phone: its whole conversation, Claude's replies with their Markdown rendered, and a live status card with buttons. A message in a topic is queued as that session's next prompt (`/steer` sends it into the running turn). From the phone you can:
 - answer Claude's questions with a tap;
+- ask a side question with `/btw` while the session keeps working;
+- manage its queue: every waiting message gets a ticket to steer, delete, move up or merge it;
 - send a 🎤 **voice note**, transcribed with that session's own vocabulary and read as its prompt;
 - see the terminal's screen on a session's status card with one tap (🖼️);
 - see the whole conversation as tall pictures (📜 **All Screen**), file diffs included;
@@ -75,7 +77,12 @@ Turn on the **Telegram** bot (**Settings → Messaging**, with a bot of your own
 - **AI search** — the Sessions page's **AI** toggle takes a request in plain words; a hosted Sonnet 5.5 reads your sessions, shows the ones that fit with the evidence, and can reopen them into the window you choose.
 - **Presets** — launch or fork a session on other models and providers (OpenRouter, Xiaomi MiMo, NanoGPT, your own RunPod endpoint, any Anthropic-compatible URL), keys kept in Windows Credential Manager.
 - **Show Transcript** — any conversation as Markdown in a reading view; **Copy ▸ Transcript** at five detail levels.
-- **Self-healing turns** — a response Claude Code cut off, or a temporary API failure that outlived its retries, restarts the session by itself and the turn goes on; an error that needs you (a limit, credits, a login) never loops.
+- **Self-healing turns** — a response Claude Code cut off, or a temporary API failure that outlived its retries, restarts the session by itself and the turn goes on, and a failed sign-in does once you sign in again; an error that needs you (a limit, credits) never loops.
+- **Card notifications** — a session that finishes or needs you shows its own card in the screen's corner: its status, an AI summary, the prompt and Claude's reply; a click jumps to its tab.
+- **Back / Forward** — ‹ › beside Home (or Alt+[ / Alt+]) step through the tabs you visited across every window, like a browser.
+- **Launcher** — the tab strip's **+** opens Claude, Codex or any Windows Terminal profile in the focused tab's folder.
+- **Session notes** — **F3** keeps a note on a session, shown on its hover card, its tab and its side-panel card.
+- **Auto-hiding tab row** — optional: the tab row floats over the terminal and slides out at the window's top edge, like the taskbar.
 - **Deactivate** — park a session's claude while its tab keeps its place; entering the tab resumes the conversation. **Deactivate All Idle Tabs** parks every idle tab, and **Deactivate All Waiting-for-you** every tab waiting for you (each stays Waiting-for-you), in this window or all of them.
 - **`agentmaster` CLI** — query the fleet from any shell, app up or down (`show` / `list` / `sessions` / `tabs` / `windows` / `external`, `--self`, `--json`).
 - **In-app updater** — checks GitHub on launch and from Settings → Updates; one-click update, pre-release and (warning-gated) nightly opt-ins, and uninstall. Nightly builds — unstable dev versions, tag contains `nightly` — are always skipped unless you accept the nightly opt-in.
@@ -89,7 +96,7 @@ Turn on the **Telegram** bot (**Settings → Messaging**, with a bot of your own
 
 ## <a href="#-status"><img src="doc/agentmaster/img/icons/status.png" width="30" height="30" align="absmiddle" alt=""></a> Status
 
-In active use, shipping regular [**releases**](https://github.com/Nucs/Agentmaster/releases). The full pipeline runs end-to-end in the packaged app; the standalone engine harness passes **10,000+** checks.
+In active use, shipping regular [**releases**](https://github.com/Nucs/Agentmaster/releases). The full pipeline runs end-to-end in the packaged app; the standalone engine harness passes **15,000+** checks.
 
 - **Claude Code** — fully managed: launch · observe · drive · persist · restore.
 - **Codex** (OpenAI Codex CLI) — managed for observe + state + the full launch / restore / adopt lifecycle (driving its TUI is next).
