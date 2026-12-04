@@ -401,7 +401,9 @@ the very buttons it was going for.
   `#FFC107` on a dark tab, `#B02A00` on a light one; copied by `_SyncCacheWarmEmberColor`). The embers
   are drawn last (over the favorite crown), the glow first (under the flash ring); each ember rests at
   opacity 0 and rises ≤ 3 DIP inside the 18 px cell. Animated only while the header is in the live tree
-  and Windows' animation effects are on (a still crown = the steady glow, embers hidden).
+  and Windows' animation effects are on (a still crown = the steady glow, embers hidden). The embers'
+  container hangs on the sparks canvas only while they run (UI_THREAD.md §20g, item 7; NOT BUILT yet): a
+  stop detaches it, so XAML's frame walk no longer visits a crown that was warm once for the rest of the run.
 - **The favorite marker** (FAVORITES.md §5a), chosen by `favoriteIcon`: **Crown** (default) — a gold
   (`#F5C242`) `Path` crown at the dot's north-west, tilted, drawn over the dot — or **Star** — the dot as
   the center of a white, gold-tipped five-point star drawn behind it. `HeaderAgentFavoriteCrown` /

@@ -2041,6 +2041,28 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
   children and their hit-test visibility every frame, across all four windows. Each hosted visual is paid every frame:
   fewer of them (one shared host per strip or list, detached while still) and fewer property changes at rest lower it. What
   starts each frame at rest is still unmeasured (§19d).
+- **Measured before the pick (2026-12-04, the same 15-minute recording, read only):** the frame tick 895 of 55,625 samples
+  (16 ms/s, 21 % of the UI thread's busy time at rest). Of the 720 samples that reached `UpdateTreeChildren`: 57 % iterate a
+  node's WinRT child-visual list (`VisualIterator`, `VisualCollection`, `get_Children`), 16 % update ScrollViewers'
+  DirectManipulation hit-test visuals (`UpdateDManipHitTestVisual`), 10 % the walk itself, 6 % reference counting, 4 % the
+  pixel-snapping check, 3 % `IsVisible`. So the cost is the per-node walk, spread over every node — no single hot spot —
+  and the nodes' owners were last counted in October (§13c), before the side panel was virtualized. Two sources were
+  known from the code: `AgentEmberSparks` kept its container attached for the rest of the run once a crown had been warm
+  (every tab header and side-panel card that ever had a warm cache), and every window's hidden Agent Manager page kept its
+  1-s Waiting-for-you countdown rescaling bars (§19d).
+- **The owner's pick:** "Trim the known + census the build" (over "A + the ▸ buttons as glyphs", "Census production
+  first", "Leave it").
+- **Done in code 2026-12-04, not built (PURGE: `AgentEmberSparks` gained a member, held by value in `TabHeaderControl` and
+  `AgentStatusGlyph`):** `AgentEmberSparks::Stop` detaches the container from its host (`SetElementChildVisual(host,
+  nullptr)`) after hiding the embers, and `Start` hangs the same container back (nothing rebuilt); the Agent Manager page's
+  `_SyncProgressTimer` runs the drainer only while the page is on screen, and `SetLensVisible` calls it at every show and
+  hide (a show paints the fractions of now; contained). Nothing changes on screen. Checked: `cl /Zs` of the touched units
+  with the app's flags.
+- **After the build — the census that decides the rest:** on the new build (it also carries items 1–6), at rest for 60 s
+  in the big window: (1) `stacksnap sample <pid> 60 4 <uiTid>` → the frame tick's ms/s against this section's 16 ms/s;
+  (2) a full dump through `tools/leakhunt` (heapcensus, `segheap.py --blocks-out`, then `xamltree.py nodes`) → every
+  composition node by owner (tab items' rounded templates, ScrollViewers, the summary's ▸ buttons, our glyphs); the dump
+  holds the environment's secrets, so it is deleted right after. The next fix is chosen from that table.
 
 ### 20h. The history (hooks.log, 16 runs since 2026-11-16; `lagmine.py`)
 
@@ -2147,7 +2169,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
       transcript is no longer stat'ed every 5 s (Process Monitor on the transcript); a hidden tab's badge has no ticking
       timer; Alt+Tab away from a window whose panel shows a running session — its summary updates about every 30 s.
 
-### 20j. The list (not implemented; the owner picks)
+### 20j. The list (each item the owner's pick; all seven done in code, not built — one purged build carries them)
 
 | # | What | Where it would run | What it buys | Size |
 |---|---|---|---|---|
@@ -2157,7 +2179,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
 | 4 | The Agent Manager page: edit in place / virtualize (§15e) — **done in code (§15e "Done in code"), not built, PURGE** | the UI thread, waste removed | Home: a 1.55-s median freeze → small | large |
 | 5 | The logs: keep each file open (the owner's pick over a background writer) — **done in code (§20i), not built** | the caller, waste removed | a line 132 µs → 2.6 µs, still in the file when the call returns; a storm's 18 % → ~0.4 % | small |
 | 6 | The side panel's summary: one overlay, rebound — the owner's pick "A + incremental analysis"; **done in code (§20i: the incremental analysis, then the rebound summary-only overlay, every summary panel's sleep while unseen and the pacing), not built, PURGE** | the UI thread + the workers | one overlay build fewer per switch; a growing transcript's re-analysis from O(size) to O(growth); no timer, stat or load for an unseen panel | medium–large |
-| 7 | The frame walk: fewer hosted visuals | the UI thread | part of 16 ms/s at rest | medium |
+| 7 | The frame walk: fewer hosted visuals — the owner's pick "Trim the known + census the build"; **the two known sources done in code (§20g: still crowns detach their embers, a hidden Agent Manager page stops its countdown), not built, PURGE; the census runs on the new build** | the UI thread | part of 16 ms/s at rest; the census names the rest | small (+ the census) |
 
 ### 20k. How to measure again
 

@@ -114,9 +114,13 @@ namespace winrt::TerminalApp::implementation
     // Agentmaster (Waiting-for-you countdown bar): start the ~1s drainer iff any bar is tracked, else
     // stop it (no Waiting-for-you cards -> no per-second work). Built lazily; weak self so a closed
     // window never leaks a ticking timer. Called at the end of each board rebuild (from _Refresh).
+    // Agentmaster (UI_THREAD.md §20g, item 7 — the owner's pick "Trim the known + census the build"): and only while the
+    // page is ON SCREEN. Every window builds this page, and a hidden one kept rescaling each Waiting-for-you bar every
+    // second for nobody (§19d) — a property change each tick in a tree no one sees. SetLensVisible runs this at every
+    // show and hide: a hide stops the drainer, a show starts it and paints the fractions of NOW at once.
     void AgentManagerContent::_SyncProgressTimer()
     {
-        if (_cardProgress.empty())
+        if (_cardProgress.empty() || !_lensVisible)
         {
             if (_progressTimer)
             {

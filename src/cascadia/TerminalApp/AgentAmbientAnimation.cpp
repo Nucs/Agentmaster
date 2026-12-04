@@ -576,6 +576,7 @@ namespace winrt::TerminalApp::implementation
         // Attach last, and keep the pieces only once everything is built: a refusal part-way leaves this
         // object unbuilt, so the next Start() retries the whole build instead of using half of one.
         winrt::Windows::UI::Xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(_host, container);
+        _attached = true;
         _brush = std::move(brush);
         _container = std::move(container);
         _embers = std::move(embers);
@@ -591,7 +592,15 @@ namespace winrt::TerminalApp::implementation
         }
         if (!_container)
         {
-            _Build(); // the first warm moment of this tab: build its embers now, never before
+            _Build(); // the first warm moment of this tab: build its embers now, never before (it attaches the container)
+        }
+        else if (!_attached)
+        {
+            // Agentmaster (UI_THREAD.md §20g, item 7 — the owner's pick "Trim the known + census the build"): a crown that
+            // stopped detached its container (see Stop); a new warm moment hangs the SAME container back on the host —
+            // nothing is rebuilt, and its color is current (SetColor writes the shared brush either way).
+            winrt::Windows::UI::Xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(_host, _container);
+            _attached = true;
         }
         for (size_t i = 0; i < _embers.size(); ++i)
         {
@@ -616,6 +625,17 @@ namespace winrt::TerminalApp::implementation
             // behavior: hidden, back on its Canvas spot (a direct set also detaches anything still bound).
             ember.Opacity(0.0f);
             ember.Offset({ kEmbers[i].left, kEmbers[i].top, 0.0f });
+        }
+        // Agentmaster (UI_THREAD.md §20g, item 7): a still crown takes its container OFF the host. A hosted child visual
+        // makes XAML's frame walk visit the host's composition node and iterate its child visuals on EVERY frame of the
+        // window, and a crown that was warm once kept its container for the rest of the run — warm or not, on every tab
+        // and side-panel card that ever had a warm cache. The still crown shows nothing of its embers anyway (all hidden);
+        // the next Start() hangs the same container back. Last, so a refusal above leaves it attached and the caller's
+        // retry stops it again whole.
+        if (_attached)
+        {
+            winrt::Windows::UI::Xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(_host, nullptr);
+            _attached = false;
         }
     }
 

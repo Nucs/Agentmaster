@@ -753,6 +753,18 @@ namespace winrt::TerminalApp::implementation
         {
             _Refresh();
         }
+        // Agentmaster (UI_THREAD.md §20g, item 7): the Waiting-for-you countdown follows the page — stopped while it is
+        // hidden, started again (its bars painted for now) when it shows. Contained: this runs inside the tab-switch funnel,
+        // and a refused timer must not cut the switch short; the bars then simply hold still until the next rebuild syncs
+        // the drainer again (Rule #18).
+        try
+        {
+            _SyncProgressTimer();
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"AgentManagerContent::SetLensVisible: the countdown's drainer");
+        }
     }
 
     // Agentmaster (UI_THREAD.md §18): see the header. Queued, not run inline: WindowActivated runs inside the

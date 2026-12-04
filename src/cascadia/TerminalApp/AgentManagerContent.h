@@ -370,6 +370,9 @@ namespace winrt::TerminalApp::implementation
         // (TerminalPage::_CreateAgentManagerPage), since the page starts off screen until Home shows it.
         // Hiding also takes down the page's description panel and its pending rest wait
         // (_managerLocalTip.Hide()), so the page comes back with the board's corner clear.
+        // Agentmaster (UI_THREAD.md §20g, item 7): and the Waiting-for-you countdown follows it — a hide stops its 1-s
+        // drainer, a show starts it again with the bars painted for now (_SyncProgressTimer; a failure there is logged and
+        // never escapes).
         //   visible - true when the window's Agent Manager page is on screen.
         // UI thread only. Throws what the catch-up rebuild throws (XAML element creation; std::bad_alloc).
         void SetLensVisible(bool visible);
@@ -912,6 +915,10 @@ namespace winrt::TerminalApp::implementation
         // place (ScaleX = fraction of the waiting window still remaining) and start/stop the 1s timer
         // that drives it depending on whether any bar is tracked. _RebuildBoard re-seeds the tracks.
         void _UpdateCardProgress();
+        // Start the 1-s drainer (built lazily, its tick holding the page weakly) and paint every tracked bar for now — only
+        // while a bar is tracked AND the page is on screen (_lensVisible; UI_THREAD.md §20g, item 7); otherwise stop it.
+        // Called at the end of each board rebuild and by SetLensVisible. UI thread only. Throws winrt::hresult_error from
+        // a refused DispatcherTimer or ScaleTransform call.
         void _SyncProgressTimer();
         // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe", 2026-12-04): one REALIZED
         // board card of a virtualized state column, kept while its row stays near the viewport and its key stays the same.
