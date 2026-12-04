@@ -9654,7 +9654,13 @@ namespace winrt::TerminalApp::implementation
         {
             if (const auto t = it->second.get())
             {
-                const bool overlayOk = (_claudeOverlays.find(id) != _claudeOverlays.end()) || !_appSettings.showTabOverlay;
+                // A badge DEFERRED for this very tab (TAB_OVERLAY.md: made at the tab's first showing, _deferredOverlays) is in
+                // place too. ⚠ Counting only built badges here re-bound every never-shown tab's session on every reconcile tick
+                // (0.8.0.20, 2026-12-04: ~9,800 binds a minute, the UI thread pegged after a restart): the bind defers the badge
+                // again, so the session never leaves this path.
+                const auto deferred = _deferredOverlays.find(id);
+                const bool overlayOk = (_claudeOverlays.find(id) != _claudeOverlays.end()) ||
+                                       (deferred != _deferredOverlays.end() && deferred->second.get() == t) || !_appSettings.showTabOverlay;
                 if (overlayOk)
                 {
                     co_return;
@@ -12408,8 +12414,15 @@ namespace winrt::TerminalApp::implementation
             }
             // Skip sessions already fully set up in THIS window (bound tab + overlay) — no work, no log.
             const auto it = _claudeTabs.find(s.id);
-            const bool boundHere = (it != _claudeTabs.end() && it->second.get() != nullptr);
-            const bool overlayOk = (_claudeOverlays.find(s.id) != _claudeOverlays.end()) || !_appSettings.showTabOverlay;
+            const auto boundTab = (it != _claudeTabs.end()) ? it->second.get() : TerminalApp::Tab{ nullptr };
+            const bool boundHere = boundTab != nullptr;
+            // A badge deferred for the bound tab (made at its first showing, _deferredOverlays) counts as in place: counting
+            // only built badges sent every never-shown tab's session back through the bind on every tick (the 2026-12-04
+            // 0.8.0.20 loop, ~9,800 binds a minute; see _AdoptExternalSessionImpl's fast path).
+            const auto deferred = _deferredOverlays.find(s.id);
+            const bool overlayOk = (_claudeOverlays.find(s.id) != _claudeOverlays.end()) ||
+                                   (boundHere && deferred != _deferredOverlays.end() && deferred->second.get() == boundTab) ||
+                                   !_appSettings.showTabOverlay;
             if (boundHere && overlayOk)
             {
                 continue;
