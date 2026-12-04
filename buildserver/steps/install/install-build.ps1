@@ -6,26 +6,38 @@
 .DESCRIPTION
     What session 14fdd99b did by hand for dev 0.0.1.36-0.0.1.39 and production 0.8.0.1 (2026-10-26/28), one checked
     step at a time. Nothing is stopped before step 9; a failure before it leaves the instance and its slots exactly as
-    they were.
+    they were. Nothing is unpacked into the free folder before the build-launch mutex is held either (step 8), so the
+    layout the swap registers is the one checked: the waits (steps 5-6) can last hours, and a build made into the free
+    folder meanwhile (a local hot deploy targets exactly that folder) would otherwise be swapped in unchecked. The
+    2026-12-03 install unpacked at 18:39:54 and swapped at 19:10:35; the owner's pick of 2026-12-04 closed that window.
       1. The registration: the instance must be a LOOSE registration (an installed MSIX needs the swap's
          -ReplaceInstalledPackage and a rollback bundle: a person's decision, CLAUDE.md "Hot deploy") running from one
          folder of its pair; the build goes into the OTHER one.
      1b. The same build: when the running TerminalApp.dll is the build's, byte for byte, the instance already runs this
          build. Nothing is staged or stopped and the run succeeds (unless -Reinstall): a swap onto it would only
          restart the instance and cut off every running turn.
-      2. That folder must not run anything; the zip's SHA-256 must be the store's.
-      3. Stage: an older build in that folder is moved aside (<slot>.amb-prev-<stamp>), the zip extracted into a fresh
-         folder (.NET's ZipFile, which refuses an entry that would land outside it).
-      4. Check: the manifest names the instance's package at a build's 0.0.1.0, the key binaries are there,
-         TerminalApp.dll bakes the build's commit (the build-info header stores `git rev-parse --short=9 HEAD` as
-         UTF-16LE text), and no DLL or EXE the running layout has is missing (the app could not load it).
-      5. -DryRun: the swap's own dry run (-WhatIf), then the slot is put back. Ends here.
-      6. The requesting session: when -RequestedByPid is one of the instance's sessions, wait until it has not been
+      2. That folder must not run anything; the zip's SHA-256 must be the store's. The zip stays open, read-only
+         (others may read it, none may write, rename or delete it), until step 8 has unpacked it: the bytes hashed and
+         checked are the bytes unpacked. The folder's fingerprint (every file's path, size and write time) is taken.
+      3. Check, inside the zip (nothing is unpacked yet): every entry lands inside the folder, as .NET's extraction
+         resolves it, and no file is named twice; the manifest names the instance's package at a build's 0.0.1.0; the
+         key binaries are there; TerminalApp.dll bakes the build's commit (the build-info header stores
+         `git rev-parse --short=9 HEAD` as UTF-16LE text); and no DLL or EXE the running layout has is missing (the app
+         could not load it).
+      4. -DryRun: step 8's stage at once (a dry run waits for no one and takes no lock), the swap's own dry run
+         (-WhatIf), then the slot is put back. Ends here.
+      5. The requesting session: when -RequestedByPid is one of the instance's sessions, wait until it has not been
          Running for 15 s: its final message must be written before the swap ends its claude.
-      7. The other sessions: with -WaitOthersMinutes 0 (the owner's choice of 2026-10-20: "cut off at once") the swap
+      6. The other sessions: with -WaitOthersMinutes 0 (the owner's choice of 2026-10-20: "cut off at once") the swap
          does not wait for them; their running turns are named, and the new build's restore wake starts them again.
-      8. The build-launch mutex (tools\am-lock.sh, the committed copy the coordinator staged): every build, launch and
-         swap on this PC takes it.
+      7. The build-launch mutex (tools\am-lock.sh, the committed copy the coordinator staged): every build, launch and
+         swap on this PC takes it. Under it the registration must still be the one step 1 read.
+      8. Stage, under the mutex, right before the swap: the folder must still run nothing; its contents move aside
+         (<slot>.amb-prev-<stamp>), the held zip is unpacked into a fresh folder (.NET's extraction, which refuses an
+         entry that would land outside it; about 4 s for a release layout), and the files on disk must be exactly the
+         zip's. A folder whose fingerprint changed since step 2 held someone's build: it moves aside like any other
+         and is KEPT after the install (the result's keptAside), where an unchanged one is deleted once the swap has
+         succeeded (the instance's previous folder is the rollback target then).
       9. The swap: tools\Swap-AgentmasterLayout.ps1 (the committed copy), run in this process so its result object
          comes back: stamp, stop the GUI only, drain, register, launch; on any failure after the stop it brings the old
          version back itself and throws. The staged slot is then put back too. From just before its stop until its
@@ -88,7 +100,7 @@
     How long to watch the new instance after the swap.
 
 .PARAMETER DryRun
-    Stage, check and run the swap's -WhatIf, then put the slot back.
+    Check, stage (at once: no wait, no lock) and run the swap's -WhatIf, then put the slot back.
 
 .PARAMETER Reinstall
     Install even when the instance already runs this very build (step 1b): to repair a damaged layout or registration.
@@ -101,12 +113,13 @@
     Where the result JSON goes.
 
 .PARAMETER CancelFile
-    When this file appears, the script stops at its next safe point (any wait before the swap); the swap itself is
-    never interrupted.
+    When this file appears, the script stops at its next safe point (any wait before the swap, the mutex, the end of
+    the stage); the swap itself is never interrupted.
 
 .OUTPUTS
     Progress lines, then "INSTALL {json}" (ok, dryRun, phase, the old and new version and folder, the downtime, the
-    rollback, the cut-off turns, the watch's findings, a message).
+    rollback, the cut-off turns, the watch's findings, keptAside: the free folder's earlier contents when step 8 kept
+    them, a message).
 
 .NOTES
     PowerShell 7 (the swap script requires it). Exit codes: 0 installed (or the dry run passed, or the instance already
@@ -150,7 +163,7 @@ $facts = [ordered]@{
     fromVersion = $null; fromLocation = $null; toVersion = $null; toLocation = $null
     downtimeSeconds = $null; newPid = $null; rolledBack = $false; cutOff = @(); asking = @()
     waitedSeconds = 0; alive = $null; reopenDialog = $false; trouble = @(); swapScript = $SwapScript; message = ''
-    alreadyInstalled = $false
+    alreadyInstalled = $false; keptAside = $null
 }
 $exitCode = 1
 $token = $null
@@ -158,6 +171,13 @@ $token = $null
 $script:slot = $null
 $script:aside = $null
 $script:extracted = $false
+# The zip, held open read-only from its hash (step 2) to its unpack (step 8), and the files it holds (step 3).
+$script:zipStream = $null
+$script:zipArchive = $null
+$script:zipFiles = $null
+# The free folder's fingerprint when the run began (step 2), and whether step 8 found it changed (its contents are kept).
+$script:slotPrint = $null
+$script:asideChanged = $false
 
 <#
 .SYNOPSIS
@@ -250,6 +270,152 @@ function Restore-Slot {
     }
     catch { Say "COULD NOT PUT $($script:slot) BACK ($($_.Exception.Message)); its earlier contents are in $($script:aside)" }
     $script:extracted = $false
+}
+
+<#
+.SYNOPSIS
+    A folder's fingerprint: every file's relative path, size and last write time, hashed.
+.DESCRIPTION
+    A listing, no file read (a release layout's 289 files in well under a second), and enough to tell that someone
+    wrote into the folder: a build rewrites at least the binaries it links, and a copy changes a file's write time.
+    Never throws: a folder that cannot be listed gets a fingerprint that matches nothing, so step 8 keeps its contents
+    rather than delete what it could not read.
+.PARAMETER Folder
+    The folder.
+.OUTPUTS
+    [pscustomobject] with Print (hex SHA-256; 'missing' for a folder that does not exist) and Count (its files; -1 when
+    it could not be listed).
+#>
+function Get-FolderPrint([string]$Folder) {
+    try {
+        if (-not (Test-Path -LiteralPath $Folder)) { return [pscustomobject]@{ Print = 'missing'; Count = 0 } }
+        $prefix = $Folder.TrimEnd('\').Length + 1
+        [string[]]$lines = @(Get-ChildItem -LiteralPath $Folder -Recurse -File -Force | ForEach-Object {
+                '{0}|{1}|{2}' -f $_.FullName.Substring($prefix).ToLowerInvariant(), $_.Length, $_.LastWriteTimeUtc.Ticks
+            })
+        # Ordinal, so one listing always hashes the same whatever the culture.
+        [Array]::Sort($lines, [StringComparer]::Ordinal)
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
+        return [pscustomobject]@{ Print = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)); Count = $lines.Count }
+    }
+    catch {
+        Say "could not list $Folder ($($_.Exception.Message)): its contents count as changed"
+        return [pscustomobject]@{ Print = 'unreadable ' + [guid]::NewGuid(); Count = -1 }
+    }
+}
+
+<#
+.SYNOPSIS
+    The files a layout zip holds, by the path its extraction will give each one.
+.DESCRIPTION
+    Works each path out as .NET's extraction does (ZipFileExtensions.ExtractToDirectory: the entry's name with the
+    characters Windows forbids in a file name replaced by '_', combined with the folder, then Path.GetFullPath), against
+    a stand-in root that is never touched. So step 3 checks exactly the files step 8 writes: the "./" prefix the build
+    VM's archiver puts on every entry (seen in b20261104-1's layout zip), '/' or '\' separators and "dir/../" steps
+    resolve as the extraction resolves them, and an entry without a file name is a folder (skipped). An entry that
+    would land outside the folder, and a second entry for one path (any case), are listed: the extraction refuses both
+    (it never overwrites), so step 3 refuses the zip first. Step 8 compares the files on disk with this list after the
+    unpack, so anything this mirror got wrong is caught before the swap.
+.PARAMETER Archive
+    The open zip ([System.IO.Compression.ZipArchive]).
+.OUTPUTS
+    [pscustomobject] with Files (a case-insensitive Dictionary: the relative path, '\'-separated -> its entry), Outside
+    and Duplicates (the offending entries' names).
+#>
+function Get-ZipLayoutFiles($Archive) {
+    # .NET adds the separator to the destination before it combines, and compares with it: so does this.
+    $root = 'X:\amb-layout\'
+    $files = [System.Collections.Generic.Dictionary[string, System.IO.Compression.ZipArchiveEntry]]::new([StringComparer]::OrdinalIgnoreCase)
+    $outside = [System.Collections.Generic.List[string]]::new()
+    $duplicates = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in $Archive.Entries) {
+        $name = [regex]::Replace($entry.FullName, '[\x00-\x1F"*:<>?|]', '_')
+        $full = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $name))
+        if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $outside.Add($entry.FullName); continue }
+        if ([IO.Path]::GetFileName($full).Length -eq 0) { continue }
+        $relative = $full.Substring($root.Length)
+        if ($files.ContainsKey($relative)) { $duplicates.Add($entry.FullName); continue }
+        $files.Add($relative, $entry)
+    }
+    return [pscustomobject]@{ Files = $files; Outside = @($outside); Duplicates = @($duplicates) }
+}
+
+<#
+.SYNOPSIS
+    Reads a zip entry as text.
+.PARAMETER Entry
+    The entry ([System.IO.Compression.ZipArchiveEntry]).
+.PARAMETER Encoding
+    The text's encoding; a byte order mark at the start overrides it and is dropped (as Get-Content reads a file).
+.OUTPUTS
+    [string] the whole text.
+#>
+function Read-ZipEntryText($Entry, [Text.Encoding]$Encoding) {
+    $reader = [IO.StreamReader]::new($Entry.Open(), $Encoding, $true)
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
+<#
+.SYNOPSIS
+    Lets the held zip go, once it is unpacked or the run ends.
+.DESCRIPTION
+    Never throws. The archive owns its stream; disposing both is safe (a second Dispose does nothing).
+#>
+function Close-Zip {
+    try {
+        if ($script:zipArchive) { $script:zipArchive.Dispose() }
+        if ($script:zipStream) { $script:zipStream.Dispose() }
+    }
+    catch { Say "could not close $Zip ($($_.Exception.Message))" }
+    $script:zipArchive = $null
+    $script:zipStream = $null
+}
+
+<#
+.SYNOPSIS
+    Stages the build in the free folder: its contents move aside, the held zip is unpacked into a fresh folder, and the
+    files on disk must be exactly the zip's.
+.DESCRIPTION
+    Step 8, under the build-launch mutex right before the swap, and step 4 for a dry run. The put-back state is set
+    before anything moves, so Restore-Slot (the caller's catch) undoes a stage that failed halfway: the unpacked files
+    go and the moved-aside folder comes back. A folder whose fingerprint differs from step 2's held someone's build (a
+    local hot deploy into the free slot while the install waited): that is said, and its moved-aside contents are kept
+    after a successful install ($script:asideChanged).
+.PARAMETER Target
+    The free layout folder.
+.NOTES
+    Stops the run (Stop-Run 1: nothing stopped, the folder put back) when a process runs from the folder or the
+    unpacked files are not the zip's list. Any other failure (a full disk, a file in the folder held open) throws to the
+    caller, whose catch reports an unexpected error in phase stage after putting the folder back.
+#>
+function Invoke-Stage([string]$Target) {
+    $busy = @(Get-ProcessUnder $Target)
+    if ($busy.Count) { Stop-Run 1 ("processes run from {0}: {1}. Nothing changed." -f $Target, (($busy | ForEach-Object { "$($_.Name)#$($_.ProcessId)" }) -join ', ')) }
+    $print = Get-FolderPrint $Target
+    $script:asideChanged = $print.Print -ne $script:slotPrint.Print
+    if ($script:asideChanged) {
+        Say ("{0} changed since this install began ({1} files then, {2} now): someone built into it; it moves aside and is kept" -f $Target, $script:slotPrint.Count, $print.Count)
+    }
+    $script:slot = $Target
+    if ((Test-Path -LiteralPath $Target) -and (Get-ChildItem -LiteralPath $Target -Force | Select-Object -First 1)) {
+        $script:aside = '{0}.amb-prev-{1:yyyyMMdd-HHmmss}' -f $Target, (Get-Date)
+        Rename-Item -LiteralPath $Target -NewName (Split-Path $script:aside -Leaf)
+        Say "moved the folder's earlier contents aside to $($script:aside)"
+    }
+    elseif (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force -Recurse }
+    New-Item -ItemType Directory -Path $Target | Out-Null
+    $script:extracted = $true
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # The archive step 2 hashed and step 3 checked, never the zip's path again: what lands is what was checked.
+    [System.IO.Compression.ZipFileExtensions]::ExtractToDirectory($script:zipArchive, $Target)
+    $onDisk = Get-RelativeFileSet $Target
+    $notUnpacked = @($script:zipFiles.Keys | Where-Object { -not $onDisk.Contains($_) } | Sort-Object)
+    $notListed = @($onDisk | Where-Object { -not $script:zipFiles.ContainsKey($_) } | Sort-Object)
+    if ($notUnpacked.Count -or $notListed.Count) {
+        Stop-Run 1 ("the unpacked layout is not the zip's list ({0} listed but not on disk: {1}; {2} on disk but not listed: {3}). Nothing was stopped; the folder is put back." -f
+            $notUnpacked.Count, (($notUnpacked | Select-Object -First 5) -join ', '), $notListed.Count, (($notListed | Select-Object -First 5) -join ', '))
+    }
+    Say ("extracted {0} files in {1:N1} s, exactly the zip's list" -f $onDisk.Count, $sw.Elapsed.TotalSeconds)
 }
 
 <#
@@ -474,64 +640,65 @@ try {
     $facts.slot = $target
     Say "the build goes into $target (the folder $Package does not run from)"
 
-    # 2. The target runs nothing; the zip is the store's.
+    # 2. The target runs nothing; the zip is the store's, and stays open until it is unpacked (step 8). FileShare.Read:
+    #    others may read the zip, none may write, rename or delete it while it is held, so the bytes hashed here are the
+    #    bytes step 3 checks and step 8 unpacks, however long the waits between them last. The coordinator deletes its
+    #    stage folder (the zip's) only after this script ended.
     $busy = @(Get-ProcessUnder $target)
     if ($busy.Count) { Stop-Run 1 ("processes run from {0}: {1}. Nothing changed." -f $target, (($busy | ForEach-Object { "$($_.Name)#$($_.ProcessId)" }) -join ', ')) }
-    $hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne $Sha256.ToLowerInvariant()) { Stop-Run 1 "the staged zip's SHA-256 is $hash, not the build's $Sha256. Nothing changed." }
-    Say ("layout zip {0} ({1:N1} MB), SHA-256 checked" -f (Split-Path $Zip -Leaf), ((Get-Item -LiteralPath $Zip).Length / 1MB))
-
-    # 3. Stage: the folder's older build moves aside (it comes back on any failure), the zip goes into a fresh one.
-    $facts.phase = 'stage'
-    $script:slot = $target
-    if ((Test-Path -LiteralPath $target) -and (Get-ChildItem -LiteralPath $target -Force | Select-Object -First 1)) {
-        $script:aside = '{0}.amb-prev-{1:yyyyMMdd-HHmmss}' -f $target, (Get-Date)
-        Rename-Item -LiteralPath $target -NewName (Split-Path $script:aside -Leaf)
-        Say "moved the folder's earlier contents aside to $($script:aside)"
-    }
-    elseif (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -Recurse }
-    New-Item -ItemType Directory -Path $target | Out-Null
-    $script:extracted = $true
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $target)
-    $newSet = Get-RelativeFileSet $target
-    Say ("extracted {0} files in {1:N1} s" -f $newSet.Count, $sw.Elapsed.TotalSeconds)
+    $script:zipStream = [IO.File]::Open($Zip, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = [Convert]::ToHexString($sha.ComputeHash($script:zipStream)).ToLowerInvariant() } finally { $sha.Dispose() }
+    if ($hash -ne $Sha256.ToLowerInvariant()) { Stop-Run 1 "the staged zip's SHA-256 is $hash, not the build's $Sha256. Nothing changed." }
+    Say ("layout zip {0} ({1:N1} MB), SHA-256 checked; held open, read-only, until it is unpacked" -f (Split-Path $Zip -Leaf), ($script:zipStream.Length / 1MB))
+    $script:zipStream.Position = 0
+    $script:zipArchive = [IO.Compression.ZipArchive]::new($script:zipStream, [IO.Compression.ZipArchiveMode]::Read, $false)
+    # What the free folder holds now: step 8 compares, and keeps the contents of a folder someone built into meanwhile.
+    $script:slotPrint = Get-FolderPrint $target
 
-    # 4. Check the layout.
+    # 3. Check the layout inside the zip. Nothing is unpacked before the build-launch mutex (step 8).
     $facts.phase = 'check'
     $fail = @()
-    $manifestPath = Join-Path $target 'AppxManifest.xml'
-    if (-not (Test-Path -LiteralPath $manifestPath)) { $fail += 'AppxManifest.xml is missing (the zip does not hold the layout at its root)' }
+    $layout = Get-ZipLayoutFiles $script:zipArchive
+    $script:zipFiles = $layout.Files
+    if ($layout.Outside.Count) { $fail += "entries would land outside the folder: $(($layout.Outside | Select-Object -First 5) -join ', ')" }
+    if ($layout.Duplicates.Count) { $fail += "entries name one file twice: $(($layout.Duplicates | Select-Object -First 5) -join ', ')" }
+    $entry = $null
+    if (-not $script:zipFiles.TryGetValue('AppxManifest.xml', [ref]$entry)) { $fail += 'AppxManifest.xml is missing (the zip does not hold the layout at its root)' }
     else {
-        [xml]$m = Get-Content -LiteralPath $manifestPath -Raw
+        [xml]$m = Read-ZipEntryText $entry ([Text.Encoding]::UTF8)
         $id = $m.Package.Identity
         Say "manifest: $($id.Name) $($id.Version) ($($id.ProcessorArchitecture))"
         if ($id.Name -ne $Package) { $fail += "the manifest names $($id.Name), not $Package (a $(if ($Package -eq 'Agentmaster') { 'release' } else { 'dev' })-identity build is needed)" }
         if ($id.Version -ne '0.0.1.0') { $fail += "the manifest's version is $($id.Version), not a build's 0.0.1.0" }
     }
     foreach ($k in 'Agentmaster.exe', 'TerminalApp.dll', 'Microsoft.Terminal.Control.dll', 'agentmaster-cli.exe', 'OpenConsole.exe', 'resources.pri') {
-        if (-not (Test-Path -LiteralPath (Join-Path $target $k))) { $fail += "$k is missing" }
+        if (-not $script:zipFiles.ContainsKey($k)) { $fail += "$k is missing" }
     }
-    $dll = Join-Path $target 'TerminalApp.dll'
-    if (Test-Path -LiteralPath $dll) {
-        if ([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($dll)).Contains($short)) { Say "TerminalApp.dll bakes $short" }
+    if ($script:zipFiles.TryGetValue('TerminalApp.dll', [ref]$entry)) {
+        # The whole DLL read as UTF-16LE text: the build-info header stores the commit that way.
+        if ((Read-ZipEntryText $entry ([Text.Encoding]::Unicode)).Contains($short)) { Say "TerminalApp.dll bakes $short" }
         else { $fail += "TerminalApp.dll does not bake $short" }
     }
+    $newSet = [System.Collections.Generic.HashSet[string]]::new([string[]]@($script:zipFiles.Keys), [StringComparer]::OrdinalIgnoreCase)
     $oldSet = Get-RelativeFileSet $running
     $onlyOld = @($oldSet | Where-Object { -not $newSet.Contains($_) } | Sort-Object)
     $onlyNew = @($newSet | Where-Object { -not $oldSet.Contains($_) } | Sort-Object)
-    Say ("compared with {0}: {1} files there, {2} here; {3} only here, {4} only there" -f $running, $oldSet.Count, $newSet.Count, $onlyNew.Count, $onlyOld.Count)
+    Say ("compared with {0}: {1} files there, {2} in the build; {3} only in the build, {4} only there" -f $running, $oldSet.Count, $newSet.Count, $onlyNew.Count, $onlyOld.Count)
     $onlyNew | Select-Object -First 10 | ForEach-Object { Say "  only in the build: $_" }
     $onlyOld | Select-Object -First 10 | ForEach-Object { Say "  only in the running layout: $_" }
     $missing = @($onlyOld | Where-Object { $_ -match '\.(dll|exe)$' })
     if ($missing.Count) { $fail += "the build lacks binaries the running layout has: $($missing -join ', ')" }
-    if ($fail.Count) { Stop-Run 1 ('the layout failed its checks: ' + ($fail -join '; ') + '. Nothing was stopped; the folder is put back.') }
-    Say 'the layout passed every check'
+    if ($fail.Count) { Stop-Run 1 ('the layout failed its checks: ' + ($fail -join '; ') + '. Nothing was stopped or unpacked.') }
+    Say "the build's layout passed every check, inside its zip (it is unpacked under the build-launch mutex, right before the swap)"
     Test-Cancel
 
-    # 5. A dry run ends with the swap's own plan.
+    # 4. A dry run stages at once (it waits for no one and takes no lock), then ends with the swap's own plan.
     if ($DryRun) {
+        $facts.phase = 'stage'
+        Invoke-Stage $target
+        Close-Zip
         $facts.phase = 'dry-run'
         & $SwapScript -LayoutDir $target -PackageName $Package -WhatIf 6>&1 3>&1 | ForEach-Object { Say "  | $_" }
         # A dry run changes nothing: the staged build goes and the folder's earlier contents come back.
@@ -543,7 +710,7 @@ try {
         return
     }
 
-    # 6. The requesting session's turn must end first (its final message is written before its claude is ended).
+    # 5. The requesting session's turn must end first (its final message is written before its claude is ended).
     $facts.phase = 'wait'
     $waitClock = [Diagnostics.Stopwatch]::StartNew()
     if ($RequestedByPid) {
@@ -559,7 +726,7 @@ try {
         else { Say "cannot read $($Instance)'s sessions ($($s.Detail)): no wait for the requesting session" }
     }
 
-    # 7. The other sessions.
+    # 6. The other sessions.
     if ($WaitOthersMinutes -gt 0) {
         $all = Wait-AtRest -Folder $running -TimeoutSec ($WaitOthersMinutes * 60) -HoldSec 10 -Except $RequestedByPid
         # @(...) around each call: a function's empty array comes back as $null, which the result would print as null.
@@ -579,7 +746,7 @@ try {
     $facts.waitedSeconds = [math]::Round($waitClock.Elapsed.TotalSeconds, 0)
     Test-Cancel
 
-    # 8. The build-launch mutex.
+    # 7. The build-launch mutex.
     $facts.phase = 'lock'
     $lockPosix = '/' + $LockScript.Substring(0, 1).ToLowerInvariant() + $LockScript.Substring(2).Replace('\', '/')
     $label = "amb install $BuildId on $Instance ($RequestId)"
@@ -595,6 +762,14 @@ try {
     if (-not $again -or $again.InstallLocation.TrimEnd('\') -ine $running -or "$($again.Version)" -ne $facts.fromVersion) {
         Stop-Run 1 "$Package changed while this install waited (now $($again.Version) @ $($again.InstallLocation)): not swapped, nothing changed."
     }
+
+    # 8. Stage, under the lock, right before the swap: a build made into the free folder while this install waited (a
+    #    rule-keeping build holds this very lock while it writes, so it has ended) moves aside with the rest of the
+    #    folder, and the zip checked in step 3 is what lands.
+    $facts.phase = 'stage'
+    Invoke-Stage $target
+    Close-Zip
+    Test-Cancel
 
     # 9. The swap, in this process so its result object comes back; its lines (Write-Host: the information stream) and
     #    warnings are shown and kept. On a failure after the stop it has brought the old version back before throwing.
@@ -628,7 +803,9 @@ try {
             })
         $up = @()
         $upClock = [Diagnostics.Stopwatch]::StartNew()
-        while (-not $up.Count -and $upClock.Elapsed.TotalSeconds -lt 45) {
+        # Only after a stop: a swap that refused before it stopped anything never took the old version down, and that
+        # outcome (below) reads no process.
+        while ($stopped -and -not $up.Count -and $upClock.Elapsed.TotalSeconds -lt 45) {
             Start-Sleep -Seconds 1
             $up = @(Get-ProcessUnder $running | Where-Object {
                     $_.Name -in 'Agentmaster.exe', 'WindowsTerminal.exe' -and $stoppedPids -notcontains [int]$_.ProcessId -and
@@ -654,9 +831,16 @@ try {
     Say ("installed: {0} {1} @ {2}, {3} s down" -f $Package, $facts.toVersion, $facts.toLocation, $facts.downtimeSeconds)
 
     # The older build moved aside is not needed any more: the instance's previous folder is the rollback target now.
+    # Unless the folder changed while this install waited (step 8): then it is someone's build, and it is kept.
     if ($script:aside -and (Test-Path -LiteralPath $script:aside)) {
-        try { Remove-Item -LiteralPath $script:aside -Recurse -Force; Say "deleted the older build that was in $target" }
-        catch { Say "could not delete $($script:aside) ($($_.Exception.Message)); delete it by hand" }
+        if ($script:asideChanged) {
+            $facts.keptAside = $script:aside
+            Say "kept $($script:aside): $target changed while this install waited, so it holds someone's build; delete it when it is not needed"
+        }
+        else {
+            try { Remove-Item -LiteralPath $script:aside -Recurse -Force; Say "deleted the older build that was in $target" }
+            catch { Say "could not delete $($script:aside) ($($_.Exception.Message)); delete it by hand" }
+        }
     }
 
     # 10. The watch: alive, the Reopen dialog, the new trouble lines.
@@ -702,7 +886,7 @@ try {
     $facts.ok = $true
     $exitCode = 0
     $facts.phase = 'done'
-    $facts.message = "installed $BuildId ($short) on $($Instance): $Package $($facts.toVersion) @ $($facts.toLocation), $($facts.downtimeSeconds) s down$(if ($facts.reopenDialog) { '; a dialog waits for an answer' })$(if ($facts.trouble.Count) { "; $($facts.trouble.Count) trouble line(s)" })"
+    $facts.message = "installed $BuildId ($short) on $($Instance): $Package $($facts.toVersion) @ $($facts.toLocation), $($facts.downtimeSeconds) s down$(if ($facts.reopenDialog) { '; a dialog waits for an answer' })$(if ($facts.trouble.Count) { "; $($facts.trouble.Count) trouble line(s)" })$(if ($facts.keptAside) { "; kept $($facts.keptAside) (the free folder changed while the install waited)" })"
     Say $facts.message
 }
 catch [System.OperationCanceledException] {
@@ -716,6 +900,8 @@ catch {
     Restore-Slot
 }
 finally {
+    # A run that ended before its stage (a refusal, a cancel, a dry run's error) still holds the zip.
+    Close-Zip
     if ($token) {
         $lockPosix = '/' + $LockScript.Substring(0, 1).ToLowerInvariant() + $LockScript.Substring(2).Replace('\', '/')
         & $gitBash -c "bash '$lockPosix' release --token '$token'" *> $null

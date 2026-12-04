@@ -720,6 +720,13 @@ swap's stop (the old version relaunched, the staged folder put back, the request
   binary of the running layout missing; then the build-launch mutex and the registration checked again under it, and a
   60 s watch of the new instance. A failure before the swap puts the folder back; a folder the instance runs from is
   never removed.
+- **Checked in the zip, unpacked under the lock** (2026-12-04, item 4 of the hazard audit, the owner's pick "Stage
+  after the waits"): the checks read the layout inside the zip before any wait, and the zip, held open read-only from
+  its hash on, is unpacked into the free folder only under the build-launch mutex, right before the swap (about 4 s for
+  a release layout), the files on disk compared with the zip's list. Unpacked first, the layout sat in the free folder
+  through the waits (31 minutes on 2026-12-03), where a local hot deploy, which targets exactly that folder, would have
+  been swapped in unchecked, and a refused swap's put-back would have deleted it. A free folder that changed while the
+  install waited moves aside and is kept after the install (the result's `keptAside`).
 - **The same build is left alone** (2026-11-04): an instance whose running TerminalApp.dll is the build's, byte for
   byte, is not swapped (nothing staged or stopped; the request succeeds) unless `--reinstall`. The day it was added, a
   session inside production ran its install from a script: the CLI missed the requester, the swap cut that session's

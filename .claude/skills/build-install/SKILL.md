@@ -63,7 +63,7 @@ through the link home; `buildserver/README.md` "The worker site") builds in its 
 memory and no CPU. This PC downloads the finished layout and swaps it in: seconds of downtime, as in §4a.
 
 **Ask first:** a build and an install each need the owner's go (CLAUDE.md *Development Rules*). A `--dry-run` of
-either changes nothing: build sends nothing; install stages the free slot, checks it and puts it back.
+either changes nothing: build sends nothing; install checks the zip, stages the free slot and puts it back.
 
 ### A.1 The tool and the sites
 
@@ -154,16 +154,19 @@ resolves HEAD and takes uncommitted work in that checkout, and it names a worktr
 ```bash
 "$AMB" --site home list | grep Deploy                     # never install a build the instance already runs (installs
                                                           # run at home: a bare `list` shows the worker's, no Deploy rows)
-"$AMB" install w<id> --instance dev --dry-run --wait      # stage, check, the swap's plan; the slot goes back
+"$AMB" install w<id> --instance dev --dry-run --wait      # check, stage, the swap's plan; the slot goes back
 "$AMB" install w<id> --instance dev --wait                # the install (ask first); production: --instance production
 ```
 
 What it does: the CLI copies the build's layout zip and build.json from the worker into `Q:\buildserver\out\<id>`
 (SHA-256 checked) and has this PC's site import them under the same id. This PC's site (its WSL distro `buildserver`,
 woken by amb; it starts no VM for an install) then runs `buildserver\steps\install\install-build.ps1` on Windows:
-- the instance's free slot (`Q:\agentmaster-layouts\…`), the zip staged into it (an older build there moved aside);
-- the checks: the package, the version, the build's commit baked into `TerminalApp.dll`, no binary missing;
+- the checks, inside the zip: the package, the version, the build's commit baked into `TerminalApp.dll`, no binary
+  missing;
 - a wait for the requesting session's turn, then the `build-launch` mutex;
+- under the mutex, right before the swap, the zip unpacked into the instance's free slot (`Q:\agentmaster-layouts\…`;
+  an older build there moved aside, KEPT when it changed while the install waited: a local build into that slot is
+  never swapped in);
 - `tools\Swap-AgentmasterLayout.ps1`: GUI-only stop, drain, register, launch, holding the profile lock from just before
   the stop to the launch (a launch meanwhile exits at the app's guard and is closed); a stopped GUI still listed 90 s
   later is stuck mid-exit, so no drain and a forced register (`-ForceApplicationShutdown`); retries that run out get one

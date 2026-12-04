@@ -189,16 +189,22 @@ to use artifacts for tests and e2e that are produced by the build step").
   MSIX is refused (its swap needs `-ReplaceInstalledPackage` and a rollback bundle: by hand). (1b) An instance that
   already runs this build (its running `TerminalApp.dll` is the zip's, byte for byte) is left alone: nothing is staged
   or stopped, and the request succeeds with `… already runs <build id> …` (`--reinstall` installs it anyway). (2) The
-  other folder must run nothing; an older build there moves aside (`<folder>.amb-prev-<time>`) and the zip is
-  extracted. (3) The checks: the manifest names the instance's package at 0.0.1.0, the key binaries exist,
-  `TerminalApp.dll` bakes the build's commit, and no DLL or EXE of the running layout is missing. (4) A session of the
+  other folder must run nothing; the zip's SHA-256 is checked, and the zip stays open, read-only, until (6) unpacks it.
+  (3) The checks, inside the zip (nothing is unpacked yet): every entry lands inside the folder, the manifest names the
+  instance's package at 0.0.1.0, the key binaries exist, `TerminalApp.dll` bakes the build's commit, and no DLL or EXE
+  of the running layout is missing. (4) A session of the
   instance that asked must not be Running for 15 s, up to 45 min. The CLI names it: its nearest `claude.exe` ancestor,
   else the `claude.exe` its `CLAUDE_PID` names (Claude Code sets it in every tool call; `bash script.sh` breaks the
   process chain, `ProcessAncestry.cs`), and prints which. The other sessions' running turns are cut off (the owner's
   choice of 2026-10-20) and named, unless `--wait-others MIN`. (5) The build-launch mutex, and the
-  registration checked again under it. (6) The swap: stamp, stop the GUI only, drain, register, launch, holding the
+  registration checked again under it. (6) The stage, under the mutex, right before the swap: the other folder must
+  still run nothing, its contents move aside (`<folder>.amb-prev-<time>`), the zip is unpacked (about 4 s for a release
+  layout), and the files on disk must be exactly the zip's. A build made into that folder while the install waited (a
+  local hot deploy targets exactly it) is never swapped in: it moves aside and is KEPT after the install (the outcome
+  names it), where an unchanged older build is deleted once the swap succeeded. A dry run stages at once, with no wait
+  and no lock. (7) The swap: stamp, stop the GUI only, drain, register, launch, holding the
   app's profile lock from just before the stop to the launch (a launch meanwhile exits at the app's guard, and the swap
-  closes it); a failure after the stop relaunches the old version, unless one already runs. (7) A 60 s watch: the new GUI alive, a "Reopen your N windows?" dialog (it holds
+  closes it); a failure after the stop relaunches the old version, unless one already runs. (8) A 60 s watch: the new GUI alive, a "Reopen your N windows?" dialog (it holds
   the restore until answered), the instance's new trouble lines in `hooks.log`. Any failure before the swap's success
   puts the folder back as it was; a folder the instance runs from is never removed.
 - **Refused before anything is staged:** a build without a layout zip (an import), a build of the other identity
@@ -483,7 +489,7 @@ python buildserver/image/images.py --site worker2 base | e2e | build-image | che
 | [`site/worker/`](site/worker) | `create-ct803.sh` (makes CT 803 on the worker host) and `files/` (podman's configuration, the cgroup delegation, the OpenRC service, its settings and start script), each file documented | in use (2026-11-12) |
 | [`image/`](image) | the image kit: `images.py`, the OEM bootstrap (`oem/`), the layer steps (`steps/`) | `am-base`, `am-e2e` and `am-build` made with it |
 | [`steps/build/`](steps/build) | the build VM's steps, run with the image's PowerShell 7: `prepare-disk.ps1` (D:), `checkout.ps1` (the worktree from git bundles), `build.ps1` (the commit's own `tools\Build-Agentmaster.ps1`, with msbuild's binary log), `package.ps1` (the portable zip, the layout zip, the symbols, the logs, `build.json`); `sitectl.py deploy` copies them into the site, and each build stages them into its share | in use |
-| [`steps/install/`](steps/install) | `install-build.ps1`: the Windows side of `amb install` (stage into the free slot, check, wait for the requesting session, the mutex, the swap, the watch), run by the coordinator through WSL's interop | in use (2026-10-29) |
+| [`steps/install/`](steps/install) | `install-build.ps1`: the Windows side of `amb install` (check the layout inside its zip, wait for the requesting session, the mutex, stage into the free slot, the swap, the watch), run by the coordinator through WSL's interop; its test is `tools/tests/Test-InstallBuildStaging.ps1` | in use (2026-10-29) |
 | [`measure/`](measure/README.md) | the measurements and proofs behind DESIGN.md §16, with their raw results | P0.1 (§16.9), P0.5's comparison (§16.11) and P0.4's native half (§16.12) |
 | [`src/Amb.Core`](src/Amb.Core) | the shared core: the allocation rule (§3, homepc's and a Linux site's), the request / build / slot / VM model (build ids by site letter), the guest and API protocol, the atomic record store (§6) | 31 unit tests (`src/Amb.Core.Tests`) |
 | [`src/Amb.Coordinator`](src/Amb.Coordinator) | `amb-coordinator`: the API (artifacts streamed by name; the source mirrors' tips and pushed bundles), the scheduler (admission by priority × availability, wait and run timeouts, cancel, one build at a time, existing builds answered without a slot), the guest broker, the jobs (import, a pulled build too; smoke, install, layer, e2e, a suite out of the mirror too; build, deploy), the source mirror (fetching K:, or taking pushes; snapshots too) and its bundles, the slot manager and its drivers (podman + dockur, kept VMs with a data disk, capped slots with the site's swap file, a site's longer firmware wait, a stopped slot's last output; cgroup v1 and v2 memory figures; local, for tests); its settings say which site it serves (homepc's or a Linux one) | runs in both sites; 70 unit tests (`src/Amb.Coordinator.Tests`) |
