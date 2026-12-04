@@ -1838,6 +1838,10 @@ namespace winrt::TerminalApp::implementation
     // off / no session / no registry.
     void AgentTabOverlay::RefreshSummaryContent()
     {
+        if (_summaryView == ::Agentmaster::SummaryView::Unseen)
+        {
+            return; // Agentmaster (UI_THREAD.md §20i item 6): asleep — not even the registry copy; the move back into view catches up
+        }
         if (_summaryEnabled && _registry && !_sessionId.empty())
         {
             if (const auto info = _registry->Get(_sessionId))
@@ -1903,9 +1907,13 @@ namespace winrt::TerminalApp::implementation
             _summaryRoot.Visibility(Visibility::Collapsed);
             return;
         }
-        if (_summaryTimer)
+        // Agentmaster (UI_THREAD.md §20i item 6): the timer drives the live "ago" times line — but only while the panel is
+        // SEEN. The pencil's broadcast reaches every badge of the window, and a badge on a tab nobody looks at used to tick
+        // (a transcript stat on this UI thread, a registry copy and a load) every 5 s until the process ended.
+        _ApplySummaryTimer();
+        if (_summaryView == ::Agentmaster::SummaryView::Unseen)
         {
-            _summaryTimer.Start(); // drive the live "ago" times line
+            return; // asleep: the move back into view (SetSummaryView) shows the panel, redraws the times and loads it
         }
         _UpdateTimesLine(); // show the times immediately from whatever is cached
         // Enabled: show + (re)load from the freshest session snapshot.
@@ -2190,7 +2198,7 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void AgentTabOverlay::_UpdateSummary(const SessionInfo& s)
+    void AgentTabOverlay::_UpdateSummary(const SessionInfo& s, bool catchUp)
     {
         if (!_summaryRoot)
         {
@@ -2199,6 +2207,16 @@ namespace winrt::TerminalApp::implementation
         if (!_summaryEnabled)
         {
             _summaryRoot.Visibility(Visibility::Collapsed);
+            return;
+        }
+        // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): ONE decision for this request
+        // (SummaryPacing.h). `_summaryLoading` and the pacing state cannot change during the synchronous title sync below,
+        // so deciding first is the same as deciding at the latch. A sleeping (Unseen) panel does nothing at all — not even
+        // the title sync: the move back into view runs a catch-up that does all of it.
+        const uint64_t nextAnalysisTick = catchUp ? 0 : _SummaryNextAnalysisTick();
+        const auto step = ::Agentmaster::DecideSummaryRefresh(_summaryView, _summaryLoading, _summaryGrowthDeferred, catchUp, ::GetTickCount64(), nextAnalysisTick);
+        if (step == ::Agentmaster::SummaryRefreshStep::Sleep)
+        {
             return;
         }
         // Agentmaster (subagent activity): capture the registry's SUBAGENT-FOLDED last-activity every
@@ -2223,7 +2241,7 @@ namespace winrt::TerminalApp::implementation
             }
         }
         _ApplySummaryVisibility(); // show only if there's already something to render (else stay hidden until the load lands)
-        if (_summaryLoading)
+        if (step == ::Agentmaster::SummaryRefreshStep::AfterLoad)
         {
             // One analyze+render is already in flight. Don't drop this request: the transcript may have
             // grown since that load started its read, and relying on "the next _Refresh" loses the growth
@@ -2231,6 +2249,19 @@ namespace winrt::TerminalApp::implementation
             // _Refresh, then the session idles and no further notify comes). Mark it pending so the load's
             // completion re-checks for growth (mtime-gated, so a no-growth re-check is a cheap no-op).
             _summaryReloadPending = true;
+            // Agentmaster (UI_THREAD.md §20i item 6): a catch-up keeps its "never paced" through the completion's re-run, so
+            // a tab switched to while a load ran still shows its newest lines at once.
+            if (catchUp)
+            {
+                _summaryCatchUpPending = true;
+            }
+            return;
+        }
+        if (step == ::Agentmaster::SummaryRefreshStep::WaitForGap)
+        {
+            // Agentmaster (UI_THREAD.md §20i item 6): the transcript's growth is already known (the last load deferred its
+            // analysis) and the pacing gap has not passed — a load would only stat it again. The panel's own 5-s timer asks
+            // again; its first tick past the gap analyzes.
             return;
         }
         const bool codex = (s.kind == AgentKind::Codex);
@@ -2252,12 +2283,19 @@ namespace winrt::TerminalApp::implementation
         _summaryLoading = true;
         // The earlier sessions need no memo here: CollectConversationUpstream caches them process-wide per
         // transcript (+ its recorded link), so a quiet reload or a toggle re-reads nothing.
-        _LoadSummaryAsync(_summaryPath, codex, convId, std::move(forkParent), std::move(cwd), std::move(liveGlyph), std::move(liveLabel), _summaryMtime, _summaryWrapNewlines, _summaryTruncate, _summaryShowHistory, _registry);
+        // Agentmaster (UI_THREAD.md §20i item 6): the load carries its "not before" tick (0 for a catch-up or before the
+        // first analysis), so the worker, which alone learns from its stat whether the transcript grew, can defer the
+        // analysis until the pacing gap has passed (DecideSummaryLoad).
+        _LoadSummaryAsync(_summaryPath, codex, convId, std::move(forkParent), std::move(cwd), std::move(liveGlyph), std::move(liveLabel), _summaryMtime, _summaryWrapNewlines, _summaryTruncate, _summaryShowHistory, _registry, nextAnalysisTick);
     }
 
-    winrt::fire_and_forget AgentTabOverlay::_LoadSummaryAsync(std::wstring transcriptPath, bool codex, std::wstring sessionId, std::wstring forkParentId, std::wstring cwd, std::wstring liveGlyph, std::wstring liveLabel, int64_t prevMtime, bool wrapNewlines, bool truncate, bool showHistory, std::shared_ptr<::Agentmaster::SessionRegistry> registry)
+    winrt::fire_and_forget AgentTabOverlay::_LoadSummaryAsync(std::wstring transcriptPath, bool codex, std::wstring sessionId, std::wstring forkParentId, std::wstring cwd, std::wstring liveGlyph, std::wstring liveLabel, int64_t prevMtime, bool wrapNewlines, bool truncate, bool showHistory, std::shared_ptr<::Agentmaster::SessionRegistry> registry, uint64_t notBeforeTick)
     {
         auto strong = get_strong(); // keep the overlay alive across the co_await (it owns _summaryStack)
+        // Agentmaster (UI_THREAD.md §20i item 6): which session this load is for, read HERE — before the first co_await, so
+        // still on the UI thread, in the same call as the _UpdateSummary that started it. A RebindSummary before the
+        // completion moves the overlay's generation, and the completion then drops everything it carries.
+        const uint64_t generation = _summaryGeneration;
         // Agentmaster (contained): an exception escaping this fire_and_forget == winrt::terminate() ==
         // the whole app dies silently — and THIS lane (unlike its tooltip twin, hardened by be1d63b7f)
         // had no containment at all: the v0.6.x resume crash-loop (a std::bad_alloc analyzing a huge
@@ -2312,6 +2350,13 @@ namespace winrt::TerminalApp::implementation
         int64_t createdMs = 0, lastUserMs = 0, lastActivityMs = 0; // times-line instants (computed on reload)
         bool timesComputed = false;
         bool hasHistory = false; // Agentmaster (the summary's conversation chain): there IS earlier history to list (an earlier session of the chain, or a part before a /compact) => reveal the ⏮ toggle
+        // Agentmaster (UI_THREAD.md §20i item 6): the pacing's facts for the completion — whether this load DEFERRED a grown
+        // transcript's analysis (the gap after the last one had not passed), and when the analysis it ran ended and how long
+        // it took (0 = none ran).
+        bool deferred = false;
+        uint64_t analyzedEndTick = 0;
+        uint64_t passMs = 0;
+        uint64_t passStartTick = 0; // set when an analysis BEGINS (0 = none began) — the catch below paces only a real attempt
         if (!path.empty())
         {
             try
@@ -2326,8 +2371,18 @@ namespace winrt::TerminalApp::implementation
                 li.HighPart = fad.ftLastWriteTime.dwHighDateTime;
                 mtime = static_cast<int64_t>(li.QuadPart);
             }
-            if (mtime != prevMtime || prevMtime == 0)
+            // Agentmaster (UI_THREAD.md §20i item 6): a GROWN transcript is analyzed again only once the pacing gap after the
+            // last analysis has passed (DecideSummaryLoad; a forced render — prevMtime 0 — never waits). A deferral keeps the
+            // write time the content was rendered from, so the next check sees the growth again; the completion records the
+            // deferral so the UI thread starts no load before the gap.
+            if (::Agentmaster::DecideSummaryLoad(prevMtime, mtime, notBeforeTick, ::GetTickCount64()) == ::Agentmaster::SummaryLoadStep::Defer)
             {
+                deferred = true;
+                mtime = prevMtime;
+            }
+            if (!deferred && (mtime != prevMtime || prevMtime == 0))
+            {
+                passStartTick = ::GetTickCount64(); // the analysis begins: its length is the pacing's "last pass"
                 // The DISPLAYED panel is the TRIMMED view (full=false): it omits everything the link
                 // badge already shows. id + resumeCmd are passed empty here — full=false never renders
                 // them (the full box, with both, is the copy-menu "Summary" via CopySummaryAsync).
@@ -2381,6 +2436,10 @@ namespace winrt::TerminalApp::implementation
                     text = RenderSummaryBox(a, sessionId, cwd, path, L"", liveGlyph, liveLabel, planFile, /*full*/ false, wrapNewlines, truncate, rows, ::Agentmaster::kSummaryListOrder);
                 }
                 timesComputed = true;
+                // Agentmaster (UI_THREAD.md §20i item 6): the analysis's end and length — the pacing gap counts from the end
+                // and is at least 4x the length.
+                analyzedEndTick = ::GetTickCount64();
+                passMs = analyzedEndTick - passStartTick;
             }
             }
             catch (...)
@@ -2393,6 +2452,14 @@ namespace winrt::TerminalApp::implementation
                 rows.clear();
                 timesComputed = false;
                 hasHistory = false;
+                // Agentmaster (UI_THREAD.md §20i item 6): an analysis that threw still took its time, so it paces the next
+                // attempt like one that finished — a transcript that throws on every growth cannot loop its analysis.
+                // passStartTick is set only once an analysis began, so a throw anywhere else paces nothing.
+                if (passStartTick != 0)
+                {
+                    analyzedEndTick = ::GetTickCount64();
+                    passMs = analyzedEndTick - passStartTick;
+                }
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[summary] contained _LoadSummaryAsync analyze throw (no crash)\n");
             }
         }
@@ -2400,13 +2467,38 @@ namespace winrt::TerminalApp::implementation
         // Hop back to the UI thread to publish (the StackPanel build + member writes are UI-thread only).
         if (auto disp = _dispatcher)
         {
-            disp.TryEnqueue([weak = get_weak(), text, userMsgs, rows, path, cachePath, mtime, createdMs, lastUserMs, lastActivityMs, timesComputed, hasHistory]() {
+            disp.TryEnqueue([weak = get_weak(), text, userMsgs, rows, path, cachePath, mtime, createdMs, lastUserMs, lastActivityMs, timesComputed, hasHistory, generation, deferred, analyzedEndTick, passMs]() {
                 if (auto self = weak.get())
                 {
+                    // Agentmaster (UI_THREAD.md §20i item 6): a load started for the session this overlay showed BEFORE a
+                    // RebindSummary must never land in the new one — not its text, rows, times, path or write time, and not
+                    // the loading latch either: that latch now belongs to the new session's own load.
+                    if (self->_summaryGeneration != generation)
+                    {
+                        return;
+                    }
                     // Agentmaster (contained): a XAML throw in this dispatcher callback would fail-fast
                     // the app (0xC000027B stowed exception) — contain it and keep _summaryLoading sane.
                     try
                     {
+                    // Agentmaster (UI_THREAD.md §20i item 6): the pacing's record. A deferral marks the growth as known, so
+                    // the UI thread starts no load before the gap; an analysis (finished or thrown) records its end and length,
+                    // which set the next gap, and clears the deferral. A long one says so in hooks.log, once: the reason its
+                    // panel now refreshes more slowly.
+                    if (deferred)
+                    {
+                        self->_summaryGrowthDeferred = true;
+                    }
+                    if (analyzedEndTick != 0)
+                    {
+                        self->_summaryGrowthDeferred = false;
+                        self->_summaryAnalyzedAtTick = analyzedEndTick;
+                        self->_summaryLastPassMs = passMs;
+                        if (passMs >= ::Agentmaster::kSummarySlowPassLogMs)
+                        {
+                            ::Agentmaster::AppendStateLog(L"hooks.log", L"[summary] " + ::Agentmaster::ShortId(self->_sessionId) + L" analysis took " + std::to_wstring(passMs) + L" ms: its panel re-analyzes a growing transcript at most every " + std::to_wstring(self->_SummaryAnalysisGapMs() / 1000) + L" s\n");
+                        }
+                    }
                     bool sameRows = false; // this load's rows equal the ones the current body was built from
                     if (timesComputed)
                     {
@@ -2487,6 +2579,10 @@ namespace winrt::TerminalApp::implementation
                         self->_summaryTruncateDirty = false;
                         self->_summaryHistoryDirty = false;
                         self->_summaryReloadPending = false;
+                        // Agentmaster (UI_THREAD.md §20i item 6): a catch-up that waited for this load re-runs as one (never
+                        // paced); taken here so a re-run that cannot happen (the panel turned off) leaves no stale flag.
+                        const bool catchUp = self->_summaryCatchUpPending;
+                        self->_summaryCatchUpPending = false;
                         if (flagDirty)
                         {
                             self->_summaryMtime = 0; // force re-render with the new flags
@@ -2495,7 +2591,7 @@ namespace winrt::TerminalApp::implementation
                         {
                             if (const auto reinfo = self->_registry->Get(self->_sessionId))
                             {
-                                self->_UpdateSummary(*reinfo);
+                                self->_UpdateSummary(*reinfo, catchUp);
                             }
                         }
                     }
@@ -2518,8 +2614,10 @@ namespace winrt::TerminalApp::implementation
             {
                 if (auto disp = _dispatcher)
                 {
-                    disp.TryEnqueue([weak = get_weak()]() {
-                        if (auto self = weak.get())
+                    disp.TryEnqueue([weak = get_weak(), generation]() {
+                        // Agentmaster (UI_THREAD.md §20i item 6): only the latch of THIS load's session — after a
+                        // RebindSummary the latch belongs to the new session's load, which this one must not release.
+                        if (auto self = weak.get(); self && self->_summaryGeneration == generation)
                         {
                             self->_summaryLoading = false;
                         }
@@ -2530,8 +2628,168 @@ namespace winrt::TerminalApp::implementation
             {
                 // Rule #18: never lose a swallowed exception. The latch-clear could not be posted either, so
                 // the panel stays "loading" until its overlay is rebuilt (the next selection / reattach).
+                // Agentmaster (UI_THREAD.md §20i item 6): for the side panel's summary-only overlay, which is rebound
+                // instead of rebuilt, the next RebindSummary to another session releases it (it resets the latch).
                 ::Agentmaster::AgentLogCaughtException(L"AgentTabOverlay _LoadSummaryAsync latch-clear post");
             }
         }
+    }
+
+    // ======================================================================================
+    // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): the summary panel's VIEW (it sleeps
+    // while nobody can see it), its PACING (a grown transcript re-analyzed at most every max(floor, 4 × the last analysis)) and
+    // the side panel's REBIND (one summary-only overlay per window follows the selected session). The rules are pure in
+    // AgentMaster/SummaryPacing.h (TestSummaryPacing); this is where the overlay applies them.
+    // ======================================================================================
+
+    // See AgentTabOverlay.h.
+    void AgentTabOverlay::SetSummaryView(::Agentmaster::SummaryView view)
+    {
+        if (view == _summaryView)
+        {
+            return; // the funnel re-tells every badge at each switch: a repeated view costs nothing
+        }
+        const bool wasUnseen = (_summaryView == ::Agentmaster::SummaryView::Unseen);
+        _summaryView = view;
+        _ApplySummaryTimer(); // ticks exactly while the panel is seen
+        if (view == ::Agentmaster::SummaryView::Unseen)
+        {
+            // Asleep. A load already running finishes and publishes once; its re-run, if one was asked for, sleeps too. Every
+            // request from now on returns at once (DecideSummaryRefresh: Sleep), so nothing is lost: the wake below re-reads.
+            return;
+        }
+        if (!_summaryRoot || !_summaryEnabled || !_registry || _sessionId.empty())
+        {
+            return; // before Initialize, or the panel is off: only the view is kept (the first render / the enable obeys it)
+        }
+        if (wasUnseen)
+        {
+            // Awake: the "ago" deltas moved while asleep, and the transcript may have grown — catch up NOW, unpaced, so what
+            // comes on screen is current (a quiet transcript costs one stat: the mtime gate).
+            _UpdateTimesLine();
+            if (const auto info = _registry->Get(_sessionId))
+            {
+                _UpdateSummary(*info, /*catchUp*/ true);
+            }
+            return;
+        }
+        if (view == ::Agentmaster::SummaryView::Foreground)
+        {
+            // Background -> Foreground: the gap shrank from 30 s to 5 s, so a growth deferred under the longer gap may be due
+            // now — re-check at once (paced) instead of at the next tick. The other way (to Background) only lengthens it.
+            if (const auto info = _registry->Get(_sessionId))
+            {
+                _UpdateSummary(*info);
+            }
+        }
+    }
+
+    // See AgentTabOverlay.h.
+    void AgentTabOverlay::RebindSummary(const std::wstring& sessionId)
+    {
+        if (sessionId.empty())
+        {
+            return;
+        }
+        if (sessionId == _sessionId)
+        {
+            RefreshSummaryContent(); // nothing moves: the same cheap, paced re-check a same-id bind always ran
+            return;
+        }
+        // The observer first: from here on only the NEW session's notifies refresh this overlay. A notify of the old one that
+        // was already queued to this thread still runs one _Refresh — which reads _sessionId, the new id: an early refresh
+        // of the new session, never a render of the old one.
+        _Detach();
+        _sessionId = sessionId;
+        _AttachObserver();
+        // A load still running for the previous session must never publish here: its completion compares the generation it
+        // started with. It no longer owns the loading latch either — the new session's first load starts at once below
+        // instead of waiting behind it (the old load finishes on its worker and is dropped).
+        ++_summaryGeneration;
+        _summaryLoading = false;
+        _summaryReloadPending = false;
+        _summaryCatchUpPending = false;
+        _summaryWrapDirty = false;
+        _summaryTruncateDirty = false;
+        _summaryHistoryDirty = false;
+        // Every per-session fact. _summaryMtime 0 makes the first load of the new session a forced render (never paced, never
+        // skipped by the mtime gate); the path is resolved again for the new id.
+        _summaryPath.clear();
+        _summaryMtime = 0;
+        _summaryCreatedMs = 0;
+        _summaryLastUserMs = 0;
+        _summaryLastActivityMs = 0;
+        _summaryConvLastActivityMs = 0;
+        _summaryUserMsgs.clear();
+        _summaryPromptRows.clear();
+        _summarySeparatorRows.clear();
+        _summaryRenderedText.clear();
+        _jumpButtons.clear();
+        _summaryMsgRows.clear();
+        _highlightedMsgIndex = -1; // a jump mark belongs to its session's rows
+        _ctxPromptIndex = -1;
+        _lastJumpEligibilityRun = {}; // the new session's first periodic eligibility resolve is not held by the old one's floor
+        _summaryGrowthDeferred = false;
+        _summaryAnalyzedAtTick = 0;
+        _summaryLastPassMs = 0;
+        // The elements that showed the previous session: nothing of it may stay on screen (its rows' Copy Prompt and ▸ would
+        // now act on the new session). The body clears, the title and times hide, the ⏮ toggle hides until a load finds
+        // history, and the body scrolls back to its top (the new list starts with its newest prompt there).
+        if (_summaryStack)
+        {
+            _summaryStack.Children().Clear();
+        }
+        if (_summaryTitleText)
+        {
+            _summaryTitleText.Text(winrt::hstring{});
+            _summaryTitleText.Visibility(Visibility::Collapsed);
+        }
+        if (_summaryTimesText)
+        {
+            _summaryTimesText.Text(winrt::hstring{});
+            _summaryTimesText.Visibility(Visibility::Collapsed);
+        }
+        if (_summaryHistoryBtn)
+        {
+            _summaryHistoryBtn.Visibility(Visibility::Collapsed);
+        }
+        if (_summaryScroll)
+        {
+            _summaryScroll.ChangeView(nullptr, 0.0, nullptr, true /* disableAnimation: a new list, not a glide */);
+        }
+        _ApplySummaryVisibility();
+        // Render the new session: _Refresh reads the registry and runs _UpdateSummary (a summary-only overlay refreshes only
+        // its summary; an Unseen panel sleeps until the view changes, which then catches up).
+        _Refresh();
+    }
+
+    // See AgentTabOverlay.h.
+    void AgentTabOverlay::_ApplySummaryTimer()
+    {
+        if (!_summaryTimer)
+        {
+            return; // built by _BuildSummaryPanel (Initialize); a view set before it is applied when SetSummaryEnabled runs
+        }
+        const bool run = _summaryRoot && _summaryEnabled && _summaryView != ::Agentmaster::SummaryView::Unseen;
+        if (run && !_summaryTimer.IsEnabled())
+        {
+            _summaryTimer.Start();
+        }
+        else if (!run && _summaryTimer.IsEnabled())
+        {
+            _summaryTimer.Stop();
+        }
+    }
+
+    // See AgentTabOverlay.h.
+    uint64_t AgentTabOverlay::_SummaryAnalysisGapMs() const noexcept
+    {
+        return ::Agentmaster::SummaryAnalysisGapMs(_summaryView, _summaryLastPassMs);
+    }
+
+    // See AgentTabOverlay.h.
+    uint64_t AgentTabOverlay::_SummaryNextAnalysisTick() const noexcept
+    {
+        return ::Agentmaster::SummaryNextAnalysisTick(_summaryView, _summaryAnalyzedAtTick, _summaryLastPassMs);
     }
 }

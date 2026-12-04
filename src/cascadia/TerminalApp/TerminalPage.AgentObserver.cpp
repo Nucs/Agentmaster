@@ -5715,12 +5715,73 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_SyncOverlayFocusToTab(const TerminalApp::Tab& tab)
     {
         const auto focusedId = tab ? _ClaudeSessionForTab(tab) : std::wstring{};
+        // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): the same walk gives each badge's
+        // summary panel its VIEW — only the selected tab's panel is on screen, so every other one sleeps (no 5-s timer, no
+        // transcript stat on this UI thread, no load) until its tab is shown again; the selected one takes the window's view
+        // (a background window paces it at 30 s). Read once: the window's state cannot change during this walk.
+        const auto windowView = _WindowSummaryView();
         for (auto& [id, overlay] : _claudeOverlays)
         {
             if (overlay)
             {
-                overlay->SetTabFocused(!focusedId.empty() && id == focusedId);
+                const bool focused = !focusedId.empty() && id == focusedId;
+                overlay->SetTabFocused(focused);
+                // Contained per badge: a wake catches up at once (a registry copy, a load, maybe XAML), and one badge's failure
+                // must neither skip the others nor escape into the tab-switch funnel. The badge keeps its old view then — at
+                // worst a hidden one stays awake, or the shown one shows its last summary until the next switch.
+                try
+                {
+                    overlay->SetSummaryView(focused ? windowView : ::Agentmaster::SummaryView::Unseen);
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"_SyncOverlayFocusToTab: a badge's summary view");
+                }
             }
+        }
+    }
+
+    // See TerminalPage.h.
+    ::Agentmaster::SummaryView TerminalPage::_WindowSummaryView() const noexcept
+    {
+        if (!_visible)
+        {
+            return ::Agentmaster::SummaryView::Unseen; // minimized, or hidden to the notification area: nobody sees any panel
+        }
+        return _activated ? ::Agentmaster::SummaryView::Foreground : ::Agentmaster::SummaryView::Background;
+    }
+
+    // See TerminalPage.h.
+    void TerminalPage::_SyncSummaryViews() noexcept
+    {
+        _SidePanelSyncSummaryView(); // noexcept: contains and logs its own failure
+        try
+        {
+            if (_claudeOverlays.empty())
+            {
+                return; // no badge made in this window
+            }
+            // Only the SELECTED tab's badge follows the window: every other badge is Unseen whatever the window does, and the
+            // Agent Manager page (no focused tab) left them all Unseen through _SyncOverlayFocusToTab(nullptr).
+            const auto tab = _GetFocusedTab();
+            if (!tab)
+            {
+                return;
+            }
+            const auto id = _ClaudeSessionForTab(tab);
+            if (id.empty())
+            {
+                return; // a shell tab: no badge summary
+            }
+            if (const auto it = _claudeOverlays.find(id); it != _claudeOverlays.end() && it->second)
+            {
+                it->second->SetSummaryView(_WindowSummaryView());
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. The badge keeps its previous view: its summary refreshes at the old pace until the next switch.
+            ::Agentmaster::AgentLogCaughtException(L"TerminalPage::_SyncSummaryViews");
         }
     }
 
@@ -6760,6 +6821,14 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         auto overlay = winrt::make_self<implementation::AgentTabOverlay>();
+        // Agentmaster (UI_THREAD.md §20i item 6): the summary panel's VIEW before Initialize renders anything, so a badge made
+        // for a tab nobody sees (a re-attach of an earlier-shown tab while another is selected, or the Agent Manager page over
+        // the window) starts asleep instead of loading; the selected tab's takes the window's view. _SyncOverlayFocusToTab
+        // keeps it in step from the next switch on.
+        {
+            const auto focusedTab = _GetFocusedTab(); // null while the Agent Manager page is on screen
+            overlay->SetSummaryView((focusedTab && focusedTab == tab) ? _WindowSummaryView() : ::Agentmaster::SummaryView::Unseen);
+        }
         overlay->Initialize(sessionId, _sessionRegistry);
         // Summary panel (TAB_OVERLAY.md): its show/hide is the GLOBAL AppSettings::showSummaryPanel, not
         // per-session — seed this overlay with the current value, and wire the pencil to flip the global

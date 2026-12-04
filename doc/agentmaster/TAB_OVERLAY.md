@@ -411,7 +411,35 @@ the fed end, or when the question-tool list changed; it leaves an unterminated l
 from a `last-prompt` marker written before its message (Claude Code writes some 6–15 lines early), for the next growth;
 an unterminated last line that already parses is answered by one classic pass. Measured on this PC's transcripts at a
 150-line cadence: 96–99 % of updates incremental; 152 transcripts identical to the old analyzer, field by field
-(`TestIncrementalSummaryAnalysis` holds the rule). The displayed panel is a
+(`TestIncrementalSummaryAnalysis` holds the rule).
+
+**The view and the pacing** (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"; NOT BUILT yet;
+the rules are pure in `AgentMaster/SummaryPacing.h`, `TestSummaryPacing`). Every summary panel — each tab badge's and the
+side panel's — has a VIEW the page gives it (`AgentTabOverlay::SetSummaryView`):
+- **Unseen** — nobody can see it: its tab is not the selected one, the Agent Manager page covers the window, the window
+  is minimized (for the side panel also: collapsed, or under the Sessions page). The panel **sleeps**: its 5-s timer
+  stops (no times-line stat on the UI thread), and every refresh — a registry notify, the page's kick, a flag broadcast —
+  returns at once, before even the registry copy. Before, every badge made this run kept its timer and its re-analyses
+  for as long as the process lived, hidden or not. The move back into view **catches up**: the times line redraws and one
+  load runs at once, never paced (a quiet transcript costs one stat).
+- **Foreground** — on screen in the active window: a GROWN transcript is analyzed again at most every **max(5 s, 4 × the
+  last analysis)**, counted from that analysis's end, so one analysis keeps at most ~20 % of a core busy whatever the
+  transcript's size (with the incremental analysis an update is ~30 ms, so a running session keeps its 5-s refresh; a
+  start-over of a 460 MB transcript, ~11 s, then waits ~45 s).
+- **Background** — on screen in another window: at most every **max(30 s, 4 × the last analysis)**.
+The split: the UI thread decides whether a request starts a load at all (`DecideSummaryRefresh`: a growth already seen
+and still inside its gap starts none, so a turn's burst of notifies costs nothing); the worker decides after its stat
+whether the load analyzes or **defers** (`DecideSummaryLoad`) — a deferral keeps the rendered content AND write time, so
+the next check sees the growth again, and the panel's first timer tick past the gap analyzes it. A forced render — the
+session's first load, a wrap / truncate / ⏮ change, the ↻ button, a rebind — never waits. A request that lands while a
+load runs is re-run by that load's completion (a catch-up stays a catch-up). An analysis of 1 s or more writes one
+`[summary] <sid8> analysis took N ms: its panel re-analyzes a growing transcript at most every M s` line in hooks.log.
+Who tells the view: `TerminalPage::_SyncOverlayFocusToTab` (every tab switch: the selected tab's badge takes the window's
+view, every other one Unseen), `_AttachClaudeOverlay` (before `Initialize`, so a badge made for a hidden tab starts
+asleep), `WindowActivated` / `WindowVisibilityChanged` → `_SyncSummaryViews` (the window's view: `_WindowSummaryView`),
+and the side panel's own triggers (SIDE_PANEL.md §3). A new overlay starts Foreground, the behavior before the views.
+
+The displayed panel is a
 **TRIMMED** view (omits what the badge already shows); the copy menu's `Summary` yields the COMPLETE
 box. A live **times bar** ticks *age · last user msg · last activity*. It is **resizable** (left /
 bottom / corner grips; size persisted GLOBALLY as pane fractions, or Shift-drag for a per-tab

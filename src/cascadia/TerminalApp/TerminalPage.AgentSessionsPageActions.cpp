@@ -2163,6 +2163,9 @@ namespace winrt::TerminalApp::implementation
         // page) is gone, so the top edge above the panel stops revealing the auto-hidden tab row again. Once, after every
         // page moved; change-gated (no page was showing: nothing raised), noexcept.
         _ApplyTabRowAutoHide();
+        // Agentmaster (UI_THREAD.md §20i item 6): the side panel's summary is uncovered too — it wakes (a tab switch runs this
+        // every time; with no page showing the view is unchanged and this costs a compare). noexcept.
+        _SidePanelSyncSummaryView();
     }
 
     void TerminalPage::_RestoreAgentPageOverlays()
@@ -2195,6 +2198,9 @@ namespace winrt::TerminalApp::implementation
         // Sessions page) covers it again, so the whole top edge may reveal the auto-hidden tab row. Once, after every page
         // moved; change-gated, noexcept.
         _ApplyTabRowAutoHide();
+        // Agentmaster (UI_THREAD.md §20i item 6): a page brought back over the side panel puts its summary to sleep again.
+        // noexcept.
+        _SidePanelSyncSummaryView();
     }
 
     void TerminalPage::_SetAgentPageOverlayOpenIntent(std::atomic<bool>* visibleMirror, bool open)

@@ -505,7 +505,9 @@ RIGHT of a left-docked panel and to the LEFT of a right-docked one.
   splitter and the summary host are collapsed; shown → the split fraction as before.
 - **The summary overlay works only while it can be seen**: `_SidePanelBindSummary` releases it while
   the area is hidden (its registry observer detaches, no more transcript analyses), and showing the
-  area again rebinds the current selection (a peek included).
+  area again rebinds the current selection (a peek included). With the area shown it still SLEEPS
+  while the panel is collapsed, under the Sessions page or in a minimized window (§3, *It sleeps
+  while nobody can see it*).
 
 **One host, extracted from Tab — not a copy.** The tooltip LIFECYCLE that lived inside `Tab` is now
 `AgentSessionToolTipHost` (`AgentSessionToolTip.{h,cpp}`), moved verbatim. `Tab` keeps one host for
@@ -3690,9 +3692,33 @@ registry observer, no analyses); turning **Sum** back on rebinds it to the curre
 
 It is DELIBERATELY not in `_claudeOverlays` (that map is keyed by session id and may already
 hold the session's own per-tab overlay), so `_ToggleSummaryWrap`/`Truncate`/`History` and the
-settings broadcast push the flags to it explicitly (`_SidePanelApplySettings`). Rebinding to a
-new session replaces the overlay (the old one's registry observer detaches on release); a
-same-id rebind just kicks the cheap mtime-gated `RefreshSummaryContent`.
+settings broadcast push the flags to it explicitly (`_SidePanelApplySettings`). A same-id bind
+just kicks the cheap mtime-gated `RefreshSummaryContent`.
+
+**One overlay per window, rebound** (UI_THREAD.md §20i item 6, the owner's pick "A + incremental
+analysis"; NOT BUILT yet). The overlay is **summary-only** (`AgentTabOverlay(SummaryOnly)`): it
+builds no badge — no rows, no copy menu, no restart row, which this area never showed but which
+were built, and rebuilt at every change of the shown session. The first bind makes it; every bind
+to another session **rebinds** it (`AgentTabOverlay::RebindSummary`): the registry observer moves
+to the new id, every per-session fact resets (the transcript path and its mtime gate, the times,
+the rows, the ▸ buttons and their highlight, the pacing), the body clears and scrolls to its top,
+and the new session renders as a first load. A load still running for the previous session never
+lands: the overlay's generation number moves and that load's completion drops its result. The
+session-keyed page handlers (▸ jump, eligibility, adjacent prompt, draft, Show Transcript) are
+re-pointed first (`_SidePanelWireSummaryHandlers`). A rebind that throws half-way drops the
+overlay and makes a fresh one (logged). A tab switch therefore no longer makes and destroys ~120
+XAML objects.
+
+**It sleeps while nobody can see it, and paces its re-analyses** (the same rules as every tab
+badge's panel, TAB_OVERLAY.md §13e *The view and the pacing*): its view
+(`_SidePanelSummaryView`) is **Unseen** while the panel is collapsed, under the Sessions page, or
+its window is minimized — no 5-s timer, no registry copy, no transcript read; the view coming back
+(an expand, the Sessions page closing, the window restored) catches it up at once. Shown, it is
+**Foreground** in the active window (a grown transcript re-analyzed at most every max(5 s, 4 × the
+last analysis)) and **Background** in another window (at most every max(30 s, 4 × …)).
+`_SidePanelSyncSummaryView` re-tells it after a collapse / expand, the Sessions page's show, hide,
+dismiss and restore, the window's (de)activation and minimize (`_SyncSummaryViews`), and every
+bind.
 
 **The whole conversation.** The Messages list reads as ONE conversation: every prompt of the
 sessions this one continues — a fork's parent, a plan-mode restart's parent, a `/clear`
@@ -3707,9 +3733,10 @@ Wherever a `/compact` cut the conversation, a dim, unclickable rule says so betw
 it separated — `─ compacted · auto · 923k→27k ─────` (2026-11-20, NOT BUILT yet; several in a row
 share one `×N` line, and the numbers run straight past it). The Sum-off rich card (the tab's card,
 beside the panel) shows the same lines, and lists its Skills / Files one line per item.
-Because the side panel builds a NEW overlay at every selection, the chain walk is cached
-engine-side (`CollectConversationUpstream`'s process-wide cache), never per overlay — re-selecting
-a card re-reads nothing. TAB_OVERLAY.md §13e has the rules (*Compaction lines* for the new marks).
+Because the side panel's one overlay is rebound to each selected session (above), the chain walk is
+cached engine-side (`CollectConversationUpstream`'s process-wide cache), never per overlay —
+re-selecting a card re-reads nothing. TAB_OVERLAY.md §13e has the rules (*Compaction lines* for the
+new marks).
 
 ### Which session the summary shows — FOLLOW the terminal vs PEEK a card
 

@@ -33,6 +33,10 @@
 // it just produces a FrameworkElement the app installs into the pane's overlay slot
 // (TerminalPaneContent::SetAgentOverlay). Ref-counted (winrt::implements) so the page can own it
 // and the registry observer can get_weak() it; it detaches its observer on teardown (Rule #10).
+//
+// Agentmaster (UI_THREAD.md §20i item 6): the same class is also the side panel's summary area — a SUMMARY-ONLY overlay
+// (the SummaryOnly constructor: no badge at all), one per window, REBOUND to the selected session (RebindSummary). Every
+// summary panel sleeps while nobody can see it and paces its re-analyses (SetSummaryView, AgentMaster/SummaryPacing.h).
 
 #pragma once
 
@@ -47,6 +51,7 @@
 #include <vector>
 
 #include "AgentMaster/SummaryConversation.h" // SummaryConversationRow — the rows of the summary's current render (a light, WinRT-free engine header)
+#include "AgentMaster/SummaryPacing.h" // SummaryView + the summary panel's pacing and sleep rules (UI_THREAD.md §20i item 6; pure, std-only)
 
 namespace Agentmaster
 {
@@ -70,7 +75,24 @@ namespace winrt::TerminalApp::implementation
     class AgentTabOverlay : public winrt::implements<AgentTabOverlay, winrt::Windows::Foundation::IInspectable>
     {
     public:
+        // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): the tag that makes a
+        // SUMMARY-ONLY overlay — the side panel's ONE summary per window (TerminalPage::_SidePanelBindSummary), rebound to
+        // the selected session (RebindSummary) instead of rebuilt at every tab switch. Such an overlay builds NO badge: no
+        // rows, no action buttons and copy menu, no restart row, no root border (the side panel never mounts them), so a
+        // registry notify refreshes only its summary and Root() is null for it. Pair it with SetSummaryFillHost (the layout)
+        // before Initialize; ShowActivity is never called on it.
+        struct SummaryOnly
+        {
+        };
+
+        // Build a BADGE overlay (the per-tab link badge, TAB_OVERLAY.md): rows 1-3, the restart row and the root border are
+        // made here, unbound — Initialize (a linked session) or ShowActivity (an observe badge) fills them. Call on the UI
+        // thread: it takes this thread's dispatcher, which every marshaled refresh uses. Throws what XAML element creation
+        // throws (winrt::hresult_error, std::bad_alloc).
         AgentTabOverlay();
+        // Build a SUMMARY-ONLY overlay (see SummaryOnly): only the dispatcher is taken; Initialize builds the summary panel
+        // and nothing else. Call on the UI thread. Never throws beyond DispatcherQueue::GetForCurrentThread's own failure.
+        explicit AgentTabOverlay(SummaryOnly);
         ~AgentTabOverlay();
 
         // Wire to the shared registry + this session's id, render once, and start observing
@@ -85,7 +107,8 @@ namespace winrt::TerminalApp::implementation
         // it once a claude resolves a conversation id (its first prompt).
         void ShowActivity(const std::wstring& kind);
 
-        // The FrameworkElement to install into the pane's overlay slot.
+        // The FrameworkElement to install into the pane's overlay slot. ⚠ null for a SUMMARY-ONLY overlay (it has no badge):
+        // only SummaryRoot() is mounted there.
         winrt::Windows::UI::Xaml::FrameworkElement Root() const { return _root; }
 
         // Agentmaster (TAB_OVERLAY.md summary panel): the FrameworkElement for the SECOND slot (below
@@ -295,7 +318,43 @@ namespace winrt::TerminalApp::implementation
         // the times-bar ↻ button (_RefreshSummary) this does NOT force: the mtime gate inside
         // _LoadSummaryAsync makes an unchanged transcript a cheap stat with NO re-render (no flicker /
         // scroll reset). No-op when the panel is off / no session / no registry. Call on the UI thread.
+        // Agentmaster (UI_THREAD.md §20i item 6): also a no-op while the panel is Unseen (SetSummaryView) — not even the
+        // registry copy; the move back into view catches up. Otherwise the request is PACED like every refresh: a growth
+        // already seen waits for its gap (SummaryPacing.h).
         void RefreshSummaryContent();
+
+        // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): tell the summary panel how much
+        // of the user's view it has (::Agentmaster::SummaryView has the three rules; SummaryPacing.h the gaps). The page calls
+        // it — for a tab badge from the tab-selection funnel and the window's (de)activation and minimize
+        // (TerminalPage::_SyncOverlayFocusToTab, _SyncSummaryViews, and _AttachClaudeOverlay before Initialize), for the side
+        // panel's summary from its collapse, the Sessions page and the window state (_SidePanelSyncSummaryView). Change-gated:
+        // a repeated view costs nothing. Going Unseen stops the panel's 5-s timer (no times-line stat, no load); coming back
+        // from Unseen restarts it, redraws the times line and CATCHES UP (one load, never paced); Background -> Foreground
+        // re-checks at once against the shorter gap. A new overlay starts Foreground — the behavior from before the views — so
+        // a page path that never calls this keeps its refreshes. May be called before Initialize (it then only stores the
+        // view, so the first render already obeys it). Call on the UI thread.
+        //   view — the panel's view now.
+        // Throws what a summary refresh throws (winrt::hresult_error from a XAML call, std::bad_alloc); every page caller
+        // contains it (Rule #18).
+        void SetSummaryView(::Agentmaster::SummaryView view);
+
+        // Agentmaster (UI_THREAD.md §20i item 6): point this overlay's summary at ANOTHER session, keeping every element — the
+        // side panel's one summary per window follows the selected session this way instead of building a whole new overlay
+        // (and destroying the old one) at every tab switch. The registry observer moves to the new id; every per-session fact
+        // resets (the transcript path and its mtime gate, the times-line instants, the rows, the ▸ jump buttons, their
+        // highlight and eligibility clock, the pacing); the body, the title and the times line clear, the ⏮ toggle hides and
+        // the body scrolls to its top; then the new session renders as a first load (never paced). A load still running for
+        // the previous session never lands in the new one: the overlay's generation number moves, and that load's completion
+        // drops its result and leaves the loading latch alone (the new session's first load starts at once instead of
+        // waiting for it). The page re-points its session-keyed handlers (jump, eligibility, adjacent prompt, draft,
+        // transcript) itself, before or after. The same id = RefreshSummaryContent; an empty id is ignored.
+        // ⚠ Meant for the SUMMARY-ONLY overlay: a tab badge belongs to its tab and is replaced, never rebound (on a badge this
+        // would also redraw the rows for the new id, but its copy menu, restart row and page handlers would still name the old
+        // session). Call on the UI thread, after Initialize.
+        //   sessionId — the session to summarize now.
+        // Throws winrt::hresult_error (a failing XAML call) and std::bad_alloc; the side panel's caller contains it and falls
+        // back to a fresh overlay.
+        void RebindSummary(const std::wstring& sessionId);
 
     private:
         // Rebuild the LINKED badge from the registry snapshot of this session: row 1 (model, status,
@@ -310,8 +369,26 @@ namespace winrt::TerminalApp::implementation
         //                   every badge of a window at once and would start one check per badge.
         //   returns — nothing.
         //   throws  — winrt::hresult_error from a failing XAML call; std::bad_alloc.
+        // Agentmaster (UI_THREAD.md §20i item 6): a SUMMARY-ONLY overlay (_summaryOnly) has no rows — it refreshes only its
+        // summary, and while Unseen not even that (no registry copy: the move back into view catches up).
         void _Refresh(bool updateSummary = true);
         void _Detach(); // drop the registry observer
+        // Agentmaster (UI_THREAD.md §20i item 6): build the BADGE's elements — rows 1-3, the restart row, the stack and the
+        // root border — unbound and unmounted. The default constructor's body, moved here so a SUMMARY-ONLY overlay can skip
+        // it. UI thread only. Throws what XAML element creation throws (winrt::hresult_error, std::bad_alloc).
+        void _BuildBadgeElements();
+        // Agentmaster (UI_THREAD.md §20i item 6): register this overlay's id-filtered registry observer for the CURRENT
+        // _sessionId (each notify of that session marshals one _Refresh to this UI thread; the callback holds the overlay
+        // weakly). Initialize and RebindSummary call it; the caller detaches any previous observer first (_Detach), or two
+        // observers would both refresh. The id is captured BY VALUE: a notify of the previous session that was already queued
+        // when a rebind moved the observer still runs one _Refresh, which reads the NEW _sessionId — an early refresh of the
+        // new session, never a render of the old one. No-op without a registry. Throws std::bad_alloc only.
+        void _AttachObserver();
+        // Agentmaster (UI_THREAD.md §20i item 6): start or stop the panel's 5-s timer so it runs exactly while the panel is
+        // built, enabled AND seen (not Unseen). Change-gated through the timer's own IsEnabled: a Start on a running
+        // DispatcherTimer would restart its interval. UI thread only. Throws only what DispatcherTimer's calls throw
+        // (winrt::hresult_error).
+        void _ApplySummaryTimer();
         void _WireHover(); // attach the pointer-over brighten handlers (idempotent; weak-captured)
         void _BuildActionsRow(); // lazily build the action buttons (folder + mail/queue + copy menu + pencil); placed in row 1 right after the status block by _Refresh, for a LINKED session
         void _SetExpanded(bool on); // dim<->bright the whole badge (driven by hover OR the copy-menu pinned state)
@@ -376,8 +453,23 @@ namespace winrt::TerminalApp::implementation
         void _UpdateSummaryPencilVisual(); // recolor the badge PENCIL: dim (panel off) / lighter (on), per _summaryEnabled — the pencil always visibly answers its click, even on a tab whose panel has nothing to render
         void _EnsureSummaryPlaceholder(); // when the panel is ENABLED but has NOTHING to render (a never-prompted session has no transcript; an unreconciled Codex has no rollout), show ONE dim placeholder line instead of collapsing — an invisible toggle reads as a dead button
         void _RefreshSummary(); // refresh button: force a re-analyze+render NOW (reset the mtime gate + re-pull) — a local action, no global setting
-        void _UpdateSummary(const ::Agentmaster::SessionInfo& s); // _Refresh-driven: show/hide (per _summaryEnabled) + (re)load when grown
-        winrt::fire_and_forget _LoadSummaryAsync(std::wstring transcriptPath, bool codex, std::wstring sessionId, std::wstring forkParentId, std::wstring cwd, std::wstring liveGlyph, std::wstring liveLabel, int64_t mtime, bool wrapNewlines, bool truncate, bool showHistory, std::shared_ptr<::Agentmaster::SessionRegistry> registry); // analyze + render off-thread (wrapNewlines: preserve message newlines vs literal \n; truncate: limit each message; showHistory: list the WHOLE conversation — the earlier sessions (TranscriptTurns.h CollectConversationUpstream, cached engine-side per transcript) and the pre-/compact parts — numbered as one), set text on the UI thread. registry: the recorded-predecessor + title lookups (the /clear and /handover links live on the session records). forkParentId: a never-messaged fork has no own transcript yet — fall back to the parent's (the fork inherits it verbatim until its first message)
+        // _Refresh-driven: show/hide (per _summaryEnabled) + (re)load when grown.
+        // Agentmaster (UI_THREAD.md §20i item 6): the request goes through DecideSummaryRefresh (SummaryPacing.h): an Unseen
+        // panel sleeps (nothing at all — the title sync included), a load in flight takes the request over (AfterLoad), a
+        // growth already seen waits for its gap (WaitForGap), otherwise a load starts with its "not before" tick so the worker
+        // can defer the analysis (DecideSummaryLoad).
+        //   s       — the session's record (a registry copy).
+        //   catchUp — the panel just came back into view (SetSummaryView): never paced; while a load is in flight the
+        //             completion's re-run inherits it (_summaryCatchUpPending).
+        // Throws winrt::hresult_error (a XAML call) and std::bad_alloc.
+        void _UpdateSummary(const ::Agentmaster::SessionInfo& s, bool catchUp = false);
+        // analyze + render off-thread (wrapNewlines: preserve message newlines vs literal \n; truncate: limit each message; showHistory: list the WHOLE conversation — the earlier sessions (TranscriptTurns.h CollectConversationUpstream, cached engine-side per transcript) and the pre-/compact parts — numbered as one), set text on the UI thread. registry: the recorded-predecessor + title lookups (the /clear and /handover links live on the session records). forkParentId: a never-messaged fork has no own transcript yet — fall back to the parent's (the fork inherits it verbatim until its first message)
+        // Agentmaster (UI_THREAD.md §20i item 6): notBeforeTick — the GetTickCount64 instant before which a GROWN transcript is
+        // not analyzed (SummaryNextAnalysisTick; 0 = no wait: a catch-up, or no analysis yet): the worker defers past it
+        // (DecideSummaryLoad), keeping the rendered content and write time, and the completion records the deferral. The
+        // load also measures its analysis (the pacing's "last pass") and remembers the overlay's generation when it starts:
+        // a completion whose generation moved (RebindSummary) drops its result untouched.
+        winrt::fire_and_forget _LoadSummaryAsync(std::wstring transcriptPath, bool codex, std::wstring sessionId, std::wstring forkParentId, std::wstring cwd, std::wstring liveGlyph, std::wstring liveLabel, int64_t mtime, bool wrapNewlines, bool truncate, bool showHistory, std::shared_ptr<::Agentmaster::SessionRegistry> registry, uint64_t notBeforeTick);
 
         std::wstring _sessionId;
         bool _pending{ false }; // registry-less "observe" badge (a shell / unresolved claude — no linked session)
@@ -456,9 +548,24 @@ namespace winrt::TerminalApp::implementation
         bool _summaryWrapNewlines{ false }; // mirror of the GLOBAL AppSettings::summaryPanelWrapNewlines (page-driven): preserve message newlines vs literal \n
         bool _summaryTruncate{ true }; // mirror of the GLOBAL AppSettings::summaryPanelTruncate (page-driven, default ON): ON=cap each message (6 lines if wrapped, else 500 chars); OFF=show every message in full
         bool _summaryShowHistory{ true }; // mirror of the GLOBAL AppSettings::summaryPanelShowHistory (page-driven, default ON): ON=list the WHOLE conversation (earlier sessions + pre-/compact parts) as one numbered list; OFF=only the part after the last compaction
+        // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): the summary panel's view, pacing
+        // and generation (SummaryPacing.h has the rules).
+        bool _summaryOnly{ false }; // a SUMMARY-ONLY overlay (the side panel's; the SummaryOnly constructor): no badge element exists (_row1, _root, … stay null), Initialize builds only the summary panel, _Refresh refreshes only the summary
+        ::Agentmaster::SummaryView _summaryView{ ::Agentmaster::SummaryView::Foreground }; // how much of the user's view the panel has (SetSummaryView); Unseen sleeps. Foreground by default = the behavior before the views
+        bool _summaryGrowthDeferred{ false }; // the last completed load saw the transcript GROW but deferred its analysis (the gap had not passed): requests before _SummaryNextAnalysisTick start no load; the first tick past it analyzes
+        bool _summaryCatchUpPending{ false }; // a CATCH-UP request (a move back into view) arrived while a load was in flight: that load's completion re-runs it as a catch-up (never paced)
+        uint64_t _summaryAnalyzedAtTick{ 0 }; // GetTickCount64 at the END of this session's last analysis (0 = none yet): the pacing gap counts from it
+        uint64_t _summaryLastPassMs{ 0 }; // how long that analysis took on the worker (the analysis and the text render), in ms — the gap is at least 4x it
+        uint64_t _summaryGeneration{ 0 }; // bumped by RebindSummary; each load remembers it at its start, and a completion whose generation moved drops its result (it was for the previous session)
+        // The pacing gap for the panel's CURRENT view and last analysis: SummaryAnalysisGapMs. Never throws.
+        uint64_t _SummaryAnalysisGapMs() const noexcept;
+        // The tick before which a grown transcript is not analyzed again: SummaryNextAnalysisTick (0 = no analysis yet). Never
+        // throws.
+        uint64_t _SummaryNextAnalysisTick() const noexcept;
         // (The earlier sessions are NOT memoized here: TranscriptTurns.h CollectConversationUpstream keeps
         // its own process-wide cache, keyed by the transcript and its recorded link — so the side panel,
-        // which builds a NEW overlay at every selection, and every per-tab panel share one walk per session.)
+        // whose one overlay is rebound to each selected session (RebindSummary), and every per-tab panel share
+        // one walk per session.)
         std::function<void()> _onToggleSummary; // pencil -> page (flip the global setting + broadcast)
         std::function<void()> _onToggleSummaryWrap; // wrap-line icon -> page (flip the global newline setting + broadcast)
         std::function<void()> _onToggleSummaryTruncate; // truncate icon -> page (flip the global truncate setting + broadcast)

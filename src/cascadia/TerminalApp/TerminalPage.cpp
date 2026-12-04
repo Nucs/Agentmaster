@@ -5797,6 +5797,9 @@ namespace winrt::TerminalApp::implementation
                 });
             }
         }
+        // Agentmaster (UI_THREAD.md §20i item 6): a minimized window's summary panels sleep (no timer, no transcript reads)
+        // and catch up when it is restored. noexcept, two change-gated calls.
+        _SyncSummaryViews();
     }
 
     // Method Description:
@@ -7071,6 +7074,11 @@ namespace winrt::TerminalApp::implementation
         {
             _managerPage->NoteWindowActivated(activated);
         }
+
+        // Agentmaster (UI_THREAD.md §20i item 6): the summary panels that follow the window — the side panel's summary and the
+        // selected tab's badge panel — re-analyze a growing transcript at most every 30 s in a background window and every
+        // max(5 s, 4 x the last analysis) in the active one; tell them which this window is now. noexcept, two change-gated calls.
+        _SyncSummaryViews();
 
         _adjustProcessPriorityThrottled->Run();
 

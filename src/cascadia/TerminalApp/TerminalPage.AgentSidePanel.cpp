@@ -26,6 +26,9 @@
 //            (SetSummaryFillHost), i.e. the per-tab pencil panel's whole business logic — analyze/
 //            render off-thread, times bar, wrap/truncate/history toggles, JUMP buttons, context
 //            menus — reused verbatim, just sized by this host instead of anchoring over a terminal.
+//            Agentmaster (UI_THREAD.md §20i item 6): ONE summary-only overlay per window (no badge built),
+//            REBOUND to each selected session (RebindSummary); it sleeps while the panel is collapsed, under
+//            the Sessions page or in a minimized window, and paces its re-analyses (SummaryPacing.h).
 //   "Sum" OFF (SIDE_PANEL.md §2d) — the header's first toggle hides the BOTTOM area (and its
 //            splitter): the cards fill the body, and each card shows the RICH SESSION TOOLTIP a tab
 //            header shows — the same AgentSessionToolTipHost lifecycle and the same card push
@@ -4192,6 +4195,10 @@ namespace winrt::TerminalApp::implementation
             _SidePanelCloseSessPanel(L"panel collapsed");
         }
         _SidePanelApplyLayout();
+        // Agentmaster (UI_THREAD.md §20i item 6): the summary area went with the panel — a collapse puts its overlay to sleep (no
+        // 5-s timer, no registry copies, no transcript reads for a panel nobody sees), an expand wakes it and catches it up at
+        // once. noexcept.
+        _SidePanelSyncSummaryView();
         // The floating card (SIDE_PANEL.md §2m, §2q). A collapse shows it and starts its linger, so the user sees where the
         // panel went before the card hides itself; an expand puts it away (hidden and armed, its watch stopped — the
         // layout apply above already took it out of the tree). Both noexcept.
@@ -9265,6 +9272,12 @@ namespace winrt::TerminalApp::implementation
     // _ToggleSummary* loops. With the summary area HIDDEN ("Sum" off) every bind RELEASES instead: an overlay nobody can
     // see would still run its registry observer and its off-thread analyses for each selection change; the toggle
     // rebinds the current selection when the area comes back.
+    // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): ONE overlay per window. The first
+    // bind makes it — SUMMARY-ONLY (no badge: no rows, no copy menu, no restart row; the side panel never showed them, yet
+    // they were built and rebuilt at every change of the shown session) —, and every later bind to another session REBINDS
+    // it (AgentTabOverlay::RebindSummary): the summary follows your tab without making and destroying ~120 XAML objects at
+    // each switch, and a load still running for the previous session never lands in the new one. Its view comes with every
+    // bind (_SidePanelSummaryView): collapsed, under the Sessions page or in a minimized window it sleeps.
     // `id`: the session to summarize ("" == none).
     void TerminalPage::_SidePanelBindSummary(const std::wstring& id)
     {
@@ -9289,12 +9302,50 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
+        if (_sidePanelSummaryOverlay)
+        {
+            // REBIND the window's one overlay. The session-keyed page handlers are re-pointed FIRST, so nothing the new
+            // session's first render wires (its ▸ jump buttons, their eligibility) can reach the previous session's tab.
+            // The view is normally unchanged here (every collapse, page and window change re-tells it), but when it does
+            // change, the ORDER keeps every load for the new session: going Unseen, the view goes first (the rebind then
+            // sleeps instead of loading for nobody); coming into view, the rebind goes first (the view's catch-up then
+            // loads the NEW session, never the previous one for a moment).
+            try
+            {
+                _SidePanelWireSummaryHandlers(*_sidePanelSummaryOverlay, id);
+                _sidePanelSummaryId = id;
+                const auto view = _SidePanelSummaryView();
+                if (view == ::Agentmaster::SummaryView::Unseen)
+                {
+                    _sidePanelSummaryOverlay->SetSummaryView(view);
+                    _sidePanelSummaryOverlay->RebindSummary(id);
+                }
+                else
+                {
+                    _sidePanelSummaryOverlay->RebindSummary(id);
+                    _sidePanelSummaryOverlay->SetSummaryView(view);
+                }
+                return;
+            }
+            catch (...)
+            {
+                // Rule #18. A rebind that failed half-way may have left the overlay between two sessions: drop it and make a
+                // fresh one below, as every bind did before the rebind existed.
+                ::Agentmaster::AgentLogCaughtException(L"_SidePanelBindSummary: rebind");
+                _sidePanelSummaryOverlay = nullptr; // releases it -> its observer detaches (Rule #10)
+                _sidePanelSummaryId.clear();
+            }
+        }
+        // The first bind (or the fallback above): the host holds the hint, which the overlay's root replaces. There is no
+        // previous overlay to drop here — a live one was rebound above.
         _sidePanelSummaryHost.Children().Clear();
-        _sidePanelSummaryOverlay = nullptr; // drop the previous session's overlay FIRST (observer detach)
 
-        auto overlay = winrt::make_self<implementation::AgentTabOverlay>();
+        auto overlay = winrt::make_self<implementation::AgentTabOverlay>(implementation::AgentTabOverlay::SummaryOnly{});
         // Fill-host BEFORE Initialize — the grips + root alignment are decided at build time.
         overlay->SetSummaryFillHost();
+        // Agentmaster (UI_THREAD.md §20i item 6): the view BEFORE Initialize renders anything — a first bind while the panel is
+        // collapsed (the record's state at window start) or the window is minimized loads nothing until it is seen.
+        overlay->SetSummaryView(_SidePanelSummaryView());
         // Seed the GLOBAL content flags before the first render (plain members — safe pre-build).
         overlay->SetSummaryWrapNewlines(_appSettings.summaryPanelWrapNewlines);
         overlay->SetSummaryTruncate(_appSettings.summaryPanelTruncate);
@@ -9307,65 +9358,7 @@ namespace winrt::TerminalApp::implementation
         overlay->SetOverlayOpacities(1.0, 1.0);
         overlay->SetTabColorMode(static_cast<int>(_appSettings.tabColorMode));
         overlay->SetModelFamilies(_appSettings.modelFamilies);
-        {
-            // The page-side handlers — the SAME wiring _AttachClaudeOverlay gives a per-tab panel,
-            // resolved by session id at call time so a pane restart can't strand a stale control.
-            auto weakThis = get_weak();
-            const std::wstring sid = id;
-            overlay->SetSummaryWrapToggleHandler([weakThis]() {
-                if (auto self = weakThis.get())
-                {
-                    self->_ToggleSummaryWrap();
-                }
-            });
-            overlay->SetSummaryTruncateToggleHandler([weakThis]() {
-                if (auto self = weakThis.get())
-                {
-                    self->_ToggleSummaryTruncate();
-                }
-            });
-            overlay->SetSummaryHistoryToggleHandler([weakThis]() {
-                if (auto self = weakThis.get())
-                {
-                    self->_ToggleSummaryHistory();
-                }
-            });
-            overlay->SetJumpHandler([weakThis, sid](const std::vector<std::wstring>& msgs, int index) -> int {
-                auto self = weakThis.get();
-                return self ? self->_JumpToPromptInSession(sid, msgs, index) : -1;
-            });
-            overlay->SetEligibilityHandler([weakThis, sid](const std::vector<std::wstring>& msgs) -> std::vector<int> {
-                auto self = weakThis.get();
-                return self ? self->_JumpEligibilityInSession(sid, msgs) : std::vector<int>{};
-            });
-            overlay->SetAdjacentPromptHandler([weakThis, sid](bool up) {
-                if (auto self = weakThis.get())
-                {
-                    self->_ScrollAdjacentPrompt(sid, up);
-                }
-            });
-            overlay->SetLiveDraftHandler([weakThis, sid]() -> std::wstring {
-                auto self = weakThis.get();
-                return self ? self->_ReadLiveDraftForSession(sid) : std::wstring{};
-            });
-            overlay->SetClearDraftHandler([weakThis, sid]() {
-                if (auto self = weakThis.get())
-                {
-                    self->_ClearLiveDraftForSession(sid);
-                }
-            });
-            // Agentmaster (transcript overlay): the summary panel's right-click "Show Transcript" opens
-            // the selected session's transcript in the window-level reading view.
-            overlay->SetShowTranscriptHandler([weakThis, sid]() {
-                if (auto self = weakThis.get())
-                {
-                    self->_ShowTranscriptOverlayForSession(sid, L"side panel summary");
-                }
-            });
-            // NOT wired on purpose: SetSummaryToggleHandler (the pencil lives on the badge, which
-            // is never mounted here — the bottom area's visibility is the split, not the global
-            // pencil) and SetSummaryResizeHandler (fill mode builds no grips).
-        }
+        _SidePanelWireSummaryHandlers(*overlay, id);
         // ALWAYS enabled — independent of the global showSummaryPanel pencil: this slot exists to
         // show the summary; hiding it would leave a dead gray area.
         overlay->SetSummaryEnabled(true);
@@ -9374,6 +9367,104 @@ namespace winrt::TerminalApp::implementation
         _sidePanelSummaryId = id;
         // Push the current slot size (SizeChanged only fires on future changes).
         overlay->OnSummaryPaneSize(_sidePanelSummaryHost.ActualWidth(), _sidePanelSummaryHost.ActualHeight());
+    }
+
+    // See TerminalPage.h. The handler block _SidePanelBindSummary ran inline before the rebind existed, moved here unchanged so
+    // the first bind and every rebind wire exactly the same handlers.
+    void TerminalPage::_SidePanelWireSummaryHandlers(implementation::AgentTabOverlay& overlay, const std::wstring& sid)
+    {
+        {
+            // The page-side handlers — the SAME wiring _AttachClaudeOverlay gives a per-tab panel,
+            // resolved by session id at call time so a pane restart can't strand a stale control.
+            auto weakThis = get_weak();
+            overlay.SetSummaryWrapToggleHandler([weakThis]() {
+                if (auto self = weakThis.get())
+                {
+                    self->_ToggleSummaryWrap();
+                }
+            });
+            overlay.SetSummaryTruncateToggleHandler([weakThis]() {
+                if (auto self = weakThis.get())
+                {
+                    self->_ToggleSummaryTruncate();
+                }
+            });
+            overlay.SetSummaryHistoryToggleHandler([weakThis]() {
+                if (auto self = weakThis.get())
+                {
+                    self->_ToggleSummaryHistory();
+                }
+            });
+            overlay.SetJumpHandler([weakThis, sid](const std::vector<std::wstring>& msgs, int index) -> int {
+                auto self = weakThis.get();
+                return self ? self->_JumpToPromptInSession(sid, msgs, index) : -1;
+            });
+            overlay.SetEligibilityHandler([weakThis, sid](const std::vector<std::wstring>& msgs) -> std::vector<int> {
+                auto self = weakThis.get();
+                return self ? self->_JumpEligibilityInSession(sid, msgs) : std::vector<int>{};
+            });
+            overlay.SetAdjacentPromptHandler([weakThis, sid](bool up) {
+                if (auto self = weakThis.get())
+                {
+                    self->_ScrollAdjacentPrompt(sid, up);
+                }
+            });
+            overlay.SetLiveDraftHandler([weakThis, sid]() -> std::wstring {
+                auto self = weakThis.get();
+                return self ? self->_ReadLiveDraftForSession(sid) : std::wstring{};
+            });
+            overlay.SetClearDraftHandler([weakThis, sid]() {
+                if (auto self = weakThis.get())
+                {
+                    self->_ClearLiveDraftForSession(sid);
+                }
+            });
+            // Agentmaster (transcript overlay): the summary panel's right-click "Show Transcript" opens
+            // the selected session's transcript in the window-level reading view.
+            overlay.SetShowTranscriptHandler([weakThis, sid]() {
+                if (auto self = weakThis.get())
+                {
+                    self->_ShowTranscriptOverlayForSession(sid, L"side panel summary");
+                }
+            });
+            // NOT wired on purpose: SetSummaryToggleHandler (the pencil lives on the badge, which
+            // is never mounted here — the bottom area's visibility is the split, not the global
+            // pencil) and SetSummaryResizeHandler (fill mode builds no grips).
+            // Agentmaster (UI_THREAD.md §20i item 6): a summary-only overlay does not even BUILD the badge (no pencil, no copy
+            // menu), so neither has anything to call.
+        }
+    }
+
+    // See TerminalPage.h. The same "is the panel on screen" rule as _TabRowNoRevealEnds: built, expanded, and not under the
+    // Sessions page — plus its summary area shown ("Sum"), which the bind already enforces by releasing the overlay.
+    ::Agentmaster::SummaryView TerminalPage::_SidePanelSummaryView() const noexcept
+    {
+        if (!_sidePanelBuilt || _sidePanelCollapsed || _sidePanelSummaryHidden || _sessionsPageVisible.load(std::memory_order_relaxed))
+        {
+            return ::Agentmaster::SummaryView::Unseen;
+        }
+        return _WindowSummaryView();
+    }
+
+    // See TerminalPage.h.
+    void TerminalPage::_SidePanelSyncSummaryView() noexcept
+    {
+        if (!_sidePanelSummaryOverlay)
+        {
+            return; // nothing bound (no selection, or "Sum" off): the next bind passes the view itself
+        }
+        try
+        {
+            // A move back into view catches the summary up at once (AgentTabOverlay::SetSummaryView): an expand, the Sessions
+            // page closing, the window restored or activated.
+            _sidePanelSummaryOverlay->SetSummaryView(_SidePanelSummaryView());
+        }
+        catch (...)
+        {
+            // Rule #18. The overlay keeps its previous view: at worst it refreshes while hidden, or shows its last summary
+            // until the next bind or view change.
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelSyncSummaryView");
+        }
     }
 
     // Adopt GLOBAL settings changes for the side panel — called from the cog-save sink and the

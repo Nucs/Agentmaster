@@ -2117,6 +2117,35 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
     update equal to the classic analysis of what it consumed; `TestIncrementalSummaryAnalysis` (25 checks); the harness
     17,200 checks, the 3 known TaskbarBadge failures only; `cl /Zs` of both files with the app's and the CLI's recorded
     flags (planted controls reported).
+  - **The UI half — done in code 2026-12-04, not built (PURGE: `AgentTabOverlay.h` data members):** the rest of option A.
+    - **One summary overlay per window, rebound** (SIDE_PANEL.md §3): the side panel's overlay is SUMMARY-ONLY
+      (`AgentTabOverlay(SummaryOnly)`: no badge rows, copy menu or restart row are built, and a registry notify refreshes
+      only the summary) and is made once; every later bind `RebindSummary`s it — the observer moves to the new id,
+      every per-session fact resets, the body clears, the new session renders as a first load; a generation number
+      drops the completion of a load started for the previous session (and leaves the new load's latch alone). A
+      switch makes only the new session's rows instead of a whole overlay (~120 objects made + ~120 destroyed).
+    - **Sleep while unseen, for every summary panel** (TAB_OVERLAY.md §13e *The view and the pacing*): each panel has a
+      view (`SetSummaryView`, the pure rules in `AgentMaster/SummaryPacing.h`). Unseen — a badge whose tab is not the
+      selected one or under the Agent Manager page, the side panel's while it is collapsed or under the Sessions page,
+      any in a minimized window — sleeps: no 5-s timer (its tick stat'ed the transcript on this UI thread), no registry
+      copy, no load; the move back into view catches up at once. This goes past the option's wording on purpose: the
+      option named the side panel, and the same waste ran in every tab badge made this run (showSummaryPanel is on by
+      default), so the badges sleep by the same rule.
+    - **Pacing:** a grown transcript is analyzed again at most every max(5 s, 4 × the last analysis) in the active window
+      and max(30 s, 4 × …) in a background one (from the analysis's end: ≤ ~20 % of a core); the UI thread starts no
+      load for a growth already seen inside its gap, the worker defers one it finds (`DecideSummaryLoad`); forced renders
+      never wait. An analysis of ≥ 1 s logs `[summary] <sid8> analysis took N ms`.
+    - The page tells the views: `_SyncOverlayFocusToTab` (every switch), `_AttachClaudeOverlay` (before `Initialize`),
+      `WindowActivated` / `WindowVisibilityChanged` → `_SyncSummaryViews` (`_WindowSummaryView`: minimized = Unseen, not
+      active = Background), the side panel's collapse and the Sessions page's show / hide / dismiss / restore
+      (`_SidePanelSyncSummaryView`).
+    - Checked: `TestSummaryPacing` (64 checks: the gaps, both decisions, a simulated panel over a fake clock — the 5-s
+      cadence, ≤ 25 % busy with 20-s analyses, 30 s in the background, nothing while Unseen, the unpaced catch-up) at
+      `/W4`, with eight mutants of the rules each caught; `cl /Zs` of the eight touched units with the app's flags.
+    - **After the build:** in the big window, a tab switch with the side panel open shows the new session's summary at
+      once and no `AgentTabOverlay` construction in a stacksnap recording; collapse the panel and a running session's
+      transcript is no longer stat'ed every 5 s (Process Monitor on the transcript); a hidden tab's badge has no ticking
+      timer; Alt+Tab away from a window whose panel shows a running session — its summary updates about every 30 s.
 
 ### 20j. The list (not implemented; the owner picks)
 
@@ -2127,7 +2156,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
 | 3 | The pointer watches: fed by the message loop, no XAML move handler on the pointer's path — **done in code (§20f), not built, PURGE** | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
 | 4 | The Agent Manager page: edit in place / virtualize (§15e) — **done in code (§15e "Done in code"), not built, PURGE** | the UI thread, waste removed | Home: a 1.55-s median freeze → small | large |
 | 5 | The logs: keep each file open (the owner's pick over a background writer) — **done in code (§20i), not built** | the caller, waste removed | a line 132 µs → 2.6 µs, still in the file when the call returns; a storm's 18 % → ~0.4 % | small |
-| 6 | The side panel's summary: one overlay, rebound — the owner's pick "A + incremental analysis"; **the engine half (the incremental analysis) done in code (§20i), not built** | the UI thread + the workers | one overlay build fewer per switch; a growing transcript's re-analysis from O(size) to O(growth) | medium–large |
+| 6 | The side panel's summary: one overlay, rebound — the owner's pick "A + incremental analysis"; **done in code (§20i: the incremental analysis, then the rebound summary-only overlay, every summary panel's sleep while unseen and the pacing), not built, PURGE** | the UI thread + the workers | one overlay build fewer per switch; a growing transcript's re-analysis from O(size) to O(growth); no timer, stat or load for an unseen panel | medium–large |
 | 7 | The frame walk: fewer hosted visuals | the UI thread | part of 16 ms/s at rest | medium |
 
 ### 20k. How to measure again

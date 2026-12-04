@@ -341,6 +341,7 @@
     <!-- Agentmaster (UI_THREAD.md section 20i, item 5 of 20j): the log files' held append handles (header-only Win32), shared by
          AppendStateLog (ClaudeSpawn.cpp) and the startup timer (StartupTiming.h): one per log file, closed after 250 ms of quiet. -->
     <ClInclude Include="AgentMaster\LogAppender.h" />
+    <ClInclude Include="AgentMaster\SummaryPacing.h" />
     <!-- Agentmaster (PERSISTENCE.md section 18): several windows at start - the three choices, their settings.json words and the
          startup rule (ReopenWindowsAtStart.h, pure, included by SessionModels.h) and the exe's "Reopen your N previous
          Agentmaster windows?" question with its "Remember my choice" box and settings.json read / write (ReopenWindowsPrompt.h,

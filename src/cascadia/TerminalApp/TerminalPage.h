@@ -52,6 +52,7 @@ namespace winrt::Microsoft::Terminal::Settings
 #include "AgentMaster/RestoreWake.h" // Agentmaster (PERSISTENCE.md §14): RestoreWakeWindowJob — the restore wake's per-window job (by-value member)
 #include "AgentMaster/SessionModels.h"
 #include "AgentMaster/SessionStore.h" // Agentmaster (bookmark tags): GlobalTagInfo (by-value member — the Tag panel's cached universe)
+#include "AgentMaster/SummaryPacing.h" // Agentmaster (UI_THREAD.md §20i item 6): SummaryView — the summary panels' view, in the page's summary-view members' signatures (pure, std-only)
 #include "AgentMaster/TabTrail.h" // Agentmaster (TAB_TRAIL.md): TabTrailStop / TabTrailStopFacts — the tab trail's stops, in the page's trail members' signatures
 #include "AgentMaster/TranscriptStore.h" // Agentmaster (Sessions page): SessionIndexEntry (by-value member)
 #include "AgentMaster/WindowTabTools.h" // Agentmaster (SESSIONS.md §9.14): WindowToolRequest / WindowToolOutcome — the AI search's window and tab tools
@@ -2747,7 +2748,18 @@ namespace winrt::TerminalApp::implementation
         void _StopAgentFlash(const std::wstring& sessionId); // stop flashing + hide the red ring; stops the shared timer when none remain
         void _VisitTabClearFlash(const TerminalApp::Tab& tab); // visiting (selecting) a tab marks it seen -> stop its red flash (from _OnTabSelectionChanged)
         void _RefreshFocusedTabSummary(const TerminalApp::Tab& tab); // Agentmaster (TAB_OVERLAY.md summary panel): on a tab switch, kick a cheap mtime-gated content re-read of that tab's summary panel so a focused "here-and-now lens" is current instead of up to ~5s stale (from _OnTabSelectionChanged; no-op for a non-session tab / panel off / unchanged transcript)
-        void _SyncOverlayFocusToTab(const TerminalApp::Tab& tab); // Agentmaster (SUMMARY_JUMP.md §4, perf): on a tab switch, mirror the selection onto every linked overlay so ONLY the focused panel runs the expensive periodic jump-eligibility resolve (from _OnTabSelectionChanged; a Manager/shell/null tab focuses none)
+        void _SyncOverlayFocusToTab(const TerminalApp::Tab& tab); // Agentmaster (SUMMARY_JUMP.md §4, perf): on a tab switch, mirror the selection onto every linked overlay so ONLY the focused panel runs the expensive periodic jump-eligibility resolve (from _OnTabSelectionChanged; a Manager/shell/null tab focuses none). Agentmaster (UI_THREAD.md §20i item 6): it also gives each badge's summary panel its view — the selected tab's the window's (_WindowSummaryView), every other one Unseen (it sleeps)
+        // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): the view a summary panel SHOWN in
+        // this window has right now — Unseen while the window is minimized (or hidden to the notification area:
+        // WindowVisibilityChanged(false)), Background while it is not the active window (WindowActivated(false)), else
+        // Foreground. A panel's own place (its tab not selected, the side panel collapsed) is the caller's to add.
+        // Returns the view. Never throws.
+        ::Agentmaster::SummaryView _WindowSummaryView() const noexcept;
+        // Agentmaster (UI_THREAD.md §20i item 6): re-tell the summary panels whose view follows the WINDOW — the side panel's
+        // summary (_SidePanelSyncSummaryView) and the selected tab's badge (_WindowSummaryView; every other badge stays Unseen
+        // through _SyncOverlayFocusToTab) — after the window was (de)activated, minimized or restored (WindowActivated,
+        // WindowVisibilityChanged). Cheap: two change-gated calls. UI thread. Never throws (a failure is logged, Rule #18).
+        void _SyncSummaryViews() noexcept;
         void _EnsureAgentFlashTimer(); // lazily create + (re)start the shared 600ms flash timer — bookkeeping only since UI_THREAD.md §10i (the blink is the headers' composition clock, which starts a fresh burst on its "on" half)
         void _StopAgentFlashTimer(); // stop the shared flash timer (no flashing tabs remain)
         void _OnAgentFlashTick(); // shared-timer tick: re-assert every flashing tab's ring as SHOWN (idempotent — no XAML change in the steady state), prune sessions whose tab went away, re-publish the unread census; it no longer blinks anything (UI_THREAD.md §10i)
@@ -4648,7 +4660,24 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::Foundation::IAsyncAction _SidePanelPeriodicTickImpl(); // the awaitable body (resume_foreground first) so an exception propagates to _SidePanelPeriodicTick's catch instead of std::terminate
         void _SidePanelSelectSession(const std::wstring& id, bool driveManagerLens); // select a card (highlight + bind the summary below); driveManagerLens==true (a card click) also drives AgentManagerContent::SelectSession so the Manager lens follows — false for calls that ORIGINATE from the lens/tab funnel (re-entrancy guard: an already-selected id is a no-op)
         void _SidePanelFollowFocusedTab(); // the PEEK-vs-FOLLOW rule: snap the side panel (card highlight + bottom summary) back to the FOCUSED terminal tab's session, ENDING any card "peek". Hooked to TabContent's PointerPressed (handledEventsToo — the click-back-to-work gesture) + bubbling GotFocus in _InitAgentSidePanel; gated on StartupState::Initialized (never clobber the restore-time selection) + a managed focused tab (Manager/pwsh/cmd/external resolve empty -> keep the current peek); driveManagerLens=false, so ONLY the side panel moves (the Manager board/tree/Auto-Testing keeps its deliberate selection). Cheap at rest — the same-id early-out in _SidePanelSelectSession makes the common "already on the focused tab" case free
-        void _SidePanelBindSummary(const std::wstring& id); // point the bottom area's fill-hosted AgentTabOverlay summary at `id` (create/replace the overlay; empty id -> release it + show the hint); same-id rebinds just kick RefreshSummaryContent
+        void _SidePanelBindSummary(const std::wstring& id); // point the bottom area's fill-hosted AgentTabOverlay summary at `id` (empty id -> release it + show the hint); same-id rebinds just kick RefreshSummaryContent. Agentmaster (UI_THREAD.md §20i item 6): ONE summary-only overlay per window — made at the first bind, REBOUND (AgentTabOverlay::RebindSummary) at every later one, so a tab switch no longer builds and destroys a whole overlay
+        // Agentmaster (UI_THREAD.md §20i item 6): the view of the side panel's summary right now — Unseen while the panel is not
+        // built, collapsed, has its summary area off ("Sum") or lies under the Sessions page (the rule _TabRowNoRevealEnds uses
+        // for "the panel is on screen"), else the window's view (_WindowSummaryView). Returns the view. Never throws.
+        ::Agentmaster::SummaryView _SidePanelSummaryView() const noexcept;
+        // Agentmaster (UI_THREAD.md §20i item 6): tell the side panel's summary overlay its view (_SidePanelSummaryView) — after
+        // a collapse / expand, the Sessions page shown / hidden / dismissed / restored, the window's state changing
+        // (_SyncSummaryViews) and at every bind. Change-gated in the overlay; a no-op without an overlay. UI thread. Never
+        // throws (a failure is logged, Rule #18).
+        void _SidePanelSyncSummaryView() noexcept;
+        // Agentmaster (UI_THREAD.md §20i item 6): wire the side panel's summary overlay's page handlers — the wrap / truncate /
+        // whole-conversation toggles, the ▸ jump, the eligibility resolve, the adjacent-prompt step, the live draft read and
+        // clear, Show Transcript — for session `sid`. The session-keyed ones capture `sid` BY VALUE, so a rebind to another
+        // session must call this again (_SidePanelBindSummary does, before RebindSummary). Every handler holds the page weakly.
+        //   overlay — the side panel's overlay.
+        //   sid     — the session it summarizes now.
+        // Throws std::bad_alloc only (the std::function copies).
+        void _SidePanelWireSummaryHandlers(implementation::AgentTabOverlay& overlay, const std::wstring& sid);
         void _SidePanelApplySettings(); // adopt GLOBAL settings changes (cog Save / cross-window broadcast): dock side live, an owed ⌖ reveal dropped when ⌖ turned off, wrap/truncate/previous + color-mode pushed into the summary overlay, then a forced rebuild (the new order); the ⋯ menu reads every setting at its next open
         void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false, bool history = false, bool historyScopes = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step; `history` / `historyScopes` = the "Sess" toggle and its hover panel's scopes (SIDE_PANEL.md §2r)
         void _SidePanelToggleSummary(); // the "Sum" header toggle: show / hide the summary area (and its splitter); hidden switches every card to the RICH session tooltip beside the panel, shown back to the classic floating tip + the bound summary. Persists per window (record autosave) AND as the new-window default (RMW). Never throws: a failed card switch is logged per card (Rule #18)

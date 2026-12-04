@@ -73,7 +73,20 @@ namespace winrt::TerminalApp::implementation
     AgentTabOverlay::AgentTabOverlay()
     {
         _dispatcher = DispatcherQueue::GetForCurrentThread();
+        _BuildBadgeElements();
+    }
 
+    // Agentmaster (UI_THREAD.md §20i item 6): the side panel's SUMMARY-ONLY overlay — no badge element is made, so every badge
+    // member stays null and every badge path either null-checks it or is never reached (Initialize skips the badge builders,
+    // _Refresh refreshes only the summary).
+    AgentTabOverlay::AgentTabOverlay(SummaryOnly)
+    {
+        _dispatcher = DispatcherQueue::GetForCurrentThread();
+        _summaryOnly = true;
+    }
+
+    void AgentTabOverlay::_BuildBadgeElements()
+    {
         // Row 1: a horizontal strip of DISCRETE parts (model · status · actions · Autorunner[button] ·
         // queue · link) so every part can carry its OWN tooltip and the Autorunner part can be a clickable
         // button. _Refresh / ShowActivity fill _row1.Children(); right-aligned so the badge hugs the right edge.
@@ -181,6 +194,35 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // See AgentTabOverlay.h. The body is Initialize's former observer block, unchanged, so a rebind (RebindSummary) registers
+    // exactly what the first bind did.
+    void AgentTabOverlay::_AttachObserver()
+    {
+        if (!_registry)
+        {
+            return;
+        }
+        auto weak = get_weak();
+        auto disp = _dispatcher;
+        const std::wstring id = _sessionId;
+        // Id-filtered observer marshaled to THIS UI thread; self-detached in the dtor (Rule #10).
+        _observerToken = _registry->AddObserver([weak, disp, id](const SessionInfo& s, HookEvent) {
+            if (s.id != id)
+            {
+                return;
+            }
+            if (disp)
+            {
+                disp.TryEnqueue([weak]() {
+                    if (auto self = weak.get())
+                    {
+                        self->_Refresh();
+                    }
+                });
+            }
+        });
+    }
+
     void AgentTabOverlay::Initialize(const std::wstring& sessionId, std::shared_ptr<::Agentmaster::SessionRegistry> registry)
     {
         _sessionId = sessionId;
@@ -189,31 +231,15 @@ namespace winrt::TerminalApp::implementation
         {
             _dispatcher = DispatcherQueue::GetForCurrentThread();
         }
-        if (_registry)
+        _AttachObserver(); // id-filtered, marshaled to THIS UI thread; self-detached in the dtor (Rule #10)
+        // Agentmaster (UI_THREAD.md §20i item 6): a SUMMARY-ONLY overlay (the side panel's) has no badge, so none of the
+        // badge's builders run — no hover wiring, no action buttons and copy menu, no restart row.
+        if (!_summaryOnly)
         {
-            auto weak = get_weak();
-            auto disp = _dispatcher;
-            const std::wstring id = _sessionId;
-            // Id-filtered observer marshaled to THIS UI thread; self-detached in the dtor (Rule #10).
-            _observerToken = _registry->AddObserver([weak, disp, id](const SessionInfo& s, HookEvent) {
-                if (s.id != id)
-                {
-                    return;
-                }
-                if (disp)
-                {
-                    disp.TryEnqueue([weak]() {
-                        if (auto self = weak.get())
-                        {
-                            self->_Refresh();
-                        }
-                    });
-                }
-            });
+            _WireHover(); // pointer-over brighten (opacity)
+            _BuildActionsRow(); // row-2 actions: folder + copy menu + pencil (linked sessions only), left of the dir/branch label
+            _BuildRestartRow(); // the automatic restart row's ⟳ Restart now / ✕ Stop (linked sessions only; the row shows only with a plan)
         }
-        _WireHover(); // pointer-over brighten (opacity)
-        _BuildActionsRow(); // row-2 actions: folder + copy menu + pencil (linked sessions only), left of the dir/branch label
-        _BuildRestartRow(); // the automatic restart row's ⟳ Restart now / ✕ Stop (linked sessions only; the row shows only with a plan)
         _BuildSummaryPanel(); // the 2nd slot (summary panel), collapsed until the pencil toggles it on
         // No single line-wide tooltip here: _Refresh builds row 1 as DISCRETE parts, each with its OWN
         // concise tooltip (status / model·effort / Autorunner / queue / link); the row-2 label + action
@@ -271,6 +297,22 @@ namespace winrt::TerminalApp::implementation
         if (_pending)
         {
             return; // a pending badge is static — it has no registry session to refresh from
+        }
+        if (_summaryOnly)
+        {
+            // Agentmaster (UI_THREAD.md §20i item 6): the side panel's summary-only overlay has no badge — every notify of its
+            // session used to rebuild a never-mounted row 1 (a dozen XAML elements) before the summary. Now a notify refreshes
+            // only the summary, and while the panel is Unseen not even that: no registry copy (the move back into view
+            // catches up). A cause that cannot change the summary (updateSummary false) has nothing left to do.
+            if (!updateSummary || !_registry || _sessionId.empty() || _summaryView == ::Agentmaster::SummaryView::Unseen)
+            {
+                return;
+            }
+            if (const auto info = _registry->Get(_sessionId))
+            {
+                _UpdateSummary(*info);
+            }
+            return; // an id the registry no longer knows keeps the last summary shown (a badge would collapse its rows)
         }
         if (!_row1 || !_registry)
         {
@@ -1002,7 +1044,9 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         _tabColorMode = mode;
-        if (!_pending && !_sessionId.empty() && _registry)
+        // Agentmaster (UI_THREAD.md §20i item 6): a summary-only overlay has no row 2 to repaint — it only keeps the mode for
+        // its copy menu's Copy Path (read at click time); a _Refresh would only start a needless summary check.
+        if (!_pending && !_summaryOnly && !_sessionId.empty() && _registry)
         {
             _Refresh(); // repaint row 2 under the new mode
         }
@@ -1020,7 +1064,8 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         _modelFamiliesCsv = familiesCsv;
-        if (!_pending && !_sessionId.empty() && _registry)
+        // Agentmaster (UI_THREAD.md §20i item 6): a summary-only overlay has no row 1 — nothing to repaint.
+        if (!_pending && !_summaryOnly && !_sessionId.empty() && _registry)
         {
             _Refresh(); // repaint row 1's model part under the new list
         }

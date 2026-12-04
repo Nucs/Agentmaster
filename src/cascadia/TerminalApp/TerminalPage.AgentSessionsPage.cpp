@@ -917,6 +917,9 @@ namespace winrt::TerminalApp::implementation
             // auto-hiding tab row may come out from the whole top edge again (_TabRowNoRevealEnds answers none while it
             // shows). Change-gated, noexcept.
             self->_ApplyTabRowAutoHide();
+            // Agentmaster (UI_THREAD.md §20i item 6): the side panel's summary is covered too — it sleeps until the page closes.
+            // Change-gated, noexcept.
+            self->_SidePanelSyncSummaryView();
             ::Agentmaster::LogNav(L"sessions-page shown"); // END (pairs with open-begin): the page is up; rows render async next
             if (self->_sessionsSearchBox)
             {
@@ -958,6 +961,9 @@ namespace winrt::TerminalApp::implementation
                 // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the side panel is on screen again, so
                 // the top edge above it stops revealing the auto-hidden tab row. Change-gated, noexcept.
                 self->_ApplyTabRowAutoHide();
+                // Agentmaster (UI_THREAD.md §20i item 6): the side panel's summary is on screen again — it wakes and catches up.
+                // Change-gated, noexcept.
+                self->_SidePanelSyncSummaryView();
                 // Agentmaster (the AI search): this page does not show it any more. When no window's
                 // page does, the agent frees its session index and parks its process.
                 self->_SessionsAiNotePageShown(false);
