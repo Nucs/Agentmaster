@@ -15,7 +15,7 @@
 
 | Install | Identity | Version | Runs from | Commit |
 |---|---|---|---|---|
-| production | `Agentmaster` | 0.8.0.19 | the loose layout `Q:\agentmaster-layouts\Release` (the build server's Release build `x20261128-1`, built on the worker2 site and installed by `amb install`) | `d2658872f` |
+| production | `Agentmaster` | 0.8.0.21 | the loose layout `Q:\agentmaster-layouts\Release` (the build server's Release build `x20261204-2`, built on the worker2 site and installed by `amb install`) | `9f04969ff` |
 | dev | `AgentmasterDev` | 0.0.1.45 | the loose layout `Q:\agentmaster-layouts\Debug-B` (the build server's Debug build `w20261113-5`, built on the worker site and installed by `amb install`) | `907bde046` |
 
 - Whether a commit is in a build: `git merge-base --is-ancestor <commit> <build commit>`.

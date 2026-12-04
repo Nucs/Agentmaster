@@ -9514,7 +9514,7 @@ MessagingSearchBridge.cpp) were left for the build.
 5. In a Codex session's topic: the Codex refusal. In the main view and in 🔎 Search: "works in a session's topic".
 6. Rename the tab at the PC right after `/retitle`: the PC's name stays ("Title kept: it was renamed while the model named it").
 
-### 21.64 The state store: state.db, a save that writes only the topics that changed (2026-12-04; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained members)
+### 21.64 The state store: state.db, a save that writes only the topics that changed (2026-12-04; in production since 0.8.0.20, 2026-12-04 12:58 — the move ran then, checks below)
 
 **Why.** The bot's state — the topic map, the only record of which topic belongs to which session (the Bot API cannot list
 topics), and its own fields — lived in one file, `state.json`, rewritten whole at every save. A five-minute sample of
@@ -9575,14 +9575,28 @@ build's root and topic members carried as the residue and put back by a save; a 
 the store's progress; an older build's state.json imported once; a damaged store kept aside and made again; a torn
 state.json with no backup left in JSON mode).
 
-**Check after the build** (dev, the bot on):
-1. The first start: `[msg] state.json moved into state.db: N topics, read back and verified …` in messaging.log;
-   `state.db` beside `state.json`.
+**Check after the build** (the bot on). Checks 1–3 ran on PRODUCTION on 2026-12-04 (0.8.0.20 installed at 12:58,
+0.8.0.21 at 13:16, both by a swap); check 4 has not run.
+1. The first start: `[msg] state.json moved into state.db: N topics, read back and verified …` in hooks.log (the
+   service's `_log`; messaging.log holds only Telegram's refusals); `state.db` beside `state.json`. **Seen:** 12:58:05,
+   839 topics.
 2. A few minutes of work in a topic: the topic mirrors as before; `state.json`'s write time stays put (until its 30-min
-   export) while `state.db-wal` grows by kilobytes.
-3. A restart: no `imported` line; every topic carries on from where it was (no message posted twice).
+   export) while `state.db-wal` grows by kilobytes. **Seen:** state.json written once at the start's first change
+   (13:16:05, `_lastStateExportMs` is 0 at a start), then left alone; the WAL measured from its frames over 4 minutes
+   at rest (13:20:46–13:24:46): 16 commits, 18 frames of 4 KB = 18 KB a minute (~0.02 GB a day), against 1.12 MB every
+   ~11 s before. A restore's commits are larger: 431 frames in 24 commits in the three minutes after a start.
+3. A restart: no `imported` line; every topic carries on from where it was (no message posted twice). **Seen:** the start
+   after 0.8.0.20 was killed by the swap logged no `[msg]` store line (the store's own document, no import). The
+   restart's burst of `editMessageText … message is not modified` refusals in messaging.log (~50 a minute for ~6 minutes)
+   is not the store: the restarts of the builds before it show the same, 330–720 an hour, on the log's earlier days.
 4. Swap back to a build without the store, work a minute, swap forward again: `[msg] state.json was written by another build
    … imported` once, and the topics carry on.
+
+**Known limit: a swap back to a build without the store re-posts up to 30 minutes.** A swap stops the GUI by killing it
+(no `Stop`, so no export), and an older build reads state.json, which is as old as its last export (≤ 30 min while the
+store changed). Its follow mirrors each topic's transcript from that export's byte cursor (`TopicRecord::cursor`, no
+dedupe past it), so the turns of those minutes are posted again in the topics that had them. Before a swap back to such a
+build, quit the app normally (the last window's close runs the forced save, which exports), or accept the duplicates.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

@@ -42,30 +42,49 @@ alternatives.
   Measured again: an MSYS fork + exec leaks −0.03 tokens per run (was +4.0), a statusline render +1.3 (was +14.2).
   The 5.9 GB already leaked stays until a real Restart; KB5132057 is still the fix, after which the setting can go
   back to its default (2147483647, focus-stealing protection on).
-- **2, idle sessions — implemented 2026-12-04, NOT BUILT:** the low-RAM park (AGENT_MANAGER.md *The low-RAM park*):
-  while free RAM is under `lowRamParkBelowMb` (off by default), the tab quiet the longest — at least
+- **2, idle sessions — implemented 2026-12-04; in production since 0.8.0.20 (the purged build `x20261204-1`), not
+  exercised live (off: production's `lowRamParkBelowMb` is unset):** the low-RAM park (AGENT_MANAGER.md *The low-RAM
+  park*): while free RAM is under `lowRamParkBelowMb` (off by default), the tab quiet the longest — at least
   `lowRamParkIdleHours`, 24 by default, since it went idle or since the owner's last visit or prompt — is parked, one
-  per minute across all windows. Its build needs a purge (`SessionModels.h`, `Engine.h`, `TerminalPage.h`).
+  per minute across all windows.
 - **3, the statusline — done 2026-12-04** (`~/.claude` commit `8f928089`): `~/.claude/scripts/statusline.exe`, a
   byte-identical Rust port of `statusline.sh` (source `~/.claude/src/statusline-rs`; its golden test ran both on 460
   cases, 100 real transcripts among them, every byte identical), is what settings.json's statusLine command runs now.
   Per render, measured in a Job object on a 13.4 MB transcript: 603 ms wall / 276 ms CPU / 9 processes before,
   106 ms / 91 ms / 3 after; most of what is left is the Git Bash Claude Code starts around the command (~65 ms of CPU
   with this PC's `BASH_ENV`). `statusline.sh` stays the specification and the fallback.
-- **4, per-tab XAML — stages 1–3 done 2026-12-04, NOT BUILT (needs a purge); stage 4 designed** (the owner's pick: "All +
-  dormant tabs without a terminal"):
+- **4, per-tab XAML — stages 1–3 done 2026-12-04, in production since 0.8.0.20 (0.8.0.21 for the fix below); stage 4
+  designed** (the owner's pick: "All + dormant tabs without a terminal"). Measured on 0.8.0.21 with perfwatch, 15 minutes
+  at rest from 5 minutes after the start (13:21–13:36), against 12-03's 21:00–21:15 with the same analyzer: the GUI's commit
+  0.89 GB (879–911 MB) against 1.83 GB, with 1,196 tabs against 1,193 (it grows as tabs are shown: a badge and a menu
+  each); handles 2,663 against 2,752. Not moved: the restore's transient peak, 4.88 GB against 5.07 — what stage 4 is for.
   - stage 1 `c588416a2`: a connection builds its client's environment when it launches it (no copy per dormant tab;
     the API keys no longer sit in the heap ~1,200 times);
   - stage 2 `5f2fac25a`: a tab's link badge is made the first time the tab is shown (`_deferredOverlays`), not at its
-    bind — one badge at start instead of ~1,200;
+    bind — one badge at start instead of ~1,200. ⚠ In 0.8.0.20 it looped: the reconcile tick's skip and the adoption's
+    fast path still read "a badge exists" (`_claudeOverlays`) as "the session is set up", so every live session in a tab
+    nobody had shown was bound again on every tick (9,775 `[bind-try]` lines a minute, every window `[ui-stall]` for
+    minutes, the sliced restore starved). Fixed in `9f04969ff` (0.8.0.21): a badge deferred for THE BOUND tab counts as
+    in place; 0.8.0.21 logs one `[bind-try]` per new session (per window), none on the ticks;
   - stage 3 `c82f9875d`: a tab's right-click menu is built at its first open (`Tab::EnsureContextMenu`), not with the
     tab — ~70 lines, 45 ToolTips and ~50 member items per tab gone for menus never opened;
   - stage 4: [DORMANT_TABS.md](DORMANT_TABS.md) — a dormant tab holding no terminal control; the seams it must change
     (the liveness sweep's "pane gone" arm first of all), behind a setting, to be built and checked on dev.
-- **5, the restore freeze — done 2026-12-04, NOT BUILT (needs a purge)** (the owner's pick: "Restore in slices that
-  yield"): the focused tab first, the rest in ~40 ms slices with a low-priority yield between them, each waiting tab a
-  `Pending` held ref so no save or close mid-restore loses it ([PERSISTENCE.md §20](PERSISTENCE.md)).
-- **6, CPU at rest — done 2026-12-04, NOT BUILT (needs a purge)** (the owner's pick: "Cache paths, work only on change").
+- **5, the restore freeze — done 2026-12-04; in production since 0.8.0.20, measured on 0.8.0.21** (the owner's pick:
+  "Restore in slices that yield"): the focused tab first, the rest in ~40 ms slices with a low-priority yield between
+  them, each waiting tab a `Pending` held ref so no save or close mid-restore loses it ([PERSISTENCE.md §20](PERSISTENCE.md)).
+  Measured on 0.8.0.21's start (13:16:04): the four windows' 7 / 47 / 182 / 960 tabs back in 2.3 / 12.9 / 30.5 / 66.2 s
+  (the 960 in 511 slices), all done 68 s after the launch; the `[ui-latency]` minutes over it: 3.4 s of input waits in
+  all, the longest 1,386 ms at the process's start and 523 ms after, then 0.8 s (the longest 191 ms) — against 12-03's
+  73-s restore with the UI ~70 s unresponsive. On 0.8.0.20 the same restore starved: the bind loop under item 4 (stage
+  2) kept the UI thread busy and the Low-priority slices stopped at 13:00:38.
+- **6, CPU at rest — done 2026-12-04; in production since 0.8.0.20, measured on 0.8.0.21** (the owner's pick: "Cache
+  paths, work only on change"). perfwatch, the same two 15-minute windows as item 4: the GUI 13.9 % of a core against
+  26.0 % (12-03's whole watch: 22.0–29.1 % in every 10 minutes), its file-metadata ("other") operations 474 a second
+  against 2,125 (2,116–2,231), its writes 1.4 MB an hour against 194 (item 7's share); its four busiest threads 4.7 /
+  2.8 / 2.1 / 1.8 % against 11.2 / 5.9 / 5.0 / 2.1 % (the first is the UI thread, `[ui-latency]`'s 30572; the others
+  are not named without the build's PDBs). Reads, 2.6 GB an hour, follow what the sessions do (12-03: 27 MB to 9.7 GB
+  an hour). The watcher's first audits found nothing to correct (an audit logs only corrections).
   Measured first: of production's 1,194 tabs, 87 had no transcript yet, over 311 project folders, and the scanner's
   once-a-minute cross-check walked all 311 for each of them (≈450 probes/s); in weeks of `scanner.log` (both profiles) it
   never logged a miss.
@@ -82,10 +101,13 @@ alternatives.
   - **The Telegram follow** stats a topic's transcript only when the watch saw it change (`ProcessTranscriptStamp`; a 30-s
     belt; never while a torn line or a capped read is pending).
   - Checked: `/Zs` of every changed unit; the harness on a Q: copy, 16,968 checks (49 new), the 3 known TaskbarBadge
-    failures only. Owed on a dev build: perfwatch before/after (the GUI's CPU by lane and its "other" I/O count).
-- **7, Telegram state rewrites — done 2026-12-04, NOT BUILT (needs a purge)** (the owner's pick: "SQLite topic store", kept
-  apart from sessions.db). Sampled first: a save every ~11 s, every one progress only (1–2 topics' cursor, last-message time
-  and card hash), each rewriting the whole 1.12 MB. Now [MESSAGING.md §21.64](MESSAGING.md): `messaging\telegram\state.db`
+    failures only; then live on production (above).
+- **7, Telegram state rewrites — done 2026-12-04; in production since 0.8.0.20 (the move: 12:58, 839 topics), measured
+  on 0.8.0.21: 18 KB a minute at rest (16 commits of ~1 page in 4 minutes, ~0.02 GB a day), state.json exported once
+  per start and then every 30 min** (the owner's pick: "SQLite topic store", kept apart from sessions.db; the checks
+  and a rollback's known limit: [MESSAGING.md §21.64](MESSAGING.md)). Sampled first: a save every ~11 s, every one
+  progress only (1–2 topics' cursor, last-message time and card hash), each rewriting the whole 1.12 MB. Now
+  [MESSAGING.md §21.64](MESSAGING.md): `messaging\telegram\state.db`
   (SQLite, WAL) holds the state document as a head row and one row per topic, and a save writes only the changed rows (one
   transaction; durable for structural changes). The first start moves state.json in (verified row by row); state.json stays
   as the export older builds read (every 30 min while it changes, and at Stop and the app's close); a state.json another
