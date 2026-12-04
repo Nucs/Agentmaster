@@ -1962,6 +1962,43 @@ lines as before (a session's death still archives within a tick or two; a new cl
   collapsed panel; auto-hide on and the row away); positions from `GetCurrentPoint(nullptr)` or the cursor, the device
   rects cached.
 
+**Done in code 2026-12-04 (the owner's pick "The loop feeds both watches", over "the loop feeds the row, the panel
+watches only when collapsed", "attach each watch only while needed" and "leave it"; NOT BUILT — IDL and `TerminalPage.h`
+members: a PURGE, which item 2 needs anyway):** neither watch has a XAML `PointerMoved` handler on the pointer's path any
+more. The app's main message loop already retrieved every `WM_POINTERUPDATE` (upstream shows a hidden cursor again from
+it); it now hands each one, before `DispatchMessage`, to the window it belongs to:
+
+- `WindowEmperor::_routeLoopPointerMove` — `GetAncestor(msg.hwnd, GA_ROOT)` against each `AppHost`'s window (upstream's
+  `_dispatchSpecialKey` mapping, without its fallback) → `AppHost::OnLoopPointerMove`.
+- The tab row: `NonClientIslandWindow::AutoHideOnLoopPointerMove` → `_AutoHideOnMove`, the rule the XAML path used, now
+  shared by both and asking the device (`IslandWindow::PointerIsTouch`, the mouse's id remembered) and the position
+  (`IslandWindow::IslandDipsFromScreen`) only when needed — a row that is out costs a move nothing.
+- The side panel's card: while the panel is collapsed the page says so (`ContentPointerMovesWanted` +
+  `ContentPointerMovesWantedChanged`, new in `TerminalPage.idl` / `TerminalWindow.idl`), and the AppHost hands each move to
+  `TerminalPage::ContentPointerMoved` in island DIPs; the page subtracts the content area's cached origin and judges it
+  (`_SidePanelStripJudge`, shared with the press path). Its press handler stays XAML but is attached only while collapsed.
+- The XAML move handlers stay as a FALLBACK: attached until the loop's first move for that window reaches them, which
+  removes them (`RemoveHandler` with the boxed object; logged once per window as `[tabrow] the message loop feeds the
+  pointer moves`). A window whose moves never reached the loop would keep today's behavior.
+- Behavior kept, with one difference: the loop sees moves the old ancestor handlers never heard (over a popup above the
+  content, over the floating tab row) — the card's zone is the content's edge, so it changes nothing that matters.
+
+Proven first in a real island under a real mouse (`tools/xaml-pointer-watch-probe`, a disposable Windows desktop on
+worker2, 2026-12-04): the loop retrieved all 2,130 moves, each addressed to `Windows.UI.Input.InputSite.WindowClass`
+under the probe's top-level window; the loop's island DIPs matched XAML's `GetCurrentPoint(nullptr)` 930/930 (worst
+0.02 DIP), and through a cached offset `GetCurrentPoint(element)` 930/930; `RemoveHandler` took the handler off the
+path (with its own box, and even with a new box of the same delegate) and a re-add brought it back. Per move, in that VM:
+312 µs with the terminal's handler and two ancestor watches, 186 µs with the terminal's alone, 179 µs with none — each
+ancestor watch 60–90 µs, the terminal's own plain handler ~7 µs.
+
+Checked without a build: `cl /Zs` of `IslandWindow.cpp`, `NonClientIslandWindow.cpp`, `TerminalPage.AgentSidePanel.cpp`
+and `TerminalWindow.cpp` (0 errors each; planted errors in the new template, the loop lambda, the DIP helper, the loop
+entry and the attach/detach each reported, and nothing else); `WindowEmperor.cpp` and `AppHost.cpp` add only the errors
+of the worktree's old `TerminalApp` projection, which lacks the three new `TerminalWindow` members (they exist once the
+IDL compiles). After the build: hooks.log's `[tabrow] the message loop feeds the pointer moves` once per window; the
+auto-hidden row still comes out at the top and the collapsed card at the edge; a stack recording while the mouse moves
+over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` raise per move and a lower input share.
+
 ### 20g. The frame walk
 
 - 16 ms/s at rest; 80 % in `HWCompTreeNodeWinRT::UpdateTreeChildren` — XAML's walk of the WinRT visuals hosted under its
@@ -1998,7 +2035,7 @@ lines as before (a session's death still archives within a tick or two; a new cl
 |---|---|---|---|---|
 | 1 | The re-theme: brushes after the gate; skip a window whose inputs did not change — **done in code (§20d), not built** | the UI thread, waste removed | every switch and Alt+Tab of the 960-tab window: ~50–100+ ms → ~0 | small |
 | 2 | The periodic lanes: a tab table + the lanes' data work on a worker — **done in code (§20e), not built, PURGE** | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
-| 3 | The pointer watches: one shared handler, attached only when needed, no transform objects | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
+| 3 | The pointer watches: fed by the message loop, no XAML move handler on the pointer's path — **done in code (§20f), not built, PURGE** | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
 | 4 | The Agent Manager page: edit in place / virtualize (§15e), its data gathered on a worker | both | Home: a 1.55-s median freeze → small | large |
 | 5 | The logs: a background writer | a worker | every log line's file work off every caller | small–medium |
 | 6 | The side panel's summary: one overlay, rebound | the UI thread | one overlay build fewer per switch | medium |

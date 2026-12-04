@@ -23,6 +23,14 @@ public:
     winrt::TerminalApp::TerminalWindow Logic();
 
     bool OnDirectKeyEvent(uint32_t vkey, uint8_t scanCode, bool down);
+    // Agentmaster (UI_THREAD.md §20f, item 3: the pointer watches fed by the message loop). One WM_POINTERUPDATE whose
+    // top-level window is this host's, handed over by WindowEmperor's message loop BEFORE it is dispatched: to the
+    // auto-hiding tab row's watch (a window with tabs in the title bar) and, while the page wants moves (its side panel is
+    // collapsed: ContentPointerMovesWanted), to the page's card watch in the island's DIPs. This replaces two XAML
+    // PointerMoved handlers registered with handledEventsToo, each of which cost every move over the terminal a raise.
+    //   msg     - the message as GetMessage returned it.
+    //   returns - nothing. UI thread. Never throws: a failure is logged (Rule #18) and the move is simply not watched.
+    void OnLoopPointerMove(const MSG& msg) noexcept;
     void SetTaskbarProgress(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args);
     safe_void_coroutine HandleSummon(winrt::TerminalApp::SummonWindowBehavior args) const;
     void DispatchCommandline(winrt::TerminalApp::CommandlineArgs args);
@@ -91,6 +99,12 @@ private:
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page asked for a PEEK (a keyboard tab switch, the launcher
     // opened by its keys) — re-read its length and placement and hand them to the NonClientIslandWindow. Both args unused.
     void _TabRowPeekRequested(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args);
+    // Agentmaster (UI_THREAD.md §20f): the page started or stopped wanting this window's pointer moves (its side panel
+    // collapsed or expanded) — re-read ContentPointerMovesWanted into _contentPointerMovesWanted, the flag OnLoopPointerMove
+    // tests at every move (so a move costs no call across the TerminalWindow interface while the page wants none). Both
+    // args are unused. Never throws (a failed read is logged and keeps the last answer).
+    void _ContentPointerMovesWantedChanged(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args);
+    bool _contentPointerMovesWanted{ false }; // the page's last answer; read at every loop move, written only by the handler above
 
     void _IdentifyWindowsRequested(winrt::Windows::Foundation::IInspectable sender,
                                    winrt::Windows::Foundation::IInspectable args);
@@ -170,6 +184,7 @@ private:
         winrt::TerminalApp::TerminalWindow::TaskbarUnreadFrameChanged_revoker TaskbarUnreadFrameChanged; // Agentmaster (taskbar preview frame)
         winrt::TerminalApp::TerminalWindow::TabRowAutoHideChanged_revoker TabRowAutoHideChanged; // Agentmaster (the auto-hiding tab row)
         winrt::TerminalApp::TerminalWindow::TabRowPeekRequested_revoker TabRowPeekRequested; // Agentmaster (the auto-hiding tab row's peek)
+        winrt::TerminalApp::TerminalWindow::ContentPointerMovesWantedChanged_revoker ContentPointerMovesWantedChanged; // Agentmaster (UI_THREAD.md §20f: the loop-fed pointer watch)
         winrt::TerminalApp::TerminalWindow::IdentifyWindowsRequested_revoker IdentifyWindowsRequested;
         winrt::TerminalApp::TerminalWindow::IsQuakeWindowChanged_revoker IsQuakeWindowChanged;
         winrt::TerminalApp::TerminalWindow::SummonWindowRequested_revoker SummonWindowRequested;

@@ -1211,6 +1211,31 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // Agentmaster (UI_THREAD.md §20f, the pointer watches fed by the message loop): whether the page wants this window's
+    // pointer moves — its side panel is collapsed, and the collapsed card is judged at every move. The AppHost re-reads it
+    // on ContentPointerMovesWantedChanged and, while it is true, hands each move to ContentPointerMoved below. Before the
+    // page exists there is no panel: false, and the page raises the event once its panel is laid out.
+    //   returns - the page's answer, or false without a page. Never throws (a member load on the page).
+    bool TerminalWindow::ContentPointerMovesWanted()
+    {
+        return _root ? _root->ContentPointerMovesWanted() : false;
+    }
+
+    // Agentmaster (UI_THREAD.md §20f): one pointer move over this window, from the thread's message loop (before XAML sees
+    // it), relayed by the AppHost while the page wants moves. Dropping it before the page exists loses nothing: a page
+    // that does not exist has no collapsed card to show.
+    //   x, y      - the pointer in the island's DIPs (the XAML root's coordinates).
+    //   inContact - a mouse button is held, or a pen or a finger is down.
+    //   hovers    - the device moves the cursor (a mouse or a pen); false for a finger.
+    //   throws    - nothing: the page's handler is noexcept.
+    void TerminalWindow::ContentPointerMoved(float x, float y, bool inContact, bool hovers)
+    {
+        if (_root)
+        {
+            _root->ContentPointerMoved(x, y, inContact, hovers);
+        }
+    }
+
     winrt::Windows::UI::Xaml::Media::Brush TerminalWindow::TitlebarBrush()
     {
         return _root ? _root->TitlebarBrush() : nullptr;

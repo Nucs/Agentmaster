@@ -1281,6 +1281,14 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
             IslandWindow::ShowCursorMaybe(msg.message);
         }
 
+        // Agentmaster (UI_THREAD.md §20f): the pointer watches fed by the message loop — every move over a window reaches its
+        // AppHost here, before XAML dispatches it (the same message the cursor show above relies on), so no watch of ours
+        // needs a XAML PointerMoved handler on the pointer's path. noexcept.
+        if (msg.message == WM_POINTERUPDATE)
+        {
+            _routeLoopPointerMove(msg);
+        }
+
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -1360,6 +1368,31 @@ void WindowEmperor::_dispatchSpecialKey(const MSG& msg) const
     const auto scanCode = gsl::narrow_cast<uint8_t>(msg.lParam >> 16);
     const bool keyDown = (msg.message & 1) == 0;
     window->OnDirectKeyEvent(vkey, scanCode, keyDown);
+}
+
+// Agentmaster (UI_THREAD.md §20f): see WindowEmperor.h. _dispatchSpecialKey's mapping (each CoreInput window is a child of
+// its IslandWindow), without its fallback: a key must reach SOME window, a move over a window that is not ours (a windowed
+// popup is a top-level window of its own) is watched by nobody, as XAML's own handlers never heard it either.
+void WindowEmperor::_routeLoopPointerMove(const MSG& msg) const noexcept
+{
+    const auto root = GetAncestor(msg.hwnd, GA_ROOT);
+    if (!root)
+    {
+        return;
+    }
+    for (const auto& h : _windows)
+    {
+        if (!h)
+        {
+            continue;
+        }
+        const auto w = h->GetWindow();
+        if (w && w->GetHandle() == root)
+        {
+            h->OnLoopPointerMove(msg); // noexcept; it neither creates nor closes a window, so _windows stays as it is
+            return;
+        }
+    }
 }
 
 void WindowEmperor::_dispatchCommandline(winrt::TerminalApp::CommandlineArgs args, std::wstring_view handoffReply)

@@ -11,6 +11,7 @@
 #include "VirtualDesktopUtils.h"
 #include "WindowEmperor.h"
 #include "../types/inc/utils.hpp"
+#include "../TerminalApp/AgentMaster/StartupTiming.h" // Agentmaster: Startup::Note, the EXE-safe hooks.log writer (the loop-fed pointer watch's catches)
 
 using namespace winrt::Windows::UI;
 using namespace winrt::Windows::UI::Composition;
@@ -21,6 +22,37 @@ using namespace winrt::Microsoft::Terminal;
 using namespace winrt::Microsoft::Terminal::Settings::Model;
 using namespace ::Microsoft::Console;
 using namespace std::chrono_literals;
+
+namespace
+{
+    // Agentmaster (UI_THREAD.md §20f, the loop-fed pointer watch): report the exception being handled — wil's trace plus
+    // one "[pointer-loop] <context> threw (0x...)" line in hooks.log (Rule #18: a catch may recover silently for the user,
+    // never for us). Its callers run for pointer moves, so the lines are throttled: the first three, then every 1000th (a
+    // failure that repeats at every move must not flood the log). Call it ONLY from inside a catch block: it classifies the
+    // current exception (LOG_CAUGHT_EXCEPTION rethrows it internally). UI thread. Never throws.
+    //   context - what was being done, for the line.
+    void LogPointerLoopCaught(const std::wstring_view context) noexcept
+    {
+        const HRESULT caught = LOG_CAUGHT_EXCEPTION(); // wil's own trace, and the classified HRESULT for the line below
+        static uint32_t failures = 0; // UI thread only (every window shares it)
+        ++failures;
+        if (failures > 3 && failures % 1000 != 0)
+        {
+            return;
+        }
+        try
+        {
+            wchar_t code[16]{};
+            ::swprintf(code, 16, L"0x%08X", static_cast<unsigned>(caught));
+            ::Agentmaster::Startup::Note(std::wstring{ L"[pointer-loop] " } + std::wstring{ context } + L" threw (" + code + L"), failure #" + std::to_wstring(failures));
+        }
+        catch (...)
+        {
+            // ⚠ DELIBERATELY BARE (Rule #18's logging-path exemption): only bad_alloc can land here, while building the log
+            // line itself, and the logger needs the same allocation. Degradation: no hooks.log line for this failure.
+        }
+    }
+}
 
 // This magic flag is "documented" at https://msdn.microsoft.com/en-us/library/windows/desktop/ms646301(v=vs.85).aspx
 // "If the high-order bit is 1, the key is down; otherwise, it is up."
@@ -166,6 +198,59 @@ void AppHost::_TabRowPeekRequested(const winrt::Windows::Foundation::IInspectabl
     if (_useNonClientArea && _windowLogic && _window)
     {
         static_cast<NonClientIslandWindow*>(_window.get())->PeekTitlebar(_windowLogic.TabRowPeekMs(), _windowLogic.TabRowPeekInstant());
+    }
+}
+
+// Agentmaster (UI_THREAD.md §20f): see AppHost.h. UI thread (the page raises it from its layout apply).
+void AppHost::_ContentPointerMovesWantedChanged(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                                                const winrt::Windows::Foundation::IInspectable& /*args*/)
+{
+    try
+    {
+        _contentPointerMovesWanted = _windowLogic && _windowLogic.ContentPointerMovesWanted();
+    }
+    catch (...)
+    {
+        // The last answer stays (a page being torn down). Rule #18: logged.
+        LogPointerLoopCaught(L"reading the page's ContentPointerMovesWanted");
+    }
+}
+
+// Agentmaster (UI_THREAD.md §20f): see AppHost.h. Runs for EVERY pointer move over this window, inside the message loop:
+// the tab row's half is one call into its own window (which returns at once while auto-hide is off or the row is out), and
+// the page's half costs nothing while the page wants no moves (a cached bool).
+void AppHost::OnLoopPointerMove(const MSG& msg) noexcept
+{
+    if (!_window)
+    {
+        return;
+    }
+    if (_useNonClientArea)
+    {
+        static_cast<NonClientIslandWindow*>(_window.get())->AutoHideOnLoopPointerMove(msg); // noexcept
+    }
+    if (!_contentPointerMovesWanted || !_windowLogic)
+    {
+        return;
+    }
+    float x = 0.0f;
+    float y = 0.0f;
+    if (!_window->IslandDipsFromScreen({ GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam) }, x, y))
+    {
+        return; // no island (yet, or any more): nothing for the card to judge
+    }
+    try
+    {
+        _windowLogic.ContentPointerMoved(x,
+                                         y,
+                                         IS_POINTER_INCONTACT_WPARAM(msg.wParam) != 0,
+                                         !IslandWindow::PointerIsTouch(GET_POINTERID_WPARAM(msg.wParam)));
+    }
+    catch (...)
+    {
+        // The page's own handler is noexcept, so only the call across the TerminalWindow interface can land here (a page
+        // being torn down). Rule #18: logged, throttled (this runs per move).
+        LogPointerLoopCaught(L"handing a move to the page");
     }
 }
 
@@ -333,6 +418,11 @@ void AppHost::Initialize()
     _revokers.TabRowAutoHideChanged = _windowLogic.TabRowAutoHideChanged(winrt::auto_revoke, { this, &AppHost::_TabRowAutoHideChanged });
     _revokers.TabRowPeekRequested = _windowLogic.TabRowPeekRequested(winrt::auto_revoke, { this, &AppHost::_TabRowPeekRequested });
     _TabRowAutoHideChanged(nullptr, nullptr);
+    // Agentmaster (UI_THREAD.md §20f): the page says when it wants this window's pointer moves (its side panel collapsed);
+    // the message loop hands them over (OnLoopPointerMove). Subscribed after Create like the two above; the explicit read
+    // covers a page that decided earlier.
+    _revokers.ContentPointerMovesWantedChanged = _windowLogic.ContentPointerMovesWantedChanged(winrt::auto_revoke, { this, &AppHost::_ContentPointerMovesWantedChanged });
+    _ContentPointerMovesWantedChanged(nullptr, nullptr);
     _revokers.IdentifyWindowsRequested = _windowLogic.IdentifyWindowsRequested(winrt::auto_revoke, { this, &AppHost::_IdentifyWindowsRequested });
     _revokers.WindowSizeChanged = _windowLogic.WindowSizeChanged(winrt::auto_revoke, { this, &AppHost::_WindowSizeChanged });
 

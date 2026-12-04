@@ -2836,11 +2836,24 @@ mocks of the window, each following the mouse):
   | The watch finds the cursor away (below) | hides, or arms a strip that had stepped aside. It never shows the strip |
   | Just collapsed | shows for 1.5 s wherever the pointer is (`kSidePanelStripCollapseLingerMs`), so the user sees where the panel went; a press anywhere but the chevron ends that at once |
 
-- **Where the pointer is** (`_SidePanelStripOnPointer`): `ContentArea` gets a `PointerMoved` and a `PointerPressed`
-  handler through `AddHandler(…, handledEventsToo)` — the terminal marks its moves and presses Handled. Pointer events
-  are routed, so every move over the terminal, the Agent Manager page or the strip itself bubbles there; an element laid
-  over the terminal to catch the pointer would take its input. The handler's first test is "the panel is collapsed":
-  an expanded panel pays one flag read per event.
+- **Where the pointer is** — from the **message loop** for moves, from XAML for presses (UI_THREAD.md §20f, the owner's
+  pick "The loop feeds both watches", 2026-12-04). A handler on an ancestor with `handledEventsToo` costs EVERY pointer
+  move over the terminal a XAML raise (60–90 µs each in a VM, `tools/xaml-pointer-watch-probe`), so the card's two
+  `ContentArea` handlers (`_sidePanelStripMoveHandler` / `_sidePanelStripPressHandler`, boxed once at the build; the
+  terminal marks its moves and presses Handled, hence `handledEventsToo`) are attached ONLY while the panel is collapsed
+  (`_SidePanelUpdatePointerWatch`, from every `_SidePanelApplyLayout`):
+  - **Moves:** while collapsed the page answers `ContentPointerMovesWanted` true (raising
+    `ContentPointerMovesWantedChanged`), and the window host's message loop hands it every `WM_POINTERUPDATE` of the
+    window before XAML dispatches it (`WindowEmperor::_routeLoopPointerMove` → `AppHost::OnLoopPointerMove` →
+    `TerminalWindow` → `TerminalPage::ContentPointerMoved`, in the island's DIPs). The page subtracts the area's cached
+    origin in the island (`_sidePanelAreaOriginX/Y`: re-read at every layout apply while collapsed, corrected at every
+    press from the event's two points) and judges only a move inside the area, as the old handler heard only those.
+    The XAML move handler is the fallback: attached at a collapse only until the loop's first move reaches the page,
+    which removes it for the window's life (`_sidePanelLoopFeedsMoves`).
+  - **Presses:** the XAML press handler, while collapsed (it needs the event's own source: a press on the card's button).
+  - One judge for both (`_SidePanelStripJudge`: the day of use first, then "near" under the window's reach, the rule).
+  ⚠ A move over a popup above the area, or over the floating tab row, now counts (the loop sees every move of the
+  window; the old handler heard only those that bubbled to `ContentArea`): harmless, the card's zone is the area's edge.
 - **The watch** (`_SidePanelStripWatchTick`, a 200 ms `DispatcherTimer`): a pointer that leaves the window sends the
   content area no further event, so while the strip shows — or waits for the pointer to leave — the watch reads the mouse
   cursor (`_SidePanelStripCursorNear`: screen px → the window's client px → island DIPs → `ContentArea`-local,
@@ -4076,7 +4089,8 @@ below).
   fills it), `tests/tests_sidepanel.cpp` (`TestSidePanelFilters`).
   The self-hiding collapsed strip (§2m): `AgentMaster/SidePanelStripReveal.h` (near, and the strip's next state for one
   pointer event — pure; new), `TerminalPage.AgentSidePanel.cpp` (`_sidePanelStripHost` built in `_InitAgentSidePanel` with
-  its band and fade, the two `ContentArea` pointer handlers, the collapsed column at 0 and the host's side in
+  its band and fade, the two `ContentArea` pointer handlers (attached while collapsed, the move one until the message
+  loop feeds the window: `_SidePanelUpdatePointerWatch`, `ContentPointerMoved`, UI_THREAD.md §20f), the collapsed column at 0 and the host's side in
   `_SidePanelApplyLayout`, the linger in `_SidePanelToggleCollapsed`, `_SidePanelStripOnPointer`, `_SidePanelStripApply`,
   `_SidePanelStripWatchTick`, `_SidePanelStripCursorNear`, `_SidePanelStripShowAfterCollapse`, `_SidePanelStripLingering`,
   the collapse item's tip, `kSidePanelStripFade` / `kSidePanelStripWatchInterval` / `kSidePanelStripHiddenStatus`),

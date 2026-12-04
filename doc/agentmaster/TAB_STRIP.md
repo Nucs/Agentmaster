@@ -215,8 +215,12 @@ noRevealRightDip)`, `PeekTitlebar(ms, instant)`; the two ends: *Never from above
 
 - **When it looks:** every 100 ms (`kTabRowWatchMs`, a `WM_TIMER`) while the row is out and not held — the pointer can
   leave through the drag bar window (an HWND) without any XAML event — and exactly at the end of a rest, a hide delay or a
-  peek. A hidden row with nothing pending runs no timer; events start its looks: a pointer move near the top
-  (handledEventsToo on the island's root grid; every other move costs one coordinate read), a move over the frame border
+  peek. A hidden row with nothing pending runs no timer; events start its looks: a pointer move near the top (fed by
+  the message loop, UI_THREAD.md §20f: `WindowEmperor::_routeLoopPointerMove` → `AppHost::OnLoopPointerMove` →
+  `NonClientIslandWindow::AutoHideOnLoopPointerMove`, before XAML dispatches the move — no XAML handler on the pointer's
+  path; the `handledEventsToo` handler on the island's root grid is only the fallback until the loop's first move, which
+  removes it and logs `[tabrow] the message loop feeds the pointer moves`; a row that is out costs a move nothing, every
+  other move one coordinate read), a move over the frame border
   row (`WM_NCMOUSEMOVE` / `WM_MOUSEMOVE` on the window itself), a press, a size / maximize / DPI / mode change, the
   title bar getting focus, the page's calls.
 - **What it reads:** `GetCursorPos` + `WindowFromPoint` (another window covering ours never counts; a windowed popup

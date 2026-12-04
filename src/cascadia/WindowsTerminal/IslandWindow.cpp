@@ -179,6 +179,53 @@ void IslandWindow::ShowCursorMaybe(const UINT message) noexcept
     }
 }
 
+// Agentmaster (UI_THREAD.md §20f): see IslandWindow.h. The remembered id is the cost saver: every mouse move over a window
+// whose watches run reaches here, and only the first one of a mouse asks the kernel.
+bool IslandWindow::PointerIsTouch(const UINT32 pointerId) noexcept
+{
+    // The mouse's pointer id once known (0 = not yet). An atomic only for the language's sake: all windows share one UI
+    // thread, and a stale read costs one more GetPointerType at most.
+    static std::atomic<UINT32> mouseId{ 0 };
+    if (pointerId != 0 && pointerId == mouseId.load(std::memory_order_relaxed))
+    {
+        return false;
+    }
+    POINTER_INPUT_TYPE type{};
+    if (!GetPointerType(pointerId, &type))
+    {
+        return false; // an id the system no longer knows: "not a finger", the hovering default
+    }
+    if (type == PT_MOUSE)
+    {
+        mouseId.store(pointerId, std::memory_order_relaxed);
+    }
+    return type == PT_TOUCH;
+}
+
+// Agentmaster (UI_THREAD.md §20f): see IslandWindow.h. The island's HWND is the island's own client area, so its client
+// pixels over the island's DPI scale are exactly the XAML root's DIPs (no title bar or frame offset to subtract).
+bool IslandWindow::IslandDipsFromScreen(const POINT screen, float& x, float& y) const noexcept
+{
+    if (!_interopWindowHandle)
+    {
+        return false;
+    }
+    POINT client = screen;
+    if (!ScreenToClient(_interopWindowHandle, &client))
+    {
+        return false;
+    }
+    const auto dpi = GetDpiForWindow(_interopWindowHandle);
+    if (dpi == 0)
+    {
+        return false; // the HWND is gone: never divide by an unknown scale
+    }
+    const float scale = static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+    x = static_cast<float>(client.x) / scale;
+    y = static_cast<float>(client.y) / scale;
+    return true;
+}
+
 IslandWindow::IslandWindow() noexcept :
     _interopWindowHandle{ nullptr },
     _rootGrid{ nullptr },

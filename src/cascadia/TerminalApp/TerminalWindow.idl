@@ -121,6 +121,13 @@ namespace TerminalApp
         // TitlebarAwayChanged here — true when the auto-hiding row leaves, false once it is fully back — and the page keeps
         // the tabs' tag ribbons (popups that cannot follow the row's slide) closed meanwhile.
         void TabRowAwayChanged(Boolean away);
+        // Agentmaster (UI_THREAD.md section 20f, the pointer watches fed by the message loop): forwarded from TerminalPage —
+        // whether the page wants this window's pointer moves (its side panel is collapsed), re-read by the AppHost on
+        // ContentPointerMovesWantedChanged; and one move, handed over by the AppHost from the thread's message loop while
+        // the page wants them: x / y in the island's DIPs, in contact (a button held, a pen or a finger down), hovers (a
+        // mouse or a pen, not a finger).
+        Boolean ContentPointerMovesWanted { get; };
+        void ContentPointerMoved(Single x, Single y, Boolean inContact, Boolean hovers);
         Windows.UI.Xaml.Media.Brush TitlebarBrush { get; };
         Windows.UI.Xaml.Media.Brush FrameBrush { get; };
         void WindowActivated(Boolean activated);
@@ -156,6 +163,7 @@ namespace TerminalApp
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadFrameChanged; // Agentmaster: re-read TaskbarUnreadFrameArgb
         event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold + TabRowNoRevealLeftDip + TabRowNoRevealRightDip
         event Windows.Foundation.TypedEventHandler<Object, Object> TabRowPeekRequested; // Agentmaster: re-read TabRowPeekMs + TabRowPeekInstant
+        event Windows.Foundation.TypedEventHandler<Object, Object> ContentPointerMovesWantedChanged; // Agentmaster: re-read ContentPointerMovesWanted
         event Windows.Foundation.TypedEventHandler<Object, Object> IdentifyWindowsRequested;
         event Windows.Foundation.TypedEventHandler<Object, Object> IsQuakeWindowChanged;
         event Windows.Foundation.TypedEventHandler<Object, Object> SummonWindowRequested;

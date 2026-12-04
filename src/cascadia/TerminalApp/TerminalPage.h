@@ -498,6 +498,24 @@ namespace winrt::TerminalApp::implementation
         double TabRowNoRevealLeftDip() const noexcept; // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): how many DIPs from the window's LEFT edge the top edge must not bring the auto-hidden row out — the open side panel docked left (its column + splitter); 0 = none. Cached by _ApplyTabRowAutoHide (from _TabRowNoRevealEnds); re-read on every TabRowAutoHideChanged
         double TabRowNoRevealRightDip() const noexcept; // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the same from the window's RIGHT edge — the open side panel docked right; 0 = none
         void TabRowAwayChanged(bool away) noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's auto-hiding row left (true) or is fully back (false), relayed by TerminalWindow — every tab header keeps its tag ribbons closed while away (TabHeaderControl::SetTagRibbonsAway: popups cannot follow the row's slide)
+        // Agentmaster (UI_THREAD.md §20f, item 3: the pointer watches fed by the message loop). Whether this window wants its
+        // pointer moves: true exactly while its side panel is collapsed (the collapsed card is judged at every move,
+        // SIDE_PANEL.md §2m). Kept by _SidePanelUpdatePointerWatch; re-read by the AppHost on every
+        // ContentPointerMovesWantedChanged. While it is true, the AppHost hands each move to ContentPointerMoved from the
+        // thread's message loop, and no XAML PointerMoved handler of the panel stays on the pointer's path.
+        //   returns - the cached answer. Never throws.
+        bool ContentPointerMovesWanted() const noexcept;
+        // One pointer move over this window, from the thread's message loop BEFORE XAML dispatches it (so a XAML handler
+        // removed here never sees this move). Its first call also proves the loop feeds this window: the panel's XAML move
+        // handler — attached until then as the fallback — goes for good. A move over the content area is judged by the
+        // card's rule like the old handler's (the area's place in the island is a cached offset, _sidePanelAreaOriginX/Y);
+        // a move elsewhere (above the area) is ignored, as the old handler never heard it.
+        //   x, y      - the pointer in the island's DIPs (the XAML root's coordinates: the host's ScreenToClient on the
+        //               island's HWND, divided by its DPI scale — the point XAML gives GetCurrentPoint(nullptr)).
+        //   inContact - a mouse button is held, or a pen or a finger is down.
+        //   hovers    - the device moves the cursor (a mouse or a pen); false for a finger.
+        //   throws    - nothing: a failed read is logged (Rule #18) and the card stays as it was.
+        void ContentPointerMoved(float x, float y, bool inContact, bool hovers) noexcept;
 
         void ShowKeyboardServiceWarning() const;
         winrt::hstring KeyboardServiceDisabledText();
@@ -554,6 +572,7 @@ namespace winrt::TerminalApp::implementation
         til::typed_event<IInspectable, IInspectable> TaskbarUnreadFrameChanged; // Agentmaster (taskbar preview frame): raised only when TaskbarUnreadFrameArgb() changes
         til::typed_event<IInspectable, IInspectable> TabRowAutoHideChanged; // Agentmaster (the auto-hiding tab row): raised only when TabRowAutoHide(), TabRowAutoHideHold() or a no-reveal end (TabRowNoRevealLeftDip / TabRowNoRevealRightDip, by half a DIP or more) changes
         til::typed_event<IInspectable, IInspectable> TabRowPeekRequested; // Agentmaster (the auto-hiding tab row): raised for every peek while TabRowAutoHide() is on
+        til::typed_event<IInspectable, IInspectable> ContentPointerMovesWantedChanged; // Agentmaster (UI_THREAD.md §20f): raised only when ContentPointerMovesWanted() flips (the side panel collapsed or expanded, built or not)
         til::typed_event<IInspectable, IInspectable> Initialized;
         til::typed_event<IInspectable, IInspectable> IdentifyWindowsRequested;
         til::typed_event<IInspectable, winrt::TerminalApp::RenameWindowRequestedArgs> RenameWindowRequested;
@@ -1025,6 +1044,31 @@ namespace winrt::TerminalApp::implementation
         // leaves the window (the card's edge is usually the window's edge) sends the content area no further event.
         // Created at its first start; stopped in ~TerminalPage (UI-affine: guarded).
         winrt::Windows::UI::Xaml::DispatcherTimer _sidePanelStripWatch{ nullptr };
+        // --- The card's POINTER WATCH, fed by the message loop (UI_THREAD.md §20f, item 3; the owner's pick "The loop
+        // feeds both watches") ---
+        // Every XAML handler registered on an ancestor with handledEventsToo costs every pointer move over the terminal a
+        // raise (60-90 µs each in a VM, tools/xaml-pointer-watch-probe). The card's two handlers on ContentArea are
+        // therefore attached only while the panel is collapsed (_SidePanelUpdatePointerWatch), and the MOVE handler only
+        // until the window host's message loop delivers this window's moves (ContentPointerMoved): from then on the loop
+        // feeds the card's rule and no move raises a handler of the panel. The PRESS handler stays (a click, not a move: it
+        // also needs the event's own source, the card's button). Both are boxed ONCE at the build, so RemoveHandler finds them.
+        winrt::Windows::Foundation::IInspectable _sidePanelStripMoveHandler{ nullptr }; // the boxed PointerMoved handler (handledEventsToo)
+        winrt::Windows::Foundation::IInspectable _sidePanelStripPressHandler{ nullptr }; // the boxed PointerPressed handler (handledEventsToo)
+        bool _sidePanelStripMoveAttached{ false }; // _sidePanelStripMoveHandler is on ContentArea now
+        bool _sidePanelStripPressAttached{ false }; // _sidePanelStripPressHandler is on ContentArea now
+        // The message loop has delivered a move of this window (ContentPointerMoved ran once): the XAML move handler is never
+        // attached again in this window's life. A window whose moves never reach the loop keeps that handler (the fallback).
+        bool _sidePanelLoopFeedsMoves{ false };
+        // What ContentPointerMovesWanted() answers — the panel is built and collapsed; ContentPointerMovesWantedChanged is
+        // raised when it flips (_SidePanelUpdatePointerWatch is its only writer).
+        bool _sidePanelLoopMovesWanted{ false };
+        // ContentArea's top-left in the island's DIPs, so a loop move (island DIPs) becomes area-local by one subtraction —
+        // no transform object per move. Read by _SidePanelRefreshAreaOrigin at every layout apply while collapsed (a size
+        // change of the area, which every move of its top comes with: the tab row docking above it or floating over it, full
+        // screen, focus mode), and corrected at every press over the area while collapsed (the event's two points). ⚠ A move
+        // of the area that changes neither its size nor goes through a press would read a stale origin until the next one.
+        float _sidePanelAreaOriginX{ 0.0f };
+        float _sidePanelAreaOriginY{ 0.0f };
         // --- The collapsed card's REACH (SIDE_PANEL.md §2t; the rule is AgentMaster/SidePanelCardReach.h) ---
         // This window's count (the user's pick "Each window its own", 2026-11-27): how many distinct local days it was used
         // with its panel collapsed since the last day its panel was open, and the local day the count last moved (days since
@@ -4738,7 +4782,35 @@ namespace winrt::TerminalApp::implementation
         //   press   - true for PointerPressed, false for PointerMoved.
         //   returns - nothing; a no-op before the panel is built and while it is expanded.
         //   throws  - nothing: a failed read is logged (Rule #18) and leaves the card as it was.
+        // Since UI_THREAD.md §20f its handlers sit on ContentArea only while the panel is collapsed, and the move handler only
+        // until the message loop feeds this window (ContentPointerMoved); a press also re-reads the area's origin in the
+        // island (_sidePanelAreaOriginX/Y) from the event's two points. The judging itself is _SidePanelStripJudge.
         void _SidePanelStripOnPointer(const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e, bool press) noexcept;
+        // The card's rule for one pointer event, wherever it came from (a XAML handler or the message loop): count the day of
+        // use (_SidePanelCardNoteDayOfUse) BEFORE "near" is judged, judge "near" under this window's reach, run
+        // ::Agentmaster::NextSidePanelStripReveal and apply its answer (_SidePanelStripApply).
+        //   press     - a press (true) or a move (false).
+        //   x, y      - the pointer relative to ContentArea's top-left, DIPs.
+        //   inContact - a mouse button is held, or a pen or a finger is down.
+        //   hovers    - the device moves the cursor (a mouse or a pen); false for a finger.
+        //   onButton  - the press landed on the card's own button (only a press asks; false for a move).
+        //   returns   - nothing; the callers have checked the panel is built and collapsed.
+        //   throws    - nothing: a failed read is logged (Rule #18) and leaves the card as it was.
+        void _SidePanelStripJudge(bool press, double x, double y, bool inContact, bool hovers, bool onButton) noexcept;
+        // Bring the card's pointer watch in line with the panel's state, from every layout apply (every collapse, expand,
+        // dock flip and area size change passes through it): attach the PRESS handler while collapsed, the MOVE handler while
+        // collapsed and the loop has not fed this window yet, remove each otherwise; refresh the area's cached origin while
+        // collapsed; and raise ContentPointerMovesWantedChanged when "wanted" (built and collapsed) flips, so the AppHost
+        // starts or stops handing moves to ContentPointerMoved. Change-gated: an apply that changes nothing touches nothing.
+        //   returns - nothing.
+        //   throws  - nothing: a failed AddHandler / RemoveHandler is logged and retried at the next apply (the attached
+        //             flags change only after a call succeeded).
+        void _SidePanelUpdatePointerWatch() noexcept;
+        // Re-read ContentArea's top-left in the island's DIPs (TransformToVisual(nullptr)) into _sidePanelAreaOriginX/Y: the
+        // offset a loop move subtracts. One transform object per call, from the layout apply only — never per move.
+        //   returns - nothing; the cached origin is kept when the area cannot be read (out of the live tree).
+        //   throws  - nothing (logged).
+        void _SidePanelRefreshAreaOrigin() noexcept;
         // Make the card's state `shown` / `dismissed`: its opacity and hit-testing, its item status ("hidden" while
         // hidden), the linger's end when it hides, and the watch (running exactly while shown or dismissed, after a mouse or
         // pen — never after a finger, whose taps the watch cannot judge). Writes XAML only when `shown` changed; a card about

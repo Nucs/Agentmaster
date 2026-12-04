@@ -96,6 +96,16 @@ namespace TerminalApp
         // (its column and splitter, at the edge it is docked to); 0 = none. Re-read by the AppHost on TabRowAutoHideChanged.
         Double TabRowNoRevealLeftDip { get; };
         Double TabRowNoRevealRightDip { get; };
+        // Agentmaster (UI_THREAD.md section 20f, the pointer watches fed by the message loop): whether THIS window wants its
+        // pointer moves — its side panel is collapsed, and the collapsed card shows or hides itself at every move
+        // (SIDE_PANEL.md section 2m). Re-read by the AppHost on ContentPointerMovesWantedChanged; while it is true, the AppHost
+        // hands every pointer move over this window to ContentPointerMoved, straight from the thread's message loop, so no
+        // XAML PointerMoved handler of the side panel sits on the pointer's path.
+        Boolean ContentPointerMovesWanted { get; };
+        // One pointer move over this window, from the message loop (before XAML sees it): x / y in the island's DIPs (the
+        // XAML root's coordinates), whether the pointer is in contact (a mouse button held; a pen or a finger down) and
+        // whether its device hovers (a mouse or a pen; false for a finger).
+        void ContentPointerMoved(Single x, Single y, Boolean inContact, Boolean hovers);
 
         Windows.UI.Xaml.Media.Brush TitlebarBrush { get; };
         void WindowActivated(Boolean activated);
@@ -113,6 +123,7 @@ namespace TerminalApp
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadFrameChanged; // Agentmaster: re-read TaskbarUnreadFrameArgb
         event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold + TabRowNoRevealLeftDip + TabRowNoRevealRightDip
         event Windows.Foundation.TypedEventHandler<Object, Object> TabRowPeekRequested; // Agentmaster: re-read TabRowPeekMs + TabRowPeekInstant
+        event Windows.Foundation.TypedEventHandler<Object, Object> ContentPointerMovesWantedChanged; // Agentmaster: re-read ContentPointerMovesWanted
         event Windows.Foundation.TypedEventHandler<Object, Object> IdentifyWindowsRequested;
         event Windows.Foundation.TypedEventHandler<Object, RenameWindowRequestedArgs> RenameWindowRequested;
         event Windows.Foundation.TypedEventHandler<Object, Object> SummonWindowRequested;

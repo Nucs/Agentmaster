@@ -18,6 +18,23 @@ public:
     static void HideCursor() noexcept;
     static void ShowCursorMaybe(const UINT message) noexcept;
 
+    // Agentmaster (UI_THREAD.md §20f, item 3: the pointer watches fed by the message loop). Is this pointer a FINGER (a
+    // touch contact)? A mouse, a pen and a touchpad are not: they hover, which is what the watches ask. The mouse's pointer
+    // id is remembered after its first answer (a mouse keeps its id while it is attached, and no other device takes it),
+    // so a mouse move asks the system nothing; any other id is asked each time (GetPointerType, a kernel call — touch and
+    // pen moves are rare here). An id the system no longer knows reads "not a finger": the XAML handlers' default too.
+    //   pointerId - GET_POINTERID_WPARAM of a WM_POINTER* message.
+    //   returns   - true only for a touch contact. Never throws. UI thread (every window shares it).
+    [[nodiscard]] static bool PointerIsTouch(const UINT32 pointerId) noexcept;
+    // Agentmaster (UI_THREAD.md §20f): a screen point (a WM_POINTER* message's lParam, physical pixels) in this window's
+    // XAML island's DIPs — the coordinates of the island's root, which XAML hands GetCurrentPoint(nullptr): ScreenToClient
+    // on the island's own HWND, divided by its DPI scale. tools/xaml-pointer-watch-probe matched it against XAML's own point
+    // 930 times out of 930 (worst 0.02 DIP).
+    //   screen  - the point, screen pixels.
+    //   x, y    - receive the point in island DIPs; untouched on failure.
+    //   returns - false before the island exists or when the conversion fails (a window being torn down). Never throws.
+    [[nodiscard]] bool IslandDipsFromScreen(const POINT screen, float& x, float& y) const noexcept;
+
     IslandWindow() noexcept;
     ~IslandWindow();
 

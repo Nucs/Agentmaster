@@ -2012,6 +2012,9 @@ void NonClientIslandWindow::_AutoHideShutdown() noexcept
         _autoHideLink->window = nullptr;
         _autoHideLink.reset();
     }
+    // The old root grid's move handler (if it still had one) stays registered on that grid, which goes away with it; the
+    // link cut above makes it do nothing. _autoHideLoopFeedsMoves is kept: the loop still feeds this window.
+    _autoHideMoveHandler = nullptr;
     _autoHideEnabled = false;
     _autoHideHold = false;
     _autoHide = ::Agentmaster::TabRowAutoHideState{};
@@ -2034,14 +2037,23 @@ void NonClientIslandWindow::_AutoHideAttachInput()
     }
     auto link = std::make_shared<AutoHideLink>();
     link->window = this;
-    _rootGrid.AddHandler(UIElement::PointerMovedEvent(),
-                         winrt::box_value(XamlInput::PointerEventHandler{ [link](const winrt::Windows::Foundation::IInspectable&, const XamlInput::PointerRoutedEventArgs& e) {
-                             if (const auto self = link->window; self && self->_autoHideEnabled)
-                             {
-                                 self->_AutoHideOnPointerMoved(e);
-                             }
-                         } }),
-                         true);
+    // UI_THREAD.md §20f: the MOVE handler is only the fallback. Every handler on _rootGrid with handledEventsToo costs every
+    // pointer move over the terminal a raise, so the message loop feeds the move watch instead (AutoHideOnLoopPointerMove),
+    // and its first move removes this handler. Attached only while the loop has not fed this window yet (a re-Initialize
+    // after that attaches none), and boxed into a member so RemoveHandler can find it. It also stands aside once the loop
+    // feeds the window, in case its removal failed: a move is never judged twice.
+    _autoHideMoveHandler = nullptr;
+    if (!_autoHideLoopFeedsMoves)
+    {
+        auto moveHandler = winrt::box_value(XamlInput::PointerEventHandler{ [link](const winrt::Windows::Foundation::IInspectable&, const XamlInput::PointerRoutedEventArgs& e) {
+            if (const auto self = link->window; self && self->_autoHideEnabled && !self->_autoHideLoopFeedsMoves)
+            {
+                self->_AutoHideOnPointerMoved(e);
+            }
+        } });
+        _rootGrid.AddHandler(UIElement::PointerMovedEvent(), moveHandler, true);
+        _autoHideMoveHandler = std::move(moveHandler);
+    }
     _rootGrid.AddHandler(UIElement::PointerPressedEvent(),
                          winrt::box_value(XamlInput::PointerEventHandler{ [link](const winrt::Windows::Foundation::IInspectable&, const XamlInput::PointerRoutedEventArgs& e) {
                              if (const auto self = link->window; self && self->_autoHideEnabled)
@@ -2076,46 +2088,118 @@ void NonClientIslandWindow::_AutoHideAttachInput()
 // while it is away, only the revealing part of the top matters: a move near it starts a rest, a move away from it — down, or
 // sideways into a no-reveal end (the open side panel's column) — cancels a rest or lifts a dismissal, and every other move
 // costs one coordinate read (a move along the top of the open side panel too). A mouse or pen move also hands a
-// finger-shown row back to the cursor's rule. Never throws (contained and logged).
+// finger-shown row back to the cursor's rule. The rule both move paths share (UI_THREAD.md §20f): the XAML fallback below
+// and the message loop's AutoHideOnLoopPointerMove; each asks for the device and the position only when the rule needs it.
+// Throws what the reads throw (the callers contain and log it).
+//   isFinger - () -> bool: the move's device is a finger.
+//   pointAt  - () -> std::optional<Point>: the move in island DIPs (_rootGrid's coordinates); nullopt ignores the move.
+template <typename IsFinger, typename PointAt>
+void NonClientIslandWindow::_AutoHideOnMove(const IsFinger& isFinger, const PointAt& pointAt)
+{
+    if (_autoHide.shown && !_autoHide.touchShown)
+    {
+        return; // out, and no finger brought it: the watch decides, whatever the device (nothing is asked)
+    }
+    const bool finger = isFinger();
+    if (!finger && _autoHide.touchShown)
+    {
+        _autoHide = ::Agentmaster::TabRowAutoHideMouseMoved(_autoHide);
+    }
+    if (_autoHide.shown || finger)
+    {
+        return; // out: the watch decides; a finger's move is a drag (its taps count, in the press handler)
+    }
+    // DIPs from the island's top. A little more than the edge band: the band itself is checked in screen pixels by the
+    // look, this only decides whether a look is worth taking. Over a no-reveal end the look would find no edge, so a move
+    // there is "not near" — tested kTabRowNoRevealSlackDip inside the end (the island's width read only for a move that
+    // is near the top), so this DIP test never skips a look the look's pixel rule would reveal on. A rest running when the
+    // pointer slides into an end is therefore looked at, and cancelled, at once.
+    const auto position = pointAt();
+    if (!position)
+    {
+        return; // the position cannot be read (a window being torn down): no look on a guess
+    }
+    const auto y = position->Y;
+    const bool nearTop = y < static_cast<float>(::Agentmaster::kTabRowEdgeDip + 2.0) &&
+                         !::Agentmaster::TabRowInNoRevealEnd(position->X, _rootGrid.ActualWidth(), _autoHideNoRevealLeftDip, _autoHideNoRevealRightDip, ::Agentmaster::kTabRowNoRevealSlackDip);
+    if (_autoHide.edgeSinceMs != 0 || _autoHide.dismissed)
+    {
+        if (!nearTop)
+        {
+            _AutoHideEvaluate(L"move"); // left the top: cancel the rest, or lift the dismissal
+        }
+        return; // still at the top: the rest's own wake decides
+    }
+    if (nearTop)
+    {
+        _AutoHideEvaluate(L"move");
+    }
+}
+
+// A pointer move over the island, from XAML: the fallback, attached only until the message loop feeds this window
+// (UI_THREAD.md §20f). Never throws (contained and logged).
 //   e - the event (its device and position).
 void NonClientIslandWindow::_AutoHideOnPointerMoved(const XamlInput::PointerRoutedEventArgs& e)
 {
     try
     {
-        const bool finger = e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch;
-        if (!finger && _autoHide.touchShown)
-        {
-            _autoHide = ::Agentmaster::TabRowAutoHideMouseMoved(_autoHide);
-        }
-        if (_autoHide.shown || finger)
-        {
-            return; // out: the watch decides; a finger's move is a drag (its taps count, in the press handler)
-        }
-        // DIPs from the island's top. A little more than the edge band: the band itself is checked in screen pixels by the
-        // look, this only decides whether a look is worth taking. Over a no-reveal end the look would find no edge, so a move
-        // there is "not near" — tested kTabRowNoRevealSlackDip inside the end (the island's width read only for a move that
-        // is near the top), so this DIP test never skips a look the look's pixel rule would reveal on. A rest running when the
-        // pointer slides into an end is therefore looked at, and cancelled, at once.
-        const auto position = e.GetCurrentPoint(_rootGrid).Position();
-        const auto y = position.Y;
-        const bool nearTop = y < static_cast<float>(::Agentmaster::kTabRowEdgeDip + 2.0) &&
-                             !::Agentmaster::TabRowInNoRevealEnd(position.X, _rootGrid.ActualWidth(), _autoHideNoRevealLeftDip, _autoHideNoRevealRightDip, ::Agentmaster::kTabRowNoRevealSlackDip);
-        if (_autoHide.edgeSinceMs != 0 || _autoHide.dismissed)
-        {
-            if (!nearTop)
-            {
-                _AutoHideEvaluate(L"move"); // left the top: cancel the rest, or lift the dismissal
-            }
-            return; // still at the top: the rest's own wake decides
-        }
-        if (nearTop)
-        {
-            _AutoHideEvaluate(L"move");
-        }
+        _AutoHideOnMove(
+            [&e]() {
+                return e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch;
+            },
+            [&e, this]() -> std::optional<winrt::Windows::Foundation::Point> {
+                return e.GetCurrentPoint(_rootGrid).Position();
+            });
     }
     catch (...)
     {
         LogTabRowCaught(L"a pointer move");
+    }
+}
+
+// Agentmaster (UI_THREAD.md §20f): see NonClientIslandWindow.h. The first call switches this window from the XAML move
+// handler to the loop: the handler is removed before XAML dispatches this move, so no move is judged by both, and the switch
+// is logged once per window (the evidence, after a build, that the loop feeds it).
+void NonClientIslandWindow::AutoHideOnLoopPointerMove(const MSG& msg) noexcept
+{
+    try
+    {
+        if (!_autoHideLoopFeedsMoves)
+        {
+            // Set first: a RemoveHandler that throws must not be retried at every move (the handler then stands aside by
+            // this flag, see _AutoHideAttachInput).
+            _autoHideLoopFeedsMoves = true;
+            const bool hadHandler = static_cast<bool>(_autoHideMoveHandler);
+            if (_autoHideMoveHandler && _rootGrid)
+            {
+                _rootGrid.RemoveHandler(UIElement::PointerMovedEvent(), _autoHideMoveHandler);
+            }
+            _autoHideMoveHandler = nullptr;
+            LogTabRow(hadHandler ? L"the message loop feeds the pointer moves (the XAML move handler removed)" : L"the message loop feeds the pointer moves");
+        }
+        if (!_autoHideEnabled)
+        {
+            return;
+        }
+        const auto pointerId = GET_POINTERID_WPARAM(msg.wParam);
+        const POINT screen{ GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam) };
+        _AutoHideOnMove(
+            [pointerId]() {
+                return IslandWindow::PointerIsTouch(pointerId);
+            },
+            [this, screen]() -> std::optional<winrt::Windows::Foundation::Point> {
+                float x = 0.0f;
+                float y = 0.0f;
+                if (!IslandDipsFromScreen(screen, x, y))
+                {
+                    return std::nullopt;
+                }
+                return winrt::Windows::Foundation::Point{ x, y };
+            });
+    }
+    catch (...)
+    {
+        LogTabRowCaught(L"a pointer move from the message loop");
     }
 }
 

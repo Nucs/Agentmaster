@@ -132,6 +132,8 @@ namespace winrt::TerminalApp::implementation
         double TabRowNoRevealLeftDip(); // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): how many DIPs from the window's left edge the top edge must not reveal the auto-hidden row (the open side panel docked left); 0 before the page exists
         double TabRowNoRevealRightDip(); // Agentmaster: the same from the window's right edge (the open side panel docked right); 0 before the page exists
         void TabRowAwayChanged(bool away); // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hiding row left (true) or is fully back (false) — the page closes / re-places the tabs' tag ribbons; ignored before the page exists
+        bool ContentPointerMovesWanted(); // Agentmaster (UI_THREAD.md §20f): the page wants this window's pointer moves (its side panel is collapsed); false before the page exists
+        void ContentPointerMoved(float x, float y, bool inContact, bool hovers); // Agentmaster (UI_THREAD.md §20f): one pointer move from the message loop, island DIPs; dropped before the page exists
         winrt::Windows::UI::Xaml::Media::Brush TitlebarBrush();
         winrt::Windows::UI::Xaml::Media::Brush FrameBrush();
         void WindowActivated(const bool activated);
@@ -249,6 +251,7 @@ namespace winrt::TerminalApp::implementation
         FORWARDED_TYPED_EVENT(TaskbarUnreadFrameChanged, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, TaskbarUnreadFrameChanged); // Agentmaster (taskbar preview frame)
         FORWARDED_TYPED_EVENT(TabRowAutoHideChanged, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, TabRowAutoHideChanged); // Agentmaster (the auto-hiding tab row)
         FORWARDED_TYPED_EVENT(TabRowPeekRequested, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, TabRowPeekRequested); // Agentmaster (the auto-hiding tab row's peek)
+        FORWARDED_TYPED_EVENT(ContentPointerMovesWantedChanged, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, ContentPointerMovesWantedChanged); // Agentmaster (UI_THREAD.md §20f: the loop-fed pointer watch)
         FORWARDED_TYPED_EVENT(IdentifyWindowsRequested, Windows::Foundation::IInspectable, Windows::Foundation::IInspectable, _root, IdentifyWindowsRequested);
         FORWARDED_TYPED_EVENT(SummonWindowRequested, Windows::Foundation::IInspectable, Windows::Foundation::IInspectable, _root, SummonWindowRequested);
         FORWARDED_TYPED_EVENT(FocusTabRequested, Windows::Foundation::IInspectable, winrt::TerminalApp::Tab, _root, FocusTabRequested);
