@@ -52,7 +52,17 @@ alternatives.
   Per render, measured in a Job object on a 13.4 MB transcript: 603 ms wall / 276 ms CPU / 9 processes before,
   106 ms / 91 ms / 3 after; most of what is left is the Git Bash Claude Code starts around the command (~65 ms of CPU
   with this PC's `BASH_ENV`). `statusline.sh` stays the specification and the fallback.
-- **4–8:** not started.
+- **4, per-tab XAML — stages 1–3 done 2026-12-04, NOT BUILT (needs a purge); stage 4 designed** (the owner's pick: "All +
+  dormant tabs without a terminal"):
+  - stage 1 `c588416a2`: a connection builds its client's environment when it launches it (no copy per dormant tab;
+    the API keys no longer sit in the heap ~1,200 times);
+  - stage 2 `5f2fac25a`: a tab's link badge is made the first time the tab is shown (`_deferredOverlays`), not at its
+    bind — one badge at start instead of ~1,200;
+  - stage 3 `c82f9875d`: a tab's right-click menu is built at its first open (`Tab::EnsureContextMenu`), not with the
+    tab — ~70 lines, 45 ToolTips and ~50 member items per tab gone for menus never opened;
+  - stage 4: [DORMANT_TABS.md](DORMANT_TABS.md) — a dormant tab holding no terminal control; the seams it must change
+    (the liveness sweep's "pane gone" arm first of all), behind a setting, to be built and checked on dev.
+- **5–8:** not started.
 
 ## 1. The kernel token leak (Windows; fed by Git Bash)
 
