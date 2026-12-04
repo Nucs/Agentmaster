@@ -6465,6 +6465,118 @@ void TestAnalyzeFootprint()
         CHECK(ScrubLargeBase64Payloads(plain) == plain, "scrub: a no-image line is byte-identical");
     }
 
+    // --- ScrubLargeBase64Payloads in place == the copy-out algorithm it replaced (TRANSCRIPT_PERF.md P5) ----------------
+    // The scrub compacts the input buffer itself now (no second buffer, no regrowth). Its output must be byte for byte the
+    // old algorithm's - restated here as the reference: the same scan, the kept text and the placeholders appended to a
+    // separate string - over seeded random documents mixing text, short strings, blobs (with and without padding, one cut
+    // by the end of the input, one broken by a space), bare digit runs and quote-dense stretches.
+    {
+        const auto reference = [](const std::string& bytes) {
+            static constexpr size_t kMinRun = 4096;
+            const auto isB64 = [](unsigned char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/';
+            };
+            const size_t n = bytes.size();
+            std::string out;
+            size_t copied = 0;
+            bool elided = false;
+            size_t i = 0;
+            while (i < n)
+            {
+                if (bytes[i] != '"')
+                {
+                    ++i;
+                    continue;
+                }
+                size_t j = i + 1;
+                while (j < n && isB64(static_cast<unsigned char>(bytes[j])))
+                {
+                    ++j;
+                }
+                const size_t runLen = j - (i + 1);
+                size_t runEnd = j;
+                while (runEnd < n && bytes[runEnd] == '=' && runEnd - (i + 1) - runLen < 2)
+                {
+                    ++runEnd;
+                }
+                if (runLen >= kMinRun && runEnd < n && bytes[runEnd] == '"')
+                {
+                    elided = true;
+                    out.append(bytes, copied, (i + 1) - copied);
+                    out += "<base64 " + std::to_string(runEnd - (i + 1)) + " chars elided>";
+                    copied = runEnd;
+                    i = runEnd + 1;
+                    continue;
+                }
+                i = (j > i + 1) ? j : i + 1;
+            }
+            if (!elided)
+            {
+                return bytes;
+            }
+            out.append(bytes, copied, n - copied);
+            return out;
+        };
+        uint64_t state = 0x5C2B64u;
+        const auto next = [&state](uint64_t span) {
+            state += 0x9E3779B97F4A7C15ull;
+            uint64_t z = state;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            z ^= z >> 31;
+            return span == 0 ? 0 : z % span;
+        };
+        size_t documents = 0;
+        size_t differ = 0;
+        size_t withBlobs = 0;
+        for (int round = 0; round < 300; ++round)
+        {
+            std::string doc;
+            const size_t pieces = 1 + next(12);
+            for (size_t p = 0; p < pieces; ++p)
+            {
+                switch (next(7))
+                {
+                case 0:
+                    doc += "{\"type\":\"user\",\"text\":\"hello world\"},";
+                    break;
+                case 1:
+                    doc += "\"" + std::string(next(3000), 'q') + "\""; // a long string below the blob threshold
+                    break;
+                case 2:
+                    doc += "\"data\":\"" + std::string(4096 + next(3000), 'A') + std::string(next(3), '=') + "\""; // a blob
+                    break;
+                case 3:
+                    doc += "\"x\":\"" + std::string(2500, 'B') + " " + std::string(2500, 'C') + "\""; // broken by a space
+                    break;
+                case 4:
+                    doc += std::string(4200 + next(500), '7'); // a bare digit run, never quoted
+                    break;
+                case 5:
+                    doc += "\"\"\"a\"\"=\"=="; // quote-dense
+                    break;
+                default:
+                    doc += "\"img\":\"" + std::string(4100 + next(800), 'Z') + "\"}\n"; // a blob ending a line
+                    break;
+                }
+            }
+            if (next(5) == 0)
+            {
+                doc += "\"cut\":\"" + std::string(5000, 'K'); // a blob the end of the input cuts (no closing quote)
+            }
+            const std::string want = reference(doc);
+            const std::string got = ScrubLargeBase64Payloads(doc);
+            ++documents;
+            withBlobs += want.size() != doc.size() ? 1 : 0;
+            if (got != want)
+            {
+                ++differ;
+            }
+        }
+        CHECK(differ == 0, "scrub in place: every document comes out byte for byte as the old copy-out algorithm made it");
+        CHECK(documents == 300 && withBlobs > 100, "scrub in place: 300 documents, over a hundred of them with blobs elided");
+    }
+
     // --- end-to-end: the analyzer over an image-paste transcript --------------------------------
     {
         wchar_t tmp[MAX_PATH]{};

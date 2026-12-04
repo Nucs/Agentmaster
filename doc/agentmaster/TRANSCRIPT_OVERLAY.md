@@ -770,7 +770,15 @@ is on, "like fullscreen does".
    Compact) or `ReadConversationText` (Default / Full / Max). A box tab (§3j) is the same turns view under
    the options its boxes and its side make (`TranscriptViewOptions`, taken on the UI thread when the render
    starts); the Diff tab (§3l) is `RenderTranscriptDiffFile`'s own document, whose outline and status words
-   are read off its parsed blocks here too (`_ScanDiffOutline`). Then `ParseMarkdownBlocks`
+   are read off its parsed blocks here too (`_ScanDiffOutline`). **One parse per open** (TRANSCRIPT_PERF.md P5): the
+   open's first render reads and parses the transcript, its chain followed (`LoadTranscriptForRender`), and every
+   later view of the open renders from that same load (`RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded`,
+   byte for byte the file renders' text), so another tab of a ~500 MB session costs its own render instead of another
+   10–13 s parse. The load is checked against the file each time (its path, size and last write time, read before the
+   load): another file (a fork's first message) or a file that changed (a live session wrote more) is loaded again, so
+   no view is older than it would have been without the load. Views rendered at the same time make one load (the
+   others wait for it). The load is dropped — on a pool thread, never the UI thread — at the close, ↻ Refresh and a
+   new conversation (`_DropTranscriptLoad`). Then `ParseMarkdownBlocks`
    (`AgentMaster/MarkdownBlocks.{h,cpp}`, cmark) flattens it into render blocks, `MdFindToolAreas`
    marks the tool-call lists to fold (§3b; wherever the full call lines show), and `MdFindSessionChain` finds the Session chain list and the
    session headings its links point to (§3d). Then `BuildTranscriptItems` (`AgentMaster/TranscriptItems.h`) turns the
@@ -864,7 +872,10 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   ` boxes=<its ticked names, or none>`; the Diff tab's line carries its status words before "rendered":
   ` (23 turns · 9 with changes · 14 files · +412 −87)` — (+ `(capped)` /
   `(parse failed part-way)`, + ` from the fork source <src8>'s transcript (this fork has no messages yet)`
-  for §3e), or `: nothing to show (<why>) path=…`. A Copy ▸ Transcript of such a fork ends its
+  for §3e), or `: nothing to show (<why>) path=…`. After "rendered in Xms" (or the "nothing to show" reason), how the
+  render came by its parsed transcript (§4, P5): ` (the transcript loaded in Nms)` (part of X) — with `: another file` or
+  `: the file changed` when it replaced an earlier load of the open —, ` (the open's load reused)`, or ` (the transcript
+  could not be loaded)`; nothing for a Codex rollout. A Copy ▸ Transcript of such a fork ends its
   `[transcript] <sid8> copy <level>: chars=N …` line with ` from the fork source <src8>'s transcript`.
 - A level pick is the `transcript-level` line (the remembered-level write adds no line; a failed write is
   an `[exc]` line). Opening / closing a fold, Expand all, the ↵ line-wrap toggle, a box click (§3j), the ↑ / ↓
@@ -892,7 +903,11 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   no PCH), with the GFM pipe-table finder (`MdParseOptions::tables`, §3i; harness: `tests_markdown.cpp`'s "md
   tables" checks — the rules, a quoted table, an item's table, the cap, the user's own comparison table). cmark comes from the vcpkg manifest's `terminal` feature (UIMarkdown's port) and is auto-linked
   into TerminalApp.dll.
-- `src/cascadia/TerminalApp/AgentTranscriptOverlay.{h,cpp}` — the overlay (`winrt::implements`).
+- `src/cascadia/TerminalApp/AgentTranscriptOverlay.{h,cpp}` — the overlay (`winrt::implements`); its one parse per open
+  (§4) is `TranscriptLoad` + `_TakeLoadedTranscript` / `_DropTranscriptLoad` over `TranscriptTurns`'
+  `LoadTranscriptForRender` / `RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded` (Agentmaster's, not part of the
+  port; harness: `tests/tests_turns.cpp` `TestTranscriptTurnsLoaded` — one load per fixture rendered at every level, box
+  tab and the Diff tab equals the file render for all 11 fixtures, also from 8 threads at once).
 - `src/cascadia/TerminalApp/AgentMaster/TranscriptViews.h` — the box tabs (§3j), pure: the views and their settings
   names, the twelve boxes (`kTranscriptViewBoxes`: name, label, feature, group, gate), `TranscriptViewOptions`,
   `TranscriptViewWithBox`, the box and tab tooltips, the guide's paragraph. The one-sided switches live in
@@ -961,7 +976,9 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 ## 8. Known limits / follow-ups
 
 - Text selection is per block (a paragraph, a code panel); the header Copy is the whole-level copy.
-- No live refresh: the view is a snapshot; ↻ re-renders (a working session keeps writing).
+- No live refresh: the view is a snapshot; ↻ re-renders (a working session keeps writing). A tab first opened later in
+  the same open renders the file as it is then (§4: a changed file is loaded again), so two tabs of a working session
+  can show different moments until ↻.
 - No find-in-transcript yet.
 - A Codex rollout is plain conversation text parsed as Markdown (Codex has no turns view) — it has no
   speaker headers, so nothing folds.
@@ -976,7 +993,11 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   25,000-block cap remains (the model costs an `MdBlock` per block). This replaced the fully built views whose Diff tab
   on big sessions loaded in 3–4 minutes (a 152-turn one in 22), held 2–4 GB and froze every window 7–105 s at its close
   ([TRANSCRIPT_PERF.md](TRANSCRIPT_PERF.md), measured 2026-12-04 on worker2; the same kit measures the virtualized
-  views once they are built). Every tab open still re-parses the whole transcript (10–13 s for a ~500 MB one: P5).
+  views once they are built).
+- One parse per open (§4, P5): the open holds its loaded transcript until it closes — ~4× the file's bytes, ~2 GB for a
+  500 MB session — and still parses again when the file changed since (a live session: each new tab is a new read and
+  parse, as before). A reopen parses again (the load is released at every close). Only the head transcript is compared;
+  an earlier session of the chain renamed meanwhile keeps its old heading title until ↻ Refresh.
 - Which folds are open, and Expand all, are not remembered across opens (every open starts folded); only
   the level and the line-wrap state are remembered.
 - A line-wrap click updates the overlay it was made in; an overlay already open in another window keeps
@@ -1164,6 +1185,11 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       keeps answering, and the line under the pointer does not jump when cards above it finish measuring; open a card,
       tick Viewed on another, Expand a third, scroll far away and back → each is as it was left; toggle ↵ in the middle
       → the same passage stays on top; close → instant, every window answers.
+    - One parse per open (§4): on a big FINISHED session open the Diff tab, then Minimal, Default and a box tab, and tick
+      a box → hooks.log's first `[transcript] … show` line ends `(the transcript loaded in Nms)`, every later one `(the
+      open's load reused)`, and each later tab shows in a fraction of the first one's time. On a session that is
+      working, a tab opened after it wrote more says `: the file changed`. ↻ Refresh and a reopen load again; the close
+      stays instant and the process's private bytes drop back within seconds (the load released on a pool thread).
     - A Codex tab → the Diff tab's message; a session that never edited a file → "No turn changed a file …" in the
       outline and every turn's messages on the page.
     - hooks.log: `[transcript] <sid8> show diff: … (N turns · …) rendered in …`, and a `diff expand read` line per file.

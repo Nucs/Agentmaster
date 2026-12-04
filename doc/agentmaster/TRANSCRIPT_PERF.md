@@ -221,11 +221,11 @@ line".
 
 ## The design of the picks (P1 with P3, P4, P5)
 
-The plan the implementation follows, milestone by milestone. Milestones 1-4 are in the code (below; NOT BUILT yet: the
-numbers above are still the old, fully built views'): the pure header and its tests, the item model, and the overlay on a
+The plan the implementation follows, milestone by milestone. Milestones 1-5 are in the code (below; NOT BUILT yet: the
+numbers above are still the old, fully built views'): the pure header and its tests, the item model, the overlay on a
 virtualized list for every tab - the text levels, the box tabs and the Diff tab - with P3's budget; P4's close needs
-nothing more (a view holds a few screens of elements, and the close already hides at once and releases at Low priority).
-Milestone 5 (P5) and 6 (a build, the kit's queue on worker2) are open.
+nothing more (a view holds a few screens of elements, and the close already hides at once and releases at Low priority);
+and P5's one parse per open. Milestone 6 (a build, the kit's queue on worker2) is open.
 
 **The model (P1).** When a view's render lands, its blocks become ITEMS — the units the view realizes or releases: one
 top-level block, a whole fold (its summary row and its area's blocks), an empty area's note (its area), and on the Diff
@@ -274,7 +274,7 @@ fresh views beside it.
 the chain), and every tab's render takes it (`RenderTranscriptTurns` / `RenderTranscriptDiff` over a loaded transcript),
 so the second tab costs only its own render; it is released at the close (its memory — ~2 GB for a 500 MB transcript —
 stays while the overlay is open: the price of the pick). `ScrubLargeBase64Payloads` reserves the input's size: at most one
-copy, never a regrow.
+copy, never a regrow (as built: no copy at all - it compacts the input in place, below).
 
 **Milestones.** (1) `TranscriptVirtualList.h` + its harness tests; (2) the item model and the realization for the text
 levels and box tabs (folds, chain, turn headings, jumps, Expand all, wrap); (3) the Diff tab (cards, outline, Expand);
@@ -329,7 +329,32 @@ bar, a fold row, an empty area's note, a card / Bash row / heading, the closing 
 (`FindScrollAnchor` / `RestoreScrollAnchor`) are gone. Checked without a build: `cl /Zs` of the overlay and every unit that
 includes it, with planted-bug controls.
 
-## What to change (proposals; P1, P3, P4 and P5 picked, none implemented yet)
+**Milestone 5 (P5), as built.** `TranscriptTurns` gains a LOADED transcript (`LoadedTranscript`: `load_history()`'s result
+with the chain followed, opaque, only read once made) - `LoadTranscriptForRender` loads one, `RenderTranscriptTurnsLoaded` /
+`RenderTranscriptDiffLoaded` render it (byte for byte the file renders' text; options with the chain off read the head
+alone again, as the file render does). The overlay keeps one per open (`TranscriptLoad`: the load plus the head file's
+path, size and last write time, read before the load; a mutex), handed to every view's render: `_TakeLoadedTranscript`
+reuses it when the render's transcript is that file, unchanged; otherwise - the open's first render, another file (a fork's
+first message), a file that changed (a live session wrote more) - it drops the old load first (never two parsed copies at
+once on its account) and loads again, under the lock, so views rendered together make one load. A live session therefore
+still parses per tab, as before; a finished one parses once. The overlay's reference goes at the close, ↻ Refresh, a new
+conversation and the overlay's destruction (`_DropTranscriptLoad`), always on a pool thread (`_ReleaseTranscriptLoadAsync`):
+the last reference to a parsed 500 MB transcript frees ~2 GB of small blocks. The `[transcript] … show` line says how each
+render came by its load (` (the transcript loaded in Nms)`, ` (the open's load reused)`), so the kit's queue can read P5
+back. `ScrubLargeBase64Payloads` compacts IN PLACE (every elision writes a placeholder shorter than the run it drops, so the
+write cursor never passes the bytes still to read): no second buffer, no regrowth - the old copy reserved a quarter of the
+input and regrew four or five times on a mostly-text 500 MB transcript (2.8 s of `std::string::append` in a traced 14.6 s
+render). Not done (the proposal's other parts): a load kept for a reopen (it would hold ~2 GB after the close), and a DOM
+that skips what no view reads. Harness: `TestTranscriptTurnsLoaded` (tests_turns.cpp: one load per fixture rendered at the
+five levels, each box tab with no / every / every other box and the Diff tab equals the file render - 165 renders over the
+11 fixtures -; 8 threads rendering one load at once reproduce the texts made alone; a missing transcript loads as null; the
+chain off renders the head alone) and `TestAnalyzeFootprint`'s in-place check (tests_transcript.cpp: 300 seeded documents of
+text, short strings, blobs with and without padding, a blob cut by the end, runs broken by a space, bare digit runs and
+quote-dense stretches - byte for byte the old copy-out algorithm's output). Checked without a build: `cl /Zs` of
+`TranscriptTurns.cpp` and `ProcessInspect.Content.cpp` at TerminalAppLib's `/W3 /WX` and agentmaster-cli's `/W4 /WX`, of the
+overlay and every unit that includes it, with planted-bug controls.
+
+## What to change (proposals; P1, P3, P4 and P5 picked and implemented - NOT BUILT yet)
 
 - **P1 — virtualize the views.** Realize only the blocks near the viewport (a few screens), as the Agent Manager's board and
   tree already do (`VirtualListWindow.h`), or through MUX's `ItemsRepeater` with a `StackLayout` and an element factory over

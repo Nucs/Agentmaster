@@ -73,6 +73,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory> // std::shared_ptr - a LoadedTranscript shared by several renders
 #include <optional>
 #include <string>
 #include <string_view>
@@ -364,6 +365,39 @@ namespace Agentmaster
     // Returns the Markdown, or nullopt when the transcript can't be read or the render failed (a failure other than an
     // unreadable file is logged, Rule #18). Never throws.
     std::optional<std::wstring> RenderTranscriptDiffFile(const std::filesystem::path& transcript, bool utc, const TurnsBirthFn& born = {}) noexcept;
+
+    // ---- one parse, several renders (Agentmaster, TRANSCRIPT_PERF.md P5; NOT part of the port) ----
+    // A transcript LOADED for rendering: what RenderTranscriptTurnsFile and RenderTranscriptDiffFile read and parse before
+    // they render (the chain it continues followed, every line parsed into JSON). The transcript overlay keeps ONE per open, so
+    // its tabs - every level, box tab and the Diff tab - parse a big transcript once instead of once each (10-13 s each for
+    // the measured 500 MB session, TRANSCRIPT_PERF.md). Immutable once made: renders only read it, from any number of threads
+    // at once (the JSON lookups' observer is thread-local). Opaque: defined in TranscriptTurns.cpp.
+    // ⚠ It is a SNAPSHOT: lines written after the load are not in it - a caller that must show the file as it is now loads
+    // again (the overlay compares the file's size and write time). ⚠ Holding one holds the WHOLE parsed chain (~4× the
+    // file's bytes, ~2 GB for 500 MB): drop it when the reader is done, and never on a thread that must stay responsive - its
+    // release frees millions of small blocks.
+    struct LoadedTranscript;
+
+    // Load `transcript` for rendering, the chain it continues followed (TurnsOptions::chain, on for every level, box tab and
+    // the Diff tab). COST: the whole read and parse - call it OFF the UI thread.
+    //   transcript — the head transcript (.jsonl); born — file creation times (empty = TranscriptFileBirth).
+    // Returns the loaded transcript, or null when it can't be read (gone, locked, never written) or the load failed (logged,
+    // Rule #18). Never throws.
+    std::shared_ptr<const LoadedTranscript> LoadTranscriptForRender(const std::filesystem::path& transcript, const TurnsBirthFn& born = {}) noexcept;
+
+    // RenderTranscriptTurnsFile over a LOADED transcript: byte for byte the text RenderTranscriptTurnsFile makes of the same file
+    // with the same options (TestTranscriptTurnsLoaded holds them equal on every fixture, level and box tab). COST: the render
+    // alone - the parse, the agents (read from disk at Compact and up) and the Markdown; still OFF the UI thread. Options
+    // without the chain read the head transcript alone again (the load followed the chain).
+    //   loaded — LoadTranscriptForRender's result; opts — the view's options; utc — print times in UTC.
+    // Returns the Markdown, or nullopt when the render failed (logged) or, chain off, the file can't be read. Never throws.
+    std::optional<std::wstring> RenderTranscriptTurnsLoaded(const LoadedTranscript& loaded, const TurnsOptions& opts, bool utc) noexcept;
+
+    // RenderTranscriptDiffFile over a LOADED transcript: byte for byte the same text as RenderTranscriptDiffFile of the file.
+    // COST: the render alone (its agents included); OFF the UI thread.
+    //   loaded — LoadTranscriptForRender's result; utc — print times in UTC.
+    // Returns the Markdown, or nullopt when the render failed (logged). Never throws.
+    std::optional<std::wstring> RenderTranscriptDiffLoaded(const LoadedTranscript& loaded, bool utc) noexcept;
 
     // =============================================================================================
     // Agentmaster — the summary panel's conversation chain. NOT part of the transcript_turns.py port.

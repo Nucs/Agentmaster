@@ -6940,6 +6940,90 @@ namespace Agentmaster
         }
     }
 
+    // ---- one parse, several renders (Agentmaster, TRANSCRIPT_PERF.md P5) ----
+
+    // A transcript loaded once for several renders (TranscriptTurns.h LoadTranscriptForRender): load_history()'s result with
+    // the chain followed - the parsed lines of every session of the chain (owned by its links, or by `owners` for a lone
+    // transcript), the merged line lists the renders walk, the uuid origins and the plan grafts. Made once, then only READ:
+    // RenderHistory and RenderDiffHistory take the history by const reference and keep everything they build (the parse, the
+    // agents they read from disk, the renderer) per call, the JSON lookups' observer is thread-local (Json.h), and the one
+    // shared cache this file keeps (section 8's upstream) has its own lock - so any number of renders may read one at once.
+    // ⚠ The line lists hold RAW pointers into the parsed lines: the struct is never copied (the shared_ptr is), and a moved
+    // History keeps every pointer valid (moving a vector moves its buffer, never its elements).
+    struct LoadedTranscript
+    {
+        tt::History history;
+    };
+
+    std::shared_ptr<const LoadedTranscript> LoadTranscriptForRender(const std::filesystem::path& transcript, const TurnsBirthFn& born) noexcept
+    {
+        try
+        {
+            // LoadHistory reads only `chain` from the options (section 5): ON, as every view that renders from a loaded
+            // transcript renders - each level, each box tab and the Diff tab (DiffDocumentOptions) keep the default.
+            TurnsOptions opts;
+            opts.chain = true;
+            const TurnsBirthFn birth = born ? born : TurnsBirthFn{ [](const std::filesystem::path& path) { return TranscriptFileBirth(path); } };
+            auto loaded = std::make_shared<LoadedTranscript>();
+            loaded->history = tt::LoadHistory(transcript, opts, birth);
+            return loaded;
+        }
+        catch (const tt::TurnsReadError&)
+        {
+            // Expected control flow, not a fault: the transcript (or a creation time its chain needs) can't be read - gone,
+            // locked, or never written. The caller says there is nothing to show, as it does for a failed file render.
+            return nullptr;
+        }
+        catch (...)
+        {
+            // Rule #18: never lose a swallowed exception. Recovery = no loaded transcript (the caller treats it as unreadable;
+            // an allocation failure of a huge transcript is the likely one).
+            LogSwallowedException(L"LoadTranscriptForRender");
+            return nullptr;
+        }
+    }
+
+    std::optional<std::wstring> RenderTranscriptTurnsLoaded(const LoadedTranscript& loaded, const TurnsOptions& opts, bool utc) noexcept
+    {
+        try
+        {
+            if (!opts.chain)
+            {
+                // The load followed the chain, and a render without it shows the head transcript ALONE (another merge of the
+                // lines, other origins): read that file again, exactly as RenderTranscriptTurnsFile does. No view of the
+                // transcript overlay renders so today; this keeps the two entry points equal for every option set anyway.
+                if (!loaded.history.path)
+                {
+                    return std::nullopt; // never: LoadHistory always records the head's path
+                }
+                return RenderTranscriptTurnsFile(*loaded.history.path, opts, utc);
+            }
+            return tt::RenderHistory(loaded.history, opts, utc);
+        }
+        catch (...)
+        {
+            // Rule #18: never lose a swallowed exception. Recovery = no render (the view says it could not render).
+            LogSwallowedException(L"RenderTranscriptTurnsLoaded");
+            return std::nullopt;
+        }
+    }
+
+    std::optional<std::wstring> RenderTranscriptDiffLoaded(const LoadedTranscript& loaded, bool utc) noexcept
+    {
+        try
+        {
+            // The Diff document's options keep the chain on (DiffDocumentOptions is Minimal + agents), so the load is the very
+            // history RenderTranscriptDiffFile would load.
+            return tt::RenderDiffHistory(loaded.history, tt::DiffDocumentOptions(), utc);
+        }
+        catch (...)
+        {
+            // Rule #18: never lose a swallowed exception. Recovery = no render (the tab says it could not render).
+            LogSwallowedException(L"RenderTranscriptDiffLoaded");
+            return std::nullopt;
+        }
+    }
+
     ConversationUpstream CollectConversationUpstream(const std::filesystem::path& transcript,
                                                      const RecordedPredecessorFn& recorded,
                                                      const TurnsBirthFn& born) noexcept

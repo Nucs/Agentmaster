@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <condition_variable> // the analyze-cache in-flight serialization (one whole-file analyze per key)
+#include <cstring> // std::memmove / std::memcpy - the base64 scrub compacts in place
 #include <cwctype> // towlower (tab-name heuristics)
 #include <mutex> // the analyze-cache lock
 #include <string_view>
@@ -59,6 +60,12 @@ namespace Agentmaster
     // quote is past the read window (a truncated head read cut mid-image) is left alone — its line
     // fails json::Parse downstream anyway. Returns the input unchanged (zero-copy) when nothing
     // qualifies. Pure + total.
+    //
+    // The rewrite is IN PLACE (TRANSCRIPT_PERF.md P5): every elision replaces a run of at least kMinRun bytes with a
+    // placeholder of ~30, so the output never grows past the input read so far - the write cursor stays at or behind the
+    // bytes already consumed - and the kept text is moved down within the same buffer (memmove: the ranges may overlap).
+    // No second buffer and no regrowth: the old copy reserved a quarter of the input, and a mostly-text 500 MB transcript
+    // with a few images regrew it four or five times (2.8 s of std::string::append in a traced 14.6 s render).
     std::string ScrubLargeBase64Payloads(std::string bytes)
     {
         static constexpr size_t kMinRun = 4096; // ~3 KiB of binary — no legit prose/code string is one unbroken run this long
@@ -66,8 +73,8 @@ namespace Agentmaster
             return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/';
         };
         const size_t n = bytes.size();
-        std::string out; // built lazily on the FIRST elide; empty `out` + copied==0 => nothing elided yet
-        size_t copied = 0; // bytes [0, copied) already appended to `out` (meaningful only once eliding)
+        size_t written = 0; // the output so far is bytes[0, written) (meaningful only once eliding)
+        size_t copied = 0; // input bytes [0, copied) are already in the output; always written <= copied
         bool elided = false;
         size_t i = 0;
         while (i < n)
@@ -91,16 +98,20 @@ namespace Agentmaster
             }
             if (runLen >= kMinRun && runEnd < n && bytes[runEnd] == '"')
             {
-                // Whole-string blob: keep the quotes, replace the value with a short placeholder.
-                if (!elided)
+                // Whole-string blob: keep the quotes, replace the value with a short placeholder. The text since the last
+                // blob (with this string's opening quote) moves down to the write cursor first.
+                elided = true;
+                const size_t keep = (i + 1) - copied;
+                if (written != copied)
                 {
-                    out.reserve(n / 4 + 64); // heuristics: image-heavy files shrink drastically
-                    elided = true;
+                    std::memmove(bytes.data() + written, bytes.data() + copied, keep);
                 }
-                out.append(bytes, copied, (i + 1) - copied);
-                out += "<base64 ";
-                out += std::to_string(runEnd - (i + 1));
-                out += " chars elided>";
+                written += keep;
+                const std::string placeholder = "<base64 " + std::to_string(runEnd - (i + 1)) + " chars elided>";
+                // Within the run being dropped: written + placeholder.size() <= i + 1 + runLen <= runEnd, never past an
+                // input byte still to be read.
+                std::memcpy(bytes.data() + written, placeholder.data(), placeholder.size());
+                written += placeholder.size();
                 copied = runEnd; // resume at the closing quote
                 i = runEnd + 1;
                 continue;
@@ -112,8 +123,10 @@ namespace Agentmaster
         {
             return bytes; // common case (no images): untouched, no copy
         }
-        out.append(bytes, copied, n - copied);
-        return out;
+        const size_t tail = n - copied;
+        std::memmove(bytes.data() + written, bytes.data() + copied, tail);
+        bytes.resize(written + tail);
+        return bytes;
     }
 
     static std::wstring ReadConversationTextImpl(std::wstring_view transcriptPath, bool codex, size_t maxBytes);

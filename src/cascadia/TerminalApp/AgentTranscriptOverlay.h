@@ -102,7 +102,9 @@
 //
 // How it renders (the expensive part, all of it off the UI thread except the XAML itself):
 //   1. a pool thread renders the level — TranscriptTurns for a Claude transcript (the very text
-//      "Copy ▸ Transcript ▸ <level>" copies), the plain conversation readers for a Codex rollout —
+//      "Copy ▸ Transcript ▸ <level>" copies; every view of one open from ONE loaded transcript, which the
+//      first view's render reads and parses and the others reuse while the file is unchanged -
+//      TranscriptLoad, TRANSCRIPT_PERF.md P5), the plain conversation readers for a Codex rollout —
 //      parses it into flat render blocks (AgentMaster/MarkdownBlocks.h, cmark), and turns the blocks into
 //      ITEMS (AgentMaster/TranscriptItems.h: what the old sequential build carried from block to block - the
 //      quote bar's speaker, the fold, the chain rows, the turn and session headings, the Diff tab's special
@@ -142,6 +144,7 @@
 #include "AgentMaster/MarkdownBlocks.h" // MdBlock — the render blocks a level is built from
 #include "AgentMaster/TranscriptDiff.h" // DiffHunk — the Diff tab's cards (TRANSCRIPT_OVERLAY.md §3l)
 #include "AgentMaster/TranscriptItems.h" // TranscriptItemModel — a view's items, each buildable alone (TRANSCRIPT_PERF.md P1)
+#include "AgentMaster/TranscriptTurns.h" // LoadedTranscript — the open's one parse, shared by every view's render (TRANSCRIPT_PERF.md P5)
 #include "AgentMaster/TranscriptViews.h" // kTranscriptViewCount / kTranscriptViewBoxes / TurnsOptions — the tabs, the boxes, a view's render options
 #include "AgentVirtualItems.h" // AgentVirtualItems — the virtualized list every view is (TRANSCRIPT_PERF.md P1)
 
@@ -149,6 +152,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex> // TranscriptLoad::lock - the renders of one open share its load
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -194,7 +198,8 @@ namespace winrt::TerminalApp::implementation
         AgentTranscriptOverlay();
         // Drops the XAML references only — never calls a UI-affine method, because a page torn down
         // off the UI thread (the fire_and_forget last-ref gotcha) destroys its members wherever it
-        // dies. The host stays in the page's Root until the page itself goes.
+        // dies. The host stays in the page's Root until the page itself goes. The open's loaded
+        // transcript (a window closed with the overlay open) goes to a pool thread (_DropTranscriptLoad).
         ~AgentTranscriptOverlay();
 
         // Build the overlay's XAML (collapsed) and parent it into the page's Root grid, spanning every
@@ -463,6 +468,34 @@ namespace winrt::TerminalApp::implementation
             std::wstring diffSummary; // the Diff tab: its status line's words
             ::Agentmaster::TranscriptItemModel model; // the items (BuildTranscriptItems over blocks, areas, chain)
             std::vector<std::shared_ptr<DiffCard>> diffCards; // the Diff tab: every card's model, in model.cards order (_PrepareDiffCards)
+            // For the log line: how this render came by its parsed transcript (P5) - " loaded in 12345ms", " (the open's load
+            // reused)", " (loaded again: the file changed)"; empty for a Codex rollout (no load).
+            std::wstring loadNote;
+        };
+
+        // The open's ONE loaded transcript (TRANSCRIPT_PERF.md P5, the owner's "Parse once per open"): the first view rendered
+        // in an open reads and parses the transcript, its chain followed (LoadTranscriptForRender), and every later view of
+        // the same open - each level, each box tab, the Diff tab - renders from that same load, so another tab of a 500 MB
+        // session costs its own render instead of another 10-13 s read and parse. Shared through a shared_ptr by the open's
+        // renders on pool threads (each holds it while it runs) and by the overlay (_load), which drops its reference at a
+        // close, a Refresh and a new conversation (_DropTranscriptLoad); whoever drops the last one frees it on a pool thread,
+        // never the UI thread (a parsed 500 MB transcript is ~2 GB of small blocks).
+        // ⚠ Fresh, not frozen: a render whose transcript is another file (a fork's first message gives it its own) or whose
+        // file changed since the load (a live session wrote more) loads again - no view shows less than the file held when
+        // it was rendered, as before the cache. Only the head transcript is compared: the part of an earlier session of the
+        // chain that a render shows ends where the next session began, so that session's later lines change nothing.
+        struct TranscriptLoad
+        {
+            // Held while a render checks or makes the load: a view rendered while another view's load is under way waits
+            // for that load here, on its pool thread, instead of parsing the same file beside it.
+            std::mutex lock;
+            // The file loaded, and its size and last write time as read BEFORE the load (a line written during the read makes
+            // the next render load again: never too old, at worst one parse too many).
+            std::wstring path;
+            uint64_t size = 0;
+            int64_t writeTime = 0;
+            // The load; null before the open's first render and after a failed load (the next render tries again).
+            std::shared_ptr<const ::Agentmaster::LoadedTranscript> loaded;
         };
 
         // Build every piece of the overlay's XAML (Attach). Throws winrt::hresult_error on a XAML failure.
@@ -705,7 +738,8 @@ namespace winrt::TerminalApp::implementation
         // Show `text` in place of `level`'s content (Loading / Empty), creating the placeholder once.
         void _SetLevelMessage(int level, const std::wstring& text);
         // Start `level`'s (a view's) background render (state Loading), with the view's render options as they stand now
-        // (_ViewOptions — a box tab's ticks are read HERE, on the UI thread, never by the pool thread) and its epoch.
+        // (_ViewOptions — a box tab's ticks are read HERE, on the UI thread, never by the pool thread), its epoch, and the
+        // open's loaded transcript (_load, made here at the open's first render).
         void _StartLoad(int level);
         // The background half: render + parse on a pool thread, then hand the result to
         // _ApplyLevelRender on the UI thread. Static so it holds NO reference to the overlay while off
@@ -713,19 +747,41 @@ namespace winrt::TerminalApp::implementation
         // teardown gotcha). Never lets an exception escape (a fire_and_forget escape is a process kill).
         // Parameters: weak / dispatcher — the overlay and its UI thread; source — the conversation; level — the view
         //   index; generation / epoch — the overlay's and the view's stamps at the start (_ApplyLevelRender drops a
-        //   result whose stamps are stale); options — the view's render options (a copy: the pool thread owns it).
+        //   result whose stamps are stale); options — the view's render options (a copy: the pool thread owns it);
+        //   load — the open's loaded transcript (P5), held for the render's length; null renders from the file alone.
         static winrt::fire_and_forget _LoadLevelAsync(winrt::weak_ref<AgentTranscriptOverlay> weak,
                                                       winrt::Windows::System::DispatcherQueue dispatcher,
                                                       TranscriptOverlaySource source,
                                                       int level,
                                                       uint64_t generation,
                                                       uint64_t epoch,
-                                                      ::Agentmaster::TurnsOptions options);
+                                                      ::Agentmaster::TurnsOptions options,
+                                                      std::shared_ptr<TranscriptLoad> load);
         // Render view `level` of `source` into `out` (path resolve, the view's text under `options`, the block parse; the
         // tool areas are folded wherever the full call lines show — options.ops, which is exactly Default, Full and Max
-        // among the levels). A box tab of a Codex session has nothing to render (Codex has no turns view): `out` gets a
-        // message saying so. Runs on the pool thread; touches no member. Never throws (contained + logged).
-        static void _RenderLevel(const TranscriptOverlaySource& source, int level, const ::Agentmaster::TurnsOptions& options, LevelRender& out) noexcept;
+        // among the levels). A Claude transcript renders from the open's load (`load`: _TakeLoadedTranscript - the first
+        // render of the open makes it, the others reuse it), or from its file when `load` is null. A box tab of a Codex
+        // session has nothing to render (Codex has no turns view): `out` gets a message saying so. Runs on the pool thread;
+        // touches no member. Never throws (contained + logged).
+        static void _RenderLevel(const TranscriptOverlaySource& source, int level, const ::Agentmaster::TurnsOptions& options, TranscriptLoad* load, LevelRender& out) noexcept;
+        // The open's loaded transcript for the file at `path` (P5): the one already in `load` when it is that file, unchanged
+        // since (its size and last write time), else a new load that replaces it. Under `load.lock`, so renders started together
+        // make ONE load: the first loads, the others wait and reuse it. The replaced load is released after the lock (on this
+        // pool thread). Pool thread only (it reads and parses the file).
+        // Parameters: load — the open's slot; path — the transcript the render reads; note — receives the log line's words
+        //   (LevelRender::loadNote).
+        // Returns the load, or null when the transcript can't be read (gone, locked, never written) or the load failed
+        // (logged). Never throws.
+        static std::shared_ptr<const ::Agentmaster::LoadedTranscript> _TakeLoadedTranscript(TranscriptLoad& load, const std::wstring& path, std::wstring& note) noexcept;
+        // Drop the overlay's reference to the open's loaded transcript (_load) - at a close, a Refresh and a new conversation
+        // - handing it to a pool thread (_ReleaseTranscriptLoadAsync): the last reference to a parsed 500 MB transcript frees
+        // ~2 GB of small blocks, seconds the UI thread must never spend inside a close or a click. A render still running
+        // keeps the load alive until it ends (and frees it then, on its own pool thread). UI thread. Never throws.
+        void _DropTranscriptLoad() noexcept;
+        // Release `load` on a pool thread (see _DropTranscriptLoad). Static and holding nothing of the overlay; never lets an
+        // exception escape (a fire_and_forget escape is a process kill) - a failed hop releases on the calling thread.
+        // Parameters: load — the reference to release (moved in).
+        static winrt::fire_and_forget _ReleaseTranscriptLoadAsync(std::shared_ptr<TranscriptLoad> load);
         // The Diff tab's OUTLINE and status words, read off its parsed blocks on the pool thread (_RenderLevel): every top-level
         // turn heading starts a turn (TurnHeadingNumber; "Work before the first prompt" is turn 0); the first line of the first
         // message quoted under a "❯" or "✉" label is its title; every top-level ```diff block is one of its files - its shown
@@ -1084,6 +1140,10 @@ namespace winrt::TerminalApp::implementation
         // Bumped by every Show-for-a-new-conversation, Refresh and Close: a background render or a
         // queued build slice carrying an older value belongs to a view that no longer exists.
         uint64_t _generation = 0;
+        // The open's loaded transcript (TranscriptLoad, P5): made at the open's first render (_StartLoad), handed to every
+        // view's render, dropped - off the UI thread - at a close, a Refresh and a new conversation (_DropTranscriptLoad).
+        // ⚠ Never reset it directly on the UI thread: the last reference frees the whole parsed transcript where it drops.
+        std::shared_ptr<TranscriptLoad> _load;
         std::function<void()> _onClosed; // the page's focus-restore (SetClosedHandler)
         std::function<void(bool)> _onFullScreenChanged; // the page's window full screen (SetFullScreenHandler): called on every change of _fullScreen
     };

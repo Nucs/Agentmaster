@@ -9,7 +9,9 @@
 // ends, a compaction a parentUuid-only walk can't cross, a fork + plan-restart family, a team lead with its
 // subagents) is rendered at each of the five levels and compared BYTE FOR BYTE with turns\expected\, which
 // turns\make_goldens.py writes by running the reference script itself. A mismatch prints the first differing
-// line of each side. Plus focused checks of the level ladder, the timestamp reader and the JSONL reader.
+// line of each side. Plus focused checks of the level ladder, the timestamp reader and the JSONL reader. Plus the overlay's
+// ONE PARSE PER OPEN (TestTranscriptTurnsLoaded: a transcript loaded once renders every view exactly as its file does, also
+// from several threads at once).
 // Plus the summary panel's WHOLE-CONVERSATION view, which reuses this port's chain walk (section 8):
 // TestSummaryConversation (SummaryConversation.h's numbered list, pure), TestSummaryMessageOrder (every summary
 // drawn newest first, each message keeping its number: the display-order rules and the engine's renderers in both
@@ -31,6 +33,8 @@
 #include "../TranscriptVirtualList.h" // the overlay's virtualized views: item heights, plans, growth (TestTranscriptVirtualList)
 
 #include <algorithm> // std::find (the conversation-chain tests), std::any_of (the level guide's coverage)
+#include <atomic> // TestTranscriptTurnsLoaded: the threads' counters
+#include <thread> // TestTranscriptTurnsLoaded: one load rendered by several threads at once
 #include <cmath> // std::nan / std::isfinite / HUGE_VAL - TestTranscriptVirtualList
 #include <set> // TestTranscriptViews: the names seen
 #include <cwchar> // std::swprintf
@@ -375,6 +379,174 @@ void TestTranscriptTurns()
         }
     }
     std::wprintf(L"  %d of %d goldens match\n", matched, total);
+}
+
+// Agentmaster (TRANSCRIPT_PERF.md P5, "Parse once per open"; not part of the port): a transcript LOADED once
+// (LoadTranscriptForRender, the transcript overlay's one parse per open) renders byte for byte what its FILE renders - every
+// level, every box tab (no box, every box, half of them) and the Diff tab, for all 11 skill fixtures (the chain and agent ones
+// with births.json's pinned creation times) - from ONE load per fixture, the file render taken as the truth (the goldens pin
+// it). Then the claim the overlay relies on: one load rendered by several threads at once gives the very texts it gave alone.
+// And the edges: a missing transcript loads as null; options with the chain off still equal the file's (a head-alone render).
+void TestTranscriptTurnsLoaded()
+{
+    std::wprintf(L"\n[TranscriptTurns] one load, many renders (LoadTranscriptForRender == the file renders)\n");
+    const fs::path root = TurnsHarnessDir() / L"turns";
+    if (!fs::is_directory(root / L"expected"))
+    {
+        CHECK(false, "TurnsLoaded: tests\\turns\\expected is missing (the fixtures ship beside m5_tests.exe)");
+        return;
+    }
+    CHECK(LoadTranscriptForRender(root / L"no-such-transcript.jsonl") == nullptr, "TurnsLoaded: a missing transcript loads as null");
+
+    // Every option set the overlay renders with: the five levels, then each box tab with no box, every box and every other box
+    // (a mid set that turns calls on and some details off), each paired with a name for the report.
+    std::vector<std::pair<std::wstring, TurnsOptions>> views;
+    for (int level = 0; level < kTurnsLevelCount; ++level)
+    {
+        views.emplace_back(TurnsLevelName(static_cast<TurnsLevel>(level)), TurnsOptionsForLevel(static_cast<TurnsLevel>(level)));
+    }
+    std::vector<std::wstring> everyBox;
+    std::vector<std::wstring> everyOtherBox;
+    for (size_t index = 0; index < std::size(kTranscriptViewBoxes); ++index)
+    {
+        everyBox.emplace_back(kTranscriptViewBoxes[index].name);
+        if (index % 2 == 0)
+        {
+            everyOtherBox.emplace_back(kTranscriptViewBoxes[index].name);
+        }
+    }
+    for (int view = kTranscriptFirstBoxView; view < kTranscriptFirstBoxView + kTranscriptBoxViewCount; ++view)
+    {
+        const std::wstring name = TranscriptViewName(view);
+        views.emplace_back(name + L" (no box)", TranscriptViewOptions(view, {}));
+        views.emplace_back(name + L" (every box)", TranscriptViewOptions(view, everyBox));
+        views.emplace_back(name + L" (every other box)", TranscriptViewOptions(view, everyOtherBox));
+    }
+
+    static const wchar_t* const kFixtures[] = {
+        L"fixture_session.jsonl",
+        L"fixture_compaction.jsonl",
+        L"fixture_malformed.jsonl",
+        L"fixture_questions.jsonl",
+        L"fixture_preserved.jsonl",
+        L"chain/a4a4a4a4-0000-4000-8000-000000000004.jsonl",
+        L"chain/a1a1a1a1-0000-4000-8000-000000000001.jsonl",
+        L"chain/b2b2b2b2-0000-4000-8000-000000000002.jsonl",
+        L"chain/b3b3b3b3-0000-4000-8000-000000000003.jsonl",
+        L"agents/c1c1c1c1-0000-4000-8000-000000000001.jsonl",
+        L"agents/c2c2c2c2-0000-4000-8000-000000000002.jsonl",
+    };
+    // A fixture's creation-time lookup: births.json's pinned times in a chain / agents folder (a checkout scrambles the real
+    // ones), else the file's own (both sides of every compare below use the same lookup, so they see the same chain).
+    const auto bornFor = [](const fs::path& file) -> TurnsBirthFn {
+        const fs::path birthsFile = file.parent_path() / L"births.json";
+        if (!fs::is_regular_file(birthsFile))
+        {
+            return {};
+        }
+        return [births = LoadTurnsBirths(birthsFile)](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+    };
+    int matched = 0;
+    int total = 0;
+    // Compares one loaded render with its file render: both rendered, not empty, equal. Reports the first difference.
+    const auto compare = [&matched, &total](const std::wstring& what, const std::optional<std::wstring>& want, const std::optional<std::wstring>& got) {
+        ++total;
+        const bool ok = want.has_value() && got.has_value() && !want->empty() && *got == *want;
+        if (ok)
+        {
+            ++matched;
+            return;
+        }
+        std::wprintf(L"    %ls: %ls\n", what.c_str(), !want ? L"the FILE render failed" : !got ? L"the LOADED render failed" : L"the texts differ");
+        if (want && got)
+        {
+            PrintFirstTurnsDifference(*got, *want);
+        }
+    };
+    for (const wchar_t* fixture : kFixtures)
+    {
+        const fs::path file = root / fs::path{ fixture };
+        const TurnsBirthFn born = bornFor(file);
+        // ONE load per fixture, rendered at every view below: what the overlay does with one open.
+        const auto loaded = LoadTranscriptForRender(file, born);
+        const std::string loadedLabel = "TurnsLoaded: " + NarrowAsciiForCheck(fixture) + " loads";
+        CHECK(loaded != nullptr, loadedLabel.c_str());
+        if (!loaded)
+        {
+            continue;
+        }
+        for (const auto& [name, opts] : views)
+        {
+            compare(std::wstring{ fixture } + L" " + name, RenderTranscriptTurnsFile(file, opts, /*utc*/ true, born), RenderTranscriptTurnsLoaded(*loaded, opts, /*utc*/ true));
+        }
+        compare(std::wstring{ fixture } + L" diff", RenderTranscriptDiffFile(file, /*utc*/ true, born), RenderTranscriptDiffLoaded(*loaded, /*utc*/ true));
+    }
+    std::wprintf(L"  %d of %d loaded renders equal their file render\n", matched, total);
+    CHECK(total == static_cast<int>(std::size(kFixtures) * (views.size() + 1)), "TurnsLoaded: every fixture loaded and rendered at every view and the Diff tab");
+    CHECK(matched == total, "TurnsLoaded: every fixture x view renders the same from one load as from its file");
+
+    // ---- one load, several threads at once (the overlay's tabs render on pool threads, sharing the open's load) ----
+    {
+        const fs::path file = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl"; // a three-session chain
+        const TurnsBirthFn born = bornFor(file);
+        const auto loaded = LoadTranscriptForRender(file, born);
+        CHECK(loaded != nullptr, "TurnsLoaded threads: the chain fixture loads");
+        if (loaded)
+        {
+            // The texts rendered alone first: what every thread must reproduce. The last entry is the Diff tab.
+            std::vector<std::wstring> alone;
+            for (const auto& view : views)
+            {
+                alone.push_back(RenderTranscriptTurnsLoaded(*loaded, view.second, /*utc*/ true).value_or(L"<failed>"));
+            }
+            alone.push_back(RenderTranscriptDiffLoaded(*loaded, /*utc*/ true).value_or(L"<failed>"));
+            std::atomic<int> renders{ 0 };
+            std::atomic<int> wrong{ 0 };
+            std::vector<std::thread> threads;
+            for (size_t t = 0; t < 8; ++t)
+            {
+                // Each thread walks every view three times from its own starting point, so different renders overlap.
+                threads.emplace_back([&, t]() {
+                    for (size_t pass = 0; pass < 3 * alone.size(); ++pass)
+                    {
+                        const size_t index = (t * 3 + pass) % alone.size();
+                        const std::wstring got = index < views.size() ? RenderTranscriptTurnsLoaded(*loaded, views[index].second, /*utc*/ true).value_or(L"<failed>") :
+                                                                        RenderTranscriptDiffLoaded(*loaded, /*utc*/ true).value_or(L"<failed>");
+                        ++renders;
+                        if (got != alone[index])
+                        {
+                            ++wrong;
+                        }
+                    }
+                });
+            }
+            for (auto& thread : threads)
+            {
+                thread.join();
+            }
+            CHECK(renders.load() == static_cast<int>(8 * 3 * alone.size()), "TurnsLoaded threads: 8 threads rendered every view three times each");
+            CHECK(wrong.load() == 0, "TurnsLoaded threads: every render made beside the others equals the one made alone");
+        }
+    }
+
+    // ---- the chain off: the head transcript alone, as the file render reads it ----
+    {
+        const fs::path file = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl";
+        const TurnsBirthFn born = bornFor(file);
+        const auto loaded = LoadTranscriptForRender(file, born);
+        TurnsOptions headAlone = TurnsOptionsForLevel(TurnsLevel::Default);
+        headAlone.chain = false;
+        const auto want = RenderTranscriptTurnsFile(file, headAlone, /*utc*/ true, born);
+        const auto got = loaded ? RenderTranscriptTurnsLoaded(*loaded, headAlone, /*utc*/ true) : std::nullopt;
+        const auto chained = loaded ? RenderTranscriptTurnsLoaded(*loaded, TurnsOptionsForLevel(TurnsLevel::Default), /*utc*/ true) : std::nullopt;
+        CHECK(want && got && !want->empty() && *got == *want, "TurnsLoaded: the chain off renders the head alone, as the file render does");
+        // Proof that the branch was taken: the chained render shows the three sessions, the head-alone one does not.
+        CHECK(got && chained && *got != *chained && chained->find(L"Session chain") != std::wstring::npos && got->find(L"Session chain") == std::wstring::npos,
+              "TurnsLoaded: ...which differs from the chained render (no Session chain block)");
+    }
 }
 
 namespace

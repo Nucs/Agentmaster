@@ -165,6 +165,7 @@ int wmain(int argc, wchar_t** argv)
     TestCompactionLifecycle();
     TestConversationFollowup();
     TestTranscriptTurns(); // the Copy > Transcript levels vs the transcript_turns.py goldens (tests_turns.cpp)
+    TestTranscriptTurnsLoaded(); // TRANSCRIPT_PERF.md P5 - one load, many renders, equal to the file renders, threads included (tests_turns.cpp)
     TestTranscriptTurnsEditDiffs(); // All Screen's "File diffs": every file change as a diff, at every level (tests_turns.cpp)
     TestTranscriptTurnsLastTurn(); // All Screen's "Last Turn": the newest turn only, against every golden's tail (tests_turns.cpp)
     TestTranscriptTurnsSelection(); // `agentmaster show --last [N] / --turn K`: every golden cut to the asked turns, the turn count (tests_turns.cpp)

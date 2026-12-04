@@ -19,7 +19,9 @@
 //                           state remembered for every window (_RememberedWrapLines on open, _RememberWrapLines);
 //   * _LoadLevelAsync     — the pool-thread render (TranscriptTurns / the Codex readers + MarkdownBlocks, the
 //                           tool areas to fold, MdFindToolAreas, the ITEMS, BuildTranscriptItems, and the Diff
-//                           tab's card models, _PrepareDiffCards);
+//                           tab's card models, _PrepareDiffCards), every view of an open rendered from ONE
+//                           loaded transcript (TRANSCRIPT_PERF.md P5: _TakeLoadedTranscript, released off the
+//                           UI thread by _DropTranscriptLoad at a close, a Refresh and a new conversation);
 //   * _Pump / _BuildItem  — the UI-thread build of a VIRTUALIZED view (TRANSCRIPT_PERF.md P1 + P3): each tick
 //                           the view's AgentVirtualItems list builds what its viewport needs, nearest first,
 //                           within a time and a work budget; _BuildItem draws one item - a block, a fold row
@@ -48,7 +50,7 @@
 #include "AgentMaster/Persistence.h" // Load/SaveAppSettings — the remembered level (AppSettings::transcriptOverlayLevel)
 #include "AgentMaster/ProcessInspect.h" // ReadConversationText / ReadConversationFollowupText / the Codex rollout resolve
 #include "AgentMaster/TranscriptLevelGuide.h" // kTranscriptLevelGuide / TranscriptLevelTip — the (i) panel and the tabs' cheat-sheet tooltips
-#include "AgentMaster/TranscriptTurns.h" // RenderTranscriptTurnsFile / TurnsOptionsForLevel / TurnsLevelName
+#include "AgentMaster/TranscriptTurns.h" // LoadTranscriptForRender / RenderTranscriptTurnsLoaded / RenderTranscriptDiffLoaded (one parse per open) / TurnsOptionsForLevel / TurnsLevelName
 #include "AgentMaster/TranscriptViews.h" // the box tabs: kTranscriptViewBoxes, TranscriptViewOptions / Name / Tip, the box rules
 
 #include <winrt/Windows.UI.Xaml.Automation.h> // AutomationProperties (button names for screen readers)
@@ -637,6 +639,23 @@ namespace
         margin.Top += top;
         element.Margin(margin);
     }
+
+    // The size and last write time of the file at `path` now - one attribute read, no open of the file - which the open's
+    // loaded transcript (P5) is compared with to tell whether the transcript changed since it was loaded. Accurate for a file
+    // another process is appending to (the attribute query asks the file system, never the lazily updated directory entry).
+    // Parameters: path - the transcript; size / writeTime - receive them (writeTime: the FILETIME as one 100-ns count).
+    // Returns false when the file can't be read (gone, no access) - the caller then loads again. Never throws.
+    bool ReadTranscriptStamp(const std::wstring& path, uint64_t& size, int64_t& writeTime) noexcept
+    {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+        {
+            return false;
+        }
+        size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        writeTime = static_cast<int64_t>((static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime);
+        return true;
+    }
 }
 
 namespace winrt::TerminalApp::implementation
@@ -648,7 +667,12 @@ namespace winrt::TerminalApp::implementation
     {
     }
 
-    AgentTranscriptOverlay::~AgentTranscriptOverlay() = default;
+    AgentTranscriptOverlay::~AgentTranscriptOverlay()
+    {
+        // A window closed with the overlay open: its loaded transcript (P5) must not be freed here, inside the window's
+        // teardown on its UI thread - it goes to a pool thread like at any close (noexcept; a no-op when nothing is loaded).
+        _DropTranscriptLoad();
+    }
 
     void AgentTranscriptOverlay::SetClosedHandler(std::function<void()> handler)
     {
@@ -1438,6 +1462,9 @@ namespace winrt::TerminalApp::implementation
                 // generation first makes any render / build slice still in flight for the old view a no-op.
                 ++_generation;
                 _ReleaseLevels();
+                // ...and the old conversation's loaded transcript (P5) goes too, off the UI thread (a close already
+                // dropped it: a no-op then); this open's first render loads its own.
+                _DropTranscriptLoad();
                 _source = source;
                 // The box tabs' boxes are, like the tab and the wrap state, the ones last ticked in ANY window — read
                 // fresh with every new view of a conversation, before _SelectLevel renders one. An overlay already open
@@ -1531,6 +1558,9 @@ namespace winrt::TerminalApp::implementation
             {
                 _host.Visibility(Visibility::Collapsed);
             }
+            // The open's loaded transcript (P5: ~2 GB for a 500 MB session) is released with the open - on a pool thread, so
+            // the close stays instant; a render still running holds it until it ends (noexcept).
+            _DropTranscriptLoad();
             ::Agentmaster::LogNav(L"transcript-close " + ::Agentmaster::ShortId(_source.sessionId) + L" (" + std::wstring{ reason } + L")");
             // Release the rendered XAML LATER, at low priority: tearing down a long transcript's elements
             // here would delay whatever closed us (a key press, a tab switch). A reopen before it runs
@@ -2357,9 +2387,15 @@ namespace winrt::TerminalApp::implementation
         auto& view = _levels[level];
         view.state = LevelState::Loading;
         _SetLevelMessage(level, L"Rendering the transcript\x2026");
+        // The open's ONE loaded transcript (P5): the slot is made by the open's first render and shared by every later one
+        // (each view's render then loads only when the slot holds nothing yet, another file, or a file that changed).
+        if (!_load)
+        {
+            _load = std::make_shared<TranscriptLoad>();
+        }
         // The view's options are taken NOW, on the UI thread (a box tab's ticks live here), and travel with the render, as
         // does the view's epoch: a box click while it runs re-renders the view, and this result must then be dropped.
-        _LoadLevelAsync(get_weak(), _dispatcher, _source, level, _generation, _viewEpochs[static_cast<size_t>(level)], _ViewOptions(level));
+        _LoadLevelAsync(get_weak(), _dispatcher, _source, level, _generation, _viewEpochs[static_cast<size_t>(level)], _ViewOptions(level), _load);
     }
 
     winrt::fire_and_forget AgentTranscriptOverlay::_LoadLevelAsync(winrt::weak_ref<AgentTranscriptOverlay> weak,
@@ -2368,17 +2404,20 @@ namespace winrt::TerminalApp::implementation
                                                                    int level,
                                                                    uint64_t generation,
                                                                    uint64_t epoch,
-                                                                   ::Agentmaster::TurnsOptions options)
+                                                                   ::Agentmaster::TurnsOptions options,
+                                                                   std::shared_ptr<TranscriptLoad> load)
     {
         // Every parameter is BY VALUE: the coroutine outlives the call that started it. It holds NO
         // strong reference to the overlay while on the pool thread — only `weak` — so the overlay (and
-        // the page that owns it) can never be destroyed here, off its UI thread.
+        // the page that owns it) can never be destroyed here, off its UI thread. `load` keeps the open's
+        // loaded transcript alive while this render reads it; when the overlay dropped it meanwhile (a close),
+        // this frame's end releases it here, on the pool thread.
         try
         {
             co_await winrt::resume_background(); // reads + renders the transcript: never on the UI thread
             auto render = std::make_shared<LevelRender>();
             const auto started = std::chrono::steady_clock::now();
-            _RenderLevel(source, level, options, *render);
+            _RenderLevel(source, level, options, load.get(), *render);
             render->elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
             const bool queued = dispatcher && dispatcher.TryEnqueue([weak, render, level, generation, epoch]() {
                 // A throw escaping a DispatcherQueue handler is reported against the UI thread: contain it.
@@ -2408,7 +2447,7 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void AgentTranscriptOverlay::_RenderLevel(const TranscriptOverlaySource& source, int level, const ::Agentmaster::TurnsOptions& options, LevelRender& out) noexcept
+    void AgentTranscriptOverlay::_RenderLevel(const TranscriptOverlaySource& source, int level, const ::Agentmaster::TurnsOptions& options, TranscriptLoad* load, LevelRender& out) noexcept
     {
         try
         {
@@ -2463,8 +2502,26 @@ namespace winrt::TerminalApp::implementation
                 text = brief ? ::Agentmaster::ReadConversationFollowupText(out.path, true, 0 /* whole file */) :
                                ::Agentmaster::ReadConversationText(out.path, true, 0 /* whole file */);
             }
+            else if (load != nullptr)
+            {
+                // ONE parse per open (TRANSCRIPT_PERF.md P5): the open's loaded transcript - made by the first view rendered,
+                // or made again here when this is another file or the file changed since - rendered at this view. The same
+                // text as the file renders below (TestTranscriptTurnsLoaded holds the two equal); null = unreadable, which
+                // leaves `text` empty like a failed file render.
+                const auto loaded = _TakeLoadedTranscript(*load, out.path, out.loadNote);
+                if (loaded && diffTab)
+                {
+                    // The Diff tab's own document; its options are its own (Minimal + agents), so `options` is not read.
+                    text = ::Agentmaster::RenderTranscriptDiffLoaded(*loaded, /*utc*/ false).value_or(std::wstring{});
+                }
+                else if (loaded)
+                {
+                    text = ::Agentmaster::RenderTranscriptTurnsLoaded(*loaded, options, /*utc*/ false).value_or(std::wstring{});
+                }
+            }
             else if (diffTab)
             {
+                // No open to share a load with (never from _LoadLevelAsync, which always passes the open's slot): the file.
                 // The Diff tab's own document (TranscriptTurns.h): Minimal's turns with each turn's Bash reasons and the net
                 // change to every file it touched, as ```diff blocks the build draws as cards. Its options are its own
                 // (Minimal + agents), so `options` is not read.
@@ -2557,6 +2614,85 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    std::shared_ptr<const ::Agentmaster::LoadedTranscript> AgentTranscriptOverlay::_TakeLoadedTranscript(TranscriptLoad& load, const std::wstring& path, std::wstring& note) noexcept
+    {
+        try
+        {
+            // ONE render at a time looks at the slot: a render that comes while another one loads waits here for that load
+            // (its pool thread blocked, never the UI thread) and then reuses it - two views clicked in a row parse once.
+            std::lock_guard<std::mutex> guard{ load.lock };
+            // The file as this render finds it, read under the lock and before any load (P5's freshness rule: a line
+            // written after this read makes the NEXT render load again).
+            uint64_t size = 0;
+            int64_t writeTime = 0;
+            const bool stamped = ReadTranscriptStamp(path, size, writeTime);
+            if (load.loaded && stamped && load.path == path && load.size == size && load.writeTime == writeTime)
+            {
+                note = L" (the open's load reused)";
+                return load.loaded;
+            }
+            // Nothing loaded yet (the open's first render, or the last load failed), another file (a fork's first message
+            // gave it its own transcript), or the file changed (a live session wrote more): load. The old load goes FIRST,
+            // so two parsed copies of a huge transcript never coexist on its account - freed here, on this pool thread,
+            // unless a render still running holds it (it is freed when that render ends).
+            const wchar_t* why = !load.loaded ? L"" : (load.path != path ? L": another file" : L": the file changed");
+            load.loaded.reset();
+            const auto started = std::chrono::steady_clock::now();
+            load.loaded = ::Agentmaster::LoadTranscriptForRender(path);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+            load.path = path;
+            // An unstamped file (it vanished between the stamp and the read) records nothing to compare: the next render
+            // finds no match and loads again.
+            load.size = stamped ? size : 0;
+            load.writeTime = stamped ? writeTime : 0;
+            note = (load.loaded ? L" (the transcript loaded in " + std::to_wstring(ms) + L"ms" : std::wstring{ L" (the transcript could not be loaded" }) + why + L")";
+            return load.loaded;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no load - the view says the transcript could not be read; the next render tries again.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay::_TakeLoadedTranscript");
+            return nullptr;
+        }
+    }
+
+    void AgentTranscriptOverlay::_DropTranscriptLoad() noexcept
+    {
+        if (!_load)
+        {
+            return;
+        }
+        try
+        {
+            // Moved into the release: `_load` is null from here on, so the next render of an open makes a new slot.
+            _ReleaseTranscriptLoadAsync(std::move(_load));
+        }
+        catch (...)
+        {
+            // Rule #18 (the coroutine's frame could not be allocated). Recovery: the reference was already moved into the
+            // call's argument and went with it, on this thread - one slow release instead of a lost one.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay::_DropTranscriptLoad");
+        }
+        _load = nullptr; // a moved-from shared_ptr is empty already; said here so no path can keep it
+    }
+
+    winrt::fire_and_forget AgentTranscriptOverlay::_ReleaseTranscriptLoadAsync(std::shared_ptr<TranscriptLoad> load)
+    {
+        try
+        {
+            co_await winrt::resume_background();
+            // The overlay's reference ends here, on the pool thread: the last one frees the parsed transcript now; a render
+            // still running holds its own and frees it when it ends (on its own pool thread).
+            load.reset();
+        }
+        catch (...)
+        {
+            // Rule #18 - and the terminate-net every fire_and_forget needs. Recovery: the reference goes with this frame,
+            // wherever it ends.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay::_ReleaseTranscriptLoadAsync");
+        }
+    }
+
     void AgentTranscriptOverlay::_ApplyLevelRender(int level, uint64_t generation, uint64_t epoch, LevelRender&& render)
     {
         if (generation != _generation || !_open || level < 0 || level >= static_cast<int>(_levels.size()))
@@ -2610,7 +2746,7 @@ namespace winrt::TerminalApp::implementation
                 }
             }
             _SetLevelMessage(level, render.message.empty() ? std::wstring{ L"Nothing to show at this level." } : render.message);
-            ::Agentmaster::AppendStateLog(L"hooks.log", head + L"nothing to show (" + view.message + L")" +
+            ::Agentmaster::AppendStateLog(L"hooks.log", head + L"nothing to show (" + view.message + L")" + render.loadNote +
                                                             (render.path.empty() ? std::wstring{} : L" path=" + render.path) + L"\n");
         }
         else
@@ -2665,6 +2801,9 @@ namespace winrt::TerminalApp::implementation
                                                             (view.truncated ? L" (capped)" : L"") + (view.failed ? L" (parse failed part-way)" : L"") +
                                                             (view.diffSummary.empty() ? std::wstring{} : L" (" + view.diffSummary + L")") + L" rendered in " +
                                                             std::to_wstring(view.renderMs) + L"ms" +
+                                                            // How the render came by its parsed transcript (P5): loaded in N ms
+                                                            // (part of the time above), or the open's load reused.
+                                                            render.loadNote +
                                                             (render.forkSourceId.empty() ? std::wstring{} :
                                                                                            L" from the fork source " + ::Agentmaster::ShortId(render.forkSourceId) +
                                                                                                L"'s transcript (this fork has no messages yet)") +
@@ -4178,6 +4317,9 @@ namespace winrt::TerminalApp::implementation
     {
         ::Agentmaster::LogNav(L"transcript-refresh " + ::Agentmaster::ShortId(_source.sessionId) + L" " + ::Agentmaster::TranscriptViewName(_current));
         ++_generation; // a render still running for the old views is dropped when it lands
+        // A Refresh reads the transcript again: the open's load (P5) goes - off the UI thread - and the next render makes a
+        // new one (a load would also notice a grown file by itself; a Refresh must not depend on that stamp).
+        _DropTranscriptLoad();
         // A refresh re-renders the text, not the reader's choice: each view keeps its "Expand all" (and a box tab its
         // boxes, which live outside the views).
         std::array<bool, static_cast<size_t>(::Agentmaster::kTranscriptViewCount)> expandAll{}; // == _levels.size() (static_assert above)
