@@ -1,41 +1,19 @@
 ---
 name: build-install
 description: |
-  Build and install Agentmaster. THE DEFAULT (since 2026-11-13, §A): the BUILD SERVER builds and this PC
-  only swaps — `amb build` on the worker machine's site (CT 803 in Stuttgart, build ids w…, nothing of
-  this PC's memory used): a commit, or UNCOMMITTED work with `amb build --snapshot [-- <paths>]` (HEAD +
-  the checkout's changed and untracked files, run from the worktree you work in; `--dry-run` shows it
-  and sends nothing); then `amb install w… --instance dev|production` downloads the build's layout zip
-  to this PC and swaps it in (the free slot, the commit check, the requester's turn, the build-launch
-  mutex, the swap with rollback, a 60-s watch), or by hand `amb fetch … --kind layout-zip` +
-  tools\Swap-AgentmasterLayout.ps1 when the home site cannot. Every build also compiles its commit's
-  engine test harness into its `m5-tests` artifact, which `amb test <build id> m5` runs in a fresh VM
-  (nothing compiled at test time); `amb e2e` runs suites on the same build's zip. Builds ON THIS
-  MACHINE stay for compile checks while iterating and for when the build server cannot: every build
-  flavor (lib-only compile check, ClCompile-only for locked binaries, full Debug package, full Release package,
-  the engine test harness) and both local installs: the DEV instance (AgentmasterDev,
-  Debug loose layout, close → build → relaunch) and the PRODUCTION instance (Agentmaster,
-  Release loose layout: build -ReleaseIdentity → stamp version → register → launch →
-  profile picker), including the HOT deploy of either instance — build into the layout slot it is
-  NOT registered from (Build-Agentmaster.ps1 -LayoutDir; production slots Q:\agentmaster-layouts\Release /
-  Release-B, dev slots Q:\agentmaster-layouts\Debug / Debug-B — EVERY build writes to Q:, never K:,
-  the build trees are junctions to Q:) while it keeps running, then a few-second swap
-  (tools\Swap-AgentmasterLayout.ps1 [-PackageName AgentmasterDev]: GUI-only stop, drain,
-  re-register, launch, rollback). Encodes the machine map (two registered identities side by side, one
-  repo tree, the Store WT to never touch) and the battle-tested troubleshooting: the
-  self-kill check (is MY shell hosted in the instance I'm about to close?), PRI210
-  mapped resources.pri, 0x80070020 same-full-name re-register collisions (orphaned
-  claudes pin a removed package — bump the layout version, never kill them), stale
-  build-mutex reclaim, Git-Bash msbuild invocation quirks, the ~156s `.appxsym` symbol-package
-  skip (the wrapper's default `/p:AppxSymbolPackageEnabled=false`, a measured 4–10x speedup), the
-  transient `D8040` / `C1083 Permission denied` obj-lock build failure (clear leftover
-  MSBuild/mspdbsrv nodes, retry), and the STALE-INCREMENTAL-BUILD class after a `SessionModels.h`/
-  `SessionRegistry.*`/other widely-included header or a `.idl` changes struct layout or WinRT
-  properties — a plain `LNK2019` on a symbol that IS defined in source, an `/RTC1` stack-corruption
-  fail-fast, or a genuine `STATUS_HEAP_CORRUPTION` (`0xC0000374`) crash on launch, all fixed the
-  SAME way (purge `Generated Files` + both engine projects' `obj`, full rebuild with `-ClMpCount 6`
-  to dodge a PCH virtual-memory-exhaustion failure of its own under unbounded `/m`), confirmed 3x
-  in one session. Use when asked to build, rebuild, compile-check, deploy/reinstall/relaunch the
+  Build and install Agentmaster. THE DEFAULT (since 2026-11-13): the BUILD SERVER builds and this PC only
+  swaps — `amb build` on the worker's site (CT 803, build ids w…; uncommitted work with `--snapshot [--
+  <paths>]`, `--dry-run` to preview), then `amb install w… --instance dev|production` downloads the layout
+  zip and swaps it in (free slot, commit check, rollback, 60-s watch), or `amb fetch … --kind layout-zip` +
+  tools\Swap-AgentmasterLayout.ps1 by hand; `amb test <build id> m5` and `amb e2e` test a build in a fresh
+  VM. Local builds stay for compile checks and as the fallback: every flavor (lib-only, ClCompile-only,
+  Debug or Release package, the engine test harness), the DEV (AgentmasterDev, Debug) and PRODUCTION
+  (Agentmaster, Release) instances, and the HOT deploy into the slot not registered (on Q:, never K:) then a
+  few-second swap. Troubleshooting: the self-kill check, PRI210, 0x80070020 re-register collisions (bump the
+  layout version, never kill orphaned claudes), stale build-mutex reclaim, Git-Bash msbuild quirks, the
+  .appxsym skip, D8040/C1083 obj locks, and the stale incremental build after a widely-included header or
+  .idl changes (LNK2019 on a defined symbol, /RTC1 or 0xC0000374 crashes: purge Generated Files + obj,
+  rebuild with -ClMpCount 6). Use when asked to build, rebuild, compile-check, deploy/reinstall/relaunch the
   dev or production instance, make the build faster, register the loose layout, or diagnose a
   build/registration/crash-on-launch failure.
 keywords: build server, buildserver, amb, amb build, amb install, amb fetch, amb test, m5, m5-tests, test artifact, engine tests, worker, worker machine, remote build, snapshot, uncommitted, working tree, worktree, layout-zip, w-build, build, install, deploy, register, relaunch, hot deploy, hot build, minimal downtime, zero downtime, blue green, layout slot, Release-B, Debug-B, PackageName, swap, LayoutDir, AgentmasterLayoutDir, Swap-AgentmasterLayout, InstallLocation, C1085, not enough space, obj junction, msbuild, TerminalAppLib, ClCompile, loose layout, Add-AppxPackage, Remove-AppxPackage, AgentmasterDev, Agentmaster, profile picker, resources.pri, PRI210, 0x80070020, 0x80073CF6, am-lock, build mutex, run-m5-tests, appxsym, AppxSymbolPackageEnabled, build speed, faster build, slow build, D8040, GenerateAppxSymbolPackage, stale build, incremental build, LNK2019, unresolved external, heap corruption, 0xC0000374, STATUS_HEAP_CORRUPTION, RTC1, stack corruption, ClMpCount, PCH, C3859, C1076, crash on launch, purge Generated Files

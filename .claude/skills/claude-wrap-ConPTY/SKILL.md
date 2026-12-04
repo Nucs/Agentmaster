@@ -2,23 +2,20 @@
 name: claude-wrap-ConPTY
 description: |
   Drive a REAL Claude Code TUI from code on Windows — spawn `claude.exe` on a pseudo-console
-  (ConPTY), render its ANSI output into a readable screen, inject prompts as bracketed paste,
-  and verify what actually landed in the session transcript on disk. This is the black-box test
-  harness for Claude Code itself: what a headless `claude -p` can NEVER exercise (the Ink TUI's
-  input box, startup modals, draft/type-ahead behavior, paste framing, the eaten-Enter class of
-  bug). Ships a verified driver (`scripts/conpty_claude.py`, pywinpty + pyte) with a `selftest`
-  that proves the whole chain on this machine in one tiny turn, plus `probe` / `send` / `raw`
-  CLI verbs. Encodes the measured facts that make it work: `\r` submits while `\n` is a literal
-  newline in the box; bracketed paste is the only atomic multi-line delivery; an inherited
-  `CLAUDE_CODE_CHILD_SESSION` SILENTLY DISABLES transcript saving (so every on-disk verification
-  fails for a reason nothing on screen explains) — the trap for any wrapper launched from inside
-  a Claude session; a startup modal (malformed settings.json, workspace trust, login) parks the
-  TUI forever and is invisible-by-design unless you render the screen; conversation identity is
-  the transcript's CREATION time, never newest-mtime; and the raw Win32 CreatePseudoConsole
-  P/Invoke path is a reproducible dead end. Use when asked to test/automate/drive/script the
-  Claude Code TUI, wrap claude.exe in a pty, inject or send a prompt programmatically, reproduce
-  a TUI bug, verify a prompt reached the transcript, or debug why a wrapped claude hangs, starts
-  no session, writes no transcript, or ignores injected input.
+  (ConPTY), render its ANSI output into a readable screen, inject prompts as bracketed paste, and
+  verify what landed in the session transcript on disk: the black-box harness for what a headless
+  `claude -p` can NEVER exercise (the Ink TUI's input box, startup modals, draft/type-ahead, paste
+  framing, the eaten-Enter class of bug). Ships a verified driver (`scripts/conpty_claude.py`,
+  pywinpty + pyte) with a `selftest` and `probe` / `send` / `raw` verbs. Encodes the measured facts:
+  `\r` submits while `\n` is a literal newline; bracketed paste is the only atomic multi-line
+  delivery; an inherited `CLAUDE_CODE_CHILD_SESSION` SILENTLY DISABLES transcript saving (the trap
+  for any wrapper launched from inside a Claude session); a startup modal (bad settings.json,
+  workspace trust, login) parks the TUI unseen unless you render the screen; conversation identity
+  is the transcript's CREATION time, never newest-mtime; the raw Win32 CreatePseudoConsole P/Invoke
+  path is a dead end. Use when asked to test/automate/drive/script the Claude Code TUI, wrap
+  claude.exe in a pty, inject or send a prompt programmatically, reproduce a TUI bug, verify a
+  prompt reached the transcript, or debug why a wrapped claude hangs, starts no session, writes no
+  transcript, or ignores injected input.
 keywords: ConPTY, pseudo-console, pseudoconsole, CreatePseudoConsole, pywinpty, winpty, pyte, TUI, Ink, claude.exe, wrap claude, drive claude, automate claude, inject prompt, bracketed paste, ESC[200~, type-ahead, input box, draft, transcript, jsonl, session id, startup modal, workspace trust, settings error, CLAUDE_CODE_CHILD_SESSION, transcript saving off, eaten Enter, submit CR, terminal emulator, screen scrape, black-box test, headless, claude -p
 keywords-sparse: test the claude TUI, drive claude from code, wrap claude in a pty, send a prompt to claude programmatically, why does my wrapped claude write no transcript
 ---

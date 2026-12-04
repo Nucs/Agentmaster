@@ -2,22 +2,19 @@
 name: debug-dumps
 description: |
   Analyze and debug Windows crash dumps (.dmp) and app crashes for Agentmaster (the C++/WinRT
-  WindowsTerminal fork) WITHOUT cdb/WinDbg — using the in-repo DIA-SDK + DbgHelp tools. Covers the whole
-  loop: find the crash (WER Application Error event id 1000 + the full dump in %LOCALAPPDATA%\CrashDumps),
-  read the exception record + faulting registers (dumpexc), decode what it means (0xC0000005 access
-  violation, 0xC0000409 __fastfail incl. the CFG subcode 0xA freed-vtable, 0xC000027B stowed fail-fast,
-  the 0xDDDDDDDD "dead-land" freed-memory register signature, non-canonical -1 faultData), walk the
-  faulting-thread stack (dumpwalk2 ordered StackWalkEx; dumpourscan full-stack scan for OUR frames with a
-  module histogram; dumpstack/hangwalk fallbacks), and symbolize OUR frames against the matching build's
-  PDBs to pin the exact source line + root cause. Encodes the hard-won patterns: matching the PDB to the
-  CRASHED binary by build time, "zero of our frames == a deferred/async XAML fail-fast off our call stack
-  (uncatchable)", use-after-free of reused XAML peers, fire_and_forget std::terminate, iterator/UAF
-  classes, and how a try/catch canNOT catch an AV (/EHsc) or a __fastfail (bypasses SEH). Includes a
-  self-contained crasher (makedump) that generates a tiny, non-sensitive test dump reproducing the
-  freed-fill AV signature, plus that compressed fixture (test/sample-crash.dmp.gz). Use whenever an
-  Agentmaster (or any native Windows app) instance crashes, hangs, or fail-fasts, when asked to analyze a
-  .dmp / minidump / WER report, find a crash's root cause, symbolize a fault offset, or reason about an
-  exception code / access violation / stowed exception / __fastfail.
+  WindowsTerminal fork) WITHOUT cdb/WinDbg — using the in-repo DIA-SDK + DbgHelp tools. Covers the loop:
+  find the crash (WER Application Error event 1000 + the full dump in %LOCALAPPDATA%\CrashDumps), read the
+  exception record + faulting registers (dumpexc), decode it (0xC0000005 access violation, 0xC0000409
+  __fastfail incl. CFG subcode 0xA freed-vtable, 0xC000027B stowed fail-fast, the 0xDDDDDDDD freed-memory
+  signature), walk the faulting stack (dumpwalk2, dumpourscan, dumpstack/hangwalk), and symbolize OUR frames
+  against the matching build's PDBs to the exact source line. Encodes the hard-won patterns: matching the
+  PDB by build time, "zero of our frames == a deferred XAML fail-fast off our stack (uncatchable)",
+  use-after-free of reused XAML peers, fire_and_forget std::terminate, and why a try/catch cannot catch an
+  AV (/EHsc) or a __fastfail. Includes a crasher (makedump) and its tiny test dump
+  (test/sample-crash.dmp.gz). Use whenever an Agentmaster (or any native Windows app) instance crashes,
+  hangs, or fail-fasts, when asked to analyze a .dmp / minidump / WER report, find a crash's root cause,
+  symbolize a fault offset, or reason about an exception code / access violation / stowed exception /
+  __fastfail.
 keywords: crash, dump, minidump, .dmp, WER, Windows Error Reporting, CrashDumps, access violation, 0xC0000005, 0xC0000409, fastfail, __fastfail, STATUS_STACK_BUFFER_OVERRUN, 0xC000027B, STATUS_STOWED_EXCEPTION, stowed exception, 0xc000041d, STATUS_FATAL_USER_CALLBACK_EXCEPTION, CFG, FAST_FAIL_GUARD_ICALL_CHECK_FAILURE, use-after-free, UAF, dead-land, 0xDDDDDDDD, freed memory, dbghelp, DIA SDK, msdia140, StackWalkEx, symbolize, PDB, TerminalApp.pdb, fire_and_forget, std::terminate, XAML Islands, ToolTip, dumpexc, dumpwalk2, dumpourscan, dumpstack, hangwalk, diasym, makedump, hang, deadlock, faulting thread, exception record, root cause, no cdb, no WinDbg
 ---
 
