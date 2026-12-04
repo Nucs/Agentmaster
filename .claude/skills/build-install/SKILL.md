@@ -179,7 +179,10 @@ The rules:
   works. `--wait` returns as soon as the install starts waiting for your turn: END THE TURN then. A resumed turn must
   never run the install again unconditionally (2026-11-04: one build installed 7 times).
 - **Other sessions' running turns** are cut off by the swap unless `--wait-others MIN` waits for them; check first
-  (`agentmaster sessions --json`, or `--instance dev`; read derivedState).
+  (`%LOCALAPPDATA%\Microsoft\WindowsApps\agentmaster.exe sessions --json`, or `agentmasterdev.exe` there for dev; read
+  derivedState). Always the alias BY ITS FULL PATH: a bare `agentmaster` can find another install first (until
+  2026-12-04 the stale all-users 0.8.1 copy in `C:\Program Files\Agentmaster`, uninstalled that day, whose CLI read only
+  `sessions.json` and so listed nothing).
 - **A build the instance already runs** (its `TerminalApp.dll`, byte for byte) is left alone and nothing stops;
   `--reinstall` forces it.
 - **Refused:** an installed MSIX (production on a GitHub release's package: by hand, §4a's
