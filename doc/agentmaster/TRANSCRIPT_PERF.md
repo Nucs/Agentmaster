@@ -221,8 +221,11 @@ line".
 
 ## The design of the picks (P1 with P3, P4, P5)
 
-The plan the implementation follows, milestone by milestone. Milestone 1 is in (the pure header and its tests, below), and
-milestone 2's pure half (the item model, below); the overlay itself is not changed yet.
+The plan the implementation follows, milestone by milestone. Milestones 1-4 are in the code (below; NOT BUILT yet: the
+numbers above are still the old, fully built views'): the pure header and its tests, the item model, and the overlay on a
+virtualized list for every tab - the text levels, the box tabs and the Diff tab - with P3's budget; P4's close needs
+nothing more (a view holds a few screens of elements, and the close already hides at once and releases at Low priority).
+Milestone 5 (P5) and 6 (a build, the kit's queue on worker2) are open.
 
 **The model (P1).** When a view's render lands, its blocks become ITEMS — the units the view realizes or releases: one
 top-level block, a whole fold (its summary row and its area's blocks), an empty area's note (its area), and on the Diff
@@ -302,9 +305,29 @@ hard lines' lengths, so a change of width re-estimates with arithmetic only). Th
 headings, the session headings and the cards. `EstimateTranscriptItemHeight` estimates an item as shown from its shape and
 `TranscriptItemMetrics` (the overlay's typography; a closed card is its header bar). The overlay's pure block helpers moved
 there too (`TranscriptLabelGlyph`, `TranscriptTurnHeadingNumber`, `IsTranscriptDiffBashRow`, `IsTranscriptDiffCardBlock`,
-`TranscriptHeadingFontSize`, `TranscriptMarkerColumnWidth`; the overlay still has its own copies until it moves onto the
-model). `TestTranscriptItems` (tests_markdown.cpp, with cmark) holds the model item by item to a restatement of the old
-`_BuildNext` walk over an inline fixture, a Diff tab fixture and all 55 turns goldens.
+`TranscriptHeadingFontSize`, `TranscriptMarkerColumnWidth`; the overlay uses them). `TestTranscriptItems`
+(tests_markdown.cpp, with cmark) holds the model item by item to a restatement of the old `_BuildNext` walk over an inline
+fixture, a Diff tab fixture and all 55 turns goldens.
+
+**Milestones 2-4, the overlay, as built.** `AgentVirtualItems.h` (TerminalApp, header-only XAML): the list every view is -
+[top spacer][realized items][bottom spacer] in the view's scroll content; `Tick(budget, units)` plans (`PlanRealizedItems`),
+keeps (`KeptRealizedItems`), releases, and grows nearest the viewport first until ~12 ms or 400 units are spent (a card counts
+its lines), each new element MEASURED right after its insertion (`Measure` at the viewport's width, or infinite under wrap
+off) so the tick pays its text layout and the tree holds its real height at once; every later size change comes through the
+element's `SizeChanged`. The reader's place is XAML's own scroll anchoring (`CanBeScrollAnchor` on every realized element,
+`VerticalAnchorRatio` 0): it shifts the offset inside `ScrollViewer::ArrangeOverride`, the same layout pass, so a height
+correction above the reader never shows for a frame and touch / wheel inertia is not cut off. A jump (`JumpToItem`) goes by
+the tree, then corrects to the target's measured place after its layout, the target the anchor meanwhile (`AnchorRequested`);
+`JumpToEnd` pins the real end until the last items are measured (~3 s cap); `KeepTopThrough` keeps the top line through a
+fold toggle or Expand all. The overlay: `_RenderLevel` makes the items and the Diff tab's card models
+(`_PrepareDiffCards`) on the pool thread; `_ApplyLevelRender` hands them to the view's list (`Reset`) - the state is Done at
+once (no "Laying out N of M"); `_Pump` ticks the current view; `_BuildItem` draws one item (a block with its item's speaker
+bar, a fold row, an empty area's note, a card / Bash row / heading, the closing note); the folds' state lives in
+`LevelView::foldOpen`; a card's model keeps open / Viewed / what Expand revealed across its XAML's release
+(`_ReleaseDiffCardXaml`, `_ReapplyDiffReveals`; an expansion whose card was released meanwhile is counted in the model);
+`_SyncWrapMode` re-estimates instead of re-measuring every block; the chunk panels and the hand-made reading-position walk
+(`FindScrollAnchor` / `RestoreScrollAnchor`) are gone. Checked without a build: `cl /Zs` of the overlay and every unit that
+includes it, with planted-bug controls.
 
 ## What to change (proposals; P1, P3, P4 and P5 picked, none implemented yet)
 

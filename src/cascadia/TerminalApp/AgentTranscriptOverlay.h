@@ -45,8 +45,9 @@
 // THE JUMP BUTTONS: two small round buttons stacked in the body's bottom-right corner — ↑ (to the top) shows while
 // the view is scrolled down from the top, ↓ (to the bottom) while there is more below; neither shows on a view too
 // short to scroll. They show and hide through Opacity + IsHitTestVisible + IsTabStop, never Visibility, so the body
-// never re-lays out for them. A ↓ while the level is still being laid out FOLLOWS the end until the build is done
-// (a wheel, a press or an upward key in the view cancels that), so it lands on the real last line.
+// never re-lays out for them. A ↓ FOLLOWS the real end until the last items are built and measured (the views are
+// virtualized, so the end's height is an estimate until then; a wheel, a press or an upward key in the view cancels
+// that), so it lands on the real last line.
 //
 // LINE WRAP: the header's ↵ toggle (the first of its buttons, ON by default) decides what a line wider
 // than the body does. ON, it wraps at the body's right edge. OFF, it keeps its length and the part past
@@ -80,9 +81,9 @@
 // SESSION CHAIN LINKS: a transcript that continues earlier sessions (a fork, a plan restart) opens with
 // the "Session chain" list — "session 1 · <id> — started …", "session 2 · <id> — forked from session 1 …"
 // — and each session's part starts with a heading "Session N of M · …". Every "session N" in that list
-// is a hyperlink: a click scrolls session N's heading to the top of the view (_JumpToSession). The build
-// is time-sliced, so a click on a session whose heading is not built yet is remembered and done the
-// moment the heading exists. Only a session with a heading gets a link (a one-session chain has none).
+// is a hyperlink: a click scrolls session N's heading to the top of the view (_JumpToSession) - the view
+// is virtualized, so the jump goes by the estimated heights first and corrects itself to the heading's
+// measured place once it is built there. Only a session with a heading gets a link (a one-session chain has none).
 // The list, the headings and the mentions come from AgentMaster/MarkdownBlocks.h (MdFindSessionChain /
 // MdFindSessionRefs / MdSessionHeadingNumber), found off the UI thread with the parse.
 //
@@ -102,11 +103,18 @@
 // How it renders (the expensive part, all of it off the UI thread except the XAML itself):
 //   1. a pool thread renders the level — TranscriptTurns for a Claude transcript (the very text
 //      "Copy ▸ Transcript ▸ <level>" copies), the plain conversation readers for a Codex rollout —
-//      and parses it into flat render blocks (AgentMaster/MarkdownBlocks.h, cmark);
-//   2. the UI thread turns the blocks into XAML a TIME SLICE at a time (low-priority dispatcher items
-//      of ~12 ms each), so the top of a long transcript shows at once and the window keeps answering
-//      input while the rest lays out. Each level keeps its own scroll view, so switching tabs back is
-//      instant and keeps that level's scroll position.
+//      parses it into flat render blocks (AgentMaster/MarkdownBlocks.h, cmark), and turns the blocks into
+//      ITEMS (AgentMaster/TranscriptItems.h: what the old sequential build carried from block to block - the
+//      quote bar's speaker, the fold, the chain rows, the turn and session headings, the Diff tab's special
+//      forms - made once, per item) with the Diff tab's card models;
+//   2. the UI thread shows each view as a VIRTUALIZED list (AgentVirtualItems.h; TRANSCRIPT_PERF.md P1): only
+//      the items near the viewport have elements, a spacer above and one below stand for the rest (each
+//      item's height measured once it was laid out, estimated until then), built a TIME SLICE at a time
+//      (low-priority dispatcher items with a time and a work budget, P3), nearest the viewport first - the
+//      screen first, the margins after. Scrolling builds what comes into view and releases what leaves it;
+//      XAML's scroll anchoring keeps the line the reader is on in place through every height correction.
+//      A view of any size costs a few screens of elements, on screen, in memory and at its close. Each level
+//      keeps its own scroll view, so switching tabs back is instant and keeps that level's scroll position.
 // Every text block is selectable (right-click → Copy / Select All, the WT TextMenuFlyout — never the
 // per-thread default text flyout, which GH#18599 makes unsafe with several windows on one thread).
 // Selection does not span blocks; the header's Copy button copies the whole level's Markdown.
@@ -133,7 +141,9 @@
 
 #include "AgentMaster/MarkdownBlocks.h" // MdBlock — the render blocks a level is built from
 #include "AgentMaster/TranscriptDiff.h" // DiffHunk — the Diff tab's cards (TRANSCRIPT_OVERLAY.md §3l)
+#include "AgentMaster/TranscriptItems.h" // TranscriptItemModel — a view's items, each buildable alone (TRANSCRIPT_PERF.md P1)
 #include "AgentMaster/TranscriptViews.h" // kTranscriptViewCount / kTranscriptViewBoxes / TurnsOptions — the tabs, the boxes, a view's render options
+#include "AgentVirtualItems.h" // AgentVirtualItems — the virtualized list every view is (TRANSCRIPT_PERF.md P1)
 
 #include <array>
 #include <cstdint>
@@ -275,23 +285,14 @@ namespace winrt::TerminalApp::implementation
         bool DismissLevelGuide() noexcept;
 
     private:
-        // The lifecycle of one level's view. Only the CURRENT level's view builds; a level left
-        // mid-build pauses and resumes where it stopped when its tab is selected again.
+        // The lifecycle of one level's view. Only the CURRENT level's view builds (its virtualized list's ticks); a view
+        // left and selected again goes on building what its viewport needs.
         enum class LevelState : uint8_t
         {
             Idle, // never requested (no view yet, or released)
             Loading, // the background render is running
-            Building, // blocks are being turned into XAML, a time slice per dispatcher tick
-            Done, // fully laid out
+            Done, // the render landed: the view's items exist, built near the viewport as the reader scrolls
             Empty, // nothing to show (no transcript yet / unreadable / an empty level) — `message` says which
-        };
-
-        // One folded tool area as built: the panel holding the area's blocks (Collapsed while folded) and
-        // the summary row's chevron (▸ folded / ▾ open). Kept per level so "Expand all" can flip them all.
-        struct FoldParts
-        {
-            winrt::Windows::UI::Xaml::Controls::StackPanel panel{ nullptr };
-            winrt::Windows::UI::Xaml::Controls::FontIcon chevron{ nullptr };
         };
 
         // The Diff tab's OUTLINE (TRANSCRIPT_OVERLAY.md §3l): every turn that changed files, with its files - computed off the
@@ -310,25 +311,36 @@ namespace winrt::TerminalApp::implementation
             std::vector<DiffOutlineFile> files;
         };
 
-        // One GitHub-style DIFF CARD of the Diff tab (_BuildDiffCard): what it shows and the parts its clicks change. Owned by
-        // its view (LevelView::diffCards); every handler on the card reaches it through a weak_ptr, so no delegate keeps the
-        // card - or its XAML - alive (the CLAUDE.md "handler that captures its own element" gotcha).
+        // One GitHub-style DIFF CARD of the Diff tab (_BuildDiffCard): what it shows, what the reader did to it, and - while it
+        // is realized - the parts its clicks change. Its MODEL (everything above the XAML members) is made on the render's pool
+        // thread (_PrepareDiffCards) and lives as long as its view (LevelView::diffCards); the virtualized view builds its
+        // XAML when it comes near the viewport and releases it when it leaves (_ReleaseDiffCardXaml), and every rebuild draws
+        // the card as the reader left it: open or closed, Viewed, every line Expand revealed. Every handler on the card reaches
+        // it through a weak_ptr, so no delegate keeps the card - or its XAML - alive (the CLAUDE.md "handler that captures its
+        // own element" gotcha).
         struct DiffCard
         {
             size_t block = 0; // its block index in the view (the outline's jump target)
+            size_t item = 0; // its item in the view's items (the virtualized list's index)
             std::wstring filePath; // the file on disk ("+++" side) Expand reads; "" when there is none (nothing to expand from)
+            std::wstring shown; // the file as the header names it (the fence's info, else the path, else "(a file)")
+            std::wstring meta; // what the block is ("2 edits", "new file"), from the fence's info
+            int added = 0; // the header's +a
+            int removed = 0; // the header's -d
             std::vector<::Agentmaster::DiffHunk> hunks; // the parsed hunks (numbered; an unnumbered card has no Expand)
             bool numbered = true; // false: the change carried no line numbers (an older Claude Code): no Expand
             bool truncated = false; // the block was cut at the view's block-size cap: its last hunk is partial (a note says so)
-            bool bodyBuilt = false; // the body exists (a big card builds it on its first open)
-            bool open = true; // the body shows
+            bool bodyBuilt = false; // the CURRENT XAML has its body (a big card builds it on its first open; a release clears it)
+            bool open = true; // the body shows (starts closed past kDiffCardOpenRows lines)
+            bool isViewed = false; // the reader ticked "Viewed" (kept while the card's XAML comes and goes)
             int numberDigits = 3; // the digits every line number is padded to (DiffNumberDigits of the card's biggest number, expansions included): the numbers column's width
             winrt::Windows::UI::Xaml::FrameworkElement root{ nullptr }; // the whole card (what the outline scrolls to)
             winrt::Windows::UI::Xaml::Controls::StackPanel body{ nullptr }; // the hunks' panels, expand rows and notes
             winrt::Windows::UI::Xaml::Controls::FontIcon chevron{ nullptr }; // ▾ open / ▸ closed
             winrt::Windows::UI::Xaml::Controls::CheckBox viewed{ nullptr }; // GitHub's "Viewed": ticked closes the card
             // Per hunk: the panel holding its header row and its lines - context revealed from the file goes in at its top
-            // (above the header row) or its bottom - and how many lines above / below it were already revealed.
+            // (above the header row) or its bottom - and how many lines above / below it were already revealed (the MODEL:
+            // kept across releases; a rebuilt body shows them again from the file read for the open, _ReapplyDiffReveals).
             std::vector<winrt::Windows::UI::Xaml::Controls::StackPanel> hunkPanels;
             std::vector<int> revealedAbove;
             std::vector<int> revealedBelow;
@@ -353,10 +365,20 @@ namespace winrt::TerminalApp::implementation
             // The rendered Markdown — what the header's Copy button copies (the WHOLE text, even past
             // the view's caps). Empty until the render lands.
             std::wstring markdown;
-            // Blocks not yet turned into XAML; freed once the level is Done.
+            // The parsed blocks, kept for the view's life: any item is built again from them when it comes back into view.
             std::vector<::Agentmaster::MdBlock> blocks;
-            // How many of `blocks` are already built (the resume point of a paused build).
-            size_t built = 0;
+            // The view's ITEMS (AgentMaster/TranscriptItems.h, made on the render's pool thread): what the virtualized list
+            // builds and releases, each with what the old sequential build carried to it (its quote bar's speaker, its
+            // fold, its chain row, its turn and session numbers, the Diff tab's special forms), plus the lookups the jumps
+            // use (model.turns, model.sessions, model.cards) and each item's shape for its height estimate.
+            ::Agentmaster::TranscriptItemModel model;
+            // The VIRTUALIZED list over the items (AgentVirtualItems.h): only the items near the viewport have elements,
+            // between two spacers standing for the rest. Made with the view (_EnsureLevelView); its content sits in
+            // `content`, its ticks run in _Pump for the CURRENT view only.
+            std::unique_ptr<AgentVirtualItems> virt;
+            // The typography and the column width the list's ESTIMATES use (_ItemMetrics), taken before every Reset and
+            // Reestimate, so the thousands of estimates of one pass read no XAML property each.
+            ::Agentmaster::TranscriptItemMetrics estimateMetrics;
             // The parse stopped at the block cap / the input was cut at the character cap: a closing
             // note tells the reader the view ends early (Copy still has everything).
             bool truncated = false;
@@ -370,76 +392,35 @@ namespace winrt::TerminalApp::implementation
             std::wstring message;
             // This level's scroll view (one per level — it keeps its own scroll position).
             winrt::Windows::UI::Xaml::Controls::ScrollViewer scroll{ nullptr };
-            // The scroll content: a vertical stack of CHUNK panels (see _AppendElement).
+            // The scroll content: the placeholder while Loading / Empty, then the virtualized list's content alone (its
+            // coordinates are the scroll view's - the jumps read positions in them).
             winrt::Windows::UI::Xaml::Controls::StackPanel content{ nullptr };
-            // The chunk currently being filled, and how many elements it holds. Every chunk comes from
-            // MakeChunkPanel: a StackPanel that is also one UI Automation node, so no UIA child list ever holds
-            // more than one chunk's elements (a flat list made a UIA client's search quadratic - UI_THREAD.md §16).
-            winrt::Windows::UI::Xaml::Controls::StackPanel chunk{ nullptr };
-            size_t chunkFill = 0;
-            // The placeholder TextBlock showing `message` while Loading / Empty (removed when content
-            // starts building).
+            // The placeholder TextBlock showing `message` while Loading / Empty (removed when the items arrive).
             winrt::Windows::UI::Xaml::Controls::TextBlock messageText{ nullptr };
-            // The bar color for top-level quotes, from the last speaker label built ("**❯ User**" →
-            // blue, "**● Claude**" → orange, "**✉ name**" → purple); null == the neutral bar. Reset by
-            // a heading (a new turn). Carried across time slices because the build is sequential.
-            winrt::Windows::UI::Xaml::Media::Brush speakerBar{ nullptr };
-            // The level's tool areas (MdFindToolAreas, found with the parse), in block order; freed once
-            // the level is Done. The build walks them alongside the blocks:
+            // The level's tool areas (MdFindToolAreas, found with the parse), kept for the view's life: a fold row's
+            // summary is read off its area each time the row is built.
             std::vector<::Agentmaster::MdToolArea> areas;
-            // the next area the build has not reached yet;
-            size_t nextArea = 0;
-            // the FOLD panel the build is filling — set from an area's first block to its last, and every
-            // block in between goes into it instead of the level's chunks (null outside a folded area);
-            winrt::Windows::UI::Xaml::Controls::StackPanel areaPanel{ nullptr };
-            // one past that area's last block (meaningful while areaPanel is set);
-            size_t areaEnd = 0;
-            // the chunk of that fold panel being filled, and how many elements it holds — a fold is
-            // chunked like the level itself (one real turn held 243 calls, 1,000+ elements at Max), so an
-            // append to an OPEN fold never re-measures a thousand siblings (_AppendToFold); made by
-            // MakeChunkPanel like the level's chunks, so an open fold is a bounded UIA list too.
-            winrt::Windows::UI::Xaml::Controls::StackPanel areaChunk{ nullptr };
-            size_t areaChunkFill = 0;
-            // "Expand all" is on for this level: every fold flips open, and folds built from now on start
-            // open. A single fold's own click never changes it. Kept across a Refresh.
+            // Each fold's state (model.folds order): open (1) or folded (0). Starts at expandAll; a row's click flips one,
+            // "Expand all" all of them; kept while the rows' XAML comes and goes.
+            std::vector<uint8_t> foldOpen;
+            // "Expand all" is on for this level: every fold flips open, and a view rendered again (a Refresh, a box click)
+            // starts with its folds open. A single fold's own click never changes it. Kept across a Refresh.
             bool expandAll = false;
             // The level has at least one foldable area — shows the "Expand all" switch while current.
             bool hasFolds = false;
-            // Every fold built so far, for "Expand all" / "Collapse all".
-            std::vector<FoldParts> folds;
             // The line-wrap mode this level's scroll view is set to. It lags _wrapLines while the level is
-            // hidden — a switch re-lays out only the level on screen, because a collapsed view can't be laid
-            // out to find the reader's place again — and _SelectLevel catches it up when the level is shown.
+            // hidden — a switch re-lays out only the level on screen — and _SelectLevel catches it up when the level is
+            // shown again.
             bool wrapLines = true;
-            // The level's session chain (MdFindSessionChain, found with the parse): which blocks form the
-            // "Session chain" list (their "session N" mentions become links) and which block holds each
-            // session's heading. Freed once the level is Done — the built links and sessionHeadings carry
-            // everything a click needs after that.
+            // The level's session chain (MdFindSessionChain, found with the parse), kept for the view's life: which blocks
+            // form the "Session chain" list - their "session N" mentions become links each time a row is built - and which
+            // block holds each session's heading (the model's sessions lookup names its item).
             ::Agentmaster::MdSessionChain chain;
-            // The BUILT session headings, by session number (index 0 unused; null until built): what a chain
-            // link scrolls to (_JumpToSession). Kept for the view's life, so the links keep working after the
-            // build; released with the view (_ReleaseLevels).
-            std::vector<winrt::Windows::UI::Xaml::FrameworkElement> sessionHeadings;
-            // A chain link clicked before its heading was built (the build is time-sliced, and a session's
-            // heading can be thousands of blocks down): the session to scroll to the moment its heading
-            // exists (_Pump), 0 == none. A newer click replaces it; the end of the build drops it (the heading
-            // lay past the block cap and will never exist), and so does a switch to another level
-            // (_SelectLevel — the jump would otherwise fire when the reader comes back).
-            size_t pendingSessionJump = 0;
-            // The BUILT turn headings ("### Turn N · …", top level only), in build order — so their numbers rise — each
-            // with its number in the whole conversation. A box click reads which turn sits at the top of the view
-            // (_TopTurnNumber) and the re-render scrolls that turn back to the top (pendingTurnJump). Kept for the view's
-            // life; released with it.
-            std::vector<std::pair<int, winrt::Windows::UI::Xaml::FrameworkElement>> turnHeadings;
-            // A box click re-rendered this view while the reader was on turn N: scroll the first BUILT heading numbered N
-            // or later to the top the moment it exists (_Pump) — later, because the new view may skip turn N (User Only
-            // skips a turn with nothing of the user's). 0 == none. When the build ends without one, the last heading built
-            // is taken. Dropped by a switch to another tab and by a jump button (an explicit move outranks it).
+            // A box click re-rendered this view while the reader was on turn N: the moment the render lands, the first turn
+            // heading numbered N or later goes to the top (later, because the new view may skip turn N - User Only skips a
+            // turn with nothing of the user's; none later: the last turn the view has). 0 == none. Dropped by a switch to
+            // another tab and by a jump button (an explicit move outranks it).
             int pendingTurnJump = 0;
-            // The ↓ jump button was clicked while this view was still being built: every build slice scrolls on to the new
-            // end, and the end of the build settles on the real last line (_Pump). The reader's own scroll — a wheel turn,
-            // a press, an upward key in the view (_CancelFollowEnd) — the ↑ button and a switch to another tab all stop it.
-            bool followEnd = false;
             // --- the Diff tab only (TRANSCRIPT_OVERLAY.md §3l) ---
             // This view is the Diff tab: its frame holds the outline beside the page, its code blocks of language "diff"
             // become diff cards, its Bash rows become chips.
@@ -457,11 +438,9 @@ namespace winrt::TerminalApp::implementation
             std::vector<std::pair<size_t, winrt::Windows::UI::Xaml::Controls::Button>> outlineFiles;
             // The outline entry highlighted now (an index into outlineTurns; -1 none).
             int outlineLit = -1;
-            // The diff cards built so far, in block order (shared: their handlers hold weak_ptrs).
+            // Every diff card's model, in the order of model.cards (shared: their handlers hold weak_ptrs), made on the
+            // render's pool thread; each card's XAML exists only while its item is realized.
             std::vector<std::shared_ptr<DiffCard>> diffCards;
-            // A file entry clicked before its card was built: the card's block index + 1 to scroll to the moment it exists
-            // (_Pump), 0 == none. Dropped like the other pending jumps.
-            size_t pendingCardJump = 0;
             // The status line's words for a Diff view that is done ("23 turns · 9 with changes · 14 files · +412 -87").
             std::wstring diffSummary;
         };
@@ -482,6 +461,8 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::MdSessionChain chain; // the Session chain list + the session headings among `blocks` (MdFindSessionChain)
             std::vector<DiffOutlineTurn> outline; // the Diff tab: its turns that changed files, with their files (BuildDiffOutline)
             std::wstring diffSummary; // the Diff tab: its status line's words
+            ::Agentmaster::TranscriptItemModel model; // the items (BuildTranscriptItems over blocks, areas, chain)
+            std::vector<std::shared_ptr<DiffCard>> diffCards; // the Diff tab: every card's model, in model.cards order (_PrepareDiffCards)
         };
 
         // Build every piece of the overlay's XAML (Attach). Throws winrt::hresult_error on a XAML failure.
@@ -541,49 +522,49 @@ namespace winrt::TerminalApp::implementation
         // Parameters: view — the box tab (5..7); name — the box's name; on — its new state.
         static void _RememberBox(int view, std::wstring_view name, bool on) noexcept;
         // Discard ONE view's render and XAML so it renders anew — a box click changed what it shows. Its frame (its scroll
-        // view; the Diff tab's grid) leaves the screen at once (Collapsed) and the tree on a later LOW-priority tick (tearing a long view's thousands of
-        // elements down inside the click would stall it); its "Expand all" is kept; its epoch is bumped, so a render still
-        // running for the old boxes is dropped when it lands (_ApplyLevelRender). The other views are untouched.
+        // view; the Diff tab's grid) leaves the screen at once (Collapsed) and the tree on a later LOW-priority tick; its
+        // "Expand all" is kept; its epoch is bumped, so a render still running for the old boxes is dropped when it lands
+        // (_ApplyLevelRender). The other views are untouched.
         // Parameters: view — the view index (0..8).
         // Never throws: a XAML failure is logged (Rule #18); the view is reset either way.
         void _ResetView(int view) noexcept;
-        // The number of the turn the reader is on in `view`: the last BUILT turn heading at or above the top edge of the
-        // view, found by a binary search over view.turnHeadings (their tops rise with their numbers) — each probe one
-        // TransformToVisual of a laid-out element of the view on screen. 0 when the view sits at its top, when the top
-        // edge is above the first turn (the chain list, the notes before the first turn), or when nothing is built.
-        // Parameters: view — the CURRENT view (laid out; a hidden view's positions are not real).
+        // The number of the turn the reader is on in `view`: the last turn heading at or above the top edge of the view
+        // (a few DIPs below it, so a heading a jump put there counts), read off the view's items: the item at the top
+        // from the virtualized list's tree, then the last turn heading item at or before it (a binary search over
+        // model.turns). 0 when the view sits at its top or the top edge is above the first turn (the chain list, the notes
+        // before the first turn).
+        // Parameters: view — the CURRENT view.
         // Never throws: a failure is logged (Rule #18) and answers 0 (the re-render then starts at the top).
         int _TopTurnNumber(LevelView& view) noexcept;
-        // Scroll `view` so its built turn heading at `index` (view.turnHeadings) sits a few pixels below the top edge —
-        // the session jump's recipe (_ScrollToSessionHeading: UpdateLayout first, then ChangeView with no animation),
-        // without moving keyboard focus (the box that asked for it keeps it).
-        // Parameters: view — the current view; index — a position in view.turnHeadings (out of range: no-op).
-        // Never throws: a failure is logged (Rule #18) and the view stays where it was — it runs inside a build slice,
-        // whose catch would otherwise stop the build.
-        void _ScrollToTurnHeading(LevelView& view, size_t index) noexcept;
+        // Scroll `view` so `item`'s element sits kSessionJumpGap below the top edge: the list jumps by its tree (estimates
+        // above it), then corrects to the item's measured place after its first layout, the item anchored meanwhile
+        // (AgentVirtualItems::JumpToItem). Keyboard focus is not moved (a box that asked for it keeps it). Then one build
+        // tick runs at once, so the target's screen is built in this very callback.
+        // Parameters: view — the current view; item — the target (out of range: no-op).
+        // Never throws: a failure is logged (Rule #18) and the view stays where it was.
+        void _JumpToItem(LevelView& view, size_t item) noexcept;
+        // The item of turn `number`'s heading in `view` (model.turns), or — `orLater` — of the first turn numbered
+        // `number` or later, else the last turn the view has (a box click's keep-the-turn: User Only may skip turn N).
+        // Parameters: view — the view; number — N (> 0); orLater — see above.
+        // Returns the item, or AgentVirtualItems::kNone when the view has no such heading. Never throws.
+        static size_t _TurnItem(const LevelView& view, int number, bool orLater) noexcept;
         // A jump button's click: scroll the current view to its top (`toEnd` false) or to its last line (`toEnd` true),
         // with no animation, and move keyboard focus to the view (Home / End / PageUp keep working, and the button that
-        // is about to hide never keeps focus). An explicit jump drops the view's pending session and turn jumps. ↓ on a
-        // view still building also starts its end-follow (LevelView::followEnd); ↑ stops it.
+        // is about to hide never keeps focus). An explicit jump drops the view's pending turn jump. ↓ follows the REAL end
+        // until the last items are built and measured (AgentVirtualItems::JumpToEnd); ↑ stops that.
         // Parameters: toEnd — true for ↓ (the bottom), false for ↑ (the top).
         // Throws winrt::hresult_error on a XAML failure (the button's Click handler contains it).
         void _JumpToEdge(bool toEnd);
-        // Scroll `view` to its last line, with no animation. `settle` lays the view out first (UpdateLayout), so the extent
-        // ChangeView clamps to is the real one — a click and the end of a build settle; a build slice's end-follow does not
-        // (it takes the extent of the last layout, one slice behind, and the next slice catches up), so a long build never
-        // pays a forced layout per slice.
-        // Parameters: view — the current view; settle — force the layout first.
-        // Never throws: a failure is logged (Rule #18) and the view stays where it was — it runs inside a build slice too.
-        void _ScrollViewToEnd(LevelView& view, bool settle) noexcept;
         // Show or hide the two jump buttons for the CURRENT view: ↑ while it is scrolled down from the top, ↓ while there is
-        // more below (not while the view follows its end — the next build slice would only hide it again). Opacity +
+        // more below (not while the view follows its end — the next tick would only hide it again). Opacity +
         // IsHitTestVisible + IsTabStop only, each set only when it changes, so it is cheap enough for every ViewChanged /
         // SizeChanged and never re-lays anything out. Both hidden while the overlay is closed or the view has no scroll.
         // Never throws: a failure is logged (Rule #18) and the buttons keep their last state.
         void _UpdateJumpButtons() noexcept;
         // The reader moved the view whose scroll view is `scroll` themself (a wheel turn, a press — the scroll bar, a
-        // touch, a link — or an upward key): stop that view's end-follow, so the next build slice does not drag them
-        // back down. Called from the view's input handlers (handledEventsToo: the scroll view handles all of them).
+        // touch, a link — or an upward key): stop that view's end-follow and any jump still correcting itself, so the
+        // next tick does not drag them back. Called from the view's input handlers (handledEventsToo: the scroll view
+        // handles all of them).
         // Parameters: scroll — the event's sender.
         // Never throws.
         void _CancelFollowEnd(const winrt::Windows::Foundation::IInspectable& scroll) noexcept;
@@ -592,9 +573,9 @@ namespace winrt::TerminalApp::implementation
 
         // Fill the Diff view's outline column from its render's turns: per turn a button ("Turn 4 · <its message's first
         // words>", the files' total +/-) and under it a button per file (its path, +a -d). A click scrolls the page to that
-        // turn's heading or that file's card - at once when it is built, else the moment the build reaches it (the pending
-        // turn / card jumps, _Pump). Built once per render (the outline is short: one entry per changed file); a turn
-        // without changes is not listed - it stays in the page as its messages.
+        // turn's heading or that file's card (the virtualized list jumps there and builds it). Built once per render (the
+        // outline is short: one entry per changed file); a turn without changes is not listed - it stays in the page as its
+        // messages.
         // Parameters: view — the Diff view; turns — its outline (LevelRender::outline).
         // Throws winrt::hresult_error / std::bad_alloc (_ApplyLevelRender's callers contain them).
         void _BuildDiffOutline(LevelView& view, const std::vector<DiffOutlineTurn>& turns);
@@ -604,45 +585,60 @@ namespace winrt::TerminalApp::implementation
         // after a jump; sets only on a change.
         // Never throws: a failure is logged (Rule #18) and the highlight stays as it was.
         void _UpdateDiffOutlineHighlight() noexcept;
-        // An outline turn entry's click: scroll the Diff page to turn `number`'s heading (_ScrollToTurnHeading), or - not
-        // built yet - make it the view's pending turn jump, done by _Pump the moment the heading exists. "Work before the
+        // An outline turn entry's click: jump the Diff page to turn `number`'s heading item (_JumpToItem). "Work before the
         // first prompt" has no number (0): its first file's card is the target instead (`firstBlock`).
         // Parameters: number — the turn's number (0: the work before the first prompt); firstBlock — that turn's first card's
         //             block index.
         // Throws winrt::hresult_error on a XAML failure (the entry's Click handler contains it).
         void _JumpToDiffTurn(int number, size_t firstBlock);
-        // An outline file entry's click: scroll the Diff page to the card of block `block` (_ScrollElementToTop), or - not
-        // built yet - make it the view's pending card jump (_Pump). A newer click replaces an older one.
+        // An outline file entry's click: jump the Diff page to the card of block `block` (its item in model.cards).
         // Parameters: block — the card's block index.
         // Throws winrt::hresult_error on a XAML failure (the entry's Click handler contains it).
         void _JumpToDiffCard(size_t block);
         // A turn heading of the Diff page ("### Turn 4 · <times> · 2 files · +9 -1"): the heading as every view draws it, with
         // its trailing counts drawn the GitHub way - the "2 files" dim, "+9" green, "-1" red. A heading without counts (a turn
-        // that changed nothing, a session heading) is drawn as usual.
-        // Parameters: view — the Diff view (a heading resets its speaker bar); block — the heading.
-        // Returns the heading's text block. Throws winrt::hresult_error / std::bad_alloc (the build's catch contains them).
-        winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffHeading(LevelView& view, const ::Agentmaster::MdBlock& block);
-        // A Bash row of the Diff page ("- `$` <reason> ×N", IsDiffBashRow): a "$" chip, the reason (its own styled runs:
-        // a command shown as code stays code), and - for a reason repeated in the turn - a "×N" pill. No list marker: the
-        // chip is the row's mark.
+        // that changed nothing, a session heading) is drawn as usual. (The speaker reset a heading makes is the item model's.)
+        // Parameters: block — the heading.
+        // Returns the heading's text block. Throws winrt::hresult_error / std::bad_alloc (the item build contains them).
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffHeading(const ::Agentmaster::MdBlock& block);
+        // A Bash row of the Diff page ("- `$` <reason> ×N", IsTranscriptDiffBashRow): a "$" chip, the reason (its own styled
+        // runs: a command shown as code stays code), and - for a reason repeated in the turn - a "×N" pill. No list marker:
+        // the chip is the row's mark.
         // Parameters: block — the row's list-item paragraph.
-        // Returns the row. Throws winrt::hresult_error / std::bad_alloc (the build's catch contains them).
+        // Returns the row. Throws winrt::hresult_error / std::bad_alloc (the item build contains them).
         winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffBashRow(const ::Agentmaster::MdBlock& block);
-        // Build a GitHub-style DIFF CARD for a ```diff block of the Diff view: a header bar (chevron, the file as shown, its
-        // +a -d with five bars, what the block is, a "Viewed" box) over the hunks - each hunk's header row, its lines with the
-        // old and new line numbers on red / green bands - and an expand row above every hunk and below the last one. A card
-        // of more than kDiffCardOpenRows lines starts closed and builds its body on its first open.
-        // Parameters: view — the Diff view (the card is recorded in view.diffCards); block — the code block; index — its
-        //             block index (the outline's jump target).
-        // Returns the card's root element. Throws winrt::hresult_error / std::bad_alloc (the build's catch contains them).
-        winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffCard(LevelView& view, const ::Agentmaster::MdBlock& block, size_t index);
+        // Make the MODELS of every card of a Diff document, on the render's pool thread: per card item (model.cards order)
+        // its hunks (ParseUnifiedDiff), the file Expand reads, the header's words and counts, the number column's digits and
+        // whether it starts open (at most kDiffCardOpenRows lines). Static: it touches no member and no XAML.
+        // Parameters: blocks — the parsed document; model — its items; out — receives one card per model.cards entry.
+        // Throws std::bad_alloc only (_RenderLevel's net contains it).
+        static void _PrepareDiffCards(const std::vector<::Agentmaster::MdBlock>& blocks, const ::Agentmaster::TranscriptItemModel& model, std::vector<std::shared_ptr<DiffCard>>& out);
+        // Build the XAML of DIFF CARD `card` (the card's model is kept; this draws it as the reader left it): a header bar
+        // (chevron, the file as shown, its +a -d with five bars, what the block is, a "Viewed" box, ticked when it was) over
+        // the hunks - each hunk's header row, its lines with the old and new line numbers on red / green bands, the lines
+        // Expand revealed so far - and an expand row above every hunk and below the last one. A closed card has no body
+        // until it is opened.
+        // Parameters: card — the card's model (its XAML members are null: a fresh build, or released before).
+        // Returns the card's root element. Throws winrt::hresult_error / std::bad_alloc (the item build contains them).
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffCard(const std::shared_ptr<DiffCard>& card);
+        // Drop every XAML reference of a card whose item left the virtualized list: its parts, its rows, its note - the
+        // model (open, Viewed, the revealed counts, the located hunks) stays for the next build.
+        // Parameters: card — the card. Never throws.
+        static void _ReleaseDiffCardXaml(DiffCard& card) noexcept;
         // Build a card's body: per hunk its expand row (only where lines can lie above it: a hunk at the file's start has
-        // none), its header row and its lines; then the expand row below the last hunk, and the note of a card cut at the
-        // block cap or without line numbers. No horizontal scroll view: the code WRAPS (the user's ask) - with the ↵ toggle
-        // on, a long line continues on the next visual line under its own code; with ↵ off the page measures it at its full
-        // width and cuts it at the right edge like every other line. At the card's build, or on a big card's first open.
+        // none), its header row and its lines - and the lines Expand revealed above and below it, shown again from the file
+        // read for this open (_ReapplyDiffReveals) -; then the expand row below the last hunk, and the note of a card cut at
+        // the block cap or without line numbers. No horizontal scroll view: the code WRAPS (the user's ask) - with the ↵
+        // toggle on, a long line continues on the next visual line under its own code; with ↵ off the page measures it at
+        // its full width and cuts it at the right edge like every other line. At the card's build, or on its first open.
         // Parameters: card — the card (its hunks parsed). Throws winrt::hresult_error / std::bad_alloc.
         void _BuildDiffCardBody(const std::shared_ptr<DiffCard>& card);
+        // Show again, in a freshly built body, the lines Expand had revealed (card.revealedAbove / revealedBelow, counted
+        // per hunk), read from the file as it was read for this open (_diffFiles) at the places LocateHunkNewSide found -
+        // one run of lines above and one below each hunk (the clicks' several runs, drawn alike), with the yellow edge and
+        // the card's legend. Nothing to do for a card nothing was revealed in (or whose file is no longer cached).
+        // Parameters: card — the card (its body just built). Throws winrt::hresult_error / std::bad_alloc.
+        void _ReapplyDiffReveals(DiffCard& card);
         // A run of diff lines as ONE grid: a row per line, each row a numbers cell (DiffNumbersText: old number, new number,
         // +/- mark, in a monospace font) and a WRAPPING code cell, so a long line's continuation hangs under its own code
         // and its numbers stay level with its first visual line; under them childless bands spanning a run's rows (green
@@ -677,7 +673,8 @@ namespace winrt::TerminalApp::implementation
         // then insert up to kDiffExpandStep lines - going up from the hunk (a gap between two hunks of at most
         // kDiffGapExpandAll lines opens whole), or down from the last one - numbered from the hunk's own numbers and marked
         // "from the file now". A hunk the file no longer holds, or a file that cannot be read, turns the rows into a dim
-        // note saying so (_SyncDiffExpandRows).
+        // note saying so (_SyncDiffExpandRows). A card whose XAML is not built (released by the virtualized list) only
+        // counts the lines: its next build shows them.
         // Parameters: card — the card; row — as for _ExpandDiffCard; fileLines — the current file (null: it cannot be read).
         // Throws winrt::hresult_error / std::bad_alloc (_ExpandDiffCard and _OnDiffFileLoaded contain them).
         void _ApplyDiffExpansion(DiffCard& card, size_t row, const std::shared_ptr<const std::vector<std::wstring>>& fileLines);
@@ -702,11 +699,6 @@ namespace winrt::TerminalApp::implementation
         // Parameters: path — the file; lines — its lines, or null; generation — the stamp the read started under.
         // Never throws: a failure is logged (Rule #18).
         void _OnDiffFileLoaded(const std::wstring& path, std::shared_ptr<const std::vector<std::wstring>> lines, uint64_t generation) noexcept;
-        // Scroll `view` so `element` sits a hair below the top edge, with no animation (an outline file entry's jump) - the
-        // session jump's recipe (UpdateLayout first: ChangeView clamps to the current extent). Focus is not moved.
-        // Parameters: view — the current view; element — a built element of its content.
-        // Never throws: a failure is logged (Rule #18) and the view stays where it was (it runs inside a build slice too).
-        void _ScrollElementToTop(LevelView& view, const winrt::Windows::UI::Xaml::FrameworkElement& element) noexcept;
         // Create `level`'s scroll view + content stack (once), set to the current line-wrap mode
         // (_wrapLines), and put it in the body.
         void _EnsureLevelView(int level);
@@ -743,43 +735,64 @@ namespace winrt::TerminalApp::implementation
         // Throws std::bad_alloc only (_RenderLevel's net contains it).
         static void _ScanDiffOutline(const std::vector<::Agentmaster::MdBlock>& blocks, LevelRender& out);
         // UI thread: adopt a finished render — unless the overlay was retargeted, refreshed or closed
-        // since (`generation` mismatch) or this one view was reset by a box click (`epoch` mismatch) — and start
-        // building its XAML.
+        // since (`generation` mismatch) or this one view was reset by a box click (`epoch` mismatch): its blocks, items,
+        // areas, chain and card models become the view's, its virtualized list starts over on them (every item estimated),
+        // a box click's pending turn jump lands, and the build ticks begin.
         void _ApplyLevelRender(int level, uint64_t generation, uint64_t epoch, LevelRender&& render);
-        // Queue one build slice (Low priority), unless one is already queued.
+        // Queue one build tick (Low priority), unless one is already queued.
         void _SchedulePump();
-        // One build slice: turn blocks of the CURRENT level into XAML for ~kSliceBudget, do the level's
-        // pending session jump once its heading exists (a chain link clicked before the build reached it),
-        // its pending turn jump once a heading of that turn or a later one exists (a box click; the last
-        // heading built when the build ends without one), keep a ↓-followed view on its end (settled on the
-        // real last line when the build ends), refresh the jump buttons, then queue the next slice if blocks
-        // remain. Stale (`generation` mismatch) or closed: does nothing.
+        // One build tick: the CURRENT view's virtualized list builds what its viewport needs within kSliceBudget /
+        // kSliceUnits (nearest the viewport first; a jump's or the end-follow's correction first), then the jump buttons
+        // and the Diff outline's highlight follow, and another tick is queued while the list has more to do. Stale
+        // (`generation` mismatch) or closed: does nothing.
         void _Pump(uint64_t generation);
-        // Build the level's next block (view.built) — or, at the start of a tool area, its fold row first
-        // (then the block goes into the fold's panel), or for an empty area its one-line note (skipping
-        // the "(no tool calls)" item) — and advance view.built past what was built. A block of the Session
-        // chain list gets its "session N" links (only for sessions with a heading in this level), and a
-        // session heading is recorded in view.sessionHeadings for those links. A top-level "### Turn N"
-        // heading is recorded in view.turnHeadings (a box click's keep-the-turn jump).
-        void _BuildNext(LevelView& view);
-        // Start a folded tool area: append its summary row (a button: chevron + MdToolAreaSummary) and
-        // the panel its blocks go into (Collapsed unless the level's expandAll is on) to the level's
-        // chunks, and record both in view.folds.
-        // Parameters:
-        //   view       — the level being built.
-        //   area       — the area (MdToolAreaFoldable).
-        //   firstBlock — the area's first block (for the gap above the row).
-        //   above      — the block just above the area (its speaker header), or nullptr.
-        // Returns the panel the area's blocks are appended to.
-        winrt::Windows::UI::Xaml::Controls::StackPanel _BuildFold(LevelView& view, const ::Agentmaster::MdToolArea& area, const ::Agentmaster::MdBlock& firstBlock, const ::Agentmaster::MdBlock* above);
+        // Run one build tick for the current view NOW, inside the calling handler (a fold toggled, a jump made): the screen it
+        // changed is built before the next frame, never a blank viewport for one. Never throws (contained + logged).
+        void _PumpNow() noexcept;
+        // Build item `item` of view `level` (the virtualized list's build callback): a Block as the overlay always drew it
+        // (its quote bars in its speaker's color, its list markers, its gap above - none for a fold's first block, which
+        // carries the old fold panel's top margin instead - a chain row's links), a fold row, an empty area's note, the
+        // Diff tab's card / Bash row / heading, the closing note.
+        // Parameters: level — the view; item — an index into its model.items.
+        // Returns the element. Throws winrt::hresult_error / std::bad_alloc (the list contains them: a note in its place).
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildItem(int level, size_t item);
+        // The typography and the column the estimates of view `view` use: the overlay's sizes, the text column's width (the
+        // virtualized list's panel once laid out, else the scroll view's width less its padding) and the wrap mode.
+        // Never throws (a failed read gives the defaults).
+        ::Agentmaster::TranscriptItemMetrics _ItemMetrics(const LevelView& view) const noexcept;
+        // View `level`'s scroll view changed size (the window, full screen, the box row): when the text column's width
+        // changed, every item not built is estimated again for it (AgentVirtualItems::Reestimate); either way a build tick
+        // is asked for (a taller viewport needs more items). Never throws (contained + logged).
+        void _OnViewResized(int level) noexcept;
+        // Whether item `item` of `view` takes room: not a block of a closed fold. Never throws.
+        static bool _ItemShown(const LevelView& view, size_t item) noexcept;
+        // Item `item`'s work units for a build tick's budget (P3): an open diff card counts its lines, everything else 1.
+        // Never throws.
+        static size_t _ItemCost(const LevelView& view, size_t item) noexcept;
+        // Item `item` of `view` left the virtualized list: a card forgets its XAML (its model stays). Never throws.
+        static void _ItemReleased(LevelView& view, size_t item) noexcept;
+        // The card model of card item `item` (its place in model.cards), or null. Never throws.
+        static std::shared_ptr<DiffCard> _CardOfItem(const LevelView& view, size_t item) noexcept;
+        // The summary row of fold `fold` of view `level` (a button: chevron + MdToolAreaSummary of its area), its chevron
+        // and its click following the fold's state (view.foldOpen).
+        // Parameters: level — the view; fold — an index into model.folds; firstBlock / above — the area's first block and
+        //             the block above it (the gap above the row).
+        // Returns the row. Throws winrt::hresult_error / std::bad_alloc.
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildFoldRow(int level, size_t fold, const ::Agentmaster::MdBlock& firstBlock, const ::Agentmaster::MdBlock* above);
         // The one-line note an EMPTY area becomes ("no tool calls", from its single item, lined up with
         // the fold rows' text).
         // Parameters: firstBlock — the area's only block; above — the block above it (the gap), or nullptr.
         winrt::Windows::UI::Xaml::FrameworkElement _BuildEmptyAreaNote(const ::Agentmaster::MdBlock& firstBlock, const ::Agentmaster::MdBlock* above);
-        // Open or close one fold: its panel's visibility and its chevron (▾ open / ▸ folded). Static so the
-        // row's click handler needs no reference to the overlay.
-        static void _SetFoldOpen(const winrt::Windows::UI::Xaml::Controls::StackPanel& panel, const winrt::Windows::UI::Xaml::Controls::FontIcon& chevron, bool open);
-        // The "Expand all" switch: flip the current level's expandAll and open / close every fold of it.
+        // The note closing a view cut at a cap or whose parse failed part-way (the Closing item).
+        // Parameters: view — the view (its truncated / failed flags say which note). Throws winrt::hresult_error.
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildClosingNote(const LevelView& view);
+        // Open or close fold `fold` of view `level`: its state, its blocks shown or hidden in the virtualized list, its row
+        // rebuilt (the chevron), the line at the top of the view kept where it is, the changed screen built at once.
+        // Parameters: level — the view; fold — the fold; open — the new state.
+        // Throws winrt::hresult_error (the row's click contains it).
+        void _SetFoldOpen(int level, size_t fold, bool open);
+        // The "Expand all" switch: flip the current level's expandAll and open / close every fold of it (the line at the top
+        // of the view kept where it is).
         void _ToggleExpandAll();
         // Show the "Expand all" switch only while the current level has folds, labelled for what a click
         // does next ("Expand all" / "Collapse all").
@@ -796,12 +809,11 @@ namespace winrt::TerminalApp::implementation
         // what a click does. No-op before _BuildUi made the toggle.
         // Throws winrt::hresult_error on a XAML failure (every caller contains it).
         void _UpdateWrapButton();
-        // Bring `view`'s scroll view to _wrapLines, keeping the reader on the same passage: find the
-        // element at the top of the view in the CURRENT layout (FindScrollAnchor in the .cpp), switch the
-        // mode, lay the view out at once (UpdateLayout — the extent and the anchor's new place must be
-        // real before ChangeView, which clamps to the extent), and scroll the anchor back to the top.
-        // No-op when the view has no scroll view yet or already has the mode. Call it only for the VISIBLE
-        // level: a collapsed view is not laid out, so its anchor's new place can't be read.
+        // Bring `view`'s scroll view to _wrapLines, keeping the reader on the same passage: switch the mode, then every item
+        // not built gets a fresh estimate for the new column (AgentVirtualItems::Reestimate) while the built ones are laid out
+        // again by XAML - a few screens of them, not the whole view - and report their new heights; the scroll view's
+        // anchoring keeps the line at the top in place through it. No-op when the view has no scroll view yet or already has
+        // the mode. Call it for the VISIBLE level (a hidden one catches up when it is shown again).
         // Parameters: view — the level to bring up to date (the current one).
         // Never throws: a failure is logged (Rule #18); view.wrapLines then says which mode the view
         // really has, so the next select retries a switch that never applied.
@@ -847,24 +859,21 @@ namespace winrt::TerminalApp::implementation
         // only the remembered state.
         // Parameters: on — the state just chosen (true = full screen).
         static void _RememberFullScreen(bool on) noexcept;
-        // The level ran out of blocks: add the closing notes (cut / failed), free the blocks, the areas and
-        // the chain, drop a pending session jump whose heading never came (cut by the block cap), mark Done.
-        // (A pending turn jump and an end-follow are settled by _Pump around this call: both need the last
-        // blocks built, and the end-follow the closing note too.)
-        void _FinishLevel(LevelView& view);
-        // Append one built element to the level's current chunk (opening a new chunk when full).
-        void _AppendElement(LevelView& view, const winrt::Windows::UI::Xaml::UIElement& element);
-        // Append one built element to the fold being filled (view.areaPanel), in chunks of the same size.
-        // Only while view.areaPanel is set.
-        void _AppendToFold(LevelView& view, const winrt::Windows::UI::Xaml::UIElement& element);
         // Build the XAML for one block, wrapped in its containers (quote bars, list indents + markers),
         // with the gap above it from MdGapAbove placed so shared quote bars run through it.
-        // Parameters: view / block / prev — the level, the block, the block drawn above it (nullptr for none);
+        // Parameters: block / prev — the block, the block drawn above it (nullptr for none: a fold's first block);
+        //   speakerBar — the outermost quote bar's brush (the item's speaker; null: the neutral bar);
         //   sessionRefs — the block's "session N" mentions to draw as links (a Session chain row), or nullptr.
-        winrt::Windows::UI::Xaml::FrameworkElement _BuildBlockElement(LevelView& view, const ::Agentmaster::MdBlock& block, const ::Agentmaster::MdBlock* prev, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr);
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildBlockElement(const ::Agentmaster::MdBlock& block,
+                                                                      const ::Agentmaster::MdBlock* prev,
+                                                                      const winrt::Windows::UI::Xaml::Media::Brush& speakerBar,
+                                                                      const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr);
         // Build the bare content of a block (TextBlock / code panel / rule / table), without containers.
-        // Parameters: view / block — the level and the block; sessionRefs — as for _BuildBlockElement.
-        winrt::Windows::UI::Xaml::FrameworkElement _BuildBlockContent(LevelView& view, const ::Agentmaster::MdBlock& block, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr);
+        // Parameters: block — the block; sessionRefs — as for _BuildBlockElement.
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildBlockContent(const ::Agentmaster::MdBlock& block, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr);
+        // The brush of a speaker's quote bar (TranscriptItem::speaker): the user's, Claude's, a teammate's, or null for the
+        // neutral bar. Never throws.
+        winrt::Windows::UI::Xaml::Media::Brush _SpeakerBarBrush(::Agentmaster::TranscriptSpeaker speaker) const noexcept;
         // Build a Markdown TABLE block (MdBlockKind::Table - a GitHub-style pipe table, which MarkdownBlocks finds with
         // MdParseOptions::tables): a Grid in a hairline frame, the header row bold on a lighter band, body rows striped,
         // each cell a selectable text block with its inline styles and its column's alignment. Columns are STAR widths
@@ -894,25 +903,15 @@ namespace winrt::TerminalApp::implementation
         // Returns false, appending nothing, when no mention lies in this run — the caller then builds the
         // run as usual. Throws winrt::hresult_error / std::bad_alloc (the build's catch contains it).
         bool _AppendSessionLinks(const winrt::Windows::UI::Xaml::Controls::TextBlock& text, const ::Agentmaster::MdRun& source, size_t runIndex, const std::vector<::Agentmaster::MdSessionRef>& refs);
-        // A Session chain link was clicked: scroll the CURRENT level's heading of `session` to the top
-        // (_ScrollToSessionHeading) — or, when the build hasn't reached that heading yet, remember it as the
-        // level's pending jump, done the moment the heading is built (_Pump). Only the level on screen can be
-        // clicked, so the current level is always the link's level.
+        // A Session chain link was clicked: jump the CURRENT level to the heading item of `session` (model.sessions;
+        // _JumpToItem), then move keyboard focus to the scroll view: the clicked link, left focused and scrolled out of
+        // view, would otherwise be brought back into view — dragging the reader back to the list — the next time focus
+        // returns to it (the scroll view's BringIntoViewOnFocusChange; a window activation restores focus). Only the level
+        // on screen can be clicked, so the current level is always the link's level.
         // Parameters: session — N of the clicked "session N" (1-based).
-        // Throws nothing in practice: the scroll contains its own failures (_ScrollToSessionHeading). Not
-        // marked noexcept only so the link's Click handler keeps its belt catch.
+        // Throws nothing in practice: the jump contains its own failures (_JumpToItem). Not marked noexcept only so the
+        // link's Click handler keeps its belt catch.
         void _JumpToSession(size_t session);
-        // Scroll `view` so the built heading of `session` sits a few pixels below the top edge, then move
-        // keyboard focus to the scroll view: the clicked link, left focused and scrolled out of view, would
-        // otherwise be brought back into view — dragging the reader back to the list — the next time focus
-        // returns to it (the scroll view's BringIntoViewOnFocusChange; a window activation restores focus).
-        // The view is laid out first (UpdateLayout): a heading built in this very slice has no position yet,
-        // and ChangeView clamps to the current extent. No-op when the heading is not built.
-        // Parameters: view — the level (the current one); session — N.
-        // Never throws: a XAML failure is logged (Rule #18) and the view stays where it was. Contained here
-        // because a pending jump runs inside a build slice (_Pump), whose own catch would stop the level's
-        // build — a failed scroll must never cost the rest of the transcript.
-        void _ScrollToSessionHeading(LevelView& view, size_t session) noexcept;
         // A selectable, wrapping TextBlock with the shared text context menu — the base of every text
         // element the overlay draws.
         winrt::Windows::UI::Xaml::Controls::TextBlock _MakeTextBlock(double fontSize) const;

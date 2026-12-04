@@ -172,6 +172,7 @@
     <ClInclude Include="AgentAmbientAnimation.h" />
     <ClInclude Include="AgentSessionToolTip.h" />
     <ClInclude Include="AgentStatusGlyph.h" />
+    <ClInclude Include="AgentVirtualItems.h" />
     <!-- Agentmaster (NOTIFICATIONS.md section 11): Agentmaster's own notification CARDS - a top-level popup window per card
          with a XAML island of its own (the side panel card with its live status icon), stacked on the main screen. -->
     <ClInclude Include="AgentNotificationCards.h" />

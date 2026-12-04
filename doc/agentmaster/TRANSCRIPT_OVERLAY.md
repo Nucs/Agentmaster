@@ -214,12 +214,17 @@ list into one summary row** and keeps the reply open (Compact and Minimal never 
 - A list that is only "(no tool calls)" becomes a one-line dim note ("no tool calls"), lined up with the
   fold rows' text.
 - A click on a row (or Enter / Space) opens / closes that list (chevron ▸ / ▾). **Expand all** opens every
-  fold of the current level and makes the folds built after it start open; **Collapse all** undoes it. Each
-  level keeps its own Expand-all state (kept across ↻ Refresh); every open starts folded.
-- Build mechanics (`_BuildNext` / `_BuildFold`): the summary row and a Collapsed panel go into the level's
-  chunks; the area's blocks go into the panel, itself chunked by 200 (one real turn held 243 calls — over
-  1,000 elements at Max), so an append to an open fold never re-measures a thousand siblings. A collapsed
-  panel is never measured, which makes a folded Default / Full / Max view cheaper to lay out than before.
+  fold of the current level; **Collapse all** closes them. Each level keeps its own Expand-all state (kept
+  across ↻ Refresh and a box click: a view rendered again starts with its folds as the switch says); every
+  open starts folded.
+- Mechanics (`BuildTranscriptItems` in `AgentMaster/TranscriptItems.h`, `_BuildFoldRow`, `_SetFoldOpen`): the
+  views are virtualized (§4), so the summary row is an ITEM of its own and the area's blocks follow as items
+  marked with the fold, zero-height while it is closed. An open fold's blocks are built only as they come
+  near the viewport (one real turn held 243 calls — over 1,000 elements at Max). A click flips the fold in
+  the view's model (`LevelView::foldOpen`), shows or hides its blocks in the virtualized list, rebuilds its
+  row with the other chevron and builds the changed screen in the same callback, with the line at the top of
+  the view kept where it was (`AgentVirtualItems::KeepTopThrough`). Expand all does the same for every fold
+  whose state differs.
 - Checked without a compile (2026-10-03): a Python port of the flattener's shape (markdown-it, CommonMark)
   plus a line-by-line port of the three area functions agreed with every expectation in
   `tests_markdown.cpp`, classified every item of all 55 goldens and of the 12 most recent real sessions at
@@ -252,16 +257,16 @@ list into one summary row** and keeps the reply open (Compact and Minimal never 
   (`_RememberedWrapLines`); both cog-Save preserve blocks restore it. So the choice made in one window is
   the one every window opens with, and it survives a restart. An overlay that is already open in another
   window keeps its own state until it is opened again (there is no live broadcast).
-- **The reader stays on the same passage.** `FindScrollAnchor` finds the deepest element crossing the top
-  edge of the view — it sums the earlier siblings' `DesiredSize` down through the chunk and fold stacks; a
-  folded list's `DesiredSize` is 0 — and how far into that element the edge sits. After the switch,
-  `UpdateLayout` lays the view out at once, and `RestoreScrollAnchor` scrolls the same element back to the
-  top at the same fraction (`ChangeView` clamps to the extent, so the layout must come first — the board's
-  recipe).
-- Only the level on screen re-lays out at a click. A hidden level catches up, with its own passage kept,
-  when it is shown again (`_SelectLevel` → `_SyncWrapMode`): a collapsed view is not laid out, so the new
-  place could not be read, but it keeps the layout and offset it had when it was last shown, and those two
-  still agree.
+- **The reader stays on the same passage.** The views are virtualized (§4): a switch lays out again only the
+  items built near the viewport (a few screens), and every other item gets a fresh height estimate for the
+  new mode (`AgentVirtualItems::Reestimate`). XAML's own scroll anchoring keeps the line at the top in place
+  through the new heights: every built item is a `CanBeScrollAnchor` candidate, the anchor point is the
+  viewport's top edge (`VerticalAnchorRatio` 0), and the scroll view shifts its offset inside its own
+  `ArrangeOverride` whenever a layout change moves the anchor — the same pass, so nothing jumps for a frame.
+  (The old fully-built view re-measured every block at a switch: 4.4 minutes on a 73-turn Diff tab,
+  TRANSCRIPT_PERF.md.)
+- Only the level on screen switches at a click. A hidden level switches when it is shown again
+  (`_SelectLevel` → `_SyncWrapMode`).
 - Unlogged, like the folds and Expand all — a pure view toggle (the CLAUDE.md logging convention).
 
 ### 3d. Session chain links
@@ -287,31 +292,32 @@ A transcript that continues earlier sessions (a fork, a plan restart — `Transc
   session" before its first message (2 of 25 real chains, 2026-10-05). Its row label stays plain text. A
   one-session chain (a plan restart whose parent transcript is gone) has no headings at all, so nothing in
   it links.
-- **A click before the heading is built**: the build is time-sliced (§4), and a session's heading can be
-  thousands of blocks down. The click is kept as the level's pending jump and done by the build slice that
-  builds the heading (`_Pump`). A newer click replaces it. A heading past the 25,000-block cap never comes,
-  so the end of the build drops the pending jump. A switch to another level drops it too (`_SelectLevel`):
-  only the level on screen builds, so the jump would otherwise fire when the reader comes back, scrolling
-  away from wherever they are reading by then.
+- **A heading that is not built**: the view is virtualized (§4), so a session's heading thousands of blocks
+  down has no element until it comes near the viewport — but its ITEM is known the moment the render lands
+  (`TranscriptItemModel::sessions`). A click jumps there at once: by the estimated heights of the items above
+  it first, then, once the heading is built there and laid out, corrected to its measured place
+  (`AgentVirtualItems::JumpToItem`; the heading is the scroll view's anchor meanwhile, so the items above it
+  being measured do not move it). The reader's own scroll (a wheel turn, a press, an upward key) ends a
+  correction still running.
 - **Mechanics**:
   - `MdFindSessionChain` (`MarkdownBlocks.h`) runs off the UI thread with the parse, once per level. The
     list is the top-level list right under the top-level paragraph whose first run is the bold "Session
     chain". Each session's target is its FIRST top-level heading that starts "Session N of M"
     (`MdSessionHeadingNumber`), so a heading a user typed into a quoted message never counts. N is
     1..4096 (`kMdMaxSessionNumber`).
-  - `_BuildNext` scans only the list's rows (`MdFindSessionRefs`, the plain runs only), keeps the
-    mentions whose session has a heading, and records each session heading's element as it builds it
-    (`LevelView::sessionHeadings`).
+  - The item model (`BuildTranscriptItems`, off the UI thread with the parse) marks the list's rows
+    (`TranscriptItem::chainRow`) and each session's heading item; `_BuildItem` scans a row's mentions
+    (`MdFindSessionRefs`, the plain runs only) each time the row is built and keeps the ones whose session
+    has a heading.
   - `_AppendSessionLinks` splits a run around its mentions into plain Runs and Hyperlinks. A link has no
     NavigateUri; its Click calls `_JumpToSession` through a weak reference, and its screen-reader name is
     "Go to session N". A Hyperlink is a tab stop, so Tab reaches the links.
-  - `_ScrollToSessionHeading`: `UpdateLayout` (a heading built in this very slice has no position yet,
-    and `ChangeView` clamps to the extent) → the heading's top in the content's coordinates
-    (`TransformToVisual`) → `ChangeView`. It then moves keyboard focus to the scroll view: the clicked
-    link, left focused and scrolled out of view, would otherwise be brought back into view (the scroll
-    view's BringIntoViewOnFocusChange) the next time focus returns to it, e.g. on a window activation. It
-    contains its own failures: a pending jump runs inside a build slice, and a failed scroll must never
-    stop the build.
+  - `_JumpToSession` → `_JumpToItem`: the virtualized list's jump (above), then one build tick runs in the
+    click itself, so the target's screen is built before the next frame. It then moves keyboard focus to the
+    scroll view: the clicked link, left focused and scrolled out of view, would otherwise be brought back
+    into view (the scroll view's BringIntoViewOnFocusChange) the next time focus returns to it, e.g. on a
+    window activation. Every step contains its own failures (logged): a failed jump leaves the view where it
+    was.
 - Each level has its own links and targets: each level's blocks are scanned on their own, so a link always
   points into the level it is drawn in. (In the goldens and the real chains above, every level heads the
   same sessions.)
@@ -564,14 +570,15 @@ from **Minimal** and add what the user ticks in a row of boxes:
 - **↓ shows while there is more below**, **↑ while the view is scrolled down from the top**; neither shows on a view too
   short to scroll, while loading, or on an empty tab. They show and hide through Opacity + hit testing + tab stop, never
   Visibility, so the body never re-lays out for them; each update sets only what changed, so it can run on every
-  `ViewChanged` / `SizeChanged` of the view (the view's offset, its content growing as the build appends, its viewport).
+  `ViewChanged` / `SizeChanged` of the view (the view's offset, its extent, its viewport) and after every build tick.
 - **A click** scrolls the tab on screen to its top or its last line with no animation, moves keyboard focus into the view
-  (Home / End / PageUp go on from there) and drops any jump still waiting there (a chain link clicked early, a box
-  click's keep-the-turn jump).
-- **↓ while the tab is still being laid out FOLLOWS the end**: every build slice scrolls on to the new end (the extent
-  of the last layout — no forced layout per slice), and the end of the build settles on the real last line (laid out
-  after the closing note). The reader's own move stops it — a wheel turn, a press in the view (the scroll bar, a touch, a
-  link, a selection), an upward key (Up, PageUp, Home) — and so do ↑ and a switch to another tab. ↓ hides while it follows.
+  (Home / End / PageUp go on from there) and drops a box click's keep-the-turn jump still waiting for its render.
+- **↓ FOLLOWS the real end**: the views are virtualized (§4), so the items near the end are estimated until they are
+  built; ↓ (and End, whose own scroll goes to the estimated end) puts the view on the end and keeps it there while the
+  last items are built and measured (`AgentVirtualItems::JumpToEnd`: each tick pins the end again, the last item the
+  scroll view's anchor meanwhile; ~3 s at most). The reader's own move stops it — a wheel turn, a press in the view (the
+  scroll bar, a touch, a link, a selection), an upward key (Up, PageUp, Home) — and so do ↑ and a switch to another tab. ↓
+  hides while it follows.
 - Tooltips: "Jump to the top (Home)" / "Jump to the bottom (End) - …"; screen-reader names "Jump to the top" / "Jump
   to the bottom". Unlogged — pure view navigation.
 
@@ -660,8 +667,9 @@ conversation with the code it changed.
   `DiffExpandTake`, `DiffExpandLabel`), harness-tested.
 - **The outline** (the pick "Outline + long page"): a 240 DIP column left of the page, "CHANGED FILES BY TURN" — per turn
   that changed files "Turn 4 · <its message's first line>" and under it each file's NAME with its "+a −d" (the full path
-  in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its card — at once when built,
-  else the moment the build reaches it (the pending turn / card jumps). The entry of the turn whose heading is at the top
+  in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its card — at once, built or
+  not: the virtualized page jumps to the item (known from the render, `TranscriptItemModel::turns` / `cards`), builds it
+  there and corrects to its measured place. The entry of the turn whose heading is at the top
   of the page is lit (the accent at ~18 %) as the page scrolls, and the outline scrolls to keep it in sight; a turn with no
   change has no entry, so nothing is lit while the reader is in one. Computed off the UI thread with the parse
   (`_ScanDiffOutline`); at most 3,000 entries.
@@ -765,18 +773,27 @@ is on, "like fullscreen does".
    are read off its parsed blocks here too (`_ScanDiffOutline`). Then `ParseMarkdownBlocks`
    (`AgentMaster/MarkdownBlocks.{h,cpp}`, cmark) flattens it into render blocks, `MdFindToolAreas`
    marks the tool-call lists to fold (§3b; wherever the full call lines show), and `MdFindSessionChain` finds the Session chain list and the
-   session headings its links point to (§3d).
-2. **On the UI thread, time-sliced** (`_Pump`): low-priority dispatcher items build blocks into XAML for
-   ~12 ms each (at least 16 blocks), then yield. The top of a long transcript shows at once; the window
-   keeps answering while the rest lays out. Only the CURRENT level builds; a level left mid-build resumes
-   where it stopped. Elements go into chunk panels of 200 so an append never re-measures 10,000 siblings.
-   Each chunk (the level's and an open fold's) is also ONE UI Automation node (`AgentTranscriptChunkPanel`: a
-   code-only `StackPanel` subclass with a plain peer, `AccessibilityView::Raw`): a plain panel has no peer, so
-   without it every block was one flat UIA child list, and another process's UIA search over the window walked
-   it once per block — quadratic, on the UI thread, uncancellable; it froze every window for 40+ minutes on a
-   22,231-block Compact level (UI_THREAD.md §16). Raw keeps what a screen reader reads unchanged.
+   session headings its links point to (§3d). Then `BuildTranscriptItems` (`AgentMaster/TranscriptItems.h`) turns the
+   blocks into ITEMS — the units the view builds and releases, each carrying what the old sequential build carried
+   from block to block (its quote bar's speaker, its fold, its chain row, its turn and session numbers, the Diff tab's
+   card / Bash row / heading forms) and its SHAPE for a height estimate — and on the Diff tab `_PrepareDiffCards` parses
+   every card's diff into its model.
+2. **On the UI thread, VIRTUALIZED** (`AgentVirtualItems.h`; TRANSCRIPT_PERF.md P1 + P3): each view is a list whose
+   items near the viewport have elements, between a spacer above and one below standing for the rest — every item's
+   height kept in a Fenwick tree (`AgentMaster/TranscriptVirtualList.h`), MEASURED once it was laid out, ESTIMATED
+   until then (`EstimateTranscriptItemHeight`). A tick (`_Pump`, a low-priority dispatcher item; only the CURRENT
+   level ticks) plans which items the viewport needs (the side panel's NEAR / FAR margins, in DIPs), releases the rest
+   and builds the missing ones nearest the viewport first — the screen first, the margins after — until ~12 ms or 400
+   work units are spent (a diff card counts its lines; every item is measured inside its tick, so the budget pays for
+   its text layout too). Scrolling builds what comes into view and releases what leaves it; XAML's own scroll anchoring
+   (`CanBeScrollAnchor` on every built item, the anchor point at the top edge) keeps the reader's line in place through
+   every height correction, in the same layout pass. A jump (a chain link, an outline entry, a box click's kept turn)
+   goes by the estimates, then corrects to its target's measured place. A view of any size costs a few screens of
+   elements — on screen, in memory, at its close — and a UI Automation walk over the window meets a few screens of
+   items, never the 22,231-block flat list that froze every window for 40+ minutes on 2026-11-07 (UI_THREAD.md §16).
+   A Diff card's model (open, Viewed, what Expand revealed) survives its XAML being released and rebuilt.
 3. **Caps** (a pathological session degrades to "the view stops here", never a stall): 8 M characters
-   parsed, 25,000 blocks built, 150,000 characters per block (a huge written file). A closing note says
+   parsed, 25,000 blocks, 150,000 characters per block (a huge written file). A closing note says
    when the view was cut; **Copy always copies the whole level**.
 
 Measured inputs (this machine, 2026-10-03, the Python reference): the largest session (29.5 MB transcript)
@@ -948,16 +965,18 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 - No find-in-transcript yet.
 - A Codex rollout is plain conversation text parsed as Markdown (Codex has no turns view) — it has no
   speaker headers, so nothing folds.
-- A Markdown table's cells are still one flat UI Automation list under their chunk (UI_THREAD.md §16d): a table
-  of thousands of cells costs that many steps per sibling move inside it.
-- Not virtualized: a level is fully built (time-sliced), capped at 25,000 blocks. A folded list's elements are built too
-  (only their layout is skipped); building them lazily on first open would make a big Max level faster still, at the cost
-  of an "Expand all" that builds hundreds of blocks at once. **On big sessions the Diff tab is the price of it**
-  ([TRANSCRIPT_PERF.md](TRANSCRIPT_PERF.md), measured 2026-12-04 on worker2): every changed line stays live XAML and every
-  frame costs O(everything built), so a 50-to-73-turn working session's Diff tab loads in 3–4 minutes, a 152-turn one in
-  22, holds 2–4 GB, and its close freezes every window for 7–105 s; every tab open also re-parses the whole transcript
-  (10–13 s for a ~500 MB one). The text levels stay fast (a 73-turn session's Max: 7 s). The proposals (virtualization
-  first) are that doc's *What to change*.
+- A Markdown table's cells are one flat UI Automation list under their item (UI_THREAD.md §16d): a table of thousands
+  of cells costs that many steps per sibling move inside it (a table is one item: built whole when it comes near the
+  viewport).
+- Virtualized (§4): the items near the viewport are built, the rest stand behind two spacers at their estimated
+  heights. So the scroll bar's thumb and a jump's first landing are as good as the estimates (a jump then corrects
+  itself to its target's measured place, and the thumb settles as items get measured); an item is built whole, so a
+  single huge item (an opened card of thousands of lines, a 150,000-character code block) costs its whole build when
+  it comes into view; a text selection does not survive its item's release (it never spanned two blocks anyway). The
+  25,000-block cap remains (the model costs an `MdBlock` per block). This replaced the fully built views whose Diff tab
+  on big sessions loaded in 3–4 minutes (a 152-turn one in 22), held 2–4 GB and froze every window 7–105 s at its close
+  ([TRANSCRIPT_PERF.md](TRANSCRIPT_PERF.md), measured 2026-12-04 on worker2; the same kit measures the virtualized
+  views once they are built). Every tab open still re-parses the whole transcript (10–13 s for a ~500 MB one: P5).
 - Which folds are open, and Expand all, are not remembered across opens (every open starts folded); only
   the level and the line-wrap state are remembered.
 - A line-wrap click updates the overlay it was made in; an overlay already open in another window keeps
@@ -972,9 +991,8 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 - A session near the END of a level can't reach the top edge: `ChangeView` clamps to the extent, so a jump
   to a short last part (often "this session") shows its heading lower down, with the end of the level below
   it.
-- A pending jump (a click before the heading is built) is dropped when the build ends without the heading
-  (cut by the 25,000-block cap) and when the reader switches to another level; the click has to be made
-  again.
+- A jump's correction (§3d) stops at the reader's own move (a wheel turn, a press, an upward key) and at a switch to
+  another level; a target past the 25,000-block cap has no item, so its link is never drawn.
 - There is no "back" after a jump; Home (the scroll view has keyboard focus after a jump) returns to the
   list at the top.
 - A fork with no messages yet (§3e) shows its source's WHOLE transcript. A RUNNING fork holds only the
@@ -988,14 +1006,13 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   terminal (it reads the fork's own transcript, so it finds no prompts until the first message).
 - The box tabs (§3j) are the overlay's only: the Copy ▸ Transcript menus, Telegram's `/transcript` and All Screen keep
   the five levels. A Codex session has no turns view, so its three box tabs show a message instead.
-- A box click renders the tab again from the top and THEN scrolls the reader's turn back to the top once it is built
-  (like a Session chain link clicked early): on a long tab the top shows for a moment first. The place kept is the TURN,
-  not the line inside it.
+- A box click renders the tab again (off the UI thread) and, the moment that render lands, jumps the reader's turn back
+  to the top (its item is known at once). The place kept is the TURN, not the line inside it.
 - A box tab's text is never skipped to match the boxes BEFORE a turn: a turn with only a note before it (a slash
   command the user ran) stays on User Only with its heading and nothing under it.
 - The ↓ end-follow (§3k) learns the reader moved only from their input on the view (wheel, press, Up / PageUp / Home);
   dragging the scroll bar's thumb starts with a press, so it counts, but a scroll caused by anything else (a screen
-  reader's scroll pattern) does not stop it before the build ends.
+  reader's scroll pattern) does not stop it before the end settles (~3 s at most).
 - The Diff tab (§3l) shows only what Claude Code RECORDED as an edit (Edit, MultiEdit, Write, NotebookEdit): a file a
   shell command changed (`sed -i`, a formatter, `git checkout`) has no card — its Bash row is the only trace — and such a
   change between two edits voids that file's net diff (shown edit by edit instead).
@@ -1064,9 +1081,9 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 10. Session chain links: open a session forked several times (the screenshot's five-session chain). In the
     "Session chain" list every "session N" and every "from session N" is link-colored; "this session" and
     the quoted titles are not. Click "session 1" → the "Session 1 of 5" heading sits at the top of the view.
-    Open the Max level of a big chain and at once click the last session's link while the status line still
-    says it is building → the view jumps when that heading is built (not before), unless you switch levels
-    first. A session with no turns of its own (a fork forked again at once) has a plain label. Tab reaches
+    Open the Max level of a big chain and at once click the last session's link → the view jumps there at once and
+    settles with the heading exactly at the top (a correction after its first layout; nothing jumps after that).
+    A session with no turns of its own (a fork forked again at once) has a plain label. Tab reaches
     the links; check that Enter follows one. After a jump, switch to another window and back → the view
     stays on the heading (focus moved to the scroll view).
 11. A fork with no messages yet (§3e): fork a session (tab menu → Fork session) and send nothing. Show
@@ -1119,8 +1136,8 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 17. The jump buttons (§3k): on a long level, at the top only ↓ shows, in the middle both (↑ right above ↓, small,
     in the corner, clear of the scroll bar even while hovered), at the end only ↑; a short level shows neither.
     Click ↓ → the last line; ↑ → the first; then Home / End still work (focus is in the view). Open a big Max level
-    and click ↓ at once while the status still says "Laying out …" → the view rides the end and stops on the real last
-    line when the build ends; do it again and turn the wheel up during the build → the following stops there.
+    and click ↓ (or press End) → the view lands on the real last line within a moment, the scroll bar's thumb at the
+    bottom; do it again and turn the wheel up at once → the following stops there.
     Tab reaches a button only while it shows.
 18. The Diff tab (§3l): the tab row ends "… Assistant Only │ Diff ⓘ"; key 9 picks it; its tooltip says what it shows.
     Open a session that edited files across several turns:
@@ -1140,8 +1157,13 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       first line, the band (green / red) covers all its visual lines, and no card shows a horizontal scroll bar; narrow
       the window → the lines re-wrap. A long "@@ … @@ section" row wraps too. With ↵ off a long line is cut at the right
       edge (no scroll bar). Select a line's code → Copy gives it without its numbers or +/- mark.
-    - Scroll the page → the outline lights the turn on top and follows it; click a file entry before the build reaches
-      it (a big session) → the page jumps there the moment it is built.
+    - Scroll the page → the outline lights the turn on top and follows it; click a file entry far down (a big session) →
+      the page jumps there at once and settles on the card.
+    - The virtualized page (§4): open a 50+-turn session's Diff tab → its first screen shows within a second or two of
+      "rendered in …"; scroll fast with the wheel and drag the thumb → cards appear as they come into view, the window
+      keeps answering, and the line under the pointer does not jump when cards above it finish measuring; open a card,
+      tick Viewed on another, Expand a third, scroll far away and back → each is as it was left; toggle ↵ in the middle
+      → the same passage stays on top; close → instant, every window answers.
     - A Codex tab → the Diff tab's message; a session that never edited a file → "No turn changed a file …" in the
       outline and every turn's messages on the page.
     - hooks.log: `[transcript] <sid8> show diff: … (N turns · …) rendered in …`, and a `diff expand read` line per file.

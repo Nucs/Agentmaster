@@ -11,19 +11,24 @@
 //   * _ToggleBox          — a box tab's box click: its ticks (_RememberBox — settings.json, per tab), the
 //                           dependent boxes greyed (_SyncBoxesRow), the tab re-rendered (_ResetView) with
 //                           the reader kept on the same turn (_TopTurnNumber → the pending turn jump);
-//   * _JumpToEdge         — the ↑ / ↓ buttons (shown by _UpdateJumpButtons), the ↓ end-follow while a view
-//                           is still building (_Pump), stopped by the reader's own scroll (_CancelFollowEnd);
-//   * _ToggleWrapLines    — the line-wrap toggle: ApplyWrapMode per level view, the reader's place kept by
-//                           FindScrollAnchor / RestoreScrollAnchor (_SyncWrapMode), the state remembered
-//                           for every window (_RememberedWrapLines on open, _RememberWrapLines per click);
-//   * _LoadLevelAsync     — the pool-thread render (TranscriptTurns / the Codex readers + MarkdownBlocks,
-//                           and the tool areas to fold, MdFindToolAreas);
-//   * _Pump / _BuildNext  — the UI-thread, time-sliced block -> XAML build, which folds each tool area
-//                           into a summary row + a hidden panel (_BuildFold) or a one-line note;
+//   * _JumpToEdge         — the ↑ / ↓ buttons (shown by _UpdateJumpButtons), the ↓ end-follow until the real
+//                           end is built and measured (AgentVirtualItems), stopped by the reader's own scroll
+//                           (_CancelFollowEnd);
+//   * _ToggleWrapLines    — the line-wrap toggle: ApplyWrapMode per level view, every unbuilt item estimated
+//                           again (_SyncWrapMode), the reader's place kept by XAML's scroll anchoring, the
+//                           state remembered for every window (_RememberedWrapLines on open, _RememberWrapLines);
+//   * _LoadLevelAsync     — the pool-thread render (TranscriptTurns / the Codex readers + MarkdownBlocks, the
+//                           tool areas to fold, MdFindToolAreas, the ITEMS, BuildTranscriptItems, and the Diff
+//                           tab's card models, _PrepareDiffCards);
+//   * _Pump / _BuildItem  — the UI-thread build of a VIRTUALIZED view (TRANSCRIPT_PERF.md P1 + P3): each tick
+//                           the view's AgentVirtualItems list builds what its viewport needs, nearest first,
+//                           within a time and a work budget; _BuildItem draws one item - a block, a fold row
+//                           (_BuildFoldRow; its blocks are items of their own, hidden while it is closed), an
+//                           empty area's note, a Diff card / Bash row / heading, the closing note;
 //   * _BuildBlockElement  — one MdBlock -> one element: text / code / rule, wrapped in its quote bars
 //                           and list indents; a Session chain row's "session N" become hyperlinks
-//                           (_AppendSessionLinks), each scrolling session N's heading to the top
-//                           (_JumpToSession / _ScrollToSessionHeading, or a pending jump done by _Pump);
+//                           (_AppendSessionLinks), each jumping to session N's heading (_JumpToSession ->
+//                           _JumpToItem: by the estimates first, then corrected to the measured place);
 //   * _BuildDiffCard      — the Diff tab (TRANSCRIPT_OVERLAY.md §3l): a ```diff block as a GitHub-style card
 //                           (_BuildDiffCardBody, _MakeDiffLines: a grid row per line - a numbers cell and a
 //                           WRAPPING code cell - over childless bands spanning rows; no horizontal scroll), the
@@ -88,72 +93,18 @@ namespace
     constexpr size_t kMaxBlocks = 25'000; // blocks built into XAML
     constexpr size_t kMaxBlockChars = 150'000; // characters in one block (a huge written file)
 
-    // The build's time slicing: each low-priority dispatcher item builds blocks until this budget is
-    // spent (but at least kMinBlocksPerSlice, so a slow machine still makes progress), then yields —
-    // input and rendering run between slices, so the window never feels frozen while a long transcript
-    // lays out.
+    // The build's time slicing (P3, TRANSCRIPT_PERF.md): each low-priority dispatcher item builds the current view's items
+    // until this budget is spent OR kSliceUnits of work were built (a diff card counts its lines, anything else 1), at least
+    // one item per tick so a slow machine still progresses, then yields — input and rendering run between ticks. Every
+    // item is measured inside its tick (AgentVirtualItems), so the budget pays for its text layout too, and the frame after
+    // a tick reuses those measures instead of laying the tick's work out a second time.
+    //
+    // The views are virtualized (AgentVirtualItems.h): a tick builds only what the viewport needs, so a view of any size
+    // holds a few screens of elements - and a UI Automation walk over the window meets a few screens of items, never the
+    // 22,231-block flat list that froze every window for 10+ minutes on 2026-11-07 (UI_THREAD.md §16; the chunk panels
+    // with their own automation peers that bounded it are not needed any more).
     constexpr auto kSliceBudget = std::chrono::milliseconds(12);
-    constexpr size_t kMinBlocksPerSlice = 16;
-
-    // Elements per chunk panel. Appending to a panel re-measures it; a two-level stack (chunks of 200)
-    // keeps each append from walking ten thousand siblings. Each chunk is also one UI Automation node
-    // (AgentTranscriptChunkPanel), which bounds every UIA child list to one chunk's elements.
-    constexpr size_t kChunkSize = 200;
-
-    // A chunk panel (of a level, or of an open fold) that UI Automation sees as ONE node of its own: its peer is
-    // a plain FrameworkElementAutomationPeer, kept out of the Control and Content views (AccessibilityView Raw,
-    // set by MakeChunkPanel), so a screen reader reads exactly what it read before - the chunk's elements, in
-    // order - while the Raw tree gains a level of hierarchy.
-    //
-    // Why it must exist: XAML builds an element's UIA children by walking its visual subtree down to the first
-    // descendants that HAVE a peer (FrameworkElementAutomationPeer::GetAutomationPeerChildren), and a plain panel
-    // has none - so every block of a level was ONE flat child list of the scroll view (22,231 blocks at Compact
-    // for session 489217be). UIA moves to a next sibling by asking the parent for that whole list again
-    // (AutomationPeer::NavigateCoreImpl: GetParent, GetChildren, IndexOf), so another process's UIA Find over the
-    // window rebuilt it once per block: quadratic, on the UI thread, inside an incoming COM call that nothing can
-    // cancel. Production 0.8.0.10 sat there 10+ minutes on 2026-11-07, every window Not Responding, after a
-    // 1.27 M-character Compact level opened (stack: RemoteUiaNodeStub::Incoming_Find -> UiaNodeTraverser::
-    // GetNextSibling -> CUIAWrapper::Navigate -> FrameworkElementAutomationPeer::GetChildrenCore). With a peer per
-    // chunk, a child list holds at most one chunk's elements (kChunkSize) or the level's chunks
-    // (kMaxBlocks / kChunkSize = 125), so the same Find is linear in the blocks.
-    //
-    // Code-only (no IDL, never named in markup): winrt::make returns it as a StackPanel, so the overlay's
-    // fields, the reading-position anchor walk and the fold code keep treating chunks as panels.
-    struct AgentTranscriptChunkPanel : StackPanelT<AgentTranscriptChunkPanel>
-    {
-        // XAML asks for the element's peer the first time UIA (or anything else) needs it, then caches it on the
-        // element; the peer's default children are the elements of this chunk that have peers.
-        // Returns: the peer, or null when it cannot be made - the chunk is then a plain panel again (its
-        // elements fall back into the parent's list, the pre-fix tree), which is slow for UIA but correct.
-        // Throws nothing: a failure is logged ([exc], throttled) and answered with null, because an exception
-        // here would come back to XAML as a failed HRESULT inside a UIA call and fail that call for the client.
-        winrt::Windows::UI::Xaml::Automation::Peers::AutomationPeer OnCreateAutomationPeer()
-        {
-            try
-            {
-                return winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer{ *this };
-            }
-            catch (...)
-            {
-                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay chunk automation peer");
-                return nullptr;
-            }
-        }
-    };
-
-    // One chunk panel for _AppendElement / _AppendToFold: an AgentTranscriptChunkPanel, Raw in the accessibility
-    // views (see the struct for why both matter).
-    // Returns: the new, empty chunk, as the StackPanel the level views store.
-    // Throws: winrt::hresult_error when XAML cannot create the panel or set its property (out of memory, a XAML
-    // core shutting down) - the same failures a plain StackPanel{} would raise there; the build's dispatcher
-    // item contains it like any other build failure.
-    StackPanel MakeChunkPanel()
-    {
-        StackPanel chunk = winrt::make<AgentTranscriptChunkPanel>();
-        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetAccessibilityView(
-            chunk, winrt::Windows::UI::Xaml::Automation::Peers::AccessibilityView::Raw);
-        return chunk;
-    }
+    constexpr size_t kSliceUnits = 400;
 
     // Typography (DIPs).
     constexpr double kBodyFontSize = 14.0;
@@ -161,7 +112,6 @@ namespace
     constexpr double kStatusFontSize = 12.0;
     constexpr double kQuoteBarWidth = 3.0;
     constexpr double kQuotePadding = 10.0;
-    constexpr double kBulletMarkerWidth = 16.0;
 
     // The text appended where a block was cut at kMaxBlockChars.
     constexpr const wchar_t* kCutNote = L"\n\x2026 (cut here - the header's Copy button copies the whole text)";
@@ -236,10 +186,6 @@ namespace
     // white wash (~5%) - both translucent, so where they cross both still show.
     constexpr uint8_t kGuideCurrentColumnAlpha = 0x26;
     constexpr uint8_t kGuideStripeAlpha = 0x0D;
-
-    // How deep the reading-position anchor descends: the level's content stack -> a chunk -> an open fold
-    // panel -> that fold's chunk -> the element (4). A guard, never reached by the overlay's own tree.
-    constexpr int kMaxAnchorDepth = 8;
 
     // A Session chain link scrolls its session's heading to the top of the view, this many DIPs below the
     // edge — a hair of air, so the heading never reads as cut off. A box click's keep-the-turn jump uses it too.
@@ -323,6 +269,13 @@ namespace
     using ::Agentmaster::kDiffExpandStep;
     using ::Agentmaster::SplitDiffInfo;
     using ::Agentmaster::TakeDiffRepeatCount;
+    // The block helpers the overlay shares with its item model (AgentMaster/TranscriptItems.h: a label's speaker glyph, a
+    // turn heading's number, the Diff tab's Bash rows, the heading sizes, a list marker's column).
+    using ::Agentmaster::IsTranscriptDiffBashRow;
+    using ::Agentmaster::TranscriptHeadingFontSize;
+    using ::Agentmaster::TranscriptLabelGlyph;
+    using ::Agentmaster::TranscriptMarkerColumnWidth;
+    using ::Agentmaster::TranscriptTurnHeadingNumber;
 
     // The text of a block's runs, joined (a heading's or a paragraph's words). Throws std::bad_alloc only.
     std::wstring BlockText(const ::Agentmaster::MdBlock& block)
@@ -333,25 +286,6 @@ namespace
             text += run.text;
         }
         return text;
-    }
-
-    // Whether a block is one of the Diff tab's Bash rows: a top-level list item ("- `$` <reason> ×N") whose first words are
-    // the code span "$". Never throws.
-    bool IsDiffBashRow(const ::Agentmaster::MdBlock& block) noexcept
-    {
-        if (block.kind != ::Agentmaster::MdBlockKind::Paragraph || block.containers.size() != 1 || block.containers[0].kind != ::Agentmaster::MdContainerKind::Item)
-        {
-            return false;
-        }
-        for (const auto& run : block.runs)
-        {
-            if (run.text.find_first_not_of(L" \t") == std::wstring::npos)
-            {
-                continue;
-            }
-            return (run.style & ::Agentmaster::kMdCode) != 0 && run.text == L"$";
-        }
-        return false;
     }
 
     // A file's current lines, for the Diff tab's Expand: read whole (at most kDiffFileMaxBytes), UTF-8 with a BOM dropped
@@ -436,6 +370,37 @@ namespace
         return kDiffCharWidth * static_cast<double>(2 * std::max(digits, 1) + 4) + kDiffNumbersPadLeft + kDiffNumbersPadRight;
     }
 
+    // The lines Expand reveals around a hunk, as diff rows "from the file now": file lines [first, last) (clamped to the
+    // file), numbered from the hunk's own numbers - above the hunk counting back from its new / old first line, below it
+    // counting on from its end. One click's step and a rebuilt card's whole reveal (_ReapplyDiffReveals) both come from here.
+    // Parameters: hunk - the hunk; lines - the file as it is now; at - where the hunk's new side starts in it
+    //             (LocateHunkNewSide); first, last - the file lines; oldSide - the change had an old side (a file it CREATED
+    //             gets no old numbers); above - the lines lie above the hunk (else below it).
+    // Returns the rows (unchanged context, ' '). Throws std::bad_alloc only.
+    std::vector<::Agentmaster::DiffRow> DiffRevealRows(const ::Agentmaster::DiffHunk& hunk, const std::vector<std::wstring>& lines, int at, int first, int last, bool oldSide, bool above)
+    {
+        std::vector<::Agentmaster::DiffRow> rows;
+        const int end = at + DiffSideCount(hunk, L'+'); // the file line right after the hunk
+        for (int j = (std::max)(first, 0); j < last && j < static_cast<int>(lines.size()); ++j)
+        {
+            ::Agentmaster::DiffRow line;
+            line.kind = L' ';
+            line.text = lines[static_cast<size_t>(j)];
+            if (above)
+            {
+                line.newNo = DiffNewFirst(hunk) - (at - j);
+                line.oldNo = oldSide ? DiffOldFirst(hunk) - (at - j) : 0;
+            }
+            else
+            {
+                line.newNo = DiffNewFirst(hunk) + DiffSideCount(hunk, L'+') + (j - end);
+                line.oldNo = oldSide ? DiffOldFirst(hunk) + DiffSideCount(hunk, L'-') + (j - end) : 0;
+            }
+            rows.push_back(std::move(line));
+        }
+        return rows;
+    }
+
     // Point a level's scroll view at a line-wrap mode — the whole mechanism of the ↵ toggle, one property:
     //   wrap ON  -> HorizontalScrollBarVisibility DISABLED: the content is measured at the viewport's width,
     //               so every text block (TextWrapping::Wrap) wraps to it — the view as it always was;
@@ -451,151 +416,6 @@ namespace
     void ApplyWrapMode(const ScrollViewer& scroll, bool wrap)
     {
         scroll.HorizontalScrollBarVisibility(wrap ? ScrollBarVisibility::Disabled : ScrollBarVisibility::Hidden);
-    }
-
-    // The reader's place in a level's scroll view, held as an ELEMENT rather than a pixel offset: the PATH of
-    // child indices from the level's content stack down through its chunk / fold stacks to the deepest
-    // element crossing the top edge of the view, plus how far down that element's layout slot the edge sat
-    // (0..1). A line-wrap switch re-lays every block out at a new height, so the old pixel offset would land
-    // in another passage; the element + fraction lands the reader back on the same text.
-    struct ScrollAnchor
-    {
-        std::vector<uint32_t> path; // empty == no anchor: the view sat at its top, or the walk failed
-        double fraction = 0.0; // 0 == the top edge was at the element's top, 1 == at its bottom
-    };
-
-    // Where a vertical stack's FIRST child starts below the top of the stack's own layout slot: its top
-    // margin + top padding. Each later child then starts where the one before it ends — that child's
-    // DesiredSize, margins included — because the overlay's stacks never set Spacing (a future Spacing
-    // would only shift a restored position by that many pixels per earlier sibling: harmless, not wrong).
-    // Throws winrt::hresult_error on a XAML failure.
-    double StackContentTop(const StackPanel& stack)
-    {
-        return stack.Margin().Top + stack.Padding().Top;
-    }
-
-    // Find the reader's place (ScrollAnchor) in `scroll`, whose content is `content`, from the CURRENT
-    // layout: the extent coordinates of every element are summed from its earlier siblings' DesiredSize
-    // (a vertical stack places each child right below the previous one; a collapsed child's DesiredSize is
-    // 0, so a folded tool list costs nothing and needs no special case). No TransformToVisual: a hidden
-    // level's view keeps the layout it had when it was last shown, and this reads exactly that — consistent
-    // with the VerticalOffset it kept.
-    // Parameters: scroll — the level's scroll view; content — its content stack (scroll.Content()).
-    // Returns the anchor; an empty path when the view sits at its top (the top stays the top in any
-    // layout), when the top edge lies below every element, or when the walk failed.
-    // Never throws (a failure is logged — Rule #18 — and yields no anchor, which keeps the raw offset).
-    ScrollAnchor FindScrollAnchor(const ScrollViewer& scroll, const StackPanel& content) noexcept
-    {
-        ScrollAnchor anchor;
-        try
-        {
-            if (!scroll || !content)
-            {
-                return anchor;
-            }
-            const double top = scroll.VerticalOffset();
-            if (top < 1.0)
-            {
-                return anchor;
-            }
-            StackPanel stack = content;
-            double start = StackContentTop(stack); // where `stack`'s first child starts, in extent coordinates
-            for (int depth = 0; depth < kMaxAnchorDepth; ++depth)
-            {
-                const auto children = stack.Children();
-                const uint32_t count = children.Size();
-                double y = start;
-                uint32_t index = 0;
-                for (; index < count; ++index)
-                {
-                    const double height = children.GetAt(index).DesiredSize().Height;
-                    if (y + height > top)
-                    {
-                        break; // this child crosses (or starts at) the top edge
-                    }
-                    y += height;
-                }
-                if (index >= count)
-                {
-                    break; // the edge is below every child (the stack's bottom padding): nothing to hold on to
-                }
-                anchor.path.push_back(index);
-                const auto child = children.GetAt(index);
-                // A stack crossing the edge (a chunk, an open fold): one of ITS children is a finer anchor.
-                // A stack starting exactly at the edge is anchored as a whole (fraction 0) — same place.
-                const auto inner = child.try_as<StackPanel>();
-                if (inner && inner.Orientation() == Orientation::Vertical && inner.Children().Size() > 0 && y < top)
-                {
-                    stack = inner;
-                    start = y + StackContentTop(inner);
-                    continue;
-                }
-                const double height = child.DesiredSize().Height;
-                anchor.fraction = height > 0.0 ? std::clamp((top - y) / height, 0.0, 1.0) : 0.0;
-                return anchor;
-            }
-        }
-        catch (...)
-        {
-            // Rule #18. Recovery: no anchor — the view keeps its raw offset (clamped by the new extent).
-            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay find scroll anchor");
-        }
-        anchor.path.clear(); // an incomplete walk is no anchor
-        return anchor;
-    }
-
-    // Scroll `scroll` so the anchor's element sits at the top edge again, as far into it as before. Call it
-    // only after the view was laid out under its new mode (UpdateLayout): it reads the NEW DesiredSizes,
-    // and ChangeView clamps to the current extent.
-    // Parameters: scroll / content — as for FindScrollAnchor; anchor — what FindScrollAnchor returned.
-    // Returns whether a scroll was requested — false for an empty anchor, or when the tree no longer has the
-    // anchor's path (the view then keeps its clamped raw offset).
-    // Never throws (a failure is logged — Rule #18).
-    bool RestoreScrollAnchor(const ScrollViewer& scroll, const StackPanel& content, const ScrollAnchor& anchor) noexcept
-    {
-        try
-        {
-            if (!scroll || !content || anchor.path.empty())
-            {
-                return false;
-            }
-            StackPanel stack = content;
-            double start = StackContentTop(stack);
-            for (size_t depth = 0; depth < anchor.path.size(); ++depth)
-            {
-                const auto children = stack.Children();
-                const uint32_t index = anchor.path[depth];
-                if (index >= children.Size())
-                {
-                    return false; // the tree changed under the anchor (never between find and restore today)
-                }
-                double y = start;
-                for (uint32_t i = 0; i < index; ++i)
-                {
-                    y += children.GetAt(i).DesiredSize().Height;
-                }
-                const auto child = children.GetAt(index);
-                if (depth + 1 < anchor.path.size())
-                {
-                    const auto inner = child.try_as<StackPanel>();
-                    if (!inner)
-                    {
-                        return false;
-                    }
-                    stack = inner;
-                    start = y + StackContentTop(inner);
-                    continue;
-                }
-                const double offset = y + anchor.fraction * child.DesiredSize().Height;
-                return scroll.ChangeView(nullptr, std::max(offset, 0.0), nullptr, true /* disableAnimation: a jump, not a glide */);
-            }
-        }
-        catch (...)
-        {
-            // Rule #18. Recovery: none needed — the view keeps its clamped raw offset.
-            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay restore scroll anchor");
-        }
-        return false;
     }
 
     // The view keeps one LevelView per VIEW in a fixed array: the five TranscriptTurns levels by their TurnsLevel value, then
@@ -691,42 +511,6 @@ namespace
         }
     };
 
-    // The number of a top-level "### Turn N · …" heading (TranscriptTurns writes one per turn, numbered across the whole
-    // conversation): what a box click's keep-the-turn jump looks for. A heading inside a quote or a list item (a message
-    // that QUOTES such a heading) has containers and never counts; nor does any other heading level, nor "### Work before
-    // the first prompt" (no number: the jump then simply starts at the top).
-    // Parameters: block — a block of the level.
-    // Returns N (1..), or 0 when the block is no turn heading. Never throws (it only reads the block).
-    int TurnHeadingNumber(const ::Agentmaster::MdBlock& block) noexcept
-    {
-        if (block.kind != ::Agentmaster::MdBlockKind::Heading || block.headingLevel != 3 || !block.containers.empty())
-        {
-            return 0;
-        }
-        // The heading's text starts with "Turn " and its digits; reading at most the first run's head is enough (the number
-        // is plain text right at the start - a bold or code run never opens a turn heading).
-        if (block.runs.empty())
-        {
-            return 0;
-        }
-        const std::wstring_view text{ block.runs.front().text };
-        constexpr std::wstring_view kTurn{ L"Turn " };
-        if (text.size() <= kTurn.size() || text.substr(0, kTurn.size()) != kTurn)
-        {
-            return 0;
-        }
-        int number = 0;
-        for (size_t i = kTurn.size(); i < text.size() && text[i] >= L'0' && text[i] <= L'9'; ++i)
-        {
-            if (number > 100'000'000)
-            {
-                return 0; // no real conversation has this many turns: a heading that only looks like one
-            }
-            number = number * 10 + (text[i] - L'0');
-        }
-        return number;
-    }
-
     // The settings list that remembers box tab `view`'s ticks (TRANSCRIPT_OVERLAY.md §3j): one AppSettings field per tab.
     // Parameters: settings — the settings to read or change; view — a view index.
     // Returns the tab's list inside `settings`, or nullptr for a view that is no box tab. Never throws.
@@ -769,34 +553,6 @@ namespace
     SolidColorBrush MakeBrush(uint8_t a, uint8_t r, uint8_t g, uint8_t b)
     {
         return SolidColorBrush{ ColorHelper::FromArgb(a, r, g, b) };
-    }
-
-    // The heading sizes (h1..h6): a clear hierarchy without letting a transcript's many "### Turn N"
-    // headers (h3) shout over the text.
-    double HeadingFontSize(uint8_t level) noexcept
-    {
-        switch (level)
-        {
-        case 1:
-            return 22.0;
-        case 2:
-            return 19.0;
-        case 3:
-            return 16.5;
-        default:
-            return 14.5;
-        }
-    }
-
-    // The hanging-indent width of a list item's marker column: room for the widest marker its list
-    // shows (MdContainer::markerChars) plus a gap before the text.
-    double MarkerColumnWidth(const ::Agentmaster::MdContainer& item) noexcept
-    {
-        if (!item.ordered)
-        {
-            return kBulletMarkerWidth;
-        }
-        return 8.0 + 7.5 * static_cast<double>(item.markerChars);
     }
 
     // Only plain web links become clickable Hyperlinks. A transcript quotes whatever its messages held;
@@ -870,24 +626,6 @@ namespace
             sawItalic = true;
         }
         return sawItalic;
-    }
-
-    // The speaker glyph a label line starts with: '\x276F' (❯ the user), '\x25CF' (● Claude or an
-    // agent), '\x2709' (✉ a teammate / another session), or 0 for anything else.
-    wchar_t LabelGlyph(const ::Agentmaster::MdBlock& block) noexcept
-    {
-        for (const auto& run : block.runs)
-        {
-            for (const wchar_t ch : run.text)
-            {
-                if (iswspace(ch))
-                {
-                    continue;
-                }
-                return (ch == L'\x276F' || ch == L'\x25CF' || ch == L'\x2709') ? ch : L'\0';
-            }
-        }
-        return L'\0';
     }
 
     // Add to an element's margin (keeping what is already there): the block builder layers a list
@@ -2189,40 +1927,27 @@ namespace winrt::TerminalApp::implementation
     {
         try
         {
-            if (!view.scroll || !view.content || view.turnHeadings.empty())
+            if (!view.scroll || !view.virt || view.model.turns.empty())
             {
                 return 0;
             }
-            const double top = view.scroll.VerticalOffset();
-            if (top < kJumpEdgeSlack)
+            if (view.scroll.VerticalOffset() < kJumpEdgeSlack)
             {
                 return 0; // at the top: the new render starts there anyway
             }
-            // A heading that a jump put at the top sits kSessionJumpGap below the edge, and must still count as the turn on
-            // top - so the edge is moved down by that much.
-            const double edge = top + kSessionJumpGap + kJumpEdgeSlack;
-            const auto headingTop = [&view](size_t index) {
-                const auto& element = view.turnHeadings[index].second;
-                return element ? static_cast<double>(element.TransformToVisual(view.content).TransformPoint(winrt::Windows::Foundation::Point{ 0.0f, 0.0f }).Y) :
-                                 std::numeric_limits<double>::infinity();
-            };
-            // The headings were built top to bottom, so their tops rise with their index: binary search for the last one at
-            // or above the edge (every heading before `low` is, every heading from `high` on is not).
-            size_t low = 0;
-            size_t high = view.turnHeadings.size();
-            while (low < high)
+            // The item at the top edge, read a few DIPs below it: a heading a jump put at the top sits kSessionJumpGap below
+            // the edge and must still count as the turn on top. The view's items sit where its tree says (the virtualized
+            // list keeps the spacers to it), so the tree's answer is the reader's line, built or not.
+            const size_t top = view.virt->ItemAtTop(kSessionJumpGap + kJumpEdgeSlack);
+            if (top == AgentVirtualItems::kNone)
             {
-                const size_t middle = low + (high - low) / 2;
-                if (headingTop(middle) <= edge)
-                {
-                    low = middle + 1;
-                }
-                else
-                {
-                    high = middle;
-                }
+                return 0;
             }
-            return low == 0 ? 0 : view.turnHeadings[low - 1].first;
+            // The last turn heading at or above that item: model.turns is in item order (and so in rising numbers).
+            const auto after = std::upper_bound(view.model.turns.begin(), view.model.turns.end(), top, [](size_t item, const std::pair<int, uint32_t>& entry) {
+                return item < entry.second;
+            });
+            return after == view.model.turns.begin() ? 0 : std::prev(after)->first;
         }
         catch (...)
         {
@@ -2232,46 +1957,41 @@ namespace winrt::TerminalApp::implementation
         return 0;
     }
 
-    void AgentTranscriptOverlay::_ScrollToTurnHeading(LevelView& view, size_t index) noexcept
+    size_t AgentTranscriptOverlay::_TurnItem(const LevelView& view, int number, bool orLater) noexcept
     {
-        try
+        const auto& turns = view.model.turns;
+        if (turns.empty() || number <= 0)
         {
-            if (!view.scroll || !view.content || index >= view.turnHeadings.size() || !view.turnHeadings[index].second)
-            {
-                return;
-            }
-            const auto& heading = view.turnHeadings[index].second;
-            // The session jump's recipe: lay out first (a heading built in this very slice has no position yet, and
-            // ChangeView clamps to the current extent), then the heading's top in the content's coordinates is the offset.
-            view.scroll.UpdateLayout();
-            const auto at = heading.TransformToVisual(view.content).TransformPoint(winrt::Windows::Foundation::Point{ 0.0f, 0.0f });
-            view.scroll.ChangeView(nullptr, std::max(0.0, static_cast<double>(at.Y) - kSessionJumpGap), nullptr, true /* disableAnimation: the same place, not a glide */);
+            return AgentVirtualItems::kNone;
         }
-        catch (...)
+        // The turns are in item order and their numbers rise with it (TranscriptTurns numbers them across the conversation).
+        const auto at = std::lower_bound(turns.begin(), turns.end(), number, [](const std::pair<int, uint32_t>& entry, int wanted) {
+            return entry.first < wanted;
+        });
+        if (at != turns.end() && (at->first == number || orLater))
         {
-            // Rule #18. Recovery: the view stays where it was (the top). Contained here: it runs inside a build slice.
-            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay turn jump");
+            return at->second;
         }
+        // No heading of that number (or a later one): a keep-the-turn jump takes the last turn the view has.
+        return orLater ? turns.back().second : AgentVirtualItems::kNone;
     }
 
-    void AgentTranscriptOverlay::_ScrollViewToEnd(LevelView& view, bool settle) noexcept
+    void AgentTranscriptOverlay::_JumpToItem(LevelView& view, size_t item) noexcept
     {
         try
         {
-            if (!view.scroll)
+            if (!view.virt || item == AgentVirtualItems::kNone)
             {
                 return;
             }
-            if (settle)
-            {
-                view.scroll.UpdateLayout(); // the real extent: ChangeView clamps to the current one
-            }
-            view.scroll.ChangeView(nullptr, view.scroll.ScrollableHeight(), nullptr, true /* disableAnimation: a jump, not a glide */);
+            view.virt->JumpToItem(item, kSessionJumpGap);
+            // The target's screen now, in this very callback: the jump never shows a blank viewport for a frame.
+            _PumpNow();
         }
         catch (...)
         {
-            // Rule #18. Recovery: the view stays where it was. Contained here: the end-follow runs inside a build slice.
-            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay scroll to end");
+            // Rule #18. Recovery: the view stays where it was.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay jump to item");
         }
     }
 
@@ -2282,26 +2002,23 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         auto& view = _levels[static_cast<size_t>(_current)];
-        if (!view.scroll)
+        if (!view.scroll || !view.virt)
         {
             return;
         }
-        // An explicit jump outranks whatever was waiting to scroll this view (a chain link clicked early, a box click's
-        // keep-the-turn jump, a Diff outline click): the reader asked for an edge.
-        view.pendingSessionJump = 0;
+        // An explicit jump outranks a box click's keep-the-turn jump still waiting for its render: the reader asked for an edge.
         view.pendingTurnJump = 0;
-        view.pendingCardJump = 0;
         if (toEnd)
         {
-            _ScrollViewToEnd(view, true);
-            // Still being built: follow the end until the build is done (_Pump), so the jump lands on the real last line.
-            view.followEnd = view.state == LevelState::Building;
+            // The REAL end: the list follows it until the last items are built and measured (their heights are estimates
+            // until then), and the next ticks pin the view there.
+            view.virt->JumpToEnd();
         }
         else
         {
-            view.followEnd = false;
-            view.scroll.ChangeView(nullptr, 0.0, nullptr, true /* disableAnimation: a jump, not a glide */);
+            view.virt->JumpToTop();
         }
+        _PumpNow();
         // The keyboard into the view: Home / End / PageUp go on from here, and the button about to hide keeps no focus.
         view.scroll.Focus(FocusState::Programmatic);
         _UpdateJumpButtons();
@@ -2321,8 +2038,9 @@ namespace winrt::TerminalApp::implementation
                     const double offset = view.scroll.VerticalOffset();
                     const double scrollable = view.scroll.ScrollableHeight();
                     showTop = offset > kJumpEdgeSlack;
-                    // Not while the view follows its end: each build slice would show it, and the next scroll hide it again.
-                    showEnd = !view.followEnd && scrollable > kJumpEdgeSlack && offset < scrollable - kJumpEdgeSlack;
+                    // Not while the view follows its end: each tick would show it, and the next pin hide it again.
+                    const bool following = view.virt && view.virt->FollowingEnd();
+                    showEnd = !following && scrollable > kJumpEdgeSlack && offset < scrollable - kJumpEdgeSlack;
                 }
             }
             // Only what changed: this runs for every ViewChanged / SizeChanged of the view on screen.
@@ -2354,10 +2072,15 @@ namespace winrt::TerminalApp::implementation
             // Identity: the event's sender is the view's own scroll view (a reset view's old scroll matches no view).
             if (view.scroll && view.scroll == scroll)
             {
-                if (view.followEnd)
+                if (view.virt)
                 {
-                    view.followEnd = false;
-                    _UpdateJumpButtons(); // the ↓ comes back: the reader is above the end now
+                    const bool wasFollowing = view.virt->FollowingEnd();
+                    // The reader's own move: no end-follow, no jump still correcting itself toward its target.
+                    view.virt->CancelMotion();
+                    if (wasFollowing)
+                    {
+                        _UpdateJumpButtons(); // the ↓ comes back: the reader is above the end now
+                    }
                 }
                 return;
             }
@@ -2366,18 +2089,17 @@ namespace winrt::TerminalApp::implementation
 
     void AgentTranscriptOverlay::_SelectLevel(int level, bool focusBody)
     {
-        // A session jump still pending on the level being LEFT (a chain link clicked before its heading was
-        // built) is dropped: only the level on screen builds, so the jump would fire when the reader comes
-        // back to it — scrolling away from wherever they are reading by then.
+        // A box click's keep-the-turn jump still waiting on the level being LEFT, its ↓ end-follow and a jump still
+        // correcting itself are dropped: each belongs to the moment the reader left, and would scroll the view when they
+        // come back to it — away from wherever they are reading by then.
         if (level != _current && _current >= 0 && _current < static_cast<int>(_levels.size()))
         {
             auto& left = _levels[static_cast<size_t>(_current)];
-            left.pendingSessionJump = 0;
-            // The same for a box click's keep-the-turn jump, a ↓'s end-follow and a Diff outline click's card jump: each
-            // belongs to the moment the reader left, and would scroll the view when they come back.
             left.pendingTurnJump = 0;
-            left.followEnd = false;
-            left.pendingCardJump = 0;
+            if (left.virt)
+            {
+                left.virt->CancelMotion();
+            }
         }
         _current = level;
         _UpdateTabVisuals();
@@ -2412,9 +2134,9 @@ namespace winrt::TerminalApp::implementation
         {
             _StartLoad(level);
         }
-        else if (view.state == LevelState::Building)
+        else if (view.state == LevelState::Done)
         {
-            _SchedulePump(); // resume a build this level paused when another tab was selected
+            _SchedulePump(); // its list builds what its viewport needs again (only the view on screen ticks)
         }
         _UpdateStatus();
         // The jump buttons follow the view on screen: a view kept from before has its own place, a new one none yet.
@@ -2449,11 +2171,35 @@ namespace winrt::TerminalApp::implementation
         view.scroll.IsTabStop(true); // focusable, so PageUp / PageDown / Home / End / arrows scroll it
         view.scroll.Padding(Thickness{ 24, 14, 24, 18 });
         view.scroll.Content(view.content);
+        // The VIRTUALIZED list over the view's items (AgentVirtualItems.h; TRANSCRIPT_PERF.md P1): its content is the scroll
+        // content's only child once the render lands (the Loading / Empty placeholder goes above it until then). Its
+        // callbacks reach the overlay through `this` - safe: the list is owned by this very view (LevelView::virt) and dies
+        // with it, before the overlay - and look the view up by `level` each time, so a view reset by a box click (a new
+        // LevelView in the same slot, a new list) is never confused with the old one. Its own XAML handlers hold only a
+        // weak pointer to its state.
+        view.virt = std::make_unique<AgentVirtualItems>();
+        view.content.Children().Append(view.virt->Content());
+        {
+            AgentVirtualItemsSource source;
+            source.count = [this, level]() { return _levels[level].model.items.size(); };
+            source.shown = [this, level](size_t item) { return _ItemShown(_levels[level], item); };
+            source.estimate = [this, level](size_t item) {
+                const auto& v = _levels[level];
+                const auto card = _CardOfItem(v, item);
+                return ::Agentmaster::EstimateTranscriptItemHeight(v.model, item, v.blocks, v.estimateMetrics, card ? card->open : true);
+            };
+            source.build = [this, level](size_t item) { return _BuildItem(level, item); };
+            source.cost = [this, level](size_t item) { return _ItemCost(_levels[level], item); };
+            source.released = [this, level](size_t item) { _ItemReleased(_levels[level], item); };
+            source.wake = [this]() { _SchedulePump(); };
+            view.virt->Bind(view.scroll, std::move(source));
+        }
         // The JUMP buttons follow this view while it is on screen: its offset (ViewChanged - a scroll, a jump, a clamp), its
-        // extent growing as the build appends (the content's SizeChanged) and its viewport (its own SizeChanged - a window
-        // resize, the box row showing). _UpdateJumpButtons reads the CURRENT view and sets only what changed, so a hidden
-        // view's events cost a comparison. Each handler reaches the overlay weakly and none captures its own element (a
-        // delegate that holds its element keeps it alive - CLAUDE.md "A handler that captures its own element").
+        // extent (the content's SizeChanged) and its viewport (its own SizeChanged - a window resize, the box row showing).
+        // _UpdateJumpButtons reads the CURRENT view and sets only what changed, so a hidden view's events cost a comparison.
+        // Every move of the view also asks for a build tick: the items it brings near the viewport get built, the ones it
+        // leaves behind released. Each handler reaches the overlay weakly and none captures its own element (a delegate that
+        // holds its element keeps it alive - CLAUDE.md "A handler that captures its own element").
         view.scroll.ViewChanged([weak = get_weak(), diff](const winrt::Windows::Foundation::IInspectable&, const ScrollViewerViewChangedEventArgs&) {
             if (const auto self = weak.get())
             {
@@ -2463,12 +2209,24 @@ namespace winrt::TerminalApp::implementation
                     // The Diff outline lights the turn on top of the page as it scrolls (noexcept too).
                     self->_UpdateDiffOutlineHighlight();
                 }
+                try
+                {
+                    self->_SchedulePump();
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the next view change or measured height asks again.
+                    ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay view changed");
+                }
             }
         });
-        view.scroll.SizeChanged([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const SizeChangedEventArgs&) {
+        view.scroll.SizeChanged([weak = get_weak(), level](const winrt::Windows::Foundation::IInspectable&, const SizeChangedEventArgs&) {
             if (const auto self = weak.get())
             {
                 self->_UpdateJumpButtons();
+                // A resize (the window, full screen, the box row): a new column width re-estimates the items not built, a
+                // taller viewport needs more of them.
+                self->_OnViewResized(level); // noexcept
             }
         });
         view.content.SizeChanged([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const SizeChangedEventArgs&) {
@@ -2477,9 +2235,11 @@ namespace winrt::TerminalApp::implementation
                 self->_UpdateJumpButtons();
             }
         });
-        // The reader moving the view THEMSELF stops a ↓'s end-follow (LevelView::followEnd): a wheel turn, a press (the scroll
-        // bar, a touch, a link, a text selection) or an upward key. handledEventsToo - the scroll view handles every one of
-        // them itself. The end-follow's own ChangeView raises none of these, which is why ViewChanged cannot tell them apart.
+        // The reader moving the view THEMSELF stops a ↓'s end-follow and a jump still correcting itself (the list's motion,
+        // AgentVirtualItems::CancelMotion): a wheel turn, a press (the scroll bar, a touch, a link, a text selection) or an
+        // upward key. handledEventsToo - the scroll view handles every one of them itself. The list's own ChangeView raises
+        // none of these, which is why ViewChanged cannot tell them apart. End does the opposite: the scroll view's own End
+        // goes to the ESTIMATED end, so the list follows the real one from there.
         view.scroll.AddHandler(UIElement::PointerWheelChangedEvent(),
                                winrt::box_value(PointerEventHandler{ [weak = get_weak()](const winrt::Windows::Foundation::IInspectable& sender, const PointerRoutedEventArgs&) {
                                    if (const auto self = weak.get())
@@ -2500,20 +2260,37 @@ namespace winrt::TerminalApp::implementation
                                winrt::box_value(KeyEventHandler{ [weak = get_weak()](const winrt::Windows::Foundation::IInspectable& sender, const KeyRoutedEventArgs& e) {
                                    try
                                    {
-                                       // Only a key that moves the view UP leaves the end; End, Down and PageDown keep following it.
                                        const auto key = e.Key();
+                                       const auto self = weak.get();
+                                       if (!self)
+                                       {
+                                           return;
+                                       }
+                                       if (key == VirtualKey::End)
+                                       {
+                                           // The scroll view went to the end of the EXTENT, whose unbuilt part is estimated:
+                                           // follow the real end until the last items are built and measured.
+                                           for (auto& candidate : self->_levels)
+                                           {
+                                               if (candidate.scroll && candidate.scroll == sender && candidate.virt)
+                                               {
+                                                   candidate.virt->JumpToEnd();
+                                                   self->_SchedulePump();
+                                                   break;
+                                               }
+                                           }
+                                           return;
+                                       }
+                                       // Only a key that moves the view UP leaves the end; Down and PageDown keep following it.
                                        if (key != VirtualKey::Up && key != VirtualKey::PageUp && key != VirtualKey::Home && key != VirtualKey::GamepadDPadUp)
                                        {
                                            return;
                                        }
-                                       if (const auto self = weak.get())
-                                       {
-                                           self->_CancelFollowEnd(sender);
-                                       }
+                                       self->_CancelFollowEnd(sender);
                                    }
                                    catch (...)
                                    {
-                                       // Rule #18. Recovery: the end-follow goes on (the build's end stops it anyway).
+                                       // Rule #18. Recovery: the end-follow goes on until the end is built (or stays off).
                                        ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay follow key");
                                    }
                                } }),
@@ -2749,6 +2526,14 @@ namespace winrt::TerminalApp::implementation
                 // The outline column and the status words, read here off the UI thread like the areas and the chain.
                 _ScanDiffOutline(out.blocks, out);
             }
+            // The ITEMS (AgentMaster/TranscriptItems.h; TRANSCRIPT_PERF.md P1): the old sequential build's walk made once,
+            // here, so the UI thread's virtualized view can build any item alone, in any order; a cut or failed view ends with
+            // its closing note. And the Diff tab's card models: every diff parsed here, never on the UI thread.
+            out.model = ::Agentmaster::BuildTranscriptItems(out.blocks, out.areas, out.chain, diffTab, out.truncated || out.failed);
+            if (diffTab)
+            {
+                _PrepareDiffCards(out.blocks, out.model, out.diffCards);
+            }
             if (out.blocks.empty())
             {
                 // A failed parse already logged its exception (ParseMarkdownBlocks, Rule #18) — say so
@@ -2831,26 +2616,20 @@ namespace winrt::TerminalApp::implementation
         else
         {
             view.blocks = std::move(render.blocks);
-            view.built = 0;
             view.areas = std::move(render.areas);
-            view.nextArea = 0;
-            view.areaPanel = nullptr;
-            view.areaEnd = 0;
-            view.areaChunk = nullptr;
-            view.areaChunkFill = 0;
-            view.folds.clear();
             view.hasFolds = std::any_of(view.areas.begin(), view.areas.end(), [](const ::Agentmaster::MdToolArea& area) {
                 return ::Agentmaster::MdToolAreaFoldable(area);
             });
             view.chain = std::move(render.chain);
-            view.sessionHeadings.clear();
-            view.pendingSessionJump = 0;
-            view.diffCards.clear();
-            view.pendingCardJump = 0;
+            view.model = std::move(render.model);
+            view.diffCards = std::move(render.diffCards);
+            // Every fold starts as "Expand all" says (a Refresh and a box click keep the switch, so a view rendered again
+            // opens its folds as the reader left them all).
+            view.foldOpen.assign(view.model.folds.size(), static_cast<uint8_t>(view.expandAll ? 1 : 0));
             if (view.isDiff)
             {
-                // The outline column, all of it now (its entries are few - one per changed file - and every click on one must
-                // find its target, built or pending).
+                // The outline column, all of it now (its entries are few - one per changed file - and a click on one jumps
+                // the virtualized page to its item, built there).
                 try
                 {
                     _BuildDiffOutline(view, render.outline);
@@ -2861,8 +2640,8 @@ namespace winrt::TerminalApp::implementation
                     ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff outline");
                 }
             }
-            view.state = LevelState::Building;
-            // The placeholder gives way to content.
+            // The placeholder gives way to content: the virtualized list's content is then the scroll content's only child,
+            // so the list's own coordinates are the scroll view's (its jumps read positions in them).
             if (view.messageText && view.content)
             {
                 uint32_t index = 0;
@@ -2873,9 +2652,17 @@ namespace winrt::TerminalApp::implementation
                 view.messageText = nullptr;
             }
             view.message.clear();
+            // The list starts over on the new items: every item estimated for the column as it is now, nothing built, the
+            // view at its top - the first ticks build the first screen.
+            view.estimateMetrics = _ItemMetrics(view);
+            if (view.virt)
+            {
+                view.virt->Reset();
+            }
+            view.state = LevelState::Done;
             ::Agentmaster::AppendStateLog(L"hooks.log", head + L"chars=" + std::to_wstring(view.markdown.size()) + L" blocks=" +
-                                                            std::to_wstring(view.blocks.size()) + (view.truncated ? L" (capped)" : L"") +
-                                                            (view.failed ? L" (parse failed part-way)" : L"") +
+                                                            std::to_wstring(view.blocks.size()) + L" items=" + std::to_wstring(view.model.items.size()) +
+                                                            (view.truncated ? L" (capped)" : L"") + (view.failed ? L" (parse failed part-way)" : L"") +
                                                             (view.diffSummary.empty() ? std::wstring{} : L" (" + view.diffSummary + L")") + L" rendered in " +
                                                             std::to_wstring(view.renderMs) + L"ms" +
                                                             (render.forkSourceId.empty() ? std::wstring{} :
@@ -2884,6 +2671,13 @@ namespace winrt::TerminalApp::implementation
                                                             L"\n");
             if (level == _current)
             {
+                // A box click re-rendered this view while the reader was on turn N: that turn (or the next one the new view
+                // has, or its last) goes to the top - the jump builds its screen at once.
+                if (const int turn = view.pendingTurnJump; turn > 0)
+                {
+                    view.pendingTurnJump = 0;
+                    _JumpToItem(view, _TurnItem(view, turn, true));
+                }
                 _SchedulePump();
             }
         }
@@ -2929,258 +2723,268 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         auto& view = _levels[_current];
-        if (view.state != LevelState::Building)
+        if (view.state != LevelState::Done || !view.virt)
         {
             return;
         }
+        bool more = false;
         try
         {
-            const auto sliceStart = std::chrono::steady_clock::now();
-            size_t madeThisSlice = 0;
-            while (view.built < view.blocks.size())
-            {
-                _BuildNext(view); // one block (plus a fold row before an area's first one), or an empty area's note
-                ++madeThisSlice;
-                if (madeThisSlice >= kMinBlocksPerSlice && std::chrono::steady_clock::now() - sliceStart >= kSliceBudget)
-                {
-                    break; // yield: the next slice is queued below
-                }
-            }
-            // A chain link clicked before its heading was built: this slice may have built it — jump now
-            // (BEFORE _FinishLevel below, which drops a jump whose heading never came).
-            if (const size_t pending = view.pendingSessionJump;
-                pending > 0 && pending < view.sessionHeadings.size() && view.sessionHeadings[pending])
-            {
-                view.pendingSessionJump = 0;
-                _ScrollToSessionHeading(view, pending);
-            }
-            // A box click re-rendered this view while the reader was on turn N: the moment a heading of turn N or a LATER
-            // one is built, it goes to the top (the new view may skip turn N itself - User Only skips a turn with nothing
-            // of the user's). The headings are recorded in build order, so their numbers rise and the last one says
-            // whether such a heading exists yet; the first of them is found by a binary search.
-            if (const int pendingTurn = view.pendingTurnJump;
-                pendingTurn > 0 && !view.turnHeadings.empty() && view.turnHeadings.back().first >= pendingTurn)
-            {
-                const auto at = std::lower_bound(view.turnHeadings.begin(), view.turnHeadings.end(), pendingTurn, [](const auto& entry, int number) {
-                    return entry.first < number;
-                });
-                view.pendingTurnJump = 0;
-                _ScrollToTurnHeading(view, static_cast<size_t>(at - view.turnHeadings.begin()));
-            }
-            // A Diff outline file entry clicked before its card was built: this slice may have built it. The cards are recorded
-            // in block order, so the last one says whether the build got that far.
-            if (const size_t pendingCard = view.pendingCardJump;
-                pendingCard > 0 && !view.diffCards.empty() && view.diffCards.back()->block >= pendingCard - 1)
-            {
-                view.pendingCardJump = 0;
-                const auto at = std::lower_bound(view.diffCards.begin(), view.diffCards.end(), pendingCard - 1, [](const std::shared_ptr<DiffCard>& card, size_t block) {
-                    return card->block < block;
-                });
-                if (at != view.diffCards.end() && (*at)->root)
-                {
-                    _ScrollElementToTop(view, (*at)->root);
-                }
-            }
-            if (view.built >= view.blocks.size())
-            {
-                // The build ends with the turn jump still waiting: the new view has no heading of turn N or later (it
-                // skipped the last turns) - the last turn it does have is the nearest place to the old one.
-                if (view.pendingTurnJump > 0)
-                {
-                    view.pendingTurnJump = 0;
-                    if (!view.turnHeadings.empty())
-                    {
-                        _ScrollToTurnHeading(view, view.turnHeadings.size() - 1);
-                    }
-                }
-                _FinishLevel(view);
-                // A ↓ during the build lands on the REAL last line now: laid out (UpdateLayout) after the closing note
-                // _FinishLevel may have added.
-                if (view.followEnd)
-                {
-                    view.followEnd = false;
-                    _ScrollViewToEnd(view, true);
-                }
-            }
-            else if (view.followEnd)
-            {
-                // Still building after a ↓: keep on the end as it grows. The extent of the LAST layout (this slice's blocks
-                // are laid out next frame, and the next slice follows them) - no forced layout per slice.
-                _ScrollViewToEnd(view, false);
-            }
+            // The view's list builds what its viewport needs within the budget (P3), nearest first; a jump or the end-follow
+            // corrects itself first.
+            more = view.virt->Tick(kSliceBudget, kSliceUnits);
         }
         catch (...)
         {
-            // Rule #18. Recovery: stop building this level (what is built stays) and say so.
+            // Rule #18. Recovery: what is built stays; the next view change or measured height asks for another tick.
             ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay::_Pump");
-            view.failed = true;
-            // Nothing more will be built: the waiting jumps have nothing to wait for.
-            view.pendingTurnJump = 0;
-            view.followEnd = false;
-            try
-            {
-                _FinishLevel(view);
-            }
-            catch (...)
-            {
-                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay::_Pump finish");
-                view.state = LevelState::Done;
-            }
         }
-        _UpdateStatus();
-        // The view grew (and may have jumped): the buttons follow. The content's SizeChanged does too, after the layout; this
-        // is the belt for a slice whose growth that layout has not reported yet.
+        // The view grew or moved: the buttons and the outline's highlight follow (both noexcept).
         _UpdateJumpButtons();
-        if (view.state == LevelState::Building)
+        if (view.isDiff)
+        {
+            _UpdateDiffOutlineHighlight();
+        }
+        if (more)
         {
             _SchedulePump();
         }
     }
 
-    void AgentTranscriptOverlay::_FinishLevel(LevelView& view)
+    void AgentTranscriptOverlay::_PumpNow() noexcept
     {
-        // Done FIRST: if the note below throws, the level must still stop building.
-        view.state = LevelState::Done;
-        std::vector<::Agentmaster::MdBlock>{}.swap(view.blocks); // the XAML holds the content now
-        view.built = 0;
-        // The area walk is over too: drop its state (a level that ENDS on a tool list still holds that
-        // fold's panel here). The folds themselves stay in view.folds for "Expand all".
-        std::vector<::Agentmaster::MdToolArea>{}.swap(view.areas);
-        view.nextArea = 0;
-        view.areaPanel = nullptr;
-        view.areaEnd = 0;
-        view.areaChunk = nullptr;
-        view.areaChunkFill = 0;
-        // The chain was only needed to build the links and to know which heading to record; the links and
-        // view.sessionHeadings stay. A jump still pending targets a heading the build never reached (cut by
-        // the block cap): drop it rather than keep a target that can never exist.
-        view.chain = ::Agentmaster::MdSessionChain{};
-        view.pendingSessionJump = 0;
-        // A Diff outline click whose card never came (cut by the block cap): nothing left to wait for.
-        view.pendingCardJump = 0;
-        if (view.truncated || view.failed)
+        try
         {
-            auto note = _MakeTextBlock(kStatusFontSize);
-            note.Foreground(_dimBrush);
-            note.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
-            note.Margin(Thickness{ 0, 16, 0, 0 });
-            note.Text(view.failed ? winrt::hstring{ L"The rest of this level could not be rendered (the details are in hooks.log). The header's Copy button still copies the whole text." } :
-                                    winrt::hstring{ L"The view stops here - this level is too long to show in full. The header's Copy button copies the whole text." });
-            _AppendElement(view, note);
-        }
-    }
-
-    void AgentTranscriptOverlay::_AppendElement(LevelView& view, const UIElement& element)
-    {
-        if (!view.chunk || view.chunkFill >= kChunkSize)
-        {
-            // A chunk with its own automation peer: without it a UIA client's walk is quadratic in the blocks
-            // (AgentTranscriptChunkPanel).
-            view.chunk = MakeChunkPanel();
-            view.content.Children().Append(view.chunk);
-            view.chunkFill = 0;
-        }
-        view.chunk.Children().Append(element);
-        ++view.chunkFill;
-    }
-
-    void AgentTranscriptOverlay::_AppendToFold(LevelView& view, const UIElement& element)
-    {
-        if (!view.areaChunk || view.areaChunkFill >= kChunkSize)
-        {
-            // An open fold's elements are UIA children too: its chunks get their own peers like the level's.
-            view.areaChunk = MakeChunkPanel();
-            view.areaPanel.Children().Append(view.areaChunk);
-            view.areaChunkFill = 0;
-        }
-        view.areaChunk.Children().Append(element);
-        ++view.areaChunkFill;
-    }
-
-    void AgentTranscriptOverlay::_BuildNext(LevelView& view)
-    {
-        const size_t index = view.built;
-        // Past the folded area being filled: the blocks after it (the reply quote, the next turn) go back
-        // to the level's chunks.
-        if (view.areaPanel && index >= view.areaEnd)
-        {
-            view.areaPanel = nullptr;
-            view.areaEnd = 0;
-            view.areaChunk = nullptr;
-            view.areaChunkFill = 0;
-        }
-        // A belt: skip any area the walk has passed (areas are found on these very blocks, in order and
-        // without overlaps, so this never fires — but a stale index must never stall the build).
-        while (view.nextArea < view.areas.size() && view.areas[view.nextArea].first < index)
-        {
-            ++view.nextArea;
-        }
-        const ::Agentmaster::MdBlock* above = index > 0 ? &view.blocks[index - 1] : nullptr;
-        bool firstInFold = false;
-        if (!view.areaPanel && view.nextArea < view.areas.size() && view.areas[view.nextArea].first == index)
-        {
-            const auto& area = view.areas[view.nextArea];
-            ++view.nextArea;
-            if (area.empty)
+            if (!_open || _current < 0 || _current >= static_cast<int>(_levels.size()))
             {
-                // "(no tool calls)": the note says the same in one dim line, lined up with the fold rows —
-                // the bullet item itself is not built.
-                _AppendElement(view, _BuildEmptyAreaNote(view.blocks[index], above));
-                view.built = std::max(area.end, index + 1);
                 return;
             }
-            if (::Agentmaster::MdToolAreaFoldable(area))
+            auto& view = _levels[static_cast<size_t>(_current)];
+            if (view.state != LevelState::Done || !view.virt)
             {
-                view.areaPanel = _BuildFold(view, area, view.blocks[index], above);
-                view.areaEnd = area.end;
-                view.areaChunk = nullptr; // the new fold's first append opens its first chunk
-                view.areaChunkFill = 0;
-                firstInFold = true;
+                return;
             }
-            // Otherwise (Compact's own content: answers, compactions, an agent's messages) the list is
-            // built open, exactly as before folding existed.
+            // One tick in the caller's own callback (a click), so what it changed is built before the next frame; whatever is
+            // left goes to the queued ticks.
+            if (view.virt->Tick(kSliceBudget, kSliceUnits))
+            {
+                _SchedulePump();
+            }
+            _UpdateJumpButtons();
         }
-        // The Diff tab draws three of its kinds of blocks its own way (TRANSCRIPT_OVERLAY.md §3l): a top-level ```diff block
-        // is a GitHub-style card, a Bash row ("- `$` reason ×N") a chip row, a turn heading carries its colored counts. Only
-        // top-level ones: the same shapes QUOTED in a message (a user pasting a diff) stay plain text and code. Never inside
-        // a fold (the Diff tab's Minimal options fold nothing - the belt is the areaPanel test).
-        if (view.isDiff && !view.areaPanel)
+        catch (...)
         {
-            const auto& block = view.blocks[index];
-            FrameworkElement special{ nullptr };
-            if (block.kind == ::Agentmaster::MdBlockKind::Code && block.containers.empty() && block.info == L"diff")
+            // Rule #18. Recovery: the queued ticks build it instead (one frame later).
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay pump now");
+            try
             {
-                special = _BuildDiffCard(view, block, index);
+                _SchedulePump();
             }
-            else if (IsDiffBashRow(block))
+            catch (...)
             {
-                special = _BuildDiffBashRow(block);
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay pump now (queue)");
             }
-            else if (TurnHeadingNumber(block) > 0)
+        }
+    }
+
+    ::Agentmaster::TranscriptItemMetrics AgentTranscriptOverlay::_ItemMetrics(const LevelView& view) const noexcept
+    {
+        ::Agentmaster::TranscriptItemMetrics metrics;
+        // The overlay's own typography (the defaults are the overlay's sizes; the ones it sets itself are repeated here).
+        metrics.bodyFontSize = kBodyFontSize;
+        metrics.codeFontSize = kCodeFontSize;
+        metrics.noteFontSize = kFoldFontSize;
+        metrics.statusFontSize = kStatusFontSize;
+        metrics.diffLineHeight = kDiffLineHeight;
+        metrics.diffAdvance = kDiffCharWidth;
+        metrics.wrap = view.wrapLines;
+        try
+        {
+            // The text column: the scroll view's viewport (inside its padding: what the content gets under wrap), else - not
+            // laid out yet - its width less that padding (24 + 24), else the defaults' 800. Never the content's own width:
+            // right after a wrap toggle it still has the other mode's last layout (under wrap OFF, the widest line).
+            double width = 0.0;
+            if (view.scroll)
             {
-                special = _BuildDiffHeading(view, block);
-            }
-            if (special)
-            {
-                AddMargin(special, 0, ::Agentmaster::MdGapAbove(above, block));
-                _AppendElement(view, special);
-                // A turn heading is recorded as every view records it: the outline's jumps and its highlight read them.
-                if (const int turn = TurnHeadingNumber(block); turn > 0)
+                width = view.scroll.ViewportWidth();
+                if (!(width > 0.0))
                 {
-                    view.turnHeadings.emplace_back(turn, special);
+                    width = view.scroll.ActualWidth() - 48.0;
                 }
-                ++view.built;
-                return;
+            }
+            if (width > 0.0)
+            {
+                metrics.width = width;
             }
         }
-        // A row of the Session chain list: its "session N" mentions become links — only those whose session
-        // has a heading in this level (a one-session chain has none, so nothing there links). Only the
-        // list's few blocks pay for the scan.
-        const bool hasChain = view.chain.end > view.chain.first;
-        std::vector<::Agentmaster::MdSessionRef> sessionRefs;
-        if (hasChain && index >= view.chain.first && index < view.chain.end)
+        catch (...)
         {
-            for (const auto& ref : ::Agentmaster::MdFindSessionRefs(view.blocks[index]))
+            // Rule #18. Recovery: the defaults' width; the measured heights replace the estimates anyway.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay item metrics");
+        }
+        return metrics;
+    }
+
+    void AgentTranscriptOverlay::_OnViewResized(int level) noexcept
+    {
+        try
+        {
+            if (level < 0 || level >= static_cast<int>(_levels.size()))
+            {
+                return;
+            }
+            auto& view = _levels[static_cast<size_t>(level)];
+            if (view.state != LevelState::Done || !view.virt)
+            {
+                return;
+            }
+            const auto metrics = _ItemMetrics(view);
+            if (std::fabs(metrics.width - view.estimateMetrics.width) > 0.5 || metrics.wrap != view.estimateMetrics.wrap)
+            {
+                // A new column: every item not built is estimated for it (the built ones are laid out again by XAML and
+                // report their heights); the reader's line stays put by the scroll view's anchoring.
+                view.estimateMetrics = metrics;
+                view.virt->Reestimate();
+            }
+            if (level == _current)
+            {
+                _SchedulePump();
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the old estimates stay until the next resize; the measured heights still correct them.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay view resized");
+        }
+    }
+
+    bool AgentTranscriptOverlay::_ItemShown(const LevelView& view, size_t item) noexcept
+    {
+        if (item >= view.model.items.size())
+        {
+            return false;
+        }
+        const auto& entry = view.model.items[item];
+        // A block of a fold takes room only while its fold is open; its fold ROW always shows.
+        if (entry.kind == ::Agentmaster::TranscriptItemKind::Block && entry.fold >= 0)
+        {
+            const size_t fold = static_cast<size_t>(entry.fold);
+            return fold < view.foldOpen.size() && view.foldOpen[fold] != 0;
+        }
+        return true;
+    }
+
+    size_t AgentTranscriptOverlay::_ItemCost(const LevelView& view, size_t item) noexcept
+    {
+        if (item >= view.model.items.size())
+        {
+            return 1;
+        }
+        const auto& entry = view.model.items[item];
+        if (entry.kind == ::Agentmaster::TranscriptItemKind::DiffCard)
+        {
+            // An open card is its lines (two text blocks and a grid row each); a closed one its header bar.
+            const auto card = _CardOfItem(view, item);
+            return card && !card->open ? 1 : (std::max)(size_t{ 1 }, static_cast<size_t>(entry.lineCount));
+        }
+        return 1;
+    }
+
+    void AgentTranscriptOverlay::_ItemReleased(LevelView& view, size_t item) noexcept
+    {
+        if (const auto card = _CardOfItem(view, item))
+        {
+            // The card's XAML leaves with its item; its model (open, Viewed, what Expand revealed) stays for the next build.
+            _ReleaseDiffCardXaml(*card);
+        }
+    }
+
+    std::shared_ptr<AgentTranscriptOverlay::DiffCard> AgentTranscriptOverlay::_CardOfItem(const LevelView& view, size_t item) noexcept
+    {
+        if (view.diffCards.empty() || item >= view.model.items.size() || view.model.items[item].kind != ::Agentmaster::TranscriptItemKind::DiffCard)
+        {
+            return nullptr;
+        }
+        // model.cards is in item order: its position is the card's ordinal in diffCards (made in the same order).
+        const auto& cards = view.model.cards;
+        const auto at = std::lower_bound(cards.begin(), cards.end(), item, [](const std::pair<size_t, uint32_t>& entry, size_t wanted) {
+            return entry.second < wanted;
+        });
+        if (at == cards.end() || at->second != item)
+        {
+            return nullptr;
+        }
+        const size_t ordinal = static_cast<size_t>(at - cards.begin());
+        return ordinal < view.diffCards.size() ? view.diffCards[ordinal] : nullptr;
+    }
+
+    winrt::Windows::UI::Xaml::Media::Brush AgentTranscriptOverlay::_SpeakerBarBrush(::Agentmaster::TranscriptSpeaker speaker) const noexcept
+    {
+        switch (speaker)
+        {
+        case ::Agentmaster::TranscriptSpeaker::User:
+            return _userBarBrush;
+        case ::Agentmaster::TranscriptSpeaker::Claude:
+            return _claudeBarBrush;
+        case ::Agentmaster::TranscriptSpeaker::Peer:
+            return _peerBarBrush;
+        case ::Agentmaster::TranscriptSpeaker::None:
+        default:
+            return nullptr;
+        }
+    }
+
+    FrameworkElement AgentTranscriptOverlay::_BuildItem(int level, size_t item)
+    {
+        auto& view = _levels[static_cast<size_t>(level)];
+        const auto& entry = view.model.items.at(item); // at(): a stale index throws, contained by the list (a note instead)
+        const auto& blocks = view.blocks;
+        const size_t index = entry.block;
+        // The block drawn above this one (the gap above it): none at the top.
+        const ::Agentmaster::MdBlock* above = index > 0 && index - 1 < blocks.size() ? &blocks[index - 1] : nullptr;
+        switch (entry.kind)
+        {
+        case ::Agentmaster::TranscriptItemKind::FoldRow:
+            return _BuildFoldRow(level, static_cast<size_t>(entry.fold), blocks.at(index), above);
+        case ::Agentmaster::TranscriptItemKind::EmptyNote:
+            // "(no tool calls)": the note says the same in one dim line, lined up with the fold rows.
+            return _BuildEmptyAreaNote(blocks.at(index), above);
+        case ::Agentmaster::TranscriptItemKind::Closing:
+            return _BuildClosingNote(view);
+        case ::Agentmaster::TranscriptItemKind::DiffCard:
+        {
+            const auto card = _CardOfItem(view, item);
+            if (!card)
+            {
+                throw std::logic_error("a diff card item without its card model");
+            }
+            FrameworkElement element = _BuildDiffCard(card);
+            AddMargin(element, 0, ::Agentmaster::MdGapAbove(above, blocks.at(index)));
+            return element;
+        }
+        case ::Agentmaster::TranscriptItemKind::DiffBashRow:
+        {
+            FrameworkElement element = _BuildDiffBashRow(blocks.at(index));
+            AddMargin(element, 0, ::Agentmaster::MdGapAbove(above, blocks.at(index)));
+            return element;
+        }
+        case ::Agentmaster::TranscriptItemKind::DiffHeading:
+        {
+            FrameworkElement element = _BuildDiffHeading(blocks.at(index));
+            AddMargin(element, 0, ::Agentmaster::MdGapAbove(above, blocks.at(index)));
+            return element;
+        }
+        case ::Agentmaster::TranscriptItemKind::Block:
+        default:
+            break;
+        }
+        const auto& block = blocks.at(index);
+        // A row of the Session chain list: its "session N" mentions become links — only those whose session has a heading
+        // in this level (a one-session chain has none, so nothing there links). Only the list's few rows pay for the scan.
+        std::vector<::Agentmaster::MdSessionRef> sessionRefs;
+        if (entry.chainRow)
+        {
+            for (const auto& ref : ::Agentmaster::MdFindSessionRefs(block))
             {
                 if (ref.session < view.chain.headings.size() && view.chain.headings[ref.session] != ::Agentmaster::kMdNoBlock)
                 {
@@ -3188,54 +2992,40 @@ namespace winrt::TerminalApp::implementation
                 }
             }
         }
-        // The first block inside a fold starts its panel flush: the summary row above took the gap.
-        const auto element = _BuildBlockElement(view, view.blocks[index], firstInFold ? nullptr : above, sessionRefs.empty() ? nullptr : &sessionRefs);
-        if (view.areaPanel)
+        // The first block of a fold starts flush under its row (no block above it: the row took the gap), with the old fold
+        // panel's air above it (kTranscriptFoldFirstGap) so an opened list does not touch its row.
+        FrameworkElement element = _BuildBlockElement(block, entry.firstInFold ? nullptr : above, _SpeakerBarBrush(entry.speaker), sessionRefs.empty() ? nullptr : &sessionRefs);
+        if (entry.firstInFold)
         {
-            _AppendToFold(view, element);
+            AddMargin(element, 0, ::Agentmaster::kTranscriptFoldFirstGap);
         }
-        else
-        {
-            _AppendElement(view, element);
-        }
-        // A session's heading — the very block the chain says its links point to (a session's FIRST
-        // heading): record the element, so a click scrolls to it.
-        if (hasChain)
-        {
-            const size_t session = ::Agentmaster::MdSessionHeadingNumber(view.blocks[index]);
-            if (session > 0 && session < view.chain.headings.size() && view.chain.headings[session] == index)
-            {
-                if (view.sessionHeadings.size() <= session)
-                {
-                    view.sessionHeadings.resize(session + 1, winrt::Windows::UI::Xaml::FrameworkElement{ nullptr });
-                }
-                view.sessionHeadings[session] = element;
-            }
-        }
-        // A turn's heading ("### Turn N · …", top level only): recorded with its number, so a box click can tell which turn
-        // the reader is on and the re-render can bring that turn back to the top (_TopTurnNumber, the pending turn jump).
-        // Headings are never inside a fold (a fold holds one list), so every recorded one has a position once laid out.
-        if (const int turn = TurnHeadingNumber(view.blocks[index]); turn > 0)
-        {
-            view.turnHeadings.emplace_back(turn, element);
-        }
-        ++view.built;
+        return element;
     }
 
-    StackPanel AgentTranscriptOverlay::_BuildFold(LevelView& view, const ::Agentmaster::MdToolArea& area, const ::Agentmaster::MdBlock& firstBlock, const ::Agentmaster::MdBlock* above)
+    FrameworkElement AgentTranscriptOverlay::_BuildClosingNote(const LevelView& view)
     {
-        const bool open = view.expandAll;
-        std::wstring summary = ::Agentmaster::MdToolAreaSummary(area);
+        auto note = _MakeTextBlock(kStatusFontSize);
+        note.Foreground(_dimBrush);
+        note.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
+        note.Margin(Thickness{ 0, 16, 0, 0 });
+        note.Text(view.failed ? winrt::hstring{ L"The rest of this level could not be rendered (the details are in hooks.log). The header's Copy button still copies the whole text." } :
+                                winrt::hstring{ L"The view stops here - this level is too long to show in full. The header's Copy button copies the whole text." });
+        return note;
+    }
+
+    FrameworkElement AgentTranscriptOverlay::_BuildFoldRow(int level, size_t fold, const ::Agentmaster::MdBlock& firstBlock, const ::Agentmaster::MdBlock* above)
+    {
+        const auto& view = _levels[static_cast<size_t>(level)];
+        const bool open = fold < view.foldOpen.size() && view.foldOpen[fold] != 0;
+        std::wstring summary;
+        if (fold < view.model.folds.size() && view.model.folds[fold].area < view.areas.size())
+        {
+            summary = ::Agentmaster::MdToolAreaSummary(view.areas[view.model.folds[fold].area]);
+        }
         if (summary.empty())
         {
             summary = L"Tool calls"; // the summary failed (already logged): still a row that opens the list
         }
-
-        // The panel the area's blocks are appended to — hidden while folded. A hair of air above its first
-        // item so an opened list does not touch the row.
-        StackPanel panel;
-        panel.Visibility(open ? Visibility::Visible : Visibility::Collapsed);
-        panel.Margin(Thickness{ 0, 3, 0, 0 });
 
         // The row: [chevron | summary], the summary wrapping in its own column on a narrow window. Neither
         // child takes hits — the button must be the only target (the badge's mkIconBtn lesson).
@@ -3280,16 +3070,20 @@ namespace winrt::TerminalApp::implementation
         // The gap the area's first block would have had under its header sits above the row instead.
         row.Margin(Thickness{ 0, ::Agentmaster::MdGapAbove(above, firstBlock), 0, 0 });
         winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(row, winrt::hstring{ L"Tool calls: " + summary });
-        // WEAK references: the handler lives on the row, and the panel / chevron must never be kept alive
-        // by a handler past the level's release (_ReleaseLevels drops the whole view).
-        row.Click([weakPanel = winrt::make_weak(panel), weakChevron = winrt::make_weak(chevron)](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+        // The overlay WEAKLY, and the view by its slot and epoch: a view reset by a box click since (a new render in the same
+        // slot, its own folds) must not be toggled by a row of the old one that is still being torn down.
+        row.Click([weak = get_weak(), level, fold, epoch = _viewEpochs[static_cast<size_t>(level)]](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
             try
             {
-                const auto foldPanel = weakPanel.get();
-                const auto foldChevron = weakChevron.get();
-                if (foldPanel && foldChevron)
+                const auto self = weak.get();
+                if (!self || self->_viewEpochs[static_cast<size_t>(level)] != epoch)
                 {
-                    _SetFoldOpen(foldPanel, foldChevron, foldPanel.Visibility() != Visibility::Visible);
+                    return;
+                }
+                const auto& state = self->_levels[static_cast<size_t>(level)].foldOpen;
+                if (fold < state.size())
+                {
+                    self->_SetFoldOpen(level, fold, state[fold] == 0);
                 }
             }
             catch (...)
@@ -3297,11 +3091,7 @@ namespace winrt::TerminalApp::implementation
                 ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay fold toggle"); // the fold stays as it was
             }
         });
-
-        _AppendElement(view, row);
-        _AppendElement(view, panel);
-        view.folds.push_back(FoldParts{ panel, chevron });
-        return panel;
+        return row;
     }
 
     FrameworkElement AgentTranscriptOverlay::_BuildEmptyAreaNote(const ::Agentmaster::MdBlock& firstBlock, const ::Agentmaster::MdBlock* above)
@@ -3316,21 +3106,55 @@ namespace winrt::TerminalApp::implementation
         return note;
     }
 
-    void AgentTranscriptOverlay::_SetFoldOpen(const StackPanel& panel, const FontIcon& chevron, bool open)
+    void AgentTranscriptOverlay::_SetFoldOpen(int level, size_t fold, bool open)
     {
-        panel.Visibility(open ? Visibility::Visible : Visibility::Collapsed);
-        chevron.Glyph(open ? kFoldOpenGlyph : kFoldClosedGlyph);
+        if (level < 0 || level >= static_cast<int>(_levels.size()))
+        {
+            return;
+        }
+        auto& view = _levels[static_cast<size_t>(level)];
+        if (fold >= view.foldOpen.size() || fold >= view.model.folds.size() || !view.virt || (view.foldOpen[fold] != 0) == open)
+        {
+            return;
+        }
+        const auto range = view.model.folds[fold];
+        // The line at the top stays put: the change releases the row and everything built after it, and the jump that follows
+        // puts the top line back where the reader had it.
+        view.virt->KeepTopThrough([&]() {
+            view.foldOpen[fold] = static_cast<uint8_t>(open ? 1 : 0);
+            // Its blocks take room (estimated until built) or none; its row is drawn again with the other chevron.
+            view.virt->SetShown(range.first, range.end);
+            view.virt->Invalidate(range.row);
+        });
+        if (level == _current)
+        {
+            _PumpNow();
+        }
     }
 
     void AgentTranscriptOverlay::_ToggleExpandAll()
     {
         auto& view = _levels[_current];
         view.expandAll = !view.expandAll;
-        for (const auto& fold : view.folds)
+        if (view.virt && !view.model.folds.empty())
         {
-            _SetFoldOpen(fold.panel, fold.chevron, view.expandAll);
+            view.virt->KeepTopThrough([&]() {
+                for (size_t f = 0; f < view.model.folds.size() && f < view.foldOpen.size(); ++f)
+                {
+                    const uint8_t state = static_cast<uint8_t>(view.expandAll ? 1 : 0);
+                    if (view.foldOpen[f] == state)
+                    {
+                        continue; // a fold the reader already opened (or closed) by hand keeps its height as it is
+                    }
+                    view.foldOpen[f] = state;
+                    const auto& range = view.model.folds[f];
+                    view.virt->SetShown(range.first, range.end);
+                    view.virt->Invalidate(range.row);
+                }
+            });
         }
         _UpdateExpandAllButton();
+        _PumpNow();
     }
 
     void AgentTranscriptOverlay::_UpdateExpandAllButton()
@@ -3382,26 +3206,23 @@ namespace winrt::TerminalApp::implementation
             {
                 return;
             }
-            // The anchor FIRST: the scroll offset belongs to the layout the view has NOW — for a level that
-            // was hidden, the one it had when it was last shown (a collapsed subtree is not re-measured, so
-            // its DesiredSizes and its offset still agree).
-            const auto anchor = FindScrollAnchor(view.scroll, view.content);
             ApplyWrapMode(view.scroll, _wrapLines);
             view.wrapLines = _wrapLines; // after the apply: a throw above leaves the old value, so the next select retries
-            if (!anchor.path.empty())
+            if (view.virt && view.state == LevelState::Done)
             {
-                // Lay the view out NOW under the new width rule, so the anchor's new place — and the extent
-                // ChangeView clamps to — is real (the board's UpdateLayout-then-ChangeView recipe). Legal
-                // here: every caller is an input handler or a menu action, never a layout pass. On a long
-                // Max level this re-measures every block at once — the same work the next frame would do.
-                view.scroll.UpdateLayout();
-                RestoreScrollAnchor(view.scroll, view.content, anchor);
+                // The built items (a few screens) are laid out again by XAML under the new rule and report their heights;
+                // every other item gets the estimate for the new rule. The scroll view's anchoring keeps the line at the
+                // top in place through all of it - where the old view re-measured every block of the level at once (4.4
+                // minutes on a 73-turn Diff tab, TRANSCRIPT_PERF.md).
+                view.estimateMetrics = _ItemMetrics(view);
+                view.virt->Reestimate();
+                _SchedulePump();
             }
         }
         catch (...)
         {
-            // Rule #18. Recovery: the view keeps the mode it reached (view.wrapLines says which) and its raw,
-            // clamped scroll offset.
+            // Rule #18. Recovery: the view keeps the mode it reached (view.wrapLines says which); its items follow on their
+            // next layout.
             ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay sync wrap mode");
         }
     }
@@ -3698,7 +3519,7 @@ namespace winrt::TerminalApp::implementation
         return frame;
     }
 
-    FrameworkElement AgentTranscriptOverlay::_BuildBlockContent(LevelView& view, const ::Agentmaster::MdBlock& block, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs)
+    FrameworkElement AgentTranscriptOverlay::_BuildBlockContent(const ::Agentmaster::MdBlock& block, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs)
     {
         switch (block.kind)
         {
@@ -3734,14 +3555,14 @@ namespace winrt::TerminalApp::implementation
         }
 
         const bool heading = block.kind == ::Agentmaster::MdBlockKind::Heading;
-        auto text = _MakeTextBlock(heading ? HeadingFontSize(block.headingLevel) : kBodyFontSize);
+        auto text = _MakeTextBlock(heading ? TranscriptHeadingFontSize(block.headingLevel) : kBodyFontSize);
         // A LABEL paragraph's first line is tinted with its speaker's color, and the lines under it (the
         // Full / Max stats line folded into the same paragraph) are dimmed — set per run below.
         Brush labelBrush{ nullptr };
         if (heading)
         {
+            // (A heading also starts a new turn / section with no speaker yet: the item model's speaker, BuildTranscriptItems.)
             text.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-            view.speakerBar = nullptr; // a heading starts a new turn / section: no speaker yet
         }
         else if (block.rawHtml)
         {
@@ -3752,21 +3573,18 @@ namespace winrt::TerminalApp::implementation
         }
         else if (::Agentmaster::MdIsLabelParagraph(block))
         {
-            // A speaker label ("**❯ User**", "**● Claude**", "**✉ finder-a**"): tint it, and remember the
-            // speaker so the quote that follows (their message / reply) wears a matching bar.
-            switch (LabelGlyph(block))
+            // A speaker label ("**❯ User**", "**● Claude**", "**✉ finder-a**"): tint it. The quote that follows (their
+            // message / reply) wears a matching bar - the item model carries the speaker to it (TranscriptItem::speaker).
+            switch (TranscriptLabelGlyph(block))
             {
             case L'\x276F':
                 labelBrush = _userBrush;
-                view.speakerBar = _userBarBrush;
                 break;
             case L'\x25CF':
                 labelBrush = _claudeBrush;
-                view.speakerBar = _claudeBarBrush;
                 break;
             case L'\x2709':
                 labelBrush = _peerBrush;
-                view.speakerBar = _peerBarBrush;
                 break;
             default:
                 break;
@@ -3864,9 +3682,12 @@ namespace winrt::TerminalApp::implementation
         return text;
     }
 
-    FrameworkElement AgentTranscriptOverlay::_BuildBlockElement(LevelView& view, const ::Agentmaster::MdBlock& block, const ::Agentmaster::MdBlock* prev, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs)
+    FrameworkElement AgentTranscriptOverlay::_BuildBlockElement(const ::Agentmaster::MdBlock& block,
+                                                                const ::Agentmaster::MdBlock* prev,
+                                                                const Brush& speakerBar,
+                                                                const std::vector<::Agentmaster::MdSessionRef>* sessionRefs)
     {
-        FrameworkElement element = _BuildBlockContent(view, block, sessionRefs);
+        FrameworkElement element = _BuildBlockContent(block, sessionRefs);
         const double gap = ::Agentmaster::MdGapAbove(prev, block);
         // The gap goes INSIDE the containers this block shares with the one above it: a quote bar they
         // share then runs unbroken through the gap, while a quote that STARTS here begins below it.
@@ -3893,7 +3714,7 @@ namespace winrt::TerminalApp::implementation
             const auto& container = block.containers[i];
             if (container.kind == ::Agentmaster::MdContainerKind::Item)
             {
-                const double width = MarkerColumnWidth(container);
+                const double width = TranscriptMarkerColumnWidth(container);
                 if (container.marker.empty())
                 {
                     pendingIndent += width;
@@ -3941,7 +3762,7 @@ namespace winrt::TerminalApp::implementation
                 bar.BorderThickness(Thickness{ kQuoteBarWidth, 0, 0, 0 });
                 // The outermost quote wears the current speaker's color (their message / reply); quotes
                 // nested inside a message stay neutral.
-                bar.BorderBrush(quoteOrdinal == 0 && view.speakerBar ? view.speakerBar : Brush{ _quoteBarBrush });
+                bar.BorderBrush(quoteOrdinal == 0 && speakerBar ? speakerBar : Brush{ _quoteBarBrush });
                 bar.Padding(Thickness{ kQuotePadding, 0, 0, 0 });
                 bar.Child(element);
                 element = bar;
@@ -4027,50 +3848,26 @@ namespace winrt::TerminalApp::implementation
     void AgentTranscriptOverlay::_JumpToSession(size_t session)
     {
         auto& view = _levels[_current];
-        if (session < view.sessionHeadings.size() && view.sessionHeadings[session])
+        // The heading's item (model.sessions; kNoTranscriptItem for a session without a heading in this level - no link was
+        // drawn for one, so a click never asks for it).
+        if (session >= view.model.sessions.size() || view.model.sessions[session] == ::Agentmaster::kNoTranscriptItem)
         {
-            view.pendingSessionJump = 0; // a direct jump supersedes any earlier click still waiting
-            _ScrollToSessionHeading(view, session);
             return;
         }
-        // The heading is further down than the time-sliced build has reached: jump the moment it is built
-        // (_Pump). A level that is not building can't build it any more (the block cap cut it): nothing to do.
-        if (view.state == LevelState::Building)
-        {
-            view.pendingSessionJump = session;
-        }
-    }
-
-    void AgentTranscriptOverlay::_ScrollToSessionHeading(LevelView& view, size_t session) noexcept
-    {
+        _JumpToItem(view, view.model.sessions[session]);
         try
         {
-            if (!view.scroll || !view.content || session >= view.sessionHeadings.size() || !view.sessionHeadings[session])
+            // Focus to the scroll view: the clicked link, left focused but scrolled away, would be brought back into view the
+            // next time focus returns to it (BringIntoViewOnFocusChange — e.g. on a window activation).
+            if (view.scroll)
             {
-                return;
+                view.scroll.Focus(FocusState::Programmatic);
             }
-            const auto& heading = view.sessionHeadings[session];
-            // Lay the view out first: a heading built in this very slice has no position yet, and ChangeView
-            // clamps to the current extent (the board's UpdateLayout-then-ChangeView recipe). Legal here — the
-            // callers are a link's Click and a build slice, never a layout pass.
-            view.scroll.UpdateLayout();
-            // The heading's top in the content's coordinates == the scroll offset that puts it at the top edge
-            // (a session heading is a top-level block, never inside a collapsed fold, so it always has a
-            // position). TransformToVisual is right HERE, unlike in FindScrollAnchor: this is the level on
-            // screen, laid out the line above.
-            const auto top = heading.TransformToVisual(view.content).TransformPoint(winrt::Windows::Foundation::Point{ 0.0f, 0.0f });
-            view.scroll.ChangeView(nullptr, std::max(0.0, static_cast<double>(top.Y) - kSessionJumpGap), nullptr, true /* disableAnimation: an anchor jump, not a glide */);
-            // Focus to the scroll view: the clicked link, left focused but scrolled away, would be brought back
-            // into view the next time focus returns to it (BringIntoViewOnFocusChange — e.g. on a window
-            // activation).
-            view.scroll.Focus(FocusState::Programmatic);
         }
         catch (...)
         {
-            // Rule #18. Recovery: the view stays where it was. Contained HERE, not left to the callers: a
-            // pending jump runs inside a build slice (_Pump), whose catch would stop building the level — a
-            // failed scroll must never cost the rest of the transcript.
-            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay session jump");
+            // Rule #18. Recovery: the view jumped; the link keeps the keyboard.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay session jump focus");
         }
     }
 
@@ -4251,10 +4048,9 @@ namespace winrt::TerminalApp::implementation
         case LevelState::Loading:
             status = L"Rendering\x2026";
             break;
-        case LevelState::Building:
-            status = L"Laying out " + WithThousands(view.built) + L" of " + WithThousands(view.blocks.size()) + L" blocks\x2026";
-            break;
         case LevelState::Done:
+            // (No "Laying out N of M": the view is virtualized, so it is ready once its first screen is built - the render's
+            // time is the reader's wait.)
             // The Diff tab counts what it is about - turns, the ones that changed files, the files, the lines - where the
             // other views count the text's lines.
             status = (view.diffSummary.empty() ? WithThousands(view.lines) + L" lines" : view.diffSummary) + L" \x00B7 rendered in " +
@@ -4421,7 +4217,7 @@ namespace winrt::TerminalApp::implementation
             const auto& block = blocks[index];
             if (block.kind == ::Agentmaster::MdBlockKind::Heading && block.headingLevel == 3 && block.containers.empty())
             {
-                const int number = TurnHeadingNumber(block);
+                const int number = TranscriptTurnHeadingNumber(block);
                 // DiffTurn's other turn heading: the work a transcript opens with, before any prompt of its own.
                 const bool before = number == 0 && BlockText(block).rfind(L"Work before the first prompt", 0) == 0;
                 if (number > 0 || before)
@@ -4448,7 +4244,7 @@ namespace winrt::TerminalApp::implementation
             if (block.containers.empty() && ::Agentmaster::MdIsLabelParagraph(block))
             {
                 // The user's own message ("❯") or a teammate's ("✉") titles the turn; Claude's reply ("●") never does.
-                const wchar_t glyph = LabelGlyph(block);
+                const wchar_t glyph = TranscriptLabelGlyph(block);
                 wantTitle = current.title.empty() && (glyph == L'\x276F' || glyph == L'\x2709');
                 continue;
             }
@@ -4737,23 +4533,10 @@ namespace winrt::TerminalApp::implementation
             _JumpToDiffCard(firstBlock); // the work before the first prompt has no numbered heading: its first card
             return;
         }
-        // An explicit move: whatever was waiting to scroll this view is dropped.
-        view.pendingSessionJump = 0;
+        // An explicit move: a box click's turn still waiting is dropped. The heading's item is known whether it is built or
+        // not: the list jumps there and builds it.
         view.pendingTurnJump = 0;
-        view.pendingCardJump = 0;
-        view.followEnd = false;
-        const auto at = std::lower_bound(view.turnHeadings.begin(), view.turnHeadings.end(), number, [](const auto& entry, int wanted) {
-            return entry.first < wanted;
-        });
-        if (at != view.turnHeadings.end() && at->first == number)
-        {
-            _ScrollToTurnHeading(view, static_cast<size_t>(at - view.turnHeadings.begin()));
-            return;
-        }
-        if (view.state == LevelState::Building)
-        {
-            view.pendingTurnJump = number; // _Pump scrolls it to the top the moment the build reaches it
-        }
+        _JumpToItem(view, _TurnItem(view, number, false));
     }
 
     void AgentTranscriptOverlay::_JumpToDiffCard(size_t block)
@@ -4767,50 +4550,22 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
-        view.pendingSessionJump = 0;
         view.pendingTurnJump = 0;
-        view.pendingCardJump = 0;
-        view.followEnd = false;
-        // The cards are recorded in block order.
-        const auto at = std::lower_bound(view.diffCards.begin(), view.diffCards.end(), block, [](const std::shared_ptr<DiffCard>& card, size_t wanted) {
-            return card->block < wanted;
+        // model.cards is in block order too (items follow their blocks): the card of `block` by a binary search.
+        const auto& cards = view.model.cards;
+        const auto at = std::lower_bound(cards.begin(), cards.end(), block, [](const std::pair<size_t, uint32_t>& entry, size_t wanted) {
+            return entry.first < wanted;
         });
-        if (at != view.diffCards.end() && (*at)->block == block && (*at)->root)
+        if (at != cards.end() && at->first == block)
         {
-            _ScrollElementToTop(view, (*at)->root);
-            return;
-        }
-        if (view.state == LevelState::Building)
-        {
-            view.pendingCardJump = block + 1; // _Pump scrolls to it the moment the build reaches it
+            _JumpToItem(view, at->second);
         }
     }
 
-    void AgentTranscriptOverlay::_ScrollElementToTop(LevelView& view, const FrameworkElement& element) noexcept
+    FrameworkElement AgentTranscriptOverlay::_BuildDiffHeading(const ::Agentmaster::MdBlock& block)
     {
-        try
-        {
-            if (!view.scroll || !view.content || !element)
-            {
-                return;
-            }
-            // The session jump's recipe: lay out first (an element built in this very slice has no position yet, and
-            // ChangeView clamps to the current extent), then the element's top in the content's coordinates is the offset.
-            view.scroll.UpdateLayout();
-            const auto at = element.TransformToVisual(view.content).TransformPoint(winrt::Windows::Foundation::Point{ 0.0f, 0.0f });
-            view.scroll.ChangeView(nullptr, std::max(0.0, static_cast<double>(at.Y) - kSessionJumpGap), nullptr, true /* disableAnimation: a jump, not a glide */);
-        }
-        catch (...)
-        {
-            // Rule #18. Recovery: the view stays where it was. Contained here: a pending jump runs inside a build slice.
-            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff card jump");
-        }
-    }
-
-    FrameworkElement AgentTranscriptOverlay::_BuildDiffHeading(LevelView& view, const ::Agentmaster::MdBlock& block)
-    {
-        view.speakerBar = nullptr; // a heading starts a new turn: no speaker yet (as _BuildBlockContent does)
-        auto text = _MakeTextBlock(HeadingFontSize(block.headingLevel));
+        // (A heading starts a new turn with no speaker yet: the item model's speaker, BuildTranscriptItems.)
+        auto text = _MakeTextBlock(TranscriptHeadingFontSize(block.headingLevel));
         text.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
         const std::wstring all = BlockText(block);
         // DiffTurn ends the heading of a turn that changed files with " · N file(s) · +A -D". Read it off the end; anything
@@ -4936,37 +4691,75 @@ namespace winrt::TerminalApp::implementation
         return row;
     }
 
-    FrameworkElement AgentTranscriptOverlay::_BuildDiffCard(LevelView& view, const ::Agentmaster::MdBlock& block, size_t index)
+    void AgentTranscriptOverlay::_PrepareDiffCards(const std::vector<::Agentmaster::MdBlock>& blocks,
+                                                   const ::Agentmaster::TranscriptItemModel& model,
+                                                   std::vector<std::shared_ptr<DiffCard>>& out)
     {
-        auto card = std::make_shared<DiffCard>();
-        card->block = index;
-        auto parsed = ::Agentmaster::ParseUnifiedDiff(block.code);
-        card->hunks = std::move(parsed.hunks);
-        card->numbered = !parsed.unnumbered;
-        card->truncated = block.truncated;
-        // The file Expand reads: the "+++" side - none for "/dev/null" (nothing is left of it).
-        if (!parsed.newPath.empty() && parsed.newPath != L"/dev/null")
+        out.clear();
+        out.reserve(model.cards.size());
+        for (const auto& [blockIndex, item] : model.cards)
         {
-            card->filePath = parsed.newPath;
+            auto card = std::make_shared<DiffCard>();
+            card->block = blockIndex;
+            card->item = item;
+            if (blockIndex < blocks.size())
+            {
+                const auto& block = blocks[blockIndex];
+                auto parsed = ::Agentmaster::ParseUnifiedDiff(block.code);
+                card->hunks = std::move(parsed.hunks);
+                card->numbered = !parsed.unnumbered;
+                card->truncated = block.truncated;
+                card->added = parsed.added;
+                card->removed = parsed.removed;
+                // The file Expand reads: the "+++" side - none for "/dev/null" (nothing is left of it).
+                if (!parsed.newPath.empty() && parsed.newPath != L"/dev/null")
+                {
+                    card->filePath = parsed.newPath;
+                }
+                SplitDiffInfo(block.infoRest, card->shown, card->meta);
+                if (card->shown.empty())
+                {
+                    card->shown = card->filePath.empty() ? std::wstring{ L"(a file)" } : card->filePath;
+                }
+            }
+            size_t lineCount = 0;
+            int largest = 0;
+            for (const auto& hunk : card->hunks)
+            {
+                lineCount += hunk.rows.size();
+                largest = (std::max)({ largest, hunk.oldStart + hunk.oldLines, hunk.newStart + hunk.newLines });
+            }
+            // Room for the numbers a few expansions below the last hunk reach too, so the numbers column never widens mid-card.
+            card->numberDigits = DiffNumberDigits(largest + 4 * kDiffExpandStep);
+            // GitHub's "large diffs are not rendered by default": a long card starts closed and builds its body on its first open.
+            card->open = lineCount <= kDiffCardOpenRows;
+            // What Expand reveals is counted per hunk in the model (kept while the card's XAML comes and goes), and each hunk's
+            // place in the file is looked up once (-2: not yet).
+            card->revealedAbove.assign(card->hunks.size(), 0);
+            card->revealedBelow.assign(card->hunks.size(), 0);
+            card->located.assign(card->hunks.size(), -2);
+            out.push_back(std::move(card));
         }
-        std::wstring shown;
-        std::wstring meta;
-        SplitDiffInfo(block.infoRest, shown, meta);
-        if (shown.empty())
-        {
-            shown = card->filePath.empty() ? std::wstring{ L"(a file)" } : card->filePath;
-        }
-        size_t lineCount = 0;
-        int largest = 0;
-        for (const auto& hunk : card->hunks)
-        {
-            lineCount += hunk.rows.size();
-            largest = std::max({ largest, hunk.oldStart + hunk.oldLines, hunk.newStart + hunk.newLines });
-        }
-        // Room for the numbers a few expansions below the last hunk reach too, so the numbers column never widens mid-card.
-        card->numberDigits = DiffNumberDigits(largest + 4 * kDiffExpandStep);
-        // GitHub's "large diffs are not rendered by default": a long card starts closed and builds its body on its first open.
-        card->open = lineCount <= kDiffCardOpenRows;
+    }
+
+    void AgentTranscriptOverlay::_ReleaseDiffCardXaml(DiffCard& card) noexcept
+    {
+        // The XAML goes with the card's item; nothing here is UI-affine (dropping references only), and the model stays.
+        card.bodyBuilt = false;
+        card.root = nullptr;
+        card.body = nullptr;
+        card.chevron = nullptr;
+        card.viewed = nullptr;
+        card.note = nullptr;
+        card.hunkPanels.clear();
+        card.expandRows.clear();
+        card.expandLabels.clear();
+    }
+
+    FrameworkElement AgentTranscriptOverlay::_BuildDiffCard(const std::shared_ptr<DiffCard>& card)
+    {
+        // A card built again after its release starts from no XAML at all (the model says how to draw it).
+        _ReleaseDiffCardXaml(*card);
 
         // --- the frame: square - a rounded element with children is a composition node every frame walks ---
         Border frame;
@@ -5002,17 +4795,17 @@ namespace winrt::TerminalApp::implementation
         counts.VerticalAlignment(VerticalAlignment::Center);
         counts.Margin(Thickness{ 8, 0, 0, 0 });
         counts.IsHitTestVisible(false);
-        if (parsed.added > 0 || parsed.removed == 0)
+        if (card->added > 0 || card->removed == 0)
         {
             Run added;
-            added.Text(L"+" + std::to_wstring(parsed.added));
+            added.Text(L"+" + std::to_wstring(card->added));
             added.Foreground(_diff.plus);
             counts.Inlines().Append(added);
         }
-        if (parsed.removed > 0)
+        if (card->removed > 0)
         {
             Run removed;
-            removed.Text(std::wstring{ parsed.added > 0 ? L" " : L"" } + L"\x2212" + std::to_wstring(parsed.removed));
+            removed.Text(std::wstring{ card->added > 0 ? L" " : L"" } + L"\x2212" + std::to_wstring(card->removed));
             removed.Foreground(_diff.minus);
             counts.Inlines().Append(removed);
         }
@@ -5025,7 +4818,7 @@ namespace winrt::TerminalApp::implementation
         bars.Margin(Thickness{ 6, 0, 10, 0 });
         bars.IsHitTestVisible(false);
         {
-            const auto [green, red] = DiffBarSquares(parsed.added, parsed.removed);
+            const auto [green, red] = DiffBarSquares(card->added, card->removed);
             for (int square = 0; square < 5; ++square)
             {
                 Border cell;
@@ -5038,7 +4831,7 @@ namespace winrt::TerminalApp::implementation
         }
         Grid::SetColumn(bars, 2);
         TextBlock path;
-        path.Text(winrt::hstring{ shown });
+        path.Text(winrt::hstring{ card->shown });
         path.FontFamily(_monoFont);
         path.FontSize(12);
         path.Foreground(_diff.code);
@@ -5048,7 +4841,7 @@ namespace winrt::TerminalApp::implementation
         path.IsHitTestVisible(false);
         Grid::SetColumn(path, 3);
         TextBlock what;
-        what.Text(winrt::hstring{ meta });
+        what.Text(winrt::hstring{ card->meta });
         what.FontSize(11.5);
         what.Foreground(_diff.meta);
         what.TextWrapping(TextWrapping::NoWrap);
@@ -5078,8 +4871,8 @@ namespace winrt::TerminalApp::implementation
         toggle.HorizontalAlignment(HorizontalAlignment::Stretch);
         toggle.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         toggle.Content(toggleContent);
-        AgentSetTip(toggle, winrt::hstring{ (card->filePath.empty() ? shown : card->filePath) + L"\nClick to open or close this file's changes." });
-        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(toggle, winrt::hstring{ L"Changes to " + shown + (meta.empty() ? std::wstring{} : L", " + meta) });
+        AgentSetTip(toggle, winrt::hstring{ (card->filePath.empty() ? card->shown : card->filePath) + L"\nClick to open or close this file's changes." });
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(toggle, winrt::hstring{ L"Changes to " + card->shown + (card->meta.empty() ? std::wstring{} : L", " + card->meta) });
         Grid::SetColumn(toggle, 0);
         head.Children().Append(toggle);
         CheckBox viewed;
@@ -5090,6 +4883,8 @@ namespace winrt::TerminalApp::implementation
         viewed.MinHeight(0);
         viewed.VerticalAlignment(VerticalAlignment::Center);
         viewed.Margin(Thickness{ 6, 0, 10, 0 });
+        // Ticked when the reader ticked it before this card's XAML was released (a programmatic IsChecked raises no Click).
+        viewed.IsChecked(card->isViewed);
         AgentSetTip(viewed, winrt::hstring{ L"Viewed: closes this file's changes and dims it in the outline, while the transcript stays open." });
         Grid::SetColumn(viewed, 1);
         head.Children().Append(viewed);
@@ -5108,7 +4903,6 @@ namespace winrt::TerminalApp::implementation
         card->body = body;
         card->chevron = chevron;
         card->viewed = viewed;
-        view.diffCards.push_back(card);
         if (card->open)
         {
             _BuildDiffCardBody(card);
@@ -5160,9 +4954,14 @@ namespace winrt::TerminalApp::implementation
         card->bodyBuilt = true;
         const size_t count = card->hunks.size();
         card->hunkPanels.assign(count, StackPanel{ nullptr });
-        card->revealedAbove.assign(count, 0);
-        card->revealedBelow.assign(count, 0);
-        card->located.assign(count, -2);
+        // The MODEL's counts (what Expand revealed, where each hunk is in the file) are kept across releases
+        // (_PrepareDiffCards sized them); only a card that never had them gets them here.
+        if (card->revealedAbove.size() != count || card->revealedBelow.size() != count || card->located.size() != count)
+        {
+            card->revealedAbove.assign(count, 0);
+            card->revealedBelow.assign(count, 0);
+            card->located.assign(count, -2);
+        }
         card->expandRows.assign(count + 1, Button{ nullptr });
         card->expandLabels.assign(count + 1, TextBlock{ nullptr });
         // Expand reads the file as it is now (the user's pick), so it needs a file and line numbers to find the hunk by.
@@ -5224,6 +5023,8 @@ namespace winrt::TerminalApp::implementation
         {
             addNote(L"This change is cut here - it is too long to show in full. The header's Copy button copies the whole text.");
         }
+        // A card built again (its XAML was released when it left the viewport) shows again what Expand had revealed.
+        _ReapplyDiffReveals(*card);
         // The file may be read already (another card of it expanded): the rows say what they can show right away.
         if (expandable)
         {
@@ -5231,6 +5032,63 @@ namespace winrt::TerminalApp::implementation
             {
                 _SyncDiffExpandRows(*card, known->second.get(), known->second == nullptr);
             }
+        }
+    }
+
+    void AgentTranscriptOverlay::_ReapplyDiffReveals(DiffCard& card)
+    {
+        const size_t count = card.hunks.size();
+        if (count == 0 || !card.bodyBuilt || card.hunkPanels.size() != count || card.located.size() != count)
+        {
+            return;
+        }
+        const bool any = std::any_of(card.revealedAbove.begin(), card.revealedAbove.end(), [](int n) { return n > 0; }) ||
+                         std::any_of(card.revealedBelow.begin(), card.revealedBelow.end(), [](int n) { return n > 0; });
+        if (!any)
+        {
+            return;
+        }
+        // Revealed lines came from the file as it was read for this open; it is cached until the overlay closes, refreshes or
+        // retargets - and those drop the card models too, so a reveal always finds its file here.
+        const auto known = _diffFiles.find(card.filePath);
+        if (known == _diffFiles.end() || !known->second)
+        {
+            return;
+        }
+        const auto& lines = *known->second;
+        for (size_t h = 0; h < count; ++h)
+        {
+            const int at = card.located[h];
+            if (at < 0 || !card.hunkPanels[h])
+            {
+                continue;
+            }
+            const auto& hunk = card.hunks[h];
+            // A file the change CREATED had no old side: its revealed lines get no old numbers.
+            const bool oldSide = DiffSideCount(hunk, L'-') > 0;
+            if (const int above = card.revealedAbove[h]; above > 0)
+            {
+                // Under the hunk's "@@" row: the lines [at - above, at), read upwards by the clicks, drawn as one run.
+                const auto rows = DiffRevealRows(hunk, lines, at, at - above, at, oldSide, true);
+                card.hunkPanels[h].Children().InsertAt(card.numbered ? 1u : 0u, _MakeDiffLines(rows, card.numberDigits, true));
+            }
+            if (const int below = card.revealedBelow[h]; below > 0)
+            {
+                const int end = at + DiffSideCount(hunk, L'+'); // the file line right after the hunk
+                const auto rows = DiffRevealRows(hunk, lines, at, end, end + below, oldSide, false);
+                card.hunkPanels[h].Children().Append(_MakeDiffLines(rows, card.numberDigits, true));
+            }
+        }
+        if (!card.note && card.body)
+        {
+            // The legend, once per card: what the yellow edge means.
+            card.note = TextBlock{};
+            card.note.Text(kDiffNowNote);
+            card.note.FontSize(11.5);
+            card.note.Foreground(_diff.meta);
+            card.note.TextWrapping(TextWrapping::Wrap);
+            card.note.Margin(Thickness{ 10, 4, 10, 6 });
+            card.body.Children().Append(card.note);
         }
     }
 
@@ -5430,6 +5288,8 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
+        // In the model, so a card built again after its XAML was released shows the box as the reader left it.
+        card->isViewed = viewed;
         // GitHub's rule: a file marked viewed folds away; unmarked, it opens again.
         _SetDiffCardOpen(card, !viewed);
         // Its outline entry dims while it is viewed (only the Diff view has cards).
@@ -5481,13 +5341,19 @@ namespace winrt::TerminalApp::implementation
     void AgentTranscriptOverlay::_ApplyDiffExpansion(DiffCard& card, size_t row, const std::shared_ptr<const std::vector<std::wstring>>& fileLines)
     {
         const size_t count = card.hunks.size();
-        if (count == 0 || row > count || !card.bodyBuilt || card.located.size() != count)
+        if (count == 0 || row > count || card.located.size() != count || card.revealedAbove.size() != count || card.revealedBelow.size() != count)
         {
             return;
         }
+        // The card's XAML may have been released while its file was read (the reader scrolled on): the MODEL still counts the
+        // step, and the card's next build shows it (_ReapplyDiffReveals). Only a built body gets the rows now.
+        const bool built = card.bodyBuilt && card.hunkPanels.size() == count;
         if (!fileLines)
         {
-            _SyncDiffExpandRows(card, nullptr, true); // the file cannot be read: every row says so
+            if (built)
+            {
+                _SyncDiffExpandRows(card, nullptr, true); // the file cannot be read: every row says so
+            }
             return;
         }
         const auto& lines = *fileLines;
@@ -5502,11 +5368,11 @@ namespace winrt::TerminalApp::implementation
         const size_t h = row < count ? row : count - 1;
         const auto& hunk = card.hunks[h];
         const int at = card.located[h];
-        if (at >= 0 && card.hunkPanels[h])
+        bool revealed = false;
+        if (at >= 0)
         {
             // A file the change CREATED had no old side: its expanded lines get no old numbers.
             const bool oldSide = DiffSideCount(hunk, L'-') > 0;
-            std::vector<::Agentmaster::DiffRow> rows;
             if (row < count)
             {
                 const int remaining = DiffRemainingAbove(card.hunks, card.located, card.revealedAbove, h);
@@ -5515,18 +5381,14 @@ namespace winrt::TerminalApp::implementation
                     // A short gap between two hunks opens whole (GitHub's way); otherwise one step, read upwards.
                     const int take = DiffExpandTake(remaining, h > 0);
                     const int end = at - card.revealedAbove[h]; // one past the last line this step shows
-                    for (int j = end - take; j < end; ++j)
+                    if (built && card.hunkPanels[h])
                     {
-                        ::Agentmaster::DiffRow line;
-                        line.kind = L' ';
-                        line.text = lines[static_cast<size_t>(j)];
-                        line.newNo = DiffNewFirst(hunk) - (at - j);
-                        line.oldNo = oldSide ? DiffOldFirst(hunk) - (at - j) : 0;
-                        rows.push_back(std::move(line));
+                        // Under the hunk's "@@" row, above the lines shown before: the file is read upwards.
+                        const auto rows = DiffRevealRows(hunk, lines, at, end - take, end, oldSide, true);
+                        card.hunkPanels[h].Children().InsertAt(card.numbered ? 1u : 0u, _MakeDiffLines(rows, card.numberDigits, true));
                     }
-                    // Under the hunk's "@@" row, above the lines shown before: the file is read upwards.
-                    card.hunkPanels[h].Children().InsertAt(card.numbered ? 1u : 0u, _MakeDiffLines(rows, card.numberDigits, true));
                     card.revealedAbove[h] += take;
+                    revealed = true;
                 }
             }
             else
@@ -5537,30 +5399,30 @@ namespace winrt::TerminalApp::implementation
                 {
                     const int take = DiffExpandTake(remaining, false);
                     const int first = end + card.revealedBelow[h];
-                    for (int j = first; j < first + take; ++j)
+                    if (built && card.hunkPanels[h])
                     {
-                        ::Agentmaster::DiffRow line;
-                        line.kind = L' ';
-                        line.text = lines[static_cast<size_t>(j)];
-                        line.newNo = DiffNewFirst(hunk) + DiffSideCount(hunk, L'+') + (j - end);
-                        line.oldNo = oldSide ? DiffOldFirst(hunk) + DiffSideCount(hunk, L'-') + (j - end) : 0;
-                        rows.push_back(std::move(line));
+                        const auto rows = DiffRevealRows(hunk, lines, at, first, first + take, oldSide, false);
+                        card.hunkPanels[h].Children().Append(_MakeDiffLines(rows, card.numberDigits, true));
                     }
-                    card.hunkPanels[h].Children().Append(_MakeDiffLines(rows, card.numberDigits, true));
                     card.revealedBelow[h] += take;
+                    revealed = true;
                 }
             }
-            if (!rows.empty() && !card.note && card.body)
-            {
-                // The legend, once per card: what the yellow edge means.
-                card.note = TextBlock{};
-                card.note.Text(kDiffNowNote);
-                card.note.FontSize(11.5);
-                card.note.Foreground(_diff.meta);
-                card.note.TextWrapping(TextWrapping::Wrap);
-                card.note.Margin(Thickness{ 10, 4, 10, 6 });
-                card.body.Children().Append(card.note);
-            }
+        }
+        if (!built)
+        {
+            return; // the next build draws the rows, their labels and the legend from the model
+        }
+        if (revealed && !card.note && card.body)
+        {
+            // The legend, once per card: what the yellow edge means.
+            card.note = TextBlock{};
+            card.note.Text(kDiffNowNote);
+            card.note.FontSize(11.5);
+            card.note.Foreground(_diff.meta);
+            card.note.TextWrapping(TextWrapping::Wrap);
+            card.note.Margin(Thickness{ 10, 4, 10, 6 });
+            card.body.Children().Append(card.note);
         }
         _SyncDiffExpandRows(card, &lines, false);
     }
