@@ -7,8 +7,10 @@ import {
   forkEffort,
   isLinkEndpoint,
   isLinkToken,
+  isOwnPrompt,
   pollUrl,
   readPollAnswer,
+  submitContext,
 } from '../hooks/link'
 
 describe('the endpoint and the token', () => {
@@ -77,5 +79,30 @@ describe('the backoff and the effort', () => {
     expect(forkEffort('ultra')).toBe(undefined)
     expect(forkEffort('')).toBe(undefined)
     expect(forkEffort(undefined)).toBe(undefined)
+  })
+})
+
+describe('the submit command', () => {
+  test('keeps the context entries that are words, in order', async () => {
+    expect(submitContext(['what stopped', '', '  ', 7, null, 'and why'])).toEqual(['what stopped', 'and why'])
+    // Anything but a list attaches nothing (the prompt still goes).
+    expect(submitContext(undefined)).toEqual([])
+    expect(submitContext('a string')).toEqual([])
+    expect(submitContext({ 0: 'x' })).toEqual([])
+  })
+
+  test('only the submission of this plugin gets the context', async () => {
+    // The text itself, or the text as Claude Code frames a plugin's prompt for the model.
+    expect(isOwnPrompt('Resume', 'Resume', 'agentmaster-link')).toBe(true)
+    expect(isOwnPrompt(['The agentmaster-link plugin sent a message: Resume', '', '  This is how ...'].join('\n'), 'Resume', 'agentmaster-link')).toBe(true)
+    // ...with the newline Claude Code 2.1.322 really writes after the colon (the live check of 2026-12-04).
+    expect(isOwnPrompt(['The agentmaster-link plugin sent a message:', 'Resume', '', 'This is how ...'].join('\n'), 'Resume', 'agentmaster-link')).toBe(true)
+    expect(isOwnPrompt(['The agentmaster-link plugin sent a message:', 'Resumed work'].join('\n'), 'Resume', 'agentmaster-link')).toBe(false)
+    // Another text, another plugin's frame, no prompt, no pending text: never.
+    expect(isOwnPrompt('Resume the build', 'Resume', 'agentmaster-link')).toBe(false)
+    expect(isOwnPrompt('The prompt-queue plugin sent a message: Resume', 'Resume', 'agentmaster-link')).toBe(false)
+    expect(isOwnPrompt(undefined, 'Resume', 'agentmaster-link')).toBe(false)
+    expect(isOwnPrompt(7, 'Resume', 'agentmaster-link')).toBe(false)
+    expect(isOwnPrompt('', '', 'agentmaster-link')).toBe(false)
   })
 })

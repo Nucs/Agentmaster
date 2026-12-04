@@ -1428,6 +1428,17 @@ namespace winrt::TerminalApp::implementation
             _ArmDraftRestore(spec.sessionId, info.pendingInput, _sessionRegistry->PasteJournal(spec.sessionId), DraftFillOrigin::Resume, std::wstring{});
         }
 
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): a RESUME of the session's own conversation — a
+        // reopened window's tab, a Sessions-page or AI-search resume, Telegram's reactivate — watches the new claude's first lines
+        // for background work its last turn waited on that the restart stopped (TerminalPage.AgentBgWake.cpp). Never a fork or a
+        // re-fork (the notices would be the SOURCE's, whose claude may still run that work: the user's "excluding forks"), never
+        // an attach (the background job runs on), never a fresh conversation (nothing ran to stop). Armed BEFORE
+        // _TrackSessionStarted below: a dormant tab's watch starts its clocks when the control starts its connection.
+        if (wantResume && !attaching && effectiveForkFrom.empty())
+        {
+            _ArmBackgroundWorkWake(spec.sessionId, L"resume", false);
+        }
+
         // Agentmaster (HOOKS.md "Interrupted turns"): a REOPENED fork whose user chose "Fork interrupted" and that was not
         // stopped for good yet (a background tab never visited, an app closed before the Esc, a stop whose fork would still
         // continue on its next start) continues its source's turn again when this connection starts — a re-fork reads the
@@ -3131,6 +3142,10 @@ namespace winrt::TerminalApp::implementation
         // starts it after the old claude (`interruptHolders`) has exited and the line is appended.
         bool holdStartForInterruptRewind = false;
         std::shared_ptr<::Agentmaster::ProcessExitWait> interruptHolders;
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): set when this restart RESUMES the session's own
+        // conversation (not a re-fork, an attach or a fresh start) and the user did not ask it to stay stopped — the wake's watch
+        // is armed once the new connection is in place (below).
+        bool armBackgroundWake = false;
 
         TerminalConnection::ConptyConnection newConn{ nullptr };
         if (isCodex)
@@ -3233,6 +3248,13 @@ namespace winrt::TerminalApp::implementation
             // Log the mode straight off the built spec (no second transcript stat / no race).
             reforked = spec.commandline.find(L"--fork-session") != std::wstring::npos;
             const bool resumed = !reforked && spec.commandline.find(L"--resume ") != std::wstring::npos;
+            // The user's pick of 2026-12-04 ("Today's question, mapped"): "Restart interrupted" (StopContinuedTurn) keeps stopped
+            // background work stopped; "Restart uninterrupted" (LetTurnContinue, the automatic restart's answer too) and every
+            // restart nobody asked about may wake it. A stop intent recorded on the session (a "Fork interrupted" / "Restart
+            // interrupted" not yet spent) holds it too, unless this very answer lets the turn go on (it is cleared below).
+            const bool letsTurnGoOn = turnChoice == ::Agentmaster::RestartTurnChoice::Uninterrupt || turnChoice == ::Agentmaster::RestartTurnChoice::LetTurnContinue;
+            armBackgroundWake = resumed && spec.attachJobId.empty() && turnChoice != ::Agentmaster::RestartTurnChoice::StopContinuedTurn &&
+                                (!info->stopForkedTurn || letsTurnGoOn);
             // OBSERVER.md §21: an ATTACH (a live Claude Code background job runs the conversation) is neither: it reconnects the
             // tab's viewer, and the job's turn goes on. No rewind below plans for it (neither `resumed` nor `specResumes`).
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[restart] claude " + managedId +
@@ -3447,6 +3469,14 @@ namespace winrt::TerminalApp::implementation
                     _ArmForkTurnStop(managedId, L"restart");
                 }
             }
+        }
+
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): the restarted claude's first lines are watched for
+        // background work the old one's last turn waited on and this restart just stopped. Its clocks start now: the connection
+        // started above (or starts once a rewind's hold ends, seconds later — still well inside the notice wait).
+        if (armBackgroundWake)
+        {
+            _ArmBackgroundWorkWake(managedId, L"restart", true);
         }
 
         // Re-point this session's stdin injector at the freshly-started connection (Claude only — Codex
@@ -4010,6 +4040,15 @@ namespace winrt::TerminalApp::implementation
         // _LaunchClaudeSession does for a restored tab (it replaces the map entry; the old overlay's
         // registry observer goes with it).
         _AttachClaudeOverlay(tab, sid);
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): the park ends the claude together with any
+        // background work its last turn waited on; when the tab is entered again, the resumed claude's first lines are watched
+        // for it. A RESUME only (a re-fork, an attach or a fresh conversation stopped nothing of its own), and not while the user
+        // asked the session's turn to stay stopped. Armed before the start tracking below, which starts the watch's clocks.
+        if (!isCodex && parkMode == L"resume" && !info->stopForkedTurn)
+        {
+            _ArmBackgroundWorkWake(sid, L"deactivate", false);
+        }
+
         // started=true the moment THIS control initializes — entering the tab lays it out, or Activate
         // initializes it in place. Named explicitly (not the tab's first control) so a split tab whose
         // first pane is a running shell cannot mark the parked session started at once.

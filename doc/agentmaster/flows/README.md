@@ -213,7 +213,9 @@ retries ("500 Internal server error", "Repeated 529 Overloaded errors", "Connect
 minutes (INT-12 phase 7, E4; 2026-11-10), one series of 30 s … 10 min for 6 hours since 2026-11-25 (INT-12 phases 3, 4, 8) ·
 a failed sign-in ("Not logged in · Please run /login" and its family) is restarted once the shared Claude login changes —
 the login file's time, never its contents — at 30 s … 30 min, waiting for a sign-in while it has not (INT-12 phase 9;
-2026-11-26) · a Search
+2026-11-26) · a session whose last turn waited on background work a restart stopped ("Background shell command didn't finish
+before the previous session ended") is sent "Resume" by its window through the agentmaster-link mod, what stopped handed to
+the model as a system-reminder (INT-13; 2026-12-04) · a Search
 pick's menu by the session's state: Activate,
 Wake, Go to topic (TGS-05; 380e86d64) · `agentmaster <verb>` answered by an unpackaged install's own exe, and the
 release CLI on the right profile (CLI-02 phase 3, CLI-K2; 4950ece21) · the installer's edge cases (INS-01 E3–E6;

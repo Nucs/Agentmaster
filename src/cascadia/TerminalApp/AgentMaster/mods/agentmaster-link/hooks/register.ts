@@ -10,8 +10,10 @@ import {
   forkEffort,
   isLinkEndpoint,
   isLinkToken,
+  isOwnPrompt,
   pollUrl,
   readPollAnswer,
+  submitContext,
   type LinkCommand,
 } from './link'
 
@@ -32,19 +34,40 @@ import {
  * API serves the whole conversation from the prompt cache. The result goes
  * back to Agentmaster as it is.
  *
+ * The second command is `submit`: Agentmaster's WAKE of a session whose
+ * background work a restart stopped (its HOOKS.md "Background work a restart
+ * stopped"). The mod submits the command's text with `$.prompt.submit` — a
+ * turn of its own once the session is idle, read by the model as this
+ * plugin's message, never as the user's words — and its
+ * `classic.UserPromptSubmit` hook attaches the command's context to that one
+ * submission as `additionalContext`, which the model reads as a
+ * system-reminder and the user never sees.
+ *
  * Without the two variables (a session Agentmaster did not launch) the mod
  * does nothing at all. It draws nothing, hooks no tool and no keystroke, and
- * never touches the conversation.
+ * touches the conversation only with a prompt Agentmaster asked it to submit.
  */
 
 /** One poll loop per module instance (a second session.start must not start another). */
 let running = false
 
 /**
- * Hooks `session.start` only: after the engine's own start (`next(e)`), it
- * starts the link's loop once, detached, and answers what the engine answered.
- * No other event enters the mod, so it costs nothing per turn, per tool call
- * or per keystroke.
+ * The context of this mod's own submissions in flight, each waiting for its
+ * prompt's `classic.UserPromptSubmit` event: a `submit` command puts its entry
+ * here before it calls `$.prompt.submit`, and the hook takes it off as the
+ * submission passes (or the command takes it back when it never came by).
+ */
+const pending: { text: string; context: string[] }[] = []
+
+/**
+ * Hooks `session.start`: after the engine's own start (`next(e)`), it starts
+ * the link's loop once, detached, and answers what the engine answered.
+ *
+ * And `classic.UserPromptSubmit`, for one thing only: the mod's own
+ * submission gets the context its `submit` command carried, as
+ * `additionalContext` beside what the settings hooks beneath answered. Every
+ * other prompt gets the hooks' answer as it was (`next(e)`), and with no
+ * submission pending it is not even compared.
  *
  * @param on the engine's hook registrar
  */
@@ -60,6 +83,16 @@ export const register: Register = on => {
       })
     }
     return started
+  })
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    const answered = await next(e)
+    if (pending.length === 0) return answered
+    const at = pending.findIndex(p => isOwnPrompt(e.prompt, p.text, $.plugin.name))
+    const own = at < 0 ? undefined : pending.splice(at, 1)[0]
+    if (own === undefined) return answered
+    // After what the settings hooks beneath answered: the entries reach the
+    // model in this order, each as its own system-reminder line.
+    return { ...answered, additionalContext: [...(answered.additionalContext ?? []), ...own.context] }
   })
 }
 
@@ -117,7 +150,10 @@ async function linkLoop($: EngineInterface): Promise<void> {
 /**
  * Runs one command and posts its result. `fork` resolves to `$.model.fork`'s
  * own result, sent as it is (`isAnswered` and `text`, or `reason`, with
- * `usage` and `effort`); anything that goes wrong becomes a result too, so
+ * `usage` and `effort`). `submit` resolves once its prompt entered the
+ * session (its turn started, or it waits behind the running one):
+ * `{ isSubmitted: true }`, or `{ isSubmitted: false, reason: 'dropped', error }`
+ * when a hook refused it. Anything that goes wrong becomes a result too, so
  * Agentmaster's wait always ends.
  *
  * @param $ the engine interface
@@ -138,6 +174,10 @@ async function runCommand(
       const effort = forkEffort(command.effort)
       const forked = await $.model.fork(effort === undefined ? { prompt: command.prompt } : { prompt: command.prompt, effort })
       result = { ...forked }
+    } else if (command.kind === 'submit' && typeof command.text === 'string' && command.text.trim() !== '') {
+      result = await submitOwn($, command.text, submitContext(command.context))
+    } else if (command.kind === 'submit') {
+      result = { isSubmitted: false, reason: 'bad-command', error: 'a submit command needs a text' }
     } else {
       result = { isAnswered: false, reason: 'unknown-command', error: `no such command: ${command.kind}` }
     }
@@ -157,5 +197,33 @@ async function runCommand(
     } catch {
       return
     }
+  }
+}
+
+/**
+ * Submits `text` as this plugin's own prompt (`$.prompt.submit`: a turn of
+ * its own once the session is idle, read by the model as "The
+ * agentmaster-link plugin sent a message: …") with `context` attached by the
+ * mod's `classic.UserPromptSubmit` hook. The entry waits in `pending` only while the
+ * submission is on its way: whatever happens to it — entered, dropped by a
+ * hook, thrown — the entry is gone afterwards, so a later typed prompt with
+ * the same words can never pick it up.
+ *
+ * @param $ the engine interface
+ * @param text the prompt's text (not empty)
+ * @param context the hidden context (possibly none)
+ * @returns `{ isSubmitted: true }`, or `{ isSubmitted: false, reason: 'dropped', error }`
+ * @throws whatever `$.prompt.submit` throws (runCommand turns it into a `mod-error` result)
+ */
+async function submitOwn($: EngineInterface, text: string, context: string[]): Promise<Record<string, unknown>> {
+  const entry = { text, context }
+  if (context.length > 0) pending.push(entry)
+  try {
+    const submitted = await $.prompt.submit({ text })
+    return submitted.drop === undefined ? { isSubmitted: true } : { isSubmitted: false, reason: 'dropped', error: submitted.drop }
+  } finally {
+    // Taken back if the hook never took it (the submission never came by it).
+    const at = pending.indexOf(entry)
+    if (at >= 0) pending.splice(at, 1)
   }
 }

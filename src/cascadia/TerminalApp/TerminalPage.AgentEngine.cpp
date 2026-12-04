@@ -2460,6 +2460,7 @@ namespace winrt::TerminalApp::implementation
                     self->_PumpDraftRestores(); // PENDING_INPUT.md §10: type a reopened session's remembered unsent draft back into its input box once its claude starts (fill, never submit)
                     self->_SweepAgentPendingToasts(); // System notifications: fire/drop the HELD completion toasts (spurious-toast suppression — SessionScanner's DecideHeldToast)
                     self->_SweepConnectionLostRestarts(); // HOOKS.md "Connection lost mid-response — the automatic restart": re-judge held restarts, time a restarted session's heal, settle a lost read (a no-op with no tracks)
+                    self->_SweepBackgroundWorkWakes(); // HOOKS.md "Background work a restart stopped — the wake": read a resumed claude's notices, wake it once it rests (one atomic load with no watch: no UI hop)
                     self->_ScanInferredTabColors(); // tab color modes: re-infer each Claude tab's ACTUAL workdir + recolor (every session under InferredWorkingDirectory; ONLY home-dir launches — forced inference, SessionInfersWorkingDir — in the other modes; throttled + mtime-gated inside)
                     self->_SidePanelPeriodicTick(); // SIDE PANEL: deferred-rebuild catch-up + the summary's mtime-gated re-check + the ~30s in-place timing refresh (self-marshals)
                 }

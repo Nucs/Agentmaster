@@ -961,6 +961,7 @@ namespace Agentmaster
         o.Set(L"carryDraftOnFork", json::Value::MkBool(s.carryDraftOnFork)); // PENDING_INPUT.md §11 — the fork carry
         o.Set(L"resumeApiErrorTurns", json::Value::MkBool(s.resumeApiErrorTurns)); // HOOKS.md "API-error turns" — the rewind before a resume
         o.Set(L"autoRestartOnConnectionLost", json::Value::MkBool(s.autoRestartOnConnectionLost)); // HOOKS.md "Connection lost mid-response — the automatic restart"
+        o.Set(L"wakeAfterStoppedBackgroundWork", json::Value::MkBool(s.wakeAfterStoppedBackgroundWork)); // HOOKS.md "Background work a restart stopped — the wake"
         o.Set(L"confirmBeforeKill", json::Value::MkBool(s.confirmBeforeKill));
         o.Set(L"reapOrphanedSessions", json::Value::MkBool(s.reapOrphanedSessions));
         // AGENT_MANAGER.md "The low-RAM park": saved clamped, as every reader reads them (0 = off).
@@ -1227,6 +1228,7 @@ namespace Agentmaster
         s.carryDraftOnFork = v.BoolAt(L"carryDraftOnFork", true); // absent (a pre-§11 settings.json) => ON, the default
         s.resumeApiErrorTurns = v.BoolAt(L"resumeApiErrorTurns", true); // absent (every settings.json before the rewind existed) => ON, the default
         s.autoRestartOnConnectionLost = v.BoolAt(L"autoRestartOnConnectionLost", true); // absent (every settings.json before the automatic restart existed) => ON, the default
+        s.wakeAfterStoppedBackgroundWork = v.BoolAt(L"wakeAfterStoppedBackgroundWork", true); // absent (every settings.json before the wake existed) => ON, the default
         s.confirmBeforeKill = v.BoolAt(L"confirmBeforeKill", true);
         s.reapOrphanedSessions = v.BoolAt(L"reapOrphanedSessions", true);
         // AGENT_MANAGER.md "The low-RAM park": absent (every settings.json before the feature) => off and 24 hours.

@@ -9114,6 +9114,7 @@ namespace winrt::TerminalApp::implementation
         if (control.ConnectionState() != TerminalConnection::ConnectionState::NotConnected)
         {
             _sessionRegistry->SetStarted(sessionId, true); // already started (e.g. a focused tab that laid out before we got here)
+            _BgWakeNoteStarted(sessionId); // HOOKS.md "Background work a restart stopped — the wake": a waiting watch starts its clocks
             return;
         }
         auto weakThis = get_weak();
@@ -9125,6 +9126,9 @@ namespace winrt::TerminalApp::implementation
                 {
                     self->_sessionRegistry->SetStarted(id, true);
                 }
+                // HOOKS.md "Background work a restart stopped — the wake": the resumed claude's notices come after this moment,
+                // so a watch armed for this dormant tab starts its clocks here.
+                self->_BgWakeNoteStarted(id);
             }
         });
     }

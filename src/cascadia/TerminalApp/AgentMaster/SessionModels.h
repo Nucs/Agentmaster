@@ -2957,6 +2957,17 @@ namespace Agentmaster
         // take-back a restart heals nothing. GLOBAL; cog SESSIONS tab; read live from the page's settings copy. OFF: the
         // session waits at the error for the user, as before.
         bool autoRestartOnConnectionLost{ true };
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"; the user's request of 2026-12-04: a session
+        // that went idle while a background shell ran "will fail because that shell no longer runs" after Agentmaster, its tab
+        // or a fork restarts it — "when a session restarts (excluding forks) how do we recover from these"): after a start
+        // Agentmaster made on a session's OWN conversation (a reopened window's tab, a Resume, a Restart, a deactivated tab
+        // entered again — never a fork), when Claude Code reports background work the restart stopped ("… didn't finish
+        // before the previous session ended", which wakes nothing: shouldQuery false) that the last turn started and the
+        // resumed Claude goes on with nothing, the window hosting the tab sends it "Resume" through the agentmaster-link mod,
+        // with what stopped as a system-reminder (BackgroundWorkWake.h, TerminalPage.AgentBgWake.cpp). A "Restart interrupted"
+        // answer keeps the work stopped. GLOBAL; cog SESSIONS tab; read live from each window's settings copy at the arm and
+        // again at the send. OFF: such a session waits for the user's next message, as before.
+        bool wakeAfterStoppedBackgroundWork{ true };
 
         // --- Behavior sugar ---
         bool confirmBeforeKill{ true }; // confirm before killing a session from the Manager

@@ -1144,6 +1144,15 @@ namespace winrt::TerminalApp::implementation
         _setAutoRestartConnectionLost.Header(winrt::box_value(L"Restart a session by itself after a cut-off response, a temporary API failure or a failed sign-in"));
         AgentSetTip(_setAutoRestartConnectionLost, L"When a turn dies because Claude's response was cut off \x2014 \x201C" L"API Error: Connection lost mid-response\x201D, \x201CThe response stopped arriving\x201D, \x201CServer error mid-response\x201D or any other error that ends \x201CThe response above may be incomplete.\x201D, and the \x201C\x2026 before a response was produced. Try again.\x201D ones \x2014 Agentmaster restarts that session by itself as \x201CRestart uninterrupted\x201D: the error is taken back (the switch above) and the restarted Claude continues the turn. No question is asked and the tab is not brought to the front; the restart happens in the window that holds the tab.\n\nA temporary API failure that Claude Code's own retries could not get past \x2014 an overloaded or failing server (\x201C" L"500 Internal server error\x201D, \x201C" L"529 Overloaded\x201D, any 5xx), \x201CServer is temporarily limiting requests (not your usage limit)\x201D, \x201C" L"Connection error.\x201D, \x201CRequest timed out\x201D and the like \x2014 is restarted the same way. These errors are recognized by their words and by their HTTP status, not by one exact message. A cut-off response restarts at once; every later try of a stretch of trouble waits longer: 30 s, 1, 2, 4, 8, then every 10 minutes (up to 10 % sooner per session, so one outage does not restart them all at once), for 6 hours. The first session the API answers again wakes the others, 10 s apart.\n\nA failed sign-in \x2014 \x201CNot logged in \x00B7 Please run /login\x201D, \x201CPlease run /login \x00B7 API Error: 401\x2026\x201D, \x201CLogin expired\x201D, \x201COAuth token revoked\x201D \x2014 is restarted once the Claude login that every claude.exe shares changes: your /login in any tab, or another Claude Code refreshing it. Agentmaster watches only the time of Claude's login file, never its contents. While the login has not changed it waits for a sign-in instead of restarting; its tries are spaced 30 s, 1, 2, 4, 8, 16, then 30 minutes apart at least, for 6 hours.\n\nNever restarted: anything else that needs you \x2014 a usage or session limit, usage credits, billing, an API key, a cloud provider's credentials, \x201Cuse /model to switch\x201D, a refusal, a prompt that is too long, a certificate problem \x2014 nor an error it does not recognize.\n\nAn unsent message in that session's input box is carried across the restart and typed back. The restart waits while you are typing in that box, while a prompt is being delivered, and while Claude still runs background work (a shell or an agent) that a restart would end. It never restarts twice for the same error. The tab's badge counts down to the next try, with Restart now and Stop (so does the Telegram card). A session you chose to keep stopped (\x201C" L"Fork interrupted\x201D / \x201CRestart interrupted\x201D) is never restarted by it.\n\nThe Error notification waits: one toast only if the automatic restart gives up (at most one per kind of error every 5 minutes). A Prompt Queue Runner that the error paused (stop on error) is set back to Auto once the API answers again.\n\nNeeds \x201C" L"Continue a turn that ended in an API error\x201D: without it a restart cannot continue the turn. Off: the session waits at the error for you, as before.");
         panel.Children().Append(_setAutoRestartConnectionLost);
+        // HOOKS.md "Background work a restart stopped — the wake" (AppSettings::wakeAfterStoppedBackgroundWork; the user's request
+        // of 2026-12-04 and their picks: wake with a prompt, only for work the LAST turn waited on, "Resume" with what stopped as a
+        // system-reminder, today's restart question mapped). Sits with the two switches above: all three get a restarted session
+        // going again. Each window reads it from its own settings copy (this Save and the broadcast keep it current) when it arms
+        // a watch and again when it sends, so it applies to the next restart with no restart of the app.
+        _setWakeStoppedBackgroundWork = ToggleSwitch{};
+        _setWakeStoppedBackgroundWork.Header(winrt::box_value(L"Wake a session whose background work a restart stopped"));
+        AgentSetTip(_setWakeStoppedBackgroundWork, L"A turn can end while background work it started still runs \x2014 a run_in_background shell, a Monitor watch, a background agent \x2014 and Claude waits for that work to finish and wake it. A restart ends that work with its Claude: Agentmaster's own restart (an update, a crash), Restart session, a deactivated tab entered again. The resumed Claude then only notes \x201C" L"Background shell command didn't finish before the previous session ended\x201D and waits for you, often for hours.\n\nWith this on, when Claude Code reports such stopped work that the session's LAST turn started, and the resumed Claude goes on with nothing by itself, Agentmaster sends it \x201CResume\x201D through its bundled agentmaster-link mod (shown as a prompt from that plugin, not as yours), with what stopped \x2014 each command, its description and its output file \x2014 handed to the model as a system-reminder you do not see. Claude then checks what got done, starts again what it still waits on, and carries on.\n\nNever for a fork (its source still runs the work), never for work older than the last turn (a server started turns ago), never after you interrupted that turn, and never when you answered a restart \x201CRestart interrupted\x201D (\x201CRestart uninterrupted\x201D lets it wake). Needs the agentmaster-link mod (Claude Code 2.1.322+, bundled mods on). Logged as [bg-wake] in hooks.log. Off: such a session waits for your next message, as before.");
+        panel.Children().Append(_setWakeStoppedBackgroundWork);
         // SESSIONS.md §9.6 / SIDE_PANEL.md §2h: the AI search's PARK delay — how long its idle claude.exe lives after the
         // last use, on both surfaces (the Sessions page's AI toggle and the side panel's). One number: a park ends only the
         // process, so the trade-off is memory (~400 MB of commit while it lives) against the model's full context (a
@@ -3467,6 +3476,10 @@ namespace winrt::TerminalApp::implementation
         {
             _setAutoRestartConnectionLost.IsOn(_appSettings.autoRestartOnConnectionLost); // HOOKS.md "Connection lost mid-response — the automatic restart"
         }
+        if (_setWakeStoppedBackgroundWork)
+        {
+            _setWakeStoppedBackgroundWork.IsOn(_appSettings.wakeAfterStoppedBackgroundWork); // HOOKS.md "Background work a restart stopped — the wake"
+        }
         if (_setSessionsAiPark)
         {
             // Shown clamped, the way every surface that arms the park reads it (a hand-edited 0 shows the 120 it means).
@@ -4920,6 +4933,10 @@ namespace winrt::TerminalApp::implementation
         if (_setAutoRestartConnectionLost)
         {
             _appSettings.autoRestartOnConnectionLost = _setAutoRestartConnectionLost.IsOn(); // HOOKS.md "Connection lost mid-response — the automatic restart"
+        }
+        if (_setWakeStoppedBackgroundWork)
+        {
+            _appSettings.wakeAfterStoppedBackgroundWork = _setWakeStoppedBackgroundWork.IsOn(); // HOOKS.md "Background work a restart stopped — the wake"
         }
         if (_setSessionsAiPark)
         {

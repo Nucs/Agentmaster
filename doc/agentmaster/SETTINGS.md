@@ -103,6 +103,14 @@ Shift+Tab cycle inside the card.
   billing, an API key, any other sign-in or credentials text, /model, a refusal, a prompt too long, a certificate) or an
   unknown wording is never restarted. Needs `resumeApiErrorTurns`. Read live from each window's settings copy (HOOKS.md
   *Connection lost mid-response — the automatic restart*, *A failed sign-in*).
+- `wakeAfterStoppedBackgroundWork` (true; the cog's "Wake a session whose background work a restart stopped"): after a
+  start Agentmaster makes on a session's OWN conversation — a reopened window's tab, a resume, Restart session, a deactivated
+  tab entered again; never a fork — when Claude Code reports background work the restart stopped ("Background shell command
+  didn't finish before the previous session ended", which wakes nothing) that the session's LAST turn started, and the
+  resumed Claude goes on with nothing, the window sends it "Resume" through the agentmaster-link mod once the session rests,
+  with what stopped handed to the model as a system-reminder. A restart answered "Restart interrupted" keeps the work stopped.
+  Needs the agentmaster-link mod (Claude Code 2.1.322+, bundled mods on). Read live from each window's settings copy at the
+  arm and again at the send; `[bg-wake]` in hooks.log (HOOKS.md *Background work a restart stopped — the wake*).
 - **Hidden sessions:** Reset hidden sessions clears `hiddenSessionIds` (the Sessions page's Hide from
   list).
 

@@ -42,6 +42,7 @@ namespace winrt::Microsoft::Terminal::Settings
 // src/cascadia/TerminalApp/AgentMaster/). The engine classes are forward-declared so
 // TerminalPage can hold them by shared_ptr; SessionModels.h (value types) is included
 // because restore passes a SessionInfo by value.
+#include "AgentMaster/BackgroundWorkWake.h" // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): StoppedBackgroundTask / BackgroundWakePlan — the wake's watch keeps the stopped work by value
 #include "AgentMaster/DraftCarry.h" // Agentmaster (PENDING_INPUT.md §11): PasteJournalEntry / DraftFillPaste — the fork carry's by-value pump state
 #include "AgentMaster/HeldTabRefs.h" // Agentmaster (PERSISTENCE.md §16): HeldTabRef — the saved tabs a restore could not bring back (by-value member)
 #include "AgentMaster/InterruptedTurns.h" // Agentmaster (HOOKS.md "Interrupted turns"): RestartTurnChoice / ForkTurnChoice / the fork stop watch's pure decision (by-value members + parameters)
@@ -4140,6 +4141,89 @@ namespace winrt::TerminalApp::implementation
         //   info — the session's fresh record.
         // Returns true while the box is changing. Never throws (a failure reads as "not typing": the draft is carried anyway).
         bool _AutoRestartBoxChanging(const ::Agentmaster::SessionInfo& info) noexcept;
+
+        // ===== Agentmaster (HOOKS.md "Background work a restart stopped — the wake"; TerminalPage.AgentBgWake.cpp) =====
+        // A turn can end while background work it started still runs; a restart ends that work with its claude, and the resumed
+        // claude's notice ("… didn't finish before the previous session ended") wakes nothing. Each window WATCHES every claude
+        // it starts again on its session's own conversation, reads Claude Code's verdict from the transcript once that claude
+        // runs (BackgroundWorkWake.h), and — when the stopped work is its last turn's and nothing went on by itself — sends the
+        // session "Resume" through the agentmaster-link mod, with what stopped as a system-reminder. One watch per session.
+        struct BackgroundWakeWatch
+        {
+            std::wstring seam; // how the claude came back: "resume" (a reopened window's tab or a resume) / "restart" / "deactivate" (the context's words, the log)
+            uint64_t generation{ 0 }; // which arm made it (_bgWakeLastGeneration): a read started for an older arm of the same session is dropped
+            int64_t armedUnixMs{ 0 }; // wall clock of the arm (the log)
+            int64_t startedUnixMs{ 0 }; // wall clock when its connection started (0 = still dormant, waiting in _bgWakeDormant): the notices' lower bound
+            int64_t startedTickMs{ 0 }; // GetTickCount64 at that start: the notice wait (kBgWakeNoticeWaitMs)
+            int64_t wakeTickMs{ 0 }; // GetTickCount64 when the Wake verdict was read (0 = none yet): the rest wait
+            int64_t firstReadSize{ -1 }; // the transcript's size at the watch's FIRST read (-1 = none yet): later reads reach back past what it grew since, so later writes never push the notice out of reach
+            int64_t lastReadSize{ -2 }; // the transcript's size at the last read (-2 = never read): a read happens only when it changed
+            std::vector<::Agentmaster::StoppedBackgroundTask> tasks; // the Wake verdict's stopped work (empty until it is read)
+            bool reading{ false }; // a worker reads its transcript now (one read at a time)
+            bool sending{ false }; // the link command is in flight (the watch ends with its answer)
+        };
+        std::unordered_map<std::wstring, BackgroundWakeWatch> _bgWakeWatches; // session id -> its STARTED watch, the ones the sweep works on (UI thread only)
+        // Session id -> a watch ARMED for a tab whose claude has not started yet (a reopened window's dormant tabs: one per Claude
+        // tab, ~700 in a big fleet; a parked tab until its next visit). Kept apart so the sweep never walks them and never hops to
+        // the UI thread for them: _BgWakeNoteStarted moves one into _bgWakeWatches when its tab starts. One that never starts
+        // stays until a later arm of its session replaces it or the window closes (a few hundred bytes each). A session is in at
+        // most one of the two maps (every arm erases it from both first). UI thread only.
+        std::unordered_map<std::wstring, BackgroundWakeWatch> _bgWakeDormant;
+        uint64_t _bgWakeLastGeneration{ 0 }; // the last arm's number (UI thread only): each arm takes the next one, so a re-arm's watch never takes an older read's verdict
+        // _bgWakeWatches.size() (the STARTED watches only), readable from the scanner's thread: the liveness tick's sweep hops to
+        // the UI thread only while a started watch exists (every window would otherwise pay a dispatcher hop every ~2.5 s for
+        // nothing, and a reopened window's dormant arms would make that every tick of the run). Written on the UI thread after
+        // every insert into and erase from _bgWakeWatches.
+        std::atomic<size_t> _bgWakeWatchCount{ 0 };
+        // ARMS the wake's watch for a claude this window starts (or will start, a dormant tab) on the session's OWN conversation —
+        // called by the seams that build such a start: _LaunchClaudeSession's resume (a reopened window's tab, a Sessions-page
+        // resume, the AI search's and Telegram's), _RestartManagedSession's resume (a Restart, the automatic restart, the banner's
+        // Enter) and _DeactivateManagedTab's park. Never for a fork, a re-fork, an attach or a fresh conversation (the callers
+        // check: their notices would be the source's, or there is nothing to stop). A second arm replaces the first wherever it
+        // waits (the newer start is the one that matters; a read in flight for the old one is dropped by its generation). A no-op
+        // while the cog's switch (AppSettings::wakeAfterStoppedBackgroundWork) is off. UI thread.
+        //   sessionId — the session.
+        //   seam      — "resume" (_LaunchClaudeSession: a reopened window's tab or a resume) / "restart" / "deactivate".
+        //   startsNow — true when the connection starts right away (a Restart's in-place swap): the watch goes straight to the
+        //               sweep. False for a tab whose control starts later: the watch waits in _bgWakeDormant, costing the
+        //               liveness tick nothing, until _BgWakeNoteStarted moves it over with its clocks started.
+        // Never throws (a failure is logged; no watch means no wake, as before the feature).
+        void _ArmBackgroundWorkWake(const std::wstring& sessionId, std::wstring_view seam, bool startsNow) noexcept;
+        // The session's control STARTED its connection (the _TrackSessionStartedOn seam: the first layout of a restored or parked
+        // tab, or a control already started): the session's dormant watch, if one waits, starts its clocks now — the new
+        // claude's notices are stamped after this — and moves into _bgWakeWatches, where the sweep reads for it. A no-op for a
+        // session with no dormant watch (none armed, or a Restart's, which started at its arm). UI thread. Never throws (a
+        // failure is logged; the watch is then lost and the session not woken, as before the feature).
+        //   sessionId — the session.
+        void _BgWakeNoteStarted(const std::wstring& sessionId) noexcept;
+        // The liveness tick's pass over the STARTED watches (the scanner's ~2.5 s cadence; the dormant ones are never walked):
+        // drops a watch whose session closed, whose switch went off or whose wait ran out; reads a watch's transcript on a worker
+        // while it waits for Claude Code's notice (only when the file grew); and sends the wake once the session rests. Returns
+        // at once with no started watch (one atomic load, no UI hop).
+        // Self-marshals to the UI thread. fire_and_forget with a terminate-net (Rule #18).
+        winrt::fire_and_forget _SweepBackgroundWorkWakes();
+        // Reads one watch's transcript on a worker (PlanBackgroundWakeForTranscript; the size gate first) and applies the plan on
+        // the UI thread (_FinishBackgroundWakeRead). The watch is marked `reading` by the caller. `this` is reached only through
+        // the weak reference after the first suspension (the window may close while the file is read).
+        //   sessionId       — the session.
+        //   generation      — the watch's arm (BackgroundWakeWatch::generation): the finish applies only to that arm's watch.
+        //   startedUnixMs   — the watch's start (the notices' lower bound).
+        //   firstReadSize   — the size the watch's first read saw (-1 = this is the first): the read reaches back past the growth.
+        //   lastReadSize    — the size the last read saw (-2 = never): an unchanged file is not read again.
+        //   forSend         — true for the final read right before the send: a Wake plan then sends at once from the worker.
+        // fire_and_forget with a terminate-net (Rule #18): a failure hands the watch back as unreadable (its timeouts end it).
+        winrt::fire_and_forget _ReadBackgroundWorkWake(std::wstring sessionId, uint64_t generation, int64_t startedUnixMs, int64_t firstReadSize, int64_t lastReadSize, bool forSend);
+        // Applies a read's plan to the watch (UI thread): WaitForNotice keeps waiting; Wake stores the stopped work and starts the
+        // rest wait (logged once); every other verdict ends the watch with a [bg-wake] line naming why the session was not woken
+        // (the notice's ids in it). A read for the send that still says Wake has already sent: the watch ends with the send's line.
+        // A result for an older arm of the session (the watch was re-armed while the file was read), or for a watch dropped
+        // meanwhile, is not applied: the new arm reads for itself — but a send that went out still gets its line.
+        //   sessionId  — the session; generation — the arm the read was started for.
+        //   plan       — the plan; size — the file's size at the read (-1 = unreadable).
+        //   forSend    — the read was the send's final check.
+        //   sendNote   — forSend + Wake: the send's outcome for the log ("" otherwise).
+        // Never throws past a logged catch.
+        void _FinishBackgroundWakeRead(const std::wstring& sessionId, uint64_t generation, const ::Agentmaster::BackgroundWakePlan& plan, int64_t size, bool forSend, const std::wstring& sendNote) noexcept;
         void _DetachClaudeTabForMove(const winrt::com_ptr<Tab>& tab); // Agentmaster (cross-window move): a Claude tab is moving to ANOTHER window (tear-out / moveTab) — evict this window's per-window binding (NOT the injector/live) so teardown can't archive a session now alive elsewhere; the destination re-homes it
         void _DetachClaudePaneForMove(const winrt::com_ptr<Tab>& tab, const std::shared_ptr<Pane>& movingPane); // Agentmaster (cross-window move, pane-level): the movePane-to-window case — evict only if the LEAVING pane is the session's bound (first-terminal) pane; the tab may survive with its other panes
         void _RenameClaudeSession(winrt::hstring sessionId, winrt::hstring title); // Agentmaster: Explorer-tree rename -> registry title (persist) + retitle the session's tab

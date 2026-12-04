@@ -1702,6 +1702,113 @@ unwatched login walks the pace, a cut-off response ignores the login facts; the 
 naming the login watch, its pace and the draft; the label "Not logged in"; the hold line leading with /login). Not run live yet:
 flows/06 INT-12 phase 9.
 
+### Background work a restart stopped — the wake (2026-12-04, NOT BUILT)
+
+**The request** (the user, 2026-12-04): "We have a new reason a session did not continue. sometimes a session will go idle
+while a background shell is running and when agentmaster restarts or just that tab restarts or even forks, it will fail because
+that shell no longer runs. '● Background shell command didn't finish before the previous session ended' is what i see, when a
+session restarts (excluding forks) how do we recover from these".
+
+**What Claude Code does** (2.1.322, read from its bundle). A turn can end while background work it started still runs — a
+`run_in_background` Bash call (`toolUseResult.backgroundTaskId`), a Monitor watch (`toolUseResult.taskId`; Claude Code counts
+it as a shell), a background Agent (`toolUseResult.agentId`, `isAsync`) — and the model waits for that work's completion
+notice, which wakes it (`shouldQuery` true). A restart ends the work with the claude.exe that owns it: at its exit the stopped
+claude enqueues a `killed` notice per task (`Background command "<description>" was stopped`, with `<output-file>`) that it
+never delivers. The resumed claude's load (`j2t` → `gve`) finds every task with no completion record and, for shells (`Ri`),
+workflows (`Mi`) and agents it cannot restart from disk (`Vn`; the disk-resumable ones it restarts itself, "was restarted after
+the previous session ended"), queues a task notification whose summary is `ot(x)` = "`<x>` didn't finish before the previous
+session ended" (one per task, or one aggregate past one shell / 20 agents, with an `__orphan_summary__:<kind>` scan marker), as
+a `queue-operation` enqueue line in the transcript — with **`shouldQuery: false`**. Nothing wakes the model: once the session is
+idle the notice is written transcript-only (a user line, `origin.kind` `task-notification`, `queueTranscriptOnly`) and waits for
+the user's next message. A resume that CONTINUES a turn (CLAUDE_CODE_RESUME_INTERRUPTED_TURN) absorbs it instead.
+
+**The evidence** (`orphan_scan.py` over every transcript on the PC, 2026-12-04): 56 such notices; in 20 of them the turn had
+ENDED while the work ran (the user's case). On the 12-04 production swap, `abbe55db` (proxmox) had ended its turn with "The
+background watcher will bring me back then to insert the table" over a Bash wait loop; after the swap it sat idle with the
+notice. `e31c68f7` (AsmSdk, `gh run watch`) waited 6.5 h for the user's "Keep preparing", `a6fb831f` (OptunaSharp) 17.6 h for
+"Kindly complete", `b6edbce7` (TraderLab) 27.8 h.
+
+**The user's picks** (the design questions of 2026-12-04): wake it with a prompt (their note: "Resume"); only for work its LAST
+turn waited on; the tab's Restart keeps today's "Restart interrupted / uninterrupted" question with its answers mapped; and for
+the words, "consider system-reminder (see online if user can send one)".
+
+**How a system-reminder gets in** (read from the mod API's types, then proved live): a mod's `$.prompt.submit({ text })` starts a
+turn of its own once the session is idle, which the model reads as "The agentmaster-link plugin sent a message:\n<text>\n\nThis
+is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place." (never as the
+user's words). A plugin's own `prompt.submit` hooks never see its own submission ("every hook but the calling one"; the test kit
+showed the `context` never attached), but the CLASSIC `UserPromptSubmit` event fires for every prompt, a plugin's included, and
+a mod's `classic.UserPromptSubmit` hook may answer `additionalContext`, which Claude Code hands the model as
+`<system-reminder>\nUserPromptSubmit hook additional context: …\n</system-reminder>` and never shows the user. The live check
+(the claude-code-debug bench: a real claude.exe 2.1.322 in a ConPTY, a scripted fake Messages API, a fake session link): the
+mod answered `isSubmitted: true` in 81 ms; the next request carried exactly those two blocks; the screen showed "Resume" and never
+the context.
+
+**What Agentmaster does** (`BackgroundWorkWake.{h,cpp}` the reading, `TerminalPage.AgentBgWake.cpp` the watch, agentmaster-link
+0.2.0's `submit` the send; `AppSettings::wakeAfterStoppedBackgroundWork`, default ON, the cog's SESSIONS tab):
+
+1. **The arm.** Every start a window makes on a session's OWN conversation arms a watch (`_ArmBackgroundWorkWake`): the
+   launch path's resume (`_LaunchClaudeSession` with a transcript: a reopened window's tab, a Sessions-page / AI-search resume,
+   Telegram's reactivate — seam `resume`), `_RestartManagedSession`'s resume (Restart session, the automatic restart, the
+   banner's Enter — seam `restart`) and `_DeactivateManagedTab`'s parked resume (seam `deactivate`). Never a fork or a re-fork
+   (the notices would be the SOURCE's, whose claude may still run the work: the user's "excluding forks"), an attach, or a fresh
+   conversation; never a restart answered "Restart interrupted" (`StopContinuedTurn`) or a session with a recorded stop intent
+   (`stopForkedTurn`) — "Restart uninterrupted" (`LetTurnContinue`), the first question's "uninterrupted", and every restart
+   nobody asked about arm. A dormant tab's watch waits APART (`_bgWakeDormant`: a reopened window arms one per Claude tab, ~700
+   in production's fleet, and the liveness tick never walks them) until its control starts the connection
+   (`_BgWakeNoteStarted`, from `_TrackSessionStartedOn`), which starts its clocks and hands it to the sweep; a Restart's starts
+   at the arm. A second arm of a session replaces the first wherever it waits; a read still in flight for the first is dropped
+   by its generation (a send that went out still gets its log line).
+2. **The read** (the liveness tick, `_SweepBackgroundWorkWakes`; one atomic load per tick while no watch has started — no UI
+   hop). A started watch reads the transcript on a worker, only when the file grew: its last 256 KiB plus everything the file
+   grew since the watch's first read — so what the new claude writes after its notice (a continued turn's lines run to
+   megabytes) never pushes the notice out of reach —, then 2 / 8 / 32 MiB until the last turn's first prompt is in the window.
+   `PlanBackgroundWake`: (1) the first stopped-work notice enqueued at or after the start
+   (less 5 s) marks the new claude — none: wait, up to 3 minutes after the start (a resume that stopped nothing ends here, with
+   no log line); (2) after it, an assistant line, a queue `remove` or a `queued_command` attachment of the notice means a turn
+   ran, a real prompt means the user took over (also one stamped after the notice but written ABOVE it: Claude Code's writes
+   reach the file out of order now and then — 12-01's `d200c5ad`); (3) before it, the last conversation line says how the last
+   turn ended: the user's Esc keeps it stopped, a tool call or result in flight, a shutdown cut, an API error or an unanswered
+   prompt is another feature's (Claude Code's continuation, the cut-off reader, the automatic restart); (4) the last real prompt
+   starts the last turn — task notifications (the model's own work waking it), meta lines (Claude Code's "Continue from where
+   you left off."), command echoes and the compact summary do not; a previous wake (a plugin prompt) does; (5) the notices'
+   tasks launched after it (a tool result carrying the id, or the notice's `<tool-use-id>`) are the wake's — none: older work,
+   left for the user's next message.
+3. **The send.** With a Wake verdict the watch waits (15 minutes at most) for the session to REST — Idle or Waiting-for-you for
+   3 s, no delivery holding its box, its session link live (Running or Needs approval re-reads: a typed prompt ends the watch) —
+   then a worker reads once more and, still Wake, sends the link command `submit` `{text: "Resume", context: [...]}`
+   (`BackgroundWakeContext`: what restarted it, each stopped task with its tool, description, id and output file — from its
+   launch's result or the stopped claude's own exit notice —, and "check what each one got done, start again in the background
+   whatever your work still waits on, carry on; if none of it is needed, say so briefly and stop"). The mod submits "Resume" and
+   attaches the context (above).
+4. **The log** (`[bg-wake]` in hooks.log): "the restart stopped background work its last turn waited on (Bash "Wait …"
+   (beohybq90)) [resume]: "Resume" goes once the session rests", then "woke it: "Resume" sent through its session link … (N ms)",
+   or "not woken (<verdict>): <why> (stopped: <ids>)", "not woken: the session link no-link (its claude runs without the
+   agentmaster-link mod …)", "… is older than 0.2.0 and knows no submit", "… did not rest … within 15 min".
+
+**Not covered**: a dormant tab of a reopened window whose session was NOT busy at the restart (state Waiting / Idle) is woken
+only when the user enters it (the restore wake starts only busy tabs: PERSISTENCE.md §14) — a session idle-waiting on background
+work normally reads Running (`recon-subagent`), so it is woken. Work the last turn started and left running that is not a wait
+— a docs server, an emulator — wakes the session too: a launch does not say whether the turn waits on it, so the context leaves
+the call to the model ("start again whatever your work still waits on … if none of it is needed, say so briefly and stop"). A
+claude without the agentmaster-link mod (bundled mods off, Claude Code older than 2.1.322) is never woken (logged). The
+Telegram mirror shows the wake's turn like any prompt ("Resume").
+The restart question's text stays "Restart a session in the middle of a turn?" for a session that is Running only because of
+background work (the user's pick).
+
+**Tests**: `TestBackgroundWorkWake` (tests_bgwake.cpp, 58 checks: the notices, the user's 12-04 case end to end, every rule
+that keeps a session asleep, the kinds, the windows and the file reads, the context, the command, the mod's answers); the mod's
+own kit (`claude plugin test`, 16 tests: the submit's context through `classic.UserPromptSubmit`, a refusal, a submit without
+text; the negative control on 0.1.0 fails exactly those). Live: flows/06 INT-13 (not run yet).
+
+**The real resumes** (2026-12-04: `BackgroundWorkWake.cpp` compiled as is into a probe, run over every resume on this PC that
+wrote such a notice, each transcript cut where it stood a minute after its resume): 59 resumes. 14 woken, each a turn that had
+ended waiting on its own work — `gh run watch` and "wait until … finishes" loops (`abbe55db`, `e31c68f7`, `a6fb831f`,
+`5bdc4ebd`, `12e53a2b`), Monitor watches of e2e, install and benchmark runs (up to 8 in one turn), a background agent, and twice
+work that was no wait (a docs server, an emulator: above). Not woken: 30 where a turn ran by itself (a continued turn absorbed
+the notice), 6 where a prompt came first, 4 the user had interrupted, 4 whose work predated the last turn, 1 cut mid-step;
+none left waiting. Before the reach-back of the read (step 2), 15 of them stayed waiting: what the new claude wrote after the
+notice had pushed it out of the 256-KiB window.
+
 ### Transcript watcher — the scanner's change feed (ReadDirectoryChangesW)
 
 **The 2026-09-25 finding: the scanner thread used ~35% of a core.** On the release instance (~60 live

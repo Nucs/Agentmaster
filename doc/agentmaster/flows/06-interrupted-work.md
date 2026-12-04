@@ -36,6 +36,10 @@ plan with 🔁 Restart now / ✋ Stop (INT-12 phases 3, 4, 7, 8, E12).
 the /login family, once the Claude login every claude.exe shares changed — the write time of `.credentials.json`, watched like
 Claude Code watches it, never its contents — waiting for a sign-in (no restarts) while it has not; a sign-in after the error
 wakes it within seconds; its tries are paced 30 s, 1, 2, 4, 8, 16, then 30 minutes (INT-12 phase 9, E15).
+**2026-12-04 (NOT BUILT):** a turn that ENDED waiting on background work it started (a `run_in_background` shell, a Monitor
+watch, a background agent) goes on after a restart stopped that work: Claude Code's own "Background shell command didn't finish
+before the previous session ended" wakes nothing, so the window that started the claude again sends it "Resume" through the
+agentmaster-link mod, with what stopped as a system-reminder (INT-13).
 
 **Test environment rule.** These flows need `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` in the test machine's
 Claude settings (Appendix A of E2E_TESTING.md) unless a flow says otherwise: without it Claude Code only
@@ -70,6 +74,9 @@ env by itself (INT-11), so the settings line is then needed only by a flow that 
  the user pressed Esc during a tool call        Claude Code alone: sits at the Esc   → Restart asks; a Fork asks (NOT BUILT, INT-10)
  the user pressed Esc before any output         Claude Code alone: resends the prompt (Agentmaster cannot tell)
  a fork taken while the source runs             the fork continues the turn by itself → Fork asks (NOT BUILT)
+ a turn that ENDED waiting on background work   Claude Code alone: notes "… didn't finish before the previous session ended"
+ (a shell, a Monitor, an agent) a restart       and waits for the user (shouldQuery false) → the window sends "Resume" with
+ stopped                                          what stopped as a system-reminder (NOT BUILT, INT-13); never for a fork
 
  the line: {"type":"last-prompt","lastPrompt":…,"leafUuid":<user row below the failed reply>,"explicit":true,"sessionId":…}
            appended ONLY while no claude runs the conversation (a live claude re-stamps its own leaf at exit)
@@ -635,3 +642,57 @@ series gives up — once per error type per 5 minutes across the app.
   machine) → no hold: the sign-in pace alone — `waiting 2N s before the restart: the wait before the next automatic restart
   (the Claude login file cannot be watched: the sign-in pace alone)`, then 1, 2, 4, 8, 16 and every 30 minutes, for 6 hours;
   the file coming back (a /login) wakes it within ~10 s like phase 9.
+
+### INT-13 · A session whose background work a restart stopped is woken with "Resume"
+
+> **NOT BUILT** (2026-12-04) · **P1** · **Needs** mock (`bash` with `run_in_background`, `say`), Claude Code 2.1.322+ with the
+> bundled mods on (agentmaster-link 0.2.0), a second tab for phase 4 · **Spec** HOOKS.md *Background work a restart stopped —
+> the wake*
+
+**Promise.** A turn that ENDED while background work it started still ran — a `run_in_background` shell, a Monitor watch, a
+background agent — goes on after a restart stopped that work: Agentmaster's own restart (a swap, an update, a crash), Restart
+session answered "uninterrupted" or not asked, a deactivated tab entered again, a resume. The window that started the claude
+again reads Claude Code's own verdict ("Background shell command didn't finish before the previous session ended") and, once the
+session rests, sends it "Resume" through the agentmaster-link mod — shown in the tab as a prompt from the plugin, never as the
+user's — with what stopped (each task's description, id and output file) handed to the model as a system-reminder the user
+never sees. Never for a fork (its source still runs the work), work older than the last turn, a turn the user stopped with Esc,
+a restart answered "Restart interrupted", or with the cog's switch off.
+
+**Phases**
+1. **A restart of the tab.** *Do:* F-S in tab A; `wait for it [[mock bash {"command":"sleep 600","description":"Wait for the
+   build","run_in_background":true}; say "The build runs; its notice will bring me back."]]`; wait until the reply; Restart
+   session (answer "Restart uninterrupted" if asked). *Expect:* within ~10 s of the restart the tab shows "Prompt from the
+   agentmaster-link plugin: Resume" and the mock gets a request; the box keeps whatever the user had typed. *Check:* [LOG]
+   `[bg-wake] <sid8> the restart stopped background work its last turn waited on (Bash "Wait for the build" (<task>)) [restart]:
+   "Resume" goes once the session rests`, then `[bg-wake] <sid8> woke it: "Resume" sent through its session link with what
+   stopped as a system-reminder (…; N ms) [restart]`; [MOCK] the request's last user message holds `<system-reminder>
+   UserPromptSubmit hook additional context: Agentmaster restarted this session's Claude Code (its tab was restarted) while
+   background work that your last turn started was still running …` and "The agentmaster-link plugin sent a message:" with
+   "Resume" on the next line; [TR] the `queue-operation` enqueue of the notice, its transcript-only line, then the plugin prompt.
+2. **Agentmaster's own restart.** *Do:* phase 1's turn, then close every window (or swap the build) and start again; enter tab
+   A if it did not start by itself (the restore wake starts it when it read Running). *Expect:* the same wake, `[resume]`.
+3. **"Restart interrupted" keeps it stopped.** *Do:* phase 1's turn, Restart session, answer "Restart interrupted". *Expect:*
+   no wake; the session waits with Claude Code's notice. *Check:* [LOG] no `[bg-wake]` line for the session (the watch was never
+   armed).
+4. **A fork is never woken.** *Do:* phase 1's turn, then Fork session (tab B). *Expect:* tab B shows Claude Code's notice and
+   waits; no `[bg-wake]` line for tab B's session; tab A's shell still runs.
+5. **Older work.** *Do:* phase 1's turn, then a second prompt in tab A (`hi [[mock say "Hello."]]`), then Restart session.
+   *Expect:* no wake. *Check:* [LOG] `[bg-wake] <sid8> not woken (older work): the stopped work was started before the last turn
+   (its notice is left for your next message) (stopped: <task>) [restart]`.
+6. **The user's Esc.** *Do:* a turn that launches the background shell, then Esc before its reply ends; Restart session.
+   *Expect:* no wake; [LOG] `not woken (interrupted): you interrupted the last turn (Esc): what it started stays stopped`.
+7. **The switch.** *Do:* turn the cog's SESSIONS switch "Wake a session whose background work a restart stopped" off, then
+   phase 1. *Expect:* no wake, no `[bg-wake]` line.
+
+**Edge cases**
+- **E1 A restart that stopped nothing** (no background work ran) → no `[bg-wake]` line at all (the watch ends silently after 3
+  minutes).
+- **E2 The user types right after the restart** (before the session rested) → `not woken (a prompt came): a prompt came after
+  the notice (it carries the notice to the model)`; the user's prompt carries Claude Code's notice.
+- **E3 A claude without the agentmaster-link mod** (bundled mods off in the cog's Claude tab) → `not woken: the session link
+  no-link (its claude runs without the agentmaster-link mod: bundled mods off, or Claude Code older than 2.1.322)`.
+- **E4 A Monitor watch and two shells** → one wake naming all three, in launch order.
+- **E5 A deactivated tab** (Deactivate while the shell runs, enter the tab later) → the wake on entering it, `[deactivate]`.
+- **E6 A reopened window's dormant tab entered much later** (phase 2 with tab A left unvisited for an hour, other tabs entered
+  meanwhile) → the wake when tab A is entered, `[resume]`; until then its watch is dormant and costs the liveness tick nothing
+  (no `[bg-wake]` line for it, none for the tabs whose resume stopped nothing).

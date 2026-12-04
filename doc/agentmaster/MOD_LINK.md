@@ -526,7 +526,8 @@ Agentmaster.exe ── SessionLinkServer (one per process; 127.0.0.1:<ephemeral 
  │   ▲ POST /v1/hello {protocol: 1, mod, claude, session}           → {protocol, hold}   (404 unknown token, 409 protocol)
  │   ▲ GET  /v1/commands?hold=5000&session=<id>                      → {commands: [...]} at once, else {commands: []} at 5 s
  │   ▲ POST /v1/results {results: [{id, …}]}                         → {ok, taken}
-claude.exe ── agentmaster-link 0.1.0 (bundled; Claude Code 2.1.322+): hooks session.start only, then a detached loop
+claude.exe ── agentmaster-link 0.2.0 (bundled; Claude Code 2.1.322+): hooks session.start, then a detached loop;
+                and classic.UserPromptSubmit (the context of its own submit)
 ```
 
 - **The launch** (`ClaudeSpawn.cpp` `AppendSessionLinkEnv`, through `SetSessionLinkEnvProvider` →
@@ -549,10 +550,20 @@ claude.exe ── agentmaster-link 0.1.0 (bundled; Claude Code 2.1.322+): hooks 
 - **A command** (`SessionLinkServer::Run`, blocking, a worker thread): queued for the session's live link, the loop woken
   through a loopback socket pair, the parked poll answered at once; the caller waits in 1 s slices, checking the link
   (`Lost` when it stopped polling) and the deadline (`TimedOut`). Only the token the command went to can answer it.
-- **The one command:** `{id, kind: "fork", prompt, effort?}` → the mod runs `$.model.fork({prompt, effort?})` and posts
+- **The first command:** `{id, kind: "fork", prompt, effort?}` → the mod runs `$.model.fork({prompt, effort?})` and posts
   the result as Claude Code resolved it (`isAnswered`, `text`, `usage`, `effort`, or `reason`: `nothing-to-fork`,
   `aborted`, `api-error`, `empty-reply`), with the command's `id` and the time it took (`ms`); its own failure is a
   result too (`mod-error`, `unknown-command`), so the wait always ends.
+- **The second command (0.2.0, 2026-12-04):** `{id, kind: "submit", text, context?: [strings]}` → the mod submits `text`
+  with `$.prompt.submit` (a turn of its own once the session is idle; the model reads it as "The agentmaster-link plugin
+  sent a message: …", never as the user's words) and attaches `context` — its non-empty strings — as the
+  `additionalContext` of that prompt's `classic.UserPromptSubmit` event (a system-reminder the user never sees; a plugin's
+  own `prompt.submit` hooks never see its own submission, so the classic event every prompt passes carries it). Answers
+  `{isSubmitted: true}` once the prompt entered the session, `{isSubmitted: false, reason: "dropped", error}` when a hook
+  refused it, `bad-command` without a text; a 0.1.0 mod answers `unknown-command`. Agentmaster's one sender is the
+  background-work wake (HOOKS.md *Background work a restart stopped — the wake*), which sends "Resume". Proved live on a
+  real claude.exe 2.1.322 (a fake Messages API, a fake link): the request carried both blocks, the screen showed "Resume"
+  and never the context.
 
 ### 14.2 Where it differs from §4
 
