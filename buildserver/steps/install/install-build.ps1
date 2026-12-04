@@ -32,7 +32,10 @@
          launch it holds the app's profile lock, so a launch meanwhile (a taskbar click: 2026-12-03) exits at the app's
          guard instead of starting the old version and keeping the package in use; it lets the lock go on every way
          out, so this script's watch meets no held profile. Its "rollback: relaunching is not needed: ... already runs"
-         line counts as a rollback below, like "rollback: relaunching the ...".
+         line counts as a rollback below, like "rollback: relaunching the ...". A stopped GUI stuck mid-exit makes it
+         register with -ForceApplicationShutdown, and a relaunch that does not stay up prints "ROLLBACK FAILED" (exit 3
+         here); the "brought back" check below never counts a GUI the swap stopped (2026-11-07: one stuck mid-exit
+         was still listed while production was down).
      10. The watch: the new GUI must still run 60 s later; a "Reopen your N previous Agentmaster windows?" dialog (it
          holds the restore until someone answers) and the instance's new trouble lines in hooks.log are reported.
     Every line goes to standard output (the coordinator streams it as the request's progress); the last one is
@@ -617,11 +620,20 @@ try {
         $stopped = [bool]($swapLines | Where-Object { $_ -match 'stopped\s+GUI pid' })
         $now = Get-AppxPackage -Name $Package | Select-Object -First 1
         # The rollback's relaunch is an AUMID activation: its GUI appears a few seconds later (longer on a busy PC).
+        # Never one the swap STOPPED (its "stopped  GUI pid(s) ..." line): a GUI stuck mid-exit stays in the process list
+        # (2026-11-07, UI_THREAD.md section 16e) and would read as the old version brought back while production is down.
+        # And only one Get-Process can open (a process mid-exit no longer opens).
+        $stoppedPids = @($swapLines | ForEach-Object {
+                if ($_ -match 'stopped\s+GUI pid\(s\)\s+([\d, ]+)') { $Matches[1] -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { [int]$_ } }
+            })
         $up = @()
         $upClock = [Diagnostics.Stopwatch]::StartNew()
         while (-not $up.Count -and $upClock.Elapsed.TotalSeconds -lt 45) {
             Start-Sleep -Seconds 1
-            $up = @(Get-ProcessUnder $running | Where-Object { $_.Name -in 'Agentmaster.exe', 'WindowsTerminal.exe' })
+            $up = @(Get-ProcessUnder $running | Where-Object {
+                    $_.Name -in 'Agentmaster.exe', 'WindowsTerminal.exe' -and $stoppedPids -notcontains [int]$_.ProcessId -and
+                    (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue)
+                })
         }
         Restore-Slot
         if (-not $stopped) { Stop-Run 1 "the swap refused before stopping anything: $swapError" }

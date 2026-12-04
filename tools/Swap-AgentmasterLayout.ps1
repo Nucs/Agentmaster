@@ -27,14 +27,16 @@
                    (development-mode re-registration refuses anything not newer; the build
                    itself always emits 0.0.1.0);
     3. stop      - take the PROFILE LOCK (see below), then end the running GUI process(es) from the
-                   OLD folder, and ONLY the GUI;
+                   OLD folder, and ONLY the GUI, and wait (-StopTimeoutSec) until they have left the
+                   process list: one that never does is stuck (see "A stop that does not take");
     4. drain     - wait for the old folder's OpenConsole.exe ConPTY hosts to exit on their own
                    (each is a process of the OLD package, so the register can't succeed before
-                   they are gone);
+                   they are gone); skipped behind a stuck GUI, whose hosts cannot drain;
     4b. remove   - ONLY with -ReplaceInstalledPackage, when the package is an INSTALLED one (see
                    below): Remove-AppxPackage the installed package, for this user only;
     5. register  - Add-AppxPackage -Register the new layout, which moves InstallLocation to it,
-                   retried while Windows still reports the old package in use (0x80073D02);
+                   retried while Windows still reports the old package in use (0x80073D02), then
+                   once with -ForceApplicationShutdown (from the first attempt behind a stuck GUI);
     6. launch    - let the profile lock go, start the app by AUMID and wait for its new GUI process.
 
   The downtime is steps 3-6, typically a few seconds plus the app's own window restore. It grows
@@ -90,6 +92,24 @@
   the click had started, which opened an extra window. tools\tests\Test-SwapProfileLock.ps1 tests the
   lock's functions; the m5 harness pins the same names on the app's side.
 
+  A stop that does not take: on 2026-11-07 (doc/agentmaster/UI_THREAD.md section 16e) the stopped GUI
+  stayed mid-exit for 22 minutes, with one thread left and every handle open. Its 48 ConPTY hosts
+  never saw their pipes break and never drained, the register was refused 12 times, and the
+  rollback's relaunch started no process: production stayed down while the transcript said
+  "rollback: relaunching". What recovered it by hand was a register with -ForceApplicationShutdown,
+  which ended the stuck process and the package's whole process tree (the hosts with their
+  clients, so no orphan was left). So after the stop the swap waits up to -StopTimeoutSec (90 s)
+  for every stopped GUI to leave the process list (matched by process id AND start time, so a
+  reused id never reads as the stopped one). One still listed is stuck: the drain is skipped (its
+  hosts cannot drain) and the register runs with -ForceApplicationShutdown from the first attempt.
+  A normal swap still drains and retries as before, and when its retries run out with the package
+  still in use, one forced attempt replaces the rollback (the stop has already cut every turn, so
+  a rollback would only cost a second stop later). A launch during the swap that may own the
+  profile (no lock held) never gets that far: it ends the swap first. And a rollback's relaunch
+  counts only when a process of it is still up 10 s after it started; otherwise the script prints
+  "ROLLBACK FAILED", which install-build.ps1 reports as "LOOK AT THE INSTANCE NOW".
+  tools\tests\Test-SwapStuckStop.ps1 tests these functions.
+
   The caller must hold the build-launch mutex (tools\am-lock.sh) around build + swap. This script
   doesn't take it, so a caller can hold one lock across both halves.
 
@@ -125,8 +145,16 @@
 .PARAMETER RegisterRetrySec
   How long (default 120) to keep retrying the register while Windows reports the OLD package
   still in use (0x80073D02: a ConPTY host, or another process of the old package, is still
-  exiting). Counted from the first register attempt, retried every 3 seconds. Any other register
-  failure, or this window running out, rolls back at once. 0 disables the retry.
+  exiting). Counted from the first register attempt, retried every 3 seconds. When this window
+  runs out with the package still in use, ONE more attempt is made with -ForceApplicationShutdown,
+  which ends whatever still holds the old package (see "A stop that does not take"); any other
+  register failure, or that forced attempt failing, rolls back. 0 disables the retry.
+
+.PARAMETER StopTimeoutSec
+  How long (default 90, 5-600) a stopped GUI may stay in the process list before it counts as
+  STUCK mid-exit (see "A stop that does not take"). A stuck one makes the swap skip the drain and
+  register with -ForceApplicationShutdown at once. A normal stop leaves the list within a second,
+  so this costs a normal swap nothing.
 
 .PARAMETER LaunchTimeoutSec
   How long to wait (default 60) for the new GUI process to appear after the AUMID launch. It
@@ -171,8 +199,10 @@
   or not seen within LaunchTimeoutSec), DowntimeSeconds (from the GUI stop until the new GUI
   process started; null when unknown), RemovedPackage (the installed package step 4b removed, ''
   when none), RemoveSeconds, ProfileLock (the profile folder whose lock the swap held, '' when it
-  held none) and LaunchesClosed (each launch made during the swap that the lock turned away and the
-  swap closed, as Name#pid@HH:mm:ss). A failed swap throws instead of returning this object; its
+  held none), LaunchesClosed (each launch made during the swap that the lock turned away and the
+  swap closed, as Name#pid@HH:mm:ss), StuckPids (stopped GUIs still listed -StopTimeoutSec after
+  the stop; empty normally) and ForcedRegister (whether the register that went through used
+  -ForceApplicationShutdown). A failed swap throws instead of returning this object; its
   rollback is in the printed lines ("rollback: ...", or "ROLLBACK FAILED" with the commands).
 
 .EXAMPLE
@@ -215,9 +245,9 @@
     - the registered package is an INSTALLED one (IsDevelopmentMode False) and
       -ReplaceInstalledPackage is not given; or it is given and -RollbackBundle is missing, has no
       valid trusted signature, or names another package or version than the installed one;
-    - Add-AppxPackage -Register fails with anything other than "package in use", or still reports
-      the package in use when -RegisterRetrySec runs out. The old version is brought back first
-      (see Rollback), then the error is rethrown;
+    - Add-AppxPackage -Register fails with anything other than "package in use", or the forced
+      attempt after -RegisterRetrySec still fails. The old version is brought back first (see
+      Rollback), then the error is rethrown;
     - anything else fails between the stop and the end of the register (the drain, step 4b's
       removal): the same rollback runs first, then the error is rethrown;
     - an app process that the swap did not stop runs from the old folder during the drain, the
@@ -234,6 +264,7 @@ param(
     [version]$Version,
     [ValidateRange(0, 600)][int]$DrainTimeoutSec = 120,
     [ValidateRange(0, 600)][int]$RegisterRetrySec = 120,
+    [ValidateRange(5, 600)][int]$StopTimeoutSec = 90,
     [ValidateRange(1, 600)][int]$LaunchTimeoutSec = 60,
     [switch]$NoLaunch,
     [switch]$ReplaceInstalledPackage,
@@ -762,6 +793,111 @@ function Format-ProcessesLeft($Left) {
 
 <#
 .SYNOPSIS
+  The GUIs that step 3 stopped and that a census still lists.
+.DESCRIPTION
+  A stopped GUI is matched by its process id AND its start time ($script:stoppedStarts, written at the stop), so a
+  new process that happens to reuse the id never reads as the stopped one. A process mid-exit stays in the list while
+  any of its threads lives (2026-11-07: one thread, 22 minutes); a finished one leaves it.
+.PARAMETER Census
+  Win32_Process instances (Get-ProcessUnderOrNull's array).
+.OUTPUTS
+  The instances that are a stopped GUI still listed; none when every one has gone.
+.NOTES
+  Never throws.
+#>
+function Get-StoppedGuiLeft($Census) {
+    return @($Census | Where-Object {
+            $_ -and $script:stoppedStarts.ContainsKey([int]$_.ProcessId) -and $script:stoppedStarts[[int]$_.ProcessId] -eq $_.CreationDate
+        })
+}
+
+<#
+.SYNOPSIS
+  Waits until every GUI step 3 stopped has left the process list, and names the ones that never did: STUCK mid-exit.
+.DESCRIPTION
+  A normal stop takes well under a second, so a normal swap passes through on the first census. A GUI still listed
+  -TimeoutSec after its stop is stuck (doc/agentmaster/UI_THREAD.md section 16e): its ConPTY hosts will not drain while
+  it holds their pipes, and the register cannot succeed until something ends it. A census that fails ($null) is taken
+  again on the next pass, and if every one failed, nothing reads as stuck (the swap then drains as before).
+.PARAMETER TimeoutSec
+  How long to wait (-StopTimeoutSec).
+.OUTPUTS
+  The stuck GUIs' Win32_Process instances; none when every stopped GUI left in time.
+.NOTES
+  Never throws. Reads $oldDir, $guiNames and $script:stoppedStarts.
+#>
+function Wait-StoppedGuiGone([int]$TimeoutSec) {
+    if (-not $oldDir -or -not $script:stoppedStarts -or $script:stoppedStarts.Count -eq 0) { return @() }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $left = @()
+    do {
+        $census = Get-ProcessUnderOrNull $oldDir $guiNames 'stop check'
+        if ($null -ne $census) {
+            $left = @(Get-StoppedGuiLeft $census)
+            if ($left.Count -eq 0) { return @() }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSec)
+    return $left
+}
+
+<#
+.SYNOPSIS
+  Registers the new layout, as step 5 does, with or without ending what still holds the old package.
+.DESCRIPTION
+  Add-AppxPackage -Register <the new manifest> -ForceUpdateFromAnyVersion moves the registration to the new folder.
+  -Force adds -ForceApplicationShutdown: the deployment then ends every process of the OLD package first - a GUI stuck
+  mid-exit, its ConPTY hosts and their clients (the package's whole process tree, so no orphaned console is left for
+  the reaper), a launch the profile lock turned away, a COM surrogate of the shell extension. It is what recovered
+  production by hand on 2026-11-07. A wrapper, so the tests can stand in for Add-AppxPackage.
+.PARAMETER Force
+  End what still holds the old package (-ForceApplicationShutdown).
+.OUTPUTS
+  None.
+.NOTES
+  Throws Add-AppxPackage's error (0x80073D02 while the old package is still in use, anything else is final). Reads
+  $newManifest.
+#>
+function Invoke-AppxRegister([switch]$Force) {
+    if ($Force) {
+        Add-AppxPackage -Register $newManifest -ForceUpdateFromAnyVersion -ForceApplicationShutdown
+    }
+    else {
+        Add-AppxPackage -Register $newManifest -ForceUpdateFromAnyVersion
+    }
+}
+
+<#
+.SYNOPSIS
+  Whether a rollback's relaunch really brought the old version back: a GUI of it, one the swap neither stopped nor
+  closed, still up 10 s after it started.
+.DESCRIPTION
+  On 2026-11-07 the relaunch started nothing that stayed (a GUI stuck mid-exit still held what the new launch needed),
+  and the transcript still read "rollback: relaunching". A launch that loses the profile to such a process exits
+  within seconds, so only a process 10 s old counts. Polled every 2 s; a census that fails is taken again.
+.PARAMETER TimeoutSec
+  How long to wait for it (the rollback passes 60).
+.OUTPUTS
+  [bool] $true when such a process runs; $false when none did within the time.
+.NOTES
+  Never throws. Reads $oldDir, $guiNames, $guiIds and $script:closedPids.
+#>
+function Wait-RelaunchStarted([int]$TimeoutSec) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 2
+        $census = Get-ProcessUnderOrNull $oldDir $guiNames 'rollback check'
+        $fresh = @($census | Where-Object {
+                $_ -and ($guiIds -notcontains $_.ProcessId) -and -not $script:closedPids.Contains([int]$_.ProcessId) -and
+                $_.CreationDate -and ((Get-Date) - $_.CreationDate).TotalSeconds -ge 10
+            })
+        if ($fresh.Count) { return $true }
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSec)
+    return $false
+}
+
+<#
+.SYNOPSIS
   Brings the OLD version back up after a failure between the GUI stop and the end of the register,
   at most once per run.
 .DESCRIPTION
@@ -779,7 +915,9 @@ function Format-ProcessesLeft($Left) {
   old version, one it neither stopped nor closed, already runs from the old folder: such a launch would
   be handed to that instance, which would open one more window (2026-12-03). The line it prints then
   still begins "rollback: relaunching", which install-build.ps1 reads as a rollback that brought the
-  old version back.
+  old version back. A relaunch it does make counts only when a process of it is still up 10 s after
+  it started (Wait-RelaunchStarted, up to 60 s); otherwise it prints "ROLLBACK FAILED" (2026-11-07:
+  the relaunch started nothing behind a GUI stuck mid-exit, and production stayed down unnoticed).
   Reads the script's state: $pkg, $oldDir, $oldVersion, $aumid, $bundlePath, $NoLaunch, $guiNames,
   $guiIds, $script:removeAttempted, $script:closedPids; sets $script:rolledBack.
 #>
@@ -822,7 +960,16 @@ function Invoke-SwapRollback {
     }
     Write-Step ("rollback: relaunching the {0} {1}" -f $(if ($restored) { 'reinstalled' } else { 'still-registered' }), $oldVersion)
     try { Start-Process $aumid }
-    catch { Write-Step "ROLLBACK: the relaunch failed ($($_.Exception.Message)) - start it by hand: Start-Process '$aumid'" }
+    catch {
+        Write-Step "ROLLBACK: the relaunch failed ($($_.Exception.Message)) - start it by hand: Start-Process '$aumid'"
+        return
+    }
+    # A relaunch counts only when it stays up (Wait-RelaunchStarted): on 2026-11-07 it started nothing while the line above
+    # said "relaunching", and production stayed down. "ROLLBACK FAILED" is the words install-build.ps1 turns into
+    # "LOOK AT THE INSTANCE NOW".
+    if (-not (Wait-RelaunchStarted -TimeoutSec 60)) {
+        Write-Step "ROLLBACK FAILED: the relaunch left no process of $PackageName running 10 s after it started (within 60 s): $PackageName is DOWN. An old window stuck mid-exit may still hold it (doc/agentmaster/UI_THREAD.md section 16e): look at it now, then Start-Process '$aumid'"
+    }
 }
 
 # --- 1. validate -------------------------------------------------------------------------------
@@ -1027,7 +1174,7 @@ $result = [pscustomobject]@{
     NewVersion = $Version; NewLocation = $newDir; StoppedPids = @($guiIds)
     DrainSeconds = 0.0; HostsLeft = 0; RegisterSeconds = 0.0; RegisterAttempts = 0; NewPid = 0
     DowntimeSeconds = $null; RemovedPackage = ''; RemoveSeconds = 0.0
-    ProfileLock = ''; LaunchesClosed = @()
+    ProfileLock = ''; LaunchesClosed = @(); StuckPids = @(); ForcedRegister = $false
 }
 # Invoke-SwapRollback's state: whether step 4b got as far as calling Remove-AppxPackage (from then on
 # the installed package may be gone), and whether a rollback already ran (it runs at most once).
@@ -1038,6 +1185,10 @@ $script:rolledBack = $false
 # run's return, so every function that reads them finds them.
 $script:profileLocks = [System.Collections.Generic.List[System.Threading.Mutex]]::new()
 $script:closedPids = [System.Collections.Generic.HashSet[int]]::new()
+# The stopped GUIs by process id -> start time (Get-StoppedGuiLeft), written at the stop; and whether the register
+# must end what still holds the old package (a GUI stuck mid-exit, or the retries run out: Invoke-AppxRegister -Force).
+$script:stoppedStarts = @{}
+$forceRegister = $false
 if (-not $PSCmdlet.ShouldProcess("$PackageName GUI pid(s) $($guiIds -join ',')", 'stop, then re-register and relaunch')) {
     return $result
 }
@@ -1069,6 +1220,8 @@ if ($oldDir) {
 }
 $stopAt = Get-Date
 foreach ($g in $guis) {
+    # Each stopped GUI's start time, so the check below never mistakes a new process that reuses its id for it.
+    $script:stoppedStarts[[int]$g.ProcessId] = $g.CreationDate
     Stop-Process -Id $g.ProcessId -Force -ErrorAction SilentlyContinue
 }
 Write-Step "stopped  GUI pid(s) $($guiIds -join ', ')"
@@ -1078,6 +1231,17 @@ Write-Step "stopped  GUI pid(s) $($guiIds -join ', ')"
 # the end of step 5). On 2026-10-21 a throw in the drain's census skipped the register's own
 # rollback, and production stayed down for 12 minutes with nobody told.
 try {
+
+# --- 3b. the stop took -------------------------------------------------------------------------
+# A stopped GUI leaves the process list within a second. One still listed -StopTimeoutSec later is STUCK mid-exit
+# ("A stop that does not take" in the help above; UI_THREAD.md section 16e): its hosts cannot drain while it holds
+# their pipes, so the drain is skipped and the register ends it with -ForceApplicationShutdown from the first attempt.
+$stuck = @(Wait-StoppedGuiGone -TimeoutSec $StopTimeoutSec)
+if ($stuck.Count) {
+    $result.StuckPids = @($stuck | ForEach-Object { $_.ProcessId })
+    $forceRegister = $true
+    Write-Step ("stuck    {0} still listed {1}s after its stop (stuck mid-exit, UI_THREAD.md section 16e): no drain; the register ends it, its hosts and their clients (-ForceApplicationShutdown)" -f (($stuck | ForEach-Object { "$($_.Name)#$($_.ProcessId)" }) -join ', '), $StopTimeoutSec)
+}
 
 # --- 4. drain ----------------------------------------------------------------------------------
 # The hosts exit by themselves once their GUI's pipes close (each ends its own clients with
@@ -1089,7 +1253,9 @@ try {
 # (the profile lock turned it away), or ends the swap when no lock is held.
 $drain = [Diagnostics.Stopwatch]::StartNew()
 $hosts = @()
-if ($oldDir) {
+# Not behind a stuck GUI (3b): its hosts never see their pipes break, so waiting would only add -DrainTimeoutSec of
+# downtime before the forced register ends them anyway.
+if ($oldDir -and -not $forceRegister) {
     do {
         $census = Get-ProcessUnderOrNull $oldDir @() 'drain'
         if ($null -eq $census) { Start-Sleep -Seconds 1; continue }
@@ -1101,7 +1267,12 @@ if ($oldDir) {
 }
 $result.DrainSeconds = [math]::Round($drain.Elapsed.TotalSeconds, 1)
 $result.HostsLeft = $hosts.Count
-Write-Step ("drained  old ConPTY hosts in {0:n1}s ({1} still alive)" -f $drain.Elapsed.TotalSeconds, $hosts.Count)
+if ($forceRegister) {
+    Write-Step 'drained  skipped: the stopped GUI is stuck, so its hosts cannot drain (the forced register ends them)'
+}
+else {
+    Write-Step ("drained  old ConPTY hosts in {0:n1}s ({1} still alive)" -f $drain.Elapsed.TotalSeconds, $hosts.Count)
+}
 
 # The test of the rollback (-InjectFailureAfterStop): a failure at the worst place, with the old version stopped and
 # the new one not registered. It goes through the same catch below as a real failure, so what it proves holds for
@@ -1187,7 +1358,9 @@ if ($installedPackage) {
 # deployment refuses. Waiting it out is far cheaper than rolling back: the rollback relaunches the
 # old version, which restores its windows, and the next swap attempt then has to stop it (and drain
 # whatever it started) all over again. That is what happened on 2026-10-01 under the old 30 s
-# drain. Every other failure, or the retry window running out, rolls back at once.
+# drain. The retry window running out makes ONE forced attempt (Invoke-AppxRegister -Force; behind a
+# GUI stuck mid-exit every attempt is forced, 3b). Every other failure, or the forced attempt
+# failing, rolls back at once.
 $reg = [Diagnostics.Stopwatch]::StartNew()
 while ($true) {
     # A launch made during the swap is a process of the old package too, and one waiting on its box never exits by
@@ -1200,7 +1373,9 @@ while ($true) {
     }
     $result.RegisterAttempts++
     try {
-        Add-AppxPackage -Register $newManifest -ForceUpdateFromAnyVersion
+        # Forced (-ForceApplicationShutdown) behind a GUI stuck mid-exit (3b), and for the one attempt after the retries.
+        Invoke-AppxRegister -Force:$forceRegister
+        $result.ForcedRegister = $forceRegister
         break
     }
     catch {
@@ -1215,6 +1390,17 @@ while ($true) {
             $left = if ($oldDir) { Get-ProcessUnderOrNull $oldDir @() 'register retry' } else { @() }
             Write-Step ("register attempt {0}: the old package is still in use ({1}) - retrying" -f $result.RegisterAttempts, (Format-ProcessesLeft $left))
             Start-Sleep -Seconds 3
+            continue
+        }
+        # The retries ran out with the old package still in use: ONE forced attempt ends whatever still holds it, instead
+        # of a rollback. The stop has already cut every turn, and a rolled-back version would only have to be stopped
+        # again for the next attempt. What holds it by then is stuck: a GUI mid-exit (2026-11-07), a host that never
+        # drained, a COM surrogate of the shell extension, a long CLI call. A launch that may own the profile never gets
+        # here: with no lock held it ended the swap before (Close-LaunchDuringSwap). Already forced (3b) = no second try.
+        if ((Test-PackageInUseError $registerError) -and -not $forceRegister) {
+            $forceRegister = $true
+            $left = if ($oldDir) { Get-ProcessUnderOrNull $oldDir @() 'register retry' } else { @() }
+            Write-Step ("register: still in use after {0:n0}s ({1}) - one forced attempt: -ForceApplicationShutdown ends what still holds the old package" -f $reg.Elapsed.TotalSeconds, (Format-ProcessesLeft $left))
             continue
         }
         # A failed update leaves the OLD registration in place (and after step 4b the bundle can

@@ -1524,7 +1524,12 @@ The fix went out the same morning (production 0.8.0.11, `e7a8c3aa2`: a purged lo
   started 0.8.0.11, which reopened its 4 windows and answered at once.
 - Why the last thread never ran is not known (no kernel tools without admin; the package's PLM state reads Unknown, as
   for any full-trust app). The swap script could check the stopped GUI is GONE before draining, and treat a relaunch
-  that starts no process as a failed rollback; neither is done.
+  that starts no process as a failed rollback. Both were done on 2026-12-04 (`tools\Swap-AgentmasterLayout.ps1`, "A
+  stop that does not take"; the owner's pick, with a 90-s wait): a stopped GUI still listed 90 s after its stop is
+  stuck, the drain is skipped and the register runs with `-ForceApplicationShutdown` from the first attempt, the same
+  recovery as the one above; when the retries run out with the package still in use, one forced attempt replaces the
+  rollback; a rollback's relaunch counts only when a process of it is up 10 s later, else `ROLLBACK FAILED`;
+  install-build.ps1 no longer counts a stopped GUI as the old version brought back.
 
 ### 16f. How it was measured
 
