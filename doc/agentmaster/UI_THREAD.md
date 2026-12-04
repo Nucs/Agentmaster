@@ -1805,3 +1805,157 @@ dotnet run tools/uistalls.cs -- <pid> 60 20        # the stalls a key press wait
 ./stacksnap.exe sample <pid> 70 5 <uiTid>          # §13h for the setup; never suspends a thread
 rg -n "ui-latency|ui-stall|tab-switch-settle|tab-switch-slow|slow rebuild" <profile>/hooks.log   # [ui-latency]: once built
 ```
+
+## 20. Production 0.8.0.21, read-only: what the UI thread does, and what can leave it (2026-12-04)
+
+The owner's "go over the stats of production (read-only): perf problems, UI thread lags, long running code we can move out
+of the UI thread". Production 0.8.0.21 (pid 35340, up since 13:16), 4 windows, 1,196 tabs (960 in one window), 8 running
+Claude sessions, the Telegram bot on. Nothing was changed, suspended or injected; findings only (§20j is the list).
+
+### 20a. How it was measured
+
+- `stacksnap sample` of the UI thread (tid 30572, the `[ui-latency]` lines' "UI thread") for 15 minutes, 14:10:17–14:25:26,
+  with the build's PDBs (`x20261204-2`'s symbols zip, fetched from worker2's API onto Q:), plus stacksnap's new `.timeline`
+  output: each sample's wall-clock time, so a moment hooks.log stamped can be matched to its stacks (`tools/cpuhunt/tlan.py`,
+  `under.py`, `around.py`). `tools/uistalls.cs` sent WM_NULL every 20 ms over the same 15 minutes; `stacksnap top` named
+  the threads; `tools/perfwatch/lagmine.py` read the 16 runs of hooks.log since the latency monitor (§19).
+- ⚠ That run sampled every ~16 ms: `Sleep(4)` rounded up to the 15.6-ms tick, and Windows did not honor `timeBeginPeriod`
+  for most of it. stacksnap now waits on a high-resolution waitable timer (every 4–6 ms in a 30-s check). The owner was
+  mostly away: three tab switches (small windows), ~20 window activations, a notification card's click, mouse movement
+  14:15–14:21. The tab switch in the big window and the Agent Manager page were not caught live; §20h has their history.
+
+### 20b. At rest: fine
+
+- The UI thread: 6.6 % of a core (65.8 ms/s) over the 15 minutes, 7.7 % of the samples busy. WM_NULL round trips: p50
+  0.6 ms, p90 1.4, p99 8.9, max 98; 7 of 28,959 over 50 ms, none over 100. `[ui-latency]`: no minute with a wait of
+  100 ms or more in the window; five since the start (the longest 1,386 ms at the process's start).
+- The engine threads, off the UI thread (`stacksnap top`, 10 s): the Telegram tick 23 ms/s, the scanner 19, the observer
+  16, the fleet writer 6, the latency monitor 3.
+
+### 20c. Where the UI thread's busy time goes (the 15 minutes)
+
+| Entry | % of busy | ms/s |
+|---|---|---|
+| XAML's frame walk (`CXcpBrowserHost::OnTick`) | 21.0 | 16.1 |
+| XAML input routing (pointer moves, keys) | 13.1 | 10.1 |
+| the message loop, kernel calls, Windows' shcore thread hook (unnamed "other") | ~20 | ~15 |
+| `_ReconcileClaudeTabsImpl` | 3.5 | 2.7 |
+| `_ScanPendingInputImpl` | 2.4 | 1.9 |
+| `_ObserverProbeImpl` | 2.3 | 1.8 |
+| `_SweepClaudeLivenessImpl` | 1.4 | 1.0 |
+| the re-theme (`_updateThemeColors` + `_ApplyTabThemeColorsChunk`) | 1.6 | 1.2, in bursts |
+| the side panel's tick, the cache-warm and inferred-color scans, registry notes | ~2.3 | ~1.8 |
+
+Busy stretches of 40 ms or more: 444, most of them mouse-move stretches (§20f); of our lanes, the observer probe 22, the
+liveness sweep 21, the reconcile 19, the pending-input scan 12, the re-theme 8.
+
+### 20d. Every tab switch and window activation re-themes every tab
+
+- `_UpdatedSelectedTab` (every tab switch) and `WindowActivated` (every focus change of a window) call
+  `_updateThemeColors()`, which runs `rootPane->UpdateResources(_paneResources)` for EVERY tab at once, then queues
+  `Tab::ThemeColor` for every tab in chunks (`_ApplyTabThemeColorsChunk`).
+- `Tab::_ApplyTabColorOnUIThread` constructs its eight `SolidColorBrush`es — `Media::SolidColorBrush b{}` creates the
+  object — BEFORE the output-equality gate of §17 (0f014a873). An unchanged tab still makes and destroys eight brushes, and
+  each destroy is a `CEventManager::RemoveObject`: a linear search of XAML's process-wide event table (§15c). Under
+  `_ApplyTabThemeColorsChunk`, 69 % of the samples are that removal.
+- Measured: 20 such events in the six active minutes, each ~50–100 ms of UI time (3–6 samples at ~16 ms); in the
+  960-tab window each one makes and destroys ~7,700 brushes, and an Alt+Tab pays it twice (the window losing focus and the
+  one gaining it). The history of the switch's content-swap lap (median 232 ms in run 13, §20h) fits.
+- Fix (on the UI thread; nothing to move, the work is waste): the brushes after the gate (the colors before it are plain
+  values); in `_updateThemeColors`, skip both per-tab loops when the window's inputs equal the last apply's (the row color,
+  the two tab theme colors evaluated over the focused content's brush, the requested theme, `_activated`); and
+  `UpdateResources` only when `_paneResources` changed.
+
+### 20e. The periodic lanes: data work that can leave the UI thread
+
+Each wakes every ~2.5 s on the UI thread and walks every bound tab of its window (~960 in the big one):
+
+- `_ReconcileClaudeTabsImpl` (2.7 ms/s; 19 bursts of 40 ms or more): half in `SessionRegistry::LiveTabBindings` — every
+  live session's id, folder and token copied and hashed into maps (§19d) — then a pane walk per tab that formats each
+  connection's id (`GuidToPlainString`).
+- `_ObserverProbeImpl` (1.8 ms/s; 22 bursts): `ProcessObserver::Activity` copies every tab's activity row each probe
+  (25 %), `GuidToPlainString` per tab (14 %).
+- `_SweepClaudeLivenessImpl` (1.0 ms/s; 21 bursts): a pane walk and a `GuidToPlainString` per tab, the registry's lock per
+  tab (`SetStarted`, which writes nothing when unchanged).
+- `_ScanPendingInputImpl` (1.9 ms/s; 12 bursts): `GetForCards` per tab (39 %, a lean copy each), and `LoadDirColorIndex`
+  reading and parsing dir-colors.json again every pass (14 %).
+- Smaller: `_ScanCacheWarmTabsImpl` and `_ScanInferredTabColorsImpl` (`GetForCards` per tab), `_SidePanelPeriodicTickImpl`.
+
+Fix directions: (1) a per-window tab table kept on the UI thread at add / remove / bind (tab → session id, the WT_SESSION
+string, the shell pid, a weak control), so no lane walks panes or formats a GUID per tick; (2) each lane computes on a
+worker from that table's snapshot and the registry's shared lean copies (`SharedLiveForCards`, PRESSURE_POINTS.md item 6)
+and posts back only the tabs whose UI must change — the UI thread keeps the XAML writes and the terminal-buffer reads,
+which concern started tabs only (8 today); (3) the folder colors cached by the file's stamp.
+
+### 20f. Moving the mouse
+
+- While the pointer moves over a window, the UI thread runs at up to ~60 % duty, in stretches of 0.3–1 s (the longest
+  "bursts" of §20c); a key still gets through between two moves (uistalls' maximum, 98 ms).
+- 86 % of input routing is XAML raising each `PointerMoved` to a handler:
+  `CEventManager::RaiseRoutedEventBubbling → CXcpBrowserHost::SyncScriptCallbackRequest → SendMessageW` to XAML's own
+  window, mostly kernel time, with Windows' shcore thread hook (`CThreadHook::s_CallWndProc`) in every sent message's
+  path. Every handler on the pointer's bubble path costs one such SendMessage per move (no third-party hook DLL is loaded:
+  only NVIDIA's, Notepad++'s shell extension and Windows' `wtdccm.dll`).
+- Over a terminal the path holds three: the terminal's own (`TermControl::_PointerMovedHandler`, 7.7 % of input), the side
+  panel's collapsed-card watch on `ContentArea` (handledEventsToo, raised even with the panel expanded, where it only tests
+  a flag) and the auto-hide tab row's on the root grid (`_AutoHideOnPointerMoved`, 5.7 %: `GetCurrentPoint(element)` makes
+  and destroys a transform object — another event-table search — plus two pointer kernel calls, every move).
+- Fix directions: one shared handler for the two Agentmaster watches, attached only while one of them needs it (a
+  collapsed panel; auto-hide on and the row away); positions from `GetCurrentPoint(nullptr)` or the cursor, the device
+  rects cached.
+
+### 20g. The frame walk
+
+- 16 ms/s at rest; 80 % in `HWCompTreeNodeWinRT::UpdateTreeChildren` — XAML's walk of the WinRT visuals hosted under its
+  elements (our Composition-API dots, sparks, rings and status glyphs: `SetElementChildVisual`), iterating each one's
+  children and their hit-test visibility every frame, across all four windows. Each hosted visual is paid every frame:
+  fewer of them (one shared host per strip or list, detached while still) and fewer property changes at rest lower it. What
+  starts each frame at rest is still unmeasured (§19d).
+
+### 20h. The history (hooks.log, 16 runs since 2026-11-16; `lagmine.py`)
+
+- 1,025 waits of 1 s or more. 760 had nothing logged around them (only stack samples can name them); among the rest the
+  Agent Manager page's show (30 waits, 110 s, up to 8.7 s) and its rebuilds (23), bind/adopt storms (25, most of them
+  0.8.0.20's loop) and `[fleet]` (5, up to 7.9 s).
+- The Agent Manager page's `slow rebuild` lines: 780, median 1.55 s, p90 3.3 s, max 35.6 s — every window frozen
+  meanwhile (§15; fix directions §15e).
+- Slow tab switches (250 ms or more): 475, median 377 ms, the content swap the largest lap in 290 of them; settles of
+  750 ms or more: 1,513, median 1.2 s, p90 5.2 s.
+- The latest whole 0.8.0.19 run (12-03 19:11 → 12-04 12:47): 132 waits of 100 ms or more, 8 of 1 s or more.
+
+### 20i. Also on the UI thread (small at rest, on the action paths)
+
+- `AppendStateLog` opens, writes and closes hooks.log for every line, under one process-wide mutex: a UI-thread log line
+  waits for any worker's line and pays the open and the close (Defender scans at close). A background writer (a queue and
+  one thread holding the handle) takes the file off every caller; the logs' move to SQLite (PRESSURE_POINTS.md item 8)
+  would start there.
+- The tab trail's save writes its JSON on the UI thread (`HubSaveIfDirty → SaveTabTrail`, seen at a switch);
+  `DeriveSessionTitle → LoadAppSettings` reads settings.json per bind; the side panel's summary builds a whole new
+  `AgentTabOverlay` (the badge and the summary panel: the conversation as XAML) at each session change
+  (`_SidePanelBindSummary`).
+
+### 20j. The list (not implemented; the owner picks)
+
+| # | What | Where it would run | What it buys | Size |
+|---|---|---|---|---|
+| 1 | The re-theme: brushes after the gate; skip a window whose inputs did not change | the UI thread, waste removed | every switch and Alt+Tab of the 960-tab window: ~50–100+ ms → ~0 | small |
+| 2 | The periodic lanes: a tab table + the lanes' data work on a worker | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
+| 3 | The pointer watches: one shared handler, attached only when needed, no transform objects | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
+| 4 | The Agent Manager page: edit in place / virtualize (§15e), its data gathered on a worker | both | Home: a 1.55-s median freeze → small | large |
+| 5 | The logs: a background writer | a worker | every log line's file work off every caller | small–medium |
+| 6 | The side panel's summary: one overlay, rebound | the UI thread | one overlay build fewer per switch | medium |
+| 7 | The frame walk: fewer hosted visuals | the UI thread | part of 16 ms/s at rest | medium |
+
+### 20k. How to measure again
+
+```bash
+# the PDBs of the build production runs (a build-server layout has none): its symbols zip, onto Q:, then unzip *.pdb
+# stacksnap in a scratch folder with the SDK's dbghelp.dll + symsrv.dll beside it (§13h)
+STACKSNAP_SYMSRV='Q:\buildserver\out\<id>\symbols;srv*Q:\symcache*https://msdl.microsoft.com/download/symbols' \
+  ./stacksnap.exe sample <pid> 900 4 <uiTid>         # writes stacksnap_<pid>_<tid>.folded and .timeline
+python -I tools/cpuhunt/tlan.py stacksnap_<pid>_<tid>.timeline <hooks lines of that day>
+python -I tools/cpuhunt/under.py stacksnap_<pid>_<tid>.timeline "_ApplyTabThemeColorsChunk"
+python -I tools/cpuhunt/around.py stacksnap_<pid>_<tid>.timeline <HH:MM:SS.mmm of a [nav] line>
+dotnet run tools/uistalls.cs -- <pid> 900 20
+python -I tools/perfwatch/lagmine.py <profile>/hooks.log lag.tsv
+```

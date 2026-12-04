@@ -42,6 +42,7 @@ Python 3.8+, standard library only; run every script with `python -I` (nothing b
 | `vadmap.py` | a live process's commit by region kind, heap segment, stack and allocation family |
 | `blockkinds.py` | what a dump's vftable-less heap blocks hold, by size |
 | `tokleak.py` | Token objects per workload (the kernel token leak's cause) |
+| `lagmine.py` | a profile's historical UI waits (hooks.log's `[ui-latency]` lines, 1 s+ and 100 ms+) attributed to the tags and `[nav]` actions logged inside each: `python -I lagmine.py <profile>\hooks.log out.tsv` |
 | `walrate.py` | what a live SQLite store writes (KB a minute, commits a minute), counted from its `-wal` file's frames without opening the database: `python -I walrate.py <profile>\messaging\telegram\state.db-wal 240` |
 
 ## Traps met while building these
