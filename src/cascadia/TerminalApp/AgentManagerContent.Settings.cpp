@@ -4305,8 +4305,10 @@ namespace winrt::TerminalApp::implementation
         // Updater is gated to the channels the releases target (Updater::IsUpdaterChannel): the
         // RELEASE package + a PORTABLE copy (which self-updates in place via the release's zip
         // asset). On a dev / plain-unpackaged build the GitHub release is NOT a self-update
-        // (different package + always-"behind" the 0.0.1.0 placeholder), so don't check or offer
-        // it: disable the button, hide the changelog links, and explain. The eligible installs
+        // (different package + always-"behind" the 0.0.1.0 placeholder), and neither is it for a
+        // release package registered from a layout folder (a swap or `amb install` updates that one),
+        // so don't check or offer it: disable the button, hide the changelog links, and explain
+        // (Updater::CurrentUpdaterChannelOffNote says which of the two applies). The eligible installs
         // check (silently on open) + show "vX.Y.Z available!".
         const bool updaterChannel = ::Agentmaster::Updater::IsUpdaterChannel();
         // Wedge-proofing: the in-flight flag + "Checking…" label are normally restored by the check's
@@ -4342,7 +4344,10 @@ namespace winrt::TerminalApp::implementation
             }
             else
             {
-                _setUpdateStatus.Text(L"Dev build \x2014 the updater manages the Release install (rebuild to update this one).");
+                // Why nothing is offered (Updater::UpdaterChannelOffNote): a dev build is updated by rebuilding; a release
+                // package registered from a layout folder (a swap, `amb install`) by a layout swap, never by a GitHub
+                // release (2026-12-03: one older than the running build was offered to production).
+                _setUpdateStatus.Text(winrt::hstring{ ::Agentmaster::Updater::CurrentUpdaterChannelOffNote() });
                 _setUpdateStatus.Foreground(SolidColorBrush{ ColorHelper::FromArgb(0xFF, 0x99, 0x99, 0x99) });
             }
         }

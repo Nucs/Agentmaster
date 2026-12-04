@@ -4323,6 +4323,39 @@ void TestUpdaterVersionLogic()
         CHECK(U::QuietAfterLastRunVerdict(staleRun, now).empty(), "verdict: 25 minutes after the last run -> \"\" (the launch may prompt)");
         CHECK(U::QuietAfterLastRunVerdict(U::RunningStamp{}, now).empty(), "verdict: no earlier run known -> \"\"");
 
+        // DescribeLastRun: the words the quiet verdict begins with, and all a layout folder's startup line says of the
+        // previous run (2026-12-04: production in a layout folder went off the updater's channel but keeps this line).
+        CHECK(U::DescribeLastRun(U::RunningStamp{}, now) == L"no earlier run is recorded on this profile", "last run: no stamp -> says none is recorded");
+        CHECK(U::DescribeLastRun(closedRun, now) == L"the previous run (pid 4242) closed 42s ago, after running 3h12m", "last run: a closed run, word for word");
+        CHECK(U::DescribeLastRun(crashedRun, now).find(L"3m ago and ended without closing (a crash, a kill, a swap or an update)") != std::wstring::npos,
+              "last run: a run that never closed is said so, with its last stamp's age");
+        CHECK(U::QuietAfterLastRunVerdict(closedRun, now).rfind(U::DescribeLastRun(closedRun, now), 0) == 0, "verdict: begins with DescribeLastRun's words");
+
+        // The updater's channel (UPDATER.md "The channel gate"): every row of the verdict, the stamp rule and the notes.
+        using Ch = U::UpdaterChannelState;
+        CHECK(U::UpdaterChannelVerdict(true, false, false, false, false) == Ch::On && U::UpdaterChannelVerdict(true, true, true, true, false) == Ch::On,
+              "channel: AGENTMASTER_UPDATE_STARTUP forces it on, whatever the install");
+        CHECK(U::UpdaterChannelVerdict(false, true, false, false, false) == Ch::On, "channel: the release package installed from a release (an MSIX) is on");
+        CHECK(U::UpdaterChannelVerdict(false, true, false, true, false) == Ch::LayoutFolder, "channel: the release package in a layout folder (a swap, amb install) is off");
+        CHECK(U::UpdaterChannelVerdict(false, true, true, true, false) == Ch::DevBuild && U::UpdaterChannelVerdict(false, true, true, false, false) == Ch::DevBuild,
+              "channel: the dev package is a dev build, in a layout folder or not");
+        CHECK(U::UpdaterChannelVerdict(false, false, false, false, true) == Ch::On, "channel: a portable copy is on");
+        CHECK(U::UpdaterChannelVerdict(false, false, false, false, false) == Ch::Unpackaged, "channel: any other unpackaged run is off");
+        CHECK(U::StateKeepsRunningStamp(Ch::On) && U::StateKeepsRunningStamp(Ch::LayoutFolder) && !U::StateKeepsRunningStamp(Ch::DevBuild) &&
+                  !U::StateKeepsRunningStamp(Ch::Unpackaged),
+              "stamp: kept on the channel and in a layout folder, nowhere else");
+        CHECK(U::UpdaterChannelOffNote(Ch::On, L"Q:\\x").empty(), "note: none on the channel");
+        CHECK(U::UpdaterChannelOffNote(Ch::LayoutFolder, L"Q:\\agentmaster-layouts\\Release") ==
+                  L"This install runs from a layout folder (Q:\\agentmaster-layouts\\Release): a layout swap (amb install) updates it, not a GitHub release.",
+              "note: a layout folder's names the folder and amb install");
+        CHECK(U::UpdaterChannelOffNote(Ch::LayoutFolder, L"").find(L"()") == std::wstring::npos, "note: no folder known -> no empty parentheses");
+        CHECK(U::UpdaterChannelOffNote(Ch::DevBuild, L"x") == U::UpdaterChannelOffNote(Ch::Unpackaged, L"x") && U::UpdaterChannelOffNote(Ch::DevBuild, L"x").rfind(L"Dev build", 0) == 0,
+              "note: a dev build and a plain unpackaged run keep the dev build's note");
+        CHECK(U::UpdaterOffStartupLine(L"NOTE.", closedRun, now) == L"check (startup) off: NOTE. \x2014 the previous run (pid 4242) closed 42s ago, after running 3h12m",
+              "startup line: the note, then how the previous run ended");
+        // The live read: the harness runs unpackaged, so its registration is no layout folder and names no folder.
+        CHECK(!U::CurrentPackageRegistration().layoutFolder && U::CurrentPackageRegistration().folder.empty(), "registration: an unpackaged run is no layout folder");
+
         // The file: round trip, and everything that must read as "no stamp".
         wchar_t tmp[MAX_PATH]{};
         ::GetTempPathW(MAX_PATH, tmp);

@@ -371,7 +371,9 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
 ## About
 
 - Version and build. **Updates** ([UPDATER.md](UPDATER.md)): Check for updates, `allowUpdatePrerelease`
-  (false) and `allowUpdateNightly` (false; turning it on asks first), each applied at once.
+  (false) and `allowUpdateNightly` (false; turning it on asks first), each applied at once. Off the updater's channel
+  Check for updates is disabled and the row says why (`CurrentUpdaterChannelOffNote`): a dev build is updated by
+  rebuilding; the release package in a layout folder (a swap, `amb install`) by a layout swap.
 - **Profile:** the active profile folder (read-only) and Change profile folder… (applied at the next
   start; PROFILES.md). The profile is not an `AppSettings` field: it is the pointer to `settings.json`.
 - `debugMode` (false): Enable Debug Mode, applied at the next start; it makes `Profiles::IsDevOrDebugPackage()`

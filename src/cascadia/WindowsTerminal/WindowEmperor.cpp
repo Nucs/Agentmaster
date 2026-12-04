@@ -912,10 +912,12 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
         // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): when Agentmaster last ran on this
         // profile. Read HERE, before anything of this run writes the stamp — BeginRun reads the previous run's copy and
         // only then writes this run's — and handed to the startup check, which offers no update to a launch within 20
-        // minutes of it (a restart, a swap, a crash's relaunch). Only on the updater's channel, the stamp's one reader. An
-        // `-Embedding` launch is stamped too: it is a run of the app, so a launch right after it is a restart as well.
+        // minutes of it (a restart, a swap, a crash's relaunch). Only where Updater::KeepsRunningStamp says so: the updater's
+        // channel, and a release package registered from a layout folder (off the channel, but its startup line says how the
+        // previous run ended — a crash, a kill or a swap's stop — Updater::UpdaterOffStartupLine). An `-Embedding` launch is
+        // stamped too: it is a run of the app, so a launch right after it is a restart as well.
         ::Agentmaster::Updater::RunningStamp lastRun;
-        if (::Agentmaster::Updater::IsUpdaterChannel())
+        if (::Agentmaster::Updater::KeepsRunningStamp())
         {
             lastRun = g_amRunningStamp.BeginRun(::Agentmaster::Profiles::ResolveProfileDir(), ::Agentmaster::Updater::NowUnixMs());
         }
@@ -1285,8 +1287,8 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
 
     // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): the app closes normally — stop the
     // minute heartbeat and mark the stamp closed, so the next launch judges its 20 quiet minutes from THIS moment. First,
-    // before the persistence work below, so even a throw there leaves the close recorded. A no-op off the updater's
-    // channel (no stamp was begun) and after WM_ENDSESSION already ended it.
+    // before the persistence work below, so even a throw there leaves the close recorded. A no-op where no stamp was begun
+    // (off Updater::KeepsRunningStamp: a dev or plain unpackaged build) and after WM_ENDSESSION already ended it.
     g_amRunningStamp.EndRun(::Agentmaster::Updater::NowUnixMs());
 
     _finalizeSessionPersistence();
@@ -1975,8 +1977,19 @@ void WindowEmperor::_setupSessionPersistence(bool enabled)
 // NEXT launch when this run was last alive: a launch within 20 minutes of it offers no update.
 void WindowEmperor::_setupUpdateAutocheck()
 {
+    // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): keep this run's stamp fresh every
+    // minute — on a thread-pool timer, NOT another WM_TIMER here: this is the one UI thread of every window, and a file
+    // write on a slow or scanned disk would stall all of them. Its point is the run that never closes (a crash, a kill, a
+    // swap's stop): the next launch still finds a "last seen running" at most a minute old. Kept wherever the launch began
+    // the stamp (Updater::KeepsRunningStamp: the updater's channel, and a release package in a layout folder, which is off
+    // the channel below); StartHeartbeat does nothing when no stamp was begun, and logs its own failure to start.
+    if (::Agentmaster::Updater::KeepsRunningStamp())
+    {
+        g_amRunningStamp.StartHeartbeat();
+    }
     // Gated to the published RELEASE install (or forced via AGENTMASTER_UPDATE_STARTUP) exactly like
-    // the startup check — a dev/unpackaged build never starts the timer at all.
+    // the startup check — a dev/unpackaged build, and a release package registered from a layout folder
+    // (a layout swap updates it), never start the timer at all.
     if (!::Agentmaster::Updater::IsUpdaterChannel())
     {
         return;
@@ -1984,12 +1997,6 @@ void WindowEmperor::_setupUpdateAutocheck()
     // WM_TIMER is low priority (delivered only when the queue is otherwise idle), which is exactly
     // right for an hourly, non-urgent check. _window exists by now (_createMessageWindow ran above).
     SetTimer(_window.get(), AM_UPDATE_CHECK_TIMER_ID, AM_UPDATE_CHECK_INTERVAL_MS, nullptr);
-    // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): keep this run's stamp fresh every
-    // minute — on a thread-pool timer, NOT another WM_TIMER here: this is the one UI thread of every window, and a file
-    // write on a slow or scanned disk would stall all of them. Its point is the run that never closes (a crash, a kill, a
-    // swap's stop): the next launch still finds a "last seen running" at most a minute old. Same channel gate as the
-    // hourly check above (the launch began the stamp under it); a failure to start is logged by the keeper itself.
-    g_amRunningStamp.StartHeartbeat();
     // Anchor the [update] trail: every later "check (periodic) …" line pairs against this arm, so a
     // missing hourly line is diagnosable (timer never armed vs a tick that didn't run). Guarded —
     // the timer is ALREADY armed above; a logging hiccup (profile resolve / alloc) must not take
