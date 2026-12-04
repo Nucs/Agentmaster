@@ -103,6 +103,18 @@ namespace winrt::TerminalApp::implementation
         void RequestExitFullscreen();
 
         Windows::Foundation::Size GetLaunchDimensions(uint32_t dpi);
+        // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): the window record's NORMAL rectangle
+        // for this launch — screen pixels at GetLaunchNormalRectDpi(), applied by the window host (AppHost::
+        // _initialResizeAndRepositionWindow) as the window's exact outer rect. Empty (Width 0) whenever the launch must not use it:
+        // a tear-out (content bounds), a size or a position on the command line, WT's own persisted layout carrying a size or a
+        // position (it keeps its precedence), no record or a record without one (an older build wrote it: the window host then
+        // takes the old path, x/y + GetLaunchDimensions), or a saved size under the floor (WindowNormalRect.h's
+        // RestoreSizeUsable: the window then gets the default size). UI thread of the window being created. Never throws (a
+        // failure reads as empty).
+        Windows::Foundation::Rect GetLaunchNormalRect() noexcept;
+        // The DPI of the monitor GetLaunchNormalRect()'s rectangle was captured on (96 when there is none): the window host
+        // rescales the size to the monitor it lands on. Never throws.
+        uint32_t GetLaunchNormalRectDpi() noexcept;
         bool CenterOnLaunch();
         TerminalApp::InitialPosition GetInitialPosition(int64_t defaultInitialX, int64_t defaultInitialY);
         winrt::Windows::UI::Xaml::ElementTheme GetRequestedTheme();

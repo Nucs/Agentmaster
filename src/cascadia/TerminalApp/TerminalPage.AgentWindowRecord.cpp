@@ -210,6 +210,21 @@ namespace winrt::TerminalApp::implementation
             geo.x = static_cast<double>(pos.X.Value());
             geo.y = pos.Y ? static_cast<double>(pos.Y.Value()) : 0.0;
         }
+        // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): the window's NORMAL rectangle, read
+        // by the window host in the same request (AppHost::_GetWindowNormalRect) — what the next launch re-applies as the exact
+        // outer rect, so neither the side panel's column nor the floating tab row can skew it (the size above, taken from the
+        // terminal area, drifted by both at every restart; it is still written for an older build and as the fallback). Not
+        // while FULL SCREEN — the window's rectangle is the monitor's then —, and not when the host could not answer (a late
+        // save in a teardown): the record keeps the rectangle it had (below).
+        if (const auto normal = launchPosRequest.NormalRect(); normal.Width > 0 && normal.Height > 0 && !_isFullscreen)
+        {
+            geo.hasNormalRect = true;
+            geo.normalLeft = static_cast<double>(normal.X);
+            geo.normalTop = static_cast<double>(normal.Y);
+            geo.normalWidth = static_cast<double>(normal.Width);
+            geo.normalHeight = static_cast<double>(normal.Height);
+            geo.normalDpi = static_cast<double>(launchPosRequest.NormalDpi());
+        }
         // Agentmaster: fall back to the last-known geometry for any axis live-capture couldn't
         // read. A close/quit/teardown flush may run when _tabContent has no size (0×0) or the window
         // position request has no subscriber left, which would otherwise persist a geometry-less record
@@ -226,6 +241,17 @@ namespace winrt::TerminalApp::implementation
             geo.hasPosition = true;
             geo.x = _windowRecord.geometry.x;
             geo.y = _windowRecord.geometry.y;
+        }
+        // Agentmaster (PERSISTENCE.md §21): the normal rectangle falls back the same way — full screen, or a host that could not
+        // answer, keeps the last one captured (a window restored full screen keeps the one its record came with).
+        if (!geo.hasNormalRect && _windowRecord.geometry.hasNormalRect)
+        {
+            geo.hasNormalRect = true;
+            geo.normalLeft = _windowRecord.geometry.normalLeft;
+            geo.normalTop = _windowRecord.geometry.normalTop;
+            geo.normalWidth = _windowRecord.geometry.normalWidth;
+            geo.normalHeight = _windowRecord.geometry.normalHeight;
+            geo.normalDpi = _windowRecord.geometry.normalDpi;
         }
         rec.geometry = geo;
         // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): while the transcript's full-screen view holds the window full screen, that

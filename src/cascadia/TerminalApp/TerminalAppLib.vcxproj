@@ -344,6 +344,9 @@
          AppendStateLog (ClaudeSpawn.cpp) and the startup timer (StartupTiming.h): one per log file, closed after 250 ms of quiet. -->
     <ClInclude Include="AgentMaster\LogAppender.h" />
     <ClInclude Include="AgentMaster\SummaryPacing.h" />
+    <!-- Agentmaster (PERSISTENCE.md section 21): the window record's NORMAL rectangle rules (pure, std-only), shared with the
+         window host (AppHost.cpp in WindowsTerminal.exe captures and re-applies the rectangle). -->
+    <ClInclude Include="AgentMaster\WindowNormalRect.h" />
     <!-- Agentmaster (PERSISTENCE.md section 18): several windows at start - the three choices, their settings.json words and the
          startup rule (ReopenWindowsAtStart.h, pure, included by SessionModels.h) and the exe's "Reopen your N previous
          Agentmaster windows?" question with its "Remember my choice" box and settings.json read / write (ReopenWindowsPrompt.h,

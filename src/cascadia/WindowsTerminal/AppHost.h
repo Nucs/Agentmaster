@@ -61,6 +61,23 @@ private:
     void _HandleCommandlineArgs(const winrt::TerminalApp::WindowRequestedArgs& args);
 
     winrt::Microsoft::Terminal::Settings::Model::LaunchPosition _GetWindowLaunchPosition();
+    // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): this window's NORMAL rectangle in
+    // screen pixels — its own rectangle while normal or snapped, the placement's (GetWindowPlacement's rcNormalPosition,
+    // converted from workspace to screen coordinates) while maximized or minimized (WindowNormalRect.h's PickNormalRectSource)
+    // — and the effective DPI of the monitor it lies on. Read by the window record's capture through the launch-position
+    // request. Never throws (a failure is logged).
+    //   rect — receives the rectangle.
+    //   dpi  — receives the monitor's DPI.
+    // Returns true when both were read; false (nothing written) without a window or when a Win32 call failed.
+    bool _GetWindowNormalRect(RECT& rect, UINT& dpi) noexcept;
+    // Agentmaster (PERSISTENCE.md §21): place the window being created at its record's normal rectangle
+    // (TerminalWindow::GetLaunchNormalRect), as its exact outer rect: the size rescaled from the DPI it was saved at to the
+    // monitor it lands on; a title bar that lies on no monitor (one unplugged since) moves the window onto the nearest work
+    // area; "center on launch" centers it. Never for the quake window (its own placement). Never throws (a failure is logged).
+    //   hwnd — the window being created.
+    // Returns true when it placed the window (the caller then skips the old path: x/y + GetLaunchDimensions); false when the
+    // record has no usable normal rectangle or a call failed.
+    bool _ApplySavedNormalRect(HWND hwnd) noexcept;
 
     void _HandleCreateWindow(HWND hwnd, const til::rect& proposedRect);
 

@@ -48,6 +48,11 @@ namespace TerminalApp
     runtimeclass LaunchPositionRequest
     {
         Microsoft.Terminal.Settings.Model.LaunchPosition Position;
+        // Agentmaster (PERSISTENCE.md §21): the window's NORMAL rectangle in screen pixels (its own while normal or snapped, the
+        // placement's while maximized or minimized; Width 0 = the window host could not tell) and the DPI of the monitor it lies
+        // on — filled by the window host next to Position, read by the window record's capture.
+        Windows.Foundation.Rect NormalRect;
+        UInt32 NormalDpi;
     }
 
     [default_interface] runtimeclass TerminalPage : Windows.UI.Xaml.Controls.Page, Windows.UI.Xaml.Data.INotifyPropertyChanged, Microsoft.Terminal.UI.IDirectKeyListener

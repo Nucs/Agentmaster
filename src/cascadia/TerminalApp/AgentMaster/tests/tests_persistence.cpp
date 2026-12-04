@@ -550,6 +550,14 @@ void TestWindowRecord()
     in.geometry.width = 1280;
     in.geometry.height = 800;
     in.geometry.launchMode = L"maximized";
+    // PERSISTENCE.md §21: the window's normal rectangle (screen pixels, its monitor's DPI) — every field non-default, with a
+    // negative left (a monitor left of the primary), so a dropped or swapped field fails the round-trip.
+    in.geometry.hasNormalRect = true;
+    in.geometry.normalLeft = -1700;
+    in.geometry.normalTop = 120;
+    in.geometry.normalWidth = 1163;
+    in.geometry.normalHeight = 990;
+    in.geometry.normalDpi = 144;
 
     // A Claude tab is a REFERENCE — just the session id (its full record lives in sessions.json).
     TabEntry claude;
@@ -610,6 +618,26 @@ void TestWindowRecord()
     CHECK(out.geometry.hasPosition && approx(out.geometry.x, 120) && approx(out.geometry.y, -40), "geometry position (negative y) round-trip");
     CHECK(out.geometry.hasSize && approx(out.geometry.width, 1280) && approx(out.geometry.height, 800), "geometry size round-trip");
     CHECK(out.geometry.launchMode == L"maximized", "geometry launchMode round-trip");
+    CHECK(out.geometry.hasNormalRect && approx(out.geometry.normalLeft, -1700) && approx(out.geometry.normalTop, 120) &&
+              approx(out.geometry.normalWidth, 1163) && approx(out.geometry.normalHeight, 990) && approx(out.geometry.normalDpi, 144),
+          "geometry normal rectangle round-trip (PERSISTENCE.md §21)");
+    {
+        // A record an older build wrote (no normal rectangle) reads as none, and writes none back: it stays what it was.
+        WindowRecord older = in;
+        older.geometry.hasNormalRect = false;
+        const auto olderText = SerializeWindowRecord(older);
+        CHECK(olderText.find(L"hasNormalRect") == std::wstring::npos && olderText.find(L"normalWidth") == std::wstring::npos,
+              "geometry without a normal rectangle writes none of its keys (an older record is unchanged)");
+        CHECK(!DeserializeWindowRecord(olderText).geometry.hasNormalRect, "geometry without a normal rectangle reads as none");
+        // Trusted only whole: a zero size or an impossible DPI reads as none (the restore then takes the older fields), never
+        // as a 0-px window.
+        WindowRecord zero = in;
+        zero.geometry.normalWidth = 0;
+        CHECK(!DeserializeWindowRecord(SerializeWindowRecord(zero)).geometry.hasNormalRect, "a normal rectangle with no width reads as none");
+        WindowRecord badDpi = in;
+        badDpi.geometry.normalDpi = 5000;
+        CHECK(!DeserializeWindowRecord(SerializeWindowRecord(badDpi)).geometry.hasNormalRect, "a normal rectangle with an impossible DPI reads as none");
+    }
 
     CHECK(out.tabs.size() == 3, "tab count + order preserved");
     if (out.tabs.size() == 3)

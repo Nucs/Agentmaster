@@ -84,6 +84,11 @@ namespace TerminalApp
         void RequestExitFullscreen();
 
         Windows.Foundation.Size GetLaunchDimensions(UInt32 dpi);
+        // Agentmaster (PERSISTENCE.md §21): the window record's NORMAL rectangle for this launch, in screen pixels (Width 0 =
+        // none: no record or none in it, a size or position on the command line, WT's own persisted layout, a tear-out, or a
+        // saved size under the floor), and the DPI it was captured at. The window host applies it as the exact outer rect.
+        Windows.Foundation.Rect GetLaunchNormalRect();
+        UInt32 GetLaunchNormalRectDpi();
         Boolean CenterOnLaunch { get; };
 
         InitialPosition GetInitialPosition(Int64 defaultInitialX, Int64 defaultInitialY);

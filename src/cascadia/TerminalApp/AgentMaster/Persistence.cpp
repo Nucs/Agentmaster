@@ -1663,6 +1663,17 @@ namespace Agentmaster
         o.Set(L"width", json::Value::MkNum(g.width));
         o.Set(L"height", json::Value::MkNum(g.height));
         o.Set(L"launchMode", json::Value::MkStr(g.launchMode));
+        // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle — written only when captured, so a record without one
+        // reads exactly as an older build wrote it; an older build keeps these members as its residue (PERSISTENCE.md §17).
+        if (g.hasNormalRect)
+        {
+            o.Set(L"hasNormalRect", json::Value::MkBool(true));
+            o.Set(L"normalLeft", json::Value::MkNum(g.normalLeft));
+            o.Set(L"normalTop", json::Value::MkNum(g.normalTop));
+            o.Set(L"normalWidth", json::Value::MkNum(g.normalWidth));
+            o.Set(L"normalHeight", json::Value::MkNum(g.normalHeight));
+            o.Set(L"normalDpi", json::Value::MkNum(g.normalDpi));
+        }
         return o;
     }
 
@@ -1676,6 +1687,18 @@ namespace Agentmaster
         g.width = v.NumAt(L"width", 0);
         g.height = v.NumAt(L"height", 0);
         g.launchMode = v.StrAt(L"launchMode");
+        // Agentmaster (PERSISTENCE.md §21): the normal rectangle, trusted only whole — a flag without a positive size, or a DPI
+        // that is not a real one, reads as "none" (the restore then takes the older fields), never as a 0-px window.
+        g.hasNormalRect = v.BoolAt(L"hasNormalRect", false);
+        g.normalLeft = v.NumAt(L"normalLeft", 0);
+        g.normalTop = v.NumAt(L"normalTop", 0);
+        g.normalWidth = v.NumAt(L"normalWidth", 0);
+        g.normalHeight = v.NumAt(L"normalHeight", 0);
+        g.normalDpi = v.NumAt(L"normalDpi", 96);
+        if (!(g.normalWidth > 0 && g.normalHeight > 0 && g.normalDpi >= 48 && g.normalDpi <= 1536))
+        {
+            g.hasNormalRect = false;
+        }
         return g;
     }
 

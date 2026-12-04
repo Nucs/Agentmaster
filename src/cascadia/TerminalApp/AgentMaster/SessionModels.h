@@ -4372,6 +4372,19 @@ namespace Agentmaster
         double width{ 0 };
         double height{ 0 };
         std::wstring launchMode;
+        // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): the window's NORMAL rectangle —
+        // its own while normal or snapped, the placement's (what Windows gives back) while maximized or minimized — in SCREEN
+        // pixels, with the DPI of the monitor it was on, captured by the window host (AppHost) and re-applied by it at launch as
+        // the window's exact outer rect (WindowNormalRect.h has the rules). x/y/width/height above are still written as before
+        // (an older build reads them) and are the fallback when this is absent: a record an older build wrote, or a capture the
+        // window host could not answer. ⚠ Not the terminal area: a size taken from inside the window drifted by the side panel
+        // and the floating tab row at every restart (the reason this exists).
+        bool hasNormalRect{ false };
+        double normalLeft{ 0 }; // screen pixels
+        double normalTop{ 0 }; // screen pixels
+        double normalWidth{ 0 }; // pixels at normalDpi
+        double normalHeight{ 0 }; // pixels at normalDpi
+        double normalDpi{ 96 }; // the DPI of the monitor the rectangle was on when captured (the restore rescales the size to the monitor it lands on)
     };
 
     enum class TabKind

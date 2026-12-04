@@ -12,6 +12,7 @@
 #include "WindowEmperor.h"
 #include "../types/inc/utils.hpp"
 #include "../TerminalApp/AgentMaster/StartupTiming.h" // Agentmaster: Startup::Note, the EXE-safe hooks.log writer (the loop-fed pointer watch's catches)
+#include "../TerminalApp/AgentMaster/WindowNormalRect.h" // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle — its source, the workspace conversion, the DPI scaling, the reachable title bar
 
 using namespace winrt::Windows::UI;
 using namespace winrt::Windows::UI::Composition;
@@ -582,6 +583,161 @@ void AppHost::_HandleRequestLaunchPosition(const winrt::Windows::Foundation::IIn
                                            winrt::TerminalApp::LaunchPositionRequest args)
 {
     args.Position(_GetWindowLaunchPosition());
+    // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle with its monitor's DPI, for the window record (the record
+    // re-applies it at the next launch as the exact outer rect). Left empty when unreadable: the record keeps its last one.
+    RECT normal{};
+    UINT dpi = USER_DEFAULT_SCREEN_DPI;
+    if (_GetWindowNormalRect(normal, dpi))
+    {
+        args.NormalRect(winrt::Windows::Foundation::Rect{ static_cast<float>(normal.left),
+                                                          static_cast<float>(normal.top),
+                                                          static_cast<float>(normal.right - normal.left),
+                                                          static_cast<float>(normal.bottom - normal.top) });
+        args.NormalDpi(dpi);
+    }
+}
+
+// See AppHost.h.
+bool AppHost::_GetWindowNormalRect(RECT& rect, UINT& dpi) noexcept
+{
+    try
+    {
+        // A save can run late in a teardown, after the window is gone (the same guard _GetWindowLaunchPosition has).
+        if (!_window)
+        {
+            return false;
+        }
+        const auto hwnd = _window->GetHandle();
+        if (!hwnd)
+        {
+            return false;
+        }
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        if (!::GetWindowPlacement(hwnd, &placement))
+        {
+            LOG_LAST_ERROR();
+            return false;
+        }
+        const auto toScreenRect = [](const RECT& r) {
+            return ::Agentmaster::ScreenRect{ r.left, r.top, r.right, r.bottom };
+        };
+        const bool maximized = ::IsZoomed(hwnd) || placement.showCmd == SW_SHOWMAXIMIZED;
+        const bool minimized = ::IsIconic(hwnd) || placement.showCmd == SW_SHOWMINIMIZED;
+        ::Agentmaster::ScreenRect normal{};
+        if (::Agentmaster::PickNormalRectSource(maximized, minimized) == ::Agentmaster::NormalRectSource::Placement)
+        {
+            // Maximized or minimized: the window's own rectangle is the maximized one or the minimized parking spot, so the
+            // placement's normal rectangle is the one that comes back — in WORKSPACE coordinates, moved to screen coordinates
+            // by the work area's offset inside the window's monitor (0 with a bottom taskbar).
+            MONITORINFO monitorInfo{};
+            monitorInfo.cbSize = sizeof(monitorInfo);
+            if (!::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitorInfo))
+            {
+                LOG_LAST_ERROR();
+                return false;
+            }
+            normal = ::Agentmaster::WorkspaceToScreen(toScreenRect(placement.rcNormalPosition), toScreenRect(monitorInfo.rcWork), toScreenRect(monitorInfo.rcMonitor));
+        }
+        else
+        {
+            // Normal or snapped: what the user sees is what comes back.
+            normal = toScreenRect(_window->GetWindowRect());
+        }
+        if (normal.Empty())
+        {
+            return false;
+        }
+        const RECT normalRect{ normal.left, normal.top, normal.right, normal.bottom };
+        UINT dpiX = USER_DEFAULT_SCREEN_DPI;
+        UINT dpiY = USER_DEFAULT_SCREEN_DPI;
+        if (FAILED(::GetDpiForMonitor(::MonitorFromRect(&normalRect, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
+        {
+            dpiX = USER_DEFAULT_SCREEN_DPI; // the record then reads the size as 96-DPI pixels: right on every 100 % monitor
+        }
+        rect = normalRect;
+        dpi = dpiX;
+        return true;
+    }
+    catch (...)
+    {
+        // Rule #18. The record keeps the normal rectangle it had; the next save asks again.
+        LOG_CAUGHT_EXCEPTION();
+        return false;
+    }
+}
+
+// See AppHost.h.
+bool AppHost::_ApplySavedNormalRect(const HWND hwnd) noexcept
+{
+    try
+    {
+        if (_windowLogic.IsQuakeWindow())
+        {
+            return false; // the quake window docks to its monitor's top half: its own placement below
+        }
+        const auto saved = _windowLogic.GetLaunchNormalRect();
+        if (!(saved.Width > 0 && saved.Height > 0))
+        {
+            return false; // none to apply (see TerminalWindow::GetLaunchNormalRect for every reason)
+        }
+        ::Agentmaster::ScreenRect rect{ static_cast<int32_t>(lroundf(saved.X)),
+                                        static_cast<int32_t>(lroundf(saved.Y)),
+                                        static_cast<int32_t>(lroundf(saved.X + saved.Width)),
+                                        static_cast<int32_t>(lroundf(saved.Y + saved.Height)) };
+        // Where it lands: the monitor under the middle of its title bar. None (a monitor unplugged or rearranged since): the
+        // nearest monitor, and the window moves onto its work area — never a window whose title bar no one can reach.
+        const auto probe = ::Agentmaster::TitleBarProbePoint(rect);
+        auto monitor = ::MonitorFromPoint(POINT{ probe.x, probe.y }, MONITOR_DEFAULTTONULL);
+        const bool reachable = monitor != nullptr;
+        if (!reachable)
+        {
+            const RECT savedRect{ rect.left, rect.top, rect.right, rect.bottom };
+            monitor = ::MonitorFromRect(&savedRect, MONITOR_DEFAULTTONEAREST);
+        }
+        MONITORINFO monitorInfo{};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        if (!::GetMonitorInfoW(monitor, &monitorInfo))
+        {
+            LOG_LAST_ERROR();
+            return false;
+        }
+        UINT dpiX = USER_DEFAULT_SCREEN_DPI;
+        UINT dpiY = USER_DEFAULT_SCREEN_DPI;
+        if (FAILED(::GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
+        {
+            dpiX = USER_DEFAULT_SCREEN_DPI;
+        }
+        const auto savedDpi = _windowLogic.GetLaunchNormalRectDpi();
+        // The size was saved in its monitor's pixels: on a monitor of another DPI the same window is that many more or fewer.
+        rect = ::Agentmaster::ScaleRectSizeForDpi(rect, savedDpi, dpiX);
+        const ::Agentmaster::ScreenRect work{ monitorInfo.rcWork.left, monitorInfo.rcWork.top, monitorInfo.rcWork.right, monitorInfo.rcWork.bottom };
+        if (!reachable)
+        {
+            rect = ::Agentmaster::MoveRectIntoWorkArea(rect, work);
+        }
+        if (_windowLogic.CenterOnLaunch())
+        {
+            rect = ::Agentmaster::CenterRectIn(rect, work); // the setting centers a restored window too, as it always did
+        }
+        if (!::SetWindowPos(hwnd, nullptr, rect.left, rect.top, rect.Width(), rect.Height(), SWP_NOACTIVATE | SWP_NOZORDER))
+        {
+            LOG_LAST_ERROR();
+            return false; // the old path places it instead
+        }
+        // The DPI where the window launches may differ from the one it was created at (the old path's own refresh).
+        _window->RefreshCurrentDPI();
+        ::Agentmaster::Startup::Note(L"[window-restore] the saved normal rect " + std::to_wstring(rect.left) + L"," + std::to_wstring(rect.top) + L" " +
+                                     std::to_wstring(rect.Width()) + L"x" + std::to_wstring(rect.Height()) + L" at " + std::to_wstring(dpiX) +
+                                     L" dpi (saved at " + std::to_wstring(savedDpi) + L" dpi)" + (reachable ? L"" : L", moved onto the nearest work area"));
+        return true;
+    }
+    catch (...)
+    {
+        // Rule #18. The old path (x/y + GetLaunchDimensions) places the window instead.
+        LOG_CAUGHT_EXCEPTION();
+        return false;
+    }
 }
 
 LaunchPosition AppHost::_GetWindowLaunchPosition()
@@ -649,6 +805,17 @@ void AppHost::_HandleCreateWindow(const HWND /* hwnd */, const til::rect& propos
 void AppHost::_initialResizeAndRepositionWindow(const HWND hwnd, til::rect proposedRect, LaunchMode& launchMode)
 {
     launchMode = _windowLogic.GetLaunchMode();
+
+    // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): a window record that carries the
+    // window's normal rectangle places the window at exactly that outer rect — the old path below rebuilt the window from the
+    // terminal area's size plus a fixed 40-px title bar, which lost the side panel's width and gained the auto-hidden row's 40 px
+    // at every restart. The launch mode (maximized, full screen, focus) is applied later on top of it, so a maximized window's
+    // restore-down size is its real one. No usable rectangle (an older record, the command line, a tear-out, the floor, the
+    // quake window): the old path, unchanged.
+    if (_ApplySavedNormalRect(hwnd))
+    {
+        return;
+    }
 
     // Acquire the actual initial position
     auto initialPos = _windowLogic.GetInitialPosition(proposedRect.left, proposedRect.top);

@@ -169,6 +169,10 @@ namespace winrt::TerminalApp::implementation
         LaunchPositionRequest() = default;
 
         til::property<winrt::Microsoft::Terminal::Settings::Model::LaunchPosition> Position;
+        // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle in screen pixels — empty (Width 0) until the window host
+        // fills it, which the record's capture reads as "unknown" — and the DPI of its monitor (96 until filled).
+        til::property<winrt::Windows::Foundation::Rect> NormalRect;
+        til::property<uint32_t> NormalDpi{ 96u };
     };
 
     struct WinGetSearchParams

@@ -304,7 +304,8 @@ re-homes into the current window; full per-window restore (the `WindowRecord` ta
 - **Autosave cost.** `GetWindowLayout` walks the tab tree on the UI thread — debounce and
   only on structural change, never per keystroke.
 - **Restore avalanche.** Many saved windows all reopen — see pruning Option 3 (§9).
-- **Monitor changes.** Restored geometry may be off-screen; rely on WT's existing clamping.
+- **Monitor changes.** Restored geometry may be off-screen; rely on WT's existing clamping. A record's normal rectangle
+  (§21) whose title bar lies on no monitor moves onto the nearest work area, and its size follows the monitor's DPI.
 - **A full screen that is not the window's.** While the transcript's ⛶ view holds a window in Windows Terminal's full
   screen (TRANSCRIPT_OVERLAY.md §3n), `_CaptureWindowRecord` saves the geometry captured just before (its mode, size and
   place), so an autosave, a quit or a crash mid-read never brings the window back full screen or at the monitor's size. A
@@ -1381,3 +1382,46 @@ every window shares, and every window ignored input for ~70 s.
 - **What it changes for the user:** the strip fills in over the restore's seconds instead of appearing at once; a session
   whose tab is not made yet shows as closed meanwhile (resuming it from the side panel makes its tab, and its slice then
   finds it bound and skips it).
+
+## 21. The window's normal rectangle: a window comes back at the size it had (2026-12-04, NOT BUILT)
+
+Found at production's 12-04 swap, measured in its 12 version-change backups (Nov 6 – Dec 4) and today's records; the owner's
+pick of four ways: "Save the window's normal rect" (over "Save what the restore adds back", "Only a size floor", "Leave it").
+
+- **The drift.** A record saved `_tabContent`'s size — the terminal area alone — and the restore
+  (`TerminalWindow::GetLaunchDimensions`) made it the window's content and added a fixed 40-px title bar. The terminal area
+  leaves out the side panel's column (192–259 px) and its 3-px splitter, and with the auto-hiding tab row (which floats over
+  the content) it includes the 40 px the row would take. So a window that was not maximized came back narrower by the side
+  panel and, once the row auto-hid, 40 px taller — at EVERY restart. Window `{c00b39cc` in production's backups: 1163 → 904
+  → 702 → 519 → 153 px wide (its height 739 throughout, the row docked), widened by hand to 790, then 400 × 819 → 205 × 859 →
+  10 × 899 with the row auto-hidden; at 10 px its focused tab could not start (a terminal starts on its first non-zero
+  layout). Maximized windows hid it: their size is re-taken from the maximized content each run.
+- **The record keeps the window's NORMAL rectangle** (`WindowGeometry::hasNormalRect`, `normalLeft` / `normalTop` /
+  `normalWidth` / `normalHeight` in screen pixels, `normalDpi`): the window's own rectangle while it is normal or snapped,
+  the placement's (`GetWindowPlacement`'s `rcNormalPosition`, moved from workspace to screen coordinates by the work area's
+  offset inside its monitor) while maximized or minimized. The window host reads it (`AppHost::_GetWindowNormalRect`, filled
+  into the launch-position request beside the position: `LaunchPositionRequest.NormalRect` / `NormalDpi`), and
+  `_CaptureWindowRecord` keeps it — except while FULL SCREEN (the window's rectangle is the monitor's) or when the host cannot
+  answer (a late save in a teardown): the record keeps the one it had. The older `x` / `y` / `width` / `height` are still
+  written as before, for an older build and as the fallback.
+- **The restore applies it as the exact outer rect** (`AppHost::_ApplySavedNormalRect`, first thing in
+  `_initialResizeAndRepositionWindow`; the record's rectangle through `TerminalWindow::GetLaunchNormalRect` /
+  `GetLaunchNormalRectDpi`): the size rescaled from the DPI it was saved at to the monitor it lands on, the position kept; a
+  title bar whose middle lies on no monitor (one unplugged since) moves the window onto the nearest work area; "center on
+  launch" centers it. The launch mode (maximized, full screen, focus) is applied on top, so a maximized window's
+  restore-down size is its real one. One `[window-restore]` line in hooks.log per window placed so.
+- **When it is not used** — the old path then places the window, unchanged: a tear-out (content bounds), a size or position
+  on the command line, WT's own persisted layout with a size or position, the quake window, a record without one (an older
+  build wrote it), or a size under the floor.
+- **The floor** (`kRestoreMinWidthDip` × `kRestoreMinHeightDip`, 400 × 300 DIPs): a saved size below it — the normal
+  rectangle's, or the old fields' in `GetLaunchDimensions` — is not restored; the window gets the default size. The 10-px
+  record comes back usable.
+- **The first restart after the build:** a record an older build wrote has no normal rectangle, so it restores by the old
+  path once more (195 px narrower, 40 px taller), and the first save of the new build writes the rectangle: exact from then
+  on.
+- **The rules are pure** (`AgentMaster/WindowNormalRect.h`, harness-tested by `TestWindowNormalRect`: the source, workspace →
+  screen, the DPI scaling, the floor, the reachable title bar, the move and the centering, the old drift against the exact
+  round trip); the record's round trip is in `TestWindowRecord` (written only when captured, trusted only whole).
+- **Check after the build:** un-maximize a window, resize it, restart twice: the same rectangle each time (and the
+  `[window-restore]` line); a maximized window restores down to its last normal size; a window whose record is under the
+  floor opens at the default size.

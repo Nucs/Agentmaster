@@ -16,6 +16,7 @@
 #include "../TerminalSettingsAppAdapterLib/TerminalSettings.h"
 
 #include "AgentMaster/Persistence.h" // Agentmaster (M10): LoadWindowRecords + WindowGeometry (geometry restore)
+#include "AgentMaster/WindowNormalRect.h" // Agentmaster (PERSISTENCE.md §21): the normal rectangle's floor (RestoreSizeUsable*)
 
 using namespace winrt::Windows::ApplicationModel;
 using namespace winrt::Windows::ApplicationModel::DataTransfer;
@@ -737,8 +738,14 @@ namespace winrt::TerminalApp::implementation
         {
             if (const auto g = _AgentmasterRestoreGeometry(); g && g->hasSize)
             {
-                proposedSize.Width = static_cast<float>(g->width) * scale;
-                proposedSize.Height = static_cast<float>(g->height) * scale;
+                // Agentmaster (PERSISTENCE.md §21): a saved size under the floor (400 x 300 DIPs — the old drift shrank one
+                // window to 10 px, where its terminal could not start) is not restored: the window gets the default size below
+                // instead. The launch mode still applies either way (it decides the title bar's 40 px).
+                if (::Agentmaster::RestoreSizeUsableDip(g->width, g->height))
+                {
+                    proposedSize.Width = static_cast<float>(g->width) * scale;
+                    proposedSize.Height = static_cast<float>(g->height) * scale;
+                }
                 if (!g->launchMode.empty())
                 {
                     focusMode = (g->launchMode == L"focus" || g->launchMode == L"maximizedFocus");
@@ -804,6 +811,64 @@ namespace winrt::TerminalApp::implementation
         }
 
         return proposedSize;
+    }
+
+    // See TerminalWindow.h. The precedence mirrors GetLaunchDimensions / GetInitialPosition: a tear-out's content bounds, the
+    // command line's --size / --pos and WT's own persisted layout all outrank the record, so with any of them the record's
+    // rectangle is not offered (each would otherwise be overridden by an exact outer rect).
+    winrt::Windows::Foundation::Rect TerminalWindow::GetLaunchNormalRect() noexcept
+    {
+        try
+        {
+            if (_contentBounds)
+            {
+                return {}; // a torn-out tab's new window: placed where the drag dropped it
+            }
+            if (_appArgs && (_appArgs->ParsedArgs().GetSize().has_value() || _appArgs->ParsedArgs().GetPosition().has_value()))
+            {
+                return {}; // the command line asked for a size or a place
+            }
+            if (const auto layout = LoadPersistedLayout(); layout && (layout.InitialSize() || layout.InitialPosition()))
+            {
+                return {}; // WT's own persisted layout (off in our DefaultProfile mode) keeps its precedence
+            }
+            const auto g = _AgentmasterRestoreGeometry();
+            if (!g || !g->hasNormalRect)
+            {
+                return {}; // no record, or one an older build wrote: the old path (x/y + GetLaunchDimensions) restores it
+            }
+            if (!::Agentmaster::RestoreSizeUsable(g->normalWidth, g->normalHeight, static_cast<uint32_t>(g->normalDpi)))
+            {
+                return {}; // under the floor: the old path, whose own floor gives the default size
+            }
+            return winrt::Windows::Foundation::Rect{ static_cast<float>(g->normalLeft),
+                                                     static_cast<float>(g->normalTop),
+                                                     static_cast<float>(g->normalWidth),
+                                                     static_cast<float>(g->normalHeight) };
+        }
+        catch (...)
+        {
+            // The window then opens by the old path; nothing is lost but the exact rect (Rule #18: logged).
+            LOG_CAUGHT_EXCEPTION();
+            return {};
+        }
+    }
+
+    // See TerminalWindow.h.
+    uint32_t TerminalWindow::GetLaunchNormalRectDpi() noexcept
+    {
+        try
+        {
+            if (const auto g = _AgentmasterRestoreGeometry(); g && g->hasNormalRect)
+            {
+                return static_cast<uint32_t>(g->normalDpi);
+            }
+        }
+        catch (...)
+        {
+            LOG_CAUGHT_EXCEPTION(); // Rule #18; the default DPI then answers
+        }
+        return ::Agentmaster::kDefaultScreenDpi;
     }
 
     // Method Description:
