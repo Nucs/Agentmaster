@@ -3309,6 +3309,9 @@ namespace winrt::TerminalApp::implementation
         // init is spent); a structural no-op for every other tab, incl. restored and deactivated ones
         // and plain shells.
         _WakeDeactivatedTab(tab);
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a tab shown for the first time gets the badge its bind parked
+        // (_deferredOverlays) - BEFORE the summary refresh and the overlay-focus sync below, which then include it.
+        _AttachDeferredOverlay(tab);
         // Agentmaster (TAB_OVERLAY.md summary panel): a "here-and-now lens" should be current the
         // instant you look at it — kick a cheap, mtime-gated content re-read of the now-focused
         // tab's summary panel so it isn't up to ~5 s stale (its own timer-backstop cadence).

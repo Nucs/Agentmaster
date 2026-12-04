@@ -2112,6 +2112,7 @@ namespace winrt::TerminalApp::implementation
         }
         _claudeTabs.erase(sessionId);
         _claudeOverlays.erase(sessionId); // drop the per-tab overlay (detaches its registry observer)
+        _deferredOverlays.erase(sessionId); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         _StripSessionFromSavedWindows(sessionId);
         _RenderSessionsTable(); // refresh the Sessions page if it happens to be open (guarded no-op otherwise)
         ::Agentmaster::AppendStateLog(L"hooks.log", L"[remove-record] " + sessionId + L"\n");
@@ -2290,6 +2291,7 @@ namespace winrt::TerminalApp::implementation
         }
         _claudeTabs.erase(sessionId);
         _claudeOverlays.erase(sessionId); // drop the per-tab overlay (detaches its registry observer)
+        _deferredOverlays.erase(sessionId); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         // Nav audit BEGIN (the user closed this tab) beside the [archive] mechanism line. Close always
         // archives — the record stays resumable from Sessions; nothing on disk is deleted. Logged BEFORE
         // tab.Close() tears down the ConPTY (claude.exe exits), so a close-begin with no close-done flags a
@@ -2352,6 +2354,7 @@ namespace winrt::TerminalApp::implementation
         }
         _claudeTabs.clear();
         _claudeOverlays.clear(); // releases the overlays' com_ptrs (detaches their registry observers)
+        _deferredOverlays.clear(); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         ::Agentmaster::PersistFleetNow(); // SESSIONS_STORE.md §4.4: critical — the changed records committed now, never the whole fleet
     }
 
@@ -5181,6 +5184,7 @@ namespace winrt::TerminalApp::implementation
             });
         }
         _claudeOverlays.erase(id); // releases the overlay com_ptr -> detaches its registry observer
+        _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         _claudeTabs.erase(id); // drop the per-window binding; the injector + live flag stay untouched
         _agentNotifyLastState.erase(id); // System notifications: drop the toast track with the binding (the destination window re-tracks; a stale prev==Running here could phantom-fire if the tab later moved back)
         _agentNotifyRunningSinceMs.erase(id);
@@ -5268,6 +5272,7 @@ namespace winrt::TerminalApp::implementation
             }
         }
         _claudeOverlays.erase(id); // releases the overlay com_ptr -> detaches its registry observer
+        _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         _claudeTabs.erase(id); // drop the per-window binding; the injector + live flag stay untouched
         _agentNotifyLastState.erase(id); // System notifications: drop the toast track with the binding (the move-out twin above)
         _agentNotifyRunningSinceMs.erase(id);

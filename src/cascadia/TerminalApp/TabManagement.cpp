@@ -1291,6 +1291,7 @@ namespace winrt::TerminalApp::implementation
                 _sessionRegistry->SetPromptSubmitter(id, nullptr); // PENDING_INPUT.md §9 — same lifetime as the injector
                 _claudeTabs.erase(id);
                 _claudeOverlays.erase(id);
+                _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[pane-close] archived " + id + (leftWaiting ? L" (waiting for you -> idle)" : L"") + L"\n");
             }
             if (!closing.empty())

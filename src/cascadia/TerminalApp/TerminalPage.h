@@ -906,6 +906,13 @@ namespace winrt::TerminalApp::implementation
         // (the page builds + owns it); erased alongside _claudeTabs on archive/close/liveness so the
         // overlay's registry observer detaches. Type completed in AgentTabOverlay.h (TerminalPage.cpp).
         std::unordered_map<std::wstring, winrt::com_ptr<implementation::AgentTabOverlay>> _claudeOverlays;
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): the badges NOT made yet - session id -> the tab that gets it at its
+        // first showing. A badge is only ever seen on the tab on screen, yet every linked tab used to build one at its bind
+        // (1,195 on the 1,193-tab window, ~77 tipped elements each with its rows and summary panel). _AttachClaudeOverlay now
+        // parks a tab that is not shown and has no badge yet here; _ApplyAgentTabSelection makes the badge when the tab is
+        // shown (_AttachDeferredOverlay). Every _claudeOverlays erase / clear drops the entry too. The tab is held weakly, and
+        // only as a record: the showing tab's own session decides what is attached.
+        std::unordered_map<std::wstring, winrt::weak_ref<winrt::TerminalApp::Tab>> _deferredOverlays;
         // --- Agentmaster SIDE PANEL state (TerminalPage.AgentSidePanel.cpp; built by _InitAgentSidePanel) ---
         // UI elements. All UI-thread-only; null until _InitAgentSidePanel builds them (every method
         // early-outs on !_sidePanelBuilt so a pre-init call is a safe no-op).
@@ -2435,6 +2442,10 @@ namespace winrt::TerminalApp::implementation
         void _EndRestoreWake(std::wstring_view why) noexcept;
         void _LeaveRestoreWake(std::wstring_view why) noexcept;
         void _AttachClaudeOverlay(const TerminalApp::Tab& tab, const std::wstring& sessionId); // Agentmaster: build + install the per-tab link badge (gated on AppSettings.showTabOverlay)
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): makes the badge that the newly shown `tab`'s session was waiting
+        // for (_deferredOverlays), now that the tab is on screen. Called by _ApplyAgentTabSelection for every selection; one
+        // empty-map check when nothing waits, else one _ClaudeSessionForTab scan. UI thread. Never throws (logged, Rule #18).
+        void _AttachDeferredOverlay(const TerminalApp::Tab& tab) noexcept;
         int _JumpToPromptInSession(const std::wstring& sessionId, const std::vector<std::wstring>& msgs, int index); // Agentmaster (SUMMARY_JUMP.md): center the session tab's view on the i-th prompt; returns the row or -1
         std::vector<int> _JumpEligibilityInSession(const std::wstring& sessionId, const std::vector<std::wstring>& msgs); // Agentmaster (SUMMARY_JUMP.md): a row per prompt (-1 == not on screen) for icon dimming
         winrt::Microsoft::Terminal::Control::TermControl _ControlForSession(const std::wstring& sessionId); // Agentmaster (SUMMARY_JUMP.md): the live control hosting a session's tab, or null

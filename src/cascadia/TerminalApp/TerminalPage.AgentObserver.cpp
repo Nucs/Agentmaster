@@ -6727,6 +6727,16 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge is only ever seen on the tab on screen, so a tab that is not
+        // shown (another tab is selected, or the Agent Manager page covers the window) and has no badge yet gets none now: it
+        // waits in _deferredOverlays until _ApplyAgentTabSelection shows it (_AttachDeferredOverlay). A tab that already has
+        // its badge - it was shown before - gets the replacement at once, as always.
+        if (!_claudeOverlays.contains(sessionId) && (_managerPageVisible || _GetFocusedTab() != tab))
+        {
+            _deferredOverlays.insert_or_assign(sessionId, winrt::make_weak(tab));
+            return;
+        }
+        _deferredOverlays.erase(sessionId);
         TerminalApp::TerminalPaneContent termContent{ nullptr };
         if (const auto rootPane = tabImpl->GetRootPane())
         {
@@ -6939,6 +6949,32 @@ namespace winrt::TerminalApp::implementation
                 overlay->SetTabFocused(_ClaudeSessionForTab(focused) == sessionId);
             }
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[overlay] " + sessionId + L" attached\n");
+        }
+    }
+
+    // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): see TerminalPage.h. The session that decides is the one the shown tab
+    // hosts NOW (a /clear or /resume re-home may have moved the session since its attach was parked), so the parked tab is
+    // never trusted; its entry is only the "no badge made yet" record. _AttachClaudeOverlay re-checks the settings and that
+    // the tab is on screen, and makes the badge exactly as an immediate attach would (seeded from the current settings).
+    void TerminalPage::_AttachDeferredOverlay(const TerminalApp::Tab& tab) noexcept
+    {
+        if (!tab || _deferredOverlays.empty())
+        {
+            return;
+        }
+        try
+        {
+            const auto sid = _ClaudeSessionForTab(tab);
+            if (sid.empty() || !_deferredOverlays.contains(sid))
+            {
+                return;
+            }
+            _deferredOverlays.erase(sid);
+            _AttachClaudeOverlay(tab, sid);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"TerminalPage::_AttachDeferredOverlay");
         }
     }
 
@@ -9819,6 +9855,7 @@ namespace winrt::TerminalApp::implementation
                 ::Agentmaster::LogNav(L"tab-swap " + ::Agentmaster::ShortId(superseded) + L" -> " + ::Agentmaster::ShortId(id) + L" (same tab; claude switched conversation \x2014 /clear or /resume)");
                 _claudeTabs.erase(superseded);
                 _claudeOverlays.erase(superseded);
+                _deferredOverlays.erase(superseded); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
                 reHomedFromOtherId = true; // the tab's pinned text is `superseded`'s title — don't bleed it onto `id`
                 break; // one tab hosts one session
             }
@@ -10206,6 +10243,7 @@ namespace winrt::TerminalApp::implementation
             _sessionRegistry->SetEnterPresser(id, nullptr); // DELIVERY_PLAN.md R8 — same lifetime as the submitter
             _claudeTabs.erase(id);
             _claudeOverlays.erase(id); // drop the per-tab overlay (detaches its registry observer)
+            _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
             _pendingClearStreak.erase(id); // PENDING_INPUT.md: drop the debounce counter with the tab
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[liveness] dead -> archived " + id + L"\n");
         }
