@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cwctype>
 #include <new>
+#include <shared_mutex>
 #include <system_error>
 #include <utility>
 
@@ -81,13 +82,90 @@ namespace
         }
     }
 
+    // Agentmaster (PRESSURE_POINTS.md §6; PERSISTENCE.md §16's rule): the extended-length form of an absolute path at or
+    // past MAX_PATH, so a deep working folder's project folder lists and probes like any other — the folder walk this index
+    // stands in for (ResolveClaudeTranscriptPathIn) probes such paths in this form, and the index must find what it finds.
+    //   path    — an absolute path; forward slashes become backslashes in the extended form (it does no normalization).
+    //   returns — the \\?\ (or \\?\UNC\) form when the path is that long, else `path` unchanged (a relative path has no such form).
+    //   throws  — std::bad_alloc only.
+    std::wstring ExtendedIfLong(const std::wstring& path)
+    {
+        if (path.size() < MAX_PATH - 1 || path.rfind(L"\\\\?\\", 0) == 0)
+        {
+            return path;
+        }
+        std::wstring p = path;
+        std::replace(p.begin(), p.end(), L'/', L'\\');
+        if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\')
+        {
+            return L"\\\\?\\" + p; // a drive path
+        }
+        if (p.rfind(L"\\\\", 0) == 0)
+        {
+            return L"\\\\?\\UNC\\" + p.substr(2); // \\server\share\... -> \\?\UNC\server\share\...
+        }
+        return path;
+    }
+
+    // Agentmaster (PRESSURE_POINTS.md §6): do two spellings name the same folder? Case-insensitive, '/' equal to '\', a
+    // trailing separator on either side ignored — the projects folder a reader would walk against the watched root.
+    // Allocation-free: every transcript lookup in the process asks it. Never throws.
+    bool SameFolder(std::wstring_view a, std::wstring_view b) noexcept
+    {
+        const auto trim = [](std::wstring_view s) noexcept {
+            while (!s.empty() && (s.back() == L'\\' || s.back() == L'/'))
+            {
+                s.remove_suffix(1);
+            }
+            return s;
+        };
+        a = trim(a);
+        b = trim(b);
+        if (a.size() != b.size())
+        {
+            return false;
+        }
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            wchar_t x = a[i] == L'/' ? L'\\' : a[i];
+            wchar_t y = b[i] == L'/' ? L'\\' : b[i];
+            if (x != y && std::towlower(x) != std::towlower(y))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Agentmaster (PRESSURE_POINTS.md §6 — the audit's confirmation): what one probe says about a transcript path.
+    enum class FileProbe : uint8_t
+    {
+        File, // a file is there
+        Missing, // nothing is there: the path or a folder on it does not exist
+        Unknown, // the probe failed for another reason (access, a sharing violation, the volume): decide nothing from it
+    };
+
+    // Probe one transcript path now, in the extended form when it is long. Never throws (beyond std::bad_alloc).
+    FileProbe ProbeTranscriptFile(const std::wstring& path)
+    {
+        const DWORD attr = ::GetFileAttributesW(ExtendedIfLong(path).c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES)
+        {
+            return (attr & FILE_ATTRIBUTE_DIRECTORY) == 0 ? FileProbe::File : FileProbe::Missing; // a folder named *.jsonl is no transcript
+        }
+        const DWORD err = ::GetLastError();
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ? FileProbe::Missing : FileProbe::Unknown;
+    }
+
     // Collect the "<id>.jsonl" FILES directly inside `folder` (never recursing: a transcript is a direct
     // child of its project folder, and subagent transcripts live one level deeper, in <id>\subagents).
     // Appends file names to `out`. A missing folder is simply empty. Never throws (beyond std::bad_alloc).
     void ListJsonlFiles(const std::wstring& folder, std::vector<std::wstring>& out)
     {
         WIN32_FIND_DATAW fd{};
-        const std::wstring pattern = folder + L"\\*.jsonl";
+        // Agentmaster (PRESSURE_POINTS.md §6): a project folder whose pattern reaches MAX_PATH is listed in the extended form —
+        // the index's "no transcript" is final for fast readers now, so it must hold every transcript the folder walk finds.
+        const std::wstring pattern = ExtendedIfLong(folder + L"\\*.jsonl");
         // FindExInfoBasic skips the 8.3 short-name lookup and LARGE_FETCH batches the directory reads —
         // a full index walks every project folder once, so the cheaper call matters there.
         const HANDLE h = ::FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
@@ -100,6 +178,53 @@ namespace
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && IsJsonlLeaf(fd.cFileName))
             {
                 out.emplace_back(fd.cFileName);
+            }
+        } while (::FindNextFileW(h, &fd));
+        ::FindClose(h);
+    }
+
+    // One transcript an enumeration of the projects folder found.
+    struct ListedTranscript
+    {
+        std::wstring projectDir; // the project folder, original spelling
+        std::wstring fileName; // "<id>.jsonl", original spelling
+    };
+
+    // List every project folder's transcripts under `root`: the full index's walk, shared with the audit's listing
+    // (PRESSURE_POINTS.md §6) so the two can never disagree about what "on disk" means.
+    //   root    — the watched projects folder (no trailing separator).
+    //   out     — appended: one row per "<proj>\<id>.jsonl".
+    //   folders — out: how many project folders were listed.
+    // A root that cannot be listed adds nothing. Never throws (beyond std::bad_alloc).
+    void ListAllTranscripts(const std::wstring& root, std::vector<ListedTranscript>& out, size_t& folders)
+    {
+        folders = 0;
+        WIN32_FIND_DATAW fd{};
+        const std::wstring pattern = root + L"\\*";
+        const HANDLE h = ::FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            return;
+        }
+        std::vector<std::wstring> files;
+        do
+        {
+            // FindExSearchLimitToDirectories is only advisory, so the attribute check stays.
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+            {
+                continue;
+            }
+            const std::wstring_view name{ fd.cFileName };
+            if (name == L"." || name == L"..")
+            {
+                continue;
+            }
+            ++folders;
+            files.clear();
+            ListJsonlFiles(root + L"\\" + fd.cFileName, files);
+            for (auto& f : files)
+            {
+                out.push_back(ListedTranscript{ std::wstring{ name }, std::move(f) });
             }
         } while (::FindNextFileW(h, &fd));
         ::FindClose(h);
@@ -373,10 +498,70 @@ namespace Agentmaster
         return _paths;
     }
 
+    std::vector<IndexedTranscript> TranscriptIndex::Listing() const
+    {
+        std::vector<IndexedTranscript> out;
+        out.reserve(_paths);
+        for (const auto& [id, entry] : _byId)
+        {
+            for (const auto& loc : entry.locations)
+            {
+                out.push_back(IndexedTranscript{ loc.projectKey, id, loc.path });
+            }
+        }
+        return out;
+    }
+
+    bool TranscriptIndex::Holds(std::wstring_view projectDir, std::wstring_view sessionId) const
+    {
+        const auto it = _byId.find(Lower(sessionId));
+        if (it == _byId.end())
+        {
+            return false;
+        }
+        const std::wstring key = Lower(projectDir);
+        return std::any_of(it->second.locations.begin(), it->second.locations.end(), [&key](const Location& l) { return l.projectKey == key; });
+    }
+
+    std::vector<TranscriptAuditSuspect> DiffTranscriptAudit(const std::vector<IndexedTranscript>& indexed, const std::vector<IndexedTranscript>& listed)
+    {
+        // One key per (project, id): the project folder and the id, both lowercase, joined by a separator neither contains.
+        const auto keyOf = [](const IndexedTranscript& t) { return Lower(t.projectDir) + L"\\" + Lower(t.sessionId); };
+        std::unordered_set<std::wstring> indexedKeys;
+        indexedKeys.reserve(indexed.size());
+        for (const auto& t : indexed)
+        {
+            indexedKeys.insert(keyOf(t));
+        }
+        std::unordered_set<std::wstring> listedKeys;
+        listedKeys.reserve(listed.size());
+        for (const auto& t : listed)
+        {
+            listedKeys.insert(keyOf(t));
+        }
+        std::vector<TranscriptAuditSuspect> out;
+        for (const auto& t : listed)
+        {
+            if (!indexedKeys.contains(keyOf(t)))
+            {
+                out.push_back(TranscriptAuditSuspect{ true, t.projectDir, Lower(t.sessionId), t.path }); // on disk, never indexed
+            }
+        }
+        for (const auto& t : indexed)
+        {
+            if (!listedKeys.contains(keyOf(t)))
+            {
+                out.push_back(TranscriptAuditSuspect{ false, t.projectDir, Lower(t.sessionId), t.path }); // indexed, not on disk
+            }
+        }
+        return out;
+    }
+
     // ===== the live watcher ====================================================================================
 
-    TranscriptWatcher::TranscriptWatcher(std::wstring projectsDir) :
-        _root{ std::move(projectsDir) }
+    TranscriptWatcher::TranscriptWatcher(std::wstring projectsDir, int64_t auditIntervalMs) :
+        _root{ std::move(projectsDir) },
+        _auditIntervalMs{ auditIntervalMs }
     {
         // The header keeps the OVERLAPPED opaque (no <windows.h> there); make sure the storage fits it and
         // start its lifetime here so every later access is to a real object.
@@ -487,6 +672,18 @@ namespace Agentmaster
     {
         std::lock_guard lk{ _mtx };
         return _healthy;
+    }
+
+    bool TranscriptWatcher::TryResolve(std::wstring_view sessionId, std::wstring& path) const
+    {
+        path.clear();
+        std::lock_guard lk{ _mtx };
+        if (!_healthy)
+        {
+            return false; // an outage or a start not yet indexed: the caller walks instead
+        }
+        path = _index.Resolve(sessionId);
+        return true;
     }
 
     void TranscriptWatcher::SetChangeTracking(bool on) noexcept
@@ -640,21 +837,40 @@ namespace Agentmaster
         int overflowStreak = 0;
         for (;;)
         {
-            // While an announcement is owed, wake up in time to deliver it at the coalescing boundary.
-            DWORD timeout = INFINITE;
-            if (_notifyPending)
+            // Agentmaster (PRESSURE_POINTS.md §6): the audit's clocks, checked on EVERY turn of the loop, not only when the wait
+            // times out — a fleet whose transcripts keep changing completes reads back to back, and a check behind the timeout
+            // alone could wait for a quiet moment that never comes. The confirmation goes first: it settles the previous
+            // listing before a new one could replace its suspects.
+            if (_auditIntervalMs > 0)
             {
-                const int64_t since = static_cast<int64_t>(::GetTickCount64()) - _lastNotifyTick;
-                timeout = since >= kTranscriptWatchCoalesceMs ? 0 : static_cast<DWORD>(kTranscriptWatchCoalesceMs - since);
+                const int64_t nowTick = static_cast<int64_t>(::GetTickCount64());
+                if (_confirmAtTick != 0)
+                {
+                    // Suspects wait for their confirmation; no new listing runs meanwhile, so every suspect is settled by the
+                    // confirmation of the listing that found it (an interval shorter than the confirmation delay — the tests'
+                    // — only postpones the next listing).
+                    if (nowTick >= _confirmAtTick && _auditConfirm())
+                    {
+                        _notifyPending = true; // the index changed: the scanner looks again, through the usual coalescing
+                    }
+                }
+                else if (_nextAuditTick != 0 && nowTick >= _nextAuditTick)
+                {
+                    _auditList();
+                }
             }
-            const DWORD w = ::WaitForMultipleObjects(2, waits, FALSE, timeout);
+            // While an announcement is owed, wake up in time to deliver it at the coalescing boundary (and in time for the
+            // audit's next clock: _waitTimeoutMs).
+            const DWORD w = ::WaitForMultipleObjects(2, waits, FALSE, _waitTimeoutMs());
             if (w == WAIT_OBJECT_0)
             {
                 return true; // Stop(): _run cancels + drains the read and closes the handle
             }
             if (w == WAIT_TIMEOUT)
             {
-                if (_notifyPending)
+                // Agentmaster (PRESSURE_POINTS.md §6): the wait also ends for the audit's clocks (run at the top of the loop), so a
+                // timeout no longer proves the coalescing window passed: announce only once it has.
+                if (_notifyPending && static_cast<int64_t>(::GetTickCount64()) - _lastNotifyTick >= kTranscriptWatchCoalesceMs)
                 {
                     _notifyNow();
                 }
@@ -747,44 +963,11 @@ namespace Agentmaster
     {
         const uint64_t t0 = ::GetTickCount64();
         // Walk OUTSIDE the lock (hundreds of folders); the scanner keeps asking Stamp/Resolve meanwhile and
-        // simply sees the previous state until the swap below.
-        struct Found
-        {
-            std::wstring projectDir;
-            std::wstring fileName;
-        };
-        std::vector<Found> found;
+        // simply sees the previous state until the swap below. The walk is the one the audit lists with too
+        // (ListAllTranscripts), so the two always mean the same thing by "on disk".
+        std::vector<ListedTranscript> found;
         size_t folders = 0;
-        {
-            WIN32_FIND_DATAW fd{};
-            const std::wstring pattern = _root + L"\\*";
-            const HANDLE h = ::FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-            if (h != INVALID_HANDLE_VALUE)
-            {
-                std::vector<std::wstring> files;
-                do
-                {
-                    // FindExSearchLimitToDirectories is only advisory, so the attribute check stays.
-                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
-                    {
-                        continue;
-                    }
-                    const std::wstring_view name{ fd.cFileName };
-                    if (name == L"." || name == L"..")
-                    {
-                        continue;
-                    }
-                    ++folders;
-                    files.clear();
-                    ListJsonlFiles(_root + L"\\" + fd.cFileName, files);
-                    for (auto& f : files)
-                    {
-                        found.push_back(Found{ std::wstring{ name }, std::move(f) });
-                    }
-                } while (::FindNextFileW(h, &fd));
-                ::FindClose(h);
-            }
-        }
+        ListAllTranscripts(_root, found, folders);
         size_t indexed = 0;
         {
             std::lock_guard lk{ _mtx };
@@ -801,6 +984,11 @@ namespace Agentmaster
             ++_epoch;
             _healthy = true;
         }
+        // Agentmaster (PRESSURE_POINTS.md §6): a fresh index needs no audit for a whole interval, and suspects from a listing
+        // before it describe an index that no longer exists — they go.
+        _suspects.clear();
+        _confirmAtTick = 0;
+        _nextAuditTick = _auditIntervalMs > 0 ? static_cast<int64_t>(::GetTickCount64()) + _auditIntervalMs : 0;
         AppendStateLog(L"scanner.log", L"[watch] watching " + _root + L" (subtree): " + std::to_wstring(indexed) + L" transcripts in " +
                                            std::to_wstring(folders) + L" project folders indexed in " +
                                            std::to_wstring(::GetTickCount64() - t0) + L" ms\n");
@@ -883,6 +1071,195 @@ namespace Agentmaster
             // Forensics (Rule #18): the scanner's Wake() does not throw today; if a future callback does, the
             // watch keeps running and the scanner still catches up on its own polling cadence.
             LogSwallowedException(L"TranscriptWatcher change callback");
+        }
+    }
+
+    unsigned long TranscriptWatcher::_waitTimeoutMs() const noexcept
+    {
+        const int64_t nowTick = static_cast<int64_t>(::GetTickCount64());
+        int64_t wait = -1; // -1: nothing armed (INFINITE)
+        const auto consider = [&wait, nowTick](int64_t dueTick) noexcept {
+            const int64_t left = dueTick > nowTick ? dueTick - nowTick : 0;
+            wait = wait < 0 ? left : (std::min)(wait, left);
+        };
+        if (_notifyPending)
+        {
+            consider(_lastNotifyTick + kTranscriptWatchCoalesceMs); // the coalesced announcement, as before the audit existed
+        }
+        if (_auditIntervalMs > 0)
+        {
+            if (_confirmAtTick != 0)
+            {
+                consider(_confirmAtTick);
+            }
+            else if (_nextAuditTick != 0)
+            {
+                consider(_nextAuditTick);
+            }
+        }
+        if (wait < 0)
+        {
+            return INFINITE;
+        }
+        // A clock ten minutes out fits a DWORD with room to spare; clamp anyway so a corrupt tick can never wrap to INFINITE.
+        return static_cast<unsigned long>((std::min)(wait, static_cast<int64_t>(INFINITE - 1)));
+    }
+
+    void TranscriptWatcher::_auditList()
+    {
+        const int64_t startTick = static_cast<int64_t>(::GetTickCount64());
+        // Re-arm FIRST: should the listing throw (std::bad_alloc, logged by _run's net), the loop must not retry it at once.
+        _nextAuditTick = startTick + _auditIntervalMs;
+        // The listing runs OUTSIDE the lock, exactly like the full index's walk (ListAllTranscripts): readers keep asking the
+        // index meanwhile, and the armed read keeps queueing whatever changes during the walk.
+        std::vector<ListedTranscript> found;
+        size_t folders = 0;
+        ListAllTranscripts(_root, found, folders);
+        std::vector<IndexedTranscript> listed;
+        listed.reserve(found.size());
+        for (auto& f : found)
+        {
+            std::wstring id = Lower(std::wstring_view{ f.fileName }.substr(0, f.fileName.size() - 6)); // strip ".jsonl"
+            std::wstring path = _root + L"\\" + f.projectDir + L"\\" + f.fileName; // the full index's spelling of the path
+            listed.push_back(IndexedTranscript{ std::move(f.projectDir), std::move(id), std::move(path) });
+        }
+        std::vector<IndexedTranscript> indexed;
+        {
+            std::lock_guard lk{ _mtx };
+            if (!_healthy)
+            {
+                return; // no authoritative index to audit (an outage began): the next full index re-arms the clock
+            }
+            indexed = _index.Listing();
+        }
+        // A disagreement is only a SUSPECT: a transcript created or deleted while the walk ran disagrees too, and its own
+        // notification is already queued. The confirmation re-checks each one after kTranscriptWatchAuditConfirmMs.
+        _suspects = DiffTranscriptAudit(indexed, listed);
+        _confirmAtTick = _suspects.empty() ? 0 : static_cast<int64_t>(::GetTickCount64()) + kTranscriptWatchAuditConfirmMs;
+        _auditsRun.fetch_add(1);
+    }
+
+    bool TranscriptWatcher::_auditConfirm()
+    {
+        _confirmAtTick = 0;
+        std::vector<TranscriptAuditSuspect> suspects;
+        suspects.swap(_suspects);
+        if (suspects.empty())
+        {
+            return false;
+        }
+        // Probe the disk outside the lock (a handful of paths at most, in practice none), then decide each suspect under ONE
+        // lock hold against the index as it is NOW, with every notification since the listing applied.
+        std::vector<FileProbe> probes;
+        probes.reserve(suspects.size());
+        for (const auto& s : suspects)
+        {
+            probes.push_back(ProbeTranscriptFile(s.path));
+        }
+        std::vector<std::wstring> lines;
+        {
+            std::lock_guard lk{ _mtx };
+            if (!_healthy)
+            {
+                return false; // the watch broke meanwhile: the next full index rebuilds everything anyway
+            }
+            for (size_t i = 0; i < suspects.size(); ++i)
+            {
+                const auto& s = suspects[i];
+                const bool held = _index.Holds(s.projectDir, s.sessionId);
+                if (s.missingFromIndex && probes[i] == FileProbe::File && !held)
+                {
+                    // On disk, still unknown to the index after its notifications were applied: a creation the watch missed.
+                    _index.AddTranscript(s.projectDir, s.sessionId, s.path);
+                    lines.push_back(L"[watch] audit: the index missed " + s.path + L" (added)\n");
+                }
+                else if (!s.missingFromIndex && probes[i] == FileProbe::Missing && held)
+                {
+                    // Gone from disk, still indexed: a deletion the watch missed. Only a probe that SAW nothing there removes it
+                    // (FileProbe::Unknown — an access or sharing error — decides nothing).
+                    _index.RemoveTranscript(s.projectDir, s.sessionId);
+                    lines.push_back(L"[watch] audit: the index still held " + s.path + L", which is gone (removed)\n");
+                }
+            }
+        }
+        for (const auto& line : lines)
+        {
+            AppendStateLog(L"scanner.log", line);
+        }
+        _auditCorrections.fetch_add(lines.size());
+        return !lines.empty();
+    }
+
+    // ===== the process's transcript index (PRESSURE_POINTS.md §6) ===================================================
+
+    namespace
+    {
+        // The published watcher and its lock. Readers hold the lock SHARED for the length of one question; Publish / Withdraw
+        // take it EXCLUSIVE, so a withdrawal waits until no reader can still be inside the watcher (the scanner withdraws
+        // before it stops and frees it). Lock order: this lock, then the watcher's own _mtx; nothing takes them the other way.
+        std::shared_mutex g_processWatcherLock;
+        const TranscriptWatcher* g_processWatcher = nullptr; // guarded by g_processWatcherLock
+    }
+
+    void PublishProcessTranscriptWatcher(TranscriptWatcher* watcher) noexcept
+    {
+        std::unique_lock lk{ g_processWatcherLock };
+        if (g_processWatcher == nullptr)
+        {
+            g_processWatcher = watcher; // the first scanner's watcher answers for the process (Rule #10: there is one)
+        }
+    }
+
+    void WithdrawProcessTranscriptWatcher(const TranscriptWatcher* watcher) noexcept
+    {
+        std::unique_lock lk{ g_processWatcherLock };
+        if (g_processWatcher == watcher)
+        {
+            g_processWatcher = nullptr;
+        }
+    }
+
+    TranscriptIndexAnswer LookupProcessTranscriptIndex(std::wstring_view projectsDir, std::wstring_view sessionId, std::wstring& path) noexcept
+    {
+        path.clear();
+        try
+        {
+            std::shared_lock lk{ g_processWatcherLock };
+            if (g_processWatcher == nullptr || sessionId.empty() || !SameFolder(projectsDir, g_processWatcher->Root()))
+            {
+                return TranscriptIndexAnswer::Unknown; // nothing published, or a folder this index does not watch: walk
+            }
+            if (!g_processWatcher->TryResolve(sessionId, path))
+            {
+                return TranscriptIndexAnswer::Unknown; // not healthy right now (starting, an outage): walk
+            }
+            return path.empty() ? TranscriptIndexAnswer::Absent : TranscriptIndexAnswer::Found;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: Unknown — the caller walks the folders, as it did before the index answered.
+            LogSwallowedException(L"LookupProcessTranscriptIndex");
+            path.clear();
+            return TranscriptIndexAnswer::Unknown;
+        }
+    }
+
+    TranscriptWatchStamp ProcessTranscriptStamp(std::wstring_view sessionId) noexcept
+    {
+        try
+        {
+            std::shared_lock lk{ g_processWatcherLock };
+            if (g_processWatcher == nullptr)
+            {
+                return TranscriptWatchStamp{}; // unhealthy: the reader polls as before
+            }
+            return g_processWatcher->Stamp(sessionId);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: an unhealthy stamp — the reader polls this time.
+            LogSwallowedException(L"ProcessTranscriptStamp");
+            return TranscriptWatchStamp{};
         }
     }
 }

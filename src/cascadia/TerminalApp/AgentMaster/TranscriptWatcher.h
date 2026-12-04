@@ -50,6 +50,10 @@
 
 namespace Agentmaster
 {
+    // ClaudeSpawn.h's answer type for the process-wide transcript index (PRESSURE_POINTS.md §6), declared opaquely so this
+    // header stays free of ClaudeSpawn.h; TranscriptWatcher.cpp includes the full definition.
+    enum class TranscriptIndexAnswer : uint8_t;
+
     // How a path RELATIVE to the projects root matters to the scanner.
     enum class ProjectsPathKind : uint8_t
     {
@@ -96,6 +100,34 @@ namespace Agentmaster
         uint64_t transcriptSeq{ 0 }; // bumps on every change to this session's transcript (add / remove / modify)
         uint64_t sideSeq{ 0 }; // bumps on every change under this session's side folder (subagents / tool-results)
     };
+
+    // Agentmaster (PRESSURE_POINTS.md §6, HOOKS.md "Transcript watcher" — the audit): one transcript as the index holds it
+    // (TranscriptIndex::Listing) or as a folder listing found it (the audit's enumeration). Plain data.
+    struct IndexedTranscript
+    {
+        std::wstring projectDir; // the project folder: the index's lowercase key, or a listing's original spelling
+        std::wstring sessionId; // the transcript stem, LOWERCASE
+        std::wstring path; // the absolute path (plain form)
+    };
+
+    // One disagreement the audit found between the index and the folders (DiffTranscriptAudit). Not acted on at once: the
+    // audit confirms each one a few seconds later (kTranscriptWatchAuditConfirmMs), after the notifications queued meanwhile
+    // were applied, so a file created or deleted DURING the listing is never mistaken for a miss.
+    struct TranscriptAuditSuspect
+    {
+        bool missingFromIndex{ false }; // true: on disk but not indexed (a missed creation); false: indexed but gone (a missed delete)
+        std::wstring projectDir; // the project folder (the listing's spelling for a missing one, the index's key for a gone one)
+        std::wstring sessionId; // the transcript stem, lowercase
+        std::wstring path; // the absolute path to probe when confirming (plain form)
+    };
+
+    // PURE: the audit's comparison (PRESSURE_POINTS.md §6). Every transcript the folders hold that the index lacks, and every
+    // transcript the index holds that the folders lack, matched by (project folder, session id) case-insensitively.
+    //   indexed — the index's listing (TranscriptIndex::Listing).
+    //   listed  — what the audit's enumeration found under the root, built like the full index builds its rows.
+    //   returns — the disagreements: missing ones first in `listed` order, then gone ones in `indexed` order. Empty when they agree.
+    //   throws  — std::bad_alloc only.
+    std::vector<TranscriptAuditSuspect> DiffTranscriptAudit(const std::vector<IndexedTranscript>& indexed, const std::vector<IndexedTranscript>& listed);
 
     // PURE (not thread-safe — TranscriptWatcher guards it): the sessionId -> transcript-path index plus the
     // per-session change sequences. Separated from the Win32 watcher so its bookkeeping is unit-testable
@@ -157,6 +189,14 @@ namespace Agentmaster
         // How many transcript paths are indexed (tests + the watch log line). Never throws.
         size_t TranscriptCount() const noexcept;
 
+        // Agentmaster (PRESSURE_POINTS.md §6 — the audit): every indexed transcript, one row per (project, id), with the
+        // project folder as its lowercase key. Throws only std::bad_alloc.
+        std::vector<IndexedTranscript> Listing() const;
+
+        // Agentmaster (PRESSURE_POINTS.md §6 — the audit's confirmation): does the index hold a transcript of `sessionId` in
+        // `projectDir`? Both compared case-insensitively. Throws only std::bad_alloc (the lowercase keys).
+        bool Holds(std::wstring_view projectDir, std::wstring_view sessionId) const;
+
         // --- the session database's change feed (SESSIONS_DB.md §7.6, D16) ---
         // While tracking is on, every change the index records (a transcript added / removed / modified, a
         // side file touched, a project folder removed) also puts its session id into a CHANGED set, which
@@ -204,6 +244,17 @@ namespace Agentmaster
         std::vector<std::pair<std::wstring, std::wstring>> sessions; // (lowercase id, indexed transcript path or "")
     };
 
+    // Agentmaster (PRESSURE_POINTS.md §6): how often a healthy watch audits its index against the folders — the belt under
+    // the index now that readers trust its "no transcript" too (LookupClaudeTranscriptPath). One listing costs what the full
+    // index costs (31-47 ms for ~5,200 transcripts in ~310 folders on the 2026-12 fleet), so every ten minutes is ~0.008 % of
+    // a core. It replaced the scanner's per-session cross-check, which walked every project folder once a minute for each
+    // session with no transcript (87 sessions × 311 folders on 2026-12-04) and never once found a miss in weeks of logs.
+    inline constexpr int64_t kTranscriptWatchAuditMs = 10 * 60 * 1000;
+    // Agentmaster (PRESSURE_POINTS.md §6): how long the audit waits before it re-checks what its listing disagreed on. The
+    // notifications for anything created or deleted during the listing land within milliseconds; five seconds lets them be
+    // applied first, so only a genuine miss is corrected and logged.
+    inline constexpr int64_t kTranscriptWatchAuditConfirmMs = 5 * 1000;
+
     // The live watcher: one background thread owning a ReadDirectoryChangesW watch on the projects root
     // (subtree ON) and the TranscriptIndex it feeds. All public methods are thread-safe.
     class TranscriptWatcher
@@ -215,7 +266,9 @@ namespace Agentmaster
 
         // `projectsDir` — the folder to watch (<claude config>\projects; ClaudeProjectsDir()). It does not
         // have to exist yet: the thread retries the open every kTranscriptWatchRetryMs until it does.
-        explicit TranscriptWatcher(std::wstring projectsDir);
+        // `auditIntervalMs` — Agentmaster (PRESSURE_POINTS.md §6): how often the healthy watch re-lists the folders and
+        // checks its index against them (kTranscriptWatchAuditMs; the tests pass a short one; 0 or less turns the audit off).
+        explicit TranscriptWatcher(std::wstring projectsDir, int64_t auditIntervalMs = kTranscriptWatchAuditMs);
 
         // Stops the thread (Stop()) — never throws.
         ~TranscriptWatcher();
@@ -245,6 +298,28 @@ namespace Agentmaster
 
         // True while the watch is live and indexed. Never throws.
         bool Healthy() const noexcept;
+
+        // Agentmaster (PRESSURE_POINTS.md §6): Healthy() and Resolve() under ONE lock hold, so the answer and its authority
+        // cannot come from two different moments (an outage landing between the two calls would hand out a stale "").
+        //   sessionId — the session id (any case).
+        //   path      — out: the indexed path ("" when none); left empty when the index is not healthy.
+        //   returns   — true when the index is authoritative right now (then `path` is its answer, "" included).
+        // Throws only std::bad_alloc (the case-folded key, the path copy).
+        bool TryResolve(std::wstring_view sessionId, std::wstring& path) const;
+
+        // Agentmaster (PRESSURE_POINTS.md §6): how many audits found the index and the folders in disagreement, and how many
+        // transcripts they put right (added or removed after the confirmation). For the tests and the log. Never throws.
+        uint64_t AuditCorrections() const noexcept
+        {
+            return _auditCorrections.load();
+        }
+
+        // Agentmaster (PRESSURE_POINTS.md §6): how many audits ran to their end (the listing compared with the index). For the
+        // tests. Never throws.
+        uint64_t AuditsRun() const noexcept
+        {
+            return _auditsRun.load();
+        }
 
         // The session database's change feed (SESSIONS_DB.md §7.6, D16): turn the changed-session set on or off
         // (off drops it). The database's refresh tick turns it on while the database runs. Never throws.
@@ -281,6 +356,18 @@ namespace Agentmaster
         bool _applyBuffer(const unsigned char* data, unsigned long bytes);
         // Invoke the change callback now (outside the lock) and restart the coalescing clock.
         void _notifyNow() noexcept;
+        // Agentmaster (PRESSURE_POINTS.md §6): list every project folder's *.jsonl (as _fullIndex does, outside the lock),
+        // compare the listing with the index (DiffTranscriptAudit) and keep the disagreements as suspects for the
+        // confirmation. Runs on the watcher thread between two notification batches; the armed read keeps queueing changes
+        // meanwhile. Throws only std::bad_alloc (the event loop's caller logs it and re-opens the watch).
+        void _auditList();
+        // Agentmaster (PRESSURE_POINTS.md §6): re-check each suspect against the disk and the index NOW — after the
+        // notifications queued since the listing were applied — and correct the index for the ones that still disagree, one
+        // [watch] audit line each. Returns true when the index changed (the scanner is then woken). Throws only std::bad_alloc.
+        bool _auditConfirm();
+        // Agentmaster (PRESSURE_POINTS.md §6): the event loop's wait — the time until the next due clock (the coalesced
+        // announcement, the audit's listing, its confirmation), or INFINITE when none is armed. Never throws.
+        unsigned long _waitTimeoutMs() const noexcept;
 
         std::wstring _root; // the watched folder
         ChangeCallback _onChange; // set once by Start, before the thread runs
@@ -304,7 +391,45 @@ namespace Agentmaster
 
         int64_t _lastNotifyTick{ 0 }; // GetTickCount64 of the last callback (thread-confined)
         bool _notifyPending{ false }; // changes applied but not yet announced (coalescing; thread-confined)
+
+        // Agentmaster (PRESSURE_POINTS.md §6 — the audit; every member below but the counters is thread-confined).
+        int64_t _auditIntervalMs{ 0 }; // the constructor's interval (0 or less: no audit)
+        int64_t _nextAuditTick{ 0 }; // GetTickCount64 when the next listing is due (0: not armed — no healthy index yet)
+        int64_t _confirmAtTick{ 0 }; // GetTickCount64 when the suspects are re-checked (0: none waiting)
+        std::vector<TranscriptAuditSuspect> _suspects; // the last listing's disagreements, waiting for their confirmation
+        std::atomic<uint64_t> _auditCorrections{ 0 }; // transcripts an audit put right (AuditCorrections)
+        std::atomic<uint64_t> _auditsRun{ 0 }; // listings compared with the index (AuditsRun)
     };
+
+    // --- the process's transcript index (PRESSURE_POINTS.md §6) ---
+    // One TranscriptWatcher per process is PUBLISHED: the SessionScanner's (Rule #10: one engine, one scanner). Readers outside
+    // the scanner ask it through the three functions below instead of walking every project folder or stat'ing a file on
+    // every tick. Thread-safe: a reader holds a shared lock for the length of its question, and a withdrawal waits for the
+    // questions in flight, so the watcher is never destroyed under a reader (the scanner withdraws before it stops it).
+
+    // Publish `watcher` as the process's index, unless another one is published already (the first stays: a second scanner,
+    // which only the tests make, never takes over). Never throws.
+    //   watcher — the scanner's started watcher; it must stay alive until WithdrawProcessTranscriptWatcher(watcher).
+    void PublishProcessTranscriptWatcher(TranscriptWatcher* watcher) noexcept;
+
+    // Withdraw `watcher` if it is the published one (a no-op otherwise). Waits for every question in flight. Never throws.
+    void WithdrawProcessTranscriptWatcher(const TranscriptWatcher* watcher) noexcept;
+
+    // ClaudeSpawn's TranscriptIndexLookup (SetTranscriptIndexLookup) over the published watcher.
+    //   projectsDir — the folder the caller would walk; any folder but the published watcher's root answers Unknown
+    //                 (compared case-insensitively, '/' as '\', trailing separators ignored).
+    //   sessionId   — the session id (any case).
+    //   path        — out: the indexed path for Found.
+    //   returns     — Unknown (nothing published, not healthy, another folder), Found or Absent.
+    // Never throws: an allocation failure is logged (Rule #18) and answers Unknown, which makes the caller walk.
+    TranscriptIndexAnswer LookupProcessTranscriptIndex(std::wstring_view projectsDir, std::wstring_view sessionId, std::wstring& path) noexcept;
+
+    // The published watcher's stamp for one session (TranscriptWatcher::Stamp): what changed for its transcript and side
+    // folder, and whether the index is authoritative. With nothing published the stamp reads unhealthy, which every reader
+    // treats as "poll as before".
+    //   sessionId — the session id (any case).
+    // Never throws: an allocation failure is logged (Rule #18) and answers an unhealthy stamp.
+    TranscriptWatchStamp ProcessTranscriptStamp(std::wstring_view sessionId) noexcept;
 
     // Minimum spacing between two change callbacks while notifications keep streaming. A burst of
     // appends across many sessions becomes ONE scanner wake per window instead of one per record.

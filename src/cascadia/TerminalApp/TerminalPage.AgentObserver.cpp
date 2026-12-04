@@ -12137,7 +12137,9 @@ namespace winrt::TerminalApp::implementation
             std::wstring scanSid = id;
             if (scanPath.empty())
             {
-                scanPath = ::Agentmaster::ResolveClaudeTranscriptPath(id); // globbed while missing, cached once found
+                // PRESSURE_POINTS.md §6: the FAST lookup — the transcript watch's index answers both ways, so a session with no
+                // transcript yet costs no folder walk on each throttled retry; cached once found, as before.
+                scanPath = ::Agentmaster::LookupClaudeTranscriptPath(id);
                 if (!scanPath.empty())
                 {
                     st.transcriptPath = scanPath; // the session's own transcript exists now (its first turn happened)
@@ -12156,7 +12158,7 @@ namespace winrt::TerminalApp::implementation
                     // adopt-external fork — where the launch-time inheritance can't help but the
                     // transcript glob can; it also backstops a managed fork created before its source
                     // ever had an inference to inherit.
-                    scanPath = ::Agentmaster::ResolveClaudeTranscriptPath(info->forkParentId);
+                    scanPath = ::Agentmaster::LookupClaudeTranscriptPath(info->forkParentId); // the fast lookup too (re-asked every pass)
                     scanSid = info->forkParentId;
                 }
                 if (scanPath.empty())

@@ -2385,6 +2385,115 @@ void TestRegistrySnapshotLive()
     CHECK(SessionRegistry{}.SnapshotLive().empty(), "empty registry -> empty live snapshot");
 }
 
+// Agentmaster (PRESSURE_POINTS.md §6 — the SHARED lean records): SharedLiveForScan / SharedLiveForCards hand out one immutable
+// lean copy per live record and copy a record again only after a write (Record::Mut). Proven here: the same set, order and
+// shape as the copying reads; the same pointer while nothing was written; a NEW pointer after each kind of write (Update,
+// UpdateQuiet, a hook, a draft, the started flag, the box state, an archive), leaving the other records' pointers alone; an
+// old pointer never changes under its holder; the copying lean reads and Get neither invalidate nor disturb anything; the
+// two shapes are cached apart. Returns nothing; failures are counted by CHECK. Throws: std::bad_alloc only.
+void TestRegistrySharedLive()
+{
+    std::wprintf(L"SessionRegistry shared lean records (PRESSURE_POINTS.md 6):\n");
+    SessionRegistry reg;
+    {
+        SessionInfo a = MakeSession(L"shared-a");
+        a.live = true;
+        a.started = true;
+        a.lastAssistantText = L"the last reply";
+        QueuedPrompt done;
+        done.id = L"pa-done";
+        done.text = L"history";
+        done.status = PromptStatus::Sent;
+        done.echoed = true;
+        a.queue.push_back(done);
+        QueuedPrompt open;
+        open.id = L"pa-open";
+        open.text = L"waiting";
+        open.status = PromptStatus::Pending;
+        a.queue.push_back(open);
+        reg.Upsert(a);
+        SessionInfo b = MakeSession(L"shared-b");
+        b.live = true;
+        reg.Upsert(b);
+        SessionInfo c = MakeSession(L"shared-c");
+        c.live = false; // archived: in neither shared list
+        reg.Upsert(c);
+    }
+
+    const auto s1 = reg.SharedLiveForScan();
+    const auto copied = reg.SnapshotLiveForScan();
+    CHECK(s1.size() == 2 && s1[0]->id == L"shared-a" && s1[1]->id == L"shared-b", "shared scan: the live records, insertion order (as SnapshotLiveForScan)");
+    CHECK(copied.size() == s1.size() && copied[0].queue.size() == s1[0]->queue.size() && s1[0]->queue.size() == 1 && s1[0]->queue[0].id == L"pa-open",
+          "shared scan: the SnapshotLiveForScan shape (open prompts only)");
+    CHECK(s1[0]->lastAssistantText.empty(), "shared scan: the display texts are not copied");
+    const auto s2 = reg.SharedLiveForScan();
+    CHECK(s2.size() == 2 && s2[0].get() == s1[0].get() && s2[1].get() == s1[1].get(), "shared scan: nothing written -> the SAME records again (no copy)");
+
+    reg.UpdateQuiet(L"shared-a", [](SessionInfo& s) { s.title = L"renamed quietly"; });
+    const auto s3 = reg.SharedLiveForScan();
+    CHECK(s3[0].get() != s1[0].get() && s3[0]->title == L"renamed quietly", "shared scan: a quiet write makes a new copy with the change");
+    CHECK(s3[1].get() == s1[1].get(), "shared scan: the record nobody wrote keeps its copy");
+    CHECK(s1[0]->title == L"t", "shared scan: a copy already handed out never changes under its holder");
+
+    reg.Update(L"shared-b", [](SessionInfo& s) { s.branch = L"feature"; });
+    const auto s4 = reg.SharedLiveForScan();
+    CHECK(s4[1].get() != s3[1].get() && s4[1]->branch == L"feature" && s4[0].get() == s3[0].get(), "shared scan: Update makes a new copy of that record only");
+
+    reg.OnHookEvent(UPS(L"shared-a", L"hello"));
+    const auto s5 = reg.SharedLiveForScan();
+    CHECK(s5[0].get() != s4[0].get() && s5[0]->state == SessionState::Running, "shared scan: a hook makes a new copy (the prompt's Running is seen)");
+
+    reg.SetPendingInput(L"shared-b", L"a draft");
+    const auto s6 = reg.SharedLiveForScan();
+    CHECK(s6[1].get() != s5[1].get() && s6[1]->pendingInput.empty() && s6[1]->pendingInputUnixMs != 0,
+          "shared scan: a draft makes a new copy (its stamp copied, its text left out as in SnapshotLiveForScan)");
+    reg.SetPendingInput(L"shared-b", L"a draft"); // the same text again: only the observation stamp moves
+    const auto s6b = reg.SharedLiveForScan();
+    CHECK(s6b[1].get() != s6[1].get(), "shared scan: the draft's stamp refresh is a write too (a new copy)");
+
+    reg.SetStarted(L"shared-b", true);
+    CHECK(reg.SharedLiveForScan()[1].get() != s6b[1].get(), "shared scan: SetStarted makes a new copy");
+    const auto beforeBox = reg.SharedLiveForScan();
+    reg.SetPendingBoxState(L"shared-b", InputBoxState::MenuOpen);
+    CHECK(reg.SharedLiveForScan()[1].get() != beforeBox[1].get(), "shared scan: a box-state change makes a new copy");
+    const auto afterBox = reg.SharedLiveForScan();
+    reg.SetPendingBoxState(L"shared-b", InputBoxState::MenuOpen); // no change: no write
+    CHECK(reg.SharedLiveForScan()[1].get() == afterBox[1].get(), "shared scan: a refused (unchanged) write keeps the copy");
+
+    // The copying reads and Get park members of the stored record for the length of a copy and put them back: no write.
+    const auto beforeReads = reg.SharedLiveForScan();
+    (void)reg.SnapshotLiveForScan();
+    (void)reg.SnapshotLiveForCards();
+    (void)reg.GetWithoutQueue(L"shared-a");
+    (void)reg.GetForCards(L"shared-a");
+    const auto full = reg.Get(L"shared-a");
+    const auto afterReads = reg.SharedLiveForScan();
+    CHECK(afterReads[0].get() == beforeReads[0].get() && afterReads[1].get() == beforeReads[1].get(), "shared scan: the copying lean reads and Get are no writes");
+    CHECK(full && full->queue.size() >= 2 && full->lastAssistantText == L"the last reply", "shared scan: the stored record keeps its whole queue and texts");
+
+    // The card shape, cached apart from the scan shape.
+    const auto c1 = reg.SharedLiveForCards();
+    const auto c2 = reg.SharedLiveForCards();
+    CHECK(c1.size() == 2 && c1[0].get() == c2[0].get() && c1[1].get() == c2[1].get(), "shared cards: nothing written -> the same records");
+    CHECK(c1[0]->queue.empty() && c1[1]->pendingInput == L"a draft" && c1[0].get() != afterReads[0].get(),
+          "shared cards: the SnapshotLiveForCards shape (no queue, the draft kept), a copy of its own");
+    reg.UpdateQuiet(L"shared-a", [](SessionInfo& s) { s.contextTokens = 42; });
+    const auto c3 = reg.SharedLiveForCards();
+    const auto s7 = reg.SharedLiveForScan();
+    CHECK(c3[0].get() != c1[0].get() && c3[0]->contextTokens == 42 && s7[0].get() != afterReads[0].get() && s7[0]->contextTokens == 42,
+          "shared: one write drops both shapes' copies");
+
+    reg.Update(L"shared-b", [](SessionInfo& s) { s.live = false; });
+    const auto s8 = reg.SharedLiveForScan();
+    CHECK(s8.size() == 1 && s8[0]->id == L"shared-a" && reg.SharedLiveForCards().size() == 1, "shared: an archived record leaves both lists");
+    reg.Update(L"shared-c", [](SessionInfo& s) { s.live = true; });
+    const auto s9 = reg.SharedLiveForScan();
+    CHECK(s9.size() == 2 && s9[0]->id == L"shared-a" && s9[1]->id == L"shared-c", "shared: a revived record comes back in insertion order");
+    reg.Remove(L"shared-a");
+    CHECK(reg.SharedLiveForScan().size() == 1 && s9[0]->id == L"shared-a", "shared: a removed record leaves; a pointer already handed out stays valid");
+    CHECK(SessionRegistry{}.SharedLiveForScan().empty() && SessionRegistry{}.SharedLiveForCards().empty(), "shared: an empty registry gives empty lists");
+}
+
 // Agentmaster (UI_THREAD.md §10a #4 — the lean registry reads): each lean read must return what its periodic
 // caller reads and nothing it does not, and none may change the stored record. GetWithoutQueue and
 // SnapshotLiveForScan move members OUT of the stored record for the length of a copy and back, so this test

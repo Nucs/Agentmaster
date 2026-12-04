@@ -101,9 +101,9 @@ namespace Agentmaster
     // classic every-project-folder walk (ResolveClaudeTranscriptPath) at most this often instead of every
     // pass. That walk was 28% of the scanner's time on the 60-session release fleet.
     inline constexpr int64_t kScanResolveRetryMs = 3000;
-    // With a healthy watcher, an unresolved session cross-checks the index against the classic walk at most
-    // this often — the belt against an index bug (a hit is logged as "[watch] index missed").
-    inline constexpr int64_t kScanIndexCrossCheckMs = 60000;
+    // With a healthy watcher an unresolved session takes the index's answer alone: the belt against an index bug is
+    // the watcher's audit (kTranscriptWatchAuditMs, TranscriptWatcher.h; PRESSURE_POINTS.md §6), one listing for every
+    // session at once, whose corrections are logged as "[watch] audit: ..." in scanner.log.
     // The minimum gap between two passes, even when woken. A burst of wakes (registry notifies from dozens of
     // sessions, watcher batches) collapses into ONE follow-up pass instead of back-to-back passes.
     inline constexpr int64_t kScanMinPassGapMs = 100;
@@ -1746,9 +1746,8 @@ namespace Agentmaster
             int64_t lastSideScanMs{ 0 };
             uint64_t seenSideEpoch{ 0 };
             uint64_t seenSideSeq{ 0 };
-            // When the classic every-project-folder resolve may run next for this unresolved session: the
-            // retry back-off with no healthy watcher (kScanResolveRetryMs), the index cross-check with one
-            // (kScanIndexCrossCheckMs). 0 == now.
+            // When the classic every-project-folder resolve may run next for this unresolved session while no
+            // healthy watcher answers (the retry back-off, kScanResolveRetryMs). 0 == now.
             int64_t nextResolveMs{ 0 };
             int64_t offset{ 0 }; // BYTE offset already consumed (only complete lines advance it)
             int64_t lastSize{ -1 }; // file size stamped by the last read — the cheap change-gate, paired with readReachedEnd (ShouldReadTranscriptDelta): alone it froze a window-capped catch-up

@@ -22,6 +22,9 @@
 #include "m5_tests.h"
 #include "../SessionFolderFilter.h" // the Sessions page's folder filter, pure (SESSIONS.md section 10) - TestSessionFolderFilter
 
+#include <algorithm> // std::replace - TestTranscriptIndexAudit's folder spellings
+#include <cwctype> // std::towupper - TestTranscriptIndexAudit's folder spellings
+
 void TestTranscriptScan()
 {
     std::wprintf(L"Transcript reconciler (interval scan):\n");
@@ -7731,6 +7734,179 @@ void TestTranscriptWatcher()
         w.Stop();
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2), "missing root: Stop() interrupts the retry back-off at once");
     }
+}
+
+// The fake TranscriptIndexLookup of TestTranscriptIndexAudit's seam checks: it answers only for the folder it was told
+// (g_fakeIndexFolder), Found for g_fakeIndexFoundId with g_fakeIndexFoundPath, Absent for every other id — the shape of the
+// real LookupProcessTranscriptIndex, minus the watcher. Never throws (the strings are set before it is installed).
+static std::wstring g_fakeIndexFolder;
+static std::wstring g_fakeIndexFoundId;
+static std::wstring g_fakeIndexFoundPath;
+static TranscriptIndexAnswer FakeTranscriptIndexLookup(std::wstring_view projectsDir, std::wstring_view sessionId, std::wstring& path) noexcept
+{
+    path.clear();
+    if (projectsDir != g_fakeIndexFolder)
+    {
+        return TranscriptIndexAnswer::Unknown;
+    }
+    if (sessionId == g_fakeIndexFoundId)
+    {
+        path = g_fakeIndexFoundPath;
+        return TranscriptIndexAnswer::Found;
+    }
+    return TranscriptIndexAnswer::Absent;
+}
+
+// Agentmaster (PRESSURE_POINTS.md §6 — the transcript index answers for the whole process): the audit's pure comparison
+// (DiffTranscriptAudit) and the index's listing; a REAL watcher with a short audit interval whose folders change while
+// audits run must correct nothing (a file made or deleted during a listing is the notification's, never a "miss"); the
+// published process index (LookupProcessTranscriptIndex: Found / Absent / Unknown for another folder, the folder spelling
+// rules, ProcessTranscriptStamp, withdraw); and ClaudeSpawn's seam (SetTranscriptIndexLookup) — ResolveClaudeTranscriptPath
+// takes only a Found from the index and walks otherwise, LookupClaudeTranscriptPath trusts the index's Absent, and with no
+// lookup both walk. Returns nothing; failures are counted by CHECK. Throws: std::bad_alloc; file errors fail a CHECK.
+void TestTranscriptIndexAudit()
+{
+    std::wprintf(L"Transcript index audit + the process-wide index (PRESSURE_POINTS.md 6):\n");
+
+    // --- DiffTranscriptAudit + TranscriptIndex::Listing / Holds (pure) ---
+    {
+        const std::vector<IndexedTranscript> indexed{
+            { L"c--a", L"11111111-0000-4000-8000-000000000001", L"R\\c--a\\11111111-0000-4000-8000-000000000001.jsonl" },
+            { L"c--b", L"22222222-0000-4000-8000-000000000002", L"R\\c--b\\22222222-0000-4000-8000-000000000002.jsonl" },
+        };
+        const std::vector<IndexedTranscript> listed{
+            { L"C--A", L"11111111-0000-4000-8000-000000000001", L"R\\C--A\\11111111-0000-4000-8000-000000000001.jsonl" },
+            { L"C--C", L"33333333-0000-4000-8000-000000000003", L"R\\C--C\\33333333-0000-4000-8000-000000000003.jsonl" },
+        };
+        const auto suspects = DiffTranscriptAudit(indexed, listed);
+        CHECK(suspects.size() == 2, "audit diff: one missing and one gone (the shared transcript matches across case)");
+        CHECK(suspects.size() == 2 && suspects[0].missingFromIndex && suspects[0].projectDir == L"C--C" &&
+                  suspects[0].sessionId == L"33333333-0000-4000-8000-000000000003" && suspects[0].path == L"R\\C--C\\33333333-0000-4000-8000-000000000003.jsonl",
+              "audit diff: on disk but not indexed -> missing, with the listing's spelling and path");
+        CHECK(suspects.size() == 2 && !suspects[1].missingFromIndex && suspects[1].projectDir == L"c--b" && suspects[1].sessionId == L"22222222-0000-4000-8000-000000000002",
+              "audit diff: indexed but not on disk -> gone, with the index's key");
+        CHECK(DiffTranscriptAudit({}, {}).empty() && DiffTranscriptAudit(indexed, indexed).empty(), "audit diff: agreement (or nothing) -> no suspect");
+
+        TranscriptIndex index;
+        index.AddTranscript(L"C--Proj", L"abc", L"R\\C--Proj\\abc.jsonl");
+        index.AddTranscript(L"C--Other", L"abc", L"R\\C--Other\\abc.jsonl");
+        const auto rows = index.Listing();
+        CHECK(rows.size() == 2, "index listing: one row per (project, id)");
+        bool keyed = rows.size() == 2;
+        for (const auto& r : rows)
+        {
+            keyed = keyed && r.sessionId == L"abc" && (r.projectDir == L"c--proj" || r.projectDir == L"c--other");
+        }
+        CHECK(keyed, "index listing: the project as its lowercase key, the id lowercase");
+        CHECK(index.Holds(L"C--PROJ", L"ABC") && !index.Holds(L"c--none", L"abc") && !index.Holds(L"c--proj", L"zzz"), "index holds: case-insensitive (project, id)");
+        index.RemoveTranscript(L"c--proj", L"abc");
+        CHECK(!index.Holds(L"c--proj", L"abc") && index.Holds(L"c--other", L"abc") && index.Listing().size() == 1, "index holds: a removal is reflected");
+    }
+
+    // --- a live watcher whose folders change while short-interval audits run: nothing is "corrected" ---
+    wchar_t tmp[MAX_PATH]{};
+    ::GetTempPathW(MAX_PATH, tmp);
+    const std::wstring base = std::wstring{ tmp } + L"am_audit_" + std::to_wstring(::GetCurrentProcessId());
+    const std::wstring root = base + L"\\projects";
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path{ base }, ec);
+    std::filesystem::create_directories(std::filesystem::path{ root } / L"C--a", ec);
+    const std::wstring kept = root + L"\\C--a\\aaaaaaaa-0000-4000-8000-0000000000a1.jsonl";
+    MakeJsonl(kept, "{\"type\":\"user\"}\n", NowMsTest(), NowMsTest());
+    {
+        TranscriptWatcher w{ root, 120 }; // an audit every 120 ms: many listings while the files below come and go
+        w.Start({});
+        CHECK(WaitUntil([&] { return w.Healthy(); }, 5000), "audit: the watcher comes up healthy");
+        std::vector<std::wstring> made;
+        for (int i = 0; i < 12; ++i)
+        {
+            wchar_t id[64]{};
+            ::swprintf_s(id, L"bbbbbbbb-0000-4000-8000-%012d", i);
+            const std::wstring path = root + L"\\C--a\\" + id + L".jsonl";
+            MakeJsonl(path, "{\"type\":\"user\"}\n", NowMsTest(), NowMsTest());
+            made.push_back(path);
+            if (i % 3 == 2)
+            {
+                std::filesystem::remove(std::filesystem::path{ made[i - 1] }, ec); // a delete between two creates
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        }
+        const uint64_t auditsBefore = w.AuditsRun();
+        // A listing that disagreed waits kTranscriptWatchAuditConfirmMs for its confirmation before the next one runs: budget for two.
+        CHECK(WaitUntil([&] { return w.AuditsRun() >= auditsBefore + 3; }, 2 * static_cast<int>(kTranscriptWatchAuditConfirmMs) + 5000),
+              "audit: the listings keep running on their interval");
+        std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(kTranscriptWatchAuditConfirmMs) + 300)); // any confirmation is due
+        CHECK(w.AuditCorrections() == 0, "audit: files made and deleted during the listings are never 'corrected' (their notifications win)");
+        bool agrees = w.Resolve(L"aaaaaaaa-0000-4000-8000-0000000000a1") == kept;
+        for (int i = 0; i < 12; ++i)
+        {
+            const bool deleted = (i % 3 == 1);
+            wchar_t id[64]{};
+            ::swprintf_s(id, L"bbbbbbbb-0000-4000-8000-%012d", i);
+            agrees = agrees && (w.Resolve(id) == (deleted ? std::wstring{} : made[i]));
+        }
+        CHECK(agrees, "audit: the index agrees with the folders after the churn");
+
+        // --- the process-wide index over this watcher ---
+        std::wstring path;
+        CHECK(LookupProcessTranscriptIndex(root, L"aaaaaaaa-0000-4000-8000-0000000000a1", path) == TranscriptIndexAnswer::Unknown,
+              "process index: nothing published -> unknown (every reader walks)");
+        PublishProcessTranscriptWatcher(&w);
+        CHECK(LookupProcessTranscriptIndex(root, L"AAAAAAAA-0000-4000-8000-0000000000A1", path) == TranscriptIndexAnswer::Found && path == kept,
+              "process index: a transcript it holds -> found, any case");
+        CHECK(LookupProcessTranscriptIndex(root, L"cccccccc-0000-4000-8000-0000000000c1", path) == TranscriptIndexAnswer::Absent && path.empty(),
+              "process index: an id it does not hold -> absent");
+        std::wstring spelled = root + L"\\";
+        std::replace(spelled.begin(), spelled.end(), L'\\', L'/');
+        for (auto& ch : spelled)
+        {
+            ch = static_cast<wchar_t>(std::towupper(ch));
+        }
+        CHECK(LookupProcessTranscriptIndex(spelled, L"aaaaaaaa-0000-4000-8000-0000000000a1", path) == TranscriptIndexAnswer::Found,
+              "process index: the same folder spelled with '/', another case and a trailing separator is the same folder");
+        CHECK(LookupProcessTranscriptIndex(base + L"\\elsewhere", L"aaaaaaaa-0000-4000-8000-0000000000a1", path) == TranscriptIndexAnswer::Unknown,
+              "process index: another folder -> unknown");
+        CHECK(LookupProcessTranscriptIndex(root, L"", path) == TranscriptIndexAnswer::Unknown, "process index: an empty id -> unknown");
+        const auto stamp = ProcessTranscriptStamp(L"aaaaaaaa-0000-4000-8000-0000000000a1");
+        CHECK(stamp.healthy && stamp.transcriptSeq > 0, "process stamp: the published watcher's stamp, healthy");
+        TranscriptWatcher other{ root, 0 };
+        PublishProcessTranscriptWatcher(&other); // a second watcher never takes over (only the tests make one)
+        WithdrawProcessTranscriptWatcher(&other); // and withdrawing it leaves the first published
+        CHECK(LookupProcessTranscriptIndex(root, L"aaaaaaaa-0000-4000-8000-0000000000a1", path) == TranscriptIndexAnswer::Found,
+              "process index: the first published watcher stays; a stranger's withdraw is a no-op");
+        WithdrawProcessTranscriptWatcher(&w);
+        CHECK(LookupProcessTranscriptIndex(root, L"aaaaaaaa-0000-4000-8000-0000000000a1", path) == TranscriptIndexAnswer::Unknown &&
+                  !ProcessTranscriptStamp(L"aaaaaaaa-0000-4000-8000-0000000000a1").healthy,
+              "process index: withdrawn -> unknown, and the stamp unhealthy");
+        w.Stop();
+    }
+
+    // --- ClaudeSpawn's seam: which answers the two resolvers take from the index ---
+    {
+        const std::wstring config = base + L"\\config";
+        const std::wstring projects = config + L"\\projects";
+        std::filesystem::create_directories(std::filesystem::path{ projects } / L"C--p", ec);
+        const std::wstring walkId = L"dddddddd-0000-4000-8000-0000000000d1";
+        const std::wstring walkFile = projects + L"\\C--p\\" + walkId + L".jsonl";
+        MakeJsonl(walkFile, "{\"type\":\"user\"}\n", NowMsTest(), NowMsTest());
+        wchar_t prev[2048]{};
+        const DWORD prevN = ::GetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", prev, 2048);
+        ::SetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", config.c_str());
+        g_fakeIndexFolder = ClaudeProjectsDir();
+        g_fakeIndexFoundId = L"eeeeeeee-0000-4000-8000-0000000000e1";
+        g_fakeIndexFoundPath = L"C:\\from-the-index\\eeeeeeee-0000-4000-8000-0000000000e1.jsonl";
+        SetTranscriptIndexLookup(&FakeTranscriptIndexLookup);
+        CHECK(ResolveClaudeTranscriptPath(g_fakeIndexFoundId) == g_fakeIndexFoundPath && LookupClaudeTranscriptPath(g_fakeIndexFoundId) == g_fakeIndexFoundPath,
+              "seam: a Found from the index is taken by both resolvers (no folder walk)");
+        CHECK(ResolveClaudeTranscriptPath(walkId) == walkFile && ClaudeConversationExists(walkId),
+              "seam: an Absent is CONFIRMED by the walk in ResolveClaudeTranscriptPath (launch decisions keep the walk's verdict)");
+        CHECK(LookupClaudeTranscriptPath(walkId).empty(), "seam: the FAST lookup trusts the index's Absent (no walk)");
+        SetTranscriptIndexLookup(nullptr);
+        CHECK(LookupClaudeTranscriptPath(walkId) == walkFile && ResolveClaudeTranscriptPath(g_fakeIndexFoundId).empty(),
+              "seam: with no lookup installed both resolvers walk");
+        ::SetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", prevN > 0 && prevN < 2048 ? prev : nullptr);
+    }
+    std::filesystem::remove_all(std::filesystem::path{ base }, ec);
 }
 
 // --- the Sessions page's FOLDER FILTER (SESSIONS.md section 10, SessionFolderFilter.h) --------------

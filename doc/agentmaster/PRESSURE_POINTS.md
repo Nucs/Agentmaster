@@ -65,7 +65,25 @@ alternatives.
 - **5, the restore freeze — done 2026-12-04, NOT BUILT (needs a purge)** (the owner's pick: "Restore in slices that
   yield"): the focused tab first, the rest in ~40 ms slices with a low-priority yield between them, each waiting tab a
   `Pending` held ref so no save or close mid-restore loses it ([PERSISTENCE.md §20](PERSISTENCE.md)).
-- **6–8:** not started.
+- **6, CPU at rest — done 2026-12-04, NOT BUILT (needs a purge)** (the owner's pick: "Cache paths, work only on change").
+  Measured first: of production's 1,194 tabs, 87 had no transcript yet, over 311 project folders, and the scanner's
+  once-a-minute cross-check walked all 311 for each of them (≈450 probes/s); in weeks of `scanner.log` (both profiles) it
+  never logged a miss.
+  - **The process-wide transcript index** (HOOKS.md *Transcript watcher*): the scanner publishes its watcher;
+    `ResolveClaudeTranscriptPath` takes the index's Found (an Absent is still confirmed by the walk, so launch decisions
+    keep the walk's verdict), the new `LookupClaudeTranscriptPath` trusts its Absent too (the Telegram follow's retries, the
+    inferred-folder color scan), and the watcher's ten-minute **audit** (one listing for every session, each disagreement
+    confirmed 5 s later, `[watch] audit:` lines) replaced the per-session cross-check. The index lists MAX_PATH-long
+    project folders in the extended form.
+  - **Shared lean records** (`SessionRegistry::SharedLiveForScan` / `SharedLiveForCards`): each live record keeps one
+    immutable lean copy, dropped by any write (`Record::Mut`, the only way to write a record: compiler-enforced, 102 sites
+    converted). The scanner's 300-ms pass, the scheduler's held advances, Telegram's topic sync and directory count copy
+    only what changed; the scanner's cursor cleanup (~1,200 × ~1,200 id compares a pass) runs only after a session left.
+  - **The Telegram follow** stats a topic's transcript only when the watch saw it change (`ProcessTranscriptStamp`; a 30-s
+    belt; never while a torn line or a capped read is pending).
+  - Checked: `/Zs` of every changed unit; the harness on a Q: copy, 16,968 checks (49 new), the 3 known TaskbarBadge
+    failures only. Owed on a dev build: perfwatch before/after (the GUI's CPU by lane and its "other" I/O count).
+- **7–8:** not started.
 
 ## 1. The kernel token leak (Windows; fed by Git Bash)
 

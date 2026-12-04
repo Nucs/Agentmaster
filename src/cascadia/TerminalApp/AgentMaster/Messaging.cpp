@@ -19,6 +19,7 @@
 #include <filesystem>
 
 #include "ClaudeSpawn.h" // AppendStateLog, LogNav, ShortId, ResolveClaudeTranscriptPath, LogSwallowedException
+#include "TranscriptWatcher.h" // ProcessTranscriptStamp (PRESSURE_POINTS.md §6: the follow reads a transcript only when the watch saw it change)
 #include "Persistence.h" // LoadAppSettings, ResolveSessionColorHex
 #include "ScreenImage.h" // §21.42: RenderScreenSnapshotPng - the card's screenshot, drawn on the picture worker
 #include "ScreenSnapshot.h" // §21.42: ParseScreenSnapshot - the window's screen read
@@ -123,6 +124,11 @@ namespace Agentmaster::Msg
         // every 20 s while it rests (nothing will appear until the user types).
         constexpr int64_t kResolveRetryMs = 20 * 1000;
         constexpr int64_t kResolveRetryBusyMs = 2 * 1000;
+        // Agentmaster (PRESSURE_POINTS.md §6): while the transcript watch is healthy, a topic's transcript is stat'ed only when
+        // the watch reports a change to it — and at least this often, the belt against a change the watch never reported (the
+        // scanner's cold resync, kScanColdResyncMs, is the same 30 s). Before, every topic's transcript was stat'ed on every
+        // 1.5-s tick (half of the follow's time on the 2026-12-03 watch, nearly all of it for files that had not grown).
+        constexpr int64_t kFollowResyncMs = 30 * 1000;
         // The run marker (§4.3, §21.18) is rewritten this often; the marker found at start is the previous run's last minute
         // alive, and with no run.closed stamp at or after it, that run ended without closing (a crash, a forced stop).
         constexpr int64_t kMarkerMs = 60 * 1000;
@@ -5755,7 +5761,9 @@ namespace Agentmaster::Msg
         // The facts: every live session, lean (SnapshotLiveForCards carries title / state / tabToken /
         // kind / pinned — no queue).
         std::vector<TabFact> facts;
-        std::unordered_map<std::wstring, SessionInfo> byId;
+        // PRESSURE_POINTS.md §6: the SHARED lean records (SharedLiveForCards) — a record nobody wrote since the last tick is not
+        // copied again every 1.5 s; the map holds references to the registry's immutable copies for this tick.
+        std::unordered_map<std::wstring, std::shared_ptr<const SessionInfo>> byId;
         const TabColorMode colorMode = LoadAppSettings().tabColorMode;
         // §21.13: the colors the topic names, cards and title mentions show — resolved like the tab, from ONE dir-colors.json
         // snapshot for the pass (the per-session form stats the file and copies its map per call). A mode switch is stamped:
@@ -5781,8 +5789,9 @@ namespace Agentmaster::Msg
         }
         _orderKeys.clear();
         _runningIds.clear(); // the quiet re-sort (§21.9) waits while any session runs
-        for (auto& s : _registry->SnapshotLiveForCards())
+        for (auto& sp : _registry->SharedLiveForCards())
         {
+            const SessionInfo& s = *sp;
             TabFact f;
             f.sessionId = s.id;
             f.title = s.title;
@@ -5827,7 +5836,7 @@ namespace Agentmaster::Msg
                 _runningIds.insert(s.id);
             }
             facts.push_back(std::move(f));
-            byId.emplace(s.id, std::move(s));
+            byId.emplace(s.id, std::move(sp)); // `s` aliases the record `sp` owned: nothing reads `s` after this line
         }
         _lastFacts = facts; // the state glyph renames read them after the sync (_stateNameTick)
         // §21.13: a session that left the live set forgets its color clock (it starts settled when it comes back).
@@ -5842,9 +5851,9 @@ namespace Agentmaster::Msg
             std::lock_guard lk{ _mtx };
             for (auto& [sid, t] : _state.topics)
             {
-                if (const auto it = byId.find(sid); it != byId.end() && it->second.live && !it->second.tabToken.empty() && it->second.tabToken != t.tabToken)
+                if (const auto it = byId.find(sid); it != byId.end() && it->second->live && !it->second->tabToken.empty() && it->second->tabToken != t.tabToken)
                 {
-                    t.tabToken = it->second.tabToken;
+                    t.tabToken = it->second->tabToken;
                     _stateDirty = true;
                 }
                 // §21.13: a name whose square already IS the tab's, recorded under another mode (a topic named before the
@@ -6075,7 +6084,7 @@ namespace Agentmaster::Msg
                     {
                         try
                         {
-                            color = ResolveSessionColorHex(colorMode, it->second);
+                            color = ResolveSessionColorHex(colorMode, *it->second);
                         }
                         catch (...)
                         {
@@ -6117,7 +6126,7 @@ namespace Agentmaster::Msg
                 }
                 if (const auto it = byId.find(op.sessionId); it != byId.end())
                 {
-                    leavesAt = IdleTopicLeavesAtMs(nowMs, it->second.lastActivityUnixMs, _idleGraceMs.load());
+                    leavesAt = IdleTopicLeavesAtMs(nowMs, it->second->lastActivityUnixMs, _idleGraceMs.load());
                 }
                 _log(L"[msg] topic idle " + ShortId(op.sessionId) + L" (leaves the list in " + std::to_wstring(std::max<int64_t>(0, leavesAt - nowMs) / 60000) + L" min unless pinned or woken)");
             }
@@ -6511,7 +6520,7 @@ namespace Agentmaster::Msg
         return L"asked again in " + TgShortSpan(wait) + L" (" + std::to_wstring(delay.failures) + L" refused in a row)";
     }
 
-    void MessagingService::_adoptBoundThreads(const std::unordered_map<std::wstring, SessionInfo>& byId, TabColorMode colorMode, bool inStartupHold)
+    void MessagingService::_adoptBoundThreads(const std::unordered_map<std::wstring, std::shared_ptr<const SessionInfo>>& byId, TabColorMode colorMode, bool inStartupHold)
     {
         // The binds whose session is live now, and the ones that waited too long; the work (Telegram calls, registry writes) runs
         // after the lock. A READY bind is only COPIED here (who and where, not its messages): it stays in _threadBinds until its
@@ -6532,7 +6541,7 @@ namespace Agentmaster::Msg
             const int64_t now = WallMs();
             for (auto it = _threadBinds.begin(); it != _threadBinds.end();)
             {
-                if (const auto s = byId.find(it->sessionId); s != byId.end() && s->second.live)
+                if (const auto s = byId.find(it->sessionId); s != byId.end() && s->second->live)
                 {
                     // The copy's `held` stays empty: the messages are taken in the lock scope that records the topic, so none the
                     // poll thread adds before that is missed, and none is handed over twice.
@@ -6627,7 +6636,7 @@ namespace Agentmaster::Msg
         }
         for (auto& b : ready)
         {
-            const SessionInfo& s = byId.at(b.sessionId);
+            const SessionInfo& s = *byId.at(b.sessionId); // PRESSURE_POINTS.md §6: the tick's shared lean record
             // This bind's entry in _threadBinds (a bind is one thread-and-session pair; it stays there until the hand-over below
             // ends). Call it under `_mtx` only: the poll thread adds to the entry's `held` under that lock.
             const auto bindOf = [this, &b]() {
@@ -8425,8 +8434,11 @@ namespace Agentmaster::Msg
             // The counts: the sync's facts for the states, the registry's queues for the backlog — the lean live copy the scanner
             // takes every pass (open prompts only), over the same tabs the states are counted on.
             size_t queued = 0;
-            for (const auto& s : _registry->SnapshotLiveForScan())
+            // PRESSURE_POINTS.md §6: the SHARED lean records (SharedLiveForScan) — a record nobody wrote since the scanner's last
+            // pass is not copied again for this count.
+            for (const auto& sp : _registry->SharedLiveForScan())
             {
+                const SessionInfo& s = *sp;
                 if (s.kind != AgentKind::Claude || s.tabToken.empty())
                 {
                     continue;
@@ -10549,13 +10561,41 @@ namespace Agentmaster::Msg
                 return;
             }
             m.lastResolveMs = now;
-            topic.transcriptPath = ResolveClaudeTranscriptPath(sessionId);
+            // PRESSURE_POINTS.md §6: the FAST lookup — with the transcript watch healthy, its "none yet" is final for this retry,
+            // so a session that has no transcript costs no folder walk (the walk probed every project folder: 311 on 2026-12-04).
+            // A transcript created a moment ago is found at the next retry; the topic's first line is read from the start either way.
+            topic.transcriptPath = LookupClaudeTranscriptPath(sessionId);
             if (topic.transcriptPath.empty())
             {
                 return; // a never-prompted session has no transcript yet
             }
         }
+        // PRESSURE_POINTS.md §6: skip the stat when nothing was written since the last read — the watch reports every change to
+        // the transcript, and the last read reached its end. Taken BEFORE the read, so a change landing during the read moves
+        // the sequence again and the next tick reads. An unhealthy watch (starting, an outage) reads every tick as before.
+        const TranscriptWatchStamp watch = ProcessTranscriptStamp(sessionId);
+        if (watch.healthy && m.followCaughtUp && m.followPath == topic.transcriptPath && watch.epoch == m.followSeenEpoch &&
+            watch.transcriptSeq == m.followSeenTranscriptSeq && now - m.followLastStatMs < kFollowResyncMs)
+        {
+            return;
+        }
+        m.followPath = topic.transcriptPath;
+        m.followSeenEpoch = watch.epoch;
+        m.followSeenTranscriptSeq = watch.transcriptSeq;
+        m.followLastStatMs = now;
         int64_t size = -1;
+        // Whether this read leaves the follow caught up (the cursor at the file's end), settled on EVERY way out of this function
+        // below: a torn last line, a capped read, a failed read or a vanished file keep it reading on the next tick.
+        struct CaughtUpOnExit
+        {
+            Mirror& mirror;
+            const TopicRecord& record;
+            const int64_t& fileSize;
+            ~CaughtUpOnExit()
+            {
+                mirror.followCaughtUp = fileSize >= 0 && record.cursor == fileSize;
+            }
+        } caughtUpOnExit{ m, topic, size };
         std::string bytes = ReadTranscriptTail(topic.transcriptPath, topic.cursor, size);
         if (size < 0)
         {

@@ -767,9 +767,12 @@ namespace Agentmaster
     {
         // ONE lean copy of the live sessions (the queue's open prompts, no transcript texts) is all
         // _wantsIdleStart reads; the worker re-reads each requested session in full before it decides.
+        // Agentmaster (PRESSURE_POINTS.md §6): the SHARED lean records — the scanner's own per-pass copies, so a record
+        // nobody wrote since is not copied again here.
         size_t requested = 0;
-        for (const auto& s : _registry->SnapshotLiveForScan())
+        for (const auto& sp : _registry->SharedLiveForScan())
         {
+            const SessionInfo& s = *sp;
             if (_wantsIdleStart(s))
             {
                 RequestAdvance(s.id);

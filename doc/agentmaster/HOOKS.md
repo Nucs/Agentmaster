@@ -1748,14 +1748,42 @@ keeps three things:
 Its callback is the scanner's `Wake()`, coalesced to one per 100 ms, so an append becomes a pass
 at once instead of on the next tick.
 
+**The process-wide index** (PRESSURE_POINTS.md §6). The scanner PUBLISHES its watcher
+(`PublishProcessTranscriptWatcher`, withdrawn in `Stop()` before the watcher goes; a shared lock
+keeps a reader from ever being inside a destroyed watcher) and installs ClaudeSpawn's lookup
+(`SetTranscriptIndexLookup(&LookupProcessTranscriptIndex)`). Two resolvers then read it:
+
+- `ResolveClaudeTranscriptPath` takes only a **Found** from the index; an Absent (or no index)
+  still walks, so every `""` it returns is the walk's verdict, which launch decisions (resume or
+  fresh, re-fork, retiring a record) rely on.
+- `LookupClaudeTranscriptPath`, the FAST lookup, trusts the healthy index both ways: for readers
+  that ask again and again (a Telegram topic waiting for its first transcript, the inferred-folder
+  color scan). Its `""` can be milliseconds behind a just-created transcript.
+- `ProcessTranscriptStamp(id)` hands any reader the session's change sequences: the Telegram
+  follow stats a topic's transcript only when its sequence moved (`kFollowResyncMs`, 30 s, the
+  belt).
+
+The index lists a project folder whose pattern reaches MAX_PATH in the extended-length form, so it
+holds every transcript the walk finds.
+
+**The audit** (`kTranscriptWatchAuditMs`, every 10 minutes while healthy): the watcher re-lists
+every project folder (the full index's own walk, `ListAllTranscripts`; 31–47 ms on ~5,200
+transcripts) and compares the listing with its index (`DiffTranscriptAudit`). A disagreement is
+only a suspect: `kTranscriptWatchAuditConfirmMs` (5 s) later, after the notifications queued
+meanwhile were applied, each suspect is probed again and the index corrected only where disk and
+index still disagree, one `[watch] audit: …` line each (a probe that fails for any reason but "not
+there" removes nothing). Its clocks run on every turn of the event loop, so a stream of appends
+cannot starve it. It replaced a per-session cross-check that walked every project folder once a
+minute for each session without a transcript (87 sessions × 311 folders ≈ 450 probes a second on
+the 2026-12-04 fleet) and never once logged a miss in weeks of `scanner.log`.
+
 **What the scanner does with it** (`SessionScanner::_reconcileSession`):
 
 - **Resolve from the index.** A healthy index answers from memory, and an empty answer is
-  authoritative: the transcript's creation arrives as a notification. Once a minute a still-
-  unresolved session cross-checks the index against the classic walk (`kScanIndexCrossCheckMs`).
-  A hit logs `[watch] index missed …`, the belt against an index bug. With **no** healthy watcher
-  the classic walk still runs, but backed off to once per 3 s per unresolved session
-  (`kScanResolveRetryMs`) instead of every pass.
+  authoritative: the transcript's creation arrives as a notification. The belt against an index
+  bug is the watcher's **audit** (below). With **no** healthy watcher the classic walk still runs,
+  but backed off to once per 3 s per unresolved session (`kScanResolveRetryMs`) instead of every
+  pass.
 - **Skip the stat and the side walk for a cold, unchanged session.** A session is **HOT**
   (`ScanNeedsFreshTail`) while its tail can demote it — `Running`, `NeedsApproval` — or while a sent
   prompt awaits its echo (the lost-send verdict must read the echo line).
@@ -1767,8 +1795,12 @@ at once instead of on the next tick.
     hot sessions (`kScanHotSideRefreshMs`, well inside the 2 s stop quiescence it feeds).
   - The watcher's stamp is taken **before** the stat, so a change landing mid-pass bumps the
     sequence again and the next pass re-reads.
-- **Snapshot only the live sessions** (`SnapshotLive()`). Every use in the pass only ever looked at
-  `s.live`.
+- **Snapshot only the live sessions**, as SHARED lean records (`SessionRegistry::SharedLiveForScan`,
+  PRESSURE_POINTS.md §6). Every use in the pass only ever looked at `s.live`. The registry keeps one
+  immutable lean copy per live record and copies a record again only after a write (`Record::Mut`,
+  which every write path must go through: the compiler enforces it), so an unchanged record costs
+  a pointer, not a copy. The reconcile still runs for every live session every pass. The cursor
+  cleanup runs only when a session left (`_scan` holds more entries than there are live sessions).
 - **Keep passes ≥ 100 ms apart** (`kScanMinPassGapMs`), even when woken. Registry notifies (every
   hook of every session) and watcher batches used to chain passes back to back. The adaptive
   cadence (300 ms Running / 2.5 s idle) is unchanged.
@@ -2123,7 +2155,7 @@ they must agree — see Gotchas in `CLAUDE.md`:
 | `forwarder-errors.log` | the forwarder | local trace of a hook delivery that never reached the bridge (no sid / no pipe / a dead-pipe connect timeout) — otherwise invisible, since the bridge-side `hooks.log` only sees lines that arrived |
 | `shim/claude.cmd`, `shim/claude` | `MaterializeClaudeShim` | the transparent `claude` PATH shim |
 | `hooks.log` | engine | runtime traces (`[engine] bridge listening …`, `[hooks] claude <ver> -> EXEC-form hooks …`, `[SessionStart]`, `[Stop]`, …) |
-| `scanner.log` | `SessionScanner` + `TranscriptWatcher` | the PULL reconciler's traces (`[recon-*]`, …) and the watcher's (`[watch] watching …`, `[watch] cannot watch …`, `[watch] index missed …`) |
+| `scanner.log` | `SessionScanner` + `TranscriptWatcher` | the PULL reconciler's traces (`[recon-*]`, …) and the watcher's (`[watch] watching …`, `[watch] cannot watch …`, `[watch] audit: …`) |
 
 **Outside the profile** — the only two files we ever touch, both under Claude's own config, both
 additive and both gated:

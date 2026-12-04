@@ -300,21 +300,22 @@ namespace Agentmaster
             }
             else
             {
-                const auto before = CaptureSettleFacts(it->second);
-                info.stateChangedAtUnixMs = it->second.stateChangedAtUnixMs;
+                const auto before = CaptureSettleFacts(it->second.Info());
+                info.stateChangedAtUnixMs = it->second.Info().stateChangedAtUnixMs;
                 StampSettleClock(info, before, settleNow);
             }
             // A prompt arriving with no queue stamp is new input as far as the hold is concerned (a
             // freshly built queue, or one reloaded from disk — the field is transient).
             StampNewlyQueuedPrompts(info.queue, settleNow);
             ApplyPinHold(info); // MESSAGING.md §5.3: a restored / re-upserted pinned live record never lands in Idle
-            _sessions[id] = std::move(info);
+            Record& stored = _sessions[id]; // a new id default-constructs its Record here
+            stored.Mut() = std::move(info); // PRESSURE_POINTS.md §6: a replaced record's cached lean copies go with its old content
             // Agentmaster (bounded queue history): a queue persisted before the cap existed (or one
             // carrying a long session's worth of Typed captures) trims on load; the append seams in
             // OnHookEvent / NoteExternalPrompt keep it bounded live. TrimQueueHistory never drops
             // queued WORK — only the oldest completed history (SessionModels.h).
-            TrimQueueHistory(_sessions[id].queue);
-            snapshot = _sessions[id];
+            TrimQueueHistory(stored.Mut().queue);
+            snapshot = stored.Info();
         }
         _notify(snapshot, HookEvent::Unknown);
         return id;
@@ -328,7 +329,7 @@ namespace Agentmaster
             std::lock_guard guard{ _mtx };
             if (const auto it = _sessions.find(id); it != _sessions.end())
             {
-                snapshot = it->second; // capture BEFORE erase so the notify can identify what left
+                snapshot = it->second.Info(); // capture BEFORE erase so the notify can identify what left
                 existed = true;
             }
             _sessions.erase(id);
@@ -378,7 +379,7 @@ namespace Agentmaster
         {
             return std::nullopt;
         }
-        return it->second;
+        return it->second.Info();
     }
 
     std::vector<SessionInfo> SessionRegistry::Snapshot() const
@@ -391,7 +392,7 @@ namespace Agentmaster
             const auto it = _sessions.find(id);
             if (it != _sessions.end())
             {
-                out.push_back(it->second);
+                out.push_back(it->second.Info());
             }
         }
         return out;
@@ -407,7 +408,7 @@ namespace Agentmaster
         size_t liveCount = 0;
         for (const auto& entry : _sessions)
         {
-            if (entry.second.live)
+            if (entry.second.Info().live)
             {
                 ++liveCount;
             }
@@ -416,9 +417,9 @@ namespace Agentmaster
         for (const auto& id : _order)
         {
             const auto it = _sessions.find(id);
-            if (it != _sessions.end() && it->second.live)
+            if (it != _sessions.end() && it->second.Info().live)
             {
-                out.push_back(it->second);
+                out.push_back(it->second.Info());
             }
         }
         return out;
@@ -432,7 +433,7 @@ namespace Agentmaster
         {
             return std::nullopt;
         }
-        return CopyLeanSessionLocked(it->second, LeanCopyKind::WithoutQueue);
+        return CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::WithoutQueue);
     }
 
     std::optional<SessionInfo> SessionRegistry::GetForCards(const std::wstring& id) const
@@ -446,7 +447,7 @@ namespace Agentmaster
         // The card list's copy kind (LeanCopyKind::Cards), for one record: the parking guard inside
         // CopyLeanSessionLocked moves the queue and the three transcript texts out of the stored record for the
         // length of the copy and puts them back, also when the copy throws.
-        return CopyLeanSessionLocked(it->second, LeanCopyKind::Cards);
+        return CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::Cards);
     }
 
     std::optional<AgentKind> SessionRegistry::GetKind(const std::wstring& id) const
@@ -457,14 +458,14 @@ namespace Agentmaster
         {
             return std::nullopt;
         }
-        return it->second.kind;
+        return it->second.Info().kind;
     }
 
     std::wstring SessionRegistry::GetTabToken(const std::wstring& id) const
     {
         std::lock_guard guard{ _mtx };
         const auto it = _sessions.find(id);
-        return it == _sessions.end() ? std::wstring{} : it->second.tabToken;
+        return it == _sessions.end() ? std::wstring{} : it->second.Info().tabToken;
     }
 
     std::vector<SessionTabBinding> SessionRegistry::LiveTabBindings() const
@@ -474,9 +475,9 @@ namespace Agentmaster
         for (const auto& id : _order)
         {
             const auto it = _sessions.find(id);
-            if (it != _sessions.end() && it->second.live)
+            if (it != _sessions.end() && it->second.Info().live)
             {
-                const SessionInfo& s = it->second;
+                const SessionInfo& s = it->second.Info();
                 out.push_back(SessionTabBinding{ s.id, s.workingDir, s.tabToken });
             }
         }
@@ -494,7 +495,7 @@ namespace Agentmaster
             {
                 continue;
             }
-            const SessionInfo& s = it->second;
+            const SessionInfo& s = it->second.Info();
             // The same filter the observer applied to its full snapshot: a codex WE launched (not external),
             // still open, whose ConPTY is known. An external codex stays in the census on purpose.
             if (s.kind == AgentKind::Codex && s.live && !s.external && !s.tabToken.empty())
@@ -517,7 +518,7 @@ namespace Agentmaster
             {
                 continue; // unknown (never loaded, or removed): the caller falls back to its own source
             }
-            const SessionInfo& s = it->second;
+            const SessionInfo& s = it->second.Info();
             // (std::max) parenthesized: windows.h's max macro. `started` and `external` ride along for the idle-tab scope's
             // filter (SessionHeadline): two bools, so no reader pays for them.
             out.push_back(SessionHeadline{ s.id, s.title, s.state, s.live, (std::max)(s.lastActivityUnixMs, s.convLastActivityUnixMs), s.started, s.external });
@@ -537,7 +538,7 @@ namespace Agentmaster
             {
                 continue;
             }
-            const SessionInfo& s = it->second;
+            const SessionInfo& s = it->second.Info();
             // (std::max) parenthesized: windows.h's max macro.
             out.push_back(SessionPlaceSample{ s.workingDir, s.inferredWorkingDir, (std::max)(s.lastActivityUnixMs, s.convLastActivityUnixMs) });
         }
@@ -556,7 +557,7 @@ namespace Agentmaster
             {
                 continue;
             }
-            const SessionInfo& s = it->second;
+            const SessionInfo& s = it->second.Info();
             // The creation stamp says best how new a session is (a new tab the user just opened); a record from before the stamp
             // falls back to its newest activity, so an old but busy session still ranks above a forgotten one. (std::max)
             // parenthesized: windows.h's max macro.
@@ -575,7 +576,7 @@ namespace Agentmaster
         size_t liveCount = 0;
         for (const auto& entry : _sessions)
         {
-            if (entry.second.live)
+            if (entry.second.Info().live)
             {
                 ++liveCount;
             }
@@ -584,9 +585,9 @@ namespace Agentmaster
         for (const auto& id : _order)
         {
             const auto it = _sessions.find(id);
-            if (it != _sessions.end() && it->second.live)
+            if (it != _sessions.end() && it->second.Info().live)
             {
-                out.push_back(CopyLeanSessionLocked(it->second, LeanCopyKind::Scan));
+                out.push_back(CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::Scan));
             }
         }
         return out;
@@ -600,7 +601,7 @@ namespace Agentmaster
         size_t liveCount = 0;
         for (const auto& entry : _sessions)
         {
-            if (entry.second.live)
+            if (entry.second.Info().live)
             {
                 ++liveCount;
             }
@@ -609,10 +610,57 @@ namespace Agentmaster
         for (const auto& id : _order)
         {
             const auto it = _sessions.find(id);
-            if (it != _sessions.end() && it->second.live)
+            if (it != _sessions.end() && it->second.Info().live)
             {
-                out.push_back(CopyLeanSessionLocked(it->second, LeanCopyKind::Cards));
+                out.push_back(CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::Cards));
             }
+        }
+        return out;
+    }
+
+    std::vector<std::shared_ptr<const SessionInfo>> SessionRegistry::SharedLiveForScan() const
+    {
+        std::lock_guard guard{ _mtx };
+        std::vector<std::shared_ptr<const SessionInfo>> out;
+        out.reserve(_order.size()); // pointers only: sizing for every record costs a few KB, never a copy of one
+        for (const auto& id : _order)
+        {
+            const auto it = _sessions.find(id);
+            if (it == _sessions.end() || !it->second.Info().live)
+            {
+                continue;
+            }
+            const Record& rec = it->second;
+            if (!rec._scanCopy)
+            {
+                // Written since its last copy (Record::Mut dropped it), or never copied: ONE lean copy now, shared by every
+                // later call until the next write. The SnapshotLiveForScan shape exactly (CopyLeanSessionLocked, Scan).
+                rec._scanCopy = std::make_shared<const SessionInfo>(CopyLeanSessionLocked(rec.Info(), LeanCopyKind::Scan));
+            }
+            out.push_back(rec._scanCopy);
+        }
+        return out;
+    }
+
+    std::vector<std::shared_ptr<const SessionInfo>> SessionRegistry::SharedLiveForCards() const
+    {
+        std::lock_guard guard{ _mtx };
+        std::vector<std::shared_ptr<const SessionInfo>> out;
+        out.reserve(_order.size());
+        for (const auto& id : _order)
+        {
+            const auto it = _sessions.find(id);
+            if (it == _sessions.end() || !it->second.Info().live)
+            {
+                continue;
+            }
+            const Record& rec = it->second;
+            if (!rec._cardsCopy)
+            {
+                // As SharedLiveForScan, in the SnapshotLiveForCards shape (CopyLeanSessionLocked, Cards).
+                rec._cardsCopy = std::make_shared<const SessionInfo>(CopyLeanSessionLocked(rec.Info(), LeanCopyKind::Cards));
+            }
+            out.push_back(rec._cardsCopy);
         }
         return out;
     }
@@ -626,7 +674,7 @@ namespace Agentmaster
         size_t archivedCount = 0;
         for (const auto& entry : _sessions)
         {
-            if (!entry.second.live)
+            if (!entry.second.Info().live)
             {
                 ++archivedCount;
             }
@@ -637,9 +685,9 @@ namespace Agentmaster
         for (const auto& id : _order)
         {
             const auto it = _sessions.find(id);
-            if (it != _sessions.end() && !it->second.live)
+            if (it != _sessions.end() && !it->second.Info().live)
             {
-                out.push_back(CopyLeanSessionLocked(it->second, LeanCopyKind::Cards)); // the card copy: no queue, no transcript texts
+                out.push_back(CopyLeanSessionLocked(it->second.Info(), LeanCopyKind::Cards)); // the card copy: no queue, no transcript texts
             }
         }
         return out;
@@ -658,8 +706,9 @@ namespace Agentmaster
         {
             return archived; // need a ConPTY id AND a known process to assert "same claude, stale conversation"
         }
-        for (auto& [id, s] : _sessions)
+        for (auto& [id, rec] : _sessions)
         {
+            const SessionInfo& s = rec.Info(); // read-only until the archive below (PRESSURE_POINTS.md §6: Mut() only to write)
             if (id == winnerId || !s.live)
             {
                 continue;
@@ -684,10 +733,11 @@ namespace Agentmaster
             }
             // Archiving flips a settle fact (live) — restart the record's settle clock like every other
             // registry seam does (DELIVERY.md §16), so a later revival never inherits a pre-archive anchor.
-            const auto settleBefore = CaptureSettleFacts(s);
-            s.live = false;
-            StampSettleClock(s, settleBefore, NowMs());
-            archived.push_back(s);
+            SessionInfo& w = rec.Mut(); // the archive writes: the cached lean copies go
+            const auto settleBefore = CaptureSettleFacts(w);
+            w.live = false;
+            StampSettleClock(w, settleBefore, NowMs());
+            archived.push_back(w);
         }
         return archived;
     }
@@ -772,8 +822,9 @@ namespace Agentmaster
             bool forkSourceEcho = false;
             {
                 std::lock_guard guard{ _mtx };
-                for (auto& [sid, fs] : _sessions)
+                for (auto& [sid, rec] : _sessions)
                 {
+                    const SessionInfo& fs = rec.Info(); // read-only unless it is the echo (PRESSURE_POINTS.md §6)
                     // The guard is armed only while the fork's startup echo is still EXPECTED
                     // (!forkEchoConsumed): the echo fires exactly once, so consuming it here lets a
                     // LATER deliberate `/resume <src>` in the fork's tab re-home normally — even on a
@@ -782,7 +833,7 @@ namespace Agentmaster
                         TabTokenEq(fs.forkParentId, msg.sessionId) &&
                         TabTokenEq(fs.tabToken, msg.tabToken))
                     {
-                        fs.forkEchoConsumed = true; // one-shot: the startup echo has now happened
+                        rec.Mut().forkEchoConsumed = true; // one-shot: the startup echo has now happened
                         forkSourceEcho = true;
                         break;
                     }
@@ -831,7 +882,7 @@ namespace Agentmaster
                 std::lock_guard guard{ _mtx };
                 if (const auto it = _sessions.find(msg.sessionId); it != _sessions.end())
                 {
-                    const auto& cur = it->second.tabToken;
+                    const auto& cur = it->second.Info().tabToken;
                     staleHost = !cur.empty() && !TabTokenEq(cur, msg.tabToken);
                 }
             }
@@ -896,10 +947,12 @@ namespace Agentmaster
                 // current status begins now — an adopted claude's queue waits out a full window first.
                 created.stateChangedAtUnixMs = NowMs();
                 _order.push_back(msg.sessionId);
-                it = _sessions.emplace(msg.sessionId, std::move(created)).first;
+                it = _sessions.emplace(msg.sessionId, Record{ std::move(created) }).first;
             }
 
-            auto& s = it->second;
+            // PRESSURE_POINTS.md §6: every hook writes the record (hookWired, lastHookUnixMs just below), so it is taken for
+            // writing at once — its cached lean copies go, and the next per-pass read copies it again.
+            auto& s = it->second.Mut();
             // Captured BEFORE the ordered transition below, so a real status change restarts the settle
             // clock (DELIVERY.md §16) while a no-op transition — a stale or type-ahead Stop that keeps the
             // state, a duplicate UserPromptSubmit on a Running turn — leaves it alone.
@@ -952,8 +1005,9 @@ namespace Agentmaster
                     const auto rank = [](const SessionInfo& x) {
                         return std::make_pair(x.live ? 1 : 0, std::max(x.lastHookUnixMs, x.lastActivityUnixMs));
                     };
-                    for (const auto& [sid, other] : _sessions)
+                    for (const auto& [sid, otherRec] : _sessions)
                     {
+                        const SessionInfo& other = otherRec.Info();
                         if (sid == s.id || !TabTokenEq(other.tabToken, msg.tabToken))
                         {
                             continue;
@@ -996,8 +1050,9 @@ namespace Agentmaster
                 const auto rank = [](const SessionInfo& x) {
                     return std::make_pair(x.live ? 1 : 0, std::max(x.lastHookUnixMs, x.lastActivityUnixMs));
                 };
-                for (const auto& [sid, other] : _sessions)
+                for (const auto& [sid, otherRec] : _sessions)
                 {
+                    const SessionInfo& other = otherRec.Info();
                     if (sid == s.id || other.title.empty() || !TabTokenEq(other.tabToken, msg.tabToken))
                     {
                         continue;
@@ -1521,10 +1576,12 @@ namespace Agentmaster
                 // current status begins now.
                 s.stateChangedAtUnixMs = NowMs();
                 _order.push_back(o.sessionId);
-                it = _sessions.emplace(o.sessionId, std::move(s)).first;
+                it = _sessions.emplace(o.sessionId, Record{ std::move(s) }).first;
                 created = true;
             }
-            auto& s = it->second;
+            // PRESSURE_POINTS.md §6: every observation writes the record (lastObservedUnixMs at least), so it is taken for
+            // writing at once; only the records of RUNNING claudes are observed, a small part of a fleet of dormant tabs.
+            auto& s = it->second.Mut();
             const auto prevPid = s.pid; // Agentmaster: the pid we last knew, captured BEFORE the enrichment below overwrites it
             // ObserveClaude never sets SessionState, but it can REVIVE an archived record (live=false ->
             // true, below) — a settle fact, so the clock restarts then (DELIVERY.md §16).
@@ -1599,9 +1656,9 @@ namespace Agentmaster
                 // A tab now shows the background continuation of the conversation it was bound to (a `/fork` or `/bg` park, an
                 // attach after a restart): the tab keeps its name. Set here, under the same lock that stamps the tab's token,
                 // so the reconcile's re-home finds the title already in place and pins it instead of a folder name.
-                if (const auto from = _sessions.find(o.carryTitleFrom); from != _sessions.end() && !from->second.title.empty())
+                if (const auto from = _sessions.find(o.carryTitleFrom); from != _sessions.end() && !from->second.Info().title.empty())
                 {
-                    s.title = from->second.title;
+                    s.title = from->second.Info().title;
                     changed = true;
                     carriedTitleFrom = from->first;
                 }
@@ -1756,7 +1813,7 @@ namespace Agentmaster
             {
                 return false; // the hook never made one (or it is gone already)
             }
-            const auto& s = it->second;
+            const auto& s = it->second.Info();
             // Exactly the record a spare's token-less SessionStart minted, or nothing: anything a tab, a rename or a queued
             // prompt added makes it somebody's session, and Rule #16 forbids dropping one of those.
             if (!s.external || _injectors.find(sessionId) != _injectors.end() || !s.queue.empty() || !s.title.empty())
@@ -1783,7 +1840,7 @@ namespace Agentmaster
             {
                 continue;
             }
-            const auto& s = it->second;
+            const auto& s = it->second.Info();
             // No tab of ours: no ConPTY token and no injector (every launch, restore, bind and dormant park sets both). Claude
             // only: a Codex record is managed with its tab's token, and nothing else mints a token-less one.
             if (s.live && s.kind == AgentKind::Claude && s.tabToken.empty() && _injectors.find(id) == _injectors.end())
@@ -1810,7 +1867,7 @@ namespace Agentmaster
             {
                 return false;
             }
-            auto& s = it->second;
+            const SessionInfo& s = it->second.Info(); // read-only until the archive below (PRESSURE_POINTS.md §6: Mut() only to write)
             // Re-checked under the lock: a tab may have bound it since the candidate list was read.
             if (!s.live || s.kind != AgentKind::Claude || !s.tabToken.empty() || _injectors.find(sessionId) != _injectors.end())
             {
@@ -1828,11 +1885,12 @@ namespace Agentmaster
             removeIt = !hasTranscript && s.external && s.queue.empty();
             if (!removeIt)
             {
-                const auto settleBefore = CaptureSettleFacts(s);
-                s.live = false;
-                s.bgDetached = false;
-                StampSettleClock(s, settleBefore, NowMs()); // archiving flips a settle fact (DELIVERY.md §16)
-                snapshot = s;
+                SessionInfo& w = it->second.Mut(); // the archive writes: the cached lean copies go
+                const auto settleBefore = CaptureSettleFacts(w);
+                w.live = false;
+                w.bgDetached = false;
+                StampSettleClock(w, settleBefore, NowMs()); // archiving flips a settle fact (DELIVERY.md §16)
+                snapshot = w;
             }
         }
         if (removeIt)
@@ -1989,13 +2047,16 @@ namespace Agentmaster
             // UI triage move (Move to Waiting-for-you / Idle / Done), the scanner's Waiting -> Idle decay,
             // an archive, the Codex reconcile AND every queue insertion land — so the registry stamps the
             // settle clocks here, after the opaque mutate, instead of trusting each caller to remember.
-            const auto settleBefore = CaptureSettleFacts(it->second);
-            mutate(it->second);
-            ApplyPinHold(it->second); // MESSAGING.md §5.3: a pinned live session never lands in Idle
+            // PRESSURE_POINTS.md §6: the mutator may write anything, so the record is taken for writing (its cached lean
+            // copies go) before it runs — a mutator that changes nothing costs one extra copy at the next per-pass read.
+            SessionInfo& rec = it->second.Mut();
+            const auto settleBefore = CaptureSettleFacts(rec);
+            mutate(rec);
+            ApplyPinHold(rec); // MESSAGING.md §5.3: a pinned live session never lands in Idle
             const int64_t settleNow = NowMs();
-            StampSettleClock(it->second, settleBefore, settleNow);
-            StampNewlyQueuedPrompts(it->second.queue, settleNow);
-            snapshot = it->second;
+            StampSettleClock(rec, settleBefore, settleNow);
+            StampNewlyQueuedPrompts(rec.queue, settleNow);
+            snapshot = rec;
         }
         _notify(snapshot, HookEvent::Unknown);
         return true;
@@ -2012,11 +2073,13 @@ namespace Agentmaster
         // Same settle bookkeeping as Update (DELIVERY.md §16) — today's quiet callers touch no settle fact
         // and queue nothing, so this is a cheap no-op, but a quiet path that ever did must not slip past
         // the hold. Stamping a field is not a notify, so the quiet contract below is unchanged.
-        const auto settleBefore = CaptureSettleFacts(it->second);
-        mutate(it->second);
+        // PRESSURE_POINTS.md §6: quiet for the observers, but a write all the same — the cached lean copies go.
+        SessionInfo& rec = it->second.Mut();
+        const auto settleBefore = CaptureSettleFacts(rec);
+        mutate(rec);
         const int64_t settleNow = NowMs();
-        StampSettleClock(it->second, settleBefore, settleNow);
-        StampNewlyQueuedPrompts(it->second.queue, settleNow);
+        StampSettleClock(rec, settleBefore, settleNow);
+        StampNewlyQueuedPrompts(rec.queue, settleNow);
         // Deliberately NO _notify: this path exists precisely to avoid the persist / UI / advance
         // cascade for transient, high-frequency fields (e.g. streamed assistant text).
     }
@@ -2027,17 +2090,18 @@ namespace Agentmaster
         {
             std::lock_guard guard{ _mtx };
             const auto it = _sessions.find(id);
-            if (it == _sessions.end() || it->second.started == started)
+            if (it == _sessions.end() || it->second.Info().started == started)
             {
                 return; // unknown id, or no change -> no observer churn on the re-assert tick
             }
             // A dormant tab whose claude just launched (or a tab just parked by Deactivate) changed a
             // settle fact: restart the settle clock (DELIVERY.md §16), so a freshly activated session's
             // startup churn settles before its queue moves.
-            const auto settleBefore = CaptureSettleFacts(it->second);
-            it->second.started = started;
-            StampSettleClock(it->second, settleBefore, NowMs());
-            snapshot = it->second;
+            SessionInfo& rec = it->second.Mut();
+            const auto settleBefore = CaptureSettleFacts(rec);
+            rec.started = started;
+            StampSettleClock(rec, settleBefore, NowMs());
+            snapshot = rec;
         }
         _notify(snapshot, HookEvent::Unknown);
     }
@@ -2064,30 +2128,32 @@ namespace Agentmaster
             {
                 return false; // unknown id
             }
-            if (it->second.pendingInput == text)
+            if (it->second.Info().pendingInput == text)
             {
                 // No text change — but a non-empty re-observation still REFRESHES the observation
                 // stamp (quietly): "now - pendingInputUnixMs stays within a few ticks" is exactly how
                 // consumers tell a LIVE draft from a carried MEMORY (a restored/dormant session whose
                 // stamp froze at the last real read). PENDING_INPUT.md §5.
+                // PRESSURE_POINTS.md §6: a write, so through Mut() — only tabs holding a draft get here.
                 if (!text.empty())
                 {
-                    it->second.pendingInputUnixMs = NowMs();
+                    it->second.Mut().pendingInputUnixMs = NowMs();
                 }
                 return false;
             }
-            const bool wasPending = !it->second.pendingInput.empty();
+            SessionInfo& rec = it->second.Mut();
+            const bool wasPending = !rec.pendingInput.empty();
             const bool nowPending = !text.empty();
-            it->second.pendingInput = text;
-            it->second.pendingInputUnixMs = nowPending ? NowMs() : 0;
+            rec.pendingInput = text;
+            rec.pendingInputUnixMs = nowPending ? NowMs() : 0;
             if (!nowPending)
             {
-                it->second.pendingPasteRefs.clear(); // the draft is gone — its paste annotation goes with it
+                rec.pendingPasteRefs.clear(); // the draft is gone — its paste annotation goes with it
             }
             flipped = (wasPending != nowPending);
             if (flipped)
             {
-                snapshot = it->second; // capture for the notify; a text-only edit skips this (stays quiet)
+                snapshot = rec; // capture for the notify; a text-only edit skips this (stays quiet)
             }
         }
         if (flipped)
@@ -2115,11 +2181,11 @@ namespace Agentmaster
         {
             std::lock_guard guard{ _mtx };
             const auto it = _sessions.find(id);
-            if (it == _sessions.end() || it->second.pendingInput.empty() || it->second.pendingPasteRefs == refs)
+            if (it == _sessions.end() || it->second.Info().pendingInput.empty() || it->second.Info().pendingPasteRefs == refs)
             {
                 return;
             }
-            it->second.pendingPasteRefs = refs;
+            it->second.Mut().pendingPasteRefs = refs;
         }
         // Agentmaster (SESSIONS_STORE.md §4.3): the paste references are persisted with the draft (they rebind its
         // placeholders after a restart): the fleet store saves them. Outside the lock, as the sink requires.
@@ -2281,19 +2347,20 @@ namespace Agentmaster
         {
             std::lock_guard guard{ _mtx };
             const auto it = _sessions.find(id);
-            if (it == _sessions.end() || it->second.pendingBoxState == state)
+            if (it == _sessions.end() || it->second.Info().pendingBoxState == state)
             {
                 return;
             }
             const auto blocked = [](InputBoxState v) noexcept {
                 return v == InputBoxState::NoBox || v == InputBoxState::MenuOpen;
             };
-            release = blocked(it->second.pendingBoxState) && !blocked(state);
-            it->second.pendingBoxState = state;
-            it->second.pendingBoxStateUnixMs = NowMs();
+            SessionInfo& rec = it->second.Mut(); // a real change (gated above): the cached lean copies go
+            release = blocked(rec.pendingBoxState) && !blocked(state);
+            rec.pendingBoxState = state;
+            rec.pendingBoxStateUnixMs = NowMs();
             if (release)
             {
-                snapshot = it->second;
+                snapshot = rec;
             }
         }
         if (release)
@@ -2321,7 +2388,9 @@ namespace Agentmaster
             {
                 return;
             }
-            auto& s = it->second;
+            // PRESSURE_POINTS.md §6: a real human prompt line, read once by the scanner — it stamps and records, so the record
+            // is taken for writing (its cached lean copies go).
+            auto& s = it->second.Mut();
             // Agentmaster (MOST RECENT sort): a REAL human prompt line (the scanner calls this only for
             // non-noise UserPrompt events) is a turn START — stamp it with the line's own timestamp, the
             // pull twin of OnHookEvent's UserPromptSubmit stamp that a hookless/adopted session never
@@ -2491,11 +2560,11 @@ namespace Agentmaster
         {
             std::lock_guard guard{ _mtx };
             const auto it = _sessions.find(id);
-            if (it == _sessions.end() || !it->second.live)
+            if (it == _sessions.end() || !it->second.Info().live)
             {
                 return; // unknown / archived: nothing to drive, nothing to park
             }
-            auto& s = it->second;
+            auto& s = it->second.Mut(); // PRESSURE_POINTS.md §6: a fresh interrupt marker (rare) may take the hold: written through Mut()
             if (!TakeInterruptHold(s.autorunner, markerUnixMs))
             {
                 return; // already Off — the user's own Off, or an existing hold (idempotent, quiet)
@@ -2681,11 +2750,11 @@ namespace Agentmaster
             {
                 return false; // unknown session — nothing to deliver into
             }
-            auto& s = it->second;
-            if (DeliveryGateOpen(s, NowMs()))
+            if (DeliveryGateOpen(it->second.Info(), NowMs()))
             {
                 return false; // held (unexpired) — exactly ONE operation may own the box
             }
+            auto& s = it->second.Mut(); // PRESSURE_POINTS.md §6: the gate opens below — a write
             if (!s.deliveryPromptId.empty())
             {
                 // Open but past kDeliveryGateTimeoutMs (or future-stamped): the holder died
@@ -2717,7 +2786,7 @@ namespace Agentmaster
             {
                 return;
             }
-            auto& s = it->second;
+            const SessionInfo& s = it->second.Info(); // read-only until the close below (PRESSURE_POINTS.md §6)
             if (s.deliveryPromptId.empty())
             {
                 return; // already closed (a double close, or an Upsert re-key wiped the transient
@@ -2730,9 +2799,10 @@ namespace Agentmaster
             }
             else
             {
-                s.deliveryPromptId.clear();
-                s.deliveryOpenedUnixMs = 0;
-                snapshot = s;
+                SessionInfo& w = it->second.Mut();
+                w.deliveryPromptId.clear();
+                w.deliveryOpenedUnixMs = 0;
+                snapshot = w;
                 closed = true;
             }
         }
@@ -2753,7 +2823,7 @@ namespace Agentmaster
     {
         std::lock_guard guard{ _mtx };
         const auto it = _sessions.find(id);
-        return it != _sessions.end() && DeliveryGateOpen(it->second, NowMs());
+        return it != _sessions.end() && DeliveryGateOpen(it->second.Info(), NowMs());
     }
 
     // Agentmaster (DELIVERY.md §12): see the header. Owner-matched re-stamp — an EXPIRED gate whose
@@ -2767,11 +2837,11 @@ namespace Agentmaster
         }
         std::lock_guard guard{ _mtx };
         const auto it = _sessions.find(id);
-        if (it == _sessions.end() || it->second.deliveryPromptId != tag)
+        if (it == _sessions.end() || it->second.Info().deliveryPromptId != tag)
         {
             return false; // closed, or a newer attempt reclaimed it — this carrier no longer owns the box
         }
-        it->second.deliveryOpenedUnixMs = NowMs(); // revive/extend the claim (quiet — nothing changed for observers)
+        it->second.Mut().deliveryOpenedUnixMs = NowMs(); // revive/extend the claim (quiet — nothing changed for observers)
         return true;
     }
 
@@ -2790,7 +2860,7 @@ namespace Agentmaster
         {
             return;
         }
-        for (auto& p : it->second.queue)
+        for (auto& p : it->second.Mut().queue) // PRESSURE_POINTS.md §6: a write (rare: one per delivery)
         {
             if (p.id == promptId && p.status == PromptStatus::Sent)
             {

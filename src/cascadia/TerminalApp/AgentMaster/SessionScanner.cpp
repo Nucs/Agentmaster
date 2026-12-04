@@ -582,6 +582,12 @@ namespace Agentmaster
                 auto watcher = std::make_unique<TranscriptWatcher>(projects);
                 watcher->Start([this]() { Wake(); });
                 _watcher = std::move(watcher);
+                // Agentmaster (PRESSURE_POINTS.md §6): the watcher's index answers transcript lookups for the whole process —
+                // the Telegram tick, the observer lanes, the UI — instead of each walking every project folder (311 on the
+                // 2026-12-04 fleet) or stat'ing a transcript on every tick. Published only once it runs, withdrawn in Stop()
+                // before it is destroyed; until its first index lands it answers "not healthy", and every reader walks.
+                PublishProcessTranscriptWatcher(_watcher.get());
+                SetTranscriptIndexLookup(&LookupProcessTranscriptIndex);
             }
             catch (...)
             {
@@ -611,6 +617,10 @@ namespace Agentmaster
         // start is still torn down.
         if (_watcher)
         {
+            // Agentmaster (PRESSURE_POINTS.md §6): withdraw it from the process FIRST — the withdrawal waits for every lookup in
+            // flight on other threads, so none can still be inside the watcher when it stops and goes. The installed lookup
+            // stays: with nothing published it answers "unknown", and every reader walks the folders again.
+            WithdrawProcessTranscriptWatcher(_watcher.get());
             _watcher->Stop();
             _watcher.reset();
         }
@@ -728,17 +738,24 @@ namespace Agentmaster
         // recap, pendingInput and pendingPasteRefs empty. ⚠ Code below must read this snapshot's queue only for
         // open prompts (ScanNeedsFreshTail, the lost-send pre-filter, ShouldWarnOnBoxNotVisible) and never read
         // those four texts from it; it Gets the fresh record before it changes anything (the existing pattern).
-        const auto sessions = _registry->SnapshotLiveForScan();
+        // Agentmaster (PRESSURE_POINTS.md §6): and SHARED — the registry keeps one immutable lean copy per live record and makes
+        // a new one only for a record written since the last pass (SessionRegistry::SharedLiveForScan, Record::Mut). The
+        // reconcile below still runs for EVERY live session every pass, exactly as before (the time-driven synths need it);
+        // what no longer happens is copying ~1,200 unchanged records three times a second (≈59 % of this thread on 2026-12-03).
+        const auto sessions = _registry->SharedLiveForScan();
 
         bool anyLive = false;
         bool anyRunning = false;
-        for (const auto& s : sessions)
+        size_t liveCount = 0;
+        for (const auto& sp : sessions)
         {
+            const SessionInfo& s = *sp;
             if (!s.live)
             {
                 continue; // archived: no running claude, the transcript is static -> skip
             }
             anyLive = true;
+            ++liveCount;
             if (s.state == SessionState::Running)
             {
                 anyRunning = true;
@@ -748,19 +765,24 @@ namespace Agentmaster
         }
 
         // Drop tail cursors for sessions that are gone / archived (bounded memory).
-        if (!_scan.empty())
+        // Agentmaster (PRESSURE_POINTS.md §6): only when there IS one to drop. The loop above made a cursor for every live
+        // session (_reconcileSession's first statement), so _scan holds at least the live set; holding exactly as many entries
+        // means it holds nothing else. The walk below compared every cursor with every session (~1,200 × ~1,200 id compares a
+        // pass); it now runs only on the pass after a session left, and finds the live ones through a set.
+        if (_scan.size() > liveCount)
         {
+            std::unordered_set<std::wstring_view> liveIds;
+            liveIds.reserve(liveCount);
+            for (const auto& sp : sessions)
+            {
+                if (sp->live)
+                {
+                    liveIds.insert(sp->id); // views into the shared records, which `sessions` keeps alive for this pass
+                }
+            }
             for (auto it = _scan.begin(); it != _scan.end();)
             {
-                bool live = false;
-                for (const auto& s : sessions)
-                {
-                    if (s.live && s.id == it->first)
-                    {
-                        live = true;
-                        break;
-                    }
-                }
+                const bool live = liveIds.contains(std::wstring_view{ it->first });
                 if (!live)
                 {
                     if (_commandWatch)
@@ -803,8 +825,9 @@ namespace Agentmaster
                 {
                     return false; // the turn is over (the boundary itself fed OnTurnEnd)
                 }
-                for (const auto& s : sessions)
+                for (const auto& sp : sessions)
                 {
+                    const SessionInfo& s = *sp;
                     if (s.live && s.id == sid)
                     {
                         return s.pid != 0 ? ProcessAlive(s.pid) : PresenceIsWorking(s.presenceStatus);
@@ -843,18 +866,13 @@ namespace Agentmaster
             {
                 // The index answers from memory. "" is AUTHORITATIVE (no transcript exists yet: never prompted);
                 // the transcript's creation arrives as a notification that re-wakes this scanner.
+                // Agentmaster (PRESSURE_POINTS.md §6): the belt under that "" is the watcher's own AUDIT now — every ten
+                // minutes it re-lists the folders once for every session at once, confirms each disagreement a few
+                // seconds later and corrects the index ([watch] audit lines in scanner.log). It replaced a per-session
+                // cross-check here that walked every project folder once a minute for each session without a transcript
+                // (87 sessions × 311 folders ≈ 450 file probes a second on the 2026-12-04 fleet) and, in weeks of
+                // scanner.log in both profiles, never once logged an "index missed".
                 st.path = _watcher->Resolve(s.id);
-                if (st.path.empty() && passNow >= st.nextResolveMs)
-                {
-                    // Belt, not a hot path: once a minute per still-unresolved session, check the index against
-                    // the classic walk. A hit means the index missed a file, so log it for the next investigation.
-                    st.nextResolveMs = passNow + kScanIndexCrossCheckMs;
-                    if (std::wstring walked = ResolveClaudeTranscriptPath(s.id); !walked.empty())
-                    {
-                        AppendStateLog(L"scanner.log", L"[watch] index missed " + s.id + L" (found by the folder walk: " + walked + L")\n");
-                        st.path = std::move(walked);
-                    }
-                }
             }
             else if (passNow >= st.nextResolveMs)
             {

@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -311,6 +312,24 @@ namespace Agentmaster
         //   returns — the lean live records, insertion order.
         //   throws  — std::bad_alloc on allocation failure; the stored records are left intact.
         std::vector<SessionInfo> SnapshotLiveForCards() const;
+
+        // Agentmaster (PRESSURE_POINTS.md §6): SnapshotLiveForScan's records — the same set, order and lean shape — SHARED
+        // instead of copied. Each live record keeps one immutable lean copy that a write drops (Record::Mut); a call copies
+        // only the records written since the last call and hands out references to the rest. The scanner's 300-ms pass
+        // copied every live record each time (≈59 % of its thread's time with ~1,200 tabs on 2026-12-03), almost all of them
+        // unchanged since the pass before.
+        // ⚠ The SnapshotLiveForScan contract holds for each record (open prompts only, the four texts empty), and a pointer
+        // shows its record as it was at THIS call: a later write makes the registry copy it anew, never changes this one.
+        //   returns — one shared lean record per live session, insertion order.
+        //   throws  — std::bad_alloc; the stored records and their cached copies are left intact.
+        std::vector<std::shared_ptr<const SessionInfo>> SharedLiveForScan() const;
+
+        // Agentmaster (PRESSURE_POINTS.md §6): SnapshotLiveForCards' records, shared like SharedLiveForScan's — for the
+        // Telegram tick, which read every live record's card copy every 1.5 s.
+        // ⚠ The SnapshotLiveForCards contract holds for each record (no queue, the three transcript texts empty).
+        //   returns — one shared lean record per live session, insertion order.
+        //   throws  — std::bad_alloc; the stored records and their cached copies are left intact.
+        std::vector<std::shared_ptr<const SessionInfo>> SharedLiveForCards() const;
 
         // The side panel's HISTORY snapshot (SIDE_PANEL.md §2r — the "Sess" toggle's closed sessions below the open cards):
         // the ARCHIVED sessions (live == false, the records a Close or a window close left), in insertion order, each copied
@@ -796,10 +815,51 @@ namespace Agentmaster
         // the current set on every SetDuplicateConversationHosts. Guarded by _mtx.
         std::unordered_map<std::wstring, bool> _duplicateHostDropLogged;
 
+        // Agentmaster (PRESSURE_POINTS.md §6): one stored session record plus the shared LEAN copies the per-pass readers take
+        // of it (SharedLiveForScan, SharedLiveForCards). Reads go through Info(); every write goes through Mut(), which drops
+        // the cached copies first — so a cached copy exists only while no write happened since it was made, and a reader
+        // that gets one sees exactly the record as it is. The compiler enforces it: the record is reachable mutably through
+        // Mut() alone, so a new write path that forgets the drop does not compile.
+        // ⚠ Hold the reference Mut() returns only inside the _mtx hold that took it (the rule for every record access here).
+        class Record
+        {
+        public:
+            Record() = default;
+            // A record holding `info`, with no cached copies. Throws only what moving a SessionInfo may throw (std::bad_alloc
+            // for a member whose move allocates).
+            explicit Record(SessionInfo info) :
+                _info(std::move(info))
+            {
+            }
+
+            // The record, read-only. Never throws.
+            const SessionInfo& Info() const noexcept
+            {
+                return _info;
+            }
+
+            // The record, for a write: drops the cached lean copies first (a reader still holding one keeps its own
+            // reference; the next per-pass read copies the record again). Never throws.
+            SessionInfo& Mut() noexcept
+            {
+                _scanCopy.reset();
+                _cardsCopy.reset();
+                return _info;
+            }
+
+            // The cached SnapshotLiveForScan-shaped copy, or null when none was made since the last write. Under _mtx.
+            mutable std::shared_ptr<const SessionInfo> _scanCopy;
+            // The cached SnapshotLiveForCards-shaped copy, or null when none was made since the last write. Under _mtx.
+            mutable std::shared_ptr<const SessionInfo> _cardsCopy;
+
+        private:
+            SessionInfo _info;
+        };
+
         mutable std::mutex _mtx;
         // insertion-ordered storage so the UI shows a stable order
         std::vector<std::wstring> _order;
-        std::unordered_map<std::wstring, SessionInfo> _sessions;
+        std::unordered_map<std::wstring, Record> _sessions;
         std::unordered_map<std::wstring, Injector> _injectors;
         std::unordered_map<std::wstring, PromptSubmitter> _submitters; // PENDING_INPUT.md §9
         std::unordered_map<std::wstring, EnterPresser> _pressers; // DELIVERY_PLAN.md R8 — same lifetime as the submitter

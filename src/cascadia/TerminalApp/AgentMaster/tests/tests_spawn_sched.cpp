@@ -8051,6 +8051,25 @@ void TestTranscriptLookupLongPath()
     CHECK(ResolveClaudeTranscriptPathIn(L"", longId).empty() && ResolveClaudeTranscriptPathIn(projects, L"").empty(), "lookup: an empty folder or id finds nothing");
     CHECK(ResolveClaudeTranscriptPathIn(root + L"\\no-such-folder", longId).empty(), "lookup: a projects folder that is not there finds nothing");
 
+    // Agentmaster (PRESSURE_POINTS.md §6): the transcript WATCH's index must hold the long transcript too — its "no transcript" is
+    // final for the fast lookup (LookupClaudeTranscriptPath), so a deep working folder's project folder is listed in the
+    // extended-length form like the walk probes it. A watcher over this tree, its audit off, indexes both transcripts.
+    {
+        TranscriptWatcher w{ projects, 0 };
+        w.Start({});
+        bool indexed = false;
+        for (int i = 0; i < 250 && !indexed; ++i) // up to 5 s for the first full index
+        {
+            indexed = w.Healthy() && w.Resolve(longId) == longFile && w.Resolve(shortId) == shortFile;
+            if (!indexed)
+            {
+                ::Sleep(20);
+            }
+        }
+        CHECK(indexed, "lookup: the transcript watch's index holds the transcript past MAX_PATH (plain form), and the short one");
+        w.Stop();
+    }
+
     // The extended-length form removes the whole tree, the long names included.
     std::filesystem::remove_all(std::filesystem::path{ L"\\\\?\\" + root }, ec);
 }

@@ -751,16 +751,60 @@ namespace Agentmaster
     // project name) is probed in the extended-length form, so it is FOUND — a missed transcript makes a
     // restore start a fresh conversation under the same id, which Claude refuses while the transcript
     // exists, so the tab could never resume. The returned path is the plain form, as always.
+    // Agentmaster (PRESSURE_POINTS.md §6, HOOKS.md "Transcript watcher"): a transcript the process's transcript
+    // index holds (SetTranscriptIndexLookup) is answered from memory, with no file-system call; every other answer
+    // — no index, an index not healthy right now, or one that does not hold the id — comes from the folder walk
+    // as before. So a "" here is always the walk's own verdict: launch decisions (resume or fresh, re-fork,
+    // retire a record) may rely on it. A periodic reader that retries anyway and wants the index's "" too calls
+    // LookupClaudeTranscriptPath instead.
     std::wstring ResolveClaudeTranscriptPath(std::wstring_view sessionId);
 
     // ResolveClaudeTranscriptPath over a given projects folder — the test seam (tests_spawn_sched.cpp points it at a
-    // temporary folder; the app passes ClaudeProjectsDir()).
+    // temporary folder; the app passes ClaudeProjectsDir()). Always the folder walk: it never asks the index.
     //   projectsDir — the <claude-config>\projects folder to search; "" finds nothing.
     //   sessionId   — the session id; "" finds nothing.
     //   returns     — <projectsDir>\<folder>\<sessionId>.jsonl for the first project folder that has it (plain form,
     //                 however long), or "" when none does or the folder cannot be listed.
     //   throws      — std::bad_alloc only.
     std::wstring ResolveClaudeTranscriptPathIn(const std::wstring& projectsDir, std::wstring_view sessionId);
+
+    // Agentmaster (PRESSURE_POINTS.md §6): what the process's transcript index says about one session id.
+    enum class TranscriptIndexAnswer : uint8_t
+    {
+        Unknown, // no index answers for this folder right now (none published, not healthy yet, another folder): walk
+        Found, // the index holds a transcript for the id: `path` is it
+        Absent, // the healthy index holds none: no transcript exists, as far as the watch has seen (milliseconds behind)
+    };
+
+    // Agentmaster (PRESSURE_POINTS.md §6): the process-wide transcript index lookup — the SessionScanner's
+    // TranscriptWatcher (LookupProcessTranscriptIndex, TranscriptWatcher.h), installed by SessionScanner::Start.
+    // ClaudeSpawn.cpp only holds the pointer: every program that compiles it without the watcher (the session
+    // database's service) leaves it unset and keeps the folder walk. It must not throw, and must answer Unknown
+    // for any `projectsDir` other than the one its index watches.
+    //   projectsDir — the projects folder the caller would walk (ClaudeProjectsDir()).
+    //   sessionId   — the session id (any case).
+    //   path        — out: the indexed transcript path for Found; left empty otherwise.
+    //   returns     — the index's answer (TranscriptIndexAnswer).
+    using TranscriptIndexLookup = TranscriptIndexAnswer (*)(std::wstring_view projectsDir, std::wstring_view sessionId, std::wstring& path) noexcept;
+
+    // Sets (or clears, with nullptr) the transcript index lookup; later resolutions use it. Thread-safe (an atomic
+    // pointer: every lane resolves paths on its own thread).
+    //   lookup — LookupProcessTranscriptIndex, or nullptr for "always walk".
+    // Never throws.
+    void SetTranscriptIndexLookup(TranscriptIndexLookup lookup) noexcept;
+
+    // Agentmaster (PRESSURE_POINTS.md §6): the FAST transcript lookup for readers that ask again and again — a
+    // Telegram topic waiting for its session's first transcript, the inferred-folder color scan. The healthy index's
+    // answer is final both ways, so a session with no transcript costs no file-system call at all (the folder walk
+    // probes every project folder: 311 on the 2026-12-04 fleet, for each such session on every retry). With no
+    // index answering it walks, exactly like ResolveClaudeTranscriptPath.
+    // ⚠ Its "" may be a few milliseconds behind a transcript Claude has just created (the watch delivers the
+    // creation ~0.4 ms after the write): never decide anything lasting from it — resume or fresh, re-fork, retiring a
+    // record. Those ask ResolveClaudeTranscriptPath or ClaudeConversationExists, which confirm a "" with the walk.
+    //   sessionId — the session id; "" finds nothing.
+    //   returns   — the transcript path, or "" when the index (or, without one, the walk) has none.
+    //   throws    — std::bad_alloc only.
+    std::wstring LookupClaudeTranscriptPath(std::wstring_view sessionId);
 
     // The transcript a session's DISPLAY surfaces read — see ResolveClaudeDisplayTranscript.
     struct ClaudeDisplayTranscript

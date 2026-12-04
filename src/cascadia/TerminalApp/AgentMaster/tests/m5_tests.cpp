@@ -79,6 +79,7 @@ int wmain(int argc, wchar_t** argv)
     TestNeedsApprovalEdge(); // MOST RECENT: entering / leaving NeedsApproval refreshes the key (tests_state.cpp)
     TestRegistryFanout();
     TestRegistrySnapshotLive();
+    TestRegistrySharedLive(); // PRESSURE_POINTS.md §6 — the shared lean records the scanner and the Telegram tick read (tests_state.cpp)
     TestRegistryLeanReads(); // UI_THREAD.md §10a #4 — the lean registry reads (tests_state.cpp)
     TestForkSourceIdEcho();
     TestSummaryChainLinks(); // the summary's conversation chain: the /clear pairing (tests_state.cpp)
@@ -160,6 +161,7 @@ int wmain(int argc, wchar_t** argv)
     TestScannerDormantHold(); // a parked/restored (dormant) session is never promoted to Running, end to end (tests_transcript.cpp)
     TestCutOffTurn(); // a turn that a shutdown cut off reads Error and comes back to Running when it resumes - the 2026-10-09 incident, pure + end to end (tests_transcript.cpp)
     TestTranscriptWatcher(); // the scanner's ReadDirectoryChangesW change feed (tests_transcript.cpp)
+    TestTranscriptIndexAudit(); // PRESSURE_POINTS.md §6 — the watcher's audit, the process-wide index, ClaudeSpawn's lookup seam (tests_transcript.cpp)
     TestCompactionLifecycle();
     TestConversationFollowup();
     TestTranscriptTurns(); // the Copy > Transcript levels vs the transcript_turns.py goldens (tests_turns.cpp)

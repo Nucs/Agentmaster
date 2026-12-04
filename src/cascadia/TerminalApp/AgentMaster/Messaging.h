@@ -1797,6 +1797,17 @@ namespace Agentmaster::Msg
             int64_t lastTranscriptCheckMs{ 0 };
             int64_t lastResolveMs{ 0 };
             /// <summary>
+            /// PRESSURE_POINTS.md §6 — the follow's change gate (_followTranscript): the transcript the last read was of, whether
+            /// that read reached the file's end (no torn line or capped read left behind), the watch's epoch and transcript
+            /// sequence taken just before it, and when it stat'ed. While all of them still hold and the watch is healthy, nothing
+            /// was written to the file since, and the tick skips its stat — at most kFollowResyncMs apart.
+            /// </summary>
+            std::wstring followPath;
+            bool followCaughtUp{ false };
+            uint64_t followSeenEpoch{ 0 };
+            uint64_t followSeenTranscriptSeq{ 0 };
+            int64_t followLastStatMs{ 0 };
+            /// <summary>
             /// §21.12: the current turn's PROMPT (its message id as its send answers; see PromptRef) — the final reply quotes it
             /// and its status follows the turn. Null until the mirror sees a prompt in this run (then rebuilt from the
             /// TopicRecord's persisted promptMessageId).
@@ -3079,7 +3090,7 @@ namespace Agentmaster::Msg
         /// <param name="colorMode">The tab color mode of the sync.</param>
         /// <param name="inStartupHold">§21.25: the sync's start-up hold (windows still restoring their tabs): no bind times out
         /// meanwhile — its deadline starts over when the hold ends.</param>
-        void _adoptBoundThreads(const std::unordered_map<std::wstring, SessionInfo>& byId, TabColorMode colorMode, bool inStartupHold);
+        void _adoptBoundThreads(const std::unordered_map<std::wstring, std::shared_ptr<const SessionInfo>>& byId, TabColorMode colorMode, bool inStartupHold);
         /// <summary>
         /// The owner renamed a session's topic in Telegram (forum_topic_edited): the session takes the name as its title, without
         /// the state glyph and color square the service shows before it (StripTopicNameDecoration) — like /rename, so the tab,

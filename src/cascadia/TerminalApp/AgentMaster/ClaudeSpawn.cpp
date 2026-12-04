@@ -1711,9 +1711,62 @@ exit 0
         return path; // relative: Windows has no extended form for it, so probe it as it is
     }
 
+    // Agentmaster (PRESSURE_POINTS.md §6): the process's transcript index lookup (SetTranscriptIndexLookup), installed by
+    // SessionScanner::Start once its TranscriptWatcher runs; nullptr in every program that never starts a scanner (they walk).
+    // Atomic: the scanner, the Telegram tick, the observer lanes and every UI thread resolve paths concurrently.
+    static std::atomic<TranscriptIndexLookup> g_transcriptIndexLookup{ nullptr };
+
+    void SetTranscriptIndexLookup(TranscriptIndexLookup lookup) noexcept
+    {
+        g_transcriptIndexLookup.store(lookup);
+    }
+
+    // Ask the installed transcript index about one id (PRESSURE_POINTS.md §6). The single place both resolvers consult it.
+    //   projectsDir — the projects folder the caller would walk; the lookup answers Unknown for any other folder.
+    //   sessionId   — the session id.
+    //   path        — out: the indexed path when the answer is Found.
+    //   returns     — the lookup's answer, or Unknown when none is installed or the id is empty.
+    // Never throws: the lookup is noexcept by contract.
+    static TranscriptIndexAnswer AskTranscriptIndex(std::wstring_view projectsDir, std::wstring_view sessionId, std::wstring& path) noexcept
+    {
+        const auto lookup = g_transcriptIndexLookup.load();
+        if (!lookup || sessionId.empty() || projectsDir.empty())
+        {
+            return TranscriptIndexAnswer::Unknown;
+        }
+        return lookup(projectsDir, sessionId, path);
+    }
+
     std::wstring ResolveClaudeTranscriptPath(std::wstring_view sessionId)
     {
-        return ResolveClaudeTranscriptPathIn(ClaudeProjectsDir(), sessionId);
+        const std::wstring projects = ClaudeProjectsDir();
+        std::wstring indexed;
+        // Only a Found is taken from the index: it names a file the watch saw created and has not seen go. An Absent (or no
+        // answer) still walks, so every "" this function returns stays the walk's verdict, which launch decisions rely on
+        // (a transcript created a moment ago, whose notification the watcher thread has not applied yet, is still found).
+        if (AskTranscriptIndex(projects, sessionId, indexed) == TranscriptIndexAnswer::Found)
+        {
+            return indexed;
+        }
+        return ResolveClaudeTranscriptPathIn(projects, sessionId);
+    }
+
+    std::wstring LookupClaudeTranscriptPath(std::wstring_view sessionId)
+    {
+        const std::wstring projects = ClaudeProjectsDir();
+        std::wstring indexed;
+        switch (AskTranscriptIndex(projects, sessionId, indexed))
+        {
+        case TranscriptIndexAnswer::Found:
+            return indexed;
+        case TranscriptIndexAnswer::Absent:
+            // The healthy index has no transcript for the id: final for this fast reader, which asks again later anyway. This is
+            // the saving: the walk would probe every project folder for a session that has no transcript, on every retry.
+            return {};
+        case TranscriptIndexAnswer::Unknown:
+        default:
+            return ResolveClaudeTranscriptPathIn(projects, sessionId); // no index answering: the walk, as the slow resolver does
+        }
     }
 
     std::wstring ResolveClaudeTranscriptPathIn(const std::wstring& projectsDir, std::wstring_view sessionId)
