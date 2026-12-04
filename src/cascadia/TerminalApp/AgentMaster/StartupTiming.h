@@ -40,6 +40,7 @@
 #include <string>
 #include <string_view>
 
+#include "LogAppender.h" // UI_THREAD.md §20i: the module's held append handles (one per log file, closed after 250 ms of quiet)
 #include "ProfileBootstrap.h" // Agentmaster::Profiles::ResolveProfileDir (the active <profile> dir)
 
 namespace Agentmaster::Startup
@@ -87,42 +88,43 @@ namespace Agentmaster::Startup
             return std::wstring{ buf };
         }
 
+        /// <summary>
+        /// Writes one whole line, stamped, into the profile's hooks.log through this module's shared appender
+        /// (LogAppender.h: one held append handle per log file, closed after 250 ms of quiet), and a copy to the debugger.
+        /// </summary>
+        /// <param name="line">The line, tag included, without the stamp; a missing trailing '\n' is added.</param>
+        /// <remarks>
+        /// Best-effort and thread-safe: the EXE's main thread and the DLL's window threads both call it. In the DLL the
+        /// appender is the one the engine's AppendStateLog uses (one handle per file in the module); the EXE has its own.
+        /// Every append is atomic (FILE_APPEND_DATA), so the EXE's, the DLL's and any other writer's records never overwrite
+        /// one another (the C runtime's append, used before, sought the end and then wrote). The folder is resolved only
+        /// when the file is (re)opened, outside the appender's lock — through ResolveProfileDir, so the Rule #15 contract of
+        /// Phase / Mark / Note (no line before the profile is resolved) is unchanged. Never throws past the copy of
+        /// <paramref name="line"/>: a failed write is dropped (the logger has no channel left to report its own failure).
+        /// </remarks>
         inline void Write(std::wstring line)
         {
-            // Best-effort, thread-safe (the exe main thread and the dll window threads can both call
-            // this). A separate ofstream/mutex from the lib's AppendStateLog is fine: each record is a
-            // whole '\n'-terminated line in append mode, so an occasional interleave can't corrupt one.
-            static std::mutex mtx;
-            std::lock_guard<std::mutex> lk{ mtx };
             try
             {
                 if (line.empty() || line.back() != L'\n')
                 {
                     line.push_back(L'\n');
                 }
-                line = TimestampPrefix() + line;
-                ::OutputDebugStringW(line.c_str()); // also surface in the debugger / DebugView
+                // The debugger's copy carries its own stamp; the file's is taken under the appender's lock, at most a few
+                // microseconds later, so a file's stamps never run backwards.
+                ::OutputDebugStringW((TimestampPrefix() + line).c_str()); // also surface in the debugger / DebugView
 
-                const auto& dir = ::Agentmaster::Profiles::ResolveProfileDir();
-                if (dir.empty())
+                if (::Agentmaster::LogFiles::Appender* const appender = ::Agentmaster::LogFiles::SharedAppender())
                 {
-                    return;
-                }
-                const auto path = std::filesystem::path{ dir } / L"hooks.log";
-                std::ofstream f(path, std::ios::binary | std::ios::app);
-                if (f)
-                {
-                    const int n = ::WideCharToMultiByte(CP_UTF8, 0, line.data(), static_cast<int>(line.size()), nullptr, 0, nullptr, nullptr);
-                    if (n > 0)
-                    {
-                        std::string bytes(static_cast<size_t>(n), '\0');
-                        ::WideCharToMultiByte(CP_UTF8, 0, line.data(), static_cast<int>(line.size()), bytes.data(), n, nullptr, nullptr);
-                        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-                    }
+                    appender->Append(L"hooks.log", line, ::Agentmaster::LogFiles::StampRule::Always, []() -> std::wstring {
+                        return ::Agentmaster::Profiles::ResolveProfileDir();
+                    });
                 }
             }
             catch (...)
             {
+                // ⚠ DELIBERATELY BARE — the logging path: a failed line has nowhere left to be reported (only
+                // std::bad_alloc from the stamp's concatenation can land here).
             }
         }
     }

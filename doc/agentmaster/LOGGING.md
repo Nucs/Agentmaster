@@ -4,6 +4,46 @@ Every trace goes through `AppendStateLog(fileLeaf, line)` (`AgentMaster/ClaudeSp
 best-effort) into one of three files in the active profile. Each record is prefixed at that chokepoint
 with a local-time `[HH:MM:SS.mmm]` stamp (only at a line boundary, so a partial line is never split).
 
+## How a line is written
+
+`AgentMaster/LogAppender.h` (header-only Win32, UI_THREAD.md §20i: item 5 of §20j) keeps ONE append handle per log
+file while its lines come:
+
+- **A line is one write into the file cache:** 2.6 µs measured on the owner's PC, against 132 µs for the open, write
+  and close per line it replaces (most of that the open and the close, where an antivirus looks at the file). The line
+  is in the file when the call returns, as before: a crash or a kill of the process loses nothing. The lock is held
+  only for that write; the UTF-8 conversion runs before it, and an open, a close and the path check run outside it.
+- **Atomic appends:** the handle has `FILE_APPEND_DATA` without `FILE_WRITE_DATA`, so the kernel puts every write at
+  the end of the file. The writers that append this way never overwrite one another's records: every appender (the
+  EXE has its own, and another process such as the CLI or a harness child too), the updater's `[update]` and the
+  installer's `[install]` lines (`FILE_APPEND_DATA` per line). The C runtime's append mode, used before, seeks to the
+  end and then writes, so two writers at the same moment could write at the same offset. ⚠ One writer still appends
+  that way: the conversation-hold gate's PowerShell (`[conv-hold]`, two lines per held start; .NET's `FileMode.Append`
+  writes at the end it found when it opened), so a record of ours landing between its open and its write can be
+  overwritten — rare, and as before.
+- **Readers while it is held:** the handle shares reading, writing and deleting, so every reader that itself lets
+  others write reads the file at any time: the C runtime, Python, `Get-Content`, MSYS `cat` / `grep` / `tail`, VS Code,
+  `CopyFile` / `Copy-Item`, the e2e driver, the install's tail (`[IO.File]::Open` with `ReadWrite, Delete`). Explorer
+  can delete or rename it. ⚠ A reader that refuses to share writing (.NET's `File.ReadAllText` / `File.OpenRead`, whose
+  default is `FileShare.Read`) is refused while ANY writer holds the file — Windows' sharing rule, which no share mode
+  of the writer can lift. A new reader of the logs opens them shared for writing.
+- **Closed after 250 ms of quiet** (`kIdleCloseMs`) by a thread-pool timer: production's hooks.log (a 3.9-hour run of
+  0.8.0.21) is then held about 2 % of the time, and 6.8 % of its lines open the file again (2 s would hold it 10.6 %
+  of the time for 4.8 %).
+- **A rename or a delete while it is held:** each run of the timer (every 250 ms while lines come) checks that the
+  file's path still names the handle's file (volume + file id; and the handle's delete-pending flag); when it does not,
+  the handle is closed and the next line starts the file again at its path. Until then lines go to the renamed (or
+  deleted) file.
+- **One appender per module:** in TerminalApp.dll, `AppendStateLog` and the startup timer (`StartupTiming.h`'s
+  `[startup]`, `[path-guard]`, `[tabrow]` … lines) share one (`LogFiles::SharedAppender()`); the EXE's startup timer
+  has its own. The shared appender is created at the first line and never destroyed, so a line written during the
+  process's teardown still finds it.
+- **Failures lose the line, silently:** no folder (the profile not resolved yet), a refused open, a failed write
+  (retried once through a fresh open), no memory. This is the logging path: nothing in it may log (§ *Exception
+  forensics*, the last bullet).
+- Tested by `TestLogAppender` (`tests/tests_log_appender.cpp`, on real files): the stamps, the readers while held, the
+  idle close, a rename and a delete noticed while lines keep coming, two appenders' records from two threads all whole.
+
 ## The files
 
 - **`hooks.log`:** the hook event stream (`[SessionStart]`, `[UserPromptSubmit]`, `[Stop]`, …), the
@@ -209,7 +249,8 @@ with a local-time `[HH:MM:SS.mmm]` stamp (only at a line boundary, so a partial 
   crash)`, then `[exc]   throw#0 (age 2ms, 31 frames): TerminalApp.dll+0x22B0F9 …`.
 - ⚠ The catches on the logging path itself stay bare (`LogSwallowedException` → `LogSwallowedExceptionCore`
   → `ExcLogThrottleAllow` / `CaptureRecentThrowStacksText` → `FormatAddressModuleRva` → `AppendStateLog`
-  → `AgentmasterStateDir`): logging from them would recurse, and `AppendStateLog` holds a non-recursive
-  mutex, so it would deadlock first. Each is marked `⚠ DELIBERATELY BARE` under one
-  `LOGGING-PATH RECURSION RULE` block in `ClaudeSpawn.cpp`; the classifier's terminal `catch (...)`, which
-  records `"unknown exception"`, is not one of them.
+  → its appender (`LogAppender.h`, the idle close's thread-pool timer included) → `AgentmasterStateDir`):
+  logging from them would recurse, and the appender holds a non-recursive mutex, so it would deadlock first.
+  Each is marked `⚠ DELIBERATELY BARE`: `ClaudeSpawn.cpp`'s under one `LOGGING-PATH RECURSION RULE` block,
+  the appender's (and the startup timer's writer in `StartupTiming.h`) where they stand. The classifier's
+  terminal `catch (...)`, which records `"unknown exception"`, is not one of them.

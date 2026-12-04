@@ -675,8 +675,20 @@ namespace Agentmaster
     // the historical location — or ~/.agentmaster-dev for AgentmasterDev). Created if absent.
     std::wstring AgentmasterStateDir();
 
-    // Append a line to <AgentmasterStateDir>\<fileLeaf> as UTF-8. Thread-safe, best-effort
-    // (swallows all I/O errors). Used as M5's live verification surface for hook -> state.
+    /// <summary>
+    /// Append a line to &lt;AgentmasterStateDir&gt;\&lt;fileLeaf&gt; as UTF-8, stamped "[HH:MM:SS.mmm] " at a line start.
+    /// Thread-safe, best-effort (swallows all I/O errors). Used as M5's live verification surface for hook -> state, and
+    /// by every log line of the engine and the UI.
+    /// </summary>
+    /// <param name="fileLeaf">The log file's name in the profile ("hooks.log", "autorunner.log", "scanner.log", …).</param>
+    /// <param name="line">The record, normally one whole line ending in '\n'.</param>
+    /// <remarks>
+    /// Cheap enough for the UI thread (UI_THREAD.md §20i, LOGGING.md "How a line is written"): the module's shared appender
+    /// (LogAppender.h) keeps one append handle per file while lines come — one WriteFile into the file cache, ~2.6 µs — and
+    /// closes it after 250 ms of quiet. The line is in the file when this returns, so a crash loses nothing. ⚠ While a file
+    /// is held, a reader that refuses to share writing (.NET's File.ReadAllText) cannot open it: read the logs shared for
+    /// writing. ⚠ The logging path: never log from anything this calls (the LOGGING-PATH RECURSION RULE in ClaudeSpawn.cpp).
+    /// </remarks>
     void AppendStateLog(std::wstring_view fileLeaf, std::wstring_view line);
 
     // Agentmaster: the USER-NAVIGATION audit trail. Writes "[nav] <msg>\n" to hooks.log so the

@@ -2059,6 +2059,32 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
   waits for any worker's line and pays the open and the close (Defender scans at close). A background writer (a queue and
   one thread holding the handle) takes the file off every caller; the logs' move to SQLite (PRESSURE_POINTS.md item 8)
   would start there.
+  - **Measured before the pick (2026-12-04, on the owner's PC, C++, 2 × 2,000 lines of ~110 bytes, Defender on):** today
+    131–133 µs a line (the same for a 60 MB file); a Win32 open + write + close per line 119–125 µs (so the open and the
+    close are ~90 % of it, the C runtime's stream ~7 %); ONE append handle kept open 2.5–2.7 µs; a writer thread's caller
+    3.0 µs while the writer sleeps (waking it is a system call too) and 0.12 µs while it is busy, the line landing 12 µs
+    (median) to ~1 ms later. Production's share: 1 of 55,625 UI-thread samples at rest (15 minutes of 0.8.0.21), but 29
+    of 159 (18 %) in 0.8.0.20's bind loop, most of them in the open and the close. Three writers appended to hooks.log in
+    one process, each with its own lock, through the C runtime's seek-then-write append.
+  - **Done in code 2026-12-04, not built (no purge):** the owner's pick "Keep the logs open" (over "A writer thread",
+    "The logs into SQLite now", "Leave it"), with "allow reading while we hold open". `AgentMaster/LogAppender.h`
+    (LOGGING.md *How a line is written*): one `FILE_APPEND_DATA` handle per log file, shared for reading, writing and
+    deleting, written synchronously (a line is in the file when the call returns: nothing traded on a crash), closed by a
+    thread-pool timer after 250 ms of quiet (chosen from production's own gaps: held ~2 % of the time, 6.8 % of lines
+    reopen; 2 s would hold it 10.6 %) or at once when the timer's check finds the file renamed or deleted under it. One
+    appender per module: the DLL's `AppendStateLog` and its startup timer share one; the EXE's startup timer has its
+    own; every append is atomic. Readers that share writing (every reader in the repo) read it while it is held; one
+    that refuses to (.NET's `File.ReadAllText`) is refused only while it is held. Checked: `cl /Zs` with the app's own
+    recorded flags (`/W3 /WX /sdl /permissive- /GR-`) of `ClaudeSpawn.cpp` and `Engine.cpp` (each with a planted
+    `static_assert` reported), the harness's flags with errors planted in the appender's `Append` and `_Sweep` (both
+    reported, nothing else), the EXE's `IslandWindow.cpp` clean and `WindowEmperor.cpp` / `AppHost.cpp` /
+    `TerminalPage.cpp` with exactly HEAD's errors (the scratch worktree's older projection); the harness on a Q: copy:
+    17,175 checks, the 3 known TaskbarBadge failures only; `TestLogAppender` alone 28 of 28, six runs in a row and four
+    processes at once on one shared log (every line whole).
+  - **After the build:** hooks.log's lines keep coming with their stamps; a [nav] storm (a Home in the big window, a
+    restore) shows no AppendStateLog frames worth counting in a stacksnap recording; `Get-Content -Wait hooks.log` and
+    the e2e driver read it while the app runs; Explorer deletes hooks.log while the app runs and a new one starts within
+    a second.
 - The tab trail's save writes its JSON on the UI thread (`HubSaveIfDirty → SaveTabTrail`, seen at a switch);
   `DeriveSessionTitle → LoadAppSettings` reads settings.json per bind; the side panel's summary builds a whole new
   `AgentTabOverlay` (the badge and the summary panel: the conversation as XAML) at each session change
@@ -2072,7 +2098,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
 | 2 | The periodic lanes: a tab table + the lanes' data work on a worker — **done in code (§20e), not built, PURGE** | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
 | 3 | The pointer watches: fed by the message loop, no XAML move handler on the pointer's path — **done in code (§20f), not built, PURGE** | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
 | 4 | The Agent Manager page: edit in place / virtualize (§15e) — **done in code (§15e "Done in code"), not built, PURGE** | the UI thread, waste removed | Home: a 1.55-s median freeze → small | large |
-| 5 | The logs: a background writer | a worker | every log line's file work off every caller | small–medium |
+| 5 | The logs: keep each file open (the owner's pick over a background writer) — **done in code (§20i), not built** | the caller, waste removed | a line 132 µs → 2.6 µs, still in the file when the call returns; a storm's 18 % → ~0.4 % | small |
 | 6 | The side panel's summary: one overlay, rebound | the UI thread | one overlay build fewer per switch | medium |
 | 7 | The frame walk: fewer hosted visuals | the UI thread | part of 16 ms/s at rest | medium |
 

@@ -27,6 +27,7 @@
 #include "ConversationHold.h" // OBSERVER.md §22: the conversation hold's file names and id form (BuildConversationHoldGateScript)
 #include "Json.h" // the workspace-trust splice validates ~/.claude.json through this (never reprints it)
 #include "LaunchPresets.h" // PRESETS — CompiledClaudeLaunch (the launch settings file + command-line additions)
+#include "LogAppender.h" // UI_THREAD.md §20i: AppendStateLog's held append handles (one per log file, closed after 250 ms of quiet)
 #include "PendingPaste.h" // PENDING_INPUT.md §2b — the pure paste-cache marker resolver (adapter below)
 #include "Persistence.h" // GetDirEnv (the per-directory env overrides; ResolveSessionEnv reads it)
 #include "ProcessInspect.h" // SnapshotProcesses / FindDescendantByImage / ReadProcessCwd (moved here)
@@ -1911,70 +1912,40 @@ exit 0
         catch (...)
         {
             // ⚠ DELIBERATELY BARE — do NOT add LogSwallowedException here (see the "logging-path
-            // recursion" note above LogSwallowedExceptionCore). AppendStateLog calls THIS function to
-            // build its path, so logging from here is: throw -> log -> AppendStateLog ->
-            // AgentmasterStateDir -> throw -> ... unbounded recursion, and (when reached from inside
-            // AppendStateLog) a self-deadlock on its non-recursive mutex. The state dir failing is
-            // already visible as "no log file at all" — the loudest signal there is.
+            // recursion" note above LogSwallowedExceptionCore). AppendStateLog's appender calls THIS
+            // function to build a log file's path whenever it (re)opens one, so logging from here is:
+            // throw -> log -> AppendStateLog -> AgentmasterStateDir -> throw -> ... unbounded recursion
+            // (the appender calls it outside its lock, so it no longer self-deadlocks first, but the
+            // recursion stays). The state dir failing is already visible as "no log file at all" —
+            // the loudest signal there is.
         }
         return dir;
     }
 
-    // Agentmaster: a local-time [HH:MM:SS.mmm] stamp prefixed to the START of every log record (below), so
-    // the hook event stream / engine-mechanism tags / [nav] trail / observer census in hooks.log (and the
-    // autorunner/scanner logs) are all time-ordered — turn time, Enter-retry gaps, observer lag, and the
-    // span between a [nav] begin and its end read straight off the log. LOCAL time (the user's wall clock)
-    // so it lines up with what they saw on screen. (Closes the documented "no timestamp" Known gap.)
-    static std::wstring LogTimestampPrefix()
-    {
-        SYSTEMTIME st{};
-        ::GetLocalTime(&st);
-        wchar_t buf[24];
-        ::swprintf(buf,
-                   24,
-                   L"[%02u:%02u:%02u.%03u] ",
-                   static_cast<unsigned>(st.wHour),
-                   static_cast<unsigned>(st.wMinute),
-                   static_cast<unsigned>(st.wSecond),
-                   static_cast<unsigned>(st.wMilliseconds));
-        return std::wstring{ buf };
-    }
-
     void AppendStateLog(std::wstring_view fileLeaf, std::wstring_view line)
     {
-        static std::mutex mtx;
-        // Per-file "is the cursor at a fresh line?" so the stamp prefixes only at a line boundary — a
-        // (hypothetical) partial-line caller is never split mid-line. Every current caller writes a whole
-        // '\n'-terminated record, so in practice each record gets exactly one leading stamp.
-        static std::unordered_map<std::wstring, bool> atLineStart;
-        std::lock_guard<std::mutex> lk{ mtx };
-        try
+        // Agentmaster (UI_THREAD.md §20i, item 5 of §20j): every record goes through this module's shared appender
+        // (LogAppender.h), which keeps ONE append handle per log file while its lines come and closes it after
+        // LogFiles::kIdleCloseMs of quiet. A line is then one WriteFile into the file cache (2.6 µs measured) instead of an
+        // open, a write and a close (132 µs, most of it the open and the close) under one process-wide lock — and it is
+        // still in the file when this returns, so a crash loses nothing. The same module's startup timer
+        // (StartupTiming.h) shares the appender, so the DLL holds one handle per file.
+        //
+        // The stamp: a local-time [HH:MM:SS.mmm] prefixed to the START of every record (StampRule::AtLineStart: only at a
+        // line boundary, so a partial-line caller is never split mid-line; every current caller writes whole
+        // '\n'-terminated records, so each gets exactly one stamp), taken under the appender's lock so a file's stamps
+        // never run backwards. It makes the hook event stream, the engine's mechanism tags, the [nav] trail and the
+        // observer census time-ordered: turn time, Enter-retry gaps, observer lag and the span between a [nav] begin and
+        // its end read straight off the log, in the user's wall-clock time.
+        //
+        // The folder is resolved only when a file is (re)opened, outside the appender's lock (AgentmasterStateDir re-asserts
+        // the profile folder at most every 2 s, so a deleted profile folder comes back as before).
+        //
+        // ⚠ The logging path (the LOGGING-PATH RECURSION RULE below): neither this nor the appender logs its own failure —
+        // a record that cannot be written is lost, as a failed per-line open lost it.
+        if (LogFiles::Appender* const appender = LogFiles::SharedAppender())
         {
-            const auto path = AgentmasterStateDir() + L"\\" + std::wstring{ fileLeaf };
-            std::ofstream f(std::filesystem::path{ path }, std::ios::binary | std::ios::app);
-            if (f)
-            {
-                const std::wstring leaf{ fileLeaf };
-                const auto it = atLineStart.find(leaf);
-                const bool fresh = (it == atLineStart.end()) || it->second; // first write this run => assume a fresh line
-                std::wstring out;
-                out.reserve(line.size() + 16);
-                if (fresh && !line.empty())
-                {
-                    out += LogTimestampPrefix();
-                }
-                out.append(line);
-                const auto bytes = Utf16ToUtf8(out);
-                f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-                atLineStart[leaf] = !line.empty() && line.back() == L'\n'; // next write starts a line iff this ended one
-            }
-        }
-        catch (...)
-        {
-            // ⚠ DELIBERATELY BARE — do NOT add LogSwallowedException here (see the "logging-path
-            // recursion" note above LogSwallowedExceptionCore). This IS the log sink: logging a
-            // log failure re-enters AppendStateLog and SELF-DEADLOCKS on the non-recursive `mtx`
-            // already held above (lock_guard, line ~728) before it could even recurse.
+            appender->Append(fileLeaf, line, LogFiles::StampRule::AtLineStart, []() { return AgentmasterStateDir(); });
         }
     }
 
@@ -1997,12 +1968,14 @@ exit 0
         // a catch that is itself ON the logging path must stay BARE. The call chain is
         //     LogSwallowedException -> LogSwallowedExceptionCore
         //         -> ExcLogThrottleAllow / CaptureRecentThrowStacksText -> FormatAddressModuleRva
-        //         -> AppendStateLog -> AgentmasterStateDir
-        // so logging from any link re-enters the chain: unbounded recursion, and inside AppendStateLog
+        //         -> AppendStateLog -> LogFiles::Appender (LogAppender.h; its idle-close timer on a
+        //            thread-pool thread too) -> AgentmasterStateDir
+        // so logging from any link re-enters the chain: unbounded recursion, and inside the appender
         // a hard self-deadlock on its non-recursive mutex. The bare links are marked individually:
-        // AgentmasterStateDir, AppendStateLog, InstallThrowStackCapture, FormatAddressModuleRva,
-        // CaptureRecentThrowStacksText, ExcLogThrottleAllow, LogSwallowedExceptionCore, and
-        // LogSwallowedException's own two guards. Every OTHER catch(...) in the engine logs.
+        // AgentmasterStateDir, the appender's catches (LogAppender.h), InstallThrowStackCapture,
+        // FormatAddressModuleRva, CaptureRecentThrowStacksText, ExcLogThrottleAllow,
+        // LogSwallowedExceptionCore, and LogSwallowedException's own two guards. Every OTHER catch(...)
+        // in the engine logs.
         constexpr ULONG kMsvcCppExceptionCode = 0xE06D7363UL; // the MSVC C++ `throw` SEH code
         constexpr size_t kThrowFrameCap = 64;
         constexpr size_t kThrowRingSize = 4;
