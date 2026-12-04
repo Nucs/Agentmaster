@@ -2944,7 +2944,11 @@ void TestSchedulerIntegration()
         for (int i = 0; i < 200 && !sentAfterResume; ++i)
         {
             const auto snap = reg->Get(id);
-            sentAfterResume = snap && snap->queue[0].status == PromptStatus::Sent;
+            // Wait for the INJECTION too, not just the Sent mark: the scheduler marks the prompt Sent, commits that mark to the
+            // fleet store (PersistFleetNowDurable, synchronous=FULL — Rule #4: on the disk before anything is typed) and only
+            // then types it. A poll that saw Sent read the injector's count inside that commit's milliseconds: two runs in a row
+            // failed on 2026-12-04 (autorunner.log: the [send] line came after the test had moved on).
+            sentAfterResume = snap && snap->queue[0].status == PromptStatus::Sent && injected.load() > 0;
             if (!sentAfterResume)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
