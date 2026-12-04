@@ -74,6 +74,7 @@
 #include "SessionTitler.h" // §21.63: RequestAiRetitle and AiRetitleOutcome (the titler's answer to a /retitle, _retitleAnswered)
 #include "MessagingOutbox.h" // §21.50: the durable outbox's pure core (the journal's lines and fold, the answer table, the classes, lanes, probes)
 #include "MessagingOutboxJournal.h" // §21.50: the durable outbox's files (the journal, dead.jsonl, .lock, the flusher)
+#include "MessagingStateDb.h" // §21.64: the bot's state store in SQLite (state.db: the head row and one row per topic)
 #include "TuiMenus.h" // §21.34: a local command's dialog answered from Telegram (/add-dir: the screen parser, the press, the card)
 #include "RemoteLaunch.h"
 #include "WindowTabTools.h" // §21.25: WindowCensus (ServiceHooks::windowCensus)
@@ -87,6 +88,10 @@ namespace Agentmaster
     class Scheduler;
     class AskRegistry; // §21.30: the open question dialogs whose hook waits for an answer (HooksBridge.h)
     struct AskEntryInfo; // §21.30: one of them, as AskRegistry::Snapshot shows it (HooksBridge.h)
+    namespace StateCompat
+    {
+        struct ResidueNode; // PERSISTENCE.md §17: what a stored document holds that this build does not understand (StateCompat.h)
+    }
 }
 
 namespace Agentmaster::Msg
@@ -225,6 +230,56 @@ namespace Agentmaster::Msg
     /// <returns>This build's round trip of it (an empty object for a document that is not a state object).</returns>
     /// <exception cref="std::bad_alloc">The document could not be built.</exception>
     json::Value MessagingStateRoundTrip(const json::Value& disk);
+
+    /// <summary>
+    /// What <see cref="LoadMessagingStateStoreIn"/> made of the bot's state at a start (MESSAGING.md §21.64): the state to run
+    /// with, and the store it lives in — or no store, when this start runs on state.json as before (JSON mode).
+    /// </summary>
+    struct MessagingStateStoreLoad
+    {
+        /// <summary>
+        /// The state to run with in <c>file.state</c>. In JSON mode the whole state.json load as before (its bytes, where it came
+        /// from, its note); with a store only <c>file.state</c> is set.
+        /// </summary>
+        MessagingStateFileLoad file;
+        /// <summary>The open store; null = JSON mode (the store could not be used or made this start: state.json is saved as before).</summary>
+        std::unique_ptr<StateDb> db;
+        /// <summary>The stored document's residue (PERSISTENCE.md §17): what it holds that this build does not understand; null = none.</summary>
+        std::shared_ptr<const StateCompat::ResidueNode> residue;
+        /// <summary>
+        /// True when this start must save nothing at all: the store is read-only (another process holds it, or a newer build's
+        /// format). Writing state.json instead would hand that build an older view to import.
+        /// </summary>
+        bool saveDisabled{ false };
+        /// <summary>True when state.json is a file this start knows readable (the migration's source, or the store's own last
+        /// export): only then may the export copy it over state.json.prev.</summary>
+        bool jsonReadable{ false };
+        /// <summary>The "[msg] ..." log lines of what happened (a migration, an import, a store set aside, a fall-back).</summary>
+        std::vector<std::wstring> notes;
+    };
+
+    /// <summary>
+    /// Opens the bot's state at a start (MESSAGING.md §21.64), in this order:
+    /// <list type="number">
+    /// <item>An existing state.db is opened. Read-only (another process holds its lock, its format or its document's version is
+    /// newer): its state is used and nothing is saved this start. Damaged (the quick check fails, a row is unreadable or not a
+    /// state document): it is set aside — renamed to state.db.could-not-read-&lt;stamp&gt; with its WAL, never written over — and
+    /// rebuilt from state.json as in 2. Usable: when state.json's size and time differ from the stamp the store recorded at its
+    /// last export or import, an older build (a rollback) wrote it since, and it is imported over the store's document (its
+    /// older-writer repair first, its backup when it is torn); otherwise the store's document is the state.</item>
+    /// <item>No store: state.json (repaired, or its backup) is moved into a new one — written to state.db.migrating in one
+    /// durable transaction, read back and compared row by row, checkpointed, renamed into place. state.json stays: it is the
+    /// export an older build reads. With no state.json either, an empty store is made (a first start).</item>
+    /// <item>Anything that cannot be done leaves this start in JSON mode (no store; state.json saved as before), and the next
+    /// start tries again. A state.json that is there but gives nothing usable never becomes a store.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="profileDir">The profile folder (state.json's shadow lives under it).</param>
+    /// <param name="stateFile">state.json's full path; the store is state.db beside it.</param>
+    /// <returns>The state and the store (MessagingStateStoreLoad).</returns>
+    /// <exception cref="std::bad_alloc">The state could not be built.</exception>
+    /// <remarks>Runs once per bot start, off the UI thread (the store's quick check reads every page: milliseconds at 1 MB).</remarks>
+    MessagingStateStoreLoad LoadMessagingStateStoreIn(const std::wstring& profileDir, const std::wstring& stateFile);
 
     // ===== what the service needs from the app ================================================
 
@@ -574,6 +629,20 @@ namespace Agentmaster::Msg
         /// change sets them again (the file on disk is untouched).</exception>
         /// <exception cref="std::system_error">From std::unique_lock on a lock failure the OS reports (not expected).</exception>
         void _saveStateIfDirty(bool force, int64_t lockWaitMs = -1);
+        /// <summary>
+        /// Writes the state document as state.json, the guarded way: the file's residue (PERSISTENCE.md §17) and the writer stamp,
+        /// the no-op gate (bytes equal to the last write are not written), the backup copy at most once a minute, the state-file
+        /// guard, the atomic write, the shadow. JSON mode's save, and the store's EXPORT (§21.64: the file an older build reads).
+        /// Caller holds `_stateSaveMtx`.
+        /// </summary>
+        /// <param name="doc">The document (consumed).</param>
+        /// <param name="now">The save's wall clock (the backup copy's gap).</param>
+        /// <param name="lockWaitMs">The longest wait for `_mtx` when a failure marks the state dirty again (as _saveStateIfDirty).</param>
+        /// <param name="markDirtyOnFailure">True in JSON mode: a failed write marks the state dirty, so the next tick tries again.
+        /// False for the export: the store already holds the state, and the export stays due.</param>
+        /// <returns>True when state.json now holds the document (written, or already holding exactly these bytes).</returns>
+        /// <exception cref="std::bad_alloc">Serializing may fail to allocate (the file on disk is then untouched).</exception>
+        bool _writeStateJson(json::Value doc, int64_t now, int64_t lockWaitMs, bool markDirtyOnFailure);
 
         // ----- the outbox -----
         /// <summary>
@@ -3406,6 +3475,23 @@ namespace Agentmaster::Msg
         /// Guarded by `_stateSaveMtx`.
         /// </summary>
         bool _stateFileReadable{ false };
+        /// <summary>
+        /// §21.64: the bot's state store (state.db: the head row and one row per topic, a save writing only the changed rows);
+        /// null in JSON mode (this start could not use or make it: state.json is saved as before). Opened by _loadState, closed by
+        /// Stop. Guarded by `_stateSaveMtx`.
+        /// </summary>
+        std::unique_ptr<StateDb> _stateDb;
+        /// <summary>
+        /// §21.64: what the stored document holds that this build does not understand (PERSISTENCE.md §17), put back into every
+        /// write; after a write, what that write carried. Null = nothing. Guarded by `_stateSaveMtx`.
+        /// </summary>
+        std::shared_ptr<const StateCompat::ResidueNode> _stateDbResidue;
+        /// <summary>§21.64: this start saves nothing at all (the store is read-only: another process's, or a newer build's). Guarded by `_stateSaveMtx`.</summary>
+        bool _stateSaveDisabled{ false };
+        /// <summary>§21.64: the store changed since state.json was last exported (the export is skipped otherwise). Guarded by `_stateSaveMtx`.</summary>
+        bool _stateExportDirty{ false };
+        /// <summary>§21.64: when state.json was last exported from the store (0 = not yet in this start: the first change exports). Guarded by `_stateSaveMtx`.</summary>
+        int64_t _lastStateExportMs{ 0 };
         uint64_t _registryObserver{ 0 };
         bool _tickRequested{ false };
         int64_t _lastMarkerMs{ 0 };

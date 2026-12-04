@@ -1202,7 +1202,7 @@ section is the record of what the code does today, where it differs from §4–�
 | The pure text half | `AgentMaster/TelegramFormat.h` | HTML escaping (`TgEscapeHtml`), Claude's Markdown → Telegram HTML (`TgMarkdownToHtml`: fences with their language, code spans, `**bold**`, `~~strike~~`, links, headings as bold, `> quotes`, bullets; italic and tables deliberately not converted), splitting at Telegram's 4,096 characters with `<pre>` kept balanced (`TgChunkHtml`), the nearest of the six topic colors to a tab color (`TgTopicIconColor`), short spans. |
 | The pure core | `AgentMaster/MessagingModels.h` | What a transcript line means for a topic (`ClassifyTranscriptLine` → `TopicItem`: prompt / mid-turn prompt / text with `turnEnds` / tool call with a one-line summary / failed result / question with its options / plan / compaction / interrupt / API error / command echo; noise, meta, sidechain and the resume placeholder skipped); `PlanTopicSync` (topics = tabs, M8: creates, deletes, renames, the Idle card and the grace); `ParseRemoteCommand` (Agentmaster's `/commands`, Claude Code's commands, the no-record and leaves-the-tab refusal tables, `/cc`); the state file (`MessagingState` ⇄ JSON); the backlog rule (`IsBacklogUpdate`, 10 min); the card (`BuildCardText`). |
 | The HTTPS client | `AgentMaster/TelegramApi.{h,cpp}` | WinHTTP POSTs with a JSON body, the error body read (`retry_after`, `description`), `sendDocument` as multipart, an `Abort` another thread can call (the long poll returns at once). The token lives only in this object. |
-| The service | `AgentMaster/Messaging.{h,cpp}` + `Messaging.Inbound.cpp` | `MessagingService`, one per process, created by `SharedEngine()` (`Engine.messaging`): the three threads (poll / send / tick), the token in Credential Manager, the one-poller-per-token machine mutex (M7), the state file (`<profile>\messaging\telegram\state.json` + `.prev`), the outbox with priorities and the ~1 s pacing, Threaded-Mode detection with a one-a-day setup notice, the Search topic, the topic sync, the transcript mirror (prompts, ONE work-log message per turn edited in place, the final message with sound), the cards, reactions, the inbound half (updates, `/commands`, buttons, tokens, the backlog question, remote prompts, revives). |
+| The service | `AgentMaster/Messaging.{h,cpp}` + `Messaging.Inbound.cpp` | `MessagingService`, one per process, created by `SharedEngine()` (`Engine.messaging`): the three threads (poll / send / tick), the token in Credential Manager, the one-poller-per-token machine mutex (M7), the state store (`<profile>\messaging\telegram\state.db`, §21.64; `state.json` + `.prev` its export, or the state file itself in JSON mode), the outbox with priorities and the ~1 s pacing, Threaded-Mode detection with a one-a-day setup notice, the Search topic, the topic sync, the transcript mirror (prompts, ONE work-log message per turn edited in place, the final message with sound), the cards, reactions, the inbound half (updates, `/commands`, buttons, tokens, the backlog question, remote prompts, revives). |
 | The Search agent | `MessagingSearchBridge.{h,cpp}` (TerminalApp-only) | The process's ONE `SessionSearchAgent` named `telegram-search` (its own conversation, `<profile>\harness\telegram-search*.json`, made on first use and kept for the process like the page's `SharedSessionSearchAgent()`), high thinking by default; each start of the bot attaches a bridge to it behind the service's `SearchBridge` seam (§21.7). |
 | The window half | `TerminalPage.AgentMessaging.cpp` + two engine sinks (`Engine.h`: `RegisterWindowSessionActionHandler` / `RequestSessionActionInWindows`, `RegisterWindowLaunchHandler` / `RequestLaunchInWindow`, `NoteWindowActivated`) | `_RemoteSessionAction` (start a dormant tab, read the screen, mark unread, rename, repaint tags / favorite — only the hosting window acts) and `_RemoteLaunch` (resume / fork / new session as a BACKGROUND tab of the most recently activated window, D27). Restart and park reuse the existing cross-window seams. |
 | The engine rules | `Scheduler.h` (`NextPromptIsRemote`, in `DecideAdvance` and `_wantsIdleStart`), `SessionModels.h` (`QueuedPrompt::remoteSource`, `SessionInfo::pinned`, `ApplyPinHold`), `SessionRegistry.cpp` (the pin hold in Upsert / Update / OnHookEvent), `SessionScanner.cpp` (the decay refuses a pinned session), `Persistence.cpp` (both keys) | D30: a remote prompt is sent whatever the runner's mode, past Pause all and the send budget, and past the question guard (it IS the answer); every other gate holds. §5.3: a pinned live session is held in Waiting for you wherever it would land in Idle. |
@@ -9513,6 +9513,76 @@ MessagingSearchBridge.cpp) were left for the build.
 4. In a new thread (before its folder is picked) send `/retitle`: the refusal, and no folder picker comes from it.
 5. In a Codex session's topic: the Codex refusal. In the main view and in 🔎 Search: "works in a session's topic".
 6. Rename the tab at the PC right after `/retitle`: the PC's name stays ("Title kept: it was renamed while the model named it").
+
+### 21.64 The state store: state.db, a save that writes only the topics that changed (2026-12-04; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained members)
+
+**Why.** The bot's state — the topic map, the only record of which topic belongs to which session (the Bot API cannot list
+topics), and its own fields — lived in one file, `state.json`, rewritten whole at every save. A five-minute sample of
+production on 2026-12-04 (1.12 MB, 837 topics): a save every ~11 s, **every one of them progress only** — one or two
+topics' read cursor, last-message time and card hash, a few hundred bytes — plus the backup copy once a minute. About
+10 GB a day written to C: for a few MB of change (PRESSURE_POINTS.md §7). The owner's pick among four ways (a journal of the
+changed topics — recommended —, a SQLite topic store, a 60-s progress gap, leave it): **"SQLite topic store"**, kept apart
+from the fleet store (sessions.db).
+
+**The store** (`AgentMaster/MessagingStateDb.{h,cpp}`, `StateDb`): `<profile>\messaging\telegram\state.db`, SQLite in WAL
+mode, one writer per profile (`state.db.lock`, deleted with its handle; a second process opens it read-only).
+
+| Table | Rows |
+|---|---|
+| `meta(key, value)` | `format` (`kStateDbFormat`, 1), `created`, `jsonStamp` (state.json's size and write time at the store's last export or import) |
+| `head(id = 1, doc)` | the state document without its `topics`: the update offset, the directory, the tickets, the wizards, the writer stamp, … |
+| `topics(session_id, doc)` | one row per element of `topics`, keyed by its `sessionId` (an element without one is kept under `~unkeyed:<n>`) |
+
+The rows are the document's own JSON (`SplitStateDocument` / `JoinStateDocument`, pure), so everything the file format
+carries is in the store as it was in the file. A save builds the document as before (`StateToJson`), puts back the stored
+document's residue — what it holds that this build does not understand (PERSISTENCE.md §17; computed at the load over the
+store's document, as the file path computes it over state.json) — stamps it, and `StateDb::Write` compares each row with a
+stamp of what the store holds (FNV-1a 64 + length, `PlanStateDbWrite`, pure): only the changed, new and removed rows go, in
+one transaction. A structural save (or a forced one) commits with `synchronous=FULL`, a progress-only one with `NORMAL`: an
+app crash loses nothing either way, a power cut at most the last progress commits — the class of loss the 10-s progress gap
+already accepts.
+
+**The start** (`LoadMessagingStateStoreIn`, run by `_loadState`):
+
+1. **An existing store** is opened. **Read-only** (another process holds the lock; a newer format, in `meta` or in the
+   document's root `version`): its topic map is used and this start **saves nothing at all** — not state.json either, which
+   that build would import as an older build's view. **Damaged** (`PRAGMA quick_check` fails, a row cannot be read or is not a
+   JSON object, the document is not one this build reads): renamed aside with its WAL as `state.db.could-not-read-<stamp>`
+   (never written over) and made again as in 2. **Usable**: when state.json's size and time differ from `meta.jsonStamp`,
+   someone else wrote it since this store's last export or import — an older build after a rollback, or a backup copied into
+   place — and it is **imported** over the store's document (its older-writer repair first, its backup when it is torn; one
+   `[msg] … imported` line). Otherwise the store's document is the state.
+2. **No store**: state.json (repaired, or its backup) is **moved** into a new one — written to `state.db.migrating` in one
+   durable transaction, read back and compared row by row, checkpointed (`TRUNCATE`), renamed into place, opened again; its
+   stamp recorded. With no state.json either (the bot's first start), an empty store is made.
+3. Anything that cannot be done leaves this start in **JSON mode** — no store, state.json saved exactly as before — and the
+   next start tries again. A state.json that is there but gives nothing usable never becomes a store.
+
+**The export.** state.json stays, as the copy an older build reads: rewritten from the store at most every
+`kStateJsonExportGapMs` (30 min) while the store changes, and at the bot's Stop and the app's last window (the forced saves
+also export when only the export is behind). It goes through the guarded writer it always had (`_writeStateJson`: the
+residue, the writer stamp, the no-op gate, the backup copy, the state-file guard, the atomic write, the shadow), and its
+stamp goes into `meta.jsonStamp`, so the next start knows the file as its own. ~1.12 MB twice an hour ≈ 54 MB a day instead of
+~10 GB. Stop checkpoints the store (`TRUNCATE`) and closes it. The version-change snapshot copies `state.db` with its
+`-wal` (StateBackups.h).
+
+**Tests** (m5, `tests_messaging_statedb.cpp`, `TestMessagingStateDb`): the pure cut, join and plan (unkeyed and repeated
+elements, a non-array `topics`, damaged rows refused); the store on a scratch folder (an empty read, the first write = the
+head and every topic, the same document = no row, one cursor = one row, a new and a removed topic, the meta rows, the quick
+check, a second connection read-only and writing nothing, a reopen holding the last document, a read priming the stamps, a
+newer format read-only); `LoadMessagingStateStoreIn` end to end (the first start's empty store; state.json moved with a newer
+build's root and topic members carried as the residue and put back by a save; a plain start importing nothing and keeping
+the store's progress; an older build's state.json imported once; a damaged store kept aside and made again; a torn
+state.json with no backup left in JSON mode).
+
+**Check after the build** (dev, the bot on):
+1. The first start: `[msg] state.json moved into state.db: N topics, read back and verified …` in messaging.log;
+   `state.db` beside `state.json`.
+2. A few minutes of work in a topic: the topic mirrors as before; `state.json`'s write time stays put (until its 30-min
+   export) while `state.db-wal` grows by kilobytes.
+3. A restart: no `imported` line; every topic carries on from where it was (no message posted twice).
+4. Swap back to a build without the store, work a minute, swap forward again: `[msg] state.json was written by another build
+   … imported` once, and the topics carry on.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

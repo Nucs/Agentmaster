@@ -83,7 +83,15 @@ alternatives.
     belt; never while a torn line or a capped read is pending).
   - Checked: `/Zs` of every changed unit; the harness on a Q: copy, 16,968 checks (49 new), the 3 known TaskbarBadge
     failures only. Owed on a dev build: perfwatch before/after (the GUI's CPU by lane and its "other" I/O count).
-- **7–8:** not started.
+- **7, Telegram state rewrites — done 2026-12-04, NOT BUILT (needs a purge)** (the owner's pick: "SQLite topic store", kept
+  apart from sessions.db). Sampled first: a save every ~11 s, every one progress only (1–2 topics' cursor, last-message time
+  and card hash), each rewriting the whole 1.12 MB. Now [MESSAGING.md §21.64](MESSAGING.md): `messaging\telegram\state.db`
+  (SQLite, WAL) holds the state document as a head row and one row per topic, and a save writes only the changed rows (one
+  transaction; durable for structural changes). The first start moves state.json in (verified row by row); state.json stays
+  as the export older builds read (every 30 min while it changes, and at Stop and the app's close); a state.json another
+  build wrote since is imported; a damaged store is set aside and made again. ~10 GB a day → ~0.1 GB.
+- **8, hooks.log — left as it is** (the owner's pick: "Leave it", with "We will migrate all to the sqlite": the logs are
+  to move into SQLite as a project of their own).
 
 ## 1. The kernel token leak (Windows; fed by Git Bash)
 

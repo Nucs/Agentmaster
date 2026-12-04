@@ -28,6 +28,8 @@
 #include "SessionRegistry.h"
 #include "SessionStore.h" // the directory's tags (§21.16): LoadAllSessionTags, LoadKnownTags, LoadAllTagColors, ResolveTagDisplayHex
 #include "StateFileGuard.h" // PERSISTENCE.md §16: state.json's read (ReadStateFileUtf8) and the replace guard (PrepareStateFileReplace)
+#include "StateBackups.h" // §21.64: CurrentWriter — the writer stamp the state store's document carries (PERSISTENCE.md §17)
+#include "StateCompat.h" // §21.64: the store document's residue (ExtractResidue / ApplyResidue), the loader's lookups, the writer stamp
 #include "TelegramApi.h"
 #include "TranscriptTurns.h" // ParseTranscriptJsonl
 
@@ -1509,6 +1511,16 @@ namespace Agentmaster::Msg
             // §21.32.4: the file links' server stops with the bot, and the linked set is saved.
             _filesStop();
             _saveStateIfDirty(true);
+            // §21.64: the state store closes with the bot (its last rows and the export written just above): its WAL checkpointed
+            // into the file (TRUNCATE), its connection and lock file released. The next start opens it again.
+            {
+                std::lock_guard saveLk{ _stateSaveMtx };
+                if (_stateDb)
+                {
+                    _stateDb->Checkpoint(true);
+                    _stateDb.reset();
+                }
+            }
             // §21.50: the journal closes after every thread that appends to it is joined — flushed (a clean stop is power-safe at
             // once) and its .lock released. What is still queued stays in it for the next start. A window's reply that queues an
             // item from now on finds no journal (memory only, as before §21.50).
@@ -1827,22 +1839,429 @@ namespace Agentmaster::Msg
         return out;
     }
 
+    // ===== the state store (§21.64) ============================================================
+
+    namespace
+    {
+        // state.json's size and last-write time as one text ("" when it is missing): what the store records at each export and
+        // import (meta 'jsonStamp'), so a start can tell its own export from a file someone else wrote since — an older build
+        // after a rollback, or a backup copied into place. Never throws (an allocation failure is logged and reads as missing).
+        std::wstring StateJsonStamp(const std::wstring& path) noexcept
+        {
+            try
+            {
+                WIN32_FILE_ATTRIBUTE_DATA d{};
+                if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                {
+                    return {};
+                }
+                const uint64_t size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+                const uint64_t time = (static_cast<uint64_t>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
+                return std::to_wstring(size) + L" " + std::to_wstring(time);
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"StateJsonStamp"); // Rule #18. Recovery: "" — read as missing (no import is started from it)
+                return {};
+            }
+        }
+
+        // The document a state file holds, parsed as it is — every member, a newer build's included — for the migration and the
+        // import (the store keeps the document's own JSON, so nothing the file carries is lost on the way in). nullopt when it
+        // cannot be read or is not a JSON object. Throws std::bad_alloc only.
+        std::optional<json::Value> ReadRawStateDocument(const std::wstring& path)
+        {
+            const StateFileRead read = ReadStateFileUtf8(path, kStartupStateReadRetryBudgetMs);
+            if (read.status != StateFileStatus::Read)
+            {
+                return std::nullopt;
+            }
+            auto doc = json::Parse(read.text);
+            if (!doc || doc->type != json::Value::Type::Obj)
+            {
+                return std::nullopt;
+            }
+            return doc;
+        }
+
+        // The residue of a stored document (PERSISTENCE.md §17): what it holds that this build's loader does not read, found by
+        // running the round trip over THIS document with its lookups observed (the file path's JudgeStateFile, for a document
+        // that lives in the store). Null when there is none. Throws std::bad_alloc only.
+        std::shared_ptr<const StateCompat::ResidueNode> StateDocumentResidue(const json::Value& disk)
+        {
+            StateCompat::LookedKeys looked;
+            json::Value rt;
+            {
+                StateCompat::ObserveLookups observe{ looked };
+                rt = MessagingStateRoundTrip(disk);
+            }
+            // Incomplete evidence (an allocation failed while recording) keeps every unwritten member, as the file path does.
+            auto residue = StateCompat::ExtractResidue(disk, rt, true, looked.Complete() ? &looked : nullptr);
+            if (residue.empty())
+            {
+                return nullptr;
+            }
+            return std::make_shared<const StateCompat::ResidueNode>(std::move(residue));
+        }
+
+        // This build's writer stamp (StateCompat::WriterStamp), the first member of every document it stores — what the file path
+        // stamps on state.json (Persistence.cpp's OwnWriterStamp), built once per process. Throws std::bad_alloc only.
+        const json::Value& StateStoreWriterStamp()
+        {
+            static const json::Value stamp = [] {
+                const auto w = StateBackups::CurrentWriter();
+                return StateCompat::WriterStamp(w.version.empty() ? std::wstring{ L"0.0.0.0" } : w.version, w.install.empty() ? std::wstring{ L"unknown" } : w.install);
+            }();
+            return stamp;
+        }
+
+        // Renames a damaged store aside with its WAL and shared-memory files (state.db.could-not-read-<stamp>, the state-file
+        // guard's naming): its bytes are kept for an investigation, never written over. Returns the new name of the database
+        // file ("" when it could not be moved: the caller then runs in JSON mode rather than make a store over it). Never throws.
+        std::wstring SetStateStoreAside(const std::wstring& dbPath) noexcept
+        {
+            try
+            {
+                SYSTEMTIME st{};
+                ::GetLocalTime(&st);
+                wchar_t stamp[32]{};
+                ::swprintf_s(stamp, L"%04u%02u%02u-%02u%02u%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                // A second set-aside within the same second (or a name left from an earlier one) takes the next free number, so
+                // one damaged store never makes the move fail and the start fall back to JSON mode for want of a name.
+                std::wstring aside = dbPath + L".could-not-read-" + stamp;
+                bool moved = ::MoveFileExW(dbPath.c_str(), aside.c_str(), 0) != FALSE;
+                for (int n = 2; !moved && n < 100 && ::GetLastError() == ERROR_ALREADY_EXISTS; ++n)
+                {
+                    aside = dbPath + L".could-not-read-" + stamp + L"-" + std::to_wstring(n);
+                    moved = ::MoveFileExW(dbPath.c_str(), aside.c_str(), 0) != FALSE;
+                }
+                if (!moved)
+                {
+                    return {};
+                }
+                // The WAL holds commits the file has not taken in: it goes with it (an investigation opens the pair).
+                for (const wchar_t* suffix : { L"-wal", L"-shm" })
+                {
+                    const std::wstring from = dbPath + suffix;
+                    if (::GetFileAttributesW(from.c_str()) != INVALID_FILE_ATTRIBUTES)
+                    {
+                        ::MoveFileExW(from.c_str(), (aside + suffix).c_str(), 0);
+                    }
+                }
+                return aside;
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"SetStateStoreAside"); // Rule #18. Recovery: "" — the store stays where it is, untouched
+                return {};
+            }
+        }
+
+        // Deletes a leftover file of an interrupted migration (state.db.migrating and its WAL / shared memory). Never throws.
+        void DeleteMigrationLeftovers(const std::wstring& tmpPath) noexcept
+        {
+            for (const wchar_t* suffix : { L"", L"-wal", L"-shm" })
+            {
+                try
+                {
+                    ::DeleteFileW((tmpPath + suffix).c_str());
+                }
+                catch (...)
+                {
+                    LogSwallowedException(L"DeleteMigrationLeftovers"); // Rule #18. Recovery: the leftover stays; the next migration deletes it first
+                }
+            }
+        }
+
+        // Moves a state document into a NEW store (§21.64): written to state.db.migrating in one durable transaction, read back
+        // and compared row by row with the document, checkpointed into the file, renamed to state.db, opened again. On any
+        // failure the temp file is deleted and nothing is in place (the caller stays in JSON mode). Throws std::bad_alloc only.
+        //   dbPath  - where the store goes (state.db; it must not exist).
+        //   doc     - the document (state.json's, parsed as it is).
+        //   problem - out: why it failed.
+        //   returns - the open store, its stamps primed by a read; null on failure.
+        std::unique_ptr<StateDb> MigrateIntoStateStore(const std::wstring& dbPath, const json::Value& doc, std::wstring& problem)
+        {
+            const std::wstring tmp = dbPath + L".migrating";
+            DeleteMigrationLeftovers(tmp);
+            {
+                auto t = StateDb::Open(tmp, true, problem);
+                if (!t || t->ReadOnly())
+                {
+                    problem = L"the temp store could not be made: " + (t ? t->ReadOnlyReason() : problem);
+                    t.reset();
+                    DeleteMigrationLeftovers(tmp);
+                    return nullptr;
+                }
+                const StateDbWriteResult w = t->ReplaceAll(doc);
+                std::wstring readProblem;
+                const auto back = w.ok ? t->Read(readProblem) : std::nullopt;
+                bool same = false;
+                if (back)
+                {
+                    // Row by row: the head's text, and every topic's text under its key (the store reads them back in key order).
+                    const StateDbRows want = SplitStateDocument(doc);
+                    const StateDbRows got = SplitStateDocument(*back);
+                    same = want.head == got.head && want.topics.size() == got.topics.size();
+                    if (same)
+                    {
+                        std::unordered_map<std::wstring, const std::wstring*> byKey;
+                        byKey.reserve(got.topics.size());
+                        for (const auto& row : got.topics)
+                        {
+                            byKey.emplace(row.key, &row.text);
+                        }
+                        for (const auto& row : want.topics)
+                        {
+                            const auto it = byKey.find(row.key);
+                            if (it == byKey.end() || *it->second != row.text)
+                            {
+                                same = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!w.ok || !same || !t->Checkpoint(true))
+                {
+                    problem = !w.ok ? (L"the temp store could not be written: " + w.error) :
+                              !same ? (L"the temp store did not read back what was written" + (readProblem.empty() ? std::wstring{} : (L" (" + readProblem + L")"))) :
+                                      std::wstring{ L"the temp store could not be checkpointed" };
+                    t.reset();
+                    DeleteMigrationLeftovers(tmp);
+                    return nullptr;
+                }
+            } // closed here: the WAL is empty after the TRUNCATE checkpoint, and SQLite removes it with the last connection
+            if (!::MoveFileExW(tmp.c_str(), dbPath.c_str(), MOVEFILE_WRITE_THROUGH))
+            {
+                problem = L"the temp store could not be renamed into place (Windows error " + std::to_wstring(::GetLastError()) + L")";
+                DeleteMigrationLeftovers(tmp);
+                return nullptr;
+            }
+            auto db = StateDb::Open(dbPath, false, problem);
+            if (!db)
+            {
+                return nullptr; // in place but not openable now: the next start opens it (or sets it aside and migrates again)
+            }
+            std::wstring readProblem;
+            if (!db->Read(readProblem))
+            {
+                problem = L"the new store could not be read back: " + readProblem;
+                return nullptr;
+            }
+            return db;
+        }
+    }
+
+    MessagingStateStoreLoad LoadMessagingStateStoreIn(const std::wstring& profileDir, const std::wstring& stateFile)
+    {
+        MessagingStateStoreLoad out;
+        const std::wstring folder = std::filesystem::path{ stateFile }.parent_path().wstring();
+        const std::wstring dbPath = folder + L"\\" + kStateDbFile;
+        // The JSON fall-back: this start runs on state.json exactly as before §21.64 (its load, its saves).
+        const auto jsonMode = [&](std::wstring note) {
+            out.notes.push_back(std::move(note));
+            out.db.reset();
+            out.residue.reset();
+            out.file = LoadMessagingStateFileIn(profileDir, stateFile);
+        };
+        const json::Value ownTemplate = StateToJson(MessagingState{}); // the format guard compares with what this build writes
+
+        // 1. An existing store.
+        if (::GetFileAttributesW(dbPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            std::wstring problem;
+            bool damagedOnOpen = false;
+            auto db = StateDb::Open(dbPath, false, problem, &damagedOnOpen);
+            if (!db && !damagedOnOpen)
+            {
+                // Only unavailable now (locked, unreadable): left exactly as it is, and tried again at the next start.
+                jsonMode(L"[msg] state.db could not be opened (" + problem + L"): state.json is used and saved this start, and the store is tried again at the next");
+                return out;
+            }
+            std::wstring why = problem; // what is wrong with the store when it is set aside below (the open's finding first)
+            if (db)
+            {
+                if (db->ReadOnly())
+                {
+                    // Another process's store (a second instance on this profile), or a newer build's: read, never written —
+                    // and no state.json either, which that build would import as an older build's view over its own.
+                    std::wstring readProblem;
+                    const auto doc = db->Read(readProblem);
+                    auto state = doc ? StateFromJson(*doc) : std::nullopt;
+                    if (state)
+                    {
+                        out.file.state = std::move(*state);
+                    }
+                    else
+                    {
+                        out.file = LoadMessagingStateFileIn(profileDir, stateFile);
+                    }
+                    out.saveDisabled = true;
+                    out.notes.push_back(L"[msg] state.db is read-only (" + db->ReadOnlyReason() + L"): this start uses its topic map and saves no state at all");
+                    return out;
+                }
+                std::wstring checkProblem;
+                const bool sound = db->QuickCheck(checkProblem);
+                std::wstring readProblem;
+                std::optional<json::Value> doc = sound ? db->Read(readProblem) : std::nullopt;
+                const bool empty = sound && !doc && readProblem.empty(); // a store made, never filled
+                std::optional<MessagingState> state;
+                if (doc)
+                {
+                    state = StateFromJson(*doc);
+                    if (state && StateCompat::FormatIsNewer(*doc, ownTemplate))
+                    {
+                        // PERSISTENCE.md §17's format guard on the document itself: a newer build's topic map is used, never saved over.
+                        out.file.state = std::move(*state);
+                        out.saveDisabled = true;
+                        out.notes.push_back(L"[msg] state.db holds a document of a newer format (version " +
+                                            std::to_wstring(static_cast<long long>(doc->NumAt(StateCompat::kVersionKey))) +
+                                            L"): this start uses its topic map and saves no state at all");
+                        return out;
+                    }
+                }
+                if (sound && (state || empty))
+                {
+                    // An older build (a rollback), or a backup copied into place, wrote state.json since this store last exported
+                    // or imported it: that file is the newer truth, and replaces the store's document. Our own exports record
+                    // their stamp, so they never come back in here.
+                    const std::wstring jsonStamp = StateJsonStamp(stateFile);
+                    const std::wstring recorded = db->Meta(L"jsonStamp");
+                    if (!jsonStamp.empty() && jsonStamp != recorded)
+                    {
+                        MessagingStateFileLoad file = LoadMessagingStateFileIn(profileDir, stateFile); // its older-writer repair first
+                        std::optional<json::Value> raw;
+                        if (file.fromFile || file.fromPrevious)
+                        {
+                            raw = ReadRawStateDocument(file.fromFile ? stateFile : (stateFile + L".prev"));
+                        }
+                        if (raw)
+                        {
+                            const StateDbWriteResult w = db->ReplaceAll(*raw);
+                            if (w.ok)
+                            {
+                                db->SetMeta(L"jsonStamp", StateJsonStamp(stateFile)); // after the repair, which may have rewritten it
+                                out.notes.push_back(L"[msg] state.json was written by another build since state.db last exported it: imported (" +
+                                                    std::to_wstring(file.state.topics.size()) + L" topics" +
+                                                    (file.fromPrevious ? std::wstring{ L", from its backup state.json.prev" } : std::wstring{}) + L")");
+                                out.file.state = std::move(file.state);
+                                out.residue = StateDocumentResidue(*raw);
+                                out.jsonReadable = file.fromFile;
+                                out.db = std::move(db);
+                                return out;
+                            }
+                            out.notes.push_back(L"[msg] state.json was written by another build since state.db last exported it, but the import failed (" + w.error +
+                                                L"): the store's own topic map is used");
+                        }
+                        else
+                        {
+                            out.notes.push_back(L"[msg] state.json was written by another build since state.db last exported it, but it could not be read: the store's own topic map is used");
+                        }
+                    }
+                    out.file.state = state ? std::move(*state) : MessagingState{};
+                    out.residue = doc ? StateDocumentResidue(*doc) : nullptr;
+                    out.jsonReadable = !jsonStamp.empty() && jsonStamp == recorded; // our own export (or the migration's source), read fine then
+                    out.db = std::move(db);
+                    return out;
+                }
+                why = !sound ? (L"its check failed: " + checkProblem) : !readProblem.empty() ? readProblem : std::wstring{ L"it holds no state document this build reads" };
+                db->Close();
+                db.reset();
+            }
+            // Damaged — found at the open, the check, the read or the parse: set aside (its bytes kept), then made again from
+            // state.json below.
+            const std::wstring aside = SetStateStoreAside(dbPath);
+            if (aside.empty())
+            {
+                jsonMode(L"[msg] state.db could not be used (" + why + L") nor moved aside: state.json is used and saved this start");
+                return out;
+            }
+            out.notes.push_back(L"[msg] state.db could not be used (" + why + L"): kept aside as " + aside + L", and made again from state.json");
+        }
+
+        // 2. No store: state.json moves into a new one (a first start of this build), or an empty one is made (the bot's first start).
+        MessagingStateFileLoad file = LoadMessagingStateFileIn(profileDir, stateFile);
+        if (!file.note.empty())
+        {
+            out.notes.push_back(file.note);
+        }
+        const bool jsonExists = ::GetFileAttributesW(stateFile.c_str()) != INVALID_FILE_ATTRIBUTES;
+        std::optional<json::Value> raw;
+        if (file.fromFile || file.fromPrevious)
+        {
+            raw = ReadRawStateDocument(file.fromFile ? stateFile : (stateFile + L".prev"));
+            if (!raw)
+            {
+                out.notes.push_back(L"[msg] state.json could not be read a second time for the move into state.db: this start runs on state.json");
+                out.file = std::move(file);
+                return out;
+            }
+        }
+        else if (jsonExists)
+        {
+            // There, but nothing usable came of it (and no backup): never make a store from "no topics" over a file that has them.
+            out.notes.push_back(L"[msg] state.json could not be used, so state.db is not made this start: state.json is saved as before");
+            out.file = std::move(file);
+            return out;
+        }
+        std::wstring problem;
+        std::unique_ptr<StateDb> db;
+        if (raw)
+        {
+            db = MigrateIntoStateStore(dbPath, *raw, problem);
+        }
+        else
+        {
+            db = StateDb::Open(dbPath, true, problem); // the bot's first start in this profile: an empty store, filled by the first save
+            if (db && db->ReadOnly())
+            {
+                problem = db->ReadOnlyReason();
+                db.reset();
+            }
+        }
+        if (!db)
+        {
+            out.notes.push_back(L"[msg] state.db could not be made (" + problem + L"): state.json is used and saved this start, and the move is tried again at the next");
+            out.file = std::move(file);
+            return out;
+        }
+        db->SetMeta(L"jsonStamp", StateJsonStamp(stateFile)); // state.json as it is now is the store's own (its source, or none)
+        if (raw)
+        {
+            out.notes.push_back(L"[msg] state.json moved into state.db: " + std::to_wstring(file.state.topics.size()) +
+                                L" topics, read back and verified" + (file.fromPrevious ? std::wstring{ L" (from its backup state.json.prev)" } : std::wstring{}) +
+                                L"; state.json stays as the copy older builds read, exported every " + std::to_wstring(kStateJsonExportGapMs / 60000) + L" minutes");
+            out.residue = StateDocumentResidue(*raw);
+        }
+        out.file.state = std::move(file.state);
+        out.jsonReadable = file.fromFile;
+        out.db = std::move(db);
+        return out;
+    }
+
     void MessagingService::_loadState()
     {
-        // PERSISTENCE.md §16: the guarded load (LoadMessagingStateFile) — it tells a missing state.json from one that cannot be
-        // read, parsed or understood, falls back to the backup for all three (it used to for a torn file only, and a LOCKED
-        // file read as "no topics" and was then saved over with an empty map), and marks a file it could not use so the guard
-        // keeps a copy of it before the first save replaces it.
-        MessagingStateFileLoad load = LoadMessagingStateFile(_stateFile);
-        if (!load.note.empty())
+        // §21.64: the STATE STORE first (LoadMessagingStateStoreIn) — state.db, made from state.json at this build's first start,
+        // a state.json an older build wrote since imported, a damaged store set aside and made again. When no store can be used
+        // this start runs on state.json as before: PERSISTENCE.md §16's guarded load (LoadMessagingStateFile) — it tells a
+        // missing state.json from one that cannot be read, parsed or understood, falls back to the backup for all three, and
+        // marks a file it could not use so the guard keeps a copy of it before the first save replaces it.
+        MessagingStateStoreLoad store = LoadMessagingStateStoreIn(_profile, _stateFile);
+        for (const auto& note : store.notes)
         {
-            _log(load.note);
+            _log(note);
+        }
+        MessagingStateFileLoad& load = store.file;
+        if (!store.db && !load.note.empty())
+        {
+            _log(load.note); // JSON mode: the file load's own line (with a store, its lines are in store.notes)
         }
         MessagingState loaded = std::move(load.state);
-        const bool loadedFromFile = load.fromFile; // the state came from state.json itself (not the backup, not empty)
+        const bool loadedFromFile = load.fromFile; // JSON mode: the state came from state.json itself (not the backup, not empty)
         const std::string bytes = std::move(load.fileBytes); // state.json's bytes when loadedFromFile, else empty
         {
-            // What the file holds now: a save that would write exactly these bytes writes nothing (_saveStateIfDirty). A state
+            // What the file holds now: a save that would write exactly these bytes writes nothing (_writeStateJson). A state
             // taken from the backup, or a fresh one, has no such bytes, so its first save always writes. A new bot start also
             // refreshes the backup at its first save (StatePrevCopyDue's 0) — but only from a state.json this run could READ:
             // copying a torn (or unknown) file over the backup would destroy the one readable version left, so after such a
@@ -1850,7 +2269,13 @@ namespace Agentmaster::Msg
             std::lock_guard saveLk{ _stateSaveMtx };
             _lastSavedStateBytes = loadedFromFile ? bytes : std::string{};
             _lastPrevCopyMs = 0;
-            _stateFileReadable = loadedFromFile;
+            // §21.64: with a store, state.json is its export: readable when it is the store's own last export or source.
+            _stateFileReadable = store.db ? store.jsonReadable : loadedFromFile;
+            _stateDb = std::move(store.db);
+            _stateDbResidue = std::move(store.residue);
+            _stateSaveDisabled = store.saveDisabled;
+            _stateExportDirty = false;
+            _lastStateExportMs = 0;
         }
         std::lock_guard lk{ _mtx };
         _state = std::move(loaded);
@@ -1871,8 +2296,17 @@ namespace Agentmaster::Msg
             _log(L"[msg] state.json was not flushed: another save held the file for " + std::to_wstring(lockWaitMs) + L" ms");
             return;
         }
+        // §21.64: a start that found the store read-only (another process's, or a newer build's) saves nothing at all — not even
+        // state.json, which that build would import as an older build's view over its own.
+        if (_stateSaveDisabled)
+        {
+            return;
+        }
+        const bool storeMode = _stateDb != nullptr;
         json::Value doc;
         int64_t now = 0;
+        bool durable = false; // §21.64: a structural change (or a forced save) commits with synchronous=FULL
+        bool exportOnly = false; // §21.64: nothing is due, but a forced save brings the export up to date
         {
             std::unique_lock lk{ _mtx, std::defer_lock };
             if (!AcquireLockWithin(lk, lockWaitMs))
@@ -1882,10 +2316,15 @@ namespace Agentmaster::Msg
             }
             now = WallMs();
             // A structural change goes within kStateSaveGapMs, the mirror's progress alone within kStateProgressSaveGapMs.
-            if (!StateSaveDue(_stateDirty, _stateProgressDirty, now, _lastStateSaveMs, force, kStateSaveGapMs, kStateProgressSaveGapMs))
+            const bool due = StateSaveDue(_stateDirty, _stateProgressDirty, now, _lastStateSaveMs, force, kStateSaveGapMs, kStateProgressSaveGapMs);
+            // §21.64: Stop and the app's close also export the store's document when it moved since the last export, so an older
+            // build started after this one (a rollback) finds the topic map as this run left it.
+            exportOnly = !due && storeMode && force && _stateExportDirty;
+            if (!due && !exportOnly)
             {
                 return;
             }
+            durable = _stateDirty || force;
             // §21.25: the new-thread wizards and launches go into the file with the topics (one atomic write: a crash leaves
             // either the old file or the new one, never a topic map from one moment and the wizards from another). An empty set
             // writes no key (NewThreadsToJson's object is dropped), so a state file without wizards reads as before §21.25.
@@ -1896,17 +2335,74 @@ namespace Agentmaster::Msg
             PruneNewThreadTimers(_autoPicks, now);
             _state.newThreadAutoPicks = NewThreadAutoPicksToJson(_autoPicks, now);
             doc = StateToJson(_state);
-            _stateDirty = false;
-            _stateProgressDirty = false;
-            _lastStateSaveMs = now;
+            if (!exportOnly)
+            {
+                _stateDirty = false;
+                _stateProgressDirty = false;
+                _lastStateSaveMs = now;
+            }
         }
+        if (!storeMode)
+        {
+            _writeStateJson(std::move(doc), now, lockWaitMs, true); // JSON mode: the whole state.json, as before §21.64
+            return;
+        }
+        // §21.64: the STORE. What the stored document holds that this build does not understand goes back into the document
+        // (PERSISTENCE.md §17, as the file path's PrepareStateDocument does for state.json), the writer stamp leads it, and only
+        // the rows that changed are written — one or two topics of hundreds on a progress save.
+        std::shared_ptr<const StateCompat::ResidueNode> carried;
+        if (_stateDbResidue)
+        {
+            auto c = StateCompat::ApplyResidue(doc, *_stateDbResidue);
+            if (!c.empty())
+            {
+                carried = std::make_shared<const StateCompat::ResidueNode>(std::move(c));
+            }
+        }
+        StateCompat::SetWriterStamp(doc, StateStoreWriterStamp());
+        if (!exportOnly)
+        {
+            const StateDbWriteResult written = _stateDb->Write(doc, durable);
+            if (!written.ok)
+            {
+                _log(L"[msg] state.db could not be written (" + written.error + L"): the change is saved again at the next tick");
+                // Dirty again (STRUCTURAL, so it retries within kStateSaveGapMs): the rows on disk are the last committed ones.
+                std::unique_lock lk{ _mtx, std::defer_lock };
+                if (AcquireLockWithin(lk, lockWaitMs))
+                {
+                    _stateDirty = true;
+                }
+                return;
+            }
+            _stateDbResidue = std::move(carried); // what this write carried is what the store holds that this build does not understand
+            if (written.rowsWritten != 0 || written.rowsDeleted != 0)
+            {
+                _stateExportDirty = true;
+            }
+        }
+        // The EXPORT: state.json, the copy an older build reads (and the import's comparison point), at most every
+        // kStateJsonExportGapMs while the store changes, and at Stop and the app's close. Its stamp goes into the store, so the
+        // next start knows this file as its own and imports only one somebody else wrote.
+        if (_stateExportDirty && (force || now - _lastStateExportMs >= kStateJsonExportGapMs))
+        {
+            if (_writeStateJson(std::move(doc), now, lockWaitMs, false))
+            {
+                _stateExportDirty = false;
+                _lastStateExportMs = now;
+                _stateDb->SetMeta(L"jsonStamp", StateJsonStamp(_stateFile));
+            }
+        }
+    }
+
+    bool MessagingService::_writeStateJson(json::Value doc, int64_t now, int64_t lockWaitMs, bool markDirtyOnFailure)
+    {
         // PERSISTENCE.md §17: what state.json holds that this build does not understand (a newer build's members, topics it
         // cannot read) is put back into the document, and the writer stamp leads it. A file of a NEWER format is not written
         // at all (logged once): the newer build finds its topic map as it left it.
         auto prepared = PrepareStateDocument(_stateFile, std::move(doc), &MessagingStateRoundTrip);
         if (!prepared)
         {
-            return;
+            return false;
         }
         std::string bytes = Profiles::detail::WideToUtf8(prepared->text);
         // A save of the bytes the file already holds writes nothing — no copy, no write, no flush. Several paths mark the state
@@ -1914,7 +2410,7 @@ namespace Agentmaster::Msg
         // serialization at most, never a disk write.
         if (bytes == _lastSavedStateBytes)
         {
-            return;
+            return true;
         }
         // Keep a previous copy: the Bot API cannot list topics, so this file is their only record. Refreshed at most once a
         // minute (StatePrevCopyDue): it only has to be a recent readable version for a state.json that cannot be read. Never
@@ -1940,12 +2436,16 @@ namespace Agentmaster::Msg
             // Dirty again, so the next tick tries again (a STRUCTURAL mark, so it retries within kStateSaveGapMs). The bounded
             // wait of the app-close flush applies here too: the process ends next, and the mark only matters if it does not.
             // `_lastSavedStateBytes` keeps the old file's bytes, which is what a failed atomic write leaves on disk.
-            std::unique_lock lk{ _mtx, std::defer_lock };
-            if (AcquireLockWithin(lk, lockWaitMs))
+            // §21.64: not for the store's export — the store holds the state, and the export stays due (_stateExportDirty).
+            if (markDirtyOnFailure)
             {
-                _stateDirty = true;
+                std::unique_lock lk{ _mtx, std::defer_lock };
+                if (AcquireLockWithin(lk, lockWaitMs))
+                {
+                    _stateDirty = true;
+                }
             }
-            return;
+            return false;
         }
         _lastSavedStateBytes = std::move(bytes);
         _stateFileReadable = true;
@@ -1954,6 +2454,7 @@ namespace Agentmaster::Msg
         MarkStateFileSafeToReplace(_stateFile);
         // PERSISTENCE.md §17: the residue the text carries becomes the file's, and the shadow follows (throttled).
         NoteStateDocumentWritten(_stateFile, *prepared);
+        return true;
     }
 
     // ===== the threads =======================================================================

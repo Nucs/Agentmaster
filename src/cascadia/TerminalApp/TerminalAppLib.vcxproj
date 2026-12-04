@@ -308,6 +308,7 @@
          files (the journal, dead.jsonl, the one-writer lock, the flusher thread; no Windows header in the .h). -->
     <ClInclude Include="AgentMaster\MessagingOutbox.h" />
     <ClInclude Include="AgentMaster\MessagingOutboxJournal.h" />
+    <ClInclude Include="AgentMaster\MessagingStateDb.h" />
     <ClInclude Include="AgentMaster\TelegramApi.h" />
     <ClInclude Include="AgentMaster\Messaging.h" />
     <ClInclude Include="AgentMaster\RemoteLaunch.h" />
@@ -811,6 +812,12 @@
     <!-- Agentmaster (MESSAGING.md section 21.50): the durable outbox's files - the journal (one WriteFile per line, compacted by
          temp + rename), dead.jsonl, the delete-on-close lock and the flusher with its own handle. Plain C++ + Win32, no PCH. -->
     <ClCompile Include="AgentMaster\MessagingOutboxJournal.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (MESSAGING.md section 21.64, PRESSURE_POINTS.md section 7): the bot's state store - the state document's head
+         and one row per topic in <profile>\messaging\telegram\state.db (SQLite, WAL), a save writing only the rows that changed
+         instead of the whole state.json. SQLite as for the fleet store (vcpkg, static). Plain C++ + Win32, no PCH. -->
+    <ClCompile Include="AgentMaster\MessagingStateDb.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <!-- Agentmaster (MESSAGING.md section 21.24): the Screen Image renderer - Direct2D + DirectWrite into a WIC bitmap, encoded

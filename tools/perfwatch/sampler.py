@@ -614,6 +614,8 @@ KEY_FILES = [
     "tab-trail.json", "open-windows.json", "last-seen-running.json", "filter-folders.json",
     "recent-dirs.json", "dir-colors.json", "templates.json",
     "messaging/telegram/state.json", "messaging/telegram/state.json.prev",
+    # MESSAGING.md 21.64: the bot's state store; state.json is its export (rewritten about twice an hour) once it exists.
+    "messaging/telegram/state.db", "messaging/telegram/state.db-wal",
     "messaging/telegram/outbox/outbox.jsonl", "messaging/telegram/outbox/dead.jsonl",
     "messaging/telegram/filelinks.json",
 ]

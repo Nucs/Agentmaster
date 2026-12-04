@@ -74,6 +74,10 @@ namespace Agentmaster::StateBackups
         L"tag-colors.json",
         L"messaging\\telegram\\state.json",
         L"messaging\\telegram\\state.json.prev",
+        // The bot's state store (MESSAGING.md §21.64) and its WAL, a PAIR like the fleet store's: the snapshot runs before the
+        // bot's start opens the store, so no writer is active, and SQLite replays such a WAL when the copy is opened.
+        L"messaging\\telegram\\state.db",
+        L"messaging\\telegram\\state.db-wal",
         L"messaging\\telegram\\filelinks.json",
         L"terminal\\settings.json",
         L"terminal\\state.json",
