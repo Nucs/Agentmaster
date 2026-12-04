@@ -377,6 +377,18 @@ namespace winrt::TerminalApp::implementation
         // root border — unbound and unmounted. The default constructor's body, moved here so a SUMMARY-ONLY overlay can skip
         // it. UI thread only. Throws what XAML element creation throws (winrt::hresult_error, std::bad_alloc).
         void _BuildBadgeElements();
+        // Agentmaster (TAB_OVERLAY.md §13m, the owner's pick "Edit the rows in place", 2026-12-04): build row 1's KEPT parts and
+        // row 3's runs, once, at the first _Refresh of a LINKED badge (Initialize has built _actions by then, so it takes its
+        // place in the fixed order). Row 1 becomes [model][status][actions][sep][mode][sep][queue][sep][link], every part
+        // collapsed until _Refresh writes it, each carrying its tooltip, the mode button its click, cursor and automation id —
+        // so a repaint writes only the values that moved (_shown) and never tears the strip down again. Until 2026-12-04 every
+        // repaint cleared row 1 and made 7 to 11 new elements, also on a tab nobody looked at.
+        // No-op when built already or without a row 1 (a summary-only overlay; an observe badge never gets here: _Refresh
+        // returns on _pending first, and ShowActivity owns its row 1).
+        // ⚠ Only _Refresh writes these parts after this: ShowActivity clears row 1, so it must never run on a linked badge
+        // (it does not: an observe badge is its own overlay, TerminalPage.AgentObserver.cpp's _pendingOverlays).
+        // UI thread only. Throws what XAML element creation throws (winrt::hresult_error, std::bad_alloc).
+        void _EnsureBadgeRowParts();
         // Agentmaster (UI_THREAD.md §20i item 6): register this overlay's id-filtered registry observer for the CURRENT
         // _sessionId (each notify of that session marshals one _Refresh to this UI thread; the callback holds the overlay
         // weakly). Initialize and RebindSummary call it; the caller detaches any previous observer first (_Detach), or two
@@ -488,7 +500,7 @@ namespace winrt::TerminalApp::implementation
 
         winrt::Windows::UI::Xaml::Controls::Border _root{ nullptr };
         winrt::Windows::UI::Xaml::Controls::StackPanel _stack{ nullptr }; // vertical: row 1 / row 2 / row 3
-        winrt::Windows::UI::Xaml::Controls::StackPanel _row1{ nullptr }; // row 1: a horizontal strip of DISCRETE, individually-tooltipped parts (status · [actions] · Autorunner[button] · queue · link)
+        winrt::Windows::UI::Xaml::Controls::StackPanel _row1{ nullptr }; // row 1: a horizontal strip of DISCRETE, individually-tooltipped parts (model · status · [actions] · Autorunner[button] · queue · link), kept and edited in place on a linked badge (_EnsureBadgeRowParts, TAB_OVERLAY.md §13m)
         winrt::Windows::UI::Xaml::Controls::StackPanel _row2{ nullptr }; // row 2: the dir/branch label only ("<root workdir folder>/<branch>")
         winrt::Windows::UI::Xaml::Controls::TextBlock _subline{ nullptr }; // row 2 label: "<root workdir folder>/<branch>"
         winrt::Windows::UI::Xaml::Controls::StackPanel _actions{ nullptr }; // row 1: folder + mail + copy + pencil buttons — ALWAYS shown, just after the status block
@@ -498,6 +510,50 @@ namespace winrt::TerminalApp::implementation
         // 300 chars (a longer first line, or any further lines, ends with "..."). Wraps + width-capped so
         // a long prompt can't balloon the HUD; hidden when nothing is queued (and on observe badges).
         winrt::Windows::UI::Xaml::Controls::TextBlock _promptLine{ nullptr };
+
+        // Agentmaster (TAB_OVERLAY.md §13m, the owner's pick "Edit the rows in place", 2026-12-04): row 1's KEPT parts and row
+        // 3's runs, built once by _EnsureBadgeRowParts (null until the first linked _Refresh, and on observe and summary-only
+        // overlays). A part that has nothing to say is Collapsed — a StackPanel lays a collapsed child out at no size and UI
+        // Automation leaves it out, exactly as the old rebuild left it out of the strip.
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1Model{ nullptr }; // the current model ("fable-5"), dim; collapsed until known
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1Status{ nullptr }; // the state glyph + label (two runs), one tooltip
+        winrt::Windows::UI::Xaml::Documents::Run _row1StatusGlyph{ nullptr }; // the colored state glyph (StateGlyph, StateColor)
+        winrt::Windows::UI::Xaml::Documents::Run _row1StatusLabel{ nullptr }; // " <state label>" in the badge's light text color
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1ModeSep{ nullptr }; // "  ·  " before the mode button; always shown
+        winrt::Windows::UI::Xaml::Controls::Button _row1Mode{ nullptr }; // the Prompt Queue Runner button (am.badge.<key>.mode): a click flips Paused <-> Auto
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1ModeText{ nullptr }; // the button's content (click-through); its Foreground is the mode color
+        winrt::Windows::UI::Xaml::Documents::Run _row1ModeCurrent{ nullptr }; // the mode words ("Auto", "Paused → Auto"); no color of its own (the TextBlock's)
+        winrt::Windows::UI::Xaml::Documents::Run _row1ModeOffGlobally{ nullptr }; // " (Off globally)" in the Paused gray while the global pause is on; empty otherwise (an empty run draws and names nothing)
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1QueueSep{ nullptr }; // "  ·  " before ⏳N; shown with it
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1Queue{ nullptr }; // "⏳N" while prompts are Pending
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1LinkSep{ nullptr }; // "  ·  " before the link state; shown with it
+        winrt::Windows::UI::Xaml::Controls::TextBlock _row1Link{ nullptr }; // "observe" / "unlinked" while not bound; collapsed for a linked session
+        winrt::Windows::UI::Xaml::Documents::Run _promptCue{ nullptr }; // row 3's hold cue: "❓ held — answer the question  " (dark orange), "settling  " (steel blue) or empty
+        winrt::Windows::UI::Xaml::Documents::Run _promptGlass{ nullptr }; // row 3's "⏳ " (goldenrod), constant
+        winrt::Windows::UI::Xaml::Documents::Run _promptText{ nullptr }; // row 3's preview (the first line, ≤ 300 chars); the TextBlock's light gray
+
+        // Agentmaster (TAB_OVERLAY.md §13m): what rows 1-3 SHOW now, so _Refresh writes a property only when its value moved
+        // (the side panel's cards keep the same kind of record). Each field starts as the built element shows it, or at a
+        // "nothing yet" value that makes the first repaint write it. ⚠ Only _Refresh writes the rows of a linked badge; a new
+        // writer of these elements must update this record too, or the next repaint skips a value it thinks is shown.
+        struct BadgeRowsShown
+        {
+            std::wstring model; // row 1's model text; empty = the part is collapsed (as built)
+            int state{ -1 }; // row 1's status: the SessionState shown, as an int; -1 = nothing yet
+            std::wstring modeText; // the mode words shown; written on the first repaint (empty is never a mode)
+            uint32_t modeArgb{ 0 }; // the mode text's color, 0xAARRGGBB; 0 = nothing yet (every mode color is opaque)
+            int offGlobally{ -1 }; // 1 = " (Off globally)" and the pause-first tooltip, 0 = neither, -1 = nothing yet
+            int pending{ 0 }; // row 1's ⏳N: the count shown; 0 = the part and its separator collapsed (as built)
+            int link{ 0 }; // row 1's link state: 0 = nothing shown (bound; as built), 1 = "observe", 2 = "unlinked"
+            int queueEnabled{ -1 }; // the mail button's IsEnabled: 1 / 0; -1 = nothing yet (the button is built disabled)
+            std::wstring subline; // row 2's text; empty = collapsed (as built)
+            std::wstring sublineTip; // row 2's tooltip as last set
+            int promptCue{ 0 }; // row 3's cue: 0 none (the cue run's empty text, as built), 1 held, 2 settling
+            std::wstring promptPreview; // row 3's preview text; empty = the row is collapsed (as built)
+            std::wstring promptTip; // row 3's tooltip as last set
+        };
+        BadgeRowsShown _shown;
+        bool _actionsPlaced{ false }; // _actions sits in row 1 (right after the status): set by _EnsureBadgeRowParts, which places a late-built _actions on a later repaint
 
         // Summary panel (the 2nd slot): a scrollable box, shown while the global showSummaryPanel is ON.
         // The body is a StackPanel (not one TextBlock) so separators can be full-width Border rules.

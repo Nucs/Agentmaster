@@ -1051,13 +1051,20 @@ namespace winrt::TerminalApp::implementation
     // notify, but it also can't change this boolean, so nothing is missed.) The click still does the
     // authoritative live-else-remembered read via PickCurrentPromptText; this only governs the affordance.
     // No-op when the button wasn't built (a release / Codex badge — _queueBtn stays null).
+    // Agentmaster (TAB_OVERLAY.md §13m): written only when the answer moved (_shown.queueEnabled, -1 until the first repaint),
+    // like the rest of the badge's rows. Throws winrt::hresult_error (the property write).
     void AgentTabOverlay::_RefreshQueueButtonEnabled(const SessionInfo& s)
     {
         if (!_queueBtn)
         {
             return;
         }
-        _queueBtn.IsEnabled(!::Agentmaster::pending_detail::AllWhitespace(s.pendingInput));
+        const int enabled = ::Agentmaster::pending_detail::AllWhitespace(s.pendingInput) ? 0 : 1;
+        if (enabled != _shown.queueEnabled)
+        {
+            _queueBtn.IsEnabled(enabled == 1);
+            _shown.queueEnabled = enabled;
+        }
     }
 
 }

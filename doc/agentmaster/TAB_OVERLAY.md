@@ -596,13 +596,15 @@ persisted, and written by the overlay's own toggles/grips (not the cog form), wi
 preserving them freshest-from-disk.
 
 ### 13h. Final row-1 layout + the link-state rule
-Row 1, left → right: **status** (the Triage-Board-colored dot + label) · the **action cluster** (folder
+Row 1, left → right: the **current model** (dim, `fable-5`; hidden until known: what the last reply ran on) ·
+**status** (the Triage-Board-colored dot + label) · the **action cluster** (folder
 · mail · copy · pencil — §13d/§13j, a linked session only) · the **Prompt Queue Runner** button (§3b) · the **queue** count
 (when Pending > 0) · **link state**. Link state is surfaced **only when NOT linked** — `observe` for an
 external claude, `unlinked` otherwise; a **linked** badge shows *nothing* there, because the badge's mere
-presence on a managed tab already implies the link. `model · effort` is **not** on this strip — it lives
+presence on a managed tab already implies the link. The effort is **not** on this strip — it lives
 on the Manager cards / summary panel / observe badge (§13b). **Row 2** is the dim `<workdir folder>/<branch>`
-label alone (§13c). (Supersedes the §2 / §3a / §4 design-seed sketches, which showed a `⛓ linked` mark.)
+label alone (§13c). (Supersedes the §2 / §3a / §4 design-seed sketches, which showed a `⛓ linked` mark.) The parts are
+kept and written in place (§13m).
 
 ### 13i. Row 3 — the next-queued-prompt preview
 A **third** badge line previews **what the queue will send next**, complementing row 1's `⏳N` count
@@ -738,3 +740,36 @@ live|remembered chars=N`.
   the overlay through a weak reference and stops itself when the overlay is gone, so no destructor touches it. The
   text is written only when it changes (`_UpdateRestartText`). The row costs nothing on the ~700 other tabs: it is
   collapsed, and `_RefreshRestartRow` reads four fields of the record each repaint.
+
+### 13m. Rows 1–3 edited in place (2026-12-04, NOT BUILT)
+
+- **Why:** every repaint of a linked badge (`_Refresh`: each registry update of its session, a global-pause click, a
+  cog Save of the tab colors or the model families) cleared row 1 and made it again — 7 to 11 elements (a `TextBlock`
+  per part and per separator, two `Run`s for the status, the mode button with three handlers and its label) — and
+  cleared row 3's runs, on every tab, shown or not. Measured on production 0.8.0.21 (15 minutes at rest, 8 running
+  sessions): ~0.07 ms/s of the UI thread (4 of 55,625 samples), and a global-pause click rebuilt every badge's row at
+  once. Small at rest, but each made or torn-down element walks XAML's event table and a measured `TextBlock` keeps
+  ~17 KB of DirectWrite state (CLAUDE.md's gotchas *Per-tab XAML is multiplied by ~700* and *XAML's event table is 32
+  linked lists*), and the shown tab's row was rebuilt at every update of a running turn. The owner's pick: "Edit the
+  rows in place" (over "Leave it" and "Hidden badges skip their rows").
+- **The parts:** `_EnsureBadgeRowParts` builds row 1 ONCE, at the first `_Refresh` of a linked badge, in its fixed
+  order — `[model][status][actions][sep][mode][sep][queue][sep][link]` — with every look, tooltip and handler the
+  rebuild gave each part (the mode button's click, hand cursor and `am.badge.<key8>.mode`), and row 3's three runs:
+  the hold cue, the goldenrod `⏳ ` and the preview. A part with nothing to say is `Collapsed`: a `StackPanel` lays it
+  out at no size and UI Automation leaves it out, as the rebuild left it out of the strip. The mode button's text is
+  always two runs, the mode words and `(Off globally)` (empty while the global pause is off): one run draws the same
+  glyphs as the `Text` property did, and the button's name stays the same words.
+- **The writes:** `_shown` (`BadgeRowsShown`) records what each row SHOWS; `_Refresh` writes a property only when its
+  value moved — the model text and visibility, the status runs (keyed on the state), the mode color, words and suffix
+  (its tooltip with the suffix), the `⏳N` count with its separator, the link state with its separator, the mail
+  button's `IsEnabled`, row 2's text, tooltip and visibility, row 3's cue, preview, tooltip and visibility. A part that
+  goes away keeps its last text under the collapse.
+- ⚠ Only `_Refresh` writes these elements on a linked badge. A new writer must update `_shown` too, or the next
+  repaint skips a value it believes is shown. `ShowActivity` clears row 1, so it must never run on a linked badge (it
+  does not: an observe badge is its own overlay, `_pendingOverlays`).
+- **Cost now:** a repaint that changes nothing writes nothing: a dozen comparisons of strings and integers.
+- **Check after the build:** a running session's badge reads as before (model, status, actions, mode, `⏳N`, the next
+  prompt, the hold cues); the mode button still switches Paused ↔ Auto, its tooltip leads with the global pause while
+  that is on, and Pause / Resume Prompt Queue Runner on the Agent Manager toolbar adds and removes `(Off globally)` on
+  every badge; queue and empty a prompt — `⏳N` and row 3 appear and go; a stacksnap of the UI thread during a running
+  turn shows no `AgentTabOverlay::_Refresh` element construction.

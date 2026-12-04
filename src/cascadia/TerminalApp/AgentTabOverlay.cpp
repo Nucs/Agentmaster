@@ -89,7 +89,8 @@ namespace winrt::TerminalApp::implementation
     {
         // Row 1: a horizontal strip of DISCRETE parts (model · status · actions · Autorunner[button] ·
         // queue · link) so every part can carry its OWN tooltip and the Autorunner part can be a clickable
-        // button. _Refresh / ShowActivity fill _row1.Children(); right-aligned so the badge hugs the right edge.
+        // button. _EnsureBadgeRowParts (a linked badge, once: its kept parts, TAB_OVERLAY.md §13m) / ShowActivity (an observe
+        // badge) fill _row1.Children(); right-aligned so the badge hugs the right edge.
         _row1 = StackPanel{};
         _row1.Orientation(Orientation::Horizontal);
         _row1.HorizontalAlignment(HorizontalAlignment::Right);
@@ -178,6 +179,172 @@ namespace winrt::TerminalApp::implementation
         // Hover handlers are wired in _WireHover() (from Initialize / first ShowActivity), NOT here:
         // they capture get_weak() so they can also reveal row 3 + honor the pinned (menu-open) state,
         // and get_weak() is only valid once the object is fully constructed + ref-counted.
+    }
+
+    // See AgentTabOverlay.h (TAB_OVERLAY.md §13m). Every look below is what the per-repaint rebuild gave each part (sizes,
+    // colors, paddings, tooltips, the mode button's handlers and id), so a badge reads exactly as before; only the elements
+    // stay. Runs from _Refresh, after its registry read: the mode button's click captures get_weak(), valid only once the
+    // overlay is fully constructed.
+    void AgentTabOverlay::_EnsureBadgeRowParts()
+    {
+        if (_row1Status)
+        {
+            // An _actions made AFTER the parts (no caller does that today: Initialize builds it before the first repaint)
+            // still takes its place right after the status, where the old per-repaint append put it.
+            if (_actions && !_actionsPlaced)
+            {
+                uint32_t at = 0;
+                if (_row1.Children().IndexOf(_row1Status, at))
+                {
+                    _row1.Children().InsertAt(at + 1, _actions);
+                    _actionsPlaced = true;
+                }
+            }
+            return;
+        }
+        if (!_row1 || !_promptLine)
+        {
+            return; // no badge (a summary-only overlay never calls this; the check keeps a future caller safe)
+        }
+        const auto fg = Fill(0xFF, 0xEC, 0xEC, 0xEC);
+        const std::wstring sepText = std::wstring{ L"  " } + kDot + L"  ";
+        // One row-1 text part in the strip's look (12 px, no selection, one line, centered on the row), COLLAPSED until a
+        // repaint gives it something to show.
+        //   brush   — its text color.
+        //   returns — the part, not yet in the strip.
+        //   throws  — what XAML element creation throws (winrt::hresult_error, std::bad_alloc).
+        const auto makeText = [](const SolidColorBrush& brush) {
+            TextBlock tb{};
+            tb.FontSize(12);
+            tb.IsTextSelectionEnabled(false);
+            tb.TextWrapping(TextWrapping::NoWrap);
+            tb.VerticalAlignment(VerticalAlignment::Center);
+            tb.Foreground(brush);
+            tb.Visibility(Visibility::Collapsed);
+            return tb;
+        };
+        // A tooltip-less separator ("  ·  ") in the label color, so the discrete parts still read as one line; collapsed
+        // like the part it leads.
+        //   returns — the separator. throws — as makeText.
+        const auto makeSep = [&]() {
+            auto tb = makeText(fg);
+            tb.Text(winrt::hstring{ sepText });
+            return tb;
+        };
+
+        // The current model, LEFT of the status: dimmer (metadata), its 2-px right padding the only separation from the
+        // status (no · dot); collapsed until the session has a model to tell (a never-prompted bare launch has none).
+        _row1Model = makeText(Fill(0xFF, 0xC8, 0xC8, 0xC8));
+        _row1Model.Padding(ThicknessHelper::FromLengths(0, 0, 2.0, 0));
+        AgentSetTip(_row1Model, winrt::hstring{
+            L"Model \x2014 what this session's last reply actually ran on (read from the\n"
+            L"transcript; a /model switch shows here on its next reply)." });
+
+        // The status: the colored state glyph + its label, one tooltip for the pair; always shown (no Foreground of its own:
+        // both runs carry theirs).
+        _row1Status = TextBlock{};
+        _row1Status.FontSize(12);
+        _row1Status.IsTextSelectionEnabled(false);
+        _row1Status.TextWrapping(TextWrapping::NoWrap);
+        _row1Status.VerticalAlignment(VerticalAlignment::Center);
+        _row1StatusGlyph = Run{};
+        _row1StatusGlyph.FontWeight(FontWeights::SemiBold());
+        _row1Status.Inlines().Append(_row1StatusGlyph);
+        _row1StatusLabel = Run{};
+        _row1StatusLabel.Foreground(fg);
+        _row1Status.Inlines().Append(_row1StatusLabel);
+        AgentSetTip(_row1Status, winrt::hstring{
+            L"Live session status, colour-matched to the Triage Board\n"
+            L"(running / waiting / needs-approval / error / done / idle)." });
+
+        // The Prompt Queue Runner button and its separator, always shown. The words and the color are _Refresh's; the
+        // tooltip too, since it leads with the global pause while that is on.
+        _row1ModeSep = makeSep();
+        _row1ModeSep.Visibility(Visibility::Visible);
+        {
+            Button b{};
+            b.Background(Fill(0x00, 0, 0, 0)); // transparent — still hit-testable; the template gives a hover highlight ("appears clickable")
+            b.BorderThickness(ThicknessHelper::FromUniformLength(0));
+            b.Padding(ThicknessHelper::FromLengths(2, 0, 2, 0));
+            b.MinWidth(0);
+            b.MinHeight(0);
+            b.IsTabStop(false); // never pull keyboard focus off the ConPTY
+            b.VerticalAlignment(VerticalAlignment::Center);
+            b.VerticalContentAlignment(VerticalAlignment::Center);
+            _row1ModeText = TextBlock{};
+            _row1ModeText.FontSize(12);
+            _row1ModeText.VerticalAlignment(VerticalAlignment::Center);
+            // Two runs ALWAYS: the mode words (no color of their own: the TextBlock's mode color) and the global pause's
+            // " (Off globally)" in the Paused gray, empty while the pause is off. The plain badge rendered its words through
+            // the Text property; one Run holding the same words draws the same glyphs, and the button's accessible name (the
+            // TextBlock's text, the runs joined) is the same words — so the badge needs no Text/Inlines switch when the pause
+            // flips (mixing the two would lean on how they interact, which nothing in this file relies on).
+            _row1ModeCurrent = Run{};
+            _row1ModeText.Inlines().Append(_row1ModeCurrent);
+            _row1ModeOffGlobally = Run{};
+            _row1ModeOffGlobally.Foreground(Fill(0xFF, 0xB0, 0xB0, 0xB0)); // the Paused gray: the runner is off, whatever color the mode word wears
+            _row1ModeText.Inlines().Append(_row1ModeOffGlobally);
+            // CLICK-THROUGH the label so a click on the text (not just the button background) still cycles the mode: the
+            // on-top TextBlock would otherwise catch the glyph-area pointer without driving the ButtonBase click. The button
+            // keeps hover + tooltip (AgentSetTip is on the button).
+            _row1ModeText.IsHitTestVisible(false);
+            b.Content(_row1ModeText);
+            // Agentmaster (accessibility, E2E_TESTING.md §6.3): the button's text (the mode, "(Off globally)" while the global
+            // pause is on) is its name already; the id lets a test find one tab's mode button among many.
+            AgentSetAutomationId(b, AgentAutomationIdFor(L"am.badge.", _sessionId) + L".mode");
+            const auto weak = get_weak();
+            b.Click([weak](const IInspectable&, const RoutedEventArgs&) {
+                if (auto self = weak.get())
+                {
+                    self->_CycleAutorunner();
+                }
+            });
+            // "appear clickable on hover": a hand cursor over the button (the Button template adds the background
+            // highlight). Restore the arrow on exit. CoreWindow drives the cursor (no per-element cursor in this XAML
+            // projection — same approach as the summary-panel grips).
+            b.PointerEntered([](const IInspectable&, const PointerRoutedEventArgs&) { ApplyCursor(CoreCursorType::Hand); });
+            b.PointerExited([](const IInspectable&, const PointerRoutedEventArgs&) { ApplyCursor(CoreCursorType::Arrow); });
+            _row1Mode = b;
+        }
+
+        // The queued count and the link state, each behind its own separator; collapsed until there is something to say.
+        _row1QueueSep = makeSep();
+        _row1Queue = makeText(fg);
+        AgentSetTip(_row1Queue, winrt::hstring{ L"Prompts queued and waiting to be sent (Pending)." });
+        _row1LinkSep = makeSep();
+        _row1Link = makeText(fg);
+        AgentSetTip(_row1Link, winrt::hstring{
+            L"Link state \x2014 Agentmaster cannot drive this session.\n"
+            L"observe: read-only (hosted elsewhere). unlinked: not bound." });
+
+        // The strip in its fixed order. The Clear is the old rebuild's first step, kept as a belt: a linked badge's row 1
+        // holds nothing before this (only ShowActivity fills a row 1 otherwise, and only on an observe badge).
+        const auto children = _row1.Children();
+        children.Clear();
+        children.Append(_row1Model);
+        children.Append(_row1Status);
+        if (_actions)
+        {
+            children.Append(_actions); // the folder / mail / copy / pencil cluster, right after the status (§13d)
+            _actionsPlaced = true;
+        }
+        children.Append(_row1ModeSep);
+        children.Append(_row1Mode);
+        children.Append(_row1QueueSep);
+        children.Append(_row1Queue);
+        children.Append(_row1LinkSep);
+        children.Append(_row1Link);
+
+        // Row 3's runs: the hold cue (empty until a hold), the goldenrod hourglass ("queued / pending", matching row 1's
+        // ⏳N), and the preview, which takes the TextBlock's light gray.
+        _promptCue = Run{};
+        _promptLine.Inlines().Append(_promptCue);
+        _promptGlass = Run{};
+        _promptGlass.Text(winrt::hstring{ std::wstring{ kHourglass } + L" " });
+        _promptGlass.Foreground(Fill(0xFF, 0xDA, 0xA5, 0x20)); // goldenrod
+        _promptLine.Inlines().Append(_promptGlass);
+        _promptText = Run{};
+        _promptLine.Inlines().Append(_promptText);
     }
 
     AgentTabOverlay::~AgentTabOverlay()
@@ -348,31 +515,15 @@ namespace winrt::TerminalApp::implementation
         // only the abnormal states are worth calling out.
         const std::wstring link = s.external ? std::wstring{ L"observe" } : std::wstring{ L"unlinked" };
 
-        // Row 1 is built as DISCRETE, individually-tooltipped parts: model · status · Autorunner[button]
-        // · queue · link. A small helper appends a text part (optional tooltip); separators reproduce the
-        // one-line look ("  ·  ") as their own tooltip-less elements so the strip reads as one line.
-        _row1.Children().Clear();
-        const auto fg = Fill(0xFF, 0xEC, 0xEC, 0xEC);
-        const auto appendText = [&](const std::wstring& t, const wchar_t* tip, const SolidColorBrush& brush, double padRight = 0.0) {
-            TextBlock tb{};
-            tb.FontSize(12);
-            tb.IsTextSelectionEnabled(false);
-            tb.TextWrapping(TextWrapping::NoWrap);
-            tb.VerticalAlignment(VerticalAlignment::Center);
-            tb.Foreground(brush);
-            tb.Text(winrt::hstring{ t });
-            if (padRight > 0.0)
-            {
-                tb.Padding(ThicknessHelper::FromLengths(0, 0, padRight, 0));
-            }
-            if (tip)
-            {
-                AgentSetTip(tb, winrt::hstring{ tip });
-            }
-            _row1.Children().Append(tb);
-        };
-        const std::wstring sepText = std::wstring{ L"  " } + kDot + L"  ";
-        const auto appendSep = [&]() { appendText(sepText, nullptr, fg); };
+        // Row 1: DISCRETE, individually-tooltipped parts — model · status · actions · Prompt Queue Runner[button] · queue ·
+        // link — with tooltip-less separators ("  ·  ") so the strip reads as one line.
+        // Agentmaster (TAB_OVERLAY.md §13m, the owner's pick "Edit the rows in place", 2026-12-04): the parts are KEPT
+        // (_EnsureBadgeRowParts builds them once, in that order, with their tooltips and the mode button's handlers) and a
+        // repaint writes only the values that moved (_shown). Until then every repaint cleared the strip and built 7 to 11
+        // new elements — a measured TextBlock keeps ~17 KB of DirectWrite state, and every element made or torn down walks
+        // XAML's event table (CLAUDE.md's gotchas "Per-tab XAML is multiplied by ~700", "XAML's event table is 32 linked
+        // lists") — on every update of the session, on tabs nobody looked at too.
+        _EnsureBadgeRowParts();
 
         // Agentmaster (current-model adornment): the CURRENT model, LEFT of the status indicator —
         // the transcript truth (SessionDisplayModel: what the session's last reply actually ran on,
@@ -381,43 +532,35 @@ namespace winrt::TerminalApp::implementation
         // lives), shortened for the HUD (ShortModelName: "fable-5" / "opus-4.6"; a Codex id passes
         // through verbatim). Dimmer than the status so it reads as metadata; hidden until known (a
         // never-prompted bare launch has no model to tell).
-        if (const std::wstring shortModel = ShortModelName(SessionDisplayModel(s), ParseModelFamilies(_modelFamiliesCsv)); !shortModel.empty())
+        if (_row1Model)
         {
-            appendText(shortModel,
-                       L"Model \x2014 what this session's last reply actually ran on (read from the\n"
-                       L"transcript; a /model switch shows here on its next reply).",
-                       Fill(0xFF, 0xC8, 0xC8, 0xC8),
-                       2.0); // 2px pad-right — the only separation from the status indicator (no · dot)
+            const std::wstring shortModel = ShortModelName(SessionDisplayModel(s), ParseModelFamilies(_modelFamiliesCsv));
+            if (shortModel != _shown.model)
+            {
+                if (!shortModel.empty())
+                {
+                    _row1Model.Text(winrt::hstring{ shortModel });
+                }
+                // A model that goes away keeps its last text under the collapse: nothing draws or names a collapsed part.
+                _row1Model.Visibility(shortModel.empty() ? Visibility::Collapsed : Visibility::Visible);
+                _shown.model = shortModel;
+            }
         }
 
-        // Status: the colored state glyph + its label, one tooltip for the pair.
+        // Status: the colored state glyph + its label (one tooltip for the pair, set at build).
+        if (_row1Status && static_cast<int>(s.state) != _shown.state)
         {
-            TextBlock tb{};
-            tb.FontSize(12);
-            tb.IsTextSelectionEnabled(false);
-            tb.TextWrapping(TextWrapping::NoWrap);
-            tb.VerticalAlignment(VerticalAlignment::Center);
-            Run g{};
-            g.Text(winrt::hstring{ StateGlyph(s.state) });
-            g.Foreground(SolidColorBrush{ StateColor(s.state) });
-            g.FontWeight(FontWeights::SemiBold());
-            tb.Inlines().Append(g);
-            Run lbl{};
-            lbl.Text(winrt::hstring{ std::wstring{ L" " } + StateLabel(s.state) });
-            lbl.Foreground(fg);
-            tb.Inlines().Append(lbl);
-            AgentSetTip(tb, winrt::hstring{
-                L"Live session status, colour-matched to the Triage Board\n"
-                L"(running / waiting / needs-approval / error / done / idle)." });
-            _row1.Children().Append(tb);
+            _row1StatusGlyph.Text(winrt::hstring{ StateGlyph(s.state) });
+            _row1StatusGlyph.Foreground(SolidColorBrush{ StateColor(s.state) });
+            _row1StatusLabel.Text(winrt::hstring{ std::wstring{ L" " } + StateLabel(s.state) });
+            _shown.state = static_cast<int>(s.state);
         }
 
         // Action buttons (folder / copy menu / pencil) sit immediately AFTER the status block, so the strip
         // reads status (leftmost) -> actions -> autorunner · queue · link. Built once by _BuildActionsRow
-        // (a LINKED session only); re-appended here every pass because _row1 is cleared+rebuilt above.
+        // (a LINKED session only) and placed once by _EnsureBadgeRowParts.
         if (_actions)
         {
-            _row1.Children().Append(_actions);
             // Enable the MAIL button (if built) only while an unsent draft exists, so it never
             // silently no-ops on an empty box — mirrors the "3 dots" (PENDING_INPUT.md §8).
             _RefreshQueueButtonEnabled(s);
@@ -427,8 +570,8 @@ namespace winrt::TerminalApp::implementation
         // name Tests Autorunner, was gated to the AgentmasterDev package or Debug Mode, and an ordinary
         // release tab's badge carried no runner control; see Engine.cpp). A CLICKABLE button that flips
         // Paused <-> Auto, colored by mode (gray Paused / green Auto) to match the Triage Board's
-        // language.
-        appendSep();
+        // language. Its separator is always shown (_EnsureBadgeRowParts).
+        if (_row1Mode)
         {
             const auto mode = s.autorunner.mode;
             // Agentmaster (the INTERRUPT HOLD — DELIVERY.md §14): an Off the autorunner parked ITSELF
@@ -436,103 +579,82 @@ namespace winrt::TerminalApp::implementation
             // held mode's color, so the badge never suggests someone paused the autorunner.
             const bool interruptHeld = ::Agentmaster::InterruptHoldActive(s.autorunner);
             const auto colorMode = interruptHeld ? s.autorunner.interruptHeldMode : mode;
-            const auto modeBrush = (colorMode == AutorunnerMode::Full) ? Fill(0xFF, 0x3C, 0xB3, 0x71) : // MediumSeaGreen (Auto)
-                                                                        Fill(0xFF, 0xB0, 0xB0, 0xB0); // gray (Paused)
-            Button b{};
-            b.Background(Fill(0x00, 0, 0, 0)); // transparent — still hit-testable; the template gives a hover highlight ("appears clickable")
-            b.BorderThickness(ThicknessHelper::FromUniformLength(0));
-            b.Padding(ThicknessHelper::FromLengths(2, 0, 2, 0));
-            b.MinWidth(0);
-            b.MinHeight(0);
-            b.IsTabStop(false); // never pull keyboard focus off the ConPTY
-            b.VerticalAlignment(VerticalAlignment::Center);
-            b.VerticalContentAlignment(VerticalAlignment::Center);
-            TextBlock t{};
-            t.FontSize(12);
-            t.VerticalAlignment(VerticalAlignment::Center);
-            t.Foreground(modeBrush);
+            const uint32_t modeArgb = (colorMode == AutorunnerMode::Full) ? 0xFF3CB371u : // MediumSeaGreen (Auto)
+                                                                            0xFFB0B0B0u; // gray (Paused)
+            if (modeArgb != _shown.modeArgb)
+            {
+                _row1ModeText.Foreground(Fill(static_cast<uint8_t>(modeArgb >> 24), static_cast<uint8_t>(modeArgb >> 16), static_cast<uint8_t>(modeArgb >> 8), static_cast<uint8_t>(modeArgb)));
+                _shown.modeArgb = modeArgb;
+            }
             // "Paused -> Auto" for an interrupt hold (both words from the one display-name table).
-            const winrt::hstring currentModeText = interruptHeld ? winrt::hstring{ std::wstring{ ModeLabel(AutorunnerMode::Off) } + L" \x2192 " + ModeLabel(s.autorunner.interruptHeldMode) } :
-                                                                   winrt::hstring{ ModeLabel(mode) };
-            if (!_globalPauseShown)
+            const std::wstring currentModeText = interruptHeld ? std::wstring{ ModeLabel(AutorunnerMode::Off) } + L" \x2192 " + ModeLabel(s.autorunner.interruptHeldMode) :
+                                                                 std::wstring{ ModeLabel(mode) };
+            if (currentModeText != _shown.modeText)
             {
-                t.Text(currentModeText); // the plain badge: built exactly as it was before the global-pause suffix existed
+                _row1ModeCurrent.Text(winrt::hstring{ currentModeText });
+                _shown.modeText = currentModeText;
             }
-            else
+            // Agentmaster (the GLOBAL PAUSE on the badge — DELIVERY.md §17.3): "<current> (Off globally)".
+            // The Agent Manager toolbar's Pause holds EVERY session's automatic send, whatever the
+            // session's own mode says, and until 2026-10-09 the badge could not show it: a tab read
+            // a green "Auto" while nothing would ever go out. The session's own mode stays the first
+            // word, in its own color — it is kept during the pause, the click still switches
+            // it, and it is what applies again after a resume — and the reason follows in the Paused
+            // gray, so the pair reads "this is set to Auto, but the runner is off for everyone".
+            // The suffix is its own run (built gray), emptied while the pause is off.
+            const int offGlobally = _globalPauseShown ? 1 : 0;
+            if (offGlobally != _shown.offGlobally)
             {
-                // Agentmaster (the GLOBAL PAUSE on the badge — DELIVERY.md §17.3): "<current> (Off globally)".
-                // The Agent Manager toolbar's Pause holds EVERY session's automatic send, whatever the
-                // session's own mode says, and until 2026-10-09 the badge could not show it: a tab read
-                // a green "Auto" while nothing would ever go out. The session's own mode stays the first
-                // word, in its own color — it is kept during the pause, the click below still switches
-                // it, and it is what applies again after a resume — and the reason follows in the Paused
-                // gray, so the pair reads "this is set to Auto, but the runner is off for everyone".
-                // Two Runs (the status block's idiom above) and not Text + one appended Run: the suffix
-                // needs its own color, and mixing the Text property with the Inlines collection would
-                // lean on how the two interact, which nothing else in this file relies on.
-                Run current{};
-                current.Text(currentModeText);
-                t.Inlines().Append(current); // no Foreground of its own: it takes the TextBlock's mode color
-                Run offGlobally{};
-                offGlobally.Text(winrt::hstring{ kOffGloballySuffix });
-                offGlobally.Foreground(Fill(0xFF, 0xB0, 0xB0, 0xB0)); // the Paused gray: the runner is off, whatever color the mode word wears
-                t.Inlines().Append(offGlobally);
-            }
-            // CLICK-THROUGH the label so a click on the text (not just the button background) still cycles
-            // the mode: the on-top TextBlock would otherwise catch the glyph-area pointer without driving
-            // the ButtonBase click. The button keeps hover + tooltip (AgentSetTip is on `b`).
-            t.IsHitTestVisible(false);
-            b.Content(t);
-            // The tooltip LEADS with the global pause while it is on: it is the reason nothing goes out,
-            // and the lines about this session's own mode stay true underneath it.
-            std::wstring modeTip;
-            if (_globalPauseShown)
-            {
-                modeTip = L"Off globally \x2014 the Prompt Queue Runner is paused for EVERY session (the Agent Manager\n"
-                          L"toolbar; its button now reads \"Resume Prompt Queue Runner\"). Nothing is sent on its\n"
-                          L"own until it is resumed there. Send now (Agent Manager) still works. This session's\n"
-                          L"own mode is kept, and you can still switch it here.\n\n";
-            }
-            modeTip += L"Prompt Queue Runner \x2014 click to switch between Paused and Auto.\n"
-                       L"Paused: nothing is sent on its own; the queue waits for you.\n"
-                       L"Auto: the next queued prompt goes out by itself once the session is ready.\n"
-                       L"Interrupting a turn (Esc) pauses it until your next message, then it returns\n"
-                       L"to Auto by itself (\"Paused \x2192 Auto\"); setting the mode yourself cancels that.";
-            AgentSetTip(b, winrt::hstring{ modeTip });
-            // Agentmaster (accessibility, E2E_TESTING.md §6.3): the button's text (the mode, "(Off globally)" while the
-            // global pause is on) is its name already; the id lets a test find one tab's mode button among many.
-            AgentSetAutomationId(b, AgentAutomationIdFor(L"am.badge.", _sessionId) + L".mode");
-            const auto weak = get_weak();
-            b.Click([weak](const IInspectable&, const RoutedEventArgs&) {
-                if (auto self = weak.get())
+                _row1ModeOffGlobally.Text(_globalPauseShown ? winrt::hstring{ kOffGloballySuffix } : winrt::hstring{});
+                // The tooltip LEADS with the global pause while it is on: it is the reason nothing goes out,
+                // and the lines about this session's own mode stay true underneath it.
+                std::wstring modeTip;
+                if (_globalPauseShown)
                 {
-                    self->_CycleAutorunner();
+                    modeTip = L"Off globally \x2014 the Prompt Queue Runner is paused for EVERY session (the Agent Manager\n"
+                              L"toolbar; its button now reads \"Resume Prompt Queue Runner\"). Nothing is sent on its\n"
+                              L"own until it is resumed there. Send now (Agent Manager) still works. This session's\n"
+                              L"own mode is kept, and you can still switch it here.\n\n";
                 }
-            });
-            // "appear clickable on hover": a hand cursor over the button (the Button template adds the
-            // background highlight). Restore the arrow on exit. CoreWindow drives the cursor (no
-            // per-element cursor in this XAML projection — same approach as the summary-panel grips).
-            b.PointerEntered([](const IInspectable&, const PointerRoutedEventArgs&) { ApplyCursor(CoreCursorType::Hand); });
-            b.PointerExited([](const IInspectable&, const PointerRoutedEventArgs&) { ApplyCursor(CoreCursorType::Arrow); });
-            _row1.Children().Append(b);
+                modeTip += L"Prompt Queue Runner \x2014 click to switch between Paused and Auto.\n"
+                           L"Paused: nothing is sent on its own; the queue waits for you.\n"
+                           L"Auto: the next queued prompt goes out by itself once the session is ready.\n"
+                           L"Interrupting a turn (Esc) pauses it until your next message, then it returns\n"
+                           L"to Auto by itself (\"Paused \x2192 Auto\"); setting the mode yourself cancels that.";
+                AgentSetTip(_row1Mode, winrt::hstring{ modeTip });
+                _shown.offGlobally = offGlobally;
+            }
         }
 
         // queued (Pending) count — ⏳N. Shown in every build, whenever something is queued.
-        if (pending > 0)
+        if (_row1Queue && pending != _shown.pending)
         {
-            appendSep();
-            appendText(std::wstring{ kHourglass } + std::to_wstring(pending),
-                       L"Prompts queued and waiting to be sent (Pending).", fg);
+            if (pending > 0)
+            {
+                _row1Queue.Text(winrt::hstring{ std::wstring{ kHourglass } + std::to_wstring(pending) });
+            }
+            // A count that drops to 0 keeps its last text under the collapse (nothing draws or names a collapsed part).
+            const auto shown = pending > 0 ? Visibility::Visible : Visibility::Collapsed;
+            _row1QueueSep.Visibility(shown);
+            _row1Queue.Visibility(shown);
+            _shown.pending = pending;
         }
 
         // link state — surfaced ONLY when NOT linked (observe / unlinked); a linked session shows nothing.
-        if (!bound)
+        if (_row1Link)
         {
-            appendSep();
-            appendText(link,
-                       L"Link state \x2014 Agentmaster cannot drive this session.\n"
-                       L"observe: read-only (hosted elsewhere). unlinked: not bound.",
-                       fg);
+            const int linkShown = bound ? 0 : (s.external ? 1 : 2);
+            if (linkShown != _shown.link)
+            {
+                if (!bound)
+                {
+                    _row1Link.Text(winrt::hstring{ link });
+                }
+                const auto shown = bound ? Visibility::Collapsed : Visibility::Visible;
+                _row1LinkSep.Visibility(shown);
+                _row1Link.Visibility(shown);
+                _shown.link = linkShown;
+            }
         }
 
         // Row 2: "<root workdir folder>/<branch>" — the leaf of the session's working dir joined with
@@ -561,13 +683,22 @@ namespace winrt::TerminalApp::implementation
             {
                 sub = sub.empty() ? s.branch : (sub + L"/" + s.branch);
             }
+            // Agentmaster (TAB_OVERLAY.md §13m): written only when it moved (_shown) — the text, the tooltip and the
+            // visibility each on its own change. A row that empties keeps its last text under the collapse.
             if (sub.empty())
             {
-                _subline.Visibility(Visibility::Collapsed);
+                if (!_shown.subline.empty())
+                {
+                    _subline.Visibility(Visibility::Collapsed);
+                    _shown.subline.clear();
+                }
             }
             else
             {
-                _subline.Text(winrt::hstring{ sub });
+                if (sub != _shown.subline)
+                {
+                    _subline.Text(winrt::hstring{ sub });
+                }
                 // Row 2 is width-capped + ellipsized and shows only the leaf folder; the tooltip names
                 // what it is and reveals the FULL working path (+ branch) behind it (the Archive-page
                 // reveal-behind-truncation pattern). When the shown dir is the INFERRED one, the tip
@@ -582,8 +713,16 @@ namespace winrt::TerminalApp::implementation
                 {
                     tip += L"\nlaunched in " + s.workingDir;
                 }
-                AgentSetTip(_subline, winrt::hstring{ tip });
-                _subline.Visibility(Visibility::Visible);
+                if (tip != _shown.sublineTip)
+                {
+                    AgentSetTip(_subline, winrt::hstring{ tip });
+                    _shown.sublineTip = std::move(tip);
+                }
+                if (_shown.subline.empty())
+                {
+                    _subline.Visibility(Visibility::Visible); // it was collapsed (as built, or emptied since)
+                }
+                _shown.subline = sub;
             }
         }
 
@@ -591,7 +730,9 @@ namespace winrt::TerminalApp::implementation
         // same one DecideAdvance would fire next), shown as "<hourglass> <first line, ≤300 chars>". This
         // is the per-tab echo of row 1's "⏳N" count: the count says HOW MANY are queued, this says WHAT
         // is next. Hidden when nothing is Pending.
-        if (_promptLine)
+        // Agentmaster (TAB_OVERLAY.md §13m): the row's three runs (cue, hourglass, preview) are kept and written only when they
+        // move; _promptText is null only before _EnsureBadgeRowParts, which ran above.
+        if (_promptLine && _promptText)
         {
             const QueuedPrompt* nextPrompt = nullptr;
             for (const auto& p : s.queue)
@@ -605,10 +746,14 @@ namespace winrt::TerminalApp::implementation
             // Prefer the prompt body (what actually gets sent); fall back to its short label.
             const std::wstring body = nextPrompt ? (!nextPrompt->text.empty() ? nextPrompt->text : nextPrompt->label) : std::wstring{};
             const std::wstring preview = nextPrompt ? FirstLinePreview(body, 300) : std::wstring{};
-            _promptLine.Inlines().Clear();
             if (preview.empty())
             {
-                _promptLine.Visibility(Visibility::Collapsed); // nothing queued (or an empty prompt)
+                if (!_shown.promptPreview.empty())
+                {
+                    // Nothing queued (or an empty prompt). The runs keep their last text under the collapse.
+                    _promptLine.Visibility(Visibility::Collapsed);
+                    _shown.promptPreview.clear();
+                }
                 _ArmSettleRefresh(0); // nothing queued -> nothing settling: drop any pending re-draw
             }
             else
@@ -647,27 +792,32 @@ namespace winrt::TerminalApp::implementation
                     settleLeftMs = ::Agentmaster::StateSettleRemainingMs(s, *nextPrompt, nowMs);
                 }
                 const bool settling = settleLeftMs > 0;
-                if (heldByQuestion)
+                // The cue run: the question hold, else the settle, else empty (an empty run draws nothing — the old
+                // rebuild left the run out). Then the goldenrod hourglass (constant, built once) and the preview, which
+                // inherits the TextBlock's light-gray foreground.
+                const int cue = heldByQuestion ? 1 : (settling ? 2 : 0);
+                if (cue != _shown.promptCue)
                 {
-                    Run held{};
-                    held.Text(L"\x2753 held \x2014 answer the question  "); // ❓
-                    held.Foreground(Fill(0xFF, 0xFF, 0x8C, 0x00)); // dark orange — the NeedsApproval "needs you" tone
-                    _promptLine.Inlines().Append(held);
+                    if (cue == 1)
+                    {
+                        _promptCue.Text(L"\x2753 held \x2014 answer the question  "); // ❓
+                        _promptCue.Foreground(Fill(0xFF, 0xFF, 0x8C, 0x00)); // dark orange — the NeedsApproval "needs you" tone
+                    }
+                    else if (cue == 2)
+                    {
+                        _promptCue.Text(L"settling  ");
+                        _promptCue.Foreground(Fill(0xFF, 0x8F, 0xB7, 0xD9)); // soft steel blue — a calm "waiting on the clock", deliberately NOT a "needs you" tone
+                    }
+                    else
+                    {
+                        _promptCue.Text(winrt::hstring{});
+                    }
+                    _shown.promptCue = cue;
                 }
-                else if (settling)
+                if (preview != _shown.promptPreview)
                 {
-                    Run settle{};
-                    settle.Text(L"settling  ");
-                    settle.Foreground(Fill(0xFF, 0x8F, 0xB7, 0xD9)); // soft steel blue — a calm "waiting on the clock", deliberately NOT a "needs you" tone
-                    _promptLine.Inlines().Append(settle);
+                    _promptText.Text(winrt::hstring{ preview });
                 }
-                Run hg{};
-                hg.Text(winrt::hstring{ std::wstring{ kHourglass } + L" " });
-                hg.Foreground(Fill(0xFF, 0xDA, 0xA5, 0x20)); // goldenrod — "queued / pending", matching the row-1 ⏳N
-                _promptLine.Inlines().Append(hg);
-                Run txt{};
-                txt.Text(winrt::hstring{ preview }); // inherits the TextBlock's light-gray foreground
-                _promptLine.Inlines().Append(txt);
                 // The preview is the FIRST line trimmed to 300 chars; the tooltip names the row and reveals
                 // the FULL prompt behind it (capped so a huge prompt can't make an unwieldy tooltip).
                 std::wstring full = body;
@@ -697,8 +847,16 @@ namespace winrt::TerminalApp::implementation
                                                  L"Next queued prompt:\n" +
                                                  full :
                                              std::wstring{ L"Next queued prompt \x2014 sent on the next turn-complete (or via Send now).\n\n" } + full;
-                AgentSetTip(_promptLine, winrt::hstring{ tip });
-                _promptLine.Visibility(Visibility::Visible);
+                if (tip != _shown.promptTip)
+                {
+                    AgentSetTip(_promptLine, winrt::hstring{ tip });
+                    _shown.promptTip = tip;
+                }
+                if (_shown.promptPreview.empty())
+                {
+                    _promptLine.Visibility(Visibility::Visible); // it was collapsed (as built, or emptied since)
+                }
+                _shown.promptPreview = preview;
                 // Re-draw when the window runs out (a settle ending changes nothing in the registry, so no
                 // notify would clear the cue); 0 stops a pending re-draw once the cue is gone.
                 _ArmSettleRefresh(settleLeftMs);

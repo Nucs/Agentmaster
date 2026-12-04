@@ -2169,7 +2169,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
       transcript is no longer stat'ed every 5 s (Process Monitor on the transcript); a hidden tab's badge has no ticking
       timer; Alt+Tab away from a window whose panel shows a running session — its summary updates about every 30 s.
 
-### 20j. The list (each item the owner's pick; all seven done in code, not built — one purged build carries them)
+### 20j. The list (each item the owner's pick; all eight done in code, not built — one purged build carries them)
 
 | # | What | Where it would run | What it buys | Size |
 |---|---|---|---|---|
@@ -2180,6 +2180,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
 | 5 | The logs: keep each file open (the owner's pick over a background writer) — **done in code (§20i), not built** | the caller, waste removed | a line 132 µs → 2.6 µs, still in the file when the call returns; a storm's 18 % → ~0.4 % | small |
 | 6 | The side panel's summary: one overlay, rebound — the owner's pick "A + incremental analysis"; **done in code (§20i: the incremental analysis, then the rebound summary-only overlay, every summary panel's sleep while unseen and the pacing), not built, PURGE** | the UI thread + the workers | one overlay build fewer per switch; a growing transcript's re-analysis from O(size) to O(growth); no timer, stat or load for an unseen panel | medium–large |
 | 7 | The frame walk: fewer hosted visuals — the owner's pick "Trim the known + census the build"; **the two known sources done in code (§20g: still crowns detach their embers, a hidden Agent Manager page stops its countdown), not built, PURGE; the census runs on the new build** | the UI thread | part of 16 ms/s at rest; the census names the rest | small (+ the census) |
+| 8 | The tab badge's rows: row 1's parts and row 3's runs kept and written only when they move — found after the list, measured (~0.07 ms/s at rest, 4 of 55,625 samples; a global-pause click rebuilt every badge's row), the owner's pick "Edit the rows in place"; **done in code (TAB_OVERLAY.md §13m), not built, PURGE** | the UI thread, waste removed | 7–11 elements fewer per repaint of every badge, shown or not; the shown tab's row no longer rebuilt at every update of a running turn | small–medium |
 
 ### 20k. How to measure again
 
