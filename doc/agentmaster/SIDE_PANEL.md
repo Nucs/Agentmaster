@@ -1393,6 +1393,7 @@ Docked LEFT (the default):
  │     ⇄  Dock on the right          │    Card order ›: MOST ACTIVE · ✓ MOST RECENT · NEWEST · OLDEST · A–Z
  │     «  Collapse the side panel    │
  │ ───────────────────────────────── │
+ │     ☾  Keep awake [Off|Always|While running] │  (2026-12-04, NOT BUILT: the app-wide Keep Awake, a segmented row — below)
  │     ⟲  Sessions…                  │    (2026-11-24, NOT BUILT: the Sessions browser, the tab row ▾ menu's item — below)
  │     ⚙  Settings                   │    (2026-11-20, NOT BUILT: the Agent Manager's cog over this tab — below)
  └───────────────────────────────────┘
@@ -1410,6 +1411,7 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
  │     ⇄  Dock on the left           │
  │     »  Collapse the side panel    │
  │ ───────────────────────────────── │
+ │     ☾  Keep awake [Off|Always|While running] │
  │     ⟲  Sessions…                  │
  │     ⚙  Settings                   │
  └───────────────────────────────────┘
@@ -1429,17 +1431,26 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
      worded as where the panel goes.
   5. **Collapse the side panel** (`«` docked left, `»` docked right — toward the docked edge, like the chevron it
      replaced); the strip's chevron brings the panel back.
-  6. a second separator, then **Sessions…** (2026-11-24, NOT BUILT) — the Sessions browser, the tab row `▾` menu's item
+  6. a second separator, then **Keep awake** (2026-12-04, NOT BUILT; the user's request "In sidemenu 3 dots icon and top bar
+     V button, add a tristate Keep Awake we have in agent manager tab", and their picks: a SEGMENTED row, right above
+     Sessions…) — the app-wide Keep Awake (AGENT_MANAGER.md *Keep Awake*): "Keep awake" with the mode's icon (moon, power
+     button, play — tinted green while the PC is held awake, amber while a mode asks but nothing is held; `☾` stands in for
+     it in the sketches above) and three segments, **Off · Always · While running**, the current one filled like the Agent
+     Manager button. A segment's click takes effect at once and the menu STAYS OPEN (unlike every other item here, it runs
+     at the click: it changes only colors); ← / → step the segments when the row has the keyboard. The tab row's `▾` menu
+     carries the same row above its own Sessions… (`_MakeKeepAwakeMenuItem` builds both). Ids `am.side.keepAwake` and
+     `am.side.keepAwake.<off|always|whileRunning>`.
+  7. **Sessions…** (2026-11-24, NOT BUILT) — the Sessions browser, the tab row `▾` menu's item
      copied (*Sessions…*, below). Its icon is that item's own (the icon font's History, U+E81C, `SidePanelMenuIconGlyph`;
      `⟲` stands in for it in the sketches above).
-  7. **Settings** (`⚙`, 2026-11-20; in production 0.8.0.18, where it never opened over a tab — fixed 2026-11-26, NOT
+  8. **Settings** (`⚙`, 2026-11-20; in production 0.8.0.18, where it never opened over a tab — fixed 2026-11-26, NOT
      BUILT: *Settings over the tab*, *Why it never opened in 0.8.0.18*) — the Agent Manager's settings card over the tab
      on screen (*Settings over the tab*, below). Its icon is the Agent Manager page's own `⚙` (the icon font's Setting,
      U+E713, `SidePanelMenuIconGlyph` — not a Segoe UI Symbol text symbol like the five above).
 
   Above the first separator, the three items that change the card list; between the two, the two that move or shrink the
-  panel itself (and the header the menu hangs from); below the second, the app's own pages — the Sessions browser and the
-  settings, not about the panel at all.
+  panel itself (and the header the menu hangs from); below the second, the app's own — Keep awake (the PC's sleep, for the
+  whole app), then its pages, the Sessions browser and the settings — not about the panel at all.
 - **The line mirrors with the dock** (`_SidePanelApplyHeaderOrder`, run by every `_SidePanelApplyDock`: the panel's
   build — before its first frame, so a left-docked panel is never drawn with the build's docked-right seed —, a dock flip
   here and a settings broadcast that moved the dock): docked right `[ spacer * ][ + ][ Sum ][ ⋯ ]`, docked left

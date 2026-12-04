@@ -1628,7 +1628,8 @@ rebuilds in windows they WERE looking at.
 ### 18c. The fix (`AgentManagerContent.{h,cpp}`, `TerminalPage::WindowActivated`; no data member added)
 
 - **The foreground gate:** `_Refresh` now treats a page in a window that is not the OS foreground window like a hidden
-  one: `_refreshDirty = true`, the keep-awake hold re-evaluated, no rebuild. The test is the existing
+  one: `_refreshDirty = true`, no rebuild (it also re-judged the keep-awake hold until 2026-12-04, when the hold moved to
+  the app-wide hub, AGENT_MANAGER.md *Keep Awake*: no page reads the fleet for it any more). The test is the existing
   `_windowForegroundProvider` (`GetForegroundWindow() == hwnd`, wired in `_WireAgentManagerContent` for the
   focus-steal fix). Every automatic trigger funnels through `_Refresh`: the registry notify and its trailing
   timer, the 30 s tick's fallback rebuild, `SetExternalClaudes`, `RefreshNow`, `ApplyExternalSettings`,

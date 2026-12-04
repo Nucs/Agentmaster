@@ -18,7 +18,8 @@ then **‹ ›** (Back and Forward through the tabs visited, across every window
   opens the list of the stops in that direction.
 - The buttons are sized and drawn like Home.
 - The tooltip names where a click goes.
-- The `▾` menu's **Tab history…** item sits between auto-hide and Sessions…. It opens the whole trail under `▾`.
+- The `▾` menu's **Tab history…** item sits between auto-hide and Keep awake (which stands right above Sessions…). It opens
+  the whole trail under `▾`.
 
 Everything else (the keys Alt+[ / Alt+], the rules, the reopen dialog, `tab-trail.json`) is in
 [`TAB_TRAIL.md`](TAB_TRAIL.md).
@@ -261,6 +262,7 @@ at every open (`_TabRowMenuFill`), so its check is never stale:
  ⌃ Auto-hide the tab row        ✓     #am.strip.menu.autoHide
  ─────────────────────────────
  ◷ Tab history…                         #am.strip.menu.tabHistory   (TAB_TRAIL.md; the icon font's Recent)
+ ☾ Keep awake [Off|Always|While running] #am.strip.menu.keepAwake (+ .off / .always / .whileRunning; 2026-12-04, NOT BUILT)
  ⟲ Sessions…                            #am.strip.menu.sessions
  ⚙ Agentmaster settings                 #am.strip.menu.settings
  ▭ Windows Terminal               ▸     #am.strip.menu.terminal  (Settings · Command palette · About)
@@ -269,6 +271,15 @@ at every open (`_TabRowMenuFill`), so its check is never stale:
 Each command runs one dispatcher tick after its click (`_TabRowRunMenuCommand`), the toggle first re-checking the state
 its item showed (a menu left open while another window flipped the setting never inverts it); Windows Terminal's Settings
 runs at the click, because it reads the click's Alt / Shift.
+
+**Keep awake** (2026-12-04, NOT BUILT; the user's request "In sidemenu 3 dots icon and top bar V button, add a tristate Keep
+Awake we have in agent manager tab", and their picks: a SEGMENTED row, right above Sessions…): the app-wide Keep Awake
+(AGENT_MANAGER.md *Keep Awake*) as one row — "Keep awake" with the mode's icon, tinted green while the PC is held awake and
+amber while a mode asks but nothing is held, then three segments, **Off · Always · While running**, the current one filled
+like the Agent Manager button. A segment's click takes effect AT the click (not a tick later: it changes only colors) and
+the menu STAYS OPEN; a click on the icon or the label does nothing; with the keyboard the row is one menu line whose ← / →
+step the segments. The side panel's `⋯` menu carries the same row above its own Sessions… (SIDE_PANEL.md §2i); one builder
+makes both (`TerminalPage::_MakeKeepAwakeMenuItem`).
 
 **Agentmaster settings opens IN PLACE** (2026-11-26, NOT BUILT; the user's request: "the V at the top bar (next to +)
 settings sends user to the agent manager page and it should not. In both cases have settings open in-place page like it

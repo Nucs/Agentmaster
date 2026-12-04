@@ -14,6 +14,7 @@
 #include "winrt/TerminalApp.h"
 #include "BasicPaneEvents.h"
 #include "AgentMaster/SessionModels.h"
+#include "AgentMaster/KeepAwake.h" // Agentmaster (AGENT_MANAGER.md "Keep Awake"): KeepAwakeMode — the Keep Awake button shows the app-wide hub's mode
 #include "AgentMaster/LaunchPresets.h" // Agentmaster (PRESETS, HARNESSES.md): LaunchPresetsConfig — the Presets tab's by-value draft
 #include "AgentMaster/LauncherRules.h" // Agentmaster (the launch row's kind chip): LaunchShellChoice — the shells provider's element type (pure, std-only)
 #include "AgentMaster/MessagingFileLinks.h" // Agentmaster (MESSAGING.md §21.32.4): FileLinkLanAddress — the cog's FILE LINKS dropdown (pure, no Windows header)
@@ -271,6 +272,16 @@ namespace winrt::TerminalApp::implementation
         //   paused — true == every session's automatic send is held (the button reads "Resume Prompt Queue Runner").
         //   throws — winrt::hresult_error if the XAML control rejects the content (not expected).
         void SetGlobalPauseShown(bool paused);
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): show the APP-WIDE Keep Awake on this window's toolbar button. The hub
+        // (::Agentmaster::SharedKeepAwake) owns the mode and the hold; the page calls this when it seeds the content and after
+        // every change any surface of any window makes (its hub listener's hop, TerminalPage::_ApplyKeepAwakeShown), so every
+        // window's button reads the same, and a click always steps from the mode the app really has. The button repaints only
+        // when the pair changes (_UpdateKeepAwakeButton is change-gated). UI thread only. The pair is remembered while the
+        // button is not built yet, and painted when it is.
+        //   mode   - the hub's mode.
+        //   held   - whether the hub holds the PC awake now (green), else amber for a mode that asks (KeepAwakeToneOf).
+        //   throws - winrt::hresult_error if the XAML control rejects its content or brushes (not expected).
+        void SetKeepAwakeShown(::Agentmaster::KeepAwakeMode mode, bool held);
         void SetSettings(const ::Agentmaster::AppSettings& settings); // seed the cog dialog's current values
         void SetSettingsHandler(std::function<void(::Agentmaster::AppSettings)> handler); // persist on Save
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the cog's "Auto-hide the tab row" switch is INSTANT-APPLY — a
@@ -1201,15 +1212,20 @@ namespace winrt::TerminalApp::implementation
 
         // Agentmaster (FAVORITES.md): the Archived overlay/page + their methods were removed — the
         // Sessions browser is the sole history view (closed sessions stay there, resumable, starred).
-        // Agentmaster: keep-awake control — a TRI-MODE button (Off / Always / While-Running).
-        // _CycleKeepAwake advances the mode (Off -> Always -> WhileRunning -> Off); _RefreshKeepAwakeHold
-        // computes the DESIRED execution-state hold for the current mode (Always => always hold; WhileRunning
-        // => hold iff a live session is actively Running) and, on a transition only, calls SetThreadExecutionState
-        // (ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED to hold, ES_CONTINUOUS alone to release). It is
-        // also called from _Refresh so WhileRunning tracks the fleet live; pass the already-fetched snapshot to
-        // avoid a second Snapshot() copy. _UpdateKeepAwakeButton repaints the button to reflect mode + hold.
-        void _CycleKeepAwake();
-        void _RefreshKeepAwakeHold(const std::vector<::Agentmaster::SessionInfo>* sessions = nullptr);
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the TRI-MODE Keep Awake button (Off / Always / While running) — a VIEW
+        // of the app-wide hub (::Agentmaster::SharedKeepAwake), like the side panel's ⋯ and the tab row's ▾ menu rows. The hub
+        // alone holds the PC awake (a Windows power request) and judges While running from the fleet; this page holds nothing
+        // and reads no fleet for it (it used to: a SetThreadExecutionState per window on the ONE UI thread every window shares,
+        // so one window's Off released another's hold, and a closed window could leave the PC awake unseen).
+        // A click steps the mode the button SHOWS (Off -> Always -> While running -> Off: KeepAwakeNextMode) and asks the hub
+        // to set it; the hub tells every window, which repaints through SetKeepAwakeShown. The button is also repainted at
+        // once from the hub here, so the click's own window never waits for the hop. Never throws (a failure is logged and the
+        // button keeps its previous look until the next change).
+        void _CycleKeepAwake() noexcept;
+        // Repaint the Keep Awake button for (_keepAwakeMode, _keepAwakeHeld): its glyph and word per mode, and its fill —
+        // default chrome for Off, green while the hub holds, amber while a mode asks but nothing is held. Change-gated on the
+        // pair (_keepAwakeRendered*), so SetKeepAwakeShown can be called after every hub change for free. A no-op until the
+        // button is built. Throws what setting the button's content or brushes throws (winrt::hresult_error; not expected).
         void _UpdateKeepAwakeButton();
         // Agentmaster (M10 Increment 3): the "Reopen Windows (N)" recover button. _UpdateReopenButton
         // sets its label to the recoverable-window count and shows it only when N>0; _OnReopenWindows
@@ -1649,17 +1665,17 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Button _reopenBtn{ nullptr }; // Agentmaster (M10): "Reopen Windows (N)" -> reopen saved-but-not-open windows (shown only when N>0)
         winrt::Windows::UI::Xaml::Controls::Button _activateAllBtn{ nullptr }; // Agentmaster (eager-init): "Activate All Tabs (N)" -> wake this window's dormant tabs (shown only when N>0)
         bool _activateAllBusy{ false }; // Agentmaster (eager-init pacing): true while the page's drip is waking this window's tabs — relabels/disables _activateAllBtn + disables _cwdBox (SetActivateAllBusy)
-        winrt::Windows::UI::Xaml::Controls::Button _keepAwakeBtn{ nullptr }; // Agentmaster: tri-mode "Keep Awake" button -> SetThreadExecutionState keeps the PC + display from sleeping
-        // Agentmaster: the user-selected keep-awake mode. Off = sleep normally; Always = always hold the
-        // execution-state flag; WhileRunning = hold ONLY while a live session is actively Running (so the
-        // machine can sleep once every agent is idle/waiting/done — and never mid-turn).
-        enum class KeepAwakeMode { Off, Always, WhileRunning };
-        KeepAwakeMode _keepAwakeMode{ KeepAwakeMode::Off };
-        bool _keepAwakeHeld{ false }; // whether SetThreadExecutionState is CURRENTLY holding the flag (drives transition-only OS calls + the button color)
-        // Last-rendered button appearance — _UpdateKeepAwakeButton repaints ONLY on a (mode, held) transition,
-        // so the frequent _Refresh -> _RefreshKeepAwakeHold calls don't rebuild the content + resources (or
-        // flicker the button) every tick. _keepAwakeRendered forces the very first paint.
-        KeepAwakeMode _keepAwakeRenderedMode{ KeepAwakeMode::Off };
+        winrt::Windows::UI::Xaml::Controls::Button _keepAwakeBtn{ nullptr }; // Agentmaster: the tri-mode "Keep Awake" button — a view of the app-wide hub (AGENT_MANAGER.md "Keep Awake")
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the hub's pair as this window last HEARD it — DISPLAY mirrors, written only
+        // by SetKeepAwakeShown (and by _CycleKeepAwake's immediate re-read of the hub). The hub owns the truth: Off = the PC
+        // sleeps as usual; Always = held awake while the app runs; While running = held only while an open session is Running,
+        // so the PC can still sleep once every agent rests. _keepAwakeHeld is the green/amber choice, never an OS flag here.
+        ::Agentmaster::KeepAwakeMode _keepAwakeMode{ ::Agentmaster::KeepAwakeMode::Off };
+        bool _keepAwakeHeld{ false };
+        // The pair the button was last PAINTED with — _UpdateKeepAwakeButton repaints only on a change, so the hub's notifications
+        // (one per change, in every window) never rebuild the content and its resources, or flicker the button, for nothing.
+        // _keepAwakeRendered forces the very first paint.
+        ::Agentmaster::KeepAwakeMode _keepAwakeRenderedMode{ ::Agentmaster::KeepAwakeMode::Off };
         bool _keepAwakeRenderedHeld{ false };
         bool _keepAwakeRendered{ false };
         // ---- "Claude not detected" overlay (native-exe-only policy gate) ----

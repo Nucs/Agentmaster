@@ -445,7 +445,7 @@ namespace winrt::TerminalApp::implementation
             AgentSetAutomationId(_tabRowMenuButton, L"am.strip.menu");
             AgentSetTitledTip(_tabRowMenuButton,
                               L"Tab row menu",
-                              L"Auto-hide the tab row (the tabs, Home, + and \x25BE and the window buttons), the Sessions browser, Agentmaster's settings, and Windows Terminal's own Settings, Command palette and About.");
+                              L"Auto-hide the tab row (the tabs, Home, + and \x25BE and the window buttons), Tab history, Keep awake (Off, Always or While running: keeps this PC from sleeping), the Sessions browser, Agentmaster's settings, and Windows Terminal's own Settings, Command palette and About.");
             MenuFlyout menu{};
             menu.Placement(winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft);
             menu.Opening([weakThis = get_weak()](const IInspectable& sender, const IInspectable&) {
@@ -540,6 +540,14 @@ namespace winrt::TerminalApp::implementation
             }
         });
         menu.Items().Append(tabHistory);
+
+        // Keep awake — the app-wide Keep Awake as a segmented row, Off · Always · While running (AGENT_MANAGER.md "Keep Awake"; the
+        // user's request of 2026-12-04, "In sidemenu 3 dots icon and top bar V button, add a tristate Keep Awake we have in agent
+        // manager tab", and their picks the same day: a SEGMENTED row, right ABOVE Sessions…). The side panel's ⋯ menu carries the
+        // same row above its own Sessions… (_MakeKeepAwakeMenuItem builds both). AutomationId am.strip.menu.keepAwake, each
+        // segment's am.strip.menu.keepAwake.<off|always|whileRunning>. A pick runs AT the click, not a tick later like the commands
+        // here, and the menu stays open: it changes only colors, and the user watches the row change.
+        menu.Items().Append(_MakeKeepAwakeMenuItem(L"the tab row menu", L"am.strip.menu.keepAwake", std::nullopt));
 
         // Sessions… — the Sessions browser (the launcher footer's first link). ⚠ The side panel's ⋯ menu carries a COPY of
         // this item right above its Settings (_SidePanelFillMoreMenu, am.side.sessions; SIDE_PANEL.md §2i "Sessions…"): the same

@@ -40,6 +40,7 @@
 #include "AgentLaunchBar.h" // ~TerminalPage shuts the side panel "+" launcher's bar down (AgentLaunchBar::Shutdown) — needs the complete type
 #include "AgentCatchLog.h" // exception forensics: InstallAgentExceptionTrace (VEH throw-stack ring + wil failure logger, engine init below)
 #include "AgentTipHelpers.h" // AgentSetTip — the Home button's tooltip, whose text follows its face (Home / jump back)
+#include "AgentAutomation.h" // AgentSetAutomationId / AgentSetItemStatus — the menus' Keep awake rows (am.side.keepAwake, am.strip.menu.keepAwake)
 #include <winrt/Windows.UI.Xaml.Automation.h> // AutomationProperties::SetName — the Home button's accessible name follows its face too
 #include "AgentToastActivator.h" // System notifications: the toast COM activator (registered once, process-wide, from the engine init below)
 #include "TabHeaderControl.h" // Agentmaster: SetTabRenameCommitMode (push the GLOBAL rename-commit mode to tab headers)
@@ -465,6 +466,197 @@ namespace
             ::TerminateProcess(::GetCurrentProcess(), 0x51A11u); // 'stall' marker exit code (like the updater's handoff, durability reopens the workspace)
         }
     }
+
+    // ---- KEEP AWAKE's menu row (AGENT_MANAGER.md "Keep Awake"; built by TerminalPage::_MakeKeepAwakeMenuItem) ----------------
+
+    // The row item's template: a ContentPresenter that shows the item's Tag. A MenuFlyout takes only MenuFlyoutItemBase items, and a
+    // MenuFlyoutItem's own template draws one text and one icon, so the segmented row (built in code and held in the Tag) is drawn
+    // through this instead. Nothing else is bound on purpose: the row is no command of its own (its segments are), so it shows no
+    // hover or pressed look of a menu line, and the item's Text stays only as its accessible name.
+    constexpr const wchar_t* kKeepAwakeRowTemplateXaml =
+        L"<ControlTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" TargetType=\"MenuFlyoutItem\">"
+        L"<ContentPresenter Content=\"{TemplateBinding Tag}\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\""
+        L" VerticalContentAlignment=\"Stretch\"/>"
+        L"</ControlTemplate>";
+
+    // The row's measures, in DIPs, chosen to line up with the menus' other lines: WinUI places a menu line's icon 28 DIPs and its
+    // text 56 DIPs past the line's 11-DIP padding when the menu holds check items and icons — both menus do (Scroll to the
+    // selected tab, Auto-hide the tab row) — so the row's icon and label sit exactly under theirs.
+    constexpr double kKeepAwakeRowPadding = 11.0;
+    constexpr double kKeepAwakeRowIconInset = 28.0;
+    constexpr double kKeepAwakeRowIconSize = 16.0;
+    constexpr double kKeepAwakeRowIconGap = 12.0; // 28 + 16 + 12 = the other lines' 56
+    constexpr double kKeepAwakeRowMinHeight = 32.0; // the segments (12-pt words) fit with the lines' own rhythm
+    constexpr double kKeepAwakeRowSegmentsGap = 16.0; // between the label and the segments
+
+    // A segment's three fills (base, pointer over, pressed), 0xAARRGGBB.
+    struct KeepAwakeFill
+    {
+        uint32_t base;
+        uint32_t hover;
+        uint32_t pressed;
+    };
+    // The selected segment wears the Agent Manager button's own colors (AgentManagerContent::_UpdateKeepAwakeButton's
+    // PaintHoldButton calls), so the button and the rows read as one control. ⚠ Change both together.
+    constexpr KeepAwakeFill kKeepAwakeHoldingFill{ 0xFF2E7D32, 0xFF3C9A42, 0xFF21601F }; // green: the PC is held awake now
+    constexpr KeepAwakeFill kKeepAwakeArmedFill{ 0xFF8A6D1B, 0xFFA8851F, 0xFF6B5414 }; // amber: a mode asks, nothing is held
+    // Off has no colored look on the button (its default chrome); its selected segment is a neutral gray that reads on a dark and
+    // on a light menu alike (the ▾ menu follows the tab row's theme), with white text.
+    constexpr KeepAwakeFill kKeepAwakeOffFill{ 0xFF5C5C5C, 0xFF6B6B6B, 0xFF4F4F4F };
+    // The row icon's tint — a glyph on the menu's background wants a brighter shade than a fill: green holding, amber asking.
+    constexpr uint32_t kKeepAwakeIconHolding = 0xFF43A047;
+    constexpr uint32_t kKeepAwakeIconArmed = 0xFFD0A12E;
+    // The segments' outline and dividers: a mid gray at partial alpha, visible on both themes' menus.
+    constexpr uint32_t kKeepAwakeSegmentEdge = 0x60808080;
+
+    // The row's tooltip: what the modes do, what the colors mean, that it is one switch for the whole app, and the keys.
+    constexpr const wchar_t* kKeepAwakeRowTip =
+        L"Keep this PC (and its display) from sleeping through a long unattended run.\n"
+        L"Off: sleep as usual. Always: never sleep while Agentmaster runs. While running: only while a session is running \x2014 the PC "
+        L"can still sleep once every session rests.\n"
+        L"Green: holding the PC awake now. Amber: While running, waiting for a session to run.\n"
+        L"One switch for the whole app: every window's \x22EF and \x25BE menus and the Agent Manager page's Keep Awake button show and "
+        L"change the same mode. Agentmaster starts with it Off.\n"
+        L"Keyboard: \x2190 / \x2192 move between the three; the menu stays open.";
+
+    // A segment's tooltip: its mode in one sentence.
+    //   mode    - the segment's mode.
+    //   returns - a static string (never null).
+    //   throws  - nothing.
+    const wchar_t* KeepAwakeSegmentTip(::Agentmaster::KeepAwakeMode mode) noexcept
+    {
+        switch (mode)
+        {
+        case ::Agentmaster::KeepAwakeMode::Always:
+            return L"Always \x2014 this PC and its display stay awake while Agentmaster runs.";
+        case ::Agentmaster::KeepAwakeMode::WhileRunning:
+            return L"While running \x2014 awake only while a session is running; the PC can sleep once every session rests.";
+        default:
+            return L"Off \x2014 this PC sleeps as usual.";
+        }
+    }
+
+    // A solid brush of one 0xAARRGGBB value.
+    //   argb    - the color.
+    //   returns - a new brush.
+    //   throws  - winrt::hresult_error from creating it (not expected on the UI thread).
+    SolidColorBrush KeepAwakeBrush(uint32_t argb)
+    {
+        return SolidColorBrush{ ColorHelper::FromArgb(static_cast<uint8_t>((argb >> 24) & 0xFF),
+                                                      static_cast<uint8_t>((argb >> 16) & 0xFF),
+                                                      static_cast<uint8_t>((argb >> 8) & 0xFF),
+                                                      static_cast<uint8_t>(argb & 0xFF)) };
+    }
+
+    // The row's accessible status (screen readers and the e2e driver read it as the item's ItemStatus): the mode's word, then
+    // whether the PC is held awake now.
+    //   mode    - the hub's mode.
+    //   held    - the hub's hold.
+    //   returns - e.g. "While running; holding the PC awake", "While running; waiting for a session", "Off".
+    //   throws  - std::bad_alloc only.
+    std::wstring KeepAwakeStatusText(::Agentmaster::KeepAwakeMode mode, bool held)
+    {
+        std::wstring text{ ::Agentmaster::KeepAwakeModeLabel(mode) };
+        switch (::Agentmaster::KeepAwakeToneOf(mode, held))
+        {
+        case ::Agentmaster::KeepAwakeTone::Holding:
+            text += L"; holding the PC awake";
+            break;
+        case ::Agentmaster::KeepAwakeTone::Armed:
+            text += mode == ::Agentmaster::KeepAwakeMode::WhileRunning ? L"; waiting for a session" : L"; not holding (refused)";
+            break;
+        default:
+            break;
+        }
+        return text;
+    }
+
+    // Paint one segment: the selected one filled like the Agent Manager button, its fill held through pointer-over and press by
+    // overriding the template's state brushes in the button's OWN resources (PaintHoldButton's recipe: WinUI's Button template
+    // swaps in theme brushes on hover, which would drop a locally set color); the others transparent, so they show the theme's
+    // hover. Every segment keeps the outline color in every state.
+    //   button   - the segment.
+    //   selected - whether it is the current mode's segment.
+    //   tone     - the row's tone; picks the selected fill (green, amber, or Off's gray).
+    //   throws   - what writing XAML properties throws (winrt::hresult_error; not expected on the UI thread).
+    void PaintKeepAwakeSegment(const Button& button, bool selected, ::Agentmaster::KeepAwakeTone tone)
+    {
+        auto resources = button.Resources();
+        resources.Clear(); // only this function writes here; also drops the previous paint's overrides
+        const auto edge = KeepAwakeBrush(kKeepAwakeSegmentEdge);
+        resources.Insert(winrt::box_value(L"ButtonBorderBrush"), edge);
+        resources.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"), edge);
+        resources.Insert(winrt::box_value(L"ButtonBorderBrushPressed"), edge);
+        button.BorderBrush(edge);
+        if (!selected)
+        {
+            // Transparent, never null: a null background is not hit-testable, and the segment must take its click.
+            button.Background(KeepAwakeBrush(0x00000000));
+            // Qualified: this file also opens winrt::Microsoft::Terminal, whose Control namespace makes a bare Control ambiguous.
+            button.ClearValue(winrt::Windows::UI::Xaml::Controls::Control::ForegroundProperty());
+            return;
+        }
+        const KeepAwakeFill& fill = tone == ::Agentmaster::KeepAwakeTone::Holding ? kKeepAwakeHoldingFill :
+                                    tone == ::Agentmaster::KeepAwakeTone::Armed   ? kKeepAwakeArmedFill :
+                                                                                    kKeepAwakeOffFill;
+        const auto white = KeepAwakeBrush(0xFFFFFFFF);
+        resources.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), KeepAwakeBrush(fill.hover));
+        resources.Insert(winrt::box_value(L"ButtonBackgroundPressed"), KeepAwakeBrush(fill.pressed));
+        resources.Insert(winrt::box_value(L"ButtonForegroundPointerOver"), white);
+        resources.Insert(winrt::box_value(L"ButtonForegroundPressed"), white);
+        button.Background(KeepAwakeBrush(fill.base));
+        button.Foreground(white);
+    }
+
+    // Repaint one Keep awake row for the hub's pair: the icon (the mode's glyph, tinted green or amber), every segment (the current
+    // one filled) and the item's accessible status. The parts are found by position in the row _MakeKeepAwakeMenuItem builds —
+    // [0] the icon, [1] the label, [2] the segments' frame, whose panel holds one button per kKeepAwakeModes entry, in order. An
+    // item that holds no such row (a Tag that is not a Grid of three) is left alone.
+    //   item   - the row's menu item.
+    //   mode   - the hub's mode.
+    //   held   - the hub's hold.
+    //   throws - what writing XAML properties throws (winrt::hresult_error; not expected on the UI thread); callers contain it.
+    void PaintKeepAwakeMenuRow(const MenuFlyoutItem& item, ::Agentmaster::KeepAwakeMode mode, bool held)
+    {
+        const auto row = item.Tag().try_as<Grid>();
+        if (!row || row.Children().Size() < 3)
+        {
+            return;
+        }
+        const auto tone = ::Agentmaster::KeepAwakeToneOf(mode, held);
+        if (const auto icon = row.Children().GetAt(0).try_as<FontIcon>())
+        {
+            icon.Glyph(::Agentmaster::KeepAwakeModeGlyph(mode));
+            if (tone == ::Agentmaster::KeepAwakeTone::Holding)
+            {
+                icon.Foreground(KeepAwakeBrush(kKeepAwakeIconHolding));
+            }
+            else if (tone == ::Agentmaster::KeepAwakeTone::Armed)
+            {
+                icon.Foreground(KeepAwakeBrush(kKeepAwakeIconArmed));
+            }
+            else
+            {
+                icon.ClearValue(IconElement::ForegroundProperty()); // Off: the menu's own text color
+            }
+        }
+        if (const auto frame = row.Children().GetAt(2).try_as<Border>())
+        {
+            if (const auto panel = frame.Child().try_as<StackPanel>())
+            {
+                const uint32_t count = panel.Children().Size();
+                for (uint32_t i = 0; i < count && i < std::size(::Agentmaster::kKeepAwakeModes); ++i)
+                {
+                    if (const auto segment = panel.Children().GetAt(i).try_as<Button>())
+                    {
+                        PaintKeepAwakeSegment(segment, ::Agentmaster::kKeepAwakeModes[i] == mode, tone);
+                    }
+                }
+            }
+        }
+        // Qualified: this anonymous namespace is at file scope, and the accessibility helpers live in the page's namespace.
+        winrt::TerminalApp::implementation::AgentSetItemStatus(item, KeepAwakeStatusText(mode, held));
+    }
 }
 
 namespace winrt::TerminalApp::implementation
@@ -717,6 +909,17 @@ namespace winrt::TerminalApp::implementation
         {
             _scheduler->RemoveGlobalPauseObserver(_globalPauseObserverToken);
             _globalPauseObserverToken = 0;
+        }
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): drop this window's listener from the app-wide hub (Rule #10) — the hub
+        // outlives every window, and a stale entry would hop through this page's dead dispatcher at every later change (each
+        // entry holds only a weak page reference, so the cost is the list's growth). The remove takes the hub's own mutex and
+        // touches no XAML, so it is safe on the pool thread this destructor can run on, and it stays BARE (noexcept) like the
+        // other engine detaches. Gated on the token so a window whose engine init never ran never creates the hub here.
+        // The hub's hold is untouched: it belongs to the app, not to this window.
+        if (_keepAwakeListenerToken)
+        {
+            ::Agentmaster::SharedKeepAwake().RemoveListener(_keepAwakeListenerToken);
+            _keepAwakeListenerToken = 0;
         }
         // Agentmaster (ui-stall escalation): drop this window's rescuer from the engine watchdog
         // (Rule #10 — a thread-safe engine detach, stays BARE so it can never be skipped), then
@@ -2060,6 +2263,31 @@ namespace winrt::TerminalApp::implementation
             });
         }
 
+        // Keep Awake listener (AGENT_MANAGER.md "Keep Awake"): the mode is ONE app-wide value owned by the hub
+        // (::Agentmaster::SharedKeepAwake), and so is the hold — but every window draws its own Agent Manager button and its own
+        // Keep awake rows in its ⋯ and ▾ menus. The hub calls this listener after every change of the pair a surface shows: a
+        // pick in ANY window (this one included) on the picking thread, and a hold While running starts or ends on the hub's
+        // timer thread — so the listener only hops to this window's UI thread, carrying no value (_ApplyKeepAwakeShown re-reads
+        // the hub, so hops that land out of order cannot leave a stale look). No seed here: the Manager page is not built yet
+        // (_WireAgentManagerContent seeds its button), and a menu row paints itself when it is built. Detached in ~TerminalPage
+        // (Rule #10).
+        {
+            const auto weakThis = get_weak();
+            const auto dispatcher = Dispatcher(); // agile — safe to call into from any thread
+            _keepAwakeListenerToken = ::Agentmaster::SharedKeepAwake().AddListener([weakThis, dispatcher]() {
+                // RunAsync can throw while the window tears down: the hub contains a throwing listener (logged, Rule #18), and
+                // the other windows still get their hop.
+                dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis]() {
+                    // The page may be gone by the time the item runs (the window closed meanwhile): a dead weak reference
+                    // simply ends it.
+                    if (auto self = weakThis.get())
+                    {
+                        self->_ApplyKeepAwakeShown();
+                    }
+                });
+            });
+        }
+
         // Debounced autosave of the window record (750ms trailing): structural/lens churn (drag a
         // splitter, reorder tabs, resize the window) collapses to one write; never per keystroke.
         _saveWindowRecordThrottled = std::make_shared<ThrottledFunc<>>(
@@ -2718,6 +2946,12 @@ namespace winrt::TerminalApp::implementation
         // Seed the button from the scheduler: a window opened while the runner is already paused (the
         // pause was set from another window) must not read "Pause". The listener covers every later change.
         content->SetGlobalPauseShown(_scheduler && _scheduler->GlobalPaused());
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): seed the Keep Awake button from the app-wide hub, so a window opened after
+        // another window (or a menu row) picked a mode shows it at once; the hub listener covers every later change.
+        {
+            auto& keepAwake = ::Agentmaster::SharedKeepAwake();
+            content->SetKeepAwakeShown(keepAwake.Mode(), keepAwake.Held());
+        }
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the cog's "Auto-hide the tab row" switch is INSTANT-APPLY — a flip
         // goes straight to the setting's one writer (the strip's ▾ menu item is the other caller), which saves, applies and
         // broadcasts it, and re-syncs the switch. The switch never waits for Save, so the cog and the menu cannot disagree.
@@ -3424,6 +3658,237 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AgentLogCaughtException(L"_ApplyGlobalPauseShown");
         }
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "Keep Awake"): TerminalPage.h has the contract. The hub's pair is re-read here (never carried by
+    // the caller), so the listener hops of two quick changes still end on the true state whatever order they land in.
+    void TerminalPage::_ApplyKeepAwakeShown() noexcept
+    {
+        try
+        {
+            auto& hub = ::Agentmaster::SharedKeepAwake();
+            const auto mode = hub.Mode();
+            const bool held = hub.Held();
+            if (_managerPage)
+            {
+                try
+                {
+                    _managerPage->SetKeepAwakeShown(mode, held); // change-gated: a button already on this pair does nothing
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"_ApplyKeepAwakeShown (Manager button)");
+                }
+            }
+            // The rows this window's menus built, while they live (a menu keeps its items until its next open empties it). Dead
+            // references are dropped as the walk meets them; each live row is contained on its own, so one row that throws
+            // never costs the other its repaint.
+            for (auto it = _keepAwakeMenuRows.begin(); it != _keepAwakeMenuRows.end();)
+            {
+                const auto item = it->get();
+                if (!item)
+                {
+                    it = _keepAwakeMenuRows.erase(it);
+                    continue;
+                }
+                try
+                {
+                    PaintKeepAwakeMenuRow(item, mode, held);
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"_ApplyKeepAwakeShown (menu row)");
+                }
+                ++it;
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_ApplyKeepAwakeShown");
+        }
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "Keep Awake"): TerminalPage.h has the contract. Run at the click itself, not a tick later like
+    // the menus' other commands: it moves no focus and changes no tree (only the segments' colors), and the menu stays open on
+    // the row the user is looking at, which should change under the click.
+    void TerminalPage::_PickKeepAwakeFromMenu(::Agentmaster::KeepAwakeMode mode, std::wstring_view origin) noexcept
+    {
+        ::Agentmaster::SharedKeepAwake().SetMode(mode, origin); // never throws; logs a real change in hooks.log
+        _ApplyKeepAwakeShown(); // never throws; the listener's hop repaints the same pair again (change-gated, free)
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "Keep Awake"): TerminalPage.h has the contract. Called by the ⋯ and ▾ menus' fills at every open.
+    MenuFlyoutItemBase TerminalPage::_MakeKeepAwakeMenuItem(std::wstring_view origin,
+                                                           std::wstring_view automationId,
+                                                           std::optional<std::chrono::milliseconds> tipDelay)
+    {
+        auto& hub = ::Agentmaster::SharedKeepAwake();
+        const auto mode = hub.Mode();
+        const bool held = hub.Held();
+        const std::wstring originText{ origin }; // owned: the handlers below outlive the caller's views
+        const std::wstring idText{ automationId };
+        const auto weakThis = get_weak();
+
+        ControlTemplate rowTemplate{ nullptr };
+        try
+        {
+            rowTemplate = winrt::Windows::UI::Xaml::Markup::XamlReader::Load(kKeepAwakeRowTemplateXaml).as<ControlTemplate>();
+        }
+        catch (...)
+        {
+            // A constant, well-formed template is not expected to fail; if XAML refuses it anyway, the fallback below keeps the
+            // feature in the menu (Rule #18: logged, once per build of the row, i.e. once per menu open).
+            ::Agentmaster::AgentLogCaughtException(L"keep-awake menu row: the row template");
+        }
+        if (!rowTemplate)
+        {
+            // The FALLBACK: "Keep awake: <mode>" ▸ Off / Always / While running, the current one checked — the ⋯ menu's Card
+            // scope idiom. A pick closes the menu there (a submenu's check item always does) and changes the hub like a segment.
+            MenuFlyoutSubItem fallback{};
+            fallback.Text(winrt::hstring{ std::wstring{ L"Keep awake: " } + ::Agentmaster::KeepAwakeModeLabel(mode) });
+            FontIcon fallbackIcon{};
+            fallbackIcon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
+            fallbackIcon.Glyph(::Agentmaster::KeepAwakeModeGlyph(mode));
+            fallback.Icon(fallbackIcon);
+            AgentSetAutomationId(fallback, idText);
+            AgentSetTitledTip(fallback, L"Keep awake", winrt::hstring{ kKeepAwakeRowTip }, tipDelay);
+            for (const auto choiceMode : ::Agentmaster::kKeepAwakeModes)
+            {
+                ToggleMenuFlyoutItem choice{};
+                choice.Text(::Agentmaster::KeepAwakeModeLabel(choiceMode));
+                choice.IsChecked(choiceMode == mode);
+                AgentSetAutomationId(choice, idText + L"." + ::Agentmaster::KeepAwakeModeToken(choiceMode));
+                AgentSetTip(choice, winrt::hstring{ KeepAwakeSegmentTip(choiceMode) }, tipDelay);
+                choice.Click([weakThis, choiceMode, originText](const IInspectable&, const RoutedEventArgs&) {
+                    if (const auto self = weakThis.get())
+                    {
+                        self->_PickKeepAwakeFromMenu(choiceMode, originText);
+                    }
+                });
+                fallback.Items().Append(choice);
+            }
+            return fallback;
+        }
+
+        // The row: [icon][Keep awake ..................][ Off | Always | While running ]
+        Grid row{};
+        // Transparent, not null: a press on the icon or the label must land on the row (and be swallowed below), never fall
+        // through to the menu item, whose release would invoke it and close the menu.
+        row.Background(KeepAwakeBrush(0x00000000));
+        row.Padding(ThicknessHelper::FromLengths(kKeepAwakeRowPadding, 0, kKeepAwakeRowPadding, 0));
+        row.MinHeight(kKeepAwakeRowMinHeight);
+        {
+            ColumnDefinition iconColumn{};
+            iconColumn.Width(GridLengthHelper::Auto());
+            ColumnDefinition labelColumn{};
+            labelColumn.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+            ColumnDefinition segmentsColumn{};
+            segmentsColumn.Width(GridLengthHelper::Auto());
+            row.ColumnDefinitions().Append(iconColumn);
+            row.ColumnDefinitions().Append(labelColumn);
+            row.ColumnDefinitions().Append(segmentsColumn);
+        }
+
+        // [0] The icon, where the menu's other icons sit; its glyph and tint follow the hub (PaintKeepAwakeMenuRow).
+        FontIcon icon{};
+        icon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
+        icon.FontSize(kKeepAwakeRowIconSize);
+        icon.Width(kKeepAwakeRowIconSize);
+        icon.Height(kKeepAwakeRowIconSize);
+        icon.Margin(ThicknessHelper::FromLengths(kKeepAwakeRowIconInset, 0, kKeepAwakeRowIconGap, 0));
+        icon.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(icon, 0);
+        row.Children().Append(icon);
+
+        // [1] The label, at the other lines' text column, in their size; its color is the menu's own (inherited).
+        TextBlock label{};
+        label.Text(L"Keep awake");
+        label.FontSize(14);
+        label.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(label, 1);
+        row.Children().Append(label);
+
+        // [2] The segments: one outlined frame, three buttons inside, a divider left of each but the first.
+        Border frame{};
+        frame.BorderThickness(ThicknessHelper::FromUniformLength(1));
+        frame.BorderBrush(KeepAwakeBrush(kKeepAwakeSegmentEdge));
+        frame.CornerRadius(CornerRadiusHelper::FromUniformRadius(4));
+        frame.Margin(ThicknessHelper::FromLengths(kKeepAwakeRowSegmentsGap, 0, 0, 0));
+        frame.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(frame, 2);
+        StackPanel segments{};
+        segments.Orientation(Orientation::Horizontal);
+        const size_t segmentCount = std::size(::Agentmaster::kKeepAwakeModes);
+        for (size_t i = 0; i < segmentCount; ++i)
+        {
+            const auto segmentMode = ::Agentmaster::kKeepAwakeModes[i];
+            Button segment{};
+            segment.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::KeepAwakeModeLabel(segmentMode) }));
+            segment.FontSize(12);
+            segment.Padding(ThicknessHelper::FromLengths(9, 2, 9, 2));
+            segment.MinWidth(0);
+            segment.MinHeight(0);
+            // The ends round with the frame (its 4-DIP radius less its 1-DIP edge), so a filled end segment never pokes past it.
+            const double left = i == 0 ? 3.0 : 0.0;
+            const double right = i + 1 == segmentCount ? 3.0 : 0.0;
+            segment.CornerRadius(CornerRadiusHelper::FromRadii(left, right, right, left));
+            segment.BorderThickness(ThicknessHelper::FromLengths(i == 0 ? 0 : 1, 0, 0, 0));
+            // The ITEM is the row's one keyboard stop (← / → step the segments, below), so the segments take no focus — a click
+            // on one leaves the keyboard where it was.
+            segment.IsTabStop(false);
+            AgentSetAutomationId(segment, idText + L"." + ::Agentmaster::KeepAwakeModeToken(segmentMode));
+            AgentSetTip(segment, winrt::hstring{ KeepAwakeSegmentTip(segmentMode) }, tipDelay);
+            // The button marks its press and release handled, so the item never sees them and the menu stays open (the user's
+            // pick: the row shows the change). The handler holds the page weakly and no element (a handler that captured its own
+            // element would never be freed).
+            segment.Click([weakThis, segmentMode, originText](const IInspectable&, const RoutedEventArgs&) {
+                if (const auto self = weakThis.get())
+                {
+                    self->_PickKeepAwakeFromMenu(segmentMode, originText);
+                }
+            });
+            segments.Children().Append(segment);
+        }
+        frame.Child(segments);
+        row.Children().Append(frame);
+
+        // A press, release or tap on the row's icon, label or padding is swallowed: MenuFlyoutItem invokes on the release (and
+        // closes the menu) only when the routed event reaches it unhandled, and the label is no command. Capture-less handlers.
+        row.PointerPressed([](const IInspectable&, const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e) { e.Handled(true); });
+        row.PointerReleased([](const IInspectable&, const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e) { e.Handled(true); });
+        row.Tapped([](const IInspectable&, const winrt::Windows::UI::Xaml::Input::TappedRoutedEventArgs& e) { e.Handled(true); });
+
+        MenuFlyoutItem item{};
+        item.Text(L"Keep awake"); // the accessible name (the item's peer reads its Text); the template draws the row instead
+        item.Template(rowTemplate);
+        item.Tag(row);
+        AgentSetAutomationId(item, idText);
+        AgentSetTitledTip(item, L"Keep awake", winrt::hstring{ kKeepAwakeRowTip }, tipDelay);
+        // The keyboard: ← / → step the segments (KeepAwakeStepMode stops at the ends) and keep the menu open; Enter and Space are
+        // left to the item, which closes the menu like any line. PreviewKeyDown, so the menu's own arrow handling never sees them.
+        item.PreviewKeyDown([weakThis, originText](const IInspectable&, const winrt::Windows::UI::Xaml::Input::KeyRoutedEventArgs& e) {
+            const auto key = e.Key();
+            if (key != winrt::Windows::System::VirtualKey::Left && key != winrt::Windows::System::VirtualKey::Right)
+            {
+                return;
+            }
+            e.Handled(true);
+            if (const auto self = weakThis.get())
+            {
+                const auto next = ::Agentmaster::KeepAwakeStepMode(::Agentmaster::SharedKeepAwake().Mode(),
+                                                                   key == winrt::Windows::System::VirtualKey::Left ? -1 : 1);
+                self->_PickKeepAwakeFromMenu(next, originText);
+            }
+        });
+        PaintKeepAwakeMenuRow(item, mode, held);
+
+        // Kept weakly, so a change made elsewhere while the menu is open repaints this row; dead rows (menus emptied since) go.
+        _keepAwakeMenuRows.erase(std::remove_if(_keepAwakeMenuRows.begin(),
+                                                _keepAwakeMenuRows.end(),
+                                                [](const winrt::weak_ref<MenuFlyoutItem>& weak) { return !weak.get(); }),
+                                 _keepAwakeMenuRows.end());
+        _keepAwakeMenuRows.emplace_back(winrt::make_weak(item));
+        return item;
     }
 
     // Agentmaster (cross-window settings broadcast): a GLOBAL settings change in ANOTHER window reached

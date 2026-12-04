@@ -299,68 +299,24 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void AgentManagerContent::_CycleKeepAwake()
+    void AgentManagerContent::_CycleKeepAwake() noexcept
     {
-        switch (_keepAwakeMode)
+        try
         {
-        case KeepAwakeMode::Off: _keepAwakeMode = KeepAwakeMode::Always; break;
-        case KeepAwakeMode::Always: _keepAwakeMode = KeepAwakeMode::WhileRunning; break;
-        case KeepAwakeMode::WhileRunning: _keepAwakeMode = KeepAwakeMode::Off; break;
+            // Step from the mode this button SHOWS — the app's mode as this window last heard it (SetKeepAwakeShown) — and
+            // ask the ONE hub (AGENT_MANAGER.md "Keep Awake"): it sets the mode, re-judges the hold at once (While running reads
+            // the fleet in this click), logs the change and tells every window, this one included (its hop repaints later).
+            auto& hub = ::Agentmaster::SharedKeepAwake();
+            hub.SetMode(::Agentmaster::KeepAwakeNextMode(_keepAwakeMode), L"the Agent Manager button");
+            // Repainted now from the hub, so the click's own button never waits for the listener's dispatcher hop.
+            SetKeepAwakeShown(hub.Mode(), hub.Held());
         }
-        // Re-evaluate the hold for the new mode immediately (queries the registry for WhileRunning) + repaint.
-        _RefreshKeepAwakeHold(nullptr);
-    }
-
-    // Compute the DESIRED execution-state hold for the current mode and apply it on a transition only (so a
-    // per-_Refresh call while nothing changed is a no-op OS-wise). WhileRunning holds iff a live session is
-    // actively Running — counted across the whole fleet (the hold is machine-global, and the Manager shows the
-    // whole fleet anyway), so the PC stays awake mid-turn but is allowed to sleep once every agent is at rest.
-    // `sessions`, when non-null, is the snapshot _Refresh already fetched (avoids a second Snapshot() copy).
-    void AgentManagerContent::_RefreshKeepAwakeHold(const std::vector<::Agentmaster::SessionInfo>* sessions)
-    {
-        bool desired = false;
-        switch (_keepAwakeMode)
+        catch (...)
         {
-        case KeepAwakeMode::Off:
-            desired = false;
-            break;
-        case KeepAwakeMode::Always:
-            desired = true;
-            break;
-        case KeepAwakeMode::WhileRunning:
-        {
-            const auto anyRunning = [](const std::vector<::Agentmaster::SessionInfo>& v) {
-                for (const auto& s : v)
-                {
-                    if (s.live && s.state == ::Agentmaster::SessionState::Running)
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            };
-            if (sessions)
-            {
-                desired = anyRunning(*sessions);
-            }
-            else if (_registry)
-            {
-                desired = anyRunning(_registry->SnapshotLive()); // anyRunning tests s.live anyway (perf — no archived deep copy)
-            }
-            break;
+            // Only the repaint can throw (XAML content and brushes; SetMode never throws): the mode is set, and the next hub
+            // notification repaints the button (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_CycleKeepAwake");
         }
-        }
-
-        if (desired != _keepAwakeHeld)
-        {
-            _keepAwakeHeld = desired;
-            constexpr DWORD esContinuous = 0x80000000; // ES_CONTINUOUS
-            constexpr DWORD esSystem = 0x00000001; // ES_SYSTEM_REQUIRED
-            constexpr DWORD esDisplay = 0x00000002; // ES_DISPLAY_REQUIRED
-            // Hold: continuous + system + display. Release: continuous alone clears the prior requirements.
-            ::SetThreadExecutionState(_keepAwakeHeld ? (esContinuous | esSystem | esDisplay) : esContinuous);
-        }
-        _UpdateKeepAwakeButton();
     }
 
     void AgentManagerContent::_UpdateKeepAwakeButton()
@@ -369,8 +325,8 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
-        // Repaint only on an actual (mode, held) transition — _RefreshKeepAwakeHold calls this on every
-        // _Refresh, and rebuilding the content + resource overrides each tick would churn (and flicker).
+        // Repaint only on an actual (mode, held) transition — SetKeepAwakeShown runs after every hub change in every window,
+        // and rebuilding the content + resource overrides each time would churn (and flicker).
         if (_keepAwakeRendered && _keepAwakeRenderedMode == _keepAwakeMode && _keepAwakeRenderedHeld == _keepAwakeHeld)
         {
             return;
@@ -379,20 +335,19 @@ namespace winrt::TerminalApp::implementation
         _keepAwakeRenderedMode = _keepAwakeMode;
         _keepAwakeRenderedHeld = _keepAwakeHeld;
 
-        const wchar_t* glyph = L"\xE708"; // default (Off): QuietHours-ish moon
+        // The icon is the one every Keep Awake surface draws for the mode (the menus' rows too): moon, power button, play.
+        // Always's power button replaced U+EC46, a second, smaller moon that read as "asleep" (KeepAwakeModeGlyph).
+        const wchar_t* glyph = ::Agentmaster::KeepAwakeModeGlyph(_keepAwakeMode);
         const wchar_t* label = L"Keep Awake";
         switch (_keepAwakeMode)
         {
-        case KeepAwakeMode::Off:
-            glyph = L"\xE708";
+        case ::Agentmaster::KeepAwakeMode::Off:
             label = L"Keep Awake";
             break;
-        case KeepAwakeMode::Always:
-            glyph = L"\xEC46"; // PowerButton
+        case ::Agentmaster::KeepAwakeMode::Always:
             label = L"Awake On";
             break;
-        case KeepAwakeMode::WhileRunning:
-            glyph = L"\xE768"; // Play -> "while running"
+        case ::Agentmaster::KeepAwakeMode::WhileRunning:
             label = L"Running Awake";
             break;
         }
@@ -408,11 +363,12 @@ namespace winrt::TerminalApp::implementation
         content.Children().Append(Text(label, 11, false, 1.0));
         _keepAwakeBtn.Content(content);
 
-        // Color: Off -> theme default; actively holding -> green; WhileRunning but idle (armed, not holding)
-        // -> amber, so the user can tell at a glance whether the machine is being kept awake right now. The
-        // colored states use PaintHoldButton so the fill (and white text) hold through hover/press instead of
-        // reverting to the subtle theme hover brush — base/hover(lighter)/pressed(darker) per state.
-        if (_keepAwakeMode == KeepAwakeMode::Off)
+        // Color: Off -> theme default; actively holding -> green; asked but not holding -> amber (While running with
+        // no session running, or a hold Windows refused — KeepAwakeToneOf), so the user can tell at a glance whether
+        // the machine is being kept awake right now. The colored states use PaintHoldButton so the fill (and white
+        // text) hold through hover/press instead of reverting to the subtle theme hover brush — base/hover(lighter)/
+        // pressed(darker) per state. The menus' Keep awake rows paint their selected segment with the same three colors.
+        if (_keepAwakeMode == ::Agentmaster::KeepAwakeMode::Off)
         {
             ClearHoldButton(_keepAwakeBtn);
         }

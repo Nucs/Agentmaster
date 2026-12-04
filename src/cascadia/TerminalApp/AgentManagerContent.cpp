@@ -473,6 +473,13 @@ namespace winrt::TerminalApp::implementation
             _pauseBtn.Content(winrt::box_value(paused ? L"Resume Prompt Queue Runner" : L"Pause Prompt Queue Runner"));
         }
     }
+    void AgentManagerContent::SetKeepAwakeShown(::Agentmaster::KeepAwakeMode mode, bool held)
+    {
+        // The mirrors first, so a click that lands before the button exists still steps from the app's mode.
+        _keepAwakeMode = mode;
+        _keepAwakeHeld = held;
+        _UpdateKeepAwakeButton(); // change-gated, and a no-op until the button is built
+    }
     void AgentManagerContent::SetReopenWindowsHandler(std::function<void()> handler)
     {
         _reopenWindowsHandler = std::move(handler);
@@ -1406,16 +1413,15 @@ namespace winrt::TerminalApp::implementation
             _sessionsBtn.Click([this](const IInspectable&, const RoutedEventArgs&) { if (_openSessionsHandler) { _openSessionsHandler(); } });
             actionsRow.Children().Append(_sessionsBtn);
 
-            // Agentmaster: tri-mode "Keep Awake" button — prevents the PC (and display) from sleeping
-            // while a long unattended run is in flight, mirroring the user's stay-awake.ps1. It calls
-            // SetThreadExecutionState from this (persistent) UI thread, so ES_CONTINUOUS holds the flag
-            // until released — no timer/loop needed (the per-thread state persists for the thread's life).
-            // Click cycles Off -> Always -> While-Running; While-Running holds only while a session is
-            // actively working (re-evaluated each _Refresh) so the machine can still sleep when all idle.
+            // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the tri-mode "Keep Awake" button — keeps the PC (and its
+            // display) from sleeping through a long unattended run, mirroring the user's stay-awake.ps1. A VIEW of the
+            // app-wide hub (::Agentmaster::SharedKeepAwake), which alone holds the PC awake (a Windows power request) and
+            // judges While running from the fleet: a click steps Off -> Always -> While running -> Off and asks the hub,
+            // and every window's button and its ⋯ and ▾ menu rows follow (SetKeepAwakeShown).
             _keepAwakeBtn = Button{};
             _keepAwakeBtn.FontSize(11);
             _keepAwakeBtn.Padding(Thickness{ 8, 1, 8, 1 });
-            AgentSetTitledTip(_keepAwakeBtn, L"Keep awake", L"Stop this PC (and its display) from sleeping through a long unattended run. Click to cycle: Off \x2192 Always \x2192 While Running \x2014 While Running holds only while a session is actively working, so the machine can still sleep once every agent goes idle. The hold is released when you set it Off or close the window.");
+            AgentSetTitledTip(_keepAwakeBtn, L"Keep awake", L"Stop this PC (and its display) from sleeping through a long unattended run. Click to cycle: Off \x2192 Always \x2192 While Running \x2014 While Running holds only while a session is actively working, so the machine can still sleep once every agent goes idle.\nGreen: holding the PC awake now. Amber: While Running, waiting for a session to run.\nOne switch for the whole app: every window's button, and the Keep awake row of its side panel's \x22EF menu and its tab row's \x25BE menu, show and change the same mode. Agentmaster starts with it Off.");
             _keepAwakeBtn.Click([this](const IInspectable&, const RoutedEventArgs&) { _CycleKeepAwake(); });
             actionsRow.Children().Append(_keepAwakeBtn);
             _UpdateKeepAwakeButton();
@@ -2320,12 +2326,12 @@ namespace winrt::TerminalApp::implementation
         // recreate would be spent on pixels nobody sees — and it IS spent on the ONE UI thread every window
         // shares, right in the path of the terminal tab the user is actually typing in. Record the request
         // and return; the page's SetLensVisible(true) runs the single catch-up rebuild when the Manager page
-        // comes back. The only _Refresh side effect that matters off-screen — the keep-awake hold (a SYSTEM
-        // state, not a pixel) — is re-evaluated here so WhileRunning keeps tracking the fleet while hidden.
+        // comes back. Nothing off-screen is owed any more: the keep-awake hold, the one system state this
+        // used to re-judge here (a deep copy of every live session per refresh, in every window), is the
+        // app-wide hub's now (AGENT_MANAGER.md "Keep Awake"), which watches the registry itself.
         if (!_lensVisible)
         {
             _refreshDirty = true;
-            _RefreshKeepAwakeHold(nullptr);
             return;
         }
         // Agentmaster (UI_THREAD.md §18 — the background-window rebuild tax, 2026-11-13): the page is "on
@@ -2334,14 +2340,12 @@ namespace winrt::TerminalApp::implementation
         // working window), each rebuilding its board for 1.1-2.5 s at every registry change (928 live
         // sessions: changes never stop), and the ONE UI thread every window shares froze each time: the
         // reported "interacting with tabs or creating a tab freezes the UI". Nobody can see such a page, so
-        // it is treated like a hidden one: marked dirty (with the keep-awake hold kept tracking the fleet,
-        // as above), and NoteWindowActivated(true) runs the one catch-up when the window comes forward. A
-        // refresh the user's own click on this page asks for always passes: the click made the window the
-        // foreground window first.
+        // it is treated like a hidden one: marked dirty, and NoteWindowActivated(true) runs the one catch-up
+        // when the window comes forward. A refresh the user's own click on this page asks for always passes:
+        // the click made the window the foreground window first.
         if (_windowForegroundProvider && !_windowForegroundProvider())
         {
             _refreshDirty = true;
-            _RefreshKeepAwakeHold(nullptr);
             return;
         }
         _refreshDirty = false;
@@ -2398,8 +2402,8 @@ namespace winrt::TerminalApp::implementation
         _SyncProgressTimer(); // Agentmaster: run the 1s countdown-bar drainer iff any Waiting-for-you bar is now tracked
         // Agentmaster (tags perf, 2026-10-10): a BOARD-ONLY refresh stops here. Its one caller is
         // NoteTagsChanged — a bookmark tag shows on the board's cards and header chips and nowhere below,
-        // so the tree, the plan, the Summary tab, the two toolbar counts and the keep-awake hold are left
-        // exactly as the last full rebuild made them (their elements, scroll offsets and focus included).
+        // so the tree, the plan, the Summary tab and the two toolbar counts are left exactly as the last
+        // full rebuild made them (their elements, scroll offsets and focus included).
         // The focus-restore step after this block still runs: it puts focus back on a rebuilt CARD, and
         // a tree row that held it was never torn down.
         if (!boardOnly)
@@ -2409,7 +2413,7 @@ namespace winrt::TerminalApp::implementation
             _RefreshSummaryTab(); // Agentmaster: refresh the Summary tab (cheap; no-op unless that tab is active)
             _UpdateReopenButton();
             _UpdateActivateAllButton(); // Agentmaster (eager-init): recount this window's dormant tabs -> label + show/hide
-            _RefreshKeepAwakeHold(&sessions); // Agentmaster: WhileRunning mode tracks the fleet live (no-op for Off/Always)
+            // (The Keep Awake button needs nothing here: the app-wide hub repaints it through SetKeepAwakeShown.)
         }
 
         // Re-focus the same card/row if a tagged one held focus and still exists post-rebuild (it may

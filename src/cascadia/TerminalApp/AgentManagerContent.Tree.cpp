@@ -2979,12 +2979,9 @@ namespace winrt::TerminalApp::implementation
     // browser is the sole history view. Closing a session keeps it (always archived), resumable
     // from Sessions and marked by Favorite.
 
-    // Agentmaster: keep-awake control (tri-mode). SetThreadExecutionState's ES_CONTINUOUS flag is per-thread
-    // and persists for the life of the calling thread (or until reset) — this runs on the window's UI thread,
-    // which lives as long as the window, so no timer/poll loop is needed (unlike stay-awake.ps1, which loops
-    // only because its host PowerShell would otherwise exit). The flag is system-wide while ANY thread holds
-    // it; per-window holds compose fine (the PC stays awake while any window holds it). On window close the UI
-    // thread exits and the per-thread flag is auto-released — so no explicit teardown is needed.
-    //
-    // _CycleKeepAwake advances the user's selected MODE; _RefreshKeepAwakeHold maps the mode to a desired hold.
+    // Agentmaster: keep-awake control (tri-mode) — AgentManagerContent.Settings.cpp (_CycleKeepAwake, _UpdateKeepAwakeButton)
+    // and SetKeepAwakeShown. The page only SHOWS and changes the app-wide mode; the hold is ::Agentmaster::SharedKeepAwake's
+    // (AgentMaster/KeepAwake.h, AGENT_MANAGER.md "Keep Awake"). This page held it itself once, through SetThreadExecutionState
+    // on its window's UI thread — but every window runs on the WindowEmperor's ONE UI thread, so the per-window holds never
+    // composed: one window's Off released another's, and a closed window's hold stayed with no button showing it.
 }

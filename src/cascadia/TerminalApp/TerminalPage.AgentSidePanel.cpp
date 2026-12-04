@@ -4744,6 +4744,11 @@ namespace winrt::TerminalApp::implementation
     //   ⇄ Dock on the right / left   — the dock flip, worded as where the panel goes;
     //   « Collapse the side panel    — the glyph points toward the docked edge, like the chevron it replaced;
     //   ─────
+    //   ☾ Keep awake [Off|Always|While running] — the app-wide Keep Awake as a segmented row (2026-12-04, the user's request:
+    //                                  "add a tristate Keep Awake we have in agent manager tab", their picks: segmented,
+    //                                  right above Sessions…); its icon is the mode's (moon, power, play), tinted green while
+    //                                  the PC is held awake and amber while a mode asks but nothing is held; a pick keeps the
+    //                                  menu open (_MakeKeepAwakeMenuItem, shared with the ▾ menu);
     //   ⟲ Sessions…                  — the Sessions browser, a copy of the tab row ▾ menu's item (2026-11-24, the user's
     //                                  request: "Sessions button in drop menu, please copy it to the side menu 3 dots
     //                                  menu, right above Settings"); its icon is that item's own glyph (the icon font's
@@ -4753,7 +4758,8 @@ namespace winrt::TerminalApp::implementation
     //                                  settings in the tab we are at"); its icon is the ⚙ button's own glyph.
     // Above the first separator: what the cards show (all three only change the list). Between the two: where the panel
     // itself goes (both move or shrink the whole panel, and the header this menu hangs from). Below the second: the app's
-    // own pages — not about the panel at all, so a group of their own, and last, where the user asked for them.
+    // own — Keep awake (the PC's sleep, app-wide) above its pages — not about the panel at all, so a group of their own, and
+    // last, where the user asked for them.
     // The submenu headers carry the current scope and order in their text, because the line no longer shows them. Every
     // item keeps the AutomationId of the button it replaced (am.side.dock / scrollToTab / scope / sort / collapse — ids
     // are added, never renamed: the e2e driver knows them), the submenus' entries add am.side.scope.<local|global> and
@@ -4927,6 +4933,13 @@ namespace winrt::TerminalApp::implementation
                 self->_SidePanelRunMenuCommand(L"sessions", [](TerminalPage& page) { page._ShowSessionsPage(); });
             }
         });
+        // ☾ Keep awake — the app-wide Keep Awake as a segmented row, Off · Always · While running (AGENT_MANAGER.md "Keep Awake";
+        // the user's request of 2026-12-04, "In sidemenu 3 dots icon and top bar V button, add a tristate Keep Awake we have in
+        // agent manager tab", and their picks the same day: a SEGMENTED row, right ABOVE Sessions…, in the app's group). Its
+        // AutomationId is am.side.keepAwake, each segment's am.side.keepAwake.<off|always|whileRunning>. Unlike every other item
+        // here, a pick runs AT the click and the menu stays open (_MakeKeepAwakeMenuItem): it changes only colors, and the user
+        // watches the row change. The tab row's ▾ menu carries the same row above its own Sessions… (_TabRowMenuFill).
+        menu.Items().Append(_MakeKeepAwakeMenuItem(L"the side panel menu", L"am.side.keepAwake", kSidePanelButtonTipDelay));
         menu.Items().Append(sessions);
 
         // ⚙ — Agentmaster's settings over the tab on screen (SIDE_PANEL.md §2i "Settings over the tab"). The LAST item, below

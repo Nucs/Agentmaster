@@ -10,6 +10,7 @@
 #include "CommandWatch.h" // COMMANDS.md — slash-command bindings (the /handover integration)
 #include "HookWire.h"
 #include "HooksBridge.h"
+#include "KeepAwake.h" // AGENT_MANAGER.md "Keep Awake" — the one app-wide hold, attached to the registry below
 #include "FleetDb.h" // SESSIONS_STORE.md — the fleet store: its writer (StartFleetWriter, PersistFleetNow, FlushFleetAtAppClose)
 #include "Persistence.h"
 #include "ProcessObserver.h"
@@ -325,6 +326,12 @@ namespace Agentmaster
                     SetStoredSessionTitle(s.id, s.title);
                 }
             });
+
+            // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the ONE app-wide keep-awake hold reads the fleet from this registry.
+            // While running re-judges the hold after a burst of registry changes (a coalesced lean read); Off and Always never
+            // read it. Attached here, once per process, because every window's surfaces (the Agent Manager button, the ⋯ and ▾
+            // menus) only show and change the one mode; none of them holds anything itself. Every start begins Off.
+            SharedKeepAwake().Attach(e->registry);
 
             // Interval reconciler (M11; the PULL half — the bridge is PUSH). A low-priority
             // worker tails each live session's transcript to recover what a dropped hook missed

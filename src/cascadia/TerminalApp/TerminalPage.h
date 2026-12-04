@@ -45,6 +45,7 @@ namespace winrt::Microsoft::Terminal::Settings
 #include "AgentMaster/DraftCarry.h" // Agentmaster (PENDING_INPUT.md §11): PasteJournalEntry / DraftFillPaste — the fork carry's by-value pump state
 #include "AgentMaster/HeldTabRefs.h" // Agentmaster (PERSISTENCE.md §16): HeldTabRef — the saved tabs a restore could not bring back (by-value member)
 #include "AgentMaster/InterruptedTurns.h" // Agentmaster (HOOKS.md "Interrupted turns"): RestartTurnChoice / ForkTurnChoice / the fork stop watch's pure decision (by-value members + parameters)
+#include "AgentMaster/KeepAwake.h" // Agentmaster (AGENT_MANAGER.md "Keep Awake"): KeepAwakeMode — the menus' Keep awake rows' pick (a by-value parameter)
 #include "AgentMaster/LaunchPresets.h" // Agentmaster (PRESETS, HARNESSES.md): LaunchArgs / CompiledClaudeLaunch — the launch seams' by-value snapshot + compile
 #include "AgentMaster/LauncherRules.h" // Agentmaster (TAB_STRIP.md "The + button: the launcher"): LaunchShellChoice — the kind chip's shells (pure, std-only)
 #include "AgentMaster/RemoteLaunch.h" // Agentmaster (MESSAGING.md §8.2): RemoteLaunchRequest — what the Telegram bot's launch sink asks this window to open
@@ -907,6 +908,17 @@ namespace winrt::TerminalApp::implementation
         // in ~TerminalPage (Rule #10): a listener that outlived its page would be called with a dead
         // dispatcher. 0 == not registered (engine init has not run, or the engine has no scheduler).
         uint64_t _globalPauseObserverToken{ 0 };
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): this window's listener on the ONE app-wide Keep Awake hub
+        // (::Agentmaster::SharedKeepAwake().AddListener). Any surface's pick in any window, and every hold the hub starts or
+        // ends on its own (While running), reaches it; it hops to this window's UI thread and repaints this window's
+        // Agent Manager button and its open Keep awake menu rows (_ApplyKeepAwakeShown). Detached in ~TerminalPage (Rule #10):
+        // a listener that outlived its page would hop through a dead dispatcher. 0 == not registered (engine init has not run).
+        uint64_t _keepAwakeListenerToken{ 0 };
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the Keep awake rows this window's ⋯ and ▾ menus made (_MakeKeepAwakeMenuItem),
+        // held WEAKLY: a menu empties itself at its next open, so a row dies with its menu, and _ApplyKeepAwakeShown drops the
+        // dead references as it repaints the live ones (a row stays on screen while its menu is open — a pick keeps it open — and
+        // must follow a change made elsewhere meanwhile). At most a couple of entries: one per menu built since the last prune.
+        std::vector<winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem>> _keepAwakeMenuRows;
         ::Agentmaster::AppSettings _appSettings{}; // Agentmaster: global settings (the cog); loaded at engine init
         // Agentmaster (tab sizing): the Equal-mode width bounds THIS window's strip was last sized with (0 ==
         // not yet applied). The bounds themselves live in process-wide app resources, so only this per-window
@@ -2732,6 +2744,42 @@ namespace winrt::TerminalApp::implementation
         // its own, a failure is logged through AgentLogCaughtException, and that one element keeps its
         // previous text.
         void _ApplyGlobalPauseShown() noexcept;
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): repaint everything THIS window shows of the app-wide Keep Awake hub — its
+        // Agent Manager page's button (AgentManagerContent::SetKeepAwakeShown) and every Keep awake row of its ⋯ and ▾ menus
+        // still alive (_keepAwakeMenuRows; dead references are dropped here). The hub's pair is RE-READ on every call, never
+        // carried by the caller, so hops that reach this UI thread out of order still end on the true state. Callers: the hub
+        // listener's hop (engine init), a menu row's own pick (so its row and button change in the same click), and the
+        // content wiring's seed (_WireAgentManagerContent). Cost: a change-gated button repaint plus at most a couple of rows,
+        // once per hub change — never per frame. UI thread only. Never throws: each target is contained on its own and logged
+        // (AgentLogCaughtException); a failed one keeps its previous look until the next change.
+        void _ApplyKeepAwakeShown() noexcept;
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"; the user's picks of 2026-12-04: a SEGMENTED row, right above Sessions… in
+        // both the side panel's ⋯ menu and the tab row's ▾ menu): build one Keep awake row — "Keep awake" with the mode's icon
+        // (tinted green while the PC is held awake, amber while a mode asks but nothing is held), then three segment buttons,
+        // Off · Always · While running, the current one filled like the Agent Manager button. A segment's click asks the hub and
+        // repaints at once; the menu STAYS OPEN (the buttons mark their pointer events handled, and a click on the label is
+        // swallowed too, so the item never invokes). The keyboard reaches the row as one menu item: ← / → step the segments
+        // (KeepAwakeStepMode, the menu stays open), Enter closes the menu. The item draws through its own template — a
+        // ContentPresenter of its Tag, which holds the row — because a MenuFlyout takes only MenuFlyoutItemBase items; the row
+        // is registered in _keepAwakeMenuRows so a change made elsewhere repaints it while it shows.
+        // ⚠ A fallback keeps the feature when the template cannot be loaded (XamlReader): a "Keep awake: <mode>" submenu of three
+        // check items (the ⋯ menu's Card scope idiom), logged once per build of it.
+        //   origin       - where the row is, for the hub's log line ("the side panel menu", "the tab row menu").
+        //   automationId - the row's AutomationId (am.side.keepAwake / am.strip.menu.keepAwake); each segment gets
+        //                  "<automationId>.<KeepAwakeModeToken>" (E2E_TESTING.md §6.3).
+        //   tipDelay     - the row's tooltip delay: the ⋯ menu's 3 s (kSidePanelButtonTipDelay), or nullopt for the default.
+        //   returns      - the item to append (the segmented MenuFlyoutItem, or the fallback MenuFlyoutSubItem).
+        //   throws       - what creating XAML elements throws (hresult_error, bad_alloc); the menus' Opening handlers contain it.
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItemBase _MakeKeepAwakeMenuItem(std::wstring_view origin,
+                                                                                      std::wstring_view automationId,
+                                                                                      std::optional<std::chrono::milliseconds> tipDelay);
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): a pick from a menu row (a segment's click, ← / →, or the fallback submenu's
+        // check items): asks the hub to set `mode` (which logs it, re-judges the hold at once and tells every window) and
+        // repaints this window's surfaces in the same tick (_ApplyKeepAwakeShown), so the open row shows its pick before the
+        // listener's hop arrives. Never throws (the hub contains its failures; the repaint logs its own).
+        //   mode   - the picked mode.
+        //   origin - the row's place, for the hub's log line.
+        void _PickKeepAwakeFromMenu(::Agentmaster::KeepAwakeMode mode, std::wstring_view origin) noexcept;
         void _OnAgentWindowActivated(bool activated); // Agentmaster (taskbar unread badge): the window came to the foreground — its focused tab is now being LOOKED AT, so stamp it read and drop its automatic flash (the flash ring's "current tab of the ACTIVE window is visited" rule; a manual Mark Unread stays sticky); from TerminalPage::WindowActivated; UI thread
         void _MoveSessionTriageState(const std::wstring& sessionId); // Agentmaster (Waiting-for-you + Error triage): the tab context-menu's status-adaptive move — demote a WaitingForInput session to Idle ("Move to Idle/Done"), DISMISS an Error one the same way (records the errorDismissed ack so the scanner's level-derived Error can't bounce it back), or plainly promote an Idle/Done one to WaitingForInput ("Move to Waiting-for-you"); direction re-derived from the live registry state. EXPLICITLY separate from _MarkSessionUnread (no sticky manualUnread, no ring flash)
         void _EvaluateAgentNotification(const std::wstring& sessionId, const TerminalApp::Tab& tab, ::Agentmaster::SessionState newState, bool live); // Agentmaster (System notifications): detect the Running -> X edge per registry update on a HOSTED tab and raise the Windows toast per the Notifications settings (per-state switches, focused-tab skip); tracks the Running-entry time for the "after <duration>" clause; HOLDS an Idle/Waiting toast while the external-work signal is live (spurious-completion suppression — SessionScanner's ShouldHoldCompletionToast) and DROPS the hold on a Running re-entry; forgets state on !live like _EvaluateAgentFlash; UI thread
@@ -4755,7 +4803,9 @@ namespace winrt::TerminalApp::implementation
         // Fill the ⋯ button's MenuFlyout from the live state, at every open (the caller emptied it): Scroll to the selected
         // tab (⌖, checked while on) · Card scope ▸ (LOCAL / GLOBAL, the current one checked) · Card order ▸ (MOST ACTIVE ·
         // MOST RECENT · NEWEST · OLDEST · A–Z, the current one checked) · a separator · Dock on the left / right (⇄) ·
-        // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Sessions… (the Sessions browser:
+        // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Keep awake (the app-wide Keep Awake as a
+        // segmented row, Off · Always · While running: _MakeKeepAwakeMenuItem, am.side.keepAwake; a pick keeps the menu open) ·
+        // Sessions… (the Sessions browser:
         // _ShowSessionsPage — the tab row ▾ menu's item, copied whole) · Settings (the Agent Manager's cog, over the tab on
         // screen: _OpenAgentmasterSettingsInPlace, the seam the ▾ menu and the launcher share). Each icon is a Segoe UI Symbol
         // glyph left of its text — Sessions…' and Settings' are the icon font's History and cog, the glyphs of the ▾ item and
@@ -4984,7 +5034,8 @@ namespace winrt::TerminalApp::implementation
         // (am.strip.menu), its tooltip, and its MenuFlyout, emptied and refilled by _TabRowMenuFill at every open. Never throws.
         void _TabRowMenuDecorate() noexcept;
         // Fill the ▾ menu from the live state (every open): ✓ Auto-hide the tab row (checked from AppSettings::autoHideTabRow;
-        // disabled with the reason while tabs are not in the title bar), Tab history…, Sessions…, Agentmaster settings (the
+        // disabled with the reason while tabs are not in the title bar), Tab history…, Keep awake (the app-wide Keep Awake as a
+        // segmented row: _MakeKeepAwakeMenuItem, am.strip.menu.keepAwake; a pick keeps the menu open), Sessions…, Agentmaster settings (the
         // cog IN PLACE — over the tab on screen, or the page's own on the Agent Manager page; never a switch to the page:
         // _OpenAgentmasterSettingsInPlace), Windows Terminal ▸ (Settings, Command palette, About). Throws what creating the
         // XAML items throws; the Opening handler contains it.

@@ -552,6 +552,11 @@ differs from the plan above, and why:
   named "Back" / "Forward"; ItemStatus `""` with somewhere to step, `closed sessions only`, or `nothing`), the `▾` menu's
   `am.strip.menu.tabHistory`, and the lists' rows `am.strip.history.row.<index>` (the stop's index in the trail; ItemStatus
   `current` or `closed`) with the half lists' footer `am.strip.history.all`;
+  Keep awake (AGENT_MANAGER.md *Keep Awake*, 2026-12-04, NOT BUILT): the `▾` menu's row `am.strip.menu.keepAwake` and the
+  side panel `⋯` menu's `am.side.keepAwake` (each a menu item named "Keep awake", ItemStatus the mode's word then
+  `holding the PC awake` / `waiting for a session` / `not holding (refused)`, e.g. `While running; holding the PC awake`),
+  with their segment buttons `<row id>.{off,always,whileRunning}` — a segment's click keeps the menu open; with the
+  fallback (a template XAML refused) the row is a submenu of three check items under the same ids;
   a card's session menu adds `am.side.pin` ("Pin to Top", right under Jump to Tab) and `am.side.unpin` ("Unpin", on a
   pinned card only) — SIDE_PANEL.md §2j, 2026-11-06, NOT BUILT; a menu item exists only while its menu is open;
   the session menu's Rename item is `am.sessionmenu.rename` on every surface ("Rename (F2)" on the board and the tree,

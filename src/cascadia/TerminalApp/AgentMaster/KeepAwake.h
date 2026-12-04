@@ -165,6 +165,27 @@ namespace Agentmaster
         }
     }
 
+    // The mode's icon, a Segoe Fluent Icons (and Segoe MDL2 Assets) code point that every surface draws: the Agent Manager button
+    // and the menus' Keep awake rows. Off is the moon (QuietHours, U+E708), Always the power button (PowerButton, U+E7E8), While
+    // running the play arrow (Play, U+E768). ⚠ Not U+EC46 for Always: the button drew it until 2026-12-04 under the name
+    // "PowerButton", but in both icon fonts it is a second, smaller moon — "asleep" beside Off's moon, for the one mode that never
+    // sleeps.
+    //   mode    - the mode.
+    //   returns - a static one-character string (never null).
+    //   throws  - nothing.
+    constexpr const wchar_t* KeepAwakeModeGlyph(KeepAwakeMode mode) noexcept
+    {
+        switch (mode)
+        {
+        case KeepAwakeMode::Always:
+            return L"\xE7E8";
+        case KeepAwakeMode::WhileRunning:
+            return L"\xE768";
+        default:
+            return L"\xE708";
+        }
+    }
+
     // The reason Windows lists for the hold (`powercfg /requests`, under SYSTEM and DISPLAY), so a user who wonders why the PC
     // does not sleep finds Agentmaster and the mode that holds it.
     //   mode    - the mode that holds (Always or While running; Off never holds, and gets the Always words if asked).
