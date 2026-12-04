@@ -221,8 +221,8 @@ line".
 
 ## The design of the picks (P1 with P3, P4, P5)
 
-The plan the implementation follows, milestone by milestone. Milestone 1 is in (the pure header and its tests, below); the
-overlay itself is not changed yet.
+The plan the implementation follows, milestone by milestone. Milestone 1 is in (the pure header and its tests, below), and
+milestone 2's pure half (the item model, below); the overlay itself is not changed yet.
 
 **The model (P1).** When a view's render lands, its blocks become ITEMS — the units the view realizes or releases: one
 top-level block, a whole fold (its summary row and its area's blocks), an empty area's note (its area), and on the Diff
@@ -289,6 +289,22 @@ items of their own (zero-height while it is closed), not one whole-fold item: a 
 rest. `TestTranscriptVirtualList` (tests_turns.cpp, 95 checks) holds the tree to naive sums over seeded lists, every
 equal-height plan to the side panel's `PlanRealizedRows`, the anchor shift to an exact sweep, and the growth to "nearest
 first, ending at the plan"; four planted bugs were each caught.
+
+**Milestone 2's pure half, as built.** `AgentMaster/TranscriptItems.h` (pure; it calls MarkdownBlocks' helpers):
+`BuildTranscriptItems` makes the old build's walk ONCE, off the UI thread, into items - `Block`, `FoldRow` (a foldable
+tool area's row; its blocks follow as `Block` items marked with the fold, zero-height while it is closed; the first one
+carries the old fold panel's 3-DIP top margin, `kTranscriptFoldFirstGap`), `EmptyNote` ("no tool calls"; its blocks get
+no items), the Diff tab's `DiffCard` / `DiffBashRow` / `DiffHeading` (top-level, outside a fold) and `Closing` (a cut or
+failed view's note). Each item carries what the sequential build carried to it: its quote bar's speaker (a heading resets
+it, a non-HTML label with a known glyph sets it, recorded after the block's own change), its fold and whether it opens the
+fold, its turn number, its session number, whether it is a Session chain row, its gap above, its indent, and its SHAPE (its
+hard lines' lengths, so a change of width re-estimates with arithmetic only). The model also lists the folds, the turn
+headings, the session headings and the cards. `EstimateTranscriptItemHeight` estimates an item as shown from its shape and
+`TranscriptItemMetrics` (the overlay's typography; a closed card is its header bar). The overlay's pure block helpers moved
+there too (`TranscriptLabelGlyph`, `TranscriptTurnHeadingNumber`, `IsTranscriptDiffBashRow`, `IsTranscriptDiffCardBlock`,
+`TranscriptHeadingFontSize`, `TranscriptMarkerColumnWidth`; the overlay still has its own copies until it moves onto the
+model). `TestTranscriptItems` (tests_markdown.cpp, with cmark) holds the model item by item to a restatement of the old
+`_BuildNext` walk over an inline fixture, a Diff tab fixture and all 55 turns goldens.
 
 ## What to change (proposals; P1, P3, P4 and P5 picked, none implemented yet)
 

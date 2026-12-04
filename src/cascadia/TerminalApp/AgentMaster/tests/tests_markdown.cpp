@@ -13,7 +13,10 @@
 // LINKS (MdFindSessionChain / MdFindSessionRefs / MdSessionHeadingNumber — which list is the chain, which
 // heading is each session's, which "session N" mentions the overlay links: never inside a word, a code span
 // or a quoted title, never past 4096, only where the session has a heading) over an inline fixture, the
-// edge cases and four chain goldens.
+// edge cases and four chain goldens. Plus the overlay's ITEMS (TestTranscriptItems, AgentMaster/TranscriptItems.h:
+// what a virtualized view builds and releases): the model held, item by item, to a restatement of the old
+// sequential build's walk over an inline fixture, a Diff tab fixture and all 55 goldens; the shared block helpers;
+// the estimates.
 //
 // cmark is the one dependency the rest of the harness doesn't have: run-m5-tests.bat compiles this test
 // for real only when it finds cmark in the vcpkg tree a full msbuild installs (obj\x64\vcpkg — it defines
@@ -24,6 +27,7 @@
 #ifdef AM_HAVE_CMARK
 
 #include "../MarkdownBlocks.h"
+#include "../TranscriptItems.h" // the overlay's items: the old build's walk made once, the shapes, the estimates (TestTranscriptItems)
 
 #include <fstream>
 #include <iterator> // std::size / istreambuf_iterator
@@ -660,6 +664,596 @@ void TestMarkdownBlocks()
         CHECK(headings == 5, "md: the golden's five ### Turn headings");
         CHECK(labels >= 10, "md: the golden's speaker labels are recognized");
         CHECK(bashCode, "md: the golden's bash block (inside a list item) is a Code block");
+    }
+#endif
+}
+
+#ifdef AM_HAVE_CMARK
+namespace
+{
+    // One element as the OLD sequential build made it (AgentTranscriptOverlay::_BuildNext before the views were
+    // virtualized): its kind, its block and the facts the build carried to it.
+    struct OldBuildStep
+    {
+        TranscriptItemKind kind = TranscriptItemKind::Block;
+        size_t block = 0;
+        TranscriptSpeaker speaker = TranscriptSpeaker::None;
+        int fold = -1;
+        bool firstInFold = false;
+        int turn = 0;
+        size_t session = 0;
+        bool chainRow = false;
+    };
+
+    // The model's ORACLE: _BuildNext's walk restated in its own shape - a `built` index, the area walk with its belt, an
+    // open fold's panel until its area ends, an empty area's note skipping its blocks, the Diff tab's three special forms
+    // ahead of everything else outside a fold, and _BuildBlockContent's speaker bar (a heading resets it, a non-HTML label
+    // with a known glyph sets it, recorded after the block's own change). BuildTranscriptItems must make exactly these
+    // steps, item by item.
+    //   blocks / areas / chain - a parsed level, its tool areas, its chain; diff - the Diff tab.
+    //   returns - the steps in build order.
+    std::vector<OldBuildStep> OldSequentialBuild(const std::vector<MdBlock>& blocks, const std::vector<MdToolArea>& areas, const MdSessionChain& chain, bool diff)
+    {
+        std::vector<OldBuildStep> steps;
+        TranscriptSpeaker speakerBar = TranscriptSpeaker::None;
+        size_t built = 0;
+        size_t nextArea = 0;
+        bool areaPanel = false;
+        size_t areaEnd = 0;
+        int foldsBuilt = 0;
+        while (built < blocks.size())
+        {
+            const size_t index = built;
+            if (areaPanel && index >= areaEnd)
+            {
+                areaPanel = false;
+                areaEnd = 0;
+            }
+            while (nextArea < areas.size() && areas[nextArea].first < index)
+            {
+                ++nextArea;
+            }
+            bool firstInFold = false;
+            if (!areaPanel && nextArea < areas.size() && areas[nextArea].first == index)
+            {
+                const auto& area = areas[nextArea];
+                ++nextArea;
+                if (area.empty)
+                {
+                    OldBuildStep note;
+                    note.kind = TranscriptItemKind::EmptyNote;
+                    note.block = index;
+                    note.speaker = speakerBar;
+                    steps.push_back(note);
+                    built = (std::max)(area.end, index + 1);
+                    continue;
+                }
+                if (MdToolAreaFoldable(area))
+                {
+                    OldBuildStep row;
+                    row.kind = TranscriptItemKind::FoldRow;
+                    row.block = index;
+                    row.speaker = speakerBar;
+                    row.fold = foldsBuilt;
+                    steps.push_back(row);
+                    areaPanel = true;
+                    areaEnd = area.end;
+                    firstInFold = true;
+                    ++foldsBuilt;
+                }
+            }
+            const auto& block = blocks[index];
+            if (diff && !areaPanel)
+            {
+                OldBuildStep special;
+                special.block = index;
+                if (block.kind == MdBlockKind::Code && block.containers.empty() && block.info == L"diff")
+                {
+                    special.kind = TranscriptItemKind::DiffCard;
+                }
+                else if (IsTranscriptDiffBashRow(block))
+                {
+                    special.kind = TranscriptItemKind::DiffBashRow;
+                }
+                else if (const int turn = TranscriptTurnHeadingNumber(block); turn > 0)
+                {
+                    special.kind = TranscriptItemKind::DiffHeading;
+                    special.turn = turn;
+                    speakerBar = TranscriptSpeaker::None;
+                }
+                if (special.kind != TranscriptItemKind::Block)
+                {
+                    special.speaker = speakerBar;
+                    steps.push_back(special);
+                    ++built;
+                    continue;
+                }
+            }
+            if (block.kind == MdBlockKind::Heading)
+            {
+                speakerBar = TranscriptSpeaker::None;
+            }
+            else if (block.kind == MdBlockKind::Paragraph && !block.rawHtml && MdIsLabelParagraph(block))
+            {
+                switch (TranscriptLabelGlyph(block))
+                {
+                case L'\x276F':
+                    speakerBar = TranscriptSpeaker::User;
+                    break;
+                case L'\x25CF':
+                    speakerBar = TranscriptSpeaker::Claude;
+                    break;
+                case L'\x2709':
+                    speakerBar = TranscriptSpeaker::Peer;
+                    break;
+                default:
+                    break;
+                }
+            }
+            OldBuildStep step;
+            step.block = index;
+            step.speaker = speakerBar;
+            step.fold = areaPanel ? foldsBuilt - 1 : -1;
+            step.firstInFold = firstInFold;
+            step.turn = TranscriptTurnHeadingNumber(block);
+            step.chainRow = chain.end > chain.first && index >= chain.first && index < chain.end;
+            if (const size_t session = MdSessionHeadingNumber(block); session > 0 && session < chain.headings.size() && chain.headings[session] == index)
+            {
+                step.session = session;
+            }
+            steps.push_back(step);
+            ++built;
+        }
+        return steps;
+    }
+
+    // How many of a model's items differ from the oracle's steps (kind, block, speaker, fold, first-in-fold, turn,
+    // session, chain row), plus every structural rule of the model: the folds' ranges, the turn and session lookups, the
+    // card lookup, the gaps, the indents and the shapes. Prints the first difference.
+    //   name - the document's name (for the print); blocks / areas / chain / diff - as for OldSequentialBuild;
+    //   model - BuildTranscriptItems' answer (closingNote false).
+    //   returns - the number of problems (0 = the model is the old build).
+    size_t CompareItemsWithOldBuild(const wchar_t* name,
+                                    const std::vector<MdBlock>& blocks,
+                                    const std::vector<MdToolArea>& areas,
+                                    const MdSessionChain& chain,
+                                    bool diff,
+                                    const TranscriptItemModel& model)
+    {
+        size_t problems = 0;
+        const auto report = [&problems, name](size_t item, const wchar_t* what) {
+            if (problems++ == 0)
+            {
+                std::wprintf(L"    %ls: item %zu: %ls\n", name, item, what);
+            }
+        };
+        const auto steps = OldSequentialBuild(blocks, areas, chain, diff);
+        if (steps.size() != model.items.size())
+        {
+            report(0, L"a different number of items than the old build made elements");
+        }
+        size_t lines = 0;
+        for (size_t i = 0; i < (std::min)(steps.size(), model.items.size()); ++i)
+        {
+            const auto& want = steps[i];
+            const auto& got = model.items[i];
+            if (got.kind != want.kind || got.block != want.block)
+            {
+                report(i, L"kind or block");
+            }
+            else if (got.speaker != want.speaker)
+            {
+                report(i, L"speaker");
+            }
+            else if (got.fold != want.fold || got.firstInFold != want.firstInFold)
+            {
+                report(i, L"fold");
+            }
+            else if (got.turn != want.turn || got.session != want.session || got.chainRow != want.chainRow)
+            {
+                report(i, L"turn / session / chain row");
+            }
+            // The gap and the indent the old build gave the element.
+            if (got.kind == TranscriptItemKind::Block)
+            {
+                const double gap = got.firstInFold ? kTranscriptFoldFirstGap : MdGapAbove(got.block > 0 ? &blocks[got.block - 1] : nullptr, blocks[got.block]);
+                double indent = 0.0;
+                for (const auto& container : blocks[got.block].containers)
+                {
+                    indent += container.kind == MdContainerKind::Quote ? 13.0 : TranscriptMarkerColumnWidth(container);
+                }
+                if (std::fabs(got.gap - gap) > 1e-4 || std::fabs(got.indent - indent) > 1e-4)
+                {
+                    report(i, L"gap or indent");
+                }
+            }
+            // Every text item has at least one hard line; a rule none.
+            const bool rule = got.kind == TranscriptItemKind::Block && blocks[got.block].kind == MdBlockKind::Rule;
+            if (got.lineBegin != lines || (rule ? got.lineCount != 0 : got.lineCount == 0))
+            {
+                report(i, L"shape");
+            }
+            lines += got.lineCount;
+        }
+        if (lines != model.lineLengths.size())
+        {
+            report(model.items.size(), L"the shapes do not cover lineLengths exactly");
+        }
+        // The folds: a FoldRow, then exactly its area's blocks as Block items of that fold.
+        for (size_t f = 0; f < model.folds.size(); ++f)
+        {
+            const auto& fold = model.folds[f];
+            const bool shape = fold.area < areas.size() && fold.row < model.items.size() && model.items[fold.row].kind == TranscriptItemKind::FoldRow &&
+                               fold.first == fold.row + 1 && fold.end >= fold.first && fold.end <= model.items.size() &&
+                               fold.end - fold.first == areas[fold.area].end - areas[fold.area].first;
+            if (!shape)
+            {
+                report(fold.row, L"a fold's range");
+                continue;
+            }
+            for (uint32_t i = fold.first; i < fold.end; ++i)
+            {
+                if (model.items[i].kind != TranscriptItemKind::Block || model.items[i].fold != static_cast<int32_t>(f) ||
+                    model.items[i].block != areas[fold.area].first + (i - fold.first))
+                {
+                    report(i, L"a fold's block");
+                }
+            }
+        }
+        // The lookups: every turn heading in order, every session heading, every card.
+        size_t turns = 0;
+        size_t cards = 0;
+        for (size_t i = 0; i < model.items.size(); ++i)
+        {
+            const auto& item = model.items[i];
+            if (item.turn > 0)
+            {
+                if (turns >= model.turns.size() || model.turns[turns].first != item.turn || model.turns[turns].second != i)
+                {
+                    report(i, L"the turn lookup");
+                }
+                ++turns;
+            }
+            if (item.session > 0 && (item.session >= model.sessions.size() || model.sessions[item.session] != i))
+            {
+                report(i, L"the session lookup");
+            }
+            if (item.kind == TranscriptItemKind::DiffCard)
+            {
+                if (cards >= model.cards.size() || model.cards[cards].first != item.block || model.cards[cards].second != i)
+                {
+                    report(i, L"the card lookup");
+                }
+                ++cards;
+            }
+        }
+        if (turns != model.turns.size() || cards != model.cards.size())
+        {
+            report(model.items.size(), L"a lookup lists an item that is no heading / card");
+        }
+        return problems;
+    }
+
+    // A turns-view document in the Default level's shape with every kind of item: a chain list, two session headings, three
+    // turns, labels of all three speakers, a foldable tool list, an empty "(no tool calls)" area, a quoted reply, a table,
+    // a code block, a rule and raw HTML.
+    constexpr const wchar_t* kItemsFixture =
+        L"**Session chain**, oldest first (the last one is this session):\n"
+        L"- session 1 \x00B7 `26c59294` \x2014 started Oct 01 21:25\n"
+        L"- session 2 \x00B7 `f48cd627` \x2014 forked from session 1 on Oct 04 08:09 \x00B7 this session\n"
+        L"\n"
+        L"## Session 1 of 2 \x00B7 `26c59294` \x00B7 started Oct 01 21:25\n"
+        L"\n"
+        L"### Turn 1 \x00B7 Oct 01 21:25\n"
+        L"\n"
+        L"**\x276F User**\n"
+        L"\n"
+        L"> Fix the greeting\n"
+        L"\n"
+        L"**\x25CF Claude**\n"
+        L"\n"
+        L"- **Bash** \x2014 List files \x00B7 ok\n"
+        L"- \U0001F4AC looking around\n"
+        L"- **Write** `x.py` \x00B7 created\n"
+        L"\n"
+        L"> Greeting fixed.\n"
+        L"> Second line of the reply.\n"
+        L"\n"
+        L"### Turn 2 \x00B7 Oct 01 21:30\n"
+        L"\n"
+        L"**\x276F User**\n"
+        L"\n"
+        L"> thanks\n"
+        L"\n"
+        L"**\x25CF Claude**\n"
+        L"\n"
+        L"- (no tool calls)\n"
+        L"\n"
+        L"> You're welcome.\n"
+        L"\n"
+        L"## Session 2 of 2 \x00B7 `f48cd627` \x00B7 forked from session 1 on Oct 04 08:09 \x00B7 this session\n"
+        L"\n"
+        L"### Turn 3 \x00B7 Oct 04 08:10\n"
+        L"\n"
+        L"**\x2709 finder-a**\n"
+        L"\n"
+        L"> a message from a teammate\n"
+        L"\n"
+        L"| a | b |\n"
+        L"|---|---|\n"
+        L"| 1 | a longer cell |\n"
+        L"\n"
+        L"```python\n"
+        L"print('hi')\n"
+        L"print('bye')\n"
+        L"```\n"
+        L"\n"
+        L"---\n"
+        L"\n"
+        L"<details>raw html</details>\n";
+
+    // A Diff tab document: a turn heading with its counts, Bash rows, a card, a quoted diff that stays code, a reply.
+    constexpr const wchar_t* kDiffFixture =
+        L"### Turn 1 \x00B7 Oct 01 21:25 \x00B7 1 file \x00B7 +2 -1\n"
+        L"\n"
+        L"**\x276F User**\n"
+        L"\n"
+        L"> Fix the greeting\n"
+        L"\n"
+        L"- `$` Run the tests \x00D7" L"2\n"
+        L"- `$` List files\n"
+        L"\n"
+        L"```diff app.py \x00B7 2 edits\n"
+        L"--- C:/w/app.py\n"
+        L"+++ C:/w/app.py\n"
+        L"@@ -3,2 +3,3 @@\n"
+        L" import sys\n"
+        L"-print('hi')\n"
+        L"+print('hello')\n"
+        L"+print('farewell')\n"
+        L"```\n"
+        L"\n"
+        L"**\x25CF Claude**\n"
+        L"\n"
+        L"> Greeting fixed.\n"
+        L">\n"
+        L"> ```diff\n"
+        L"> -quoted\n"
+        L"> +stays code\n"
+        L"> ```\n"
+        L"\n"
+        L"### Turn 2 \x00B7 Oct 01 21:30\n"
+        L"\n"
+        L"**\x276F User**\n"
+        L"\n"
+        L"> thanks\n";
+
+    // The parse options the overlay uses (_RenderLevel): GitHub tables on.
+    MdParseOptions OverlayParseOptions()
+    {
+        MdParseOptions options;
+        options.tables = true;
+        return options;
+    }
+
+    // The first item of `model` with `kind` whose block's text contains `words` (kNoTranscriptItem when none).
+    //   model / blocks - the view; kind - the kind wanted; words - a piece of the block's text.
+    uint32_t FindItem(const TranscriptItemModel& model, const std::vector<MdBlock>& blocks, TranscriptItemKind kind, std::wstring_view words)
+    {
+        for (size_t i = 0; i < model.items.size(); ++i)
+        {
+            const auto& item = model.items[i];
+            if (item.kind != kind || item.block >= blocks.size())
+            {
+                continue;
+            }
+            const auto& block = blocks[item.block];
+            const std::wstring text = block.kind == MdBlockKind::Code ? block.code : BlockText(block);
+            if (text.find(words) != std::wstring::npos)
+            {
+                return static_cast<uint32_t>(i);
+            }
+        }
+        return kNoTranscriptItem;
+    }
+}
+#endif // AM_HAVE_CMARK
+
+// TranscriptItems.h (TRANSCRIPT_PERF.md "The design of the picks", P1, milestone 2): the transcript overlay's ITEMS - what a
+// virtualized view builds and releases, each with the facts the old sequential build carried to it - and the estimate of
+// an item's height before it is built.
+void TestTranscriptItems()
+{
+    std::wprintf(L"\n[TranscriptItems] the transcript overlay's items: the old build's walk made once, the shapes, the estimates\n");
+#ifndef AM_HAVE_CMARK
+    std::wprintf(L"  [info] skipped: cmark not found under obj\\x64\\vcpkg (run one full msbuild of the solution, then re-run)\n");
+#else
+    // ---- the block helpers the build and the model share ----
+    {
+        const auto parse = [](const wchar_t* markdown) { return ParseMarkdownBlocks(markdown, OverlayParseOptions()).blocks; };
+        const auto first = [&parse](const wchar_t* markdown) {
+            auto blocks = parse(markdown);
+            return blocks.empty() ? MdBlock{} : blocks.front();
+        };
+        CHECK(TranscriptLabelGlyph(first(L"**\x276F User**")) == L'\x276F' && TranscriptLabelGlyph(first(L"**\x25CF Claude**")) == L'\x25CF' &&
+                  TranscriptLabelGlyph(first(L"**\x2709 finder-a**")) == L'\x2709',
+              "items helpers: the three speaker glyphs are read off a label's first visible character");
+        CHECK(TranscriptLabelGlyph(first(L"**Note**")) == 0 && TranscriptLabelGlyph(MdBlock{}) == 0, "items helpers: any other first character, or none, is 0");
+        CHECK(TranscriptTurnHeadingNumber(first(L"### Turn 12 \x00B7 Oct 01")) == 12, "items helpers: a top-level '### Turn 12' heading is turn 12");
+        CHECK(TranscriptTurnHeadingNumber(first(L"## Turn 12")) == 0 && TranscriptTurnHeadingNumber(first(L"> ### Turn 12")) == 0 &&
+                  TranscriptTurnHeadingNumber(first(L"### Work before the first prompt")) == 0 && TranscriptTurnHeadingNumber(first(L"### Turn x")) == 0,
+              "items helpers: another level, a quoted heading, the work before the first prompt and a non-number are no turn");
+        CHECK(TranscriptTurnHeadingNumber(first(L"### Turn 99999999999")) == 0, "items helpers: an absurd number is no turn heading");
+        CHECK(IsTranscriptDiffBashRow(first(L"- `$` Run the tests")) && !IsTranscriptDiffBashRow(first(L"- `ls` Run")) &&
+                  !IsTranscriptDiffBashRow(first(L"> - `$` quoted")) && !IsTranscriptDiffBashRow(first(L"`$` not an item")),
+              "items helpers: a Bash row is a top-level item opening with the code span '$'");
+        CHECK(IsTranscriptDiffCardBlock(first(L"```diff a.py\n-a\n+b\n```")) && !IsTranscriptDiffCardBlock(first(L"```python\nx\n```")) &&
+                  !IsTranscriptDiffCardBlock(first(L"> ```diff\n> -a\n> ```")),
+              "items helpers: a card is a top-level diff code block - a quoted one stays code");
+        CHECK(TranscriptHeadingFontSize(1) == 22.0 && TranscriptHeadingFontSize(3) == 16.5 && TranscriptHeadingFontSize(6) == 14.5,
+              "items helpers: the heading sizes");
+        MdContainer bullet;
+        bullet.kind = MdContainerKind::Item;
+        MdContainer ordered = bullet;
+        ordered.ordered = true;
+        ordered.markerChars = 3;
+        CHECK(TranscriptMarkerColumnWidth(bullet) == 16.0 && TranscriptMarkerColumnWidth(ordered) == 8.0 + 22.5, "items helpers: a marker column's width");
+    }
+
+    // ---- the fixture: every kind of item, item by item against the old build ----
+    {
+        const auto blocks = ParseMarkdownBlocks(kItemsFixture, OverlayParseOptions()).blocks;
+        const auto areas = MdFindToolAreas(blocks);
+        const auto chain = MdFindSessionChain(blocks);
+        const auto model = BuildTranscriptItems(blocks, areas, chain, false, false);
+        CHECK(CompareItemsWithOldBuild(L"fixture", blocks, areas, chain, false, model) == 0, "items: the fixture's items are the old build's elements, fact for fact");
+        CHECK(model.folds.size() == 1 && areas.size() == 2, "items: one foldable tool list, one empty area");
+        const uint32_t row = FindItem(model, blocks, TranscriptItemKind::FoldRow, L"List files");
+        CHECK(row != kNoTranscriptItem && model.items[row].fold == 0 && model.folds[0].row == row && model.folds[0].end - model.folds[0].first == 3,
+              "items: the tool list is a fold row followed by its three items' blocks");
+        CHECK(row != kNoTranscriptItem && model.items[row + 1].firstInFold && model.items[row + 1].gap == static_cast<float>(kTranscriptFoldFirstGap) &&
+                  !model.items[row + 2].firstInFold,
+              "items: the fold's first block starts its panel with the panel's 3 DIPs, the next ones with their own gaps");
+        CHECK(FindItem(model, blocks, TranscriptItemKind::EmptyNote, L"no tool calls") != kNoTranscriptItem &&
+                  FindItem(model, blocks, TranscriptItemKind::Block, L"no tool calls") == kNoTranscriptItem,
+              "items: '(no tool calls)' is one note - its block is no item of its own");
+        const auto speakerOf = [&](std::wstring_view words) {
+            const uint32_t i = FindItem(model, blocks, TranscriptItemKind::Block, words);
+            return i == kNoTranscriptItem ? TranscriptSpeaker::None : model.items[i].speaker;
+        };
+        CHECK(speakerOf(L"Fix the greeting") == TranscriptSpeaker::User && speakerOf(L"Greeting fixed.") == TranscriptSpeaker::Claude &&
+                  speakerOf(L"You're welcome.") == TranscriptSpeaker::Claude && speakerOf(L"a message from a teammate") == TranscriptSpeaker::Peer,
+              "items: each quote wears its speaker's bar - the user's message, Claude's replies, the teammate's message");
+        CHECK(speakerOf(L"\x276F User") == TranscriptSpeaker::User && speakerOf(L"Turn 2") == TranscriptSpeaker::None,
+              "items: a label carries its own speaker; a heading resets it");
+        CHECK(model.turns.size() == 3 && model.turns[0].first == 1 && model.turns[2].first == 3, "items: the three turn headings, in order");
+        CHECK(model.sessions.size() == 3 && model.sessions[1] != kNoTranscriptItem && model.sessions[2] != kNoTranscriptItem &&
+                  model.items[model.sessions[2]].session == 2,
+              "items: each session's heading is found by its number");
+        const uint32_t chainRow = FindItem(model, blocks, TranscriptItemKind::Block, L"forked from session 1 on");
+        CHECK(chainRow != kNoTranscriptItem && model.items[chainRow].chainRow && !model.items[model.sessions[1]].chainRow,
+              "items: the chain list's rows are marked; the headings are not");
+        const uint32_t reply = FindItem(model, blocks, TranscriptItemKind::Block, L"Greeting fixed.");
+        CHECK(reply != kNoTranscriptItem && model.items[reply].lineCount == 2 && model.lineLengths[model.items[reply].lineBegin] == 15 &&
+                  model.items[reply].indent == 13.0f,
+              "items: a two-line quoted reply's shape - two hard lines, the first 15 characters - under one quote's indent");
+        const auto closed = BuildTranscriptItems(blocks, areas, chain, false, true);
+        CHECK(closed.items.size() == model.items.size() + 1 && closed.items.back().kind == TranscriptItemKind::Closing &&
+                  closed.items.back().block == blocks.size(),
+              "items: a cut or failed view ends with its closing note");
+        const auto plain = BuildTranscriptItems(blocks, {}, chain, false, false);
+        CHECK(plain.folds.empty() && plain.items.size() == blocks.size(), "items: without areas (Minimal, Compact) every block is one item");
+    }
+
+    // ---- the Diff tab: its three special forms ----
+    {
+        const auto blocks = ParseMarkdownBlocks(kDiffFixture, OverlayParseOptions()).blocks;
+        const MdSessionChain chain = MdFindSessionChain(blocks);
+        const auto model = BuildTranscriptItems(blocks, {}, chain, true, false);
+        CHECK(CompareItemsWithOldBuild(L"diff fixture", blocks, {}, chain, true, model) == 0, "items diff: the Diff fixture's items are the old build's elements");
+        const uint32_t heading = FindItem(model, blocks, TranscriptItemKind::DiffHeading, L"Turn 1");
+        CHECK(heading != kNoTranscriptItem && model.items[heading].turn == 1 && model.turns.size() == 2, "items diff: a turn heading with its counts is a Diff heading, turn 1");
+        CHECK(FindItem(model, blocks, TranscriptItemKind::DiffBashRow, L"Run the tests") != kNoTranscriptItem &&
+                  FindItem(model, blocks, TranscriptItemKind::DiffBashRow, L"List files") != kNoTranscriptItem,
+              "items diff: both Bash rows are chip rows");
+        const uint32_t card = FindItem(model, blocks, TranscriptItemKind::DiffCard, L"print('hello')");
+        CHECK(card != kNoTranscriptItem && model.cards.size() == 1 && model.cards[0].second == card && model.items[card].lineCount == 7,
+              "items diff: the diff block is a card, listed for the outline, its seven diff lines its shape");
+        CHECK(FindItem(model, blocks, TranscriptItemKind::Block, L"-quoted") != kNoTranscriptItem, "items diff: a diff QUOTED in a reply stays a code block");
+        const auto asText = BuildTranscriptItems(blocks, {}, chain, false, false);
+        CHECK(asText.cards.empty() && FindItem(asText, blocks, TranscriptItemKind::Block, L"print('hello')") != kNoTranscriptItem,
+              "items diff: the same document on a text level has no special forms");
+    }
+
+    // ---- every turns golden at every level: the model is the old build ----
+    {
+        size_t documents = 0;
+        size_t items = 0;
+        size_t folds = 0;
+        size_t different = 0;
+        std::error_code error;
+        for (const auto& entry : fs::directory_iterator(MarkdownHarnessDir() / L"turns" / L"expected", error))
+        {
+            const auto leaf = entry.path().filename().wstring();
+            if (entry.path().extension() != L".md")
+            {
+                continue;
+            }
+            const auto blocks = ParseMarkdownBlocks(ReadUtf8File(entry.path()), OverlayParseOptions()).blocks;
+            // Areas only where the overlay finds them: the levels whose full call lines show (Default, Full, Max).
+            const bool folding = leaf.find(L"-default.") != std::wstring::npos || leaf.find(L"-full.") != std::wstring::npos ||
+                                 leaf.find(L"-max.") != std::wstring::npos;
+            const auto areas = folding ? MdFindToolAreas(blocks) : std::vector<MdToolArea>{};
+            const auto chain = MdFindSessionChain(blocks);
+            const auto model = BuildTranscriptItems(blocks, areas, chain, false, false);
+            different += CompareItemsWithOldBuild(leaf.c_str(), blocks, areas, chain, false, model) > 0 ? 1 : 0;
+            ++documents;
+            items += model.items.size();
+            folds += model.folds.size();
+        }
+        CHECK(documents == 55, "items goldens: all 55 turns goldens were read");
+        CHECK(different == 0, "items goldens: in every golden the model's items are the old build's elements, fact for fact");
+        CHECK(items > 1000 && folds > 20, "items goldens: a thousand items and the goldens' folds were compared");
+    }
+
+    // ---- the estimates ----
+    {
+        const auto blocks = ParseMarkdownBlocks(kItemsFixture, OverlayParseOptions()).blocks;
+        const auto areas = MdFindToolAreas(blocks);
+        const auto chain = MdFindSessionChain(blocks);
+        const auto model = BuildTranscriptItems(blocks, areas, chain, false, true);
+        TranscriptItemMetrics wide;
+        wide.width = 900.0;
+        bool positive = true;
+        for (size_t i = 0; i < model.items.size(); ++i)
+        {
+            positive = positive && EstimateTranscriptItemHeight(model, i, blocks, wide, true) > 0.0;
+        }
+        CHECK(positive, "estimates: every item of every kind has a height");
+        CHECK(EstimateTranscriptItemHeight(model, model.items.size(), blocks, wide, true) == 0.0, "estimates: an item past the end has none");
+
+        const uint32_t code = FindItem(model, blocks, TranscriptItemKind::Block, L"print('bye')");
+        CHECK(code != kNoTranscriptItem &&
+                  std::fabs(EstimateTranscriptItemHeight(model, code, blocks, wide, true) - (model.items[code].gap + 16.0 + 2.0 * 12.5 * 1.3)) < 1e-9,
+              "estimates: a two-line code block is its gap, its padding and two mono lines");
+
+        // One long paragraph: narrower is taller, no wrap is one line.
+        const auto longBlocks = ParseMarkdownBlocks(std::wstring(2000, L'x') + L" end", OverlayParseOptions()).blocks;
+        const auto longModel = BuildTranscriptItems(longBlocks, {}, MdSessionChain{}, false, false);
+        TranscriptItemMetrics narrow = wide;
+        narrow.width = 400.0;
+        TranscriptItemMetrics noWrap = wide;
+        noWrap.wrap = false;
+        const double atWide = EstimateTranscriptItemHeight(longModel, 0, longBlocks, wide, true);
+        const double atNarrow = EstimateTranscriptItemHeight(longModel, 0, longBlocks, narrow, true);
+        const double unwrapped = EstimateTranscriptItemHeight(longModel, 0, longBlocks, noWrap, true);
+        CHECK(atNarrow > atWide && atWide > unwrapped && std::fabs(unwrapped - 14.0 * 1.33) < 1e-9,
+              "estimates: a 2004-character paragraph is taller in a narrower column, one line without wrap");
+
+        // A heading of the same words is taller at a bigger level.
+        const auto h1 = ParseMarkdownBlocks(L"# The same words", OverlayParseOptions()).blocks;
+        const auto h3 = ParseMarkdownBlocks(L"### The same words", OverlayParseOptions()).blocks;
+        CHECK(EstimateTranscriptItemHeight(BuildTranscriptItems(h1, {}, MdSessionChain{}, false, false), 0, h1, wide, true) >
+                  EstimateTranscriptItemHeight(BuildTranscriptItems(h3, {}, MdSessionChain{}, false, false), 0, h3, wide, true),
+              "estimates: an h1 is taller than an h3 of the same words");
+
+        // A card: open = its header, its rows and its expand rows; closed = its header alone.
+        const auto diffBlocks = ParseMarkdownBlocks(kDiffFixture, OverlayParseOptions()).blocks;
+        const auto diffModel = BuildTranscriptItems(diffBlocks, {}, MdFindSessionChain(diffBlocks), true, false);
+        const uint32_t card = FindItem(diffModel, diffBlocks, TranscriptItemKind::DiffCard, L"print('hello')");
+        if (card != kNoTranscriptItem)
+        {
+            const double gap = diffModel.items[card].gap;
+            const double open = EstimateTranscriptItemHeight(diffModel, card, diffBlocks, wide, true);
+            const double closedCard = EstimateTranscriptItemHeight(diffModel, card, diffBlocks, wide, false);
+            CHECK(std::fabs(closedCard - (gap + 32.0)) < 1e-9, "estimates: a closed card is its header bar");
+            CHECK(std::fabs(open - (gap + 32.0 + 5.0 * 19.0 + 2.0 * 24.0)) < 1e-9,
+                  "estimates: an open card adds its five drawn rows (the @@ row and four lines) and its two expand rows");
+        }
+        else
+        {
+            CHECK(false, "estimates: the Diff fixture has its card");
+        }
     }
 #endif
 }
