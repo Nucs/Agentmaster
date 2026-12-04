@@ -47,6 +47,7 @@
 #include "AgentMaster/Engine.h" // SharedEngine (AM_SESSION stamp; restoreMutex barrier)
 #include "AgentMaster/HooksBridge.h" // PipeName for the spawn spec
 #include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): launch-target snapshot (launchArgs) + compile + the key read
+#include "AgentMaster/LowRamPark.h" // JudgeLowRamPark & co. - which tab the low-RAM park may take (AGENT_MANAGER.md "The low-RAM park")
 #include "AgentMaster/FleetDb.h" // PersistFleetNow / FleetBulkScope — the fleet store's critical commits and the restore's one batch (SESSIONS_STORE.md §4.4)
 #include "AgentMaster/Persistence.h" // DeriveSessionTitle / LoadSessionsForStartup / LoadAppSettings / dir colors
 #include "AgentMaster/ProcessInspect.h" // ProcessAlive / ProcessStartUnixMs / ResolveSessionId
@@ -4031,6 +4032,112 @@ namespace winrt::TerminalApp::implementation
                                           L" (a never-initialized control on a not-started " + parkMode +
                                           L" connection wt=" + newWt + L", replacing wt=" + oldWt + L" \x2014 starts when the tab is entered or activated)\n");
         return true;
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2 - the owner's rule of 2026-12-04: park
+    // "when RAM runs low", and only a session "idle and uninteracted for 24h"). Declared in TerminalPage.h. The order of
+    // the checks keeps the common case free: the setting (off by default), then this window's 30-s throttle, then one
+    // GlobalMemoryStatusEx, then the process-wide pacing clock - only under real pressure does it look at a single tab.
+    // Each tab is judged from one LEAN registry copy (GetForCards: no queue, no texts); the one winner's queue is then read
+    // from a full Get, because the lean copy's empty queue means "not copied", never "nothing queued". The park itself is
+    // _DeactivateManagedTab, unchanged: it keeps the tab, draft, queue and runner mode, and refuses what it always refused.
+    void TerminalPage::_MaybeParkIdleTabForLowRam() noexcept
+    {
+        try
+        {
+            const uint32_t belowMb = ::Agentmaster::ClampLowRamParkBelowMb(_appSettings.lowRamParkBelowMb);
+            if (belowMb == 0 || !_sessionRegistry || _claudeTabs.empty())
+            {
+                return;
+            }
+            const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            if (now - _lowRamParkCheckedUnixMs < ::Agentmaster::kLowRamParkCheckMs && now >= _lowRamParkCheckedUnixMs)
+            {
+                return; // checked within the last 30 s (a clock that jumped BACK re-arms the check at once)
+            }
+            _lowRamParkCheckedUnixMs = now;
+            MEMORYSTATUSEX mem{};
+            mem.dwLength = sizeof(mem);
+            if (!::GlobalMemoryStatusEx(&mem))
+            {
+                return;
+            }
+            const uint64_t availMb = mem.ullAvailPhys / (1024ull * 1024ull);
+            if (!::Agentmaster::LowRamPressure(availMb, belowMb))
+            {
+                return;
+            }
+            auto& engine = ::Agentmaster::SharedEngine();
+            int64_t lastPark = engine.lowRamParkLastUnixMs.load(std::memory_order_acquire);
+            if (now - lastPark < ::Agentmaster::kLowRamParkGapMs && now >= lastPark)
+            {
+                return; // some window parked a tab within the last minute: let the RAM reading settle first
+            }
+
+            // The quietest tab of THIS window that may go. The window's own on-screen tab never does.
+            const uint32_t idleHours = ::Agentmaster::ClampLowRamParkIdleHours(_appSettings.lowRamParkIdleHours);
+            const auto shown = _managerPageVisible ? winrt::TerminalApp::Tab{ nullptr } : _GetFocusedTab();
+            winrt::TerminalApp::Tab best{ nullptr };
+            std::wstring bestId;
+            int64_t bestQuiet = 0;
+            size_t blockedByQueue = 0;
+            for (const auto& [id, weakTab] : _claudeTabs)
+            {
+                const auto tab = weakTab.get();
+                if (!tab)
+                {
+                    continue;
+                }
+                const auto rec = _sessionRegistry->GetForCards(id);
+                if (!rec)
+                {
+                    continue;
+                }
+                auto facts = ::Agentmaster::LowRamParkFactsOf(*rec, now);
+                facts.onScreen = shown && tab == shown;
+                if (::Agentmaster::JudgeLowRamPark(facts, now, idleHours) != ::Agentmaster::LowRamParkVerdict::Park)
+                {
+                    continue;
+                }
+                const int64_t quiet = ::Agentmaster::LowRamParkQuietSinceUnixMs(facts);
+                if (best && !::Agentmaster::LowRamParkGoesFirst(quiet, id, bestQuiet, bestId))
+                {
+                    continue; // a quieter tab is already the candidate: skip the full copy below
+                }
+                // The full record, for the queue only (a Pending prompt, or a Sent one not yet echoed, keeps the tab).
+                const auto full = _sessionRegistry->Get(id);
+                if (!full || ::Agentmaster::LowRamParkQueueHolds(*full))
+                {
+                    ++blockedByQueue;
+                    continue;
+                }
+                best = tab;
+                bestId = id;
+                bestQuiet = quiet;
+            }
+            if (!best)
+            {
+                return; // nothing here may go (other windows judge their own tabs)
+            }
+            // Claim the process-wide slot: only the window whose compare-exchange moves the clock parks now.
+            if (!engine.lowRamParkLastUnixMs.compare_exchange_strong(lastPark, now, std::memory_order_acq_rel))
+            {
+                return;
+            }
+            const int64_t quietHours = (now - bestQuiet) / 3'600'000;
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[low-ram park] " + ::Agentmaster::ShortId(bestId) + L" free RAM " + std::to_wstring(availMb) +
+                                              L" MB < " + std::to_wstring(belowMb) + L" MB; quiet " + std::to_wstring(quietHours) +
+                                              L" h (>= " + std::to_wstring(idleHours) + L" h); " + std::to_wstring(blockedByQueue) +
+                                              L" kept for a queued prompt - deactivating\n");
+            ::Agentmaster::LogNav(L"low-ram park begin id=" + ::Agentmaster::ShortId(bestId));
+            const bool parked = _DeactivateManagedTab(best);
+            ::Agentmaster::LogNav(L"low-ram park end id=" + ::Agentmaster::ShortId(bestId) + (parked ? L" parked" : L" skipped"));
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"TerminalPage::_MaybeParkIdleTabForLowRam");
+        }
     }
 
     // Agentmaster (deactivate): the tab context menu's "Deactivate ▸" dispatcher. scope (Tab.h's

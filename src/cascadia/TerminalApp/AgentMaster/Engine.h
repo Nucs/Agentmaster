@@ -477,6 +477,10 @@ namespace Agentmaster
         std::mutex agentToolMutex; // guards agentToolSinks + nextAgentToolToken; never held while a sink runs
         std::vector<WindowAgentToolSink> agentToolSinks; // registration order == the windows' creation order
         uint64_t nextAgentToolToken{ 1 }; // monotonic, never reused, so a stale token can never detach a younger sink
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park"): when ANY window last parked a tab for low RAM (unix ms; 0 =
+        // never). Every window checks the RAM on its own UI thread; a window parks only after a compare-exchange from the
+        // value it read moves this to "now", so two windows cannot both park within kLowRamParkGapMs (LowRamPark.h).
+        std::atomic<int64_t> lowRamParkLastUnixMs{ 0 };
     };
 
     // The one process-wide engine. The FIRST call constructs it (creates the registry, wires

@@ -32,6 +32,24 @@ had any input wait ≥ 100 ms, each ~130–140 ms); GPU memory (Agentmaster unde
 the voice worker (on demand: each Telegram voice note loads its 5.3 GB for 10 idle minutes, as designed); the
 `backups/` folder (187 MB, 12 snapshots kept).
 
+## Progress
+
+Worked through one item at a time from 2026-12-04, each by the owner's pick among a recommended way and its
+alternatives.
+
+- **1, the token leak — worked around 2026-12-04.** `ForegroundLockTimeout` = 0 in `HKCU\Control Panel\Desktop` and
+  live (`SPI_SETFOREGROUNDLOCKTIMEOUT`, sent from a foreground window: from the background it fails with error 87).
+  Measured again: an MSYS fork + exec leaks −0.03 tokens per run (was +4.0), a statusline render +1.3 (was +14.2).
+  The 5.9 GB already leaked stays until a real Restart; KB5132057 is still the fix, after which the setting can go
+  back to its default (2147483647, focus-stealing protection on).
+- **2, idle sessions — implemented 2026-12-04, NOT BUILT:** the low-RAM park (AGENT_MANAGER.md *The low-RAM park*):
+  while free RAM is under `lowRamParkBelowMb` (off by default), the tab quiet the longest — at least
+  `lowRamParkIdleHours`, 24 by default, since it went idle or since the owner's last visit or prompt — is parked, one
+  per minute across all windows. Its build needs a purge (`SessionModels.h`, `Engine.h`, `TerminalPage.h`).
+- **3, the statusline — in progress:** a native port of `statusline.sh` in Rust (`~/.claude/src`), byte-identical
+  output proven against the script.
+- **4–8:** not started.
+
 ## 1. The kernel token leak (Windows; fed by Git Bash)
 
 - **What leaks:** kernel `Token` objects with no handle (2,149,421 objects vs ~2,400 token handles at 22:30),

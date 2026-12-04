@@ -1703,6 +1703,19 @@ namespace winrt::TerminalApp::implementation
         _setReapOrphans.Header(winrt::box_value(L"Shut down sessions whose terminal host has died"));
         AgentSetTip(_setReapOrphans, L"A session Agentmaster launched runs inside a hidden console host (OpenConsole.exe). If that host is killed outright \x2014 a force-kill of the app that also killed its console hosts, a crashed host \x2014 the session's pwsh + claude.exe never get the close signal a normal exit sends them, and they keep running with a DEAD console: no terminal can ever reach them again, they hold memory and their MCP servers, and their hooks can feed a newer instance phantom events for a conversation it has since resumed itself.\n\nWhen on (the default), the Fleet Observer ends such a session \x2014 only a process Agentmaster itself launched (its AM_SESSION stamp) whose console host is provably gone, after a 5-second grace \x2014 exactly what the missed close signal would have done. A hand-typed claude, a real Windows Terminal tab or any other program is never touched; a normal window close or app quit never trips this (the host exits AFTER its clients did).\n\nOff: such a session is still recognized as an orphan (it is not shown as an external) but is left running for you to end by hand. Logged as [orphan] / [orphan-reap] in hooks.log.");
         panel.Children().Append(_setReapOrphans);
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): park long-quiet sessions only while
+        // the PC is short of RAM. Two boxes, read on Save through the engine's clamps (LowRamPark.h decides which tab).
+        panel.Children().Append(SettingsSeparator(L"MEMORY"));
+        _setLowRamParkBelowMb = TextBox{};
+        _setLowRamParkBelowMb.Header(winrt::box_value(L"Park long-quiet sessions when free RAM is below (MB)"));
+        _setLowRamParkBelowMb.PlaceholderText(L"0 = never (e.g. 4096)");
+        AgentSetTip(_setLowRamParkBelowMb, L"When the PC's free RAM falls below this many MB, Agentmaster parks the session tab that has been quiet the longest \x2014 one tab a minute, across all windows, until the free RAM is back above the line. Parking is what Deactivate does: claude.exe and its MCP servers end (about 1 GB back per session), and the tab keeps its place, title, unsent draft, queue and runner mode; entering the tab resumes the conversation in a few seconds.\n\nOnly a session at rest (Idle or Waiting-for-you) whose claude reports itself idle, with nothing queued or being sent, that you are not looking at, that is not pinned in Telegram, and that has been quiet for the hours below \x2014 since it became idle, or since you last visited it or sent it a prompt, whichever is later.\n\nBlank or 0 = never (the default); otherwise 256\x2013" L"262144. Logged as [low-ram park] in hooks.log.");
+        panel.Children().Append(_setLowRamParkBelowMb);
+        _setLowRamParkIdleHours = TextBox{};
+        _setLowRamParkIdleHours.Header(winrt::box_value(L"\x2026only sessions quiet for at least (hours)"));
+        _setLowRamParkIdleHours.PlaceholderText(L"24 (1\x2013" L"720)");
+        AgentSetTip(_setLowRamParkIdleHours, L"How long a session must have been quiet before the low-RAM park may take it: no activity of its own and no visit or prompt from you for this many hours. Blank resets to 24; the range is 1\x2013" L"720 (30 days).");
+        panel.Children().Append(_setLowRamParkIdleHours);
         // Agentmaster (PERSISTENCE.md §18): what a start does with SEVERAL windows that were open at the last exit. The
         // same setting the startup question's "Remember my choice" writes (the app exe, before any window exists), so this
         // box is also where a remembered answer is seen and undone. Read only at the next start: nothing to apply live.
@@ -3528,6 +3541,17 @@ namespace winrt::TerminalApp::implementation
         {
             _setReapOrphans.IsOn(_appSettings.reapOrphanedSessions);
         }
+        if (_setLowRamParkBelowMb)
+        {
+            // AGENT_MANAGER.md "The low-RAM park": shown clamped, as the window's check reads it; 0 (off) shows blank so the
+            // placeholder explains it.
+            const uint32_t below = ::Agentmaster::ClampLowRamParkBelowMb(_appSettings.lowRamParkBelowMb);
+            _setLowRamParkBelowMb.Text(below == 0 ? winrt::hstring{} : winrt::hstring{ std::to_wstring(below) });
+        }
+        if (_setLowRamParkIdleHours)
+        {
+            _setLowRamParkIdleHours.Text(winrt::hstring{ std::to_wstring(::Agentmaster::ClampLowRamParkIdleHours(_appSettings.lowRamParkIdleHours)) });
+        }
         if (_setReopenWindows)
         {
             // PERSISTENCE.md §18: the items are in ReopenWindowsAtStart's order (0 ask / 1 reopen / 2 one window). A value
@@ -4986,6 +5010,30 @@ namespace winrt::TerminalApp::implementation
         if (_setReapOrphans)
         {
             _appSettings.reapOrphanedSessions = _setReapOrphans.IsOn();
+        }
+        // AGENT_MANAGER.md "The low-RAM park": the digits of each box, at most seven of them so an absurd entry cannot
+        // overflow before its clamp sees it (blank / garbage reads 0: the line's "never", the quiet time's 24 hours).
+        // Held in a local first: a range-for over a view of the temporary Text() would read a destroyed string.
+        const auto lowRamDigits = [](const winrt::hstring& text) -> uint32_t {
+            uint32_t v = 0;
+            for (const wchar_t c : std::wstring_view{ text })
+            {
+                if (c >= L'0' && c <= L'9' && v < 1000000)
+                {
+                    v = v * 10 + static_cast<uint32_t>(c - L'0');
+                }
+            }
+            return v;
+        };
+        if (_setLowRamParkBelowMb)
+        {
+            const winrt::hstring typed = _setLowRamParkBelowMb.Text();
+            _appSettings.lowRamParkBelowMb = ::Agentmaster::ClampLowRamParkBelowMb(lowRamDigits(typed));
+        }
+        if (_setLowRamParkIdleHours)
+        {
+            const winrt::hstring typed = _setLowRamParkIdleHours.Text();
+            _appSettings.lowRamParkIdleHours = ::Agentmaster::ClampLowRamParkIdleHours(lowRamDigits(typed));
         }
         if (_setReopenWindows)
         {

@@ -3290,6 +3290,13 @@ namespace winrt::TerminalApp::implementation
         // Returns a static string, or nullptr for a code no session-menu item of that verb raises. Never throws.
         static const wchar_t* _SessionMenuScopeWord(int32_t scope, bool close) noexcept;
         bool _DeactivateManagedTab(const winrt::TerminalApp::Tab& tab); // ONE tab -> dormant; false == skipped (not a managed session / adopted-external / already dormant / mid-delivery / no claude.exe / connection or pane build failed / the swap refused), each meaningful skip logged
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): while the PC's free RAM is under
+        // AppSettings::lowRamParkBelowMb, park (_DeactivateManagedTab) THIS window's tab whose session has been idle and
+        // untouched the longest - and at least lowRamParkIdleHours - one tab per kLowRamParkGapMs across every window
+        // (Engine::lowRamParkLastUnixMs). Called by the liveness sweep; its own throttle reads the RAM once per
+        // kLowRamParkCheckMs, so a sweep with plenty of RAM costs one clock read. UI thread. Never throws (contained and logged).
+        void _MaybeParkIdleTabForLowRam() noexcept;
+        int64_t _lowRamParkCheckedUnixMs{ 0 }; // when this window last read the free RAM (unix ms); the throttle above
         // Agentmaster (deactivate): resolve what parking `tab` would act on, WITHOUT acting or logging. On
         // true, `sessionId` / `info` / `pane` / `control` describe the session, its own leaf pane (the
         // connection whose WT_SESSION is the record's tabToken, else the tab's first terminal pane) and that

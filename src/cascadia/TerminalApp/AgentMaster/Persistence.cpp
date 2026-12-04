@@ -963,6 +963,9 @@ namespace Agentmaster
         o.Set(L"autoRestartOnConnectionLost", json::Value::MkBool(s.autoRestartOnConnectionLost)); // HOOKS.md "Connection lost mid-response — the automatic restart"
         o.Set(L"confirmBeforeKill", json::Value::MkBool(s.confirmBeforeKill));
         o.Set(L"reapOrphanedSessions", json::Value::MkBool(s.reapOrphanedSessions));
+        // AGENT_MANAGER.md "The low-RAM park": saved clamped, as every reader reads them (0 = off).
+        o.Set(L"lowRamParkBelowMb", json::Value::MkNum(ClampLowRamParkBelowMb(s.lowRamParkBelowMb)));
+        o.Set(L"lowRamParkIdleHours", json::Value::MkNum(ClampLowRamParkIdleHours(s.lowRamParkIdleHours)));
         o.Set(L"uiStallAutoRestart", json::Value::MkBool(s.uiStallAutoRestart));
         // PERSISTENCE.md §18: several windows at start (the cog's Behavior -> STARTUP; also written before the engine exists by
         // the startup question's "Remember my choice", ReopenWindowsPrompt.h) — the word, through the ONE shared spelling.
@@ -1223,6 +1226,9 @@ namespace Agentmaster
         s.autoRestartOnConnectionLost = v.BoolAt(L"autoRestartOnConnectionLost", true); // absent (every settings.json before the automatic restart existed) => ON, the default
         s.confirmBeforeKill = v.BoolAt(L"confirmBeforeKill", true);
         s.reapOrphanedSessions = v.BoolAt(L"reapOrphanedSessions", true);
+        // AGENT_MANAGER.md "The low-RAM park": absent (every settings.json before the feature) => off and 24 hours.
+        s.lowRamParkBelowMb = ClampLowRamParkBelowMb(v.U32At(L"lowRamParkBelowMb", 0));
+        s.lowRamParkIdleHours = ClampLowRamParkIdleHours(v.U32At(L"lowRamParkIdleHours", 24));
         s.uiStallAutoRestart = v.BoolAt(L"uiStallAutoRestart", true);
         // PERSISTENCE.md §18: absent (every settings.json before the setting) or an unknown word => Ask, the question as before.
         s.reopenWindowsAtStart = ReopenWindowsAtStartFromToken(v.StrAt(kReopenWindowsAtStartKey));

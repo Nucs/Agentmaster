@@ -10174,6 +10174,7 @@ namespace winrt::TerminalApp::implementation
 
         if (dead.empty())
         {
+            _MaybeParkIdleTabForLowRam(); // AGENT_MANAGER.md "The low-RAM park": the usual path (no dead tab) - see the sweep's end
             co_return;
         }
         for (const auto& id : dead)
@@ -10210,6 +10211,10 @@ namespace winrt::TerminalApp::implementation
         }
         // SESSIONS_STORE.md §4.4: the archives above are critical — committed now (the changed records only).
         ::Agentmaster::PersistFleetNow();
+        // AGENT_MANAGER.md "The low-RAM park": LAST, after every erase above, because a park swaps a tab's pane and
+        // re-stamps its record - never while this sweep walks _claudeTabs. Throttled inside (one RAM read per 30 s per
+        // window, nothing at all while the setting is off). noexcept.
+        _MaybeParkIdleTabForLowRam();
         co_return;
     }
 

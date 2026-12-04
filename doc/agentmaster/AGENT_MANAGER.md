@@ -424,6 +424,32 @@ tags, queue and runner mode, and the conversation resumes when the tab is entere
   `deactivate-waiting-answer`, per tab `[deactivate] <sid8> … parked dormant …`, and the `[retired-host]`
   lines.
 
+### The low-RAM park
+
+The owner's rule of 2026-12-04 (PRESSURE_POINTS.md item 2, their pick "Park when RAM runs low" with "and only if
+session is idle and uninteracted for 24h since becoming idle (or since last interacted +24h)"): while the PC's FREE
+RAM is under `lowRamParkBelowMb` (Behavior ▸ MEMORY; 0 = never, the default), Agentmaster parks the session tab that has
+been quiet the longest — exactly as Deactivate Tab parks it (`_DeactivateManagedTab`, unchanged) — one tab a minute
+across every window, until the RAM is back above the line. A session of ~1 GB (claude.exe) plus its MCP servers
+and shells comes back per park; the cost is a 3–5 s wake the next time the tab is entered. NOT BUILT (2026-12-04).
+
+- **Who may go** (`LowRamPark.h`, pure, `TestLowRamPark`): a live, started, own (not adopted) Claude session at rest
+  (Idle or Waiting-for-you), whose claude reports itself `idle` in its presence heartbeat (`busy`, `shell` — a
+  background shell, maybe a dev server the park would kill —, `waiting` and unknown keep it), not pinned in Telegram,
+  with no delivery in flight, no Pending or unechoed Sent prompt in its queue (read from a full `Get` of the one
+  candidate: the lean copy's empty queue means "not copied"), not the tab its window shows, and QUIET for
+  `lowRamParkIdleHours` (24 by default): the latest of its last activity (`lastActivityUnixMs`: when it became idle),
+  the owner's last visit (`readUnixMs`) and last prompt (`turns.lastPromptUnixMs`). No stamp at all, or one in the
+  future, keeps the tab. A tab is never forced off by a clock change.
+- **When:** each window's liveness sweep (~2.5 s) calls `_MaybeParkIdleTabForLowRam` at its end (after the sweep's own
+  erases, never while it walks `_claudeTabs`); the setting, then the window's 30-s throttle (`kLowRamParkCheckMs`), then
+  one `GlobalMemoryStatusEx` (`ullAvailPhys`) decide whether it looks at any tab. The quietest parkable tab of THAT window
+  is parked only when the window's compare-exchange moves `Engine::lowRamParkLastUnixMs` to now, so the whole process
+  parks at most one tab per `kLowRamParkGapMs` (60 s) and the RAM reading settles before the next.
+- **Waking** is Deactivate's: entering the tab resumes the conversation (draft re-typed, queue and runner mode kept).
+- **Logs:** `[low-ram park] <sid8> free RAM <N> MB < <line> MB; quiet <h> h (>= <hours> h); <k> kept for a queued
+  prompt - deactivating`, `[nav] low-ram park begin / end … parked|skipped`, then the park's own `[deactivate]` lines.
+
 ## The Prompt Queue
 
 - A tab beside the read-only **Summary** tab (the `[Summary | Prompt Queue]` toggle,

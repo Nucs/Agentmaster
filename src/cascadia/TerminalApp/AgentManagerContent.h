@@ -1742,6 +1742,10 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::TextBlock _setSessionDbStatus{ nullptr };
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setConfirmKill{ nullptr };
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setReapOrphans{ nullptr }; // OBSERVER.md §13a: shut down a session whose terminal host died (reapOrphanedSessions)
+        // AGENT_MANAGER.md "The low-RAM park": the Behavior tab's MEMORY boxes - the free-RAM line in MB (lowRamParkBelowMb,
+        // blank / 0 = never) and the quiet time in hours (lowRamParkIdleHours, blank -> 24). Read on Save through the clamps.
+        winrt::Windows::UI::Xaml::Controls::TextBox _setLowRamParkBelowMb{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBox _setLowRamParkIdleHours{ nullptr };
         // PERSISTENCE.md §18: Behavior tab -> STARTUP, "When several windows were open at the last exit" — Ask every time /
         // Reopen them all / Start with a single window (AppSettings::reopenWindowsAtStart; item index == the enum's value).
         // Read by the app exe at the next start; the question's "Remember my choice" writes the same setting.

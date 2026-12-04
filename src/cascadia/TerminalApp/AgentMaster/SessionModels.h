@@ -2962,6 +2962,17 @@ namespace Agentmaster
         // after a 5 s grace; a hand-typed / real-WT claude is never touched. OFF => such a session is still
         // recognized as an orphan (no External row) but left running. Cog: Behavior -> General.
         bool reapOrphanedSessions{ true };
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): when the PC's FREE RAM falls below
+        // this many MB, park (Deactivate) the session tab quiet the longest, one per minute across all windows, until the
+        // RAM is back above the line - but ONLY a tab whose session has been idle AND untouched for lowRamParkIdleHours
+        // (LowRamPark.h decides). A parked tab keeps its place, draft, queue and runner mode and resumes when entered, so
+        // the cost is a 3-5 s wake on the next visit. 0 = never (the default: a missing value changes nothing, per the
+        // settings rule); 256..262144 otherwise (ClampLowRamParkBelowMb). Cog: Behavior -> MEMORY. Read live at each check.
+        uint32_t lowRamParkBelowMb{ 0 };
+        // Agentmaster (the same feature): how long a session must have been quiet - since it became idle or since the owner
+        // last visited it or sent it a prompt, whichever is later - before the low-RAM park may take it, in HOURS.
+        // 1..720 (ClampLowRamParkIdleHours; 0 / absent -> 24, the owner's rule of 2026-12-04). Cog: Behavior -> MEMORY.
+        uint32_t lowRamParkIdleHours{ 24 };
         // Agentmaster (UI-stall self-heal — the 2026-08-22 CoreMessaging dispatch wedge; Engine.h's
         // escalation block): when the [ui-stall] watchdog proves the process-wide XAML dispatch is
         // unrecoverably jammed (every window's UI lane dead 3+ minutes, the Win32 pump provably
@@ -3871,6 +3882,37 @@ namespace Agentmaster
             return 5;
         }
         return v > 60 ? 60 : v;
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "The low-RAM park"): clamp AppSettings::lowRamParkBelowMb. 0 stays 0 (the park is off);
+    // 1..255 rises to 256, because a line that low is never crossed before Windows itself starts trimming every process;
+    // anything past 262144 (256 GB) is held there. The ONE rule the Persistence load and save, the cog and the window's
+    // check read, so a hand-edited value can never make them disagree.
+    // Parameters: v — the stored or typed MB. Returns: 0 (off) or 256..262144. Never throws.
+    inline uint32_t ClampLowRamParkBelowMb(uint32_t v) noexcept
+    {
+        if (v == 0)
+        {
+            return 0;
+        }
+        if (v < 256)
+        {
+            return 256;
+        }
+        return v > 262144 ? 262144 : v;
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "The low-RAM park"): clamp AppSettings::lowRamParkIdleHours into 1..720 hours (30 days).
+    // 0 — an absent key, a blank or non-numeric cog box — falls back to the owner's 24 hours: a quiet time of 0 would park a
+    // tab the moment its turn ended. Read by the same four places as the line above.
+    // Parameters: v — the stored or typed hours. Returns: 1..720. Never throws.
+    inline uint32_t ClampLowRamParkIdleHours(uint32_t v) noexcept
+    {
+        if (v < 1)
+        {
+            return 24;
+        }
+        return v > 720 ? 720 : v;
     }
 
     // Agentmaster (SESSIONS.md §9.6, SIDE_PANEL.md §2h): clamp AppSettings::sessionsAiParkMinutes into 1..1440 minutes (a day

@@ -142,6 +142,11 @@ Shift+Tab cycle inside the card.
 - `confirmBeforeKill` (true): the Close confirm ("Confirm before closing").
 - `reapOrphanedSessions` (true): the Fleet Observer ends a session of ours whose ConPTY host died without
   its graceful shutdown (OBSERVER.md §13a); off = recognized as an orphan, left running.
+- `lowRamParkBelowMb` (0 = never; 256–262144): while the PC's free RAM is under this many MB, park (Deactivate) the
+  session tab quiet the longest, one per minute across all windows (AGENT_MANAGER.md *The low-RAM park*). Behavior ▸
+  MEMORY.
+- `lowRamParkIdleHours` (24; 1–720): only a session idle and untouched this long (since it became idle, or since its
+  last visit or prompt, whichever is later) may be parked for low RAM. Behavior ▸ MEMORY.
 - `uiStallAutoRestart` (true): when every window's UI lane is dead for 3+ minutes while the Win32 pump is
   provably alive and repeated rescues failed, the app restarts itself (the workspace persists); off = the
   watchdog only detects, logs and attempts rescues.
