@@ -56,7 +56,22 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
             nullptr));
 
         auto cmdline{ wil::ExpandEnvironmentStringsW<std::wstring>(_commandline.c_str()) }; // mutable copy -- required for CreateProcessW
-        auto environment = _initialEnv;
+        // Agentmaster (PRESSURE_POINTS.md item 4): build the starting environment now, from the source Initialize chose
+        // (see ConptyConnection.h). It lives only as this local, so a started connection keeps no copy either.
+        til::env environment;
+        switch (_initialEnvSource)
+        {
+        case InitialEnvSource::Regenerate:
+            environment.regenerate();
+            break;
+        case InitialEnvSource::Explicit:
+            environment = til::env{ _initialEnvBlock.c_str() };
+            break;
+        case InitialEnvSource::CurrentProcess:
+        default:
+            environment = til::env::from_current_environment();
+            break;
+        }
 
         {
             // Ensure every connection has the unique identifier in the environment.
@@ -323,22 +338,25 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
             const auto& initialEnvironment{ unbox_prop_or<winrt::hstring>(settings, L"initialEnvironment", L"") };
             const bool reloadEnvironmentVariables = unbox_prop_or<bool>(settings, L"reloadEnvironmentVariables", false);
 
+            // Agentmaster (PRESSURE_POINTS.md item 4): only choose the source here; _LaunchAttachedClient builds the
+            // block, so a connection that never starts (a dormant tab) never copies the environment.
             if (reloadEnvironmentVariables)
             {
-                _initialEnv.regenerate();
+                _initialEnvSource = InitialEnvSource::Regenerate;
             }
             else
             {
                 if (!initialEnvironment.empty())
                 {
-                    _initialEnv = til::env{ initialEnvironment.c_str() };
+                    _initialEnvSource = InitialEnvSource::Explicit;
+                    _initialEnvBlock = initialEnvironment;
                 }
                 else
                 {
                     // If we were not explicitly provided an "initial" env block to
                     // treat as our original one, then just use our actual current
                     // env block.
-                    _initialEnv = til::env::from_current_environment();
+                    _initialEnvSource = InitialEnvSource::CurrentProcess;
                 }
             }
         }

@@ -90,7 +90,20 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
 
         DWORD _flags{ 0 };
 
-        til::env _initialEnv{};
+        // Agentmaster (PRESSURE_POINTS.md item 4): HOW to build the client's starting environment, decided in Initialize
+        // and carried out in _LaunchAttachedClient. Upstream copied the whole environment into a member here for EVERY
+        // connection, a dormant tab's never-started one included: on a 1,193-tab window that was 1,205 heap copies of
+        // ~30-45 KB (35-53 MB), each one holding the API-key variables. Now nothing is copied until the client is
+        // launched, and that copy is a local of the launch. Footgun: the environment is the one at Start, not at
+        // Initialize - the same for a tab that starts at once, a fresher one for a tab that waited dormant.
+        enum class InitialEnvSource : uint8_t
+        {
+            CurrentProcess, // the process environment at launch (upstream's til::env::from_current_environment)
+            Regenerate, // reloadEnvironmentVariables: a block rebuilt from the registry at launch
+            Explicit, // the "initialEnvironment" block the settings carried, kept as the settings' own hstring
+        };
+        InitialEnvSource _initialEnvSource{ InitialEnvSource::CurrentProcess };
+        winrt::hstring _initialEnvBlock{}; // the Explicit block (a reference-counted HSTRING: no copy of its text)
         guid _profileGuid{};
 
         struct StartupInfoFromDefTerm
