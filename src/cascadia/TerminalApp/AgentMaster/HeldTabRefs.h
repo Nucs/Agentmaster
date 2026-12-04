@@ -26,7 +26,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,10 @@ namespace Agentmaster
         LaunchRefused, // the launch made no tab: Claude Code not found, a preset that cannot launch, a pane that failed to build
         ShellUnreadable, // a shell tab whose saved startup actions could not be parsed
         ShellEmpty, // a shell tab saved with no startup actions: there is nothing to rebuild
+        // Agentmaster (PRESSURE_POINTS.md item 5): a managed tab the SLICED restore has not made yet. Held from the restore's
+        // start, so a save, a close or a quit in the seconds before its slice keeps it in the record; its slice drops the hold
+        // and decides again (made, or held / let go for one of the reasons above).
+        Pending,
     };
 
     /// <summary>
@@ -83,6 +89,7 @@ namespace Agentmaster
         {
         case RestoreRefOutcome::LaunchRefused:
         case RestoreRefOutcome::ShellUnreadable:
+        case RestoreRefOutcome::Pending: // not made yet: dropping it would delete the tab from the workspace
             return true;
         case RestoreRefOutcome::UnknownSession:
             return !fleetLoadUsable;
@@ -188,9 +195,40 @@ namespace Agentmaster
             return L"launch refused";
         case RestoreRefOutcome::ShellUnreadable:
             return L"shell unreadable";
+        case RestoreRefOutcome::Pending:
+            return L"restoring";
         case RestoreRefOutcome::ShellEmpty:
         default:
             return L"shell empty";
         }
+    }
+
+    /// <summary>
+    /// Where the sliced restore inserts the tab of record entry <paramref name="recordIndex"/> (PRESSURE_POINTS.md item 5):
+    /// right after the nearest EARLIER entry whose tab already exists, at that tab's current index + 1; at 0 when none does.
+    /// Applied to every entry in record order, this rebuilds the record's order whichever entry was made first (the focused
+    /// tab is), and keeps the managed tabs ahead of the shells a restore appends; a tab the user closed or moved meanwhile
+    /// simply stops counting (its current index is read anew for every insert).
+    /// </summary>
+    /// <typeparam name="IndexOf">A callable <c>std::optional&lt;uint32_t&gt;(size_t recordIndex)</c>.</typeparam>
+    /// <param name="recordIndex">The entry about to be made.</param>
+    /// <param name="currentIndexOf">For an earlier record entry: the CURRENT strip index of the tab made for it, or nullopt
+    /// (not made, not managed, or no longer in the strip). Asked lazily from <paramref name="recordIndex"/> - 1 down, and no
+    /// further than the first hit: during a restore that is almost always the entry just before, so one strip lookup per
+    /// insert (a vector of every entry's index, rebuilt per insert, would make a 1,000-tab restore cubic).</param>
+    /// <returns>The insert position for the strip.</returns>
+    /// <remarks>Throws only what <paramref name="currentIndexOf"/> throws. Entries at or past <paramref name="recordIndex"/>
+    /// are never asked.</remarks>
+    template<typename IndexOf>
+    inline uint32_t RestoreInsertIndex(size_t recordIndex, IndexOf&& currentIndexOf)
+    {
+        for (size_t j = recordIndex; j-- > 0;)
+        {
+            if (const std::optional<uint32_t> at = currentIndexOf(j))
+            {
+                return *at + 1;
+            }
+        }
+        return 0;
     }
 }

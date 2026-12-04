@@ -446,13 +446,52 @@ void TestHeldTabRefs()
                   !ShouldHoldRestoreRef(RestoreRefOutcome::LiveElsewhere, false) && !ShouldHoldRestoreRef(RestoreRefOutcome::ShellEmpty, false),
               "hold: a restored tab, a duplicate ref, a session another window hosts and an empty shell ref are never held");
         bool words = true;
+        // PRESSURE_POINTS.md item 5: a ref the sliced restore has not made yet is held whatever the fleet load said.
+        CHECK(ShouldHoldRestoreRef(RestoreRefOutcome::Pending, true) && ShouldHoldRestoreRef(RestoreRefOutcome::Pending, false),
+              "hold: a managed tab the sliced restore has not made yet is held (a save mid-restore keeps it)");
         for (const auto o : { RestoreRefOutcome::Restored, RestoreRefOutcome::HostedHere, RestoreRefOutcome::LiveElsewhere, RestoreRefOutcome::UnknownSession,
-                              RestoreRefOutcome::LaunchRefused, RestoreRefOutcome::ShellUnreadable, RestoreRefOutcome::ShellEmpty })
+                              RestoreRefOutcome::LaunchRefused, RestoreRefOutcome::ShellUnreadable, RestoreRefOutcome::ShellEmpty, RestoreRefOutcome::Pending })
         {
             const wchar_t* w = Agentmaster::RestoreRefOutcomeWord(o);
             words = words && w && *w;
         }
         CHECK(words, "hold: every outcome has a log word");
+    }
+
+    // ---- PRESSURE_POINTS.md item 5: where the sliced restore inserts each tab ----
+    {
+        using Made = std::vector<std::optional<uint32_t>>;
+        // The page passes a lazy lookup; the test reads a vector through the same shape (out of range = not made).
+        const auto RestoreInsertIndex = [](const Made& made, size_t recordIndex) {
+            return Agentmaster::RestoreInsertIndex(recordIndex, [&made](size_t j) { return j < made.size() ? made[j] : std::nullopt; });
+        };
+        // Simulate a whole restore: record [A B F C D] with F focused (made first), shells S1 S2 appended at batch time,
+        // the rest made in record order. Each step reads the strip as it is, as the page does.
+        std::vector<std::wstring> strip{ L"F", L"S1", L"S2" };
+        const std::vector<std::wstring> record{ L"A", L"B", L"F", L"C", L"D" };
+        const auto indexesOf = [&](void) {
+            Made made(record.size());
+            for (size_t r = 0; r < record.size(); ++r)
+            {
+                const auto it = std::find(strip.begin(), strip.end(), record[r]);
+                if (it != strip.end())
+                {
+                    made[r] = static_cast<uint32_t>(it - strip.begin());
+                }
+            }
+            return made;
+        };
+        for (const size_t r : { size_t{ 0 }, size_t{ 1 }, size_t{ 3 }, size_t{ 4 } })
+        {
+            const auto at = RestoreInsertIndex(indexesOf(), r);
+            strip.insert(strip.begin() + at, record[r]);
+        }
+        CHECK((strip == std::vector<std::wstring>{ L"A", L"B", L"F", L"C", L"D", L"S1", L"S2" }),
+              "restore order: the focused tab made first, the rest inserted one by one, rebuilds the record's order ahead of the shells");
+        CHECK(RestoreInsertIndex(Made(3), 2) == 0, "restore order: no earlier tab made yet -> the front of the strip");
+        CHECK(RestoreInsertIndex(Made{ 4, std::nullopt, std::nullopt }, 2) == 5, "restore order: after the nearest earlier made tab, wherever it is now");
+        CHECK(RestoreInsertIndex(Made{ 1, 7 }, 9) == 8, "restore order: an index past the vector reads only what exists");
+        CHECK(RestoreInsertIndex(Made{}, 0) == 0, "restore order: an empty record");
     }
 
     // The tab refs the cases below build: a Claude tab, a Codex tab, a shell tab (its actions stand for its blob).

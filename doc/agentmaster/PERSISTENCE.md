@@ -1317,3 +1317,34 @@ changes in the rules of this document:
   imported at the next start of a newer one.
 - **Other processes** (the CLI, the session database service, the e2e driver, the am-agentmaster-cli skill) read the store
   read-only, a consistent snapshot while the app writes (SESSIONS_STORE.md §8.4).
+
+## 20. The sliced restore: the focused tab at once, the rest in slices that yield (2026-12-04, NOT BUILT)
+
+Pressure point 4's sibling, item 5 of PRESSURE_POINTS.md (the owner's pick: "Restore in slices that yield"). On 12-03 a
+restart reopened four windows: the 1,000-tab window's `_RestoreWindowTabs` ran 49.8 s in one loop on the one UI thread
+every window shares, and every window ignored input for ~70 s.
+
+- **The focused tab first.** `_RestoreWindowTabs` makes only the record's focused managed tab (selected), then the shells'
+  one `ProcessStartupActions` batch as before. Every other managed ref waits as a held ref with the outcome `Pending`
+  (HeldTabRefs.h), the focused one too until it is made.
+- **The slices.** `_RunRestoreSlices` (a coroutine) makes the waiting tabs in record order, ~40 ms of tab making per slice,
+  then yields at low priority (`wil::resume_foreground`, the shells' batch's own GH#13136 pattern): input, painting and the
+  other windows run between slices. Each tab is inserted after the nearest earlier record entry whose tab exists, at that
+  tab's CURRENT index + 1 (`RestoreInsertIndex`, pure, harness-tested): the record's order comes back whichever tab was made
+  first, and managed tabs stay ahead of the shells. A slice's tab opens in the background (`_openClaudeTabInBackground`)
+  unless nothing is selected yet.
+- **Ordering with the shells.** With shells, the slices start when the batch ENDS (`_restoreSlicesAfterStartupBatch`, taken
+  in the batch's synchronous prologue and started by a scope guard in its frame, so also at the Agent Manager page's early
+  return and on an exception): the batch's `SwitchToTab` is an index, and no slice may insert a tab before it has run.
+- **Never losing a tab (Rule #16).** A `Pending` ref is held, so every `_CaptureWindowRecord` meanwhile puts it back at its
+  place (`MergeHeldTabRefs`) and the Telegram bot keeps its topic (`NoteWindowHeldSessions`). `_RestoreOneManagedTab` drops
+  a ref's `Pending` hold only once it decided (made, already bound here, live elsewhere, unknown, launch refused - the
+  unsliced restore's own rules), so a launch that throws leaves the record keeping the tab. A window that closes mid-restore
+  stops the slices (`_windowRecordTeardownFlushed`); its last record holds the rest, and the next start restores them.
+- **The end moves.** What the restore did at its end - the held refs sorted and published, the `[rehome] ... resumed=`
+  summary (now with the slice count and the milliseconds), `_BeginRestoreWake`, `NoteWindowRestoreDone` (which holds the
+  bot's deletes, `windowsRestoring`) - runs when the last slice is made (`_FinishWindowRestore`), or at once when nothing
+  waits.
+- **What it changes for the user:** the strip fills in over the restore's seconds instead of appearing at once; a session
+  whose tab is not made yet shows as closed meanwhile (resuming it from the side panel makes its tab, and its slice then
+  finds it bound and skips it).

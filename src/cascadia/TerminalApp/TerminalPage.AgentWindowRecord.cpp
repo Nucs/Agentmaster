@@ -680,6 +680,24 @@ namespace winrt::TerminalApp::implementation
     // (RestoreWakeWantsSession: persisted Running / NeedsApproval / Error) and hands them to _BeginRestoreWake, which
     // starts them once the tab EVERY reopened window opens to has finished launching. A window that restores nothing
     // leaves the wake barrier instead (the restoreWakeExit guard), so it never holds the other windows back.
+    // Agentmaster (PRESSURE_POINTS.md item 5): see TerminalPage.h.
+    struct RestoreSlices
+    {
+        std::wstring windowId; // for the engine's "restored" note, which must happen even when the page is gone
+        std::vector<::Agentmaster::TabEntry> tabs; // the record's refs as the restore read them
+        std::vector<size_t> pending; // the record indexes of the managed tabs still to make, in record order
+        size_t next{ 0 }; // the next entry of `pending` to make
+        std::vector<winrt::weak_ref<winrt::TerminalApp::Tab>> made; // per record index: the tab made for it (insert positions)
+        std::vector<std::wstring> wakeCandidates; // made sessions the restore wake should start (RestoreWakeWantsSession)
+        std::wstring selSessionId; // the focused managed tab's session; "" = a shell or the Agent Manager page
+        int targetAbs{ -1 }; // the selection the restore made (logged)
+        bool wantManager{ false };
+        bool fleetLoadUsable{ true };
+        size_t resumed{ 0 }, shells{ 0 }, skipped{ 0 };
+        size_t slicesRun{ 0 };
+        std::chrono::steady_clock::time_point began{ std::chrono::steady_clock::now() };
+    };
+
     void TerminalPage::_RestoreWindowTabs()
     {
         // Whatever happens below — the early return of a fresh window, a throw mid-loop — this window's restore is
@@ -729,9 +747,8 @@ namespace winrt::TerminalApp::implementation
         // Manager page is wanted (wantManager), or the selected session couldn't be restored (leave the
         // default focus — the last tab created).
         int targetAbs = -1;
-        // Agentmaster (the RESTORE WAKE): the re-homed sessions that were in the middle of something when Agentmaster went
-        // down, in strip order — woken once the tab every reopened window opens to has launched (_BeginRestoreWake).
-        std::vector<std::wstring> wakeCandidates;
+        // Agentmaster (the RESTORE WAKE): the re-homed sessions to wake are collected as their tabs are made
+        // (RestoreSlices::wakeCandidates) and handed to _BeginRestoreWake when the last slice ends (PRESSURE_POINTS.md item 5).
 
         // Restore-story trace (BEGIN): list every ref by kind + session id BEFORE re-homing, so a tab that
         // later skips or mis-resumes is pinpointable — the [rehome] end line is only counts. Pairs with the
@@ -776,75 +793,46 @@ namespace winrt::TerminalApp::implementation
             return true;
         };
 
-        // Pass 1 — managed sessions (Claude + Codex), synchronously, in record order. Indexed, so a ref the restore holds
-        // keeps its place in the record (HeldTabRef::recordIndex).
+        // Agentmaster (PRESSURE_POINTS.md item 5, the SLICED restore): only the FOCUSED managed tab is made now, and selected,
+        // so the window works at once. Every other managed ref is HELD as Pending - a save, a close or a quit before its slice
+        // keeps it in the record - and made a slice at a time after the shells' batch (_StartRestoreSlices), each inserted
+        // after the nearest earlier tab already made, which rebuilds the record's order (RestoreInsertIndex). The unsliced
+        // restore made every tab here in one loop: ~1,200 tabs froze every window for ~70 s (12-03).
+        auto slices = std::make_shared<RestoreSlices>();
+        slices->windowId = std::wstring{ _windowId };
+        slices->tabs = tabs;
+        slices->made.resize(tabs.size());
+        slices->selSessionId = selSessionId;
+        slices->wantManager = wantManager;
+        slices->fleetLoadUsable = fleetLoadUsable;
+        size_t focusedIndex = tabs.size();
         for (size_t i = 0; i < tabs.size(); ++i)
         {
             const auto& entry = tabs[i];
-            const bool isCodex = entry.kind == ::Agentmaster::TabKind::Codex;
-            if ((entry.kind != ::Agentmaster::TabKind::Claude && !isCodex) || entry.sessionId.empty())
+            if ((entry.kind != ::Agentmaster::TabKind::Claude && entry.kind != ::Agentmaster::TabKind::Codex) || entry.sessionId.empty())
             {
                 continue;
             }
-            if (_claudeTabs.find(entry.sessionId) != _claudeTabs.end())
+            // Held as Pending first, the focused one too: _RestoreOneManagedTab drops a hold only once it decided, so a launch
+            // that throws leaves the record keeping the tab (the unsliced restore lost the ref of a launch that threw).
+            _heldTabRefs.push_back(::Agentmaster::HeldTabRef{ i, entry, ::Agentmaster::RestoreRefOutcome::Pending });
+            if (!selSessionId.empty() && entry.sessionId == selSessionId && focusedIndex == tabs.size())
             {
-                continue; // already bound in this window (re-entrant restore)
-            }
-            const auto info = _sessionRegistry->Get(entry.sessionId);
-            if (!info || info->live)
-            {
-                // Unknown: held when the fleet did not load (then "unknown" says nothing about the session); a session
-                // another window hosts is that window's tab — never held here.
-                const bool held = holdIfDue(i, entry, info ? ::Agentmaster::RestoreRefOutcome::LiveElsewhere : ::Agentmaster::RestoreRefOutcome::UnknownSession);
-                ::Agentmaster::AppendStateLog(L"hooks.log",
-                                              L"[rehome] window " + _windowId + L" skip " + ::Agentmaster::ShortId(entry.sessionId) +
-                                                  (info ? std::wstring{ L" (already live elsewhere)" } : std::wstring{ L" (unknown \x2014 fleet not loaded / pruned)" }) +
-                                                  (held ? std::wstring{ L" \x2014 HELD in the record: sessions.json could not be used at this start" } : std::wstring{}) + L"\n");
-                ++skipped; // unknown (fleet not loaded yet / pruned) or already open elsewhere
+                focusedIndex = i; // made below, before everything else
                 continue;
             }
-            // Kind-aware re-home: Codex resumes via `codex resume <uuid>` (rollout-gated on
-            // SessionInfo.codexSessionId), Claude via `claude --resume <id>`. _LaunchClaudeSession resumes
-            // EXACTLY the id this ref recorded (no "continuation tail" redirect: /compact is in-place and
-            // keeps its id, /clear leaves no link to its successor) and returns null when that
-            // conversation is ALREADY hosted by an earlier ref this restore — two refs recorded for one
-            // conversation (a tab can't be two sessions). A null is NOT a new tab, so it must not advance
-            // the resumed/focus accounting — count it skipped.
-            const auto homed = isCodex
-                ? _LaunchCodexSession(winrt::hstring{ info->workingDir }, winrt::hstring{ info->title }, *info)
-                : _LaunchClaudeSession(winrt::hstring{ info->workingDir }, winrt::hstring{ info->title }, *info);
-            if (!homed)
-            {
-                // The launch made no tab. Its own line just above says why ([launch-blocked]: Claude Code not found, or a
-                // preset that cannot launch; [launch-fail]: the pane could not be built; [restore-dedup]: a duplicate ref,
-                // which the _claudeTabs check above already turns away). None of these is the user closing the tab, and
-                // the first can pass by itself (Claude Code installed or updated) — so the ref is HELD, never dropped
-                // (PERSISTENCE.md §16): without the hold, the window's next save wrote its record without the tab, and a
-                // start without Claude Code wrote every window's record empty and deleted every Manager-only one.
-                holdIfDue(i, entry, ::Agentmaster::RestoreRefOutcome::LaunchRefused);
-                ::Agentmaster::AppendStateLog(L"hooks.log",
-                                              L"[rehome] window " + _windowId + L" skip " + ::Agentmaster::ShortId(entry.sessionId) +
-                                                  L" (the launch made no tab \x2014 see the line above) \x2014 HELD in the record; the next start tries it again\n");
-                ++skipped;
-                continue;
-            }
-            if (!selSessionId.empty() && entry.sessionId == selSessionId)
-            {
-                targetAbs = static_cast<int>(resumed); // this managed tab's index (managed tabs lead the strip)
-            }
-            // Agentmaster (the RESTORE WAKE): remember a tab whose session was in the middle of something when Agentmaster
-            // went down. Read AFTER the launch, whose Upsert holds the normalized state + SessionInfo::midTurnAtRestore: a
-            // restore-FRESH (the transcript was gone) keeps the id but starts Idle with no turn in flight (PERSISTENCE.md
-            // §16), so it reads as nothing to wake — a brand-new conversation has no turn to continue. The lean read: the
-            // queue is never looked at.
-            if (const auto rec = _sessionRegistry->GetWithoutQueue(entry.sessionId); rec && ::Agentmaster::RestoreWakeWantsSession(*rec))
-            {
-                wakeCandidates.push_back(entry.sessionId);
-            }
-            ::Agentmaster::AppendStateLog(L"hooks.log",
-                                          L"[rehome] window " + _windowId + L" resume " + (isCodex ? L"codex " : L"claude ") + ::Agentmaster::ShortId(entry.sessionId) + L" \"" + info->title + L"\"\n");
-            ++resumed;
+            slices->pending.push_back(i);
         }
+        if (!_heldTabRefs.empty())
+        {
+            _PublishHeldTabRefs(); // the Telegram bot keeps the pending sessions' topics meanwhile (Engine::NoteWindowHeldSessions)
+        }
+        if (focusedIndex < tabs.size() && _RestoreOneManagedTab(*slices, focusedIndex, static_cast<uint32_t>(-1), /*background*/ false))
+        {
+            targetAbs = 0; // the strip's only tab so far: the shells' batch below appends after it, so its SwitchToTab(0) is it
+        }
+        resumed = slices->resumed;
+        skipped = slices->skipped;
 
         // Pass 2 — Other (shell) tabs: accumulate ALL their captured actions in record order and replay
         // them in ONE ProcessStartupActions call (the WT startup path appends a tab per newTab action).
@@ -919,6 +907,9 @@ namespace winrt::TerminalApp::implementation
             // Agentmaster (TAB_TRAIL.md): the same batch hands the shells it re-makes to the tab trail's saved shell stops when it
             // ends (consumed in its synchronous prologue, like the latch above).
             _tabTrailShellsAfterStartupBatch = true;
+            // Agentmaster (PRESSURE_POINTS.md item 5): the batch takes the slices in its synchronous prologue and starts them
+            // when it ends, so no slice inserts a tab before its SwitchToTab (an index) has run.
+            _restoreSlicesAfterStartupBatch = slices;
             ProcessStartupActions(std::move(shellActions));
         }
         else if (targetAbs >= 0 && targetAbs < static_cast<int>(_tabs.Size()))
@@ -942,33 +933,222 @@ namespace winrt::TerminalApp::implementation
             _TabTrailNoteRestoredShells();
         }
 
-        // Agentmaster (PERSISTENCE.md §16): the held refs in RECORD order (pass 1 held managed refs, pass 2 shells), which is
-        // the order MergeHeldTabRefs needs to put each back at its place; then tell the engine, so the Telegram bot keeps the
-        // held sessions' topics. Before the summary line, so the line's held= count is the final one.
-        std::stable_sort(_heldTabRefs.begin(), _heldTabRefs.end(), [](const ::Agentmaster::HeldTabRef& a, const ::Agentmaster::HeldTabRef& b) {
-            return a.recordIndex < b.recordIndex;
-        });
-        if (!_heldTabRefs.empty())
+        // Agentmaster (PRESSURE_POINTS.md item 5): hand off. What the unsliced restore did here - the held refs sorted and
+        // published, the summary line, the restore wake begun, the engine told the window is restored - runs when the last
+        // slice is made (_FinishWindowRestore), so the bot holds its deletes and the wake waits until every tab exists.
+        slices->shells = shells;
+        slices->skipped = skipped;
+        slices->targetAbs = targetAbs;
+        restoreWakeBegun = true; // the finisher begins (or leaves) the restore wake
+        restoreDone.release(); // ...and tells the engine the window is restored
+        if (!restoresShells)
         {
-            _PublishHeldTabRefs();
+            _StartRestoreSlices(slices);
         }
+    }
 
+    // Agentmaster (PRESSURE_POINTS.md item 5): see TerminalPage.h.
+    void TerminalPage::_StartRestoreSlices(std::shared_ptr<RestoreSlices> slices) noexcept
+    {
+        if (!slices)
+        {
+            return;
+        }
+        if (slices->next >= slices->pending.size())
+        {
+            _FinishWindowRestore(*slices); // nothing left to make: the restore ends here, as the unsliced one did
+            return;
+        }
+        try
+        {
+            _RunRestoreSlices(std::move(slices));
+        }
+        catch (...)
+        {
+            // The coroutine could not even start (out of memory). The pending refs stay held, so the record keeps them for
+            // the next start; the wake and the engine's "restored" must still happen.
+            ::Agentmaster::AgentLogCaughtException(L"_StartRestoreSlices");
+            _LeaveRestoreWake(L"the restore's slices could not start");
+            try
+            {
+                ::Agentmaster::NoteWindowRestoreDone(std::wstring{ _windowId });
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_StartRestoreSlices (NoteWindowRestoreDone)");
+            }
+        }
+    }
+
+    // Agentmaster (PRESSURE_POINTS.md item 5): see TerminalPage.h. A slice makes tabs for kRestoreSliceBudget, then yields at
+    // LOW priority: input, painting and every other window's work run before the next slice (the shells' batch yields the same
+    // way, GH#13136). A slice's first tab is always made, so a slow tab still advances.
+    safe_void_coroutine TerminalPage::_RunRestoreSlices(std::shared_ptr<RestoreSlices> slices)
+    {
+        constexpr auto kRestoreSliceBudget = std::chrono::milliseconds{ 40 };
+        auto weakThis = get_weak();
+        const auto dispatcher = Dispatcher();
+        // The end of the restore runs whatever ends this coroutine: the last slice, a window that closed, an exception.
+        auto finish = wil::scope_exit([weakThis, slices]() noexcept {
+            if (const auto self = weakThis.get())
+            {
+                self->_FinishWindowRestore(*slices);
+            }
+            else
+            {
+                // The page is gone: its teardown left the restore wake and the engine's restoring set already; this only
+                // makes sure the engine does not wait on the window.
+                try
+                {
+                    ::Agentmaster::NoteWindowRestoreDone(slices->windowId);
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"_RunRestoreSlices (NoteWindowRestoreDone)");
+                }
+            }
+        });
+        while (slices->next < slices->pending.size())
+        {
+            co_await wil::resume_foreground(dispatcher, winrt::Windows::UI::Core::CoreDispatcherPriority::Low);
+            const auto self = weakThis.get();
+            if (!self)
+            {
+                co_return;
+            }
+            if (self->_windowRecordTeardownFlushed)
+            {
+                // The window is closing: its last record already holds every tab not made yet (Pending), so the next start
+                // restores them; making more now would only be torn down.
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[rehome] window " + slices->windowId + L" closed during its restore: " +
+                                                                std::to_wstring(slices->pending.size() - slices->next) + L" tab(s) stay in its record\n");
+                co_return;
+            }
+            ++slices->slicesRun;
+            const auto sliceStart = std::chrono::steady_clock::now();
+            do
+            {
+                const size_t i = slices->pending[slices->next++];
+                try
+                {
+                    const auto at = ::Agentmaster::RestoreInsertIndex(i, [&](size_t j) -> std::optional<uint32_t> {
+                        const auto t = j < slices->made.size() ? slices->made[j].get() : nullptr;
+                        return t ? self->_GetTabIndex(t) : std::nullopt;
+                    });
+                    // In the background - never taking the selection from what the user looks at - unless nothing is
+                    // selected yet (the focused session could not be restored, or the record named none): then this tab
+                    // selects itself, as the unsliced restore's last-made tab ended up selected.
+                    const bool background = self->_managerPageVisible || self->_GetFocusedTab() != nullptr;
+                    self->_RestoreOneManagedTab(*slices, i, at, background);
+                }
+                catch (...)
+                {
+                    // This one tab only. Its Pending hold is still in place (_RestoreOneManagedTab drops it only once it
+                    // decided), so the record keeps the tab for the next start; the slices go on.
+                    ::Agentmaster::AgentLogCaughtException(L"_RunRestoreSlices (one tab)");
+                    ++slices->skipped;
+                }
+            } while (slices->next < slices->pending.size() && std::chrono::steady_clock::now() - sliceStart < kRestoreSliceBudget);
+        }
+    }
+
+    // Agentmaster (PRESSURE_POINTS.md item 5): see TerminalPage.h. The unsliced restore's per-tab body, unchanged in what it
+    // decides and logs; the entry's Pending hold is dropped only at a decision, so an exception leaves the record keeping it.
+    TerminalApp::Tab TerminalPage::_RestoreOneManagedTab(RestoreSlices& slices, size_t recordIndex, uint32_t insertPosition, bool background)
+    {
+        const auto& entry = slices.tabs[recordIndex];
+        const bool isCodex = entry.kind == ::Agentmaster::TabKind::Codex;
+        const auto decide = [this, &slices, recordIndex, &entry](std::optional<::Agentmaster::RestoreRefOutcome> holdWhy) {
+            std::erase_if(_heldTabRefs, [recordIndex](const ::Agentmaster::HeldTabRef& h) {
+                return h.recordIndex == recordIndex && h.why == ::Agentmaster::RestoreRefOutcome::Pending;
+            });
+            if (holdWhy && ::Agentmaster::ShouldHoldRestoreRef(*holdWhy, slices.fleetLoadUsable))
+            {
+                _heldTabRefs.push_back(::Agentmaster::HeldTabRef{ recordIndex, entry, *holdWhy });
+                return true;
+            }
+            return false;
+        };
+        if (_claudeTabs.find(entry.sessionId) != _claudeTabs.end())
+        {
+            decide(std::nullopt); // already bound in this window (resumed by the user during the slices): that tab is the record now
+            return nullptr;
+        }
+        const auto info = _sessionRegistry ? _sessionRegistry->Get(entry.sessionId) : std::nullopt;
+        if (!info || info->live)
+        {
+            const bool held = decide(info ? ::Agentmaster::RestoreRefOutcome::LiveElsewhere : ::Agentmaster::RestoreRefOutcome::UnknownSession);
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[rehome] window " + _windowId + L" skip " + ::Agentmaster::ShortId(entry.sessionId) +
+                                              (info ? std::wstring{ L" (already live elsewhere)" } : std::wstring{ L" (unknown \x2014 fleet not loaded / pruned)" }) +
+                                              (held ? std::wstring{ L" \x2014 HELD in the record: sessions.json could not be used at this start" } : std::wstring{}) + L"\n");
+            ++slices.skipped;
+            return nullptr;
+        }
+        // A slice's tab must never take the selection (and so the page) from what the user is looking at.
+        const bool previousBackground = _openClaudeTabInBackground;
+        _openClaudeTabInBackground = background;
+        auto resetBackground = wil::scope_exit([this, previousBackground]() noexcept { _openClaudeTabInBackground = previousBackground; });
+        const auto homed = isCodex
+            ? _LaunchCodexSession(winrt::hstring{ info->workingDir }, winrt::hstring{ info->title }, *info, {}, insertPosition)
+            : _LaunchClaudeSession(winrt::hstring{ info->workingDir }, winrt::hstring{ info->title }, *info, {}, insertPosition);
+        if (!homed)
+        {
+            decide(::Agentmaster::RestoreRefOutcome::LaunchRefused);
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[rehome] window " + _windowId + L" skip " + ::Agentmaster::ShortId(entry.sessionId) +
+                                              L" (the launch made no tab \x2014 see the line above) \x2014 HELD in the record; the next start tries it again\n");
+            ++slices.skipped;
+            return nullptr;
+        }
+        decide(std::nullopt);
+        if (recordIndex < slices.made.size())
+        {
+            slices.made[recordIndex] = winrt::make_weak(homed);
+        }
+        if (const auto rec = _sessionRegistry->GetWithoutQueue(entry.sessionId); rec && ::Agentmaster::RestoreWakeWantsSession(*rec))
+        {
+            slices.wakeCandidates.push_back(entry.sessionId);
+        }
         ::Agentmaster::AppendStateLog(L"hooks.log",
-                                      L"[rehome] window " + _windowId + L" resumed=" + std::to_wstring(resumed) +
-                                          L" shells=" + std::to_wstring(shells) + L" skipped=" + std::to_wstring(skipped) +
-                                          L" held=" + std::to_wstring(_heldTabRefs.size()) +
-                                          L" select=" + (wantManager ? std::wstring{ L"manager-page" } : std::to_wstring(targetAbs)) +
-                                          L" of " + std::to_wstring(tabs.size()) + L" refs\n");
+                                      L"[rehome] window " + _windowId + L" resume " + (isCodex ? L"codex " : L"claude ") + ::Agentmaster::ShortId(entry.sessionId) + L" \"" + info->title + L"\"\n");
+        ++slices.resumed;
+        return homed;
+    }
 
-        // Agentmaster (the RESTORE WAKE): join the wake barrier — even with no candidate, because the tab this window opens
-        // to still holds back every OTHER window's wakes until it launched — and start the wait. The focus the gate waits
-        // for is the managed session the restore selected, while this window hosts it under that id (a restore-FRESH used
-        // to re-key it, and the gate then watched the current foreground instead; it keeps the id since PERSISTENCE.md
-        // §16, so only a path that re-keys falls back to the foreground now); "" for a shell, the Agent Manager page, or a
-        // focus that could not be restored (a selected tab whose ref was HELD included).
-        const std::wstring focusSessionId = (!selSessionId.empty() && targetAbs >= 0 && _claudeTabs.find(selSessionId) != _claudeTabs.end()) ? selSessionId : std::wstring{};
-        restoreWakeBegun = true;
-        _BeginRestoreWake(std::move(wakeCandidates), focusSessionId);
+    // Agentmaster (PRESSURE_POINTS.md item 5): see TerminalPage.h - the unsliced restore's end, moved here.
+    void TerminalPage::_FinishWindowRestore(RestoreSlices& slices) noexcept
+    {
+        try
+        {
+            std::stable_sort(_heldTabRefs.begin(), _heldTabRefs.end(), [](const ::Agentmaster::HeldTabRef& a, const ::Agentmaster::HeldTabRef& b) {
+                return a.recordIndex < b.recordIndex;
+            });
+            _PublishHeldTabRefs(); // always: the Pending holds were published at the start and have ended since
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - slices.began).count();
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[rehome] window " + _windowId + L" resumed=" + std::to_wstring(slices.resumed) +
+                                              L" shells=" + std::to_wstring(slices.shells) + L" skipped=" + std::to_wstring(slices.skipped) +
+                                              L" held=" + std::to_wstring(_heldTabRefs.size()) +
+                                              L" select=" + (slices.wantManager ? std::wstring{ L"manager-page" } : std::to_wstring(slices.targetAbs)) +
+                                              L" of " + std::to_wstring(slices.tabs.size()) + L" refs; " + std::to_wstring(slices.slicesRun) +
+                                              L" slice(s), " + std::to_wstring(ms) + L" ms\n");
+            const std::wstring focusSessionId = (!slices.selSessionId.empty() && _claudeTabs.find(slices.selSessionId) != _claudeTabs.end()) ? slices.selSessionId : std::wstring{};
+            _BeginRestoreWake(std::move(slices.wakeCandidates), focusSessionId);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_FinishWindowRestore");
+            _LeaveRestoreWake(L"the restore's end failed");
+        }
+        try
+        {
+            ::Agentmaster::NoteWindowRestoreDone(std::wstring{ _windowId });
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_FinishWindowRestore (NoteWindowRestoreDone)");
+        }
     }
 
     // Agentmaster (the RESTORE WAKE — PERSISTENCE.md §14; the pure half is AgentMaster/RestoreWake.h): enter this window in

@@ -112,6 +112,10 @@ namespace winrt::TerminalApp::implementation
         Initialized = 2
     };
 
+    // Agentmaster (PRESSURE_POINTS.md item 5): what a window's SLICED restore still has to make - defined in
+    // TerminalPage.AgentWindowRecord.cpp, shared by _RestoreWindowTabs, the startup batch's latch and the slices.
+    struct RestoreSlices;
+
     enum ScrollDirection : int
     {
         ScrollUp = 0,
@@ -641,6 +645,11 @@ namespace winrt::TerminalApp::implementation
         //     the trail's pending shell stops when it ends; consumed in the batch's synchronous prologue, like
         //     _showManagerPageAfterStartupBatch, so no other batch can take it.
         bool _tabTrailShellsAfterStartupBatch{ false };
+        // Agentmaster (PRESSURE_POINTS.md item 5): the same kind of latch for the SLICED restore. _RestoreWindowTabs makes the
+        // focused tab, then starts the shells' batch with the rest of its managed tabs here; that batch takes it in its
+        // synchronous prologue and starts the slices when it ends (normally, early or by an exception), so no slice ever
+        // inserts a tab before the batch's SwitchToTab has selected by index. Null when no restore waits on a batch.
+        std::shared_ptr<RestoreSlices> _restoreSlicesAfterStartupBatch;
         //   Press-and-hold on ‹ / › (a mouse has no Holding event): armed by the press, it opens that button's list after
         //     kTabTrailHoldMs; _tabTrailHoldDirection says which button (-1 ‹, +1 ›, 0 none), and _tabTrailHoldOpened tells the
         //     release's Click that the hold already acted (no step on top of the list).
@@ -2404,6 +2413,23 @@ namespace winrt::TerminalApp::implementation
         winrt::fire_and_forget _PumpDraftRestores(); // ticked beside _PumpHandoverInjections (TerminalPage.AgentObserver.cpp); self-marshals to the UI thread
         winrt::fire_and_forget _RestoreClaudeSessions(); // Agentmaster: load persisted sessions as ARCHIVED (restorable) — does NOT auto-launch (Rule #6)
         void _RestoreWindowTabs(); // Agentmaster (M10 window-grouped restore): re-home THIS window's persisted tabs — resume each Claude session + replay each Other (shell) tab from its WindowRecord, in order. Only a claimed record (a reopened window) restores.
+        // Agentmaster (PRESSURE_POINTS.md item 5, the SLICED restore): _RestoreWindowTabs makes only the focused tab (and the
+        // shells' batch) at once; these make the window's other managed tabs a slice at a time, handing the one UI thread every
+        // window shares back between slices, so input, painting and the other windows run through a restore that used to
+        // freeze them all for ~70 s (12-03). The record keeps every tab not made yet (a Pending held ref), so a save, a close
+        // or a quit mid-restore loses none of them.
+        //   _StartRestoreSlices   - starts the slices (or, with nothing left to make, finishes the restore). noexcept.
+        //   _RunRestoreSlices     - the slices: ~40 ms of tab making each, then a low-priority yield; stops when the window
+        //                           closes (its final record keeps the rest) or the page is gone. Logs any exception.
+        //   _RestoreOneManagedTab - makes one record entry's tab at `insertPosition` (the focused one selected, the others
+        //                           in the background), or holds / lets go of its ref exactly as the unsliced restore did.
+        //                           Returns the tab, or null when none was made. Throws what the launch throws.
+        //   _FinishWindowRestore  - what the restore did at its end: the held refs published, the summary line, the restore
+        //                           wake begun, the engine told the window is restored. noexcept.
+        void _StartRestoreSlices(std::shared_ptr<RestoreSlices> slices) noexcept;
+        safe_void_coroutine _RunRestoreSlices(std::shared_ptr<RestoreSlices> slices);
+        TerminalApp::Tab _RestoreOneManagedTab(RestoreSlices& slices, size_t recordIndex, uint32_t insertPosition, bool background);
+        void _FinishWindowRestore(RestoreSlices& slices) noexcept;
         // Agentmaster (the RESTORE WAKE — PERSISTENCE.md §14; RestoreWake.h is the pure half, TerminalPage.AgentWindowRecord.cpp
         // the glue): after a restore, start by themselves the restored tabs whose session was in the middle of something when
         // Agentmaster went down — once the tab every reopened window opens to has finished launching and the UI is idle.

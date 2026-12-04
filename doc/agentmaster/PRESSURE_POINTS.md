@@ -62,7 +62,10 @@ alternatives.
     tab — ~70 lines, 45 ToolTips and ~50 member items per tab gone for menus never opened;
   - stage 4: [DORMANT_TABS.md](DORMANT_TABS.md) — a dormant tab holding no terminal control; the seams it must change
     (the liveness sweep's "pane gone" arm first of all), behind a setting, to be built and checked on dev.
-- **5–8:** not started.
+- **5, the restore freeze — done 2026-12-04, NOT BUILT (needs a purge)** (the owner's pick: "Restore in slices that
+  yield"): the focused tab first, the rest in ~40 ms slices with a low-priority yield between them, each waiting tab a
+  `Pending` held ref so no save or close mid-restore loses it ([PERSISTENCE.md §20](PERSISTENCE.md)).
+- **6–8:** not started.
 
 ## 1. The kernel token leak (Windows; fed by Git Bash)
 

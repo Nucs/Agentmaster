@@ -1006,6 +1006,17 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (TAB_TRAIL.md): the same rule for the tab trail's latch — the batch _RestoreWindowTabs started hands the
         // shells it re-makes to the trail's saved shell stops when it ends.
         const bool agentTabTrailShellsAtEnd = std::exchange(_tabTrailShellsAfterStartupBatch, false);
+        // Agentmaster (PRESSURE_POINTS.md item 5): the SLICED restore's latch, taken here like the two above. The slices start
+        // when this batch ends - normally, at the Agent Manager page's early return, or by an exception (a scope guard in the
+        // coroutine frame, destroyed before `strong`) - so they never insert a tab before this batch's SwitchToTab, an index,
+        // has run.
+        auto agentRestoreSlices = std::exchange(_restoreSlicesAfterStartupBatch, nullptr);
+        auto agentStartRestoreSlices = wil::scope_exit([this, &agentRestoreSlices]() noexcept {
+            if (agentRestoreSlices)
+            {
+                _StartRestoreSlices(std::move(agentRestoreSlices));
+            }
+        });
 
         // If the caller provided a CWD, "switch" to that directory, then switch
         // back once we're done.
