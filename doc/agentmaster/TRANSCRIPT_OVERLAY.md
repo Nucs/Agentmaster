@@ -780,7 +780,9 @@ is on, "like fullscreen does".
    when the view was cut; **Copy always copies the whole level**.
 
 Measured inputs (this machine, 2026-10-03, the Python reference): the largest session (29.5 MB transcript)
-renders to 345 KB / 3.7 k lines at Default and 1.5 MB / 22.6 k lines / 619 code blocks at Max.
+renders to 345 KB / 3.7 k lines at Default and 1.5 MB / 22.6 k lines / 619 code blocks at Max. Sessions have grown since:
+2026-12-04 this PC held transcripts of 481–496 MB (150–200 turns, 4,000–8,000 recorded edits); what each step costs on
+them, timed and profiled in the app, is [TRANSCRIPT_PERF.md](TRANSCRIPT_PERF.md).
 
 ### Markdown → XAML rules (`MarkdownBlocks.h` + `_BuildBlockElement`)
 
@@ -948,10 +950,14 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   speaker headers, so nothing folds.
 - A Markdown table's cells are still one flat UI Automation list under their chunk (UI_THREAD.md §16d): a table
   of thousands of cells costs that many steps per sibling move inside it.
-- Not virtualized: a level is fully built (time-sliced) — fine at the measured sizes, capped beyond. A
-  folded list's elements are built too (only their layout is skipped); building them lazily on first open
-  would make a big Max level faster still, at the cost of an "Expand all" that builds hundreds of blocks
-  at once.
+- Not virtualized: a level is fully built (time-sliced), capped at 25,000 blocks. A folded list's elements are built too
+  (only their layout is skipped); building them lazily on first open would make a big Max level faster still, at the cost
+  of an "Expand all" that builds hundreds of blocks at once. **On big sessions the Diff tab is the price of it**
+  ([TRANSCRIPT_PERF.md](TRANSCRIPT_PERF.md), measured 2026-12-04 on worker2): every changed line stays live XAML and every
+  frame costs O(everything built), so a 50-to-73-turn working session's Diff tab loads in 3–4 minutes, a 152-turn one in
+  22, holds 2–4 GB, and its close freezes every window for 7–105 s; every tab open also re-parses the whole transcript
+  (10–13 s for a ~500 MB one). The text levels stay fast (a 73-turn session's Max: 7 s). The proposals (virtualization
+  first) are that doc's *What to change*.
 - Which folds are open, and Expand all, are not remembered across opens (every open starts folded); only
   the level and the line-wrap state are remembered.
 - A line-wrap click updates the overlay it was made in; an overlay already open in another window keeps
