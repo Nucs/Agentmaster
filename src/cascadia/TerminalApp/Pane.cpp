@@ -2971,8 +2971,21 @@ float Pane::_ClampSplitPosition(const bool widthOrHeight, const float requestedV
 //   we're just storing a smart pointer to the page's brushes.
 void Pane::UpdateResources(const PaneResources& resources)
 {
-    _themeResources = resources;
-    UpdateVisuals();
+    // Agentmaster (UI_THREAD.md §20d): a pane handed the very brushes it already holds has nothing to refresh.
+    // TerminalPage::_updateThemeColors pushes the page's resources to every pane of every tab on every tab switch and
+    // window (de)activation (~960 tabs in production's big window), and TerminalPage::_updatePaneResources now keeps its
+    // brush objects while their colors are unchanged — so here "unchanged" is an identity compare of three references.
+    // UpdateVisuals is the only thing this refresh does, and every other change it reflects (focus, broadcast, a split's
+    // borders) calls UpdateVisuals itself. A pane that never received resources holds null brushes, so its first call
+    // always applies; the children are still visited, since a new child of a split starts without resources.
+    const bool unchanged = _themeResources.focusedBorderBrush == resources.focusedBorderBrush &&
+                           _themeResources.unfocusedBorderBrush == resources.unfocusedBorderBrush &&
+                           _themeResources.broadcastBorderBrush == resources.broadcastBorderBrush;
+    if (!unchanged)
+    {
+        _themeResources = resources;
+        UpdateVisuals();
+    }
 
     if (!_IsLeaf())
     {

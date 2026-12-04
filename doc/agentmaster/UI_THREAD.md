@@ -1865,6 +1865,22 @@ liveness sweep 21, the reconcile 19, the pending-input scan 12, the re-theme 8.
   values); in `_updateThemeColors`, skip both per-tab loops when the window's inputs equal the last apply's (the row color,
   the two tab theme colors evaluated over the focused content's brush, the requested theme, `_activated`); and
   `UpdateResources` only when `_paneResources` changed.
+- **Done in code 2026-12-04 (the owner's pick "Both fixes"; NOT BUILT, no purge — no header changed):**
+  - `Tab::_ApplyTabColorOnUIThread` works on plain color values up to its output-equality gate and makes its eight
+    brushes after it: an Alt+Tab that changes no font pick makes no XAML object.
+  - `TerminalPage::_updatePaneResources` keeps the brush objects the panes hold while their color and opacity are
+    unchanged (a brush made from a color only when it changes; a resource brush kept when it paints alike).
+  - `Pane::UpdateResources` skips its `UpdateVisuals` when handed the three brush objects it already holds (an identity
+    compare) and still visits its children: a new pane starts with none, so its first push always applies, and every
+    other border change (focus, broadcast, a split) calls `UpdateVisuals` itself.
+  - Not done (the owner's "Both fixes", not "Both + skip the batch"): the window-level key that would skip queuing the
+    per-tab `ThemeColor` calls; `Tab::ThemeColor`'s own input gate already returns at once for a colored tab whose inputs
+    did not change.
+  - Checked: `cl /Zs` against the TerminalApp PCH — `Pane.cpp` clean; `Tab.cpp` only HEAD's own projection error (a newer
+    IDL member); `TerminalPage.cpp` compiled as an overlay on the check tree's own copy (the plain run stops in the old
+    projection before line 5400), clean; a planted error was reported at its line in each of the three.
+  - After the build: `under.py` on a recording with Alt+Tabs — no `CSolidColorBrush` destruction under
+    `_ApplyTabThemeColorsChunk`, and the re-theme events a few ms each instead of 50–100 ms.
 
 ### 20e. The periodic lanes: data work that can leave the UI thread
 
@@ -1938,7 +1954,7 @@ which concern started tabs only (8 today); (3) the folder colors cached by the f
 
 | # | What | Where it would run | What it buys | Size |
 |---|---|---|---|---|
-| 1 | The re-theme: brushes after the gate; skip a window whose inputs did not change | the UI thread, waste removed | every switch and Alt+Tab of the 960-tab window: ~50–100+ ms → ~0 | small |
+| 1 | The re-theme: brushes after the gate; skip a window whose inputs did not change — **done in code (§20d), not built** | the UI thread, waste removed | every switch and Alt+Tab of the 960-tab window: ~50–100+ ms → ~0 | small |
 | 2 | The periodic lanes: a tab table + the lanes' data work on a worker | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
 | 3 | The pointer watches: one shared handler, attached only when needed, no transform objects | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
 | 4 | The Agent Manager page: edit in place / virtualize (§15e), its data gathered on a worker | both | Home: a 1.55-s median freeze → small | large |

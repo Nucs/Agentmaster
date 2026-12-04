@@ -4097,60 +4097,33 @@ namespace winrt::TerminalApp::implementation
     {
         constexpr auto lightnessThreshold = 0.6f;
         const til::color color{ uiColor };
-        Media::SolidColorBrush selectedTabBrush{};
-        Media::SolidColorBrush deselectedTabBrush{};
-        Media::SolidColorBrush fontBrush{};
-        Media::SolidColorBrush deselectedFontBrush{};
-        Media::SolidColorBrush secondaryFontBrush{};
-        Media::SolidColorBrush hoverTabBrush{};
-        Media::SolidColorBrush subtleFillColorSecondaryBrush;
-        Media::SolidColorBrush subtleFillColorTertiaryBrush;
+        // Agentmaster (UI_THREAD.md §20d): up to the output-equality gate below this function works on plain COLOR
+        // VALUES only; its eight brushes are made after the gate. `Media::SolidColorBrush b{}` creates a XAML object, and
+        // every window (de)activation changes the tab-row color and so reaches this for every tab of the window (~960 in
+        // production's big window): made up front, eight brushes per tab were created and — the gate finding nothing changed
+        // — destroyed again, each destruction a linear search of XAML's process-wide event table (CEventManager::RemoveObject,
+        // 69 % of the re-theme's samples; ~7,700 brushes and 50-100 ms of the UI thread per window per Alt+Tab, measured on
+        // 0.8.0.21). A change of key still builds and inserts exactly the brushes it did before.
 
         // calculate the luminance of the current color and select a font
         // color based on that
         // see https://www.w3.org/TR/WCAG20/#relativeluminancedef
-        if (ColorFix::GetLightness(color) >= lightnessThreshold)
-        {
-            auto subtleFillColorSecondary = winrt::Windows::UI::Colors::Black();
-            subtleFillColorSecondary.A = 0x09;
-            subtleFillColorSecondaryBrush.Color(subtleFillColorSecondary);
-            auto subtleFillColorTertiary = winrt::Windows::UI::Colors::Black();
-            subtleFillColorTertiary.A = 0x06;
-            subtleFillColorTertiaryBrush.Color(subtleFillColorTertiary);
-        }
-        else
-        {
-            auto subtleFillColorSecondary = winrt::Windows::UI::Colors::White();
-            subtleFillColorSecondary.A = 0x0F;
-            subtleFillColorSecondaryBrush.Color(subtleFillColorSecondary);
-            auto subtleFillColorTertiary = winrt::Windows::UI::Colors::White();
-            subtleFillColorTertiary.A = 0x0A;
-            subtleFillColorTertiaryBrush.Color(subtleFillColorTertiary);
-        }
+        const bool tabColorIsLight = ColorFix::GetLightness(color) >= lightnessThreshold;
+        auto subtleFillColorSecondary = tabColorIsLight ? winrt::Windows::UI::Colors::Black() : winrt::Windows::UI::Colors::White();
+        subtleFillColorSecondary.A = tabColorIsLight ? 0x09 : 0x0F;
+        auto subtleFillColorTertiary = tabColorIsLight ? winrt::Windows::UI::Colors::Black() : winrt::Windows::UI::Colors::White();
+        subtleFillColorTertiary.A = tabColorIsLight ? 0x06 : 0x0A;
 
         // The tab font should be based on the evaluated appearance of the tab color layered on tab row.
         const auto layeredTabColor = color.layer_over(_tabRowColor);
         // Agentmaster: the first of the only two ways the tab-row color reaches this tab's brushes (a black or
         // white selected font); kept as a bool for the output-equality key below.
         const bool fontIsDark = ColorFix::GetLightness(layeredTabColor) >= lightnessThreshold;
-        if (fontIsDark)
-        {
-            fontBrush.Color(winrt::Windows::UI::Colors::Black());
-            auto secondaryFontColor = winrt::Windows::UI::Colors::Black();
-            // For alpha value see: https://github.com/microsoft/microsoft-ui-xaml/blob/7a33ad772d77d908aa6b316ec24e6d2eb3ebf571/dev/CommonStyles/Common_themeresources_any.xaml#L269
-            secondaryFontColor.A = 0x9E;
-            secondaryFontBrush.Color(secondaryFontColor);
-        }
-        else
-        {
-            fontBrush.Color(winrt::Windows::UI::Colors::White());
-            auto secondaryFontColor = winrt::Windows::UI::Colors::White();
-            // For alpha value see: https://github.com/microsoft/microsoft-ui-xaml/blob/7a33ad772d77d908aa6b316ec24e6d2eb3ebf571/dev/CommonStyles/Common_themeresources_any.xaml#L14
-            secondaryFontColor.A = 0xC5;
-            secondaryFontBrush.Color(secondaryFontColor);
-        }
-
-        selectedTabBrush.Color(color);
+        const auto fontColor = fontIsDark ? winrt::Windows::UI::Colors::Black() : winrt::Windows::UI::Colors::White();
+        auto secondaryFontColor = fontColor;
+        // For the alpha values see: https://github.com/microsoft/microsoft-ui-xaml/blob/7a33ad772d77d908aa6b316ec24e6d2eb3ebf571/dev/CommonStyles/Common_themeresources_any.xaml#L269
+        // (dark text, 0x9E) and #L14 (light text, 0xC5).
+        secondaryFontColor.A = fontIsDark ? 0x9E : 0xC5;
 
         // Start with the current tab color, set to Opacity=.3
         auto deselectedTabColor = color.with_alpha(77); // 255 * .3 = 77
@@ -4208,11 +4181,25 @@ namespace winrt::TerminalApp::implementation
         _lastAppliedTabColorKey = applyKey;
         _tabColorCleared = false;
 
+        // Agentmaster (UI_THREAD.md §20d): the brushes, made only now that the key changed (see the top of this function).
+        Media::SolidColorBrush selectedTabBrush{};
+        selectedTabBrush.Color(color);
+        Media::SolidColorBrush fontBrush{};
+        fontBrush.Color(fontColor);
+        Media::SolidColorBrush secondaryFontBrush{};
+        secondaryFontBrush.Color(secondaryFontColor);
+        Media::SolidColorBrush subtleFillColorSecondaryBrush{};
+        subtleFillColorSecondaryBrush.Color(subtleFillColorSecondary);
+        Media::SolidColorBrush subtleFillColorTertiaryBrush{};
+        subtleFillColorTertiaryBrush.Color(subtleFillColorTertiary);
+
         // currently if a tab has a custom color, a deselected state is
         // signified by using the same color with a bit of transparency
+        Media::SolidColorBrush deselectedTabBrush{};
         deselectedTabBrush.Color(deselectedTabColor.with_alpha(255));
         deselectedTabBrush.Opacity(deselectedTabColor.a / 255.f);
 
+        Media::SolidColorBrush hoverTabBrush{};
         hoverTabBrush.Color(color);
         hoverTabBrush.Opacity(0.6);
 
@@ -4226,14 +4213,8 @@ namespace winrt::TerminalApp::implementation
         // inactive tabs.
         // Agentmaster: decided above the output-equality gate (deselectedFontIsDark), from the same
         // deselectedActualColor, because the pick is part of the gate's key.
-        if (deselectedFontIsDark)
-        {
-            deselectedFontBrush.Color(winrt::Windows::UI::Colors::Black());
-        }
-        else
-        {
-            deselectedFontBrush.Color(winrt::Windows::UI::Colors::White());
-        }
+        Media::SolidColorBrush deselectedFontBrush{};
+        deselectedFontBrush.Color(deselectedFontIsDark ? winrt::Windows::UI::Colors::Black() : winrt::Windows::UI::Colors::White());
 
         // Add the empty theme dictionaries
         const auto& tabItemThemeResources{ TabViewItem().Resources().ThemeDictionaries() };

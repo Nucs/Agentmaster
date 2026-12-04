@@ -6874,6 +6874,33 @@ namespace winrt::TerminalApp::implementation
     // - <none>
     void TerminalPage::_updatePaneResources(const winrt::Windows::UI::Xaml::ElementTheme& requestedTheme)
     {
+        // Agentmaster (UI_THREAD.md §20d): keep the brush object the panes already hold whenever the new one would paint the
+        // same. _updateThemeColors calls this on every tab switch, window (de)activation and terminal background change, and
+        // then hands _paneResources to EVERY pane of EVERY tab (Pane::UpdateResources). A new SolidColorBrush each time gave
+        // ~960 tabs' pane borders a new object per tab switch (the old one's destruction a search of XAML's process-wide
+        // event table) although nothing had changed; with the same objects, Pane::UpdateResources finds the brushes it
+        // already holds and skips its refresh. "The same" = equal color and opacity: a brush from the resources can come
+        // back as a new object for the same values, and an equal brush paints identically. A null candidate (a resource
+        // that is not a SolidColorBrush) is taken as it is, exactly as before.
+        //   keepIfSame(current, candidate) - returns current when both exist and paint alike, else candidate. Never throws
+        //   beyond what a brush's property reads throw (none for a live SolidColorBrush).
+        //   keepOrMake(current, color)     - the same for a brush made from a plain color: current when it already paints
+        //   that color at full opacity, else a new SolidColorBrush (made only then).
+        const auto keepIfSame = [](const SolidColorBrush& current, const SolidColorBrush& candidate) -> SolidColorBrush {
+            if (current && candidate && current.Color() == candidate.Color() && current.Opacity() == candidate.Opacity())
+            {
+                return current;
+            }
+            return candidate;
+        };
+        const auto keepOrMake = [](const SolidColorBrush& current, const Color& color) -> SolidColorBrush {
+            if (current && current.Color() == color && current.Opacity() == 1.0)
+            {
+                return current;
+            }
+            return SolidColorBrush(color);
+        };
+
         const auto res = Application::Current().Resources();
         const auto accentColorKey = winrt::box_value(L"SystemAccentColor");
         if (res.HasKey(accentColorKey))
@@ -6883,14 +6910,14 @@ namespace winrt::TerminalApp::implementation
             // Transparent as the color, so we don't do this process again on
             // the next pane (by leaving s_focusedBorderBrush nullptr)
             auto actualColor = winrt::unbox_value_or<Color>(colorFromResources, Colors::Black());
-            _paneResources.focusedBorderBrush = SolidColorBrush(actualColor);
+            _paneResources.focusedBorderBrush = keepOrMake(_paneResources.focusedBorderBrush, actualColor);
         }
         else
         {
             // DON'T use Transparent here - if it's "Transparent", then it won't
             // be able to hittest for clicks, and then clicking on the border
             // will eat focus.
-            _paneResources.focusedBorderBrush = SolidColorBrush{ Colors::Black() };
+            _paneResources.focusedBorderBrush = keepOrMake(_paneResources.focusedBorderBrush, Colors::Black());
         }
 
         const auto unfocusedBorderBrushKey = winrt::box_value(L"UnfocusedBorderBrush");
@@ -6900,14 +6927,14 @@ namespace winrt::TerminalApp::implementation
             // the requestedTheme, not just the value from the resources (which
             // might not respect the settings' requested theme)
             auto obj = ThemeLookup(res, requestedTheme, unfocusedBorderBrushKey);
-            _paneResources.unfocusedBorderBrush = obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>();
+            _paneResources.unfocusedBorderBrush = keepIfSame(_paneResources.unfocusedBorderBrush, obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>());
         }
         else
         {
             // DON'T use Transparent here - if it's "Transparent", then it won't
             // be able to hittest for clicks, and then clicking on the border
             // will eat focus.
-            _paneResources.unfocusedBorderBrush = SolidColorBrush{ Colors::Black() };
+            _paneResources.unfocusedBorderBrush = keepOrMake(_paneResources.unfocusedBorderBrush, Colors::Black());
         }
 
         const auto broadcastColorKey = winrt::box_value(L"BroadcastPaneBorderColor");
@@ -6915,14 +6942,14 @@ namespace winrt::TerminalApp::implementation
         {
             // MAKE SURE TO USE ThemeLookup
             auto obj = ThemeLookup(res, requestedTheme, broadcastColorKey);
-            _paneResources.broadcastBorderBrush = obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>();
+            _paneResources.broadcastBorderBrush = keepIfSame(_paneResources.broadcastBorderBrush, obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>());
         }
         else
         {
             // DON'T use Transparent here - if it's "Transparent", then it won't
             // be able to hittest for clicks, and then clicking on the border
             // will eat focus.
-            _paneResources.broadcastBorderBrush = SolidColorBrush{ Colors::Black() };
+            _paneResources.broadcastBorderBrush = keepOrMake(_paneResources.broadcastBorderBrush, Colors::Black());
         }
     }
 
