@@ -211,7 +211,72 @@ text block per card 2.1 s. **Splitting the composition tree does not change the 
 cost follows the number of live elements. Collapsed content is nearly free to keep but still costs its build and its
 teardown; content never built costs nothing.
 
-## What to change (proposals; none implemented)
+## The owner's picks (2026-12-04)
+
+From one round of drawn options (the comparison table of *What to change*): the main fix **"Virtualize every tab (P1)"**,
+and with it the quick wins **"Parse once per open (P5)"**, **"Close without the freeze (P4)"** and **"Budget slices by
+lines (P3)"**. Not picked: "An honest status line (P6)" (with P1 a view is ready once its first screen is built, so the
+status's render time and the reader's wait become one), "Lazy card bodies", "Big diffs open closed", "Fewer elements per
+line".
+
+## The design of the picks (P1 with P3, P4, P5)
+
+Not implemented yet; this is the plan the implementation follows, milestone by milestone.
+
+**The model (P1).** When a view's render lands, its blocks become ITEMS — the units the view realizes or releases: one
+top-level block, a whole fold (its summary row and its area's blocks), an empty area's note (its area), and on the Diff
+tab a card, a Bash row or a heading (one block each). Everything today's sequential build carries from block to block is
+computed once per item, so any item can be built alone: the outermost quote bar's speaker color (today `view.speakerBar`,
+set by the last speaker label built), the item's turn number and session heading number, its chain links, its fold area,
+its diff card. What a reader changes stays in the model when an item's XAML goes: a fold open or closed (and Expand
+all), a card open, Viewed, its revealed lines; a text selection does not survive (accepted: it is per block today too).
+
+**The window (P1).** A new pure header (`TranscriptVirtualList.h`, harness-tested like `VirtualListWindow.h`) keeps every
+item's height — MEASURED once the item has been laid out, else ESTIMATED — in a Fenwick tree: the offset of any item and
+the item at any offset in O(log n), one height updated in O(log n). The view's content is a top spacer, the realized
+items, and a bottom spacer, the spacers as tall as the items they stand for. The plan uses `VirtualListWindow.h`'s two
+margins (NEAR: what must exist now; FAR: what is realized when NEAR is not covered), in DIPs. It runs on the view's
+`ViewChanged` and its viewport's size change; the difference is realized nearest-first within the per-tick budget (P3)
+and released through the sliced teardown (P4). A realized item's first layout records its height; a height that differs
+from its estimate ABOVE the reader's anchor moves the offset by the difference (or `ScrollViewer`'s own
+`VerticalAnchorRatio` / `CanBeScrollAnchor` anchoring, whichever a probe shows steadier), so the page does not jump.
+
+**The estimates.** Pure, in the same header: a paragraph's characters at the font's average advance against the
+viewport's width (line count × line height, plus its gap), a code block's lines (wrapped the same way), a diff card's
+header plus its rows at 19 DIPs (only when open), a table's rows, a fold's summary row (or its blocks when open), a
+heading's height. A change of width (the ↵ toggle, full screen, a resize) re-estimates every unmeasured item and marks
+every measured but released item's height stale; only the realized items are laid out again — bounded by the screen.
+
+**What each feature becomes.**
+- The status: no "Laying out N of M"; a view is ready once its first screen is realized.
+- Every jump — the outline's turn and file entries, a chain link, a box click's keep-the-turn, ↓ / ↑, the pending
+  jumps — scrolls to the target's offset, realizes there, and corrects to the measured place after that layout.
+- `_TopTurnNumber` and the outline's highlight read the item at the viewport's top from the tree (no TransformToVisual
+  walk over built headings).
+- Expand all flips the model's folds: the realized ones are rebuilt, the others re-estimated.
+- The caps: no block cap (the model costs an `MdBlock` per block); the parse's character cap rises (the parse runs off
+  the UI thread; memory is its limit).
+- UI Automation: the realized items only.
+
+**P3 — the per-tick budget.** Realization counts work, not blocks: a diff card counts its lines, a code block its lines,
+anything else 1; a tick stops at ~400 units or ~12 ms, whichever comes first, and a card over the budget builds its rows
+across ticks. No tick, and no frame after it, holds the UI thread much past ~50 ms.
+
+**P4 — the close.** `Close` hides the overlay at once and moves its views out of the tree into a list torn down at Low
+priority, one realized chunk per tick (with P1 there are few); the models go with the last one. A reopen meanwhile builds
+fresh views beside it.
+
+**P5 — one parse per open.** The open holds one loaded transcript (its path, size and write time, the parsed lines and
+the chain), and every tab's render takes it (`RenderTranscriptTurns` / `RenderTranscriptDiff` over a loaded transcript),
+so the second tab costs only its own render; it is released at the close (its memory — ~2 GB for a 500 MB transcript —
+stays while the overlay is open: the price of the pick). `ScrubLargeBase64Payloads` reserves the input's size: at most one
+copy, never a regrow.
+
+**Milestones.** (1) `TranscriptVirtualList.h` + its harness tests; (2) the item model and the realization for the text
+levels and box tabs (folds, chain, turn headings, jumps, Expand all, wrap); (3) the Diff tab (cards, outline, Expand);
+(4) P3's budget and P4's close; (5) P5; (6) a build, then the kit's queue again on worker2 against the numbers above.
+
+## What to change (proposals; P1, P3, P4 and P5 picked, none implemented yet)
 
 - **P1 — virtualize the views.** Realize only the blocks near the viewport (a few screens), as the Agent Manager's board and
   tree already do (`VirtualListWindow.h`), or through MUX's `ItemsRepeater` with a `StackLayout` and an element factory over
