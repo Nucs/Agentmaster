@@ -171,7 +171,9 @@ woken by amb; it starts no VM for an install) then runs `buildserver\steps\insta
   the stop to the launch (a launch meanwhile exits at the app's guard and is closed); a stopped GUI still listed 90 s
   later is stuck mid-exit, so no drain and a forced register (`-ForceApplicationShutdown`); retries that run out get one
   forced attempt instead of a rollback; a failure after the stop brings the old version back (not when one already
-  runs), and a relaunch that stays up for no 10 s reads `ROLLBACK FAILED`;
+  runs), and a relaunch that stays up for no 10 s reads `ROLLBACK FAILED`; a CLI call (`agentmaster …`) still running
+  from the old folder 5 s after the drain is ended (it keeps the old package in use), each retry line names what still
+  holds the package, wherever it runs, and every process listing is native (no WMI);
 - a 60-s watch of the new instance.
 
 The rules:

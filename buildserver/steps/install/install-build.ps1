@@ -228,14 +228,194 @@ function Get-RelativeFileSet([string]$Root) {
 <#
 .SYNOPSIS
     The processes whose executable lies under a folder.
+.DESCRIPTION
+    Read natively (AmbInstall.ProcessCensus: a Toolhelp snapshot, each process's path and start time), never through
+    WMI: a WMI listing has no time limit, and this script lists processes after a failed swap (the "brought back"
+    check) and in the watch, where a hung WMI would hang the install; native, a listing takes ~100 ms against WMI's
+    ~800 ms (662 processes, 2026-12-04). It is the twin of the swap's AgentmasterSwap.ProcessCensus
+    (tools\Swap-AgentmasterLayout.ps1, Get-ProcessCensus): keep the two in step. A namespace of its own, because the
+    swap runs in this process (step 9): one shared type would make the swap use whichever copy was compiled first.
+    The census names an image with its links resolved (WMI named the path a process was started by), so the folder is
+    compared in its spelling and in its final path (FinalPath): a folder reached through a junction still matches.
 .PARAMETER Folder
     The folder.
 .OUTPUTS
-    Win32_Process objects.
+    AmbInstall.ProcessRow objects (ProcessId, ParentProcessId, Name, ExecutablePath, CreationDate, PackageFullName:
+    Win32_Process's names), as one array.
+.NOTES
+    Throws when the type cannot be compiled or the snapshot cannot be taken.
 #>
 function Get-ProcessUnder([string]$Folder) {
-    $prefix = $Folder.TrimEnd('\') + '\'
-    @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
+    if (-not ('AmbInstall.ProcessCensus' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace AmbInstall
+{
+    /// <summary>One process of a census, under the names Win32_Process gives its fields, plus its package.</summary>
+    public sealed class ProcessRow
+    {
+        /// <summary>The process id.</summary>
+        public int ProcessId;
+        /// <summary>The id of the process that created it (Windows reuses ids: it may name a newer process).</summary>
+        public int ParentProcessId;
+        /// <summary>The image's file name (Agentmaster.exe).</summary>
+        public string Name;
+        /// <summary>The image's full Win32 path; null when the process could not be opened or ended meanwhile.</summary>
+        public string ExecutablePath;
+        /// <summary>When the process started, in local time; null when it could not be opened.</summary>
+        public DateTime? CreationDate;
+        /// <summary>The package the process runs as; null for none, or a process that could not be opened.</summary>
+        public string PackageFullName;
+    }
+
+    /// <summary>A process census without WMI: the twin of the swap's AgentmasterSwap.ProcessCensus (keep in step).</summary>
+    public static class ProcessCensus
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        private const uint TH32CS_SNAPPROCESS = 0x2;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32FirstW(IntPtr snapshot, ref PROCESSENTRY32W entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32NextW(IntPtr snapshot, ref PROCESSENTRY32W entry);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(IntPtr handle, StringBuilder path, uint size, uint flags);
+
+        /// <summary>A folder's final path (junctions, symbolic links, substituted drives resolved), the way the kernel
+        /// names the image of a process started from it: ExecutablePath is that name, not the path the process was
+        /// started by (the swap's twin explains the measurement).</summary>
+        /// <param name="folder">The folder, as spelled.</param>
+        /// <returns>The final path without the \\?\ prefix, or null when the folder cannot be opened.</returns>
+        public static string FinalPath(string folder)
+        {
+            // No access right is needed to read a name; FILE_FLAG_BACKUP_SEMANTICS opens a directory; every share flag.
+            IntPtr handle = CreateFileW(folder, 0, 7, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x02000000, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) { return null; }
+            try
+            {
+                var path = new StringBuilder(32768);
+                uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0);
+                if (length == 0 || length >= path.Capacity) { return null; }
+                string final = path.ToString();
+                if (final.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) { return @"\\" + final.Substring(8); }
+                if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) { return final.Substring(4); }
+                return final;
+            }
+            finally { CloseHandle(handle); }
+        }
+
+        /// <summary>Takes the census.</summary>
+        /// <returns>Every process the snapshot lists; one that cannot be opened keeps its id, parent and name only.</returns>
+        /// <exception cref="Win32Exception">The snapshot could not be taken.</exception>
+        public static List<ProcessRow> Take()
+        {
+            var rows = new List<ProcessRow>();
+            IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snapshot == new IntPtr(-1)) { throw new Win32Exception(); }
+            try
+            {
+                var entry = new PROCESSENTRY32W();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (!Process32FirstW(snapshot, ref entry)) { return rows; }
+                // One buffer for every path: a census allocates no 32K buffer per process.
+                var path = new StringBuilder(1024);
+                do
+                {
+                    var row = new ProcessRow
+                    {
+                        ProcessId = (int)entry.th32ProcessID,
+                        ParentProcessId = (int)entry.th32ParentProcessID,
+                        Name = entry.szExeFile,
+                    };
+                    IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID);
+                    if (process != IntPtr.Zero)
+                    {
+                        try { Describe(process, row, path); }
+                        finally { CloseHandle(process); }
+                    }
+                    rows.Add(row);
+                } while (Process32NextW(snapshot, ref entry));
+            }
+            finally { CloseHandle(snapshot); }
+            return rows;
+        }
+
+        /// <summary>Fills a row's path, start time and package from an open process; what cannot be read stays null.</summary>
+        /// <param name="process">A handle with PROCESS_QUERY_LIMITED_INFORMATION.</param>
+        /// <param name="row">The row to fill.</param>
+        /// <param name="path">The census's reusable path buffer.</param>
+        private static void Describe(IntPtr process, ProcessRow row, StringBuilder path)
+        {
+            path.Clear();
+            uint size = (uint)path.Capacity;
+            if (QueryFullProcessImageNameW(process, 0, path, ref size)) { row.ExecutablePath = path.ToString(); }
+            else if (Marshal.GetLastWin32Error() == ERROR_INSUFFICIENT_BUFFER)
+            {
+                // A path past 1024 characters (an extended-length one): the longest Windows has.
+                var longPath = new StringBuilder(32768);
+                size = (uint)longPath.Capacity;
+                if (QueryFullProcessImageNameW(process, 0, longPath, ref size)) { row.ExecutablePath = longPath.ToString(); }
+            }
+            long creation, exit, kernel, user;
+            if (GetProcessTimes(process, out creation, out exit, out kernel, out user)) { row.CreationDate = DateTime.FromFileTime(creation); }
+            // The length first: a process without a package answers APPMODEL_ERROR_NO_PACKAGE and stays null.
+            uint length = 0;
+            if (GetPackageFullName(process, ref length, null) == ERROR_INSUFFICIENT_BUFFER && length > 0)
+            {
+                var name = new StringBuilder((int)length);
+                if (GetPackageFullName(process, ref length, name) == 0) { row.PackageFullName = name.ToString(); }
+            }
+        }
+    }
+}
+'@
+    }
+    # The folder as spelled and as resolved: the census names an image with its links resolved, so a folder reached
+    # through a junction must be compared in that spelling too. Each prefix ends in '\' (...\Release never matches
+    # ...\Release-B).
+    $prefixes = @($Folder.TrimEnd('\') + '\')
+    $final = [AmbInstall.ProcessCensus]::FinalPath($Folder)
+    if ($final -and ($final.TrimEnd('\') + '\') -ine $prefixes[0]) { $prefixes += $final.TrimEnd('\') + '\' }
+    @([AmbInstall.ProcessCensus]::Take() | Where-Object {
+            $path = $_.ExecutablePath
+            $path -and @($prefixes | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count
+        })
 }
 
 <#

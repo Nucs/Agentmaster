@@ -32,11 +32,14 @@
     4. drain     - wait for the old folder's OpenConsole.exe ConPTY hosts to exit on their own
                    (each is a process of the OLD package, so the register can't succeed before
                    they are gone); skipped behind a stuck GUI, whose hosts cannot drain;
+    4a. CLI      - end the CLI calls still running from the old folder 5 s after the drain (see
+                   "What else holds the package");
     4b. remove   - ONLY with -ReplaceInstalledPackage, when the package is an INSTALLED one (see
                    below): Remove-AppxPackage the installed package, for this user only;
     5. register  - Add-AppxPackage -Register the new layout, which moves InstallLocation to it,
-                   retried while Windows still reports the old package in use (0x80073D02), then
-                   once with -ForceApplicationShutdown (from the first attempt behind a stuck GUI);
+                   retried while Windows still reports the old package in use (0x80073D02), each
+                   retry line naming what still holds it, then once with -ForceApplicationShutdown
+                   (from the first attempt behind a stuck GUI);
     6. launch    - let the profile lock go, start the app by AUMID and wait for its new GUI process.
 
   The downtime is steps 3-6, typically a few seconds plus the app's own window restore. It grows
@@ -56,7 +59,8 @@
 
   Rollback: the old folder is left untouched. When anything fails after the stop - a register
   that still fails after its retries, the removal, even the drain's process census (a WMI "Call
-  cancelled" there on 2026-10-21 ended the script with production stopped and nothing relaunched) -
+  cancelled" there on 2026-10-21 ended the script with production stopped and nothing relaunched;
+  the census is native now, see "What else holds the package") -
   the script brings the old version back up before it rethrows: it relaunches the still registered
   OLD version, or, when step 4b already removed the installed package, reinstalls -RollbackBundle
   and starts that. A failed swap costs a restart, never an outage (unless that reinstall fails too:
@@ -109,6 +113,26 @@
   counts only when a process of it is still up 10 s after it started; otherwise the script prints
   "ROLLBACK FAILED", which install-build.ps1 reports as "LOOK AT THE INSTANCE NOW".
   tools\tests\Test-SwapStuckStop.ps1 tests these functions.
+
+  What else holds the package (2026-12-04): Windows refuses the register while ANY process runs as
+  the old package. Only the GUI, its ConPTY hosts and the processes started from the package folder
+  run as it; claude.exe, the shells and MCP servers never do. Besides the GUI and its hosts:
+    - CLI calls. `agentmaster ...` runs the alias's console launcher wtd.exe, which runs
+      agentmaster-cli.exe, both from the package folder and both as the package. The swap does not
+      stop them with the GUI, and a long one (`show --wait`; a `sessions --json --archived` ran over
+      25 s) kept the register refused for its whole retry window. So step 4a ends wtd.exe,
+      agentmaster-cli.exe and elevate-shim.exe still running from the old folder 5 s after the drain
+      (a quick call in flight finishes normally), and every register attempt ends one started since;
+      they only read, and the instance they read is going down. One that runs with administrator
+      rights refuses: it is named, and the forced attempt ends it.
+    - A COM surrogate. Explorer's folder right-click handler runs in a dllhost.exe from System32 as
+      the package; it ended within 5 s of the last right-click, so the retries wait it out. Each retry
+      line names what still holds the package: the old folder's processes, then the holders outside
+      it, found by their package.
+  Every process listing is native (Get-ProcessCensus: a Toolhelp snapshot, each process's path,
+  start time and package): a WMI listing has no time limit, and one that hung after the stop would
+  have hung the swap with production down. Native, a listing takes ~100 ms against WMI's ~800 ms.
+  tools\tests\Test-SwapPackageHolders.ps1 tests these functions.
 
   The caller must hold the build-launch mutex (tools\am-lock.sh) around build + swap. This script
   doesn't take it, so a caller can hold one lock across both halves.
@@ -201,8 +225,9 @@
   when none), RemoveSeconds, ProfileLock (the profile folder whose lock the swap held, '' when it
   held none), LaunchesClosed (each launch made during the swap that the lock turned away and the
   swap closed, as Name#pid@HH:mm:ss), StuckPids (stopped GUIs still listed -StopTimeoutSec after
-  the stop; empty normally) and ForcedRegister (whether the register that went through used
-  -ForceApplicationShutdown). A failed swap throws instead of returning this object; its
+  the stop; empty normally), ForcedRegister (whether the register that went through used
+  -ForceApplicationShutdown) and CliCallsEnded (each CLI call still running from the old folder that
+  step 4a or a register attempt ended, as Name#pid@HH:mm:ss). A failed swap throws instead of returning this object; its
   rollback is in the printed lines ("rollback: ...", or "ROLLBACK FAILED" with the commands).
 
 .EXAMPLE
@@ -286,21 +311,280 @@ function Write-Step([string]$Message) {
 
 <#
 .SYNOPSIS
+  Compiles the native census's type (AgentmasterSwap.ProcessCensus), once per PowerShell session.
+.DESCRIPTION
+  install-build.ps1 runs this script in its own process, and a second Add-Type of a loaded type would fail, hence the
+  guard. install-build.ps1 has a twin, AmbInstall.ProcessCensus, in a namespace of its own (so neither script ever
+  runs the other's copy): keep the two in step.
+.NOTES
+  Throws when the type cannot be compiled.
+#>
+function Initialize-ProcessCensus {
+    if (-not ('AgentmasterSwap.ProcessCensus' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace AgentmasterSwap
+{
+    /// <summary>One process of a census: what the swap reads, under the names Win32_Process gives it, plus the package
+    /// the process runs as.</summary>
+    public sealed class ProcessRow
+    {
+        /// <summary>The process id.</summary>
+        public int ProcessId;
+        /// <summary>The id of the process that created it. Windows reuses ids: the parent may have ended and its id gone
+        /// to a newer process, so a "parent" that started after this process is not its parent.</summary>
+        public int ParentProcessId;
+        /// <summary>The image's file name (Agentmaster.exe), as Toolhelp and Win32_Process.Name give it.</summary>
+        public string Name;
+        /// <summary>The image's full Win32 path; null when the process could not be opened or ended meanwhile.</summary>
+        public string ExecutablePath;
+        /// <summary>When the process started, in local time (as Win32_Process.CreationDate); null when it could not be
+        /// opened. Exact to the 100 ns the kernel keeps, so two reads of one process compare equal.</summary>
+        public DateTime? CreationDate;
+        /// <summary>The package the process runs as (Agentmaster_0.8.0.19_x64__56k4f06dsfp9r); null for a process with
+        /// no package, or one that could not be opened.</summary>
+        public string PackageFullName;
+    }
+
+    /// <summary>A process census without WMI: a Toolhelp snapshot, then each process opened with
+    /// PROCESS_QUERY_LIMITED_INFORMATION (granted for most processes, elevated ones of the same user included).</summary>
+    public static class ProcessCensus
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        private const uint TH32CS_SNAPPROCESS = 0x2;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32FirstW(IntPtr snapshot, ref PROCESSENTRY32W entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32NextW(IntPtr snapshot, ref PROCESSENTRY32W entry);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(IntPtr handle, StringBuilder path, uint size, uint flags);
+
+        /// <summary>A folder's final path: junctions, symbolic links and substituted drives resolved, the way the kernel
+        /// names the image of a process started from it. ExecutablePath is that kernel name (QueryFullProcessImageNameW),
+        /// where WMI gave the path the process was started by: measured 2026-12-04, a process started through a junction
+        /// read "...\Catalog\current\catalog.exe" in WMI and "...\Catalog\versions\...\catalog.exe" here. A folder test
+        /// that compares with both spellings finds the process either way.</summary>
+        /// <param name="folder">The folder, as spelled.</param>
+        /// <returns>The final path without the \\?\ prefix (\\?\UNC\ back to \\), or null when the folder cannot be
+        /// opened (missing, or no right to it).</returns>
+        public static string FinalPath(string folder)
+        {
+            // No access right is needed to read a name; FILE_FLAG_BACKUP_SEMANTICS (0x02000000) opens a directory, and
+            // every share flag (7) keeps the open from ever getting in anyone's way.
+            IntPtr handle = CreateFileW(folder, 0, 7, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x02000000, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) { return null; }
+            try
+            {
+                var path = new StringBuilder(32768);
+                // 0 = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS: a drive-letter path.
+                uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0);
+                if (length == 0 || length >= path.Capacity) { return null; }
+                string final = path.ToString();
+                if (final.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) { return @"\\" + final.Substring(8); }
+                if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) { return final.Substring(4); }
+                return final;
+            }
+            finally { CloseHandle(handle); }
+        }
+
+        /// <summary>Takes the census.</summary>
+        /// <returns>Every process the snapshot lists (the System Idle Process, id 0, included). A process that cannot be
+        /// opened keeps its id, parent and name, with the other fields null.</returns>
+        /// <exception cref="Win32Exception">The snapshot could not be taken.</exception>
+        public static List<ProcessRow> Take()
+        {
+            var rows = new List<ProcessRow>();
+            IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snapshot == new IntPtr(-1)) { throw new Win32Exception(); }
+            try
+            {
+                var entry = new PROCESSENTRY32W();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (!Process32FirstW(snapshot, ref entry)) { return rows; }
+                // One buffer for every path: a census allocates no 32K buffer per process.
+                var path = new StringBuilder(1024);
+                do
+                {
+                    var row = new ProcessRow
+                    {
+                        ProcessId = (int)entry.th32ProcessID,
+                        ParentProcessId = (int)entry.th32ParentProcessID,
+                        Name = entry.szExeFile,
+                    };
+                    IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID);
+                    if (process != IntPtr.Zero)
+                    {
+                        try { Describe(process, row, path); }
+                        finally { CloseHandle(process); }
+                    }
+                    rows.Add(row);
+                } while (Process32NextW(snapshot, ref entry));
+            }
+            finally { CloseHandle(snapshot); }
+            return rows;
+        }
+
+        /// <summary>Fills a row's path, start time and package from an open process; a value that cannot be read stays
+        /// null (the process may be ending).</summary>
+        /// <param name="process">A handle with PROCESS_QUERY_LIMITED_INFORMATION.</param>
+        /// <param name="row">The row to fill.</param>
+        /// <param name="path">The census's reusable path buffer.</param>
+        private static void Describe(IntPtr process, ProcessRow row, StringBuilder path)
+        {
+            path.Clear();
+            uint size = (uint)path.Capacity;
+            if (QueryFullProcessImageNameW(process, 0, path, ref size)) { row.ExecutablePath = path.ToString(); }
+            else if (Marshal.GetLastWin32Error() == ERROR_INSUFFICIENT_BUFFER)
+            {
+                // A path past 1024 characters (an extended-length one): the longest Windows has.
+                var longPath = new StringBuilder(32768);
+                size = (uint)longPath.Capacity;
+                if (QueryFullProcessImageNameW(process, 0, longPath, ref size)) { row.ExecutablePath = longPath.ToString(); }
+            }
+            long creation, exit, kernel, user;
+            if (GetProcessTimes(process, out creation, out exit, out kernel, out user)) { row.CreationDate = DateTime.FromFileTime(creation); }
+            // The length first: a process without a package answers APPMODEL_ERROR_NO_PACKAGE and stays null.
+            uint length = 0;
+            if (GetPackageFullName(process, ref length, null) == ERROR_INSUFFICIENT_BUFFER && length > 0)
+            {
+                var name = new StringBuilder((int)length);
+                if (GetPackageFullName(process, ref length, name) == 0) { row.PackageFullName = name.ToString(); }
+            }
+        }
+    }
+}
+'@
+    }
+}
+
+<#
+.SYNOPSIS
+  Every process on the PC, read natively (a Toolhelp snapshot), never through WMI.
+.DESCRIPTION
+  The swap lists processes at the stop, every 250 ms of the drain, before every register attempt and in the rollback,
+  most of it while the old version is STOPPED. A WMI listing (Get-CimInstance Win32_Process) has no time limit, so a
+  WMI service that hangs instead of failing would hang the swap with production down; a WMI failure has happened
+  mid-swap already (a "Call cancelled", 2026-10-21, Get-ProcessUnderOrNull). This census never calls WMI: one
+  CreateToolhelp32Snapshot, then each process opened with limited query rights for its path, start time and package.
+  Measured 2026-12-04 on 662 processes: ~100 ms against WMI's ~800 ms, and 497 paths read against WMI's 469.
+  Each row carries the fields the swap reads from Win32_Process, under the same names (ProcessId, ParentProcessId,
+  Name, ExecutablePath, CreationDate), so every caller reads it as before, plus PackageFullName: the package the
+  process runs as, which names the old package's holders outside the old folder (Get-HoldersOutsideOrNull).
+  ExecutablePath is the kernel's name for the image (links resolved), where WMI's was the path the process was started
+  by: compare it with a folder only through Get-FolderPrefixes, which spells the folder both ways.
+.OUTPUTS
+  AgentmasterSwap.ProcessRow objects, one per process the snapshot lists. ExecutablePath, CreationDate and
+  PackageFullName are $null for a process that cannot be opened (protected, another session's) or ended meanwhile.
+.NOTES
+  Throws when the type cannot be compiled or the snapshot cannot be taken. Get-ProcessUnderOrNull turns that into a
+  failed census during the swap; before the stop it ends the swap with nothing stopped.
+#>
+function Get-ProcessCensus {
+    Initialize-ProcessCensus
+    [AgentmasterSwap.ProcessCensus]::Take()
+}
+
+<#
+.SYNOPSIS
+  The prefixes a process's ExecutablePath must start with to lie under a folder: the folder as spelled, and its final
+  path when that differs.
+.DESCRIPTION
+  The census reads the kernel's name for an image, links resolved (ProcessCensus.FinalPath has the measurement), so a
+  layout folder reached through a junction, a symbolic link or a substituted drive must be compared in its resolved
+  spelling too, or the GUI started from it would not be found (and never stopped). Each prefix ends in '\', so
+  ...\Release never matches ...\Release-B.
+.PARAMETER Folder
+  The folder.
+.OUTPUTS
+  [string] one or two prefixes, distinct ignoring case, written to the pipeline one by one (so @(...) around a call
+  counts them, and Test-PathUnder's [string[]] parameter takes either).
+.NOTES
+  Throws when the census's type cannot be compiled. A folder that cannot be opened gets its spelled prefix alone.
+#>
+function Get-FolderPrefixes([string]$Folder) {
+    Initialize-ProcessCensus
+    $spelled = $Folder.TrimEnd('\') + '\'
+    $spelled
+    $final = [AgentmasterSwap.ProcessCensus]::FinalPath($Folder)
+    if ($final) {
+        $final = $final.TrimEnd('\') + '\'
+        if (-not $final.Equals($spelled, [StringComparison]::OrdinalIgnoreCase)) { $final }
+    }
+}
+
+<#
+.SYNOPSIS
+  Whether a path starts with one of a folder's prefixes (Get-FolderPrefixes), ignoring case.
+.PARAMETER Path
+  The path ($null or empty: never under).
+.PARAMETER Prefixes
+  The folder's prefixes.
+.OUTPUTS
+  [bool]
+.NOTES
+  Never throws.
+#>
+function Test-PathUnder([string]$Path, [string[]]$Prefixes) {
+    if (-not $Path) { return $false }
+    foreach ($p in $Prefixes) { if ($Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
+
+<#
+.SYNOPSIS
   Lists processes whose image lives under a folder, optionally filtered by image name.
 .PARAMETER Folder
-  Absolute folder path. Matched as a prefix plus a trailing backslash, so ...\Release never
-  matches ...\Release-B.
+  Absolute folder path. Matched in its spelling and its final one (Get-FolderPrefixes), each a prefix plus a trailing
+  backslash, so ...\Release never matches ...\Release-B.
 .PARAMETER Names
   Image names to keep (e.g. 'OpenConsole.exe'). Empty means any image.
 .OUTPUTS
-  Win32_Process CIM instances. Processes whose ExecutablePath can't be read (another user's,
-  protected) are skipped. They can't be ours.
+  AgentmasterSwap.ProcessRow objects (Get-ProcessCensus), with Win32_Process's field names. Processes whose
+  ExecutablePath can't be read (another user's, protected) are skipped. They can't be ours.
+.NOTES
+  Throws as Get-ProcessCensus does.
 #>
 function Get-ProcessUnder([string]$Folder, [string[]]$Names) {
-    $prefix = $Folder.TrimEnd('\') + '\'
-    Get-CimInstance Win32_Process | Where-Object {
-        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
-        (-not $Names -or $Names -contains $_.Name)
+    $prefixes = @(Get-FolderPrefixes $Folder)
+    Get-ProcessCensus | Where-Object {
+        (Test-PathUnder $_.ExecutablePath $prefixes) -and (-not $Names -or $Names -contains $_.Name)
     }
 }
 
@@ -328,9 +612,10 @@ function Test-PackageInUseError([System.Management.Automation.ErrorRecord]$Error
   Get-ProcessUnder for the process censuses that run while the old version is STOPPED: a failed
   query comes back as $null ("unknown") instead of a throw.
 .DESCRIPTION
-  On 2026-10-21 23:28 the drain's Get-CimInstance Win32_Process threw a WMI "Call cancelled" 17 s
-  after the GUI stop. Under $ErrorActionPreference = 'Stop' that ended the script before its
-  register, so nothing relaunched production and it stayed down for 12 minutes. A census only
+  On 2026-10-21 23:28 the drain's census (then WMI's Get-CimInstance Win32_Process) threw a "Call
+  cancelled" 17 s after the GUI stop. Under $ErrorActionPreference = 'Stop' that ended the script
+  before its register, so nothing relaunched production and it stayed down for 12 minutes. The
+  census no longer calls WMI (Get-ProcessCensus), but a snapshot can still fail. A census only
   measures progress (the drain waits on it; the register retry and the launch wait report it), so a
   failed reading is simply taken again by the caller's loop. Each failure prints one line, which
   also tells the reader that the census, not the swap, had trouble.
@@ -793,6 +1078,146 @@ function Format-ProcessesLeft($Left) {
 
 <#
 .SYNOPSIS
+  The processes that run as the OLD package from outside the old folder, for the retry lines.
+.DESCRIPTION
+  Windows refuses the register (and an installed package's removal) while ANY process of the old package lives,
+  wherever its image is. The old folder's census sees the GUI, its hosts and the CLI calls, but not a COM surrogate:
+  Explorer's folder right-click handler runs in a dllhost.exe from System32 under the package (measured 2026-12-04; it
+  ended within 5 s of the last right-click), and the retry line then read "0 process(es) left under the old folder"
+  while that surrogate held the package. The census reads each process's package (Get-ProcessCensus), so the holders
+  are found by the package itself, not by a folder.
+.OUTPUTS
+  The census rows as ONE array object (possibly empty), or $null when there is no old package or the census failed.
+.NOTES
+  Never throws. Reads $pkg (its PackageFullName) and $oldDir.
+#>
+function Get-HoldersOutsideOrNull {
+    if (-not $pkg -or -not $pkg.PackageFullName -or -not $oldDir) { return $null }
+    try {
+        # Both spellings of the old folder (Get-FolderPrefixes): a process under its final path is not "outside".
+        $prefixes = @(Get-FolderPrefixes $oldDir)
+        return , @(Get-ProcessCensus | Where-Object {
+                $_.PackageFullName -eq $pkg.PackageFullName -and -not (Test-PathUnder $_.ExecutablePath $prefixes)
+            })
+    }
+    catch { return $null }
+}
+
+<#
+.SYNOPSIS
+  Describes the old package's holders outside the old folder, for a retry line.
+.PARAMETER Holders
+  Get-HoldersOutsideOrNull's result.
+.OUTPUTS
+  [string] '' when there are none, or the census failed (the line's folder part says "unknown" then); else, for
+  example, "held from outside it: dllhost.exe#1234 in C:\Windows\System32 (a COM surrogate, such as Explorer's folder
+  menu handler)". At most 6 are named, then "and N more".
+.NOTES
+  Never throws.
+#>
+function Format-HoldersOutside($Holders) {
+    $all = @($Holders | Where-Object { $_ })
+    if ($all.Count -eq 0) { return '' }
+    $named = @($all | Select-Object -First 6 | ForEach-Object {
+            $where = if ($_.ExecutablePath) { Split-Path $_.ExecutablePath -Parent } else { 'a folder that cannot be read' }
+            $what = if ($_.Name -ieq 'dllhost.exe') { ' (a COM surrogate, such as Explorer''s folder menu handler)' } else { '' }
+            '{0}#{1} in {2}{3}' -f $_.Name, $_.ProcessId, $where, $what
+        })
+    $more = if ($all.Count -gt 6) { ", and $($all.Count - 6) more" } else { '' }
+    return 'held from outside it: {0}{1}' -f ($named -join ', '), $more
+}
+
+<#
+.SYNOPSIS
+  What a retry line says about what still holds the old package: the old folder's processes, then the holders outside.
+.PARAMETER Left
+  Get-ProcessUnderOrNull's census of the old folder.
+.OUTPUTS
+  [string] Format-ProcessesLeft's text, then "; " and Format-HoldersOutside's when there are holders outside.
+.NOTES
+  Never throws. Takes a census of its own for the holders outside (Get-HoldersOutsideOrNull, ~100 ms).
+#>
+function Format-PackageInUse($Left) {
+    $outside = Format-HoldersOutside (Get-HoldersOutsideOrNull)
+    return (Format-ProcessesLeft $Left) + $(if ($outside) { "; $outside" } else { '' })
+}
+
+<#
+.SYNOPSIS
+  The CLI calls in a census of the old folder that the swap has not tried to end yet.
+.PARAMETER Census
+  Processes under the old folder (Get-ProcessUnderOrNull's array).
+.OUTPUTS
+  The rows whose image is one of $cliImageNames and whose process is not in $script:triedCliPids.
+.NOTES
+  Never throws.
+#>
+function Get-CliCalls($Census) {
+    return @($Census | Where-Object {
+            $_ -and ($cliImageNames -contains $_.Name) -and -not $script:triedCliPids.Contains([int]$_.ProcessId)
+        })
+}
+
+<#
+.SYNOPSIS
+  Ends the CLI calls that still run from the old folder, which keep the old package in use.
+.DESCRIPTION
+  An `agentmaster ...` call runs the alias's console launcher (wtd.exe), which runs agentmaster-cli.exe, both from the
+  package folder and both as the package (measured 2026-12-04), so the register is refused while one runs. The swap
+  neither stops nor drains them, and a long one (`show --wait`, 600 s by default; a `sessions --json --archived` ran
+  over 25 s on 2026-12-04) kept the register refused for the whole retry window, until the forced attempt ended it:
+  about two minutes more downtime. These tools only read, and the instance they read is going down, so they are ended:
+  after the drain, once its grace is over (-Grace: a quick call in flight, most take under a second, finishes
+  normally), and before every register (or removal) attempt without a grace (a call started during the swap). The
+  caller's command ends with an error. A call that runs with administrator rights cannot be ended from the swap's
+  normal rights: it is named once, and the forced attempt after the retries ends it.
+.PARAMETER Census
+  Processes under the old folder (Get-ProcessUnderOrNull's array); $null (a failed census) does nothing.
+.PARAMETER Grace
+  First wait up to $cliGraceSec seconds for the calls to end by themselves, taking the census again every 250 ms.
+.OUTPUTS
+  None. Each call is tried once ($script:triedCliPids); an ended one goes into $result.CliCallsEnded; one line names
+  what the pass ended, one what it could not.
+.NOTES
+  Never throws. Reads $oldDir, $cliImageNames, $cliGraceSec.
+#>
+function Stop-CliCalls($Census, [switch]$Grace) {
+    if ($null -eq $Census) { return }
+    $calls = @(Get-CliCalls $Census)
+    if ($Grace -and $calls.Count) {
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while ($calls.Count -and $wait.Elapsed.TotalSeconds -lt $cliGraceSec) {
+            Start-Sleep -Milliseconds 250
+            # A failed census keeps the last list: the wait ends on time either way.
+            $again = Get-ProcessUnderOrNull $oldDir @() 'CLI calls'
+            if ($null -ne $again) { $calls = @(Get-CliCalls $again) }
+        }
+    }
+    if ($calls.Count -eq 0) { return }
+    $ended = [System.Collections.Generic.List[string]]::new()
+    $kept = [System.Collections.Generic.List[string]]::new()
+    foreach ($call in $calls) {
+        [void]$script:triedCliPids.Add([int]$call.ProcessId)
+        $label = '{0}#{1} (started {2:HH:mm:ss})' -f $call.Name, $call.ProcessId, $call.CreationDate
+        try { Stop-Process -Id $call.ProcessId -Force -ErrorAction Stop }
+        catch {
+            # Ended by itself since the census: as good as ended. Still running: it refused the stop (administrator
+            # rights, most likely), and the forced register ends it.
+            if (Get-Process -Id $call.ProcessId -ErrorAction SilentlyContinue) { $kept.Add($label); continue }
+        }
+        $result.CliCallsEnded = @($result.CliCallsEnded) + ('{0}#{1}@{2:HH:mm:ss}' -f $call.Name, $call.ProcessId, $call.CreationDate)
+        $ended.Add($label)
+    }
+    if ($ended.Count) {
+        Write-Step ('ended    CLI call(s) still running from the old folder: {0} (they kept the old package in use; they only read, and the instance they read is going down)' -f ($ended -join ', '))
+    }
+    if ($kept.Count) {
+        Write-Step ('CLI call(s) that refused to end: {0} (administrator rights?); the forced attempt after the retries ends them' -f ($kept -join ', '))
+    }
+}
+
+<#
+.SYNOPSIS
   The GUIs that step 3 stopped and that a census still lists.
 .DESCRIPTION
   A stopped GUI is matched by its process id AND its start time ($script:stoppedStarts, written at the stop), so a
@@ -1103,6 +1528,11 @@ if ($oldDir -and (Test-Path -LiteralPath (Join-Path $oldDir 'AppxManifest.xml'))
         Write-Step "old manifest unreadable ($($_.Exception.Message)) - stopping by the default GUI names"
     }
 }
+# The CLI's processes (Stop-CliCalls): the alias's console launcher, the CLI it runs, and an elevated window's launcher.
+# Fixed names: the manifest names only wtd.exe (the alias), so a rename of any of them must update this list.
+$cliImageNames = @('wtd.exe', 'agentmaster-cli.exe', 'elevate-shim.exe')
+# How long a CLI call still running after the drain may take to end by itself before it is ended (Stop-CliCalls -Grace).
+$cliGraceSec = 5
 # @(...) around the whole if: an `if` that yields nothing assigns $null, and piping $null still
 # runs a ForEach-Object once, so without it the pid list below would hold a phantom $null entry.
 $guis = @(if ($oldDir) { Get-ProcessUnder $oldDir $guiNames })
@@ -1115,12 +1545,20 @@ $guis = @(if ($oldDir) { Get-ProcessUnder $oldDir $guiNames })
 # quietly disabled this guard in exactly the dry run meant to exercise it.
 $guiIds = @($guis | ForEach-Object { $_.ProcessId })
 if ($guiIds) {
-    $walk = Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
-    while ($walk) {
+    # One snapshot for the whole walk (Get-ProcessCensus, no WMI). Windows reuses process ids: a parent that ended may
+    # have left its id to a newer process, so a "parent" that started after its child ends the walk (it is not the
+    # parent), and a visited set ends any loop such reuse could make.
+    $byId = @{}
+    foreach ($row in Get-ProcessCensus) { $byId[$row.ProcessId] = $row }
+    $walk = $byId[$PID]
+    $visited = [System.Collections.Generic.HashSet[int]]::new()
+    while ($walk -and $visited.Add($walk.ProcessId)) {
         if ($guiIds -contains $walk.ProcessId) {
             throw "This shell runs inside the $PackageName instance being swapped (pid $($walk.ProcessId)); stopping it would kill the swap midway. Run it from a shell outside that instance."
         }
-        $walk = if ($walk.ParentProcessId) { Get-CimInstance Win32_Process -Filter "ProcessId=$($walk.ParentProcessId)" } else { $null }
+        $parent = if ($walk.ParentProcessId) { $byId[$walk.ParentProcessId] } else { $null }
+        if ($parent -and $parent.CreationDate -and $walk.CreationDate -and $parent.CreationDate -gt $walk.CreationDate) { $parent = $null }
+        $walk = $parent
     }
 }
 
@@ -1174,7 +1612,7 @@ $result = [pscustomobject]@{
     NewVersion = $Version; NewLocation = $newDir; StoppedPids = @($guiIds)
     DrainSeconds = 0.0; HostsLeft = 0; RegisterSeconds = 0.0; RegisterAttempts = 0; NewPid = 0
     DowntimeSeconds = $null; RemovedPackage = ''; RemoveSeconds = 0.0
-    ProfileLock = ''; LaunchesClosed = @(); StuckPids = @(); ForcedRegister = $false
+    ProfileLock = ''; LaunchesClosed = @(); StuckPids = @(); ForcedRegister = $false; CliCallsEnded = @()
 }
 # Invoke-SwapRollback's state: whether step 4b got as far as calling Remove-AppxPackage (from then on
 # the installed package may be gone), and whether a rollback already ran (it runs at most once).
@@ -1189,6 +1627,8 @@ $script:closedPids = [System.Collections.Generic.HashSet[int]]::new()
 # must end what still holds the old package (a GUI stuck mid-exit, or the retries run out: Invoke-AppxRegister -Force).
 $script:stoppedStarts = @{}
 $forceRegister = $false
+# The CLI calls the swap tried to end (Stop-CliCalls): each is tried once, so one that refuses is named once.
+$script:triedCliPids = [System.Collections.Generic.HashSet[int]]::new()
 if (-not $PSCmdlet.ShouldProcess("$PackageName GUI pid(s) $($guiIds -join ',')", 'stop, then re-register and relaunch')) {
     return $result
 }
@@ -1274,6 +1714,14 @@ else {
     Write-Step ("drained  old ConPTY hosts in {0:n1}s ({1} still alive)" -f $drain.Elapsed.TotalSeconds, $hosts.Count)
 }
 
+# --- 4a. CLI calls -----------------------------------------------------------------------------
+# A CLI call still running from the old folder keeps the old package in use (Stop-CliCalls): the drain gave it its
+# time, what is left gets $cliGraceSec more, then is ended, instead of keeping the register refused for its whole
+# retry window. Not behind a stuck GUI: the forced register ends those calls with everything else.
+if ($oldDir -and -not $forceRegister) {
+    Stop-CliCalls (Get-ProcessUnderOrNull $oldDir @() 'CLI calls') -Grace
+}
+
 # The test of the rollback (-InjectFailureAfterStop): a failure at the worst place, with the old version stopped and
 # the new one not registered. It goes through the same catch below as a real failure, so what it proves holds for
 # those too.
@@ -1318,7 +1766,10 @@ if ($installedPackage) {
         # A launch made during the swap keeps the package in use for the removal just as for the register: closed
         # before each attempt (or the end of the swap when no lock is held). A failed census skips this pass only.
         $census = Get-ProcessUnderOrNull $oldDir @() 'remove'
-        if ($null -ne $census) { Close-LaunchDuringSwap @(Get-LaunchDuringSwap $census) }
+        if ($null -ne $census) {
+            Close-LaunchDuringSwap @(Get-LaunchDuringSwap $census)
+            Stop-CliCalls $census
+        }
         try {
             Remove-AppxPackage -Package $pkg.PackageFullName
             break
@@ -1328,7 +1779,7 @@ if ($installedPackage) {
             # "In use" clears by itself as the old package's last processes exit, like the
             # register's refusal below; anything else is final.
             if ((Test-PackageInUseError $removeError) -and $remove.Elapsed.TotalSeconds -lt $RegisterRetrySec) {
-                Write-Step 'remove: the old package is still in use - retrying'
+                Write-Step ('remove: the old package is still in use ({0}) - retrying' -f (Format-PackageInUse (Get-ProcessUnderOrNull $oldDir @() 'remove retry')))
                 Start-Sleep -Seconds 3
                 continue
             }
@@ -1369,7 +1820,11 @@ while ($true) {
     # A failed census skips this pass only.
     if ($oldDir) {
         $census = Get-ProcessUnderOrNull $oldDir @() 'register'
-        if ($null -ne $census) { Close-LaunchDuringSwap @(Get-LaunchDuringSwap $census) }
+        if ($null -ne $census) {
+            Close-LaunchDuringSwap @(Get-LaunchDuringSwap $census)
+            # A CLI call started since the pass after the drain (Stop-CliCalls; no grace here).
+            Stop-CliCalls $census
+        }
     }
     $result.RegisterAttempts++
     try {
@@ -1385,10 +1840,11 @@ while ($true) {
         if ((Test-PackageInUseError $registerError) -and $reg.Elapsed.TotalSeconds -lt $RegisterRetrySec) {
             # The census only reports progress. The deployment's own answer decides, because a
             # process of the old package can also live outside the old folder. A failed census
-            # ($null) reads "unknown" here and does not stop the retry. Format-ProcessesLeft names
-            # what is left, marking a process started after the stop.
+            # ($null) reads "unknown" here and does not stop the retry. Format-PackageInUse names
+            # what is left, marking a process started after the stop, then the package's holders
+            # outside the old folder (a COM surrogate of Explorer's folder menu handler).
             $left = if ($oldDir) { Get-ProcessUnderOrNull $oldDir @() 'register retry' } else { @() }
-            Write-Step ("register attempt {0}: the old package is still in use ({1}) - retrying" -f $result.RegisterAttempts, (Format-ProcessesLeft $left))
+            Write-Step ("register attempt {0}: the old package is still in use ({1}) - retrying" -f $result.RegisterAttempts, (Format-PackageInUse $left))
             Start-Sleep -Seconds 3
             continue
         }
@@ -1400,7 +1856,7 @@ while ($true) {
         if ((Test-PackageInUseError $registerError) -and -not $forceRegister) {
             $forceRegister = $true
             $left = if ($oldDir) { Get-ProcessUnderOrNull $oldDir @() 'register retry' } else { @() }
-            Write-Step ("register: still in use after {0:n0}s ({1}) - one forced attempt: -ForceApplicationShutdown ends what still holds the old package" -f $reg.Elapsed.TotalSeconds, (Format-ProcessesLeft $left))
+            Write-Step ("register: still in use after {0:n0}s ({1}) - one forced attempt: -ForceApplicationShutdown ends what still holds the old package" -f $reg.Elapsed.TotalSeconds, (Format-PackageInUse $left))
             continue
         }
         # A failed update leaves the OLD registration in place (and after step 4b the bundle can

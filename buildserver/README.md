@@ -204,7 +204,8 @@ to use artifacts for tests and e2e that are produced by the build step").
   names it), where an unchanged older build is deleted once the swap succeeded. A dry run stages at once, with no wait
   and no lock. (7) The swap: stamp, stop the GUI only, drain, register, launch, holding the
   app's profile lock from just before the stop to the launch (a launch meanwhile exits at the app's guard, and the swap
-  closes it); a failure after the stop relaunches the old version, unless one already runs. (8) A 60 s watch: the new GUI alive, a "Reopen your N windows?" dialog (it holds
+  closes it); a CLI call (`agentmaster …`) still running from the old folder 5 s after the drain is ended, since it
+  keeps the old package in use; a failure after the stop relaunches the old version, unless one already runs. (8) A 60 s watch: the new GUI alive, a "Reopen your N windows?" dialog (it holds
   the restore until answered), the instance's new trouble lines in `hooks.log`. Any failure before the swap's success
   puts the folder back as it was; a folder the instance runs from is never removed.
 - **Refused before anything is staged:** a build without a layout zip (an import), a build of the other identity
