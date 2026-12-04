@@ -1434,6 +1434,41 @@ The 270 s sample caught background rebuilds of the 47-tab window's page (§15d):
 
 Recommended: 1 with 2, as the side panel did (§10j, §14), and the first two items of 3 at once.
 
+**Done in code 2026-12-04 (§20j item 4, the owner's pick "The side panel's full recipe" — over "in place + virtualized
+tree", "in place only", "only the cheap fixes" and "leave it"; NOT BUILT, a PURGE: `AgentManagerContent.h` members):**
+directions 1 and 2 for the board's five state columns AND the Explorer Tree, plus 3's first item.
+
+- Each state column and the tree (LOCAL / GLOBAL) hold only the elements near their viewport, between two spacers
+  (`VirtualListWindow.h`), edited with the fewest removes / inserts / moves (`KeyedListDiff.h`). Every card and row has
+  a KEY — a 64-bit FNV-1a over every fact it draws (`AgentMaster/BoardVirtualList.h`, `CardKeyBuilder`, harness-tested:
+  `TestBoardVirtualList`): a refresh keeps every realized element whose key still matches, remakes a changed one in its
+  place, and builds only what a scroll brings in. A Home therefore makes and destroys only the cards and rows whose facts
+  changed while the page was hidden, and a refresh while it is up only the changed ones.
+- The rows: `_RebuildBoard` writes each column's ids, keys and `_boardSnapshot` indexes, `_SyncBoardColumnRealized`
+  realizes them; `_RebuildTree` writes `_treeRows` (`TreeRowSpec`) and `_SyncTreeRealized` realizes them — the old
+  element-building blocks moved unchanged into `_MakeTreeHeader` / `_MakeTreeSessionRow` / `_MakeTreeRenameBox`.
+  `_boardSnapshot` (the refresh's own `SnapshotLive`) is kept until the next refresh, so a row realized later is built
+  from the data it was keyed on. The ticks' lists are rebuilt from the realized elements after each pass. A refresh that
+  re-entered a pass is deferred a tick (`_AnyRealizePassRunning`).
+- One card height per column (the owner accepted it with the pick): the stride is measured once from the first
+  realized cards and every card is pinned to it. So the card's optional parts stopped changing its height: the tag
+  strip and the timing, model and queue rows are always there (empty when they have nothing), the draft's dots lead the
+  queue row, the codex pill sits beside the folder, and the Error column's reason is clamped to two lines (all of it in
+  its tooltip). Tree rows (not the rename box) are pinned to the tree's measured row height.
+- The tree groups its sessions by folder ONCE (`NormDirKey`): it walked every session once per folder in five places
+  (~700,000 path compares at 960 sessions in ~150 folders), and the LOCAL scope deep-copied every in-scope session
+  per rebuild (now pointers into the snapshot).
+- `SetExternalClaudes` goes through the paced `_RefreshFromRegistryEvent` (3's first item).
+- Not done: 3's "copy only the sessions in scope" (the snapshot is the window's own sessions in the big window anyway)
+  and "catch up before the root enters the live tree" (a catch-up builds almost nothing now); 4.
+
+Checked without a build: `cl /Zs` of `AgentManagerContent.Board.cpp`, `.Tree.cpp` and `.cpp` (0 errors; planted errors in
+the card key, the column pass, the tree's rows and the tree pass each reported, and nothing else); the engine harness
+17,148 checks (`TestBoardVirtualList` all passing; only the 3 known TaskbarBadge failures). After the build: Home in the
+960-tab window — the `[manager] slow rebuild` line should be gone (a rebuild well under a second) and `stacksnap` should
+show no `RemoveAllElements` burst; scroll each column and the tree fast (no blank band, no jump), select a card far down
+(it scrolls into view), rename from the tree, collapse a folder, switch LOCAL / GLOBAL / EXTERNAL.
+
 ### 15f. How it was measured
 
 ```bash
@@ -2036,7 +2071,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
 | 1 | The re-theme: brushes after the gate; skip a window whose inputs did not change — **done in code (§20d), not built** | the UI thread, waste removed | every switch and Alt+Tab of the 960-tab window: ~50–100+ ms → ~0 | small |
 | 2 | The periodic lanes: a tab table + the lanes' data work on a worker — **done in code (§20e), not built, PURGE** | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
 | 3 | The pointer watches: fed by the message loop, no XAML move handler on the pointer's path — **done in code (§20f), not built, PURGE** | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
-| 4 | The Agent Manager page: edit in place / virtualize (§15e), its data gathered on a worker | both | Home: a 1.55-s median freeze → small | large |
+| 4 | The Agent Manager page: edit in place / virtualize (§15e) — **done in code (§15e "Done in code"), not built, PURGE** | the UI thread, waste removed | Home: a 1.55-s median freeze → small | large |
 | 5 | The logs: a background writer | a worker | every log line's file work off every caller | small–medium |
 | 6 | The side panel's summary: one overlay, rebound | the UI thread | one overlay build fewer per switch | medium |
 | 7 | The frame walk: fewer hosted visuals | the UI thread | part of 16 ms/s at rest | medium |

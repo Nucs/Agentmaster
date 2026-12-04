@@ -27,6 +27,8 @@
 #include "AgentStatusColors.h" // ParseArgbHexColor / FormatArgbHexColor (the cog's color pickers) + ResolveTagDisplayColor (the card's bookmark ribbons)
 #include "AgentMaster/ClaudeSpawn.h" // NewSessionId (prompt ids)
 #include "AgentMaster/KeyedListDiff.h" // PlanKeyedListOps / ApplyKeyedListOp — the kept board columns' order edits (UI_THREAD.md §12)
+#include "AgentMaster/BoardVirtualList.h" // CardKeyBuilder, the default strides — the virtualized state columns (UI_THREAD.md §20j item 4)
+#include "AgentMaster/VirtualListWindow.h" // PlanRealizedRows / RowsAroundRow / SpacersFor / MedianRowHeight — which rows of a column have cards
 #include "AgentMaster/SessionStore.h" // GetSessionTags / LoadAllTagColors — the card title band's bookmark ribbons; CollectGlobalTags / FoldTagName — the header's tag-filter chips
 #include "AgentMaster/Persistence.h" // templates: load/save/apply
 #include "AgentMaster/ProfileBootstrap.h" // the cog's Profile row (active dir + Change… picker)
@@ -229,14 +231,17 @@ namespace winrt::TerminalApp::implementation
         // column (ResolveTagDisplayColor: user-picked > name-hash, from _boardTagColors — both maps
         // re-read each _RebuildBoard), and the SAME rich hover panel (every carrier + status dot,
         // click a live row to jump) via the page's SetTagHoverHandlers wiring.
-        StackPanel tagRow{ nullptr };
+        // Agentmaster (UI_THREAD.md §20j item 4 — one card height per column): the strip is there on EVERY card, empty when
+        // the session carries no tag, its height pinned to the ribbon's — so a tagged and an untagged card are the same
+        // height and the virtualized column's stride holds for both.
+        StackPanel tagRow{};
+        tagRow.Orientation(Orientation::Horizontal);
+        tagRow.Spacing(2);
+        tagRow.HorizontalAlignment(HorizontalAlignment::Left);
+        tagRow.Margin(Thickness{ 8, -3, 8, 0 }); // pull ~30% of the 9.3px ribbon up ONTO the band; the rest flows below its edge
+        tagRow.Height(9.3);
         if (const auto tit = _boardTags.find(s.id); tit != _boardTags.end() && !tit->second.empty())
         {
-            tagRow = StackPanel{};
-            tagRow.Orientation(Orientation::Horizontal);
-            tagRow.Spacing(2);
-            tagRow.HorizontalAlignment(HorizontalAlignment::Left);
-            tagRow.Margin(Thickness{ 8, -3, 8, 0 }); // pull ~30% of the 9.3px ribbon up ONTO the band; the rest flows below its edge
             constexpr size_t kCardMaxTagRibbons = 8; // bound a heavily-tagged card; a dim "+N" marks overflow
             size_t shownRibbons = 0;
             for (const auto& tg : tit->second)
@@ -285,6 +290,10 @@ namespace winrt::TerminalApp::implementation
         // mirroring the tab-strip pulse. The card rebuilds on the pending flip notify (SetPendingInput
         // notifies on the empty<->non-empty transition), so the dots appear/clear with the draft; a hover
         // previews the draft's first line. (Claude-only — Codex sessions aren't draft-scanned in v1.)
+        // Agentmaster (UI_THREAD.md §20j item 4 — one card height per column): the dots ride at the START of the queue row
+        // below (built later, so they are kept here) instead of taking a row of their own, which made a card with a draft
+        // taller than its neighbours.
+        UIElement pendingDots{ nullptr };
         if (!s.pendingInput.empty())
         {
             // Contrast-pick the dots' color for the card BODY background — the always-dark Manager fill
@@ -325,9 +334,24 @@ namespace winrt::TerminalApp::implementation
                 tip += L"\n\n" + s.pendingPasteRefs + L"\n(paste-cache \x2014 <claude home>\\paste-cache)";
             }
             AgentSetTitledTip(dots, L"Unsent draft", winrt::hstring{ tip }, kCardTipDelay);
-            stack.Children().Append(dots);
+            pendingDots = dots; // placed at the start of the queue row (below)
         }
 
+        // Agentmaster (UI_THREAD.md §20j item 4 — one card height per column): the folder ROW — the codex pill (a managed
+        // Codex session) and the folder, side by side, its height reserved for the pill — so a Codex card is no taller
+        // than a Claude one.
+        // A Grid, not a horizontal StackPanel: a StackPanel would give the folder unlimited width, and it would run past
+        // the card's edge instead of ending in "…".
+        auto dirRow = Grid{};
+        {
+            ColumnDefinition pillCol;
+            pillCol.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+            ColumnDefinition dirCol;
+            dirCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+            dirRow.ColumnDefinitions().Append(pillCol);
+            dirRow.ColumnDefinitions().Append(dirCol);
+        }
+        dirRow.MinHeight(17);
         // Agentmaster (Codex-launch): a teal "codex" agent pill so a MANAGED Codex card reads distinct
         // from Claude (the implicit default — no pill, visuals unchanged).
         if (s.kind == AgentKind::Codex)
@@ -336,7 +360,9 @@ namespace winrt::TerminalApp::implementation
             cp.Opacity(0.9);
             cp.HorizontalAlignment(HorizontalAlignment::Left);
             AgentSetTitledTip(cp, L"Codex agent", L"This managed session runs the OpenAI Codex CLI instead of Claude. Agentmaster launches, resumes and tracks it like any session, but cannot drive its prompts \x2014 there is no Prompt Queue or Prompt Queue Runner for Codex, and it reports only Running / Waiting / Idle.", kCardTipDelay);
-            stack.Children().Append(cp);
+            cp.Margin(Thickness{ 0, 0, 6, 0 });
+            Grid::SetColumn(cp, 0);
+            dirRow.Children().Append(cp);
         }
         {
             // The working dir reads as plain gray text under the title; name it AND explain the
@@ -352,8 +378,10 @@ namespace winrt::TerminalApp::implementation
                               diverged ? winrt::hstring{ L"Where this session actually works, judged by the files it touches \x2014 it was launched in " + s.workingDir + L". Every session sharing this folder wears the same color, on its card and on its tab." } :
                                          winrt::hstring{ L"Where this session runs. Every session sharing this folder wears the same color, on its card and on its tab." },
                               kCardTipDelay);
-            stack.Children().Append(dirText);
+            Grid::SetColumn(dirText, 1);
+            dirRow.Children().Append(dirText);
         }
+        stack.Children().Append(dirRow);
 
         // Agentmaster (API-error triage): when this card is in the Error state, show WHY the turn died
         // \x2014 the preserved error message + its HTTP status code (SessionInfo.errorMessage/errorStatus,
@@ -361,6 +389,15 @@ namespace winrt::TerminalApp::implementation
         // API Error: Server is temporarily limiting requests \x2026 Rate limited") instead of a bare
         // crimson dot. The code is prefixed so it stays visible if the line wraps/clips; the FULL,
         // untruncated message is in the hover tooltip. Crimson, matching the column + the state dot.
+        // Agentmaster (UI_THREAD.md §20j item 4 — one card height per column, the owner's pick): the Error column's cards
+        // all reserve exactly TWO lines for the reason (a longer one ends in "…"; the whole text is in its tooltip), and a
+        // card in Error with no message keeps the two lines empty — so every card of the column is one height.
+        if (s.state == SessionState::Error && s.errorMessage.empty())
+        {
+            Border errSpace;
+            errSpace.Height(30); // two 15-DIP lines, as the error text below
+            stack.Children().Append(errSpace);
+        }
         if (s.state == SessionState::Error && !s.errorMessage.empty())
         {
             std::wstring shown = s.errorMessage;
@@ -383,7 +420,11 @@ namespace winrt::TerminalApp::implementation
             }
             auto errText = Text(winrt::hstring{ prefix + shown }, 11, false, 1.0);
             errText.Foreground(SolidColorBrush{ StateColor(SessionState::Error) });
-            errText.TextWrapping(TextWrapping::Wrap); // show the reason fully (up to the 200-char bound)
+            errText.TextWrapping(TextWrapping::Wrap); // the reason wraps onto the second line…
+            errText.MaxLines(2); // …and no further: one card height for the whole Error column (UI_THREAD.md §20j item 4)
+            errText.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
+            errText.LineHeight(15);
+            errText.Height(30);
             std::wstring tip = s.errorMessage;
             if (s.errorStatus > 0)
             {
@@ -399,8 +440,15 @@ namespace winrt::TerminalApp::implementation
             const int64_t last = s.convLastActivityUnixMs ? s.convLastActivityUnixMs : s.lastActivityUnixMs;
             if (auto t = TimingText(s.convCreatedUnixMs, last))
             {
+                t.MinHeight(15); // UI_THREAD.md §20j item 4: the row's height is the same with or without a timing line
                 stack.Children().Append(t);
                 _cardTimingBinds.push_back({ s.id, t }); // the 30s tick rewrites this text in place (perf — no rebuild)
+            }
+            else
+            {
+                Border timingSpace; // no creation time yet: the row stays, empty (one card height per column)
+                timingSpace.Height(15);
+                stack.Children().Append(timingSpace);
             }
         }
 
@@ -441,10 +489,10 @@ namespace winrt::TerminalApp::implementation
                 AgentSetTitledTip(ctxText, L"Context", winrt::hstring{ tip }, kCardTipDelay);
                 modelCtxRow.Children().Append(ctxText);
             }
-            if (modelCtxRow.Children().Size() > 0)
-            {
-                stack.Children().Append(modelCtxRow);
-            }
+            // UI_THREAD.md §20j item 4: always in the card, empty before the session's first reply, so the card's height
+            // does not depend on it.
+            modelCtxRow.MinHeight(15);
+            stack.Children().Append(modelCtxRow);
         }
 
         // autorunner badge ⚙ sent/total + the "still server-cached" ⚡ indicator, on ONE row (⚡ to the
@@ -454,6 +502,11 @@ namespace winrt::TerminalApp::implementation
             auto metaRow = StackPanel{};
             metaRow.Orientation(Orientation::Horizontal);
             metaRow.Spacing(8);
+            // The unsent draft's dots (built above) lead the row (UI_THREAD.md §20j item 4: no row of their own).
+            if (pendingDots)
+            {
+                metaRow.Children().Append(pendingDots);
+            }
 
             // The ⚙ sent/total badge is this session's prompt queue. Shown in EVERY build since
             // 2026-10-09, whenever the queue holds anything (it was gated to the AgentmasterDev package
@@ -520,10 +573,10 @@ namespace winrt::TerminalApp::implementation
                 }
             }
 
-            if (metaRow.Children().Size() > 0)
-            {
-                stack.Children().Append(metaRow);
-            }
+            // UI_THREAD.md §20j item 4: always in the card (empty with no draft, no queue and a cold cache), so the card's
+            // height does not depend on it.
+            metaRow.MinHeight(16);
+            stack.Children().Append(metaRow);
         }
 
         // Agentmaster: a hover-revealed "\x22EF" more-button in the card's top-right corner — a
@@ -577,10 +630,7 @@ namespace winrt::TerminalApp::implementation
         auto outer = StackPanel{};
         outer.Spacing(0);
         outer.Children().Append(band);
-        if (tagRow)
-        {
-            outer.Children().Append(tagRow); // after the band in z-order — the ribbons' top ~30% draws OVER the colored band
-        }
+        outer.Children().Append(tagRow); // after the band in z-order — the ribbons' top ~30% draws OVER the colored band (always there: §20j item 4)
         outer.Children().Append(bodyBorder);
 
         // Agentmaster: the hover/selection outline is drawn as an OVERLAY ring, NOT on the card
@@ -640,6 +690,10 @@ namespace winrt::TerminalApp::implementation
         card.Content(grid);
         card.HorizontalAlignment(HorizontalAlignment::Stretch);
         card.HorizontalContentAlignment(HorizontalAlignment::Stretch); // let the Grid fill so the band reaches the card edges + the dots reach the true top-right corner
+        // UI_THREAD.md §20j item 4: a virtualized column pins every card to one height (_SyncBoardColumnRealized); the
+        // content then fills it from the top, so the selection ring outlines the whole card and the countdown bar sits on
+        // its bottom edge (a Button centres its content by default).
+        card.VerticalContentAlignment(VerticalAlignment::Stretch);
         card.Padding(Thickness{ 0, 0, 0, 0 }); // band + body own their insets now, so the title band can reach the rounded top corners
         card.Margin(Thickness{ 0, 0, 0, 6 });
         card.CornerRadius(CornerRadius{ 4, 4, 4, 4 }); // explicit, so the title band's top corners (4,4,0,0) line up with the card rounding
@@ -1162,6 +1216,10 @@ namespace winrt::TerminalApp::implementation
         _boardTagColors = (_boardTags.empty() && _boardTagFilter.empty()) ? std::map<std::wstring, std::wstring>{} : ::Agentmaster::LoadAllTagColors();
         _RebuildBoardTagChips(boardTagActivity);
 
+        // Agentmaster (UI_THREAD.md §20j item 4): the ⚡ window and "now", read once for every card key of this rebuild.
+        const uint32_t cacheMinutes = _appSettings.serverCacheMinutes ? _appSettings.serverCacheMinutes : 5;
+        const int64_t nowMs = NowMs();
+
         struct Col
         {
             winrt::hstring title;
@@ -1221,10 +1279,13 @@ namespace winrt::TerminalApp::implementation
             if (col.state == SessionState::Error && matches.empty())
             {
                 // The kept column leaves the board (at the order sync below): drop the cards it showed, so
-                // nothing it no longer shows stays alive (UI_THREAD.md §12).
+                // nothing it no longer shows stays alive (UI_THREAD.md §12). It keeps its spacers (§20j item 4).
                 if (const auto errIt = _boardColumns.find(colKey); errIt != _boardColumns.end() && errIt->second.cards)
                 {
-                    errIt->second.cards.Children().Clear();
+                    _ResetBoardColumnCards(errIt->second);
+                    errIt->second.rowIds.clear();
+                    errIt->second.rowKeys.clear();
+                    errIt->second.rowSnapshot.clear();
                     _SetBoardColumnCount(errIt->second, 0);
                 }
                 continue;
@@ -1245,11 +1306,31 @@ namespace winrt::TerminalApp::implementation
             // list got shorter than the offset).
             auto& view = _EnsureBoardColumn(colKey, col.title, col.state);
             _SetBoardColumnCount(view, static_cast<int>(matches.size()));
-            auto cardChildren = view.cards.Children();
-            cardChildren.Clear();
+            // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe"): the column's ROWS —
+            // ids, card keys, and where each session sits in _boardSnapshot (`sessions` IS _boardSnapshot: _Refresh hands
+            // it over) — then ONE realize pass: every realized card whose key still matches is kept as it is, a changed one
+            // is remade in its place, and only the rows near the viewport get cards at all. Until this, every rebuild
+            // cleared the column and made a card for EVERY session (UI_THREAD.md §15: ~70,000 XAML objects made and
+            // destroyed per Home in the 960-tab window).
+            view.rowIds.clear();
+            view.rowKeys.clear();
+            view.rowSnapshot.clear();
+            view.rowIds.reserve(matches.size());
+            view.rowKeys.reserve(matches.size());
+            view.rowSnapshot.reserve(matches.size());
             for (const auto* s : matches)
             {
-                cardChildren.Append(_MakeCard(*s));
+                view.rowIds.push_back(s->id);
+                view.rowKeys.push_back(_BoardCardKey(*s, ::Agentmaster::ServerCacheStillWarm(*s, cacheMinutes, nowMs)));
+                view.rowSnapshot.push_back(static_cast<size_t>(s - sessions.data()));
+            }
+            if (!_SyncBoardColumnRealized(view, /*modelsChanged*/ true, ::Agentmaster::kNoAnchorRow))
+            {
+                // The panel ended out of step with its mirror (an edit failed halfway): start the column from empty and
+                // build it once more. Logged: a planner or mirror bug must not hide behind a working board.
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[board] " + colKey + L" column out of step with its mirror after a rebuild \x2014 rebuilt from empty\n");
+                _ResetBoardColumnCards(view);
+                _SyncBoardColumnRealized(view, /*modelsChanged*/ true, ::Agentmaster::kNoAnchorRow);
             }
             columnOrder.push_back(colKey);
         }
@@ -1270,6 +1351,8 @@ namespace winrt::TerminalApp::implementation
         }
 
         _SyncBoardColumnOrder(columnOrder);
+        // Agentmaster (UI_THREAD.md §20j item 4): the ticks' card lists from the realized cards (kept ones included).
+        _RebuildBoardBookkeeping();
     }
 
     // ===== the board header's TAG FILTER chips (bookmark tags) ===============================
@@ -1679,6 +1762,38 @@ namespace winrt::TerminalApp::implementation
         view.scroller.Content(view.cards);
         Grid::SetRow(view.scroller, 1);
         grid.Children().Append(view.scroller);
+        if (!external)
+        {
+            // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe"): a STATE column is
+            // VIRTUALIZED — its panel holds [top spacer][the cards near the viewport][bottom spacer] (_SyncBoardColumnRealized).
+            // The spacers take no input (a click in the blank space above or below the cards hits the column as before).
+            view.virtualized = true;
+            view.errorColumn = (state == SessionState::Error);
+            view.topSpacer = Border{};
+            view.bottomSpacer = Border{};
+            view.topSpacer.Height(0.0);
+            view.bottomSpacer.Height(0.0);
+            view.topSpacer.IsHitTestVisible(false);
+            view.bottomSpacer.IsHitTestVisible(false);
+            view.cards.Children().Append(view.topSpacer);
+            view.cards.Children().Append(view.bottomSpacer);
+            // A scroll re-plans (a few multiplications) and passes only when the realized cards no longer cover the
+            // viewport's NEAR rows; a resize of the viewport (the window, the board splitter) queues one pass after the
+            // layout pass that sized it (SizeChanged is layout-driven: never edit the tree inside it). WEAK page + the key
+            // by value: the ScrollViewer lives as long as the column, and the column as long as the page.
+            view.scroller.ViewChanged([weak = get_weak(), key](const IInspectable&, const ScrollViewerViewChangedEventArgs&) {
+                if (const auto self = weak.get())
+                {
+                    self->_OnBoardColumnViewChanged(key); // noexcept
+                }
+            });
+            view.scroller.SizeChanged([weak = get_weak(), key](const IInspectable&, const SizeChangedEventArgs&) {
+                if (const auto self = weak.get())
+                {
+                    self->_QueueBoardColumnRealize(key); // noexcept
+                }
+            });
+        }
 
         view.root = Border{};
         view.root.Width(220);
@@ -2064,7 +2179,464 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         _externalClaudes = std::move(rows);
-        _Refresh();
+        // Agentmaster (UI_THREAD.md §15d / §20j item 4): through the PACED path, like every registry change — the census
+        // changes with any outside claude's pid, title, branch, recap or turn, and a direct _Refresh here rebuilt the page
+        // at once, unpaced (41 of the 57 rebuild samples of §15c came this way).
+        _RefreshFromRegistryEvent();
+    }
+
+    // ===== the VIRTUALIZED state columns (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe") =====
+    //
+    // A click on Home used to rebuild every card of every column on the UI thread all windows share (§15). Each state column
+    // now holds only the cards near its viewport (VirtualListWindow.h), and a card stays as long as its row's KEY is the one
+    // it was built for (BoardVirtualList.h): a refresh rebuilds only the cards whose facts changed, a scroll builds only the
+    // rows it brings near the viewport. The card itself is _MakeCard's, unchanged except that its height no longer depends
+    // on which optional parts it has (one height per column: the first measured card's, pinned on every card after it).
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration. Every field below is one _MakeCard draws (or a tooltip
+    // it sets), in the order it draws them; the comment names the part when the field is not self-evident.
+    uint64_t AgentManagerContent::_BoardCardKey(const SessionInfo& s, const bool warmNow) noexcept
+    {
+        ::Agentmaster::CardKeyBuilder k;
+        try
+        {
+            k.Add(s.id).Add(s.title).AddInt(static_cast<int64_t>(s.state)).AddFlag(s.id == _selectedId);
+            k.Add(::Agentmaster::ResolveSessionColorHex(_appSettings.tabColorMode, s)); // the title band's color
+            k.AddFlag(IsSessionDormant(s)).Add(s.recap); // the band's half-hollow dot; the band's tooltip
+            // The bookmark ribbons and their resolved colors.
+            if (const auto tit = _boardTags.find(s.id); tit != _boardTags.end())
+            {
+                k.AddInt(static_cast<int64_t>(tit->second.size()));
+                for (const auto& tg : tit->second)
+                {
+                    const auto c = ResolveTagDisplayColor(tg, _boardTagColors);
+                    k.Add(tg).AddInt((static_cast<int64_t>(c.A) << 24) | (static_cast<int64_t>(c.R) << 16) | (static_cast<int64_t>(c.G) << 8) | static_cast<int64_t>(c.B));
+                }
+            }
+            else
+            {
+                k.AddInt(0);
+            }
+            // The unsent draft's dots and their tooltip: its first line, its "last seen … ago" minute (0 = a live read),
+            // its paste-cache references, still or pulsing, and the two dots colors of the cog.
+            k.AddFlag(!s.pendingInput.empty());
+            if (!s.pendingInput.empty())
+            {
+                const std::wstring_view draft{ s.pendingInput };
+                k.Add(draft.substr(0, draft.find(L'\n')));
+                const int64_t age = s.pendingInputUnixMs > 0 ? NowMs() - s.pendingInputUnixMs : 0;
+                k.AddInt(age > 15000 ? age / 60000 + 1 : 0);
+                k.Add(s.pendingPasteRefs).AddFlag(s.started || s.external);
+                k.Add(_appSettings.pendingDotsLightColor).Add(_appSettings.pendingDotsDarkColor);
+            }
+            k.AddInt(static_cast<int64_t>(s.kind)).Add(_WorkDirOf(s)).Add(s.workingDir); // the codex pill; the folder and its tooltip
+            if (s.state == SessionState::Error)
+            {
+                k.Add(s.errorMessage).AddInt(s.errorStatus); // the clamped reason and its tooltip
+            }
+            // A timing line or its empty row (the text itself is the 30-s tick's).
+            const int64_t last = s.convLastActivityUnixMs ? s.convLastActivityUnixMs : s.lastActivityUnixMs;
+            k.AddFlag(!FormatSessionTiming(s.convCreatedUnixMs, last).empty());
+            // The model (short form, the full id in its tooltip) and the context count.
+            k.Add(::Agentmaster::ShortModelName(::Agentmaster::SessionDisplayModel(s), _ModelFamilies())).Add(s.currentModel).Add(s.model);
+            k.AddInt(static_cast<int64_t>(s.contextTokens));
+            // The queue badge: sent / total, blue while the runner is on, and the interrupt hold's words in its tooltip.
+            int64_t sent = 0;
+            for (const auto& p : s.queue)
+            {
+                if (p.status == PromptStatus::Sent)
+                {
+                    ++sent;
+                }
+            }
+            k.AddInt(static_cast<int64_t>(s.queue.size())).AddInt(sent).AddInt(static_cast<int64_t>(s.autorunner.mode));
+            const bool hold = ::Agentmaster::InterruptHoldActive(s.autorunner);
+            k.AddFlag(hold);
+            if (hold)
+            {
+                k.AddInt(static_cast<int64_t>(s.autorunner.interruptHeldMode));
+            }
+            // The ⚡ glyph and the minutes its tooltip names.
+            k.AddFlag(warmNow).AddInt(static_cast<int64_t>(_appSettings.serverCacheMinutes ? _appSettings.serverCacheMinutes : 5));
+            // The Waiting-for-you countdown bar: whether there is one, and its anchor and span (its fill is the drainer's).
+            const bool bar = s.state == SessionState::WaitingForInput && !s.manualUnread && _appSettings.waitingForYouTimeoutMinutes > 0 && s.lastActivityUnixMs > 0;
+            k.AddFlag(bar);
+            if (bar)
+            {
+                k.AddInt(s.lastActivityUnixMs).AddInt(static_cast<int64_t>(_appSettings.waitingForYouTimeoutMinutes));
+            }
+        }
+        catch (...)
+        {
+            // A failed read (an allocation): a key no card can have, so this row's card is remade and the next rebuild
+            // keys it again. Rule #18.
+            ::Agentmaster::AgentLogCaughtException(L"board: a card key");
+            static uint64_t failures = 0; // UI thread only
+            return (1ull << 63) | ++failures;
+        }
+        return k.Value();
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration.
+    void AgentManagerContent::_ResetBoardColumnCards(BoardColumnView& view)
+    {
+        view.views.clear();
+        view.order.clear();
+        view.realizedFirst = 0;
+        view.realizedLast = 0;
+        if (!view.cards)
+        {
+            return;
+        }
+        auto children = view.cards.Children();
+        children.Clear();
+        if (view.virtualized && view.topSpacer && view.bottomSpacer)
+        {
+            view.topSpacer.Height(0.0);
+            view.bottomSpacer.Height(0.0);
+            children.Append(view.topSpacer);
+            children.Append(view.bottomSpacer);
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration. The four lists are page-wide (the External column adds
+    // nothing to them), so this is their one writer outside _MakeCard's own pushes, which a pass replaces right after.
+    void AgentManagerContent::_RebuildBoardBookkeeping() noexcept
+    {
+        try
+        {
+            _cardTimingBinds.clear();
+            _cardProgress.clear();
+            _cardWarmShown.clear();
+            _boardCardsById.clear();
+            for (const auto& [key, column] : _boardColumns)
+            {
+                if (!column.virtualized)
+                {
+                    continue;
+                }
+                for (const auto& [id, cv] : column.views)
+                {
+                    if (!cv.card)
+                    {
+                        continue;
+                    }
+                    _boardCardsById[id] = cv.card;
+                    _cardWarmShown[id] = cv.warmShown;
+                    if (cv.timing)
+                    {
+                        _cardTimingBinds.push_back({ id, cv.timing });
+                    }
+                    if (cv.progressBar)
+                    {
+                        _cardProgress.push_back(CardProgress{ cv.progressBar, cv.progressLastActivityUnixMs, cv.progressTimeoutMs });
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+            // An allocation failed: the ticks skip the cards not listed until the next pass rebuilds the lists. Rule #18.
+            ::Agentmaster::AgentLogCaughtException(L"board: rebuild the cards' tick lists");
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration. The side panel's _SidePanelSyncRealizedCards for a
+    // board column; the numbered steps are the same.
+    bool AgentManagerContent::_SyncBoardColumnRealized(BoardColumnView& view, const bool modelsChanged, const size_t anchorRow)
+    {
+        if (!view.virtualized || !view.cards || !view.topSpacer || !view.bottomSpacer || !view.scroller)
+        {
+            return true;
+        }
+        // A spacer resize can move the scroll offset, and the ViewChanged that follows would land here again while this
+        // pass runs: the pass in progress already plans from the final state, so the nested one is dropped.
+        if (view.realizing)
+        {
+            return true;
+        }
+        view.realizing = true;
+        const auto realizingDone = wil::scope_exit([&view]() noexcept { view.realizing = false; });
+
+        auto children = view.cards.Children();
+        // The panel and its mirror must agree before any edit: [top spacer][one card per mirror id][bottom spacer].
+        if (children.Size() != view.order.size() + 2 || view.views.size() != view.order.size())
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[board] a column's card list was out of step with its mirror (panel " + std::to_wstring(children.Size()) +
+                                              L", mirror " + std::to_wstring(view.order.size()) + L", cards " + std::to_wstring(view.views.size()) +
+                                              L") \x2014 rebuilt from empty\n");
+            _ResetBoardColumnCards(view);
+            children = view.cards.Children();
+            if (children.Size() != 2)
+            {
+                return false; // the reset could not empty the panel: nothing below may plan from it
+            }
+        }
+
+        // 1. The stride. Measured ONCE per column, from the realized cards' natural heights (a card not yet pinned and
+        //    laid out); after that every card of the column is pinned to it — the "one card height per column" of the
+        //    owner's pick: a card whose parts would make it taller or shorter is the same height as its neighbours (the
+        //    card's rows are reserved, so they all measure the same in practice; the median rules out an outlier).
+        if (view.stride <= 0.0)
+        {
+            std::vector<double> measured;
+            for (const auto& [id, cv] : view.views)
+            {
+                if (cv.card && !cv.heightPinned)
+                {
+                    const double h = cv.card.ActualHeight();
+                    if (h > 0.0)
+                    {
+                        measured.push_back(h + ::Agentmaster::kBoardCardMarginBottom);
+                    }
+                }
+            }
+            if (!measured.empty())
+            {
+                view.stride = ::Agentmaster::MedianRowHeight(std::move(measured), view.errorColumn ? ::Agentmaster::kBoardErrorCardDefaultStride : ::Agentmaster::kBoardCardDefaultStride);
+            }
+        }
+        const double stride = view.stride > 0.0 ? view.stride : (view.errorColumn ? ::Agentmaster::kBoardErrorCardDefaultStride : ::Agentmaster::kBoardCardDefaultStride);
+        if (view.stride > 0.0)
+        {
+            for (auto& [id, cv] : view.views)
+            {
+                if (cv.card && !cv.heightPinned)
+                {
+                    cv.card.Height(view.stride - ::Agentmaster::kBoardCardMarginBottom);
+                    cv.heightPinned = true;
+                }
+            }
+        }
+
+        // 2. The plan.
+        const size_t count = view.rowIds.size();
+        if (view.rowKeys.size() != count || view.rowSnapshot.size() != count)
+        {
+            return false; // belt: the rows are written together by _RebuildBoard
+        }
+        const ::Agentmaster::RowRange current{ (std::min)(view.realizedFirst, count), (std::min)(view.realizedLast, count) };
+        const double viewTop = view.scroller.VerticalOffset();
+        const double viewHeight = view.scroller.ViewportHeight(); // 0 before layout: the planner assumes kVirtualRowsFallbackViewportDip
+        const ::Agentmaster::RowRange target = (anchorRow < count) ? ::Agentmaster::RowsAroundRow(count, stride, anchorRow, viewHeight) :
+                                                                     ::Agentmaster::PlanRealizedRows(count, stride, viewTop, viewHeight, current);
+        const std::vector<std::wstring> targetIds(view.rowIds.begin() + static_cast<std::ptrdiff_t>(target.first),
+                                                  view.rowIds.begin() + static_cast<std::ptrdiff_t>(target.last));
+
+        // 3. The cards. A realized card whose key still matches stays as it is (a scroll pass does not even compare); one
+        //    whose key changed is remade IN ITS PLACE (SetAt: the plan below then sees the same id); a row without a card
+        //    gets a new one, built detached (the plan's Insert puts it in the panel). What _MakeCard registers in the
+        //    page-wide tick lists is copied into the card's view (_RebuildBoardBookkeeping rebuilds the lists after).
+        bool built = false;
+        const auto build = [&](const size_t row) -> BoardCardView {
+            const size_t timingBefore = _cardTimingBinds.size();
+            const size_t progressBefore = _cardProgress.size();
+            const auto& s = _boardSnapshot.at(view.rowSnapshot[row]);
+            BoardCardView cv;
+            cv.card = _MakeCard(s);
+            cv.key = view.rowKeys[row];
+            if (_cardTimingBinds.size() > timingBefore)
+            {
+                cv.timing = _cardTimingBinds.back().text;
+            }
+            if (_cardProgress.size() > progressBefore)
+            {
+                const auto& p = _cardProgress.back();
+                cv.progressBar = p.bar;
+                cv.progressLastActivityUnixMs = p.lastActivityUnixMs;
+                cv.progressTimeoutMs = p.timeoutMs;
+            }
+            if (const auto w = _cardWarmShown.find(s.id); w != _cardWarmShown.end())
+            {
+                cv.warmShown = w->second;
+            }
+            if (view.stride > 0.0)
+            {
+                cv.card.Height(view.stride - ::Agentmaster::kBoardCardMarginBottom);
+                cv.heightPinned = true;
+            }
+            built = true;
+            return cv;
+        };
+        for (size_t row = target.first; row < target.last; ++row)
+        {
+            const std::wstring& id = view.rowIds[row];
+            if (const auto it = view.views.find(id); it != view.views.end())
+            {
+                if (modelsChanged && it->second.key != view.rowKeys[row])
+                {
+                    // Remade in place: the old card leaves the panel at its own index, the new one takes it.
+                    auto fresh = build(row);
+                    const auto at = std::find(view.order.begin(), view.order.end(), id);
+                    if (at == view.order.end())
+                    {
+                        return false; // a realized card not in the mirror: out of step
+                    }
+                    children.SetAt(static_cast<uint32_t>(at - view.order.begin()) + 1, fresh.card);
+                    it->second = std::move(fresh);
+                }
+                continue;
+            }
+            view.views.emplace(id, build(row));
+        }
+
+        // 4. The order: the fewest removes / inserts / moves (KeyedListDiff.h), each made on the panel and on the mirror
+        //    in step (child index = mirror index + 1: the top spacer is child 0, so neither spacer ever moves).
+        for (const auto& op : ::Agentmaster::PlanKeyedListOps(view.order, targetIds))
+        {
+            switch (op.kind)
+            {
+            case ::Agentmaster::KeyedListOpKind::Remove:
+                children.RemoveAt(static_cast<uint32_t>(op.from + 1));
+                view.views.erase(op.key);
+                break;
+            case ::Agentmaster::KeyedListOpKind::Insert:
+                children.InsertAt(static_cast<uint32_t>(op.to + 1), view.views.at(op.key).card);
+                break;
+            case ::Agentmaster::KeyedListOpKind::Move:
+                children.Move(static_cast<uint32_t>(op.from + 1), static_cast<uint32_t>(op.to + 1)); // no Unloaded/Loaded
+                break;
+            }
+            if (!::Agentmaster::ApplyKeyedListOp(view.order, op))
+            {
+                return false; // an index out of range: the mirror no longer describes the panel
+            }
+        }
+
+        // 5. The spacers, written only when their height moved (a same-value write still invalidates layout; a Height
+        //    never set reads NaN, which the comparison treats as moved).
+        const auto spacers = ::Agentmaster::SpacersFor(count, stride, target);
+        const auto setHeight = [](const Border& spacer, const double height) {
+            const double shown = spacer.Height();
+            if (!(std::abs(shown - height) <= 0.01))
+            {
+                spacer.Height(height);
+            }
+        };
+        setHeight(view.topSpacer, spacers.top);
+        setHeight(view.bottomSpacer, spacers.bottom);
+        view.realizedFirst = target.first;
+        view.realizedLast = target.last;
+
+        // 6. Verify, and measure the cards just built once they are laid out (their first measurement fixes the stride).
+        if (view.order != targetIds || view.views.size() != targetIds.size() || children.Size() != targetIds.size() + 2)
+        {
+            return false;
+        }
+        if (built && view.stride <= 0.0)
+        {
+            for (const auto& [colKey, column] : _boardColumns)
+            {
+                if (&column == &view)
+                {
+                    _QueueBoardColumnRealize(colKey);
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration.
+    void AgentManagerContent::_RunBoardColumnRealize(BoardColumnView& view, const wchar_t* why, const size_t anchorRow) noexcept
+    {
+        try
+        {
+            if (!_SyncBoardColumnRealized(view, /*modelsChanged*/ false, anchorRow))
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log", std::wstring{ L"[board] a column ended out of step with its mirror (" } + why + L") \x2014 rebuilt from empty\n");
+                _ResetBoardColumnCards(view);
+                _SyncBoardColumnRealized(view, /*modelsChanged*/ false, anchorRow);
+            }
+        }
+        catch (...)
+        {
+            // XAML refused an edit (a page being torn down): the column keeps what it has; the next pass tries again.
+            ::Agentmaster::AgentLogCaughtException(L"board: a column's realize pass");
+        }
+        _RebuildBoardBookkeeping();
+        try
+        {
+            _SyncProgressTimer(); // a countdown bar may have come or gone with the realized cards
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"board: the countdown timer after a realize pass");
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration. Handled synchronously, as the side panel's: ViewChanged is
+    // raised after the offset changed, never inside a layout pass, and a queued pass would leave a frame of blank spacer
+    // on screen during a fast wheel scroll.
+    void AgentManagerContent::_OnBoardColumnViewChanged(const std::wstring& key) noexcept
+    {
+        try
+        {
+            const auto it = _boardColumns.find(key);
+            if (it == _boardColumns.end() || !_lensVisible)
+            {
+                return; // a hidden page plans nothing (its catch-up refresh will)
+            }
+            auto& view = it->second;
+            if (!view.virtualized || view.realizing || !view.scroller)
+            {
+                return;
+            }
+            const size_t count = view.rowIds.size();
+            const double stride = view.stride > 0.0 ? view.stride : (view.errorColumn ? ::Agentmaster::kBoardErrorCardDefaultStride : ::Agentmaster::kBoardCardDefaultStride);
+            const ::Agentmaster::RowRange current{ (std::min)(view.realizedFirst, count), (std::min)(view.realizedLast, count) };
+            const auto target = ::Agentmaster::PlanRealizedRows(count, stride, view.scroller.VerticalOffset(), view.scroller.ViewportHeight(), current);
+            if (target == current)
+            {
+                return; // the realized cards still cover the viewport: nothing is touched (the common case)
+            }
+            _RunBoardColumnRealize(view, L"scroll", ::Agentmaster::kNoAnchorRow);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"board: a column's scroll");
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration. LOW so it runs after the layout pass that sized the
+    // ScrollViewer or measured the cards a pass just built (the side panel's _SidePanelQueueRealize ordering).
+    void AgentManagerContent::_QueueBoardColumnRealize(const std::wstring& key) noexcept
+    {
+        try
+        {
+            const auto it = _boardColumns.find(key);
+            if (it == _boardColumns.end() || it->second.realizeQueued || !it->second.virtualized || !_dispatcher)
+            {
+                return;
+            }
+            it->second.realizeQueued = true;
+            const bool queued = _dispatcher.TryEnqueue(winrt::Windows::System::DispatcherQueuePriority::Low, [weak = get_weak(), key]() {
+                const auto self = weak.get();
+                if (!self)
+                {
+                    return;
+                }
+                const auto col = self->_boardColumns.find(key);
+                if (col == self->_boardColumns.end())
+                {
+                    return;
+                }
+                col->second.realizeQueued = false;
+                if (self->_lensVisible)
+                {
+                    self->_RunBoardColumnRealize(col->second, L"measure", ::Agentmaster::kNoAnchorRow);
+                }
+            });
+            if (!queued)
+            {
+                it->second.realizeQueued = false; // the dispatcher is going away: never leave the latch shut
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"board: queue a column's realize pass");
+        }
     }
 
 }

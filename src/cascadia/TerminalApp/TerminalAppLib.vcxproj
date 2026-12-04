@@ -312,6 +312,7 @@
     <ClInclude Include="AgentMaster\MessagingOutboxJournal.h" />
     <ClInclude Include="AgentMaster\MessagingStateDb.h" />
     <ClInclude Include="AgentMaster\TabLanes.h" />
+    <ClInclude Include="AgentMaster\BoardVirtualList.h" />
     <ClInclude Include="AgentMaster\TelegramApi.h" />
     <ClInclude Include="AgentMaster\Messaging.h" />
     <ClInclude Include="AgentMaster\RemoteLaunch.h" />

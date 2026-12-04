@@ -29,7 +29,10 @@
 #include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): LaunchMenuEntries — the model menus list the visible presets after the models
 #include "AgentStatusColors.h" // ParseArgbHexColor / FormatArgbHexColor — the cog's "status flashing color" picker <-> AppSettings::flashRingColor
 #include "AgentMaster/ClaudeSpawn.h" // NewSessionId (prompt ids)
-#include "AgentMaster/Persistence.h" // templates: load/save/apply
+#include "AgentMaster/Persistence.h" // templates: load/save/apply; NormDirKey — the tree's folder groups (UI_THREAD.md §20j item 4)
+#include "AgentMaster/BoardVirtualList.h" // CardKeyBuilder, kTreeRowDefaultStride — the virtualized tree (UI_THREAD.md §20j item 4)
+#include "AgentMaster/KeyedListDiff.h" // PlanKeyedListOps / ApplyKeyedListOp — the tree's fewest edits
+#include "AgentMaster/VirtualListWindow.h" // PlanRealizedRows / RowsAroundRow / SpacersFor / MedianRowHeight — which rows exist
 #include "AgentMaster/ProfileBootstrap.h" // the cog's Profile row (active dir + Change… picker)
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/SessionStore.h" // IsSessionFavorite — the session menu's Favorite / Unfavorite label (2026-11-14)
@@ -98,21 +101,43 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
-        _treeHost.Children().Clear();
-        _rowTimingBinds.clear(); // re-seeded by the rows below (the 30s tick rewrites their timing text in place — perf)
-        _treeRowsById.clear(); // refilled below (focus-restore map; see _Refresh). Cleared ONLY on
-                               // the full-rebuild path — the rename early-return above keeps the tree
-                               // (and so its existing map) intact.
+        // Agentmaster (UI_THREAD.md §20j item 4): both lists are rebuilt from the REALIZED rows at the end
+        // (_RebuildTreeBookkeeping) — a row kept from the last pass did not run its builder again. Cleared ONLY on the
+        // full-rebuild path: the rename early-return above keeps the tree (and so its existing map) intact.
+        _rowTimingBinds.clear(); // the rows' timing texts (the 30s tick rewrites them in place — perf)
+        _treeRowsById.clear(); // the focus-restore map (see _Refresh)
 
         // Agentmaster: EXTERNAL scope renders the Fleet Observer's observe-only external claudes
         // (the _externalClaudes table, a different source than the registry snapshot) grouped by cwd,
         // with an Adopt / Open New Session Here / Bring Window To Front right-click menu. Delegate
-        // and return.
+        // and return. It keeps its plain list (UI_THREAD.md §20j item 4: a handful of rows, no spacers).
         if (_treeScope == TreeScope::External)
         {
+            _ResetTreeRows(/*virtualMode*/ false);
             _RebuildExternalTree();
             return;
         }
+        if (!_treeVirtualMode)
+        {
+            _ResetTreeRows(/*virtualMode*/ true); // back from EXTERNAL (or the first rebuild): [top spacer][bottom spacer]
+        }
+
+        // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe"): the tree's rows are SPECS
+        // (TreeRowSpec), each with its key; the realize pass makes elements only for the rows near the viewport and keeps
+        // every element whose key still matches. Until this, every rebuild cleared the tree and made every header and row
+        // again (§15: ~960 rows in the big window, at every Home and every paced refresh). `commit` hands the rows over
+        // and runs the pass; one that ends out of step with its mirror resets the tree and runs again (logged).
+        std::vector<TreeRowSpec> rows;
+        const auto commit = [this, &rows]() {
+            _treeRows = std::move(rows);
+            if (!_SyncTreeRealized(/*modelsChanged*/ true, ::Agentmaster::kNoAnchorRow))
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[tree] the Explorer Tree ended out of step with its mirror after a rebuild \x2014 rebuilt from empty\n");
+                _ResetTreeRows(/*virtualMode*/ true);
+                _SyncTreeRealized(/*modelsChanged*/ true, ::Agentmaster::kNoAnchorRow);
+            }
+            _RebuildTreeBookkeeping();
+        };
 
         // Agentmaster: Explorer Tree scope + ordering. localIds == the sessions hosted in THIS
         // window (the page's _claudeTabs, surfaced by _localScopeProvider). LOCAL (default) keeps
@@ -128,48 +153,85 @@ namespace winrt::TerminalApp::implementation
         }
         const auto isLocal = [&](const SessionInfo& s) { return !haveLocal || localIds.find(s.id) != localIds.end(); };
 
-        std::vector<SessionInfo> scopedStore;
-        const std::vector<SessionInfo>* scopedPtr = &sessions;
-        if (_treeScope == TreeScope::Local && haveLocal)
+        // Agentmaster (UI_THREAD.md §20j item 4): POINTERS into `sessions` (which IS _boardSnapshot: _Refresh keeps it), never
+        // copies — the LOCAL scope used to deep-copy every in-scope session, its prompt-queue history included, at every
+        // rebuild — and a row's spec needs the session's index in the snapshot (a row a scroll brings in later is built
+        // from it).
+        std::vector<const SessionInfo*> scoped;
+        scoped.reserve(sessions.size());
+        for (const auto& s : sessions)
         {
-            scopedStore.reserve(sessions.size());
-            for (const auto& s : sessions)
+            if (_treeScope != TreeScope::Local || !haveLocal || isLocal(s))
             {
-                if (isLocal(s))
-                {
-                    scopedStore.push_back(s);
-                }
+                scoped.push_back(&s);
             }
-            scopedPtr = &scopedStore;
         }
-        const std::vector<SessionInfo>& scoped = *scopedPtr;
 
         // Ordered, de-duplicated working directories. Paths that differ only by case (on
         // Windows) collapse into one root; the first-seen spelling becomes its display name.
         // Grouped by the EFFECTIVE work dir (_WorkDirOf — the inferred dir under the Inferred tab-
         // color mode, else the launch cwd), so a session detected working OUTSIDE its cwd sits
         // under the directory it actually works in — the same key its tab color wears.
-        std::vector<std::wstring> dirs;
-        for (const auto& s : scoped)
+        // Agentmaster (UI_THREAD.md §20j item 4): grouped ONCE, by NormDirKey (the same separators, trailing separator and
+        // case rule as PathEq), and every step below reads its group: the rebuild walked every session once per folder in
+        // five places (the folder list, its rank, the local-first partition, the count, the rows) — ~700,000 path compares
+        // at 960 sessions in ~150 folders, on the UI thread every window shares.
+        struct DirAgg
         {
+            int64_t maxCreated{ 0 };
+            int64_t minCreated{ INT64_MAX };
+            int64_t bestLast{ 0 };
+            int64_t bestTurn{ 0 }; // MOST RECENT: a dir's rank is its newest turn boundary or needs-approval edge (SortKey::turn) across its sessions
+            uint32_t minPid{ UINT32_MAX }; // BY PID: a dir's rank is its lowest host/claude pid
+        };
+        struct DirGroup
+        {
+            std::wstring dir; // the first-seen spelling: the header's text, the collapse set's and the scope's key
+            std::vector<const SessionInfo*> members; // its live sessions, in snapshot order
+            bool anyLocal{ false }; // holds at least one of THIS window's sessions
+            DirAgg agg;
+        };
+        std::vector<DirGroup> groups;
+        std::unordered_map<std::wstring, size_t> groupOf; // NormDirKey -> index into groups
+        for (const auto* sp : scoped)
+        {
+            const auto& s = *sp;
             if (!s.live)
             {
                 continue; // closed sessions are shown in the Sessions browser, not the tree (FAVORITES.md)
             }
-            if (std::find_if(dirs.begin(), dirs.end(), [&](const std::wstring& d) { return PathEq(d, _WorkDirOf(s)); }) == dirs.end())
+            std::wstring dir = _WorkDirOf(s);
+            const auto [it, inserted] = groupOf.emplace(::Agentmaster::NormDirKey(dir), groups.size());
+            if (inserted)
             {
-                dirs.push_back(_WorkDirOf(s));
+                groups.push_back(DirGroup{ std::move(dir), {}, false, {} });
             }
+            auto& g = groups[it->second];
+            g.members.push_back(sp);
+            g.anyLocal = g.anyLocal || isLocal(s);
+            // A dir's rank is an aggregate over its live sessions (see the sort below).
+            const auto k = MakeSortKey(s);
+            g.agg.maxCreated = (std::max)(g.agg.maxCreated, k.created);
+            g.agg.minCreated = (std::min)(g.agg.minCreated, k.created);
+            g.agg.bestLast = (std::max)(g.agg.bestLast, k.active ? INT64_MAX : k.last);
+            g.agg.bestTurn = (std::max)(g.agg.bestTurn, k.turn); // MOST RECENT: newest turn boundary or needs-approval edge in the dir (no Running pin)
+            g.agg.minPid = (std::min)(g.agg.minPid, k.pid);
         }
 
-        if (dirs.empty())
+        if (groups.empty())
         {
             // In LOCAL scope an empty tree can simply mean other windows hold the sessions; say so
             // (and hint at GLOBAL) rather than implying the whole fleet is empty.
             const wchar_t* empty = (_treeScope == TreeScope::Local && haveLocal)
                                        ? L"No sessions in this window \x2014 Launch above, or switch to GLOBAL for all windows."
                                        : L"No sessions yet \x2014 use Launch Claude above.";
-            _treeHost.Children().Append(Text(empty, 12, false, 0.6));
+            TreeRowSpec msg;
+            msg.kind = TreeRowSpec::Kind::Message;
+            msg.id = L"m:";
+            msg.dir = empty;
+            msg.key = ::Agentmaster::CardKeyBuilder{}.AddInt(0).Add(msg.dir).Value();
+            rows.push_back(std::move(msg));
+            commit();
             return;
         }
 
@@ -179,157 +241,63 @@ namespace winrt::TerminalApp::implementation
         // The local-first stable_partition below runs AFTER this and preserves the order within each
         // group, so the sort governs ordering while GLOBAL still floats this window's dirs first.
         const auto sortMode = _appSettings.treeSort;
-        {
-            struct DirAgg
+        std::stable_sort(groups.begin(), groups.end(), [&](const DirGroup& A, const DirGroup& B) {
+            const auto& a = A.agg;
+            const auto& b = B.agg;
+            switch (sortMode)
             {
-                int64_t maxCreated{ 0 };
-                int64_t minCreated{ INT64_MAX };
-                int64_t bestLast{ 0 };
-                int64_t bestTurn{ 0 }; // MOST RECENT: a dir's rank is its newest turn boundary or needs-approval edge (SortKey::turn) across its sessions
-                uint32_t minPid{ UINT32_MAX }; // BY PID: a dir's rank is its lowest host/claude pid
-            };
-            std::vector<std::pair<std::wstring, DirAgg>> ranked;
-            ranked.reserve(dirs.size());
-            for (const auto& dir : dirs)
-            {
-                DirAgg agg;
-                for (const auto& s : scoped)
-                {
-                    if (s.live && PathEq(_WorkDirOf(s), dir))
-                    {
-                        const auto k = MakeSortKey(s);
-                        agg.maxCreated = (std::max)(agg.maxCreated, k.created);
-                        agg.minCreated = (std::min)(agg.minCreated, k.created);
-                        agg.bestLast = (std::max)(agg.bestLast, k.active ? INT64_MAX : k.last);
-                        agg.bestTurn = (std::max)(agg.bestTurn, k.turn); // MOST RECENT: newest turn boundary or needs-approval edge in the dir (no Running pin)
-                        agg.minPid = (std::min)(agg.minPid, k.pid);
-                    }
-                }
-                ranked.push_back({ dir, agg });
+            case ::Agentmaster::ExplorerSort::Newest:
+                if (a.maxCreated != b.maxCreated)
+                    return a.maxCreated > b.maxCreated;
+                break;
+            case ::Agentmaster::ExplorerSort::Oldest:
+                if (a.minCreated != b.minCreated)
+                    return a.minCreated < b.minCreated;
+                break;
+            case ::Agentmaster::ExplorerSort::MostActive:
+                if (a.bestLast != b.bestLast)
+                    return a.bestLast > b.bestLast;
+                break;
+            case ::Agentmaster::ExplorerSort::MostRecent:
+                if (a.bestTurn != b.bestTurn)
+                    return a.bestTurn > b.bestTurn; // the dir whose session most recently sent/finished a turn first
+                break;
+            case ::Agentmaster::ExplorerSort::ByPid:
+                if (a.minPid != b.minPid)
+                    return a.minPid < b.minPid;
+                if (a.bestLast != b.bestLast)
+                    return a.bestLast > b.bestLast; // then most active
+                break;
+            case ::Agentmaster::ExplorerSort::Alpha:
+                break;
             }
-            std::stable_sort(ranked.begin(), ranked.end(), [&](const std::pair<std::wstring, DirAgg>& A, const std::pair<std::wstring, DirAgg>& B) {
-                const auto& a = A.second;
-                const auto& b = B.second;
-                switch (sortMode)
-                {
-                case ::Agentmaster::ExplorerSort::Newest:
-                    if (a.maxCreated != b.maxCreated)
-                        return a.maxCreated > b.maxCreated;
-                    break;
-                case ::Agentmaster::ExplorerSort::Oldest:
-                    if (a.minCreated != b.minCreated)
-                        return a.minCreated < b.minCreated;
-                    break;
-                case ::Agentmaster::ExplorerSort::MostActive:
-                    if (a.bestLast != b.bestLast)
-                        return a.bestLast > b.bestLast;
-                    break;
-                case ::Agentmaster::ExplorerSort::MostRecent:
-                    if (a.bestTurn != b.bestTurn)
-                        return a.bestTurn > b.bestTurn; // the dir whose session most recently sent/finished a turn first
-                    break;
-                case ::Agentmaster::ExplorerSort::ByPid:
-                    if (a.minPid != b.minPid)
-                        return a.minPid < b.minPid;
-                    if (a.bestLast != b.bestLast)
-                        return a.bestLast > b.bestLast; // then most active
-                    break;
-                case ::Agentmaster::ExplorerSort::Alpha:
-                    break;
-                }
-                return CiLess(A.first, B.first); // A-Z primary, and the deterministic tiebreak for all modes
-            });
-            dirs.clear();
-            for (auto& p : ranked)
-            {
-                dirs.push_back(std::move(p.first));
-            }
-        }
+            return CiLess(A.dir, B.dir); // A-Z primary, and the deterministic tiebreak for all modes
+        });
 
         // Agentmaster: surface directories holding at least one of THIS window's sessions before
         // directories that are entirely from other windows (stable within each group). In LOCAL
         // scope every dir is local, so this is a no-op; it only reorders the GLOBAL view.
-        std::stable_partition(dirs.begin(), dirs.end(), [&](const std::wstring& d) {
-            for (const auto& s : scoped)
-            {
-                if (s.live && PathEq(_WorkDirOf(s), d) && isLocal(s))
-                {
-                    return true;
-                }
-            }
-            return false;
-        });
+        std::stable_partition(groups.begin(), groups.end(), [](const DirGroup& g) { return g.anyLocal; });
 
         // Tracks the directory header rendered just above the current one, so collapsing the
         // selected directory can move the scope to its predecessor ("" — all directories — when
         // the selected one is the topmost header).
         std::wstring prevDir;
-        for (const auto& dir : dirs)
+        for (const auto& g : groups)
         {
+            const auto& dir = g.dir;
             const bool collapsed = _collapsedDirs.find(dir) != _collapsedDirs.end();
 
-            // dir header. A click resolves the select-vs-collapse collision by state:
-            //   collapsed             -> uncollapse + select
-            //   expanded + unselected -> select (stay expanded)
-            //   expanded + selected   -> collapse + select the previous directory
-            int count = 0;
-            for (const auto& s : scoped)
-            {
-                if (s.live && PathEq(_WorkDirOf(s), dir))
-                {
-                    ++count;
-                }
-            }
-
-            auto dh = StackPanel{};
-            dh.Orientation(Orientation::Horizontal);
-            dh.Spacing(6);
-            dh.Children().Append(Text(collapsed ? L"\x25B8" : L"\x25BE", 12, false, 0.8)); // ▸ / ▾
-            dh.Children().Append(Text(winrt::hstring{ dir }, 13, true, 0.95));
-            dh.Children().Append(Text(winrt::to_hstring(count), 12, false, 0.5));
-
-            auto dirBtn = Button{};
-            dirBtn.Content(dh);
-            dirBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
-            dirBtn.HorizontalContentAlignment(HorizontalAlignment::Left);
-            dirBtn.Background(Fill(PathEq(dir, _scopeDir) ? 0x30 : 0x00, 0x80, 0x80, 0x80));
-            dirBtn.BorderThickness(Thickness{ 0, 0, 0, 0 });
-            dirBtn.Padding(Thickness{ 4, 2, 4, 2 });
-            AgentSetTitledTip(dirBtn, L"Working directory", L"A folder your sessions run in, and how many are open in it. Click to narrow the board and this tree to just its sessions; click the folder that is already scoped to collapse it and fall back to the one above it (the topmost falls back to all directories).");
-            // Agentmaster (accessibility, E2E_TESTING.md §6.3): the folder row's content is a panel (▾, the path, the
-            // count): name it by its path, and say in its item status whether it is collapsed and whether the board and
-            // the tree are scoped to it (its tint).
-            AgentSetAccessibleName(dirBtn, dir);
-            {
-                AgentItemStatus status;
-                status.Add(collapsed ? L"collapsed" : L"expanded").Add(L"scoped", PathEq(dir, _scopeDir));
-                AgentSetItemStatus(dirBtn, status.Text());
-            }
-            const auto capturedDir = dir;
-            const auto capturedPrevDir = prevDir; // predecessor at build time, for "collapse + select previous"
-            dirBtn.Click([this, capturedDir, capturedPrevDir](const IInspectable&, const RoutedEventArgs&) {
-                const bool isCollapsed = _collapsedDirs.find(capturedDir) != _collapsedDirs.end();
-                const bool isSelected = PathEq(capturedDir, _scopeDir);
-                if (isCollapsed)
-                {
-                    // click + collapsed -> uncollapse + select
-                    _collapsedDirs.erase(capturedDir);
-                    _SetScope(capturedDir);
-                }
-                else if (!isSelected)
-                {
-                    // click + expanded + unselected -> select (leave it expanded)
-                    _SetScope(capturedDir);
-                }
-                else
-                {
-                    // click + expanded + selected -> collapse + select the previous directory
-                    // (capturedPrevDir is "" for the topmost header, which scopes to all dirs)
-                    _collapsedDirs.insert(capturedDir);
-                    _SetScope(capturedPrevDir);
-                }
-            });
-            _treeHost.Children().Append(dirBtn);
+            // The folder header (built by _MakeTreeHeader when its row is realized).
+            TreeRowSpec header;
+            header.kind = TreeRowSpec::Kind::Header;
+            header.id = L"h:" + dir;
+            header.dir = dir;
+            header.prevDir = prevDir;
+            header.count = static_cast<int>(g.members.size());
+            header.collapsed = collapsed;
+            header.key = ::Agentmaster::CardKeyBuilder{}.AddInt(1).Add(dir).Add(prevDir).AddInt(header.count).AddFlag(collapsed).AddFlag(PathEq(dir, _scopeDir)).Value();
+            rows.push_back(std::move(header));
 
             // This header is the predecessor of the next one. Set before the collapse-skip
             // below so a collapsed directory still counts as a predecessor.
@@ -342,17 +310,14 @@ namespace winrt::TerminalApp::implementation
 
             // Order this dir's rows THIS window's sessions first, then "outside" ones (other
             // windows), each group ordered by the active (global) sort (Agentmaster). The pointers
-            // stay valid: `scoped` is not mutated past this point. In LOCAL scope the outside group
+            // stay valid: `sessions` is not mutated past this point. In LOCAL scope the outside group
             // is empty, so the sort governs the whole list.
             std::vector<const SessionInfo*> rowOrder;
             {
                 std::vector<const SessionInfo*> localRows, outsideRows;
-                for (const auto& s : scoped)
+                for (const auto* sp : g.members)
                 {
-                    if (s.live && PathEq(_WorkDirOf(s), dir))
-                    {
-                        (isLocal(s) ? localRows : outsideRows).push_back(&s);
-                    }
+                    (isLocal(*sp) ? localRows : outsideRows).push_back(sp);
                 }
                 const auto rowLess = [&](const SessionInfo* a, const SessionInfo* b) {
                     return SortKeyLess(sortMode, MakeSortKey(*a), MakeSortKey(*b));
@@ -367,262 +332,694 @@ namespace winrt::TerminalApp::implementation
             for (const auto* sp : rowOrder)
             {
                 const auto& s = *sp;
-                const auto id = s.id;
-
+                TreeRowSpec r;
+                r.snapshot = static_cast<size_t>(sp - sessions.data());
                 // In-place rename editor for this row (see _renameBox note in the header).
-                // Editing inline sidesteps the XAML-Islands trap where a text box inside a
-                // ContentDialog receives no keypresses.
-                if (!_renamingId.empty() && _renamingId == id)
+                if (!_renamingId.empty() && _renamingId == s.id)
                 {
-                    auto box = TextBox{};
-                    box.Text(s.title);
-                    box.Margin(Thickness{ 16, 0, 0, 4 });
-                    // Multi-line titles: a NON-commit Return INSERTS a newline (AcceptsReturn) rather
-                    // than committing — matching the WT tab-rename box (TabHeaderControl). Focus-loss
-                    // (click away / select another row) ALWAYS commits; Enter / Shift+Enter optionally
-                    // commit per the GLOBAL TabRenameCommitMode (Rule #11 keeps this path == the tab
-                    // renamer). In every case the TextBox or our PreviewKeyDown marks Return handled, so
-                    // it won't bubble to the row's Enter=Activate. Escape still cancels.
-                    box.AcceptsReturn(true);
-                    box.TextWrapping(TextWrapping::Wrap);
-                    _renameCommitOnKeyUp = false;
-                    // PreviewKeyDown (tunneling) runs before the box's own key handling — the one place
-                    // we can both see Enter reliably and SUPPRESS the AcceptsReturn newline for the commit
-                    // combo. We don't commit on the down event (it rebuilds the tree and tears out this
-                    // box mid-keystroke); the matching KeyUp commits, exactly like TabHeaderControl.
-                    box.PreviewKeyDown([this](const IInspectable&, const KeyRoutedEventArgs& e) {
-                        if (e.Key() != VirtualKey::Enter)
-                        {
-                            return;
-                        }
-                        const auto mode = _appSettings.tabRenameCommitMode;
-                        if (mode == TabRenameCommitMode::ClickAwayOnly)
-                        {
-                            return; // both keys just insert a newline; commit by clicking away
-                        }
-                        // Shift distinguishes the commit key from the newline key (both arrive as Enter).
-                        auto shiftDown = false;
-                        if (const auto w = CoreWindow::GetForCurrentThread())
-                        {
-                            shiftDown = WI_IsFlagSet(w.GetKeyState(VirtualKey::Shift), winrt::Windows::UI::Core::CoreVirtualKeyStates::Down);
-                        }
-                        const bool commit = (mode == TabRenameCommitMode::ClickAwayOrShiftEnter) ? shiftDown : !shiftDown;
-                        if (commit)
-                        {
-                            _renameCommitOnKeyUp = true;
-                            e.Handled(true); // suppress the newline + stop the down bubbling; KeyUp commits
-                        }
-                    });
-                    box.KeyDown([this](const IInspectable&, const KeyRoutedEventArgs& e) {
-                        if (e.Key() == VirtualKey::Escape)
-                        {
-                            _CancelRename();
-                            e.Handled(true);
-                        }
-                    });
-                    box.KeyUp([this](const IInspectable&, const KeyRoutedEventArgs& e) {
-                        if (_renameCommitOnKeyUp)
-                        {
-                            _renameCommitOnKeyUp = false;
-                            e.Handled(true);
-                            _CommitRename(); // == clicking away (idempotent; the LostFocus that follows no-ops)
-                        }
-                    });
-                    box.LostFocus([this](const IInspectable&, const RoutedEventArgs&) { _CommitRename(); });
-                    // Focus + select-all once it is actually in the tree (Loaded) so the first
-                    // keystroke replaces the old name. The box arrives as the SENDER — never capture
-                    // the element into its own handler (the row handlers' self-capture rule below):
-                    // box -> Loaded -> box was a refcount cycle leaking one TextBox per rename gesture.
-                    box.Loaded([](const IInspectable& sender, const RoutedEventArgs&) {
-                        if (const auto b = sender.try_as<TextBox>())
-                        {
-                            b.Focus(FocusState::Programmatic);
-                            b.SelectAll();
-                        }
-                    });
-                    _renameBox = box;
-                    _treeHost.Children().Append(box);
+                    r.kind = TreeRowSpec::Kind::Rename;
+                    r.id = L"r:" + s.id;
+                    r.key = ::Agentmaster::CardKeyBuilder{}.AddInt(3).Add(s.id).Add(s.title).Value();
+                    rows.push_back(std::move(r));
                     continue;
                 }
-
-                const bool selected = (s.id == _selectedId);
-
-                auto row = StackPanel{};
-                row.Orientation(Orientation::Horizontal);
-                row.Spacing(6);
-                // State dot — the SAME filled Ellipse as the tab strip (StateDot == HeaderAgentStatusDot),
-                // not the old per-state glyph, so the tree and the tab speak one visual language. The
-                // StateLabel text appended below still names the state. A DORMANT session (live but its
-                // claude hasn't started — a restored tab you haven't opened) shows the half-hollow twin.
-                if (IsSessionDormant(s))
-                {
-                    auto dot = StateDotDormant(StateColor(s.state));
-                    AgentSetTitledTip(dot, L"Not started yet", L"A half-hollow dot means this session's claude hasn't started \x2014 a restored tab you haven't opened yet. It only starts when the tab is first shown, so it costs nothing until you want it. Shift+Click the row, right-click \x2192 Activate Tab, or just open the tab to start it now; the dot fills once it is running.");
-                    row.Children().Append(dot);
-                }
-                else
-                {
-                    auto dot = StateDot(StateColor(s.state));
-                    AgentSetTitledTip(dot, L"Session state", L"The same color this session's card wears on the Triage Board, and the same dot its terminal tab carries \x2014 blue Running \xB7 gold Waiting-for-you \xB7 orange-red Needs-approval \xB7 crimson Error \xB7 green Done \xB7 gray Idle. The label beside it names the state; hover a board column header for what each one means.");
-                    row.Children().Append(dot);
-                }
-                row.Children().Append(Text(OneLine(s.title.empty() ? std::wstring_view{ L"(untitled)" } : std::wstring_view{ s.title }), 13, false, 1.0));
-                // Agentmaster (Codex-launch): a teal "codex" agent pill on a MANAGED Codex row, mirroring
-                // the Board card — distinguishes it from a Claude row at a glance (Claude = no pill).
-                if (s.kind == AgentKind::Codex)
-                {
-                    auto cp = Pill(L"codex", Color{ 0xFF, 0x4E, 0xC9, 0xB0 });
-                    cp.Opacity(0.9);
-                    AgentSetTitledTip(cp, L"Codex agent", L"This managed session runs the OpenAI Codex CLI instead of Claude. Agentmaster launches, resumes and tracks it like any session, but cannot drive its prompts \x2014 there is no Prompt Queue or Prompt Queue Runner for Codex, and it reports only Running / Waiting / Idle.");
-                    row.Children().Append(cp);
-                }
-                row.Children().Append(Text(StateLabel(s.state), 11, false, 0.5));
-                // Agentmaster: a gray "outside" tag marks a session hosted in another window (only
-                // possible in GLOBAL scope; in LOCAL every row is this window's). It sits at the end
-                // of the row, after the state label.
-                if (!isLocal(s))
-                {
-                    auto outside = Pill(L"outside", Color{ 0xFF, 0x8A, 0x8A, 0x8A });
-                    outside.Opacity(0.85);
-                    AgentSetTitledTip(outside, L"Another window", L"This session's tab lives in a different Agentmaster window \x2014 which is why it only appears here in GLOBAL scope. Double-click the row to bring that window forward and land on the tab.");
-                    row.Children().Append(outside);
-                }
-                // Per-session timing line ("created 4d1h, active 2m4s ago" — FormatSessionTiming) from the transcript.
-                {
-                    const int64_t last = s.convLastActivityUnixMs ? s.convLastActivityUnixMs : s.lastActivityUnixMs;
-                    if (auto t = TimingText(s.convCreatedUnixMs, last))
-                    {
-                        row.Children().Append(t);
-                        _rowTimingBinds.push_back({ id, t }); // the 30s tick rewrites this text in place (perf — no rebuild)
-                    }
-                }
-
-                auto rowBtn = Button{};
-                rowBtn.Content(row);
-                rowBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
-                rowBtn.HorizontalContentAlignment(HorizontalAlignment::Left);
-                rowBtn.Margin(Thickness{ 16, 0, 0, 0 });
-                rowBtn.Padding(Thickness{ 4, 2, 4, 2 });
-                rowBtn.Background(Fill(selected ? 0x40 : 0x00, 0x80, 0x80, 0x80));
-                rowBtn.BorderThickness(Thickness{ 0, 0, 0, 0 });
-
-                // Agentmaster (Linked Lenses): report hover so the page pills this session's terminal
-                // tab while the Manager tab is active (the board-card twin, above). Capture id by value
-                // + `this`, never the Button into its own handler (a self-capture leaks the element).
-                rowBtn.PointerEntered([this, id](const IInspectable&, const PointerRoutedEventArgs&) { _ReportHover(id, true); });
-                rowBtn.PointerExited([this, id](const IInspectable& sender, const PointerRoutedEventArgs& e) {
-                    if (PointerStillWithin(sender, e))
-                    {
-                        return; // a child label's exit bubbled up — don't un-pill the tab as the mouse crosses the row's labels
-                    }
-                    _ReportHover(id, false);
-                });
-                // Single click = select; double click (within the OS threshold) = Activate
-                // (jump to the live tab). A Button swallows DoubleTapped, so we time the
-                // successive clicks ourselves.
-                rowBtn.Click([this, id](const IInspectable&, const RoutedEventArgs&) {
-                    // Shift+Click = Activate Tab IN PLACE (start a dormant session's claude without
-                    // switching to it) — the click twin of the "Activate Tab (Shift+Click)" menu item.
-                    // _activateDormantHandler no-ops when not dormant / not hosted here, so it's safe here.
-                    if (ShiftHeld())
-                    {
-                        if (_activateDormantHandler)
-                        {
-                            _activateDormantHandler(winrt::hstring{ id });
-                        }
-                        return; // don't select / jump — Shift+Click is the in-place activate gesture
-                    }
-                    const auto nowTick = ::GetTickCount64();
-                    const bool dbl = (id == _lastTreeClickId) && (nowTick - _lastTreeClickTick) <= ::GetDoubleClickTime();
-                    _lastTreeClickId = id;
-                    _lastTreeClickTick = nowTick;
-                    if (dbl && _activateHandler)
-                    {
-                        _activateHandler(winrt::hstring{ id });
-                    }
-                    else
-                    {
-                        _SelectSession(id);
-                        // Agentmaster (double-click fix): _SelectSession rebuilt the tree — every row
-                        // Button is cleared + recreated (_RebuildTree), so this row's replacement isn't
-                        // arranged until the next async layout pass and a follow-up second click (a
-                        // double-click to Activate) would miss it. Force a synchronous layout so the
-                        // replacement row has real bounds immediately and the second click lands — the
-                        // board-card twin above. (An already-selected re-click early-outs in
-                        // _SelectSession with no rebuild, so only this not-selected path needs it.)
-                        if (_treeHost)
-                        {
-                            _treeHost.UpdateLayout();
-                        }
-                        // Agentmaster (tab-strip reveal): the board-card twin — ask the page to scroll this
-                        // row's tab into view even on a re-click of the already-selected row (which pushes
-                        // no lens change); after the forced layout so a just-realizing tab is laid out.
-                        _RequestSessionTabReveal(id);
-                    }
-                });
-                // Enter = Activate (jump to live tab) — NEVER inject (Correctness Rule #2).
-                // Delete = confirm-guarded delete; F2 = rename; F3 = the session's note (SESSION_NOTES.md §3b).
-                rowBtn.KeyDown([this, id](const IInspectable& sender, const KeyRoutedEventArgs& e) {
-                    const auto key = e.Key();
-                    if (key == VirtualKey::Enter)
-                    {
-                        if (_activateHandler)
-                        {
-                            _activateHandler(winrt::hstring{ id });
-                        }
-                        e.Handled(true);
-                    }
-                    else if (key == VirtualKey::Delete)
-                    {
-                        _RequestArchive(id); // Del archives (shut down + keep restorable), not discard
-                        e.Handled(true);
-                    }
-                    else if (key == VirtualKey::F2)
-                    {
-                        _OnRenameSession(id);
-                        e.Handled(true);
-                    }
-                    else if (key == VirtualKey::F3 && _noteHandler)
-                    {
-                        // Agentmaster (SESSION_NOTES.md §3b): F3 opens THIS row's session note, beside F2's rename — the
-                        // editor card opens under the row (the sender). Handled first, so the key does not bubble on to the
-                        // page's own F3 binding (which would aim at the focused tab, not this row). Contained (Rule #18).
-                        e.Handled(true);
-                        try
-                        {
-                            _noteHandler(winrt::hstring{ id }, sender.try_as<FrameworkElement>());
-                        }
-                        catch (...)
-                        {
-                            AgentLogCaughtException(L"Explorer tree row: F3 note");
-                        }
-                    }
-                });
-                // Right-click (or context key / long-press) menu: Rename / Archive / Open New Session Here.
-                rowBtn.ContextFlyout(_MakeLazySessionMenu(id, _WorkDirOf(s), rowBtn)); // built at OPEN time (perf); the row anchors its Tags panel; Open-New-Here targets the EFFECTIVE work dir (the group this row sits under)
-                AgentSetTitledTip(rowBtn, winrt::hstring{ s.title.empty() ? std::wstring{ L"(untitled)" } : s.title }, L"Click selects this session (the pane on the right follows it), double-click or Enter jumps to its live tab. F2 renames it, F3 opens its note, Del closes it, Shift+Click starts it if it hasn't started yet, and right-click has the rest.");
-                // Agentmaster (accessibility, E2E_TESTING.md §6.3): the row's content is a panel (no name of its own) and
-                // its selection is only a background tint. Name = the title, id = am.mgr.tree.row.<key>, item status = the
-                // state word the row shows, then the facts that hold. The tree rebuilds on every change, a selection
-                // included, so this status is always the current one.
-                AgentSetAccessibleName(rowBtn, s.title.empty() ? std::wstring_view{ L"(untitled)" } : std::wstring_view{ s.title });
-                AgentSetAutomationId(rowBtn, AgentAutomationIdFor(L"am.mgr.tree.row.", id));
-                {
-                    AgentItemStatus status;
-                    status.Add(AgentStateWord(s.state))
-                        .Add(kAgentStatusCodex, s.kind == AgentKind::Codex)
-                        .Add(kAgentStatusNotStarted, IsSessionDormant(s))
-                        .Add(kAgentStatusDraft, !s.pendingInput.empty())
-                        .Add(kAgentStatusOtherWindow, !isLocal(s))
-                        .Add(kAgentStatusSelected, selected);
-                    AgentSetItemStatus(rowBtn, status.Text());
-                }
-                // Agentmaster: tag + register the row so _Refresh can RESTORE keyboard focus onto it
-                // after a rebuild (see _MakeCard for the board-lens twin). "t:" marks the tree lens.
-                rowBtn.Tag(winrt::box_value(winrt::hstring{ L"t:" + id }));
-                _treeRowsById[id] = rowBtn;
-                _treeHost.Children().Append(rowBtn);
+                r.kind = TreeRowSpec::Kind::Session;
+                r.id = L"t:" + s.id;
+                r.local = isLocal(s);
+                // The row's key: everything _MakeTreeSessionRow draws or registers — the title, the state dot and label,
+                // dormancy, the codex and "outside" pills, whether a timing line exists (its text is the 30-s tick's),
+                // the selection tint, the menu's folder, and the draft flag of its accessibility status.
+                const int64_t last = s.convLastActivityUnixMs ? s.convLastActivityUnixMs : s.lastActivityUnixMs;
+                r.key = ::Agentmaster::CardKeyBuilder{}
+                            .AddInt(2)
+                            .Add(s.id)
+                            .Add(s.title)
+                            .AddInt(static_cast<int64_t>(s.state))
+                            .AddFlag(IsSessionDormant(s))
+                            .AddInt(static_cast<int64_t>(s.kind))
+                            .AddFlag(r.local)
+                            .AddFlag(!FormatSessionTiming(s.convCreatedUnixMs, last).empty())
+                            .AddFlag(s.id == _selectedId)
+                            .Add(_WorkDirOf(s))
+                            .AddFlag(!s.pendingInput.empty())
+                            .Value();
+                rows.push_back(std::move(r));
             }
+        }
+        commit();
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration — the old _RebuildTree's header block, unchanged.
+    Button AgentManagerContent::_MakeTreeHeader(const TreeRowSpec& spec)
+    {
+        const auto& dir = spec.dir;
+        const bool collapsed = spec.collapsed;
+        // dir header. A click resolves the select-vs-collapse collision by state:
+        //   collapsed             -> uncollapse + select
+        //   expanded + unselected -> select (stay expanded)
+        //   expanded + selected   -> collapse + select the previous directory
+        auto dh = StackPanel{};
+        dh.Orientation(Orientation::Horizontal);
+        dh.Spacing(6);
+        dh.Children().Append(Text(collapsed ? L"\x25B8" : L"\x25BE", 12, false, 0.8)); // ▸ / ▾
+        dh.Children().Append(Text(winrt::hstring{ dir }, 13, true, 0.95));
+        dh.Children().Append(Text(winrt::to_hstring(spec.count), 12, false, 0.5));
+
+        auto dirBtn = Button{};
+        dirBtn.Content(dh);
+        dirBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
+        dirBtn.HorizontalContentAlignment(HorizontalAlignment::Left);
+        dirBtn.Background(Fill(PathEq(dir, _scopeDir) ? 0x30 : 0x00, 0x80, 0x80, 0x80));
+        dirBtn.BorderThickness(Thickness{ 0, 0, 0, 0 });
+        dirBtn.Padding(Thickness{ 4, 2, 4, 2 });
+        AgentSetTitledTip(dirBtn, L"Working directory", L"A folder your sessions run in, and how many are open in it. Click to narrow the board and this tree to just its sessions; click the folder that is already scoped to collapse it and fall back to the one above it (the topmost falls back to all directories).");
+        // Agentmaster (accessibility, E2E_TESTING.md §6.3): the folder row's content is a panel (▾, the path, the
+        // count): name it by its path, and say in its item status whether it is collapsed and whether the board and
+        // the tree are scoped to it (its tint).
+        AgentSetAccessibleName(dirBtn, dir);
+        {
+            AgentItemStatus status;
+            status.Add(collapsed ? L"collapsed" : L"expanded").Add(L"scoped", PathEq(dir, _scopeDir));
+            AgentSetItemStatus(dirBtn, status.Text());
+        }
+        const auto capturedDir = dir;
+        const auto capturedPrevDir = spec.prevDir; // predecessor at build time, for "collapse + select previous"
+        dirBtn.Click([this, capturedDir, capturedPrevDir](const IInspectable&, const RoutedEventArgs&) {
+            const bool isCollapsed = _collapsedDirs.find(capturedDir) != _collapsedDirs.end();
+            const bool isSelected = PathEq(capturedDir, _scopeDir);
+            if (isCollapsed)
+            {
+                // click + collapsed -> uncollapse + select
+                _collapsedDirs.erase(capturedDir);
+                _SetScope(capturedDir);
+            }
+            else if (!isSelected)
+            {
+                // click + expanded + unselected -> select (leave it expanded)
+                _SetScope(capturedDir);
+            }
+            else
+            {
+                // click + expanded + selected -> collapse + select the previous directory
+                // (capturedPrevDir is "" for the topmost header, which scopes to all dirs)
+                _collapsedDirs.insert(capturedDir);
+                _SetScope(capturedPrevDir);
+            }
+        });
+        return dirBtn;
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration — the old _RebuildTree's rename-box block, unchanged.
+    TextBox AgentManagerContent::_MakeTreeRenameBox(const SessionInfo& s)
+    {
+        auto box = TextBox{};
+        box.Text(s.title);
+        box.Margin(Thickness{ 16, 0, 0, 4 });
+        // Multi-line titles: a NON-commit Return INSERTS a newline (AcceptsReturn) rather
+        // than committing — matching the WT tab-rename box (TabHeaderControl). Focus-loss
+        // (click away / select another row) ALWAYS commits; Enter / Shift+Enter optionally
+        // commit per the GLOBAL TabRenameCommitMode (Rule #11 keeps this path == the tab
+        // renamer). In every case the TextBox or our PreviewKeyDown marks Return handled, so
+        // it won't bubble to the row's Enter=Activate. Escape still cancels.
+        box.AcceptsReturn(true);
+        box.TextWrapping(TextWrapping::Wrap);
+        _renameCommitOnKeyUp = false;
+        // PreviewKeyDown (tunneling) runs before the box's own key handling — the one place
+        // we can both see Enter reliably and SUPPRESS the AcceptsReturn newline for the commit
+        // combo. We don't commit on the down event (it rebuilds the tree and tears out this
+        // box mid-keystroke); the matching KeyUp commits, exactly like TabHeaderControl.
+        box.PreviewKeyDown([this](const IInspectable&, const KeyRoutedEventArgs& e) {
+            if (e.Key() != VirtualKey::Enter)
+            {
+                return;
+            }
+            const auto mode = _appSettings.tabRenameCommitMode;
+            if (mode == TabRenameCommitMode::ClickAwayOnly)
+            {
+                return; // both keys just insert a newline; commit by clicking away
+            }
+            // Shift distinguishes the commit key from the newline key (both arrive as Enter).
+            auto shiftDown = false;
+            if (const auto w = CoreWindow::GetForCurrentThread())
+            {
+                shiftDown = WI_IsFlagSet(w.GetKeyState(VirtualKey::Shift), winrt::Windows::UI::Core::CoreVirtualKeyStates::Down);
+            }
+            const bool commit = (mode == TabRenameCommitMode::ClickAwayOrShiftEnter) ? shiftDown : !shiftDown;
+            if (commit)
+            {
+                _renameCommitOnKeyUp = true;
+                e.Handled(true); // suppress the newline + stop the down bubbling; KeyUp commits
+            }
+        });
+        box.KeyDown([this](const IInspectable&, const KeyRoutedEventArgs& e) {
+            if (e.Key() == VirtualKey::Escape)
+            {
+                _CancelRename();
+                e.Handled(true);
+            }
+        });
+        box.KeyUp([this](const IInspectable&, const KeyRoutedEventArgs& e) {
+            if (_renameCommitOnKeyUp)
+            {
+                _renameCommitOnKeyUp = false;
+                e.Handled(true);
+                _CommitRename(); // == clicking away (idempotent; the LostFocus that follows no-ops)
+            }
+        });
+        box.LostFocus([this](const IInspectable&, const RoutedEventArgs&) { _CommitRename(); });
+        // Focus + select-all once it is actually in the tree (Loaded) so the first
+        // keystroke replaces the old name. The box arrives as the SENDER — never capture
+        // the element into its own handler (the row handlers' self-capture rule below):
+        // box -> Loaded -> box was a refcount cycle leaking one TextBox per rename gesture.
+        box.Loaded([](const IInspectable& sender, const RoutedEventArgs&) {
+            if (const auto b = sender.try_as<TextBox>())
+            {
+                b.Focus(FocusState::Programmatic);
+                b.SelectAll();
+            }
+        });
+        _renameBox = box;
+        return box;
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration — the old _RebuildTree's session-row block, unchanged
+    // (`local` replaces its isLocal(s)).
+    Button AgentManagerContent::_MakeTreeSessionRow(const SessionInfo& s, const bool local)
+    {
+        const auto id = s.id;
+        const bool selected = (s.id == _selectedId);
+
+        auto row = StackPanel{};
+        row.Orientation(Orientation::Horizontal);
+        row.Spacing(6);
+        // State dot — the SAME filled Ellipse as the tab strip (StateDot == HeaderAgentStatusDot),
+        // not the old per-state glyph, so the tree and the tab speak one visual language. The
+        // StateLabel text appended below still names the state. A DORMANT session (live but its
+        // claude hasn't started — a restored tab you haven't opened) shows the half-hollow twin.
+        if (IsSessionDormant(s))
+        {
+            auto dot = StateDotDormant(StateColor(s.state));
+            AgentSetTitledTip(dot, L"Not started yet", L"A half-hollow dot means this session's claude hasn't started \x2014 a restored tab you haven't opened yet. It only starts when the tab is first shown, so it costs nothing until you want it. Shift+Click the row, right-click \x2192 Activate Tab, or just open the tab to start it now; the dot fills once it is running.");
+            row.Children().Append(dot);
+        }
+        else
+        {
+            auto dot = StateDot(StateColor(s.state));
+            AgentSetTitledTip(dot, L"Session state", L"The same color this session's card wears on the Triage Board, and the same dot its terminal tab carries \x2014 blue Running \xB7 gold Waiting-for-you \xB7 orange-red Needs-approval \xB7 crimson Error \xB7 green Done \xB7 gray Idle. The label beside it names the state; hover a board column header for what each one means.");
+            row.Children().Append(dot);
+        }
+        row.Children().Append(Text(OneLine(s.title.empty() ? std::wstring_view{ L"(untitled)" } : std::wstring_view{ s.title }), 13, false, 1.0));
+        // Agentmaster (Codex-launch): a teal "codex" agent pill on a MANAGED Codex row, mirroring
+        // the Board card — distinguishes it from a Claude row at a glance (Claude = no pill).
+        if (s.kind == AgentKind::Codex)
+        {
+            auto cp = Pill(L"codex", Color{ 0xFF, 0x4E, 0xC9, 0xB0 });
+            cp.Opacity(0.9);
+            AgentSetTitledTip(cp, L"Codex agent", L"This managed session runs the OpenAI Codex CLI instead of Claude. Agentmaster launches, resumes and tracks it like any session, but cannot drive its prompts \x2014 there is no Prompt Queue or Prompt Queue Runner for Codex, and it reports only Running / Waiting / Idle.");
+            row.Children().Append(cp);
+        }
+        row.Children().Append(Text(StateLabel(s.state), 11, false, 0.5));
+        // Agentmaster: a gray "outside" tag marks a session hosted in another window (only
+        // possible in GLOBAL scope; in LOCAL every row is this window's). It sits at the end
+        // of the row, after the state label.
+        if (!local)
+        {
+            auto outside = Pill(L"outside", Color{ 0xFF, 0x8A, 0x8A, 0x8A });
+            outside.Opacity(0.85);
+            AgentSetTitledTip(outside, L"Another window", L"This session's tab lives in a different Agentmaster window \x2014 which is why it only appears here in GLOBAL scope. Double-click the row to bring that window forward and land on the tab.");
+            row.Children().Append(outside);
+        }
+        // Per-session timing line ("created 4d1h, active 2m4s ago" — FormatSessionTiming) from the transcript.
+        {
+            const int64_t last = s.convLastActivityUnixMs ? s.convLastActivityUnixMs : s.lastActivityUnixMs;
+            if (auto t = TimingText(s.convCreatedUnixMs, last))
+            {
+                row.Children().Append(t);
+                _rowTimingBinds.push_back({ id, t }); // the 30s tick rewrites this text in place (perf — no rebuild)
+            }
+        }
+
+        auto rowBtn = Button{};
+        rowBtn.Content(row);
+        rowBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
+        rowBtn.HorizontalContentAlignment(HorizontalAlignment::Left);
+        rowBtn.Margin(Thickness{ 16, 0, 0, 0 });
+        rowBtn.Padding(Thickness{ 4, 2, 4, 2 });
+        rowBtn.Background(Fill(selected ? 0x40 : 0x00, 0x80, 0x80, 0x80));
+        rowBtn.BorderThickness(Thickness{ 0, 0, 0, 0 });
+
+        // Agentmaster (Linked Lenses): report hover so the page pills this session's terminal
+        // tab while the Manager tab is active (the board-card twin, above). Capture id by value
+        // + `this`, never the Button into its own handler (a self-capture leaks the element).
+        rowBtn.PointerEntered([this, id](const IInspectable&, const PointerRoutedEventArgs&) { _ReportHover(id, true); });
+        rowBtn.PointerExited([this, id](const IInspectable& sender, const PointerRoutedEventArgs& e) {
+            if (PointerStillWithin(sender, e))
+            {
+                return; // a child label's exit bubbled up — don't un-pill the tab as the mouse crosses the row's labels
+            }
+            _ReportHover(id, false);
+        });
+        // Single click = select; double click (within the OS threshold) = Activate
+        // (jump to the live tab). A Button swallows DoubleTapped, so we time the
+        // successive clicks ourselves.
+        rowBtn.Click([this, id](const IInspectable&, const RoutedEventArgs&) {
+            // Shift+Click = Activate Tab IN PLACE (start a dormant session's claude without
+            // switching to it) — the click twin of the "Activate Tab (Shift+Click)" menu item.
+            // _activateDormantHandler no-ops when not dormant / not hosted here, so it's safe here.
+            if (ShiftHeld())
+            {
+                if (_activateDormantHandler)
+                {
+                    _activateDormantHandler(winrt::hstring{ id });
+                }
+                return; // don't select / jump — Shift+Click is the in-place activate gesture
+            }
+            const auto nowTick = ::GetTickCount64();
+            const bool dbl = (id == _lastTreeClickId) && (nowTick - _lastTreeClickTick) <= ::GetDoubleClickTime();
+            _lastTreeClickId = id;
+            _lastTreeClickTick = nowTick;
+            if (dbl && _activateHandler)
+            {
+                _activateHandler(winrt::hstring{ id });
+            }
+            else
+            {
+                _SelectSession(id);
+                // Agentmaster (double-click fix): _SelectSession rebuilt the tree — this row's key changed (its
+                // selection tint), so the pass remade it (UI_THREAD.md §20j item 4), and the replacement isn't
+                // arranged until the next async layout pass: a follow-up second click (a double-click to Activate)
+                // would miss it. Force a synchronous layout so the replacement row has real bounds immediately and
+                // the second click lands — the board-card twin above. (An already-selected re-click early-outs in
+                // _SelectSession with no rebuild, so only this not-selected path needs it.)
+                if (_treeHost)
+                {
+                    _treeHost.UpdateLayout();
+                }
+                // Agentmaster (tab-strip reveal): the board-card twin — ask the page to scroll this
+                // row's tab into view even on a re-click of the already-selected row (which pushes
+                // no lens change); after the forced layout so a just-realizing tab is laid out.
+                _RequestSessionTabReveal(id);
+            }
+        });
+        // Enter = Activate (jump to live tab) — NEVER inject (Correctness Rule #2).
+        // Delete = confirm-guarded delete; F2 = rename; F3 = the session's note (SESSION_NOTES.md §3b).
+        rowBtn.KeyDown([this, id](const IInspectable& sender, const KeyRoutedEventArgs& e) {
+            const auto key = e.Key();
+            if (key == VirtualKey::Enter)
+            {
+                if (_activateHandler)
+                {
+                    _activateHandler(winrt::hstring{ id });
+                }
+                e.Handled(true);
+            }
+            else if (key == VirtualKey::Delete)
+            {
+                _RequestArchive(id); // Del archives (shut down + keep restorable), not discard
+                e.Handled(true);
+            }
+            else if (key == VirtualKey::F2)
+            {
+                _OnRenameSession(id);
+                e.Handled(true);
+            }
+            else if (key == VirtualKey::F3 && _noteHandler)
+            {
+                // Agentmaster (SESSION_NOTES.md §3b): F3 opens THIS row's session note, beside F2's rename — the
+                // editor card opens under the row (the sender). Handled first, so the key does not bubble on to the
+                // page's own F3 binding (which would aim at the focused tab, not this row). Contained (Rule #18).
+                e.Handled(true);
+                try
+                {
+                    _noteHandler(winrt::hstring{ id }, sender.try_as<FrameworkElement>());
+                }
+                catch (...)
+                {
+                    AgentLogCaughtException(L"Explorer tree row: F3 note");
+                }
+            }
+        });
+        // Right-click (or context key / long-press) menu: Rename / Archive / Open New Session Here.
+        rowBtn.ContextFlyout(_MakeLazySessionMenu(id, _WorkDirOf(s), rowBtn)); // built at OPEN time (perf); the row anchors its Tags panel; Open-New-Here targets the EFFECTIVE work dir (the group this row sits under)
+        AgentSetTitledTip(rowBtn, winrt::hstring{ s.title.empty() ? std::wstring{ L"(untitled)" } : s.title }, L"Click selects this session (the pane on the right follows it), double-click or Enter jumps to its live tab. F2 renames it, F3 opens its note, Del closes it, Shift+Click starts it if it hasn't started yet, and right-click has the rest.");
+        // Agentmaster (accessibility, E2E_TESTING.md §6.3): the row's content is a panel (no name of its own) and
+        // its selection is only a background tint. Name = the title, id = am.mgr.tree.row.<key>, item status = the
+        // state word the row shows, then the facts that hold. A changed fact changes the row's key (§20j item 4), so
+        // the row is remade and this build-time status is always the current one.
+        AgentSetAccessibleName(rowBtn, s.title.empty() ? std::wstring_view{ L"(untitled)" } : std::wstring_view{ s.title });
+        AgentSetAutomationId(rowBtn, AgentAutomationIdFor(L"am.mgr.tree.row.", id));
+        {
+            AgentItemStatus status;
+            status.Add(AgentStateWord(s.state))
+                .Add(kAgentStatusCodex, s.kind == AgentKind::Codex)
+                .Add(kAgentStatusNotStarted, IsSessionDormant(s))
+                .Add(kAgentStatusDraft, !s.pendingInput.empty())
+                .Add(kAgentStatusOtherWindow, !local)
+                .Add(kAgentStatusSelected, selected);
+            AgentSetItemStatus(rowBtn, status.Text());
+        }
+        // Agentmaster: tag + register the row so _Refresh can RESTORE keyboard focus onto it
+        // after a rebuild (see _MakeCard for the board-lens twin). "t:" marks the tree lens.
+        rowBtn.Tag(winrt::box_value(winrt::hstring{ L"t:" + id }));
+        _treeRowsById[id] = rowBtn;
+        return rowBtn;
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration.
+    AgentManagerContent::TreeRowView AgentManagerContent::_MakeTreeRowView(const TreeRowSpec& spec)
+    {
+        TreeRowView v;
+        v.key = spec.key;
+        switch (spec.kind)
+        {
+        case TreeRowSpec::Kind::Message:
+            v.element = Text(winrt::hstring{ spec.dir }, 12, false, 0.6);
+            break;
+        case TreeRowSpec::Kind::Header:
+            v.element = _MakeTreeHeader(spec);
+            break;
+        case TreeRowSpec::Kind::Session:
+        {
+            const size_t timingBefore = _rowTimingBinds.size();
+            auto btn = _MakeTreeSessionRow(_boardSnapshot.at(spec.snapshot), spec.local);
+            if (_rowTimingBinds.size() > timingBefore)
+            {
+                v.timing = _rowTimingBinds.back().text;
+            }
+            v.sessionButton = btn;
+            v.element = btn;
+            break;
+        }
+        case TreeRowSpec::Kind::Rename:
+            v.element = _MakeTreeRenameBox(_boardSnapshot.at(spec.snapshot));
+            v.pinnable = false; // it wraps a long title onto more lines and grows
+            break;
+        }
+        return v;
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration.
+    void AgentManagerContent::_ResetTreeRows(const bool virtualMode)
+    {
+        _treeViews.clear();
+        _treeOrder.clear();
+        _treeRealizedFirst = 0;
+        _treeRealizedLast = 0;
+        _treeVirtualMode = virtualMode;
+        if (!_treeHost)
+        {
+            return;
+        }
+        auto children = _treeHost.Children();
+        children.Clear();
+        if (virtualMode && _treeTopSpacer && _treeBottomSpacer)
+        {
+            _treeTopSpacer.Height(0.0);
+            _treeBottomSpacer.Height(0.0);
+            children.Append(_treeTopSpacer);
+            children.Append(_treeBottomSpacer);
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration.
+    void AgentManagerContent::_RebuildTreeBookkeeping() noexcept
+    {
+        try
+        {
+            _rowTimingBinds.clear();
+            _treeRowsById.clear();
+            for (const auto& [rowId, v] : _treeViews)
+            {
+                if (!v.sessionButton || rowId.size() < 2)
+                {
+                    continue;
+                }
+                const std::wstring sessionId = rowId.substr(2); // "t:<id>"
+                _treeRowsById[sessionId] = v.sessionButton;
+                if (v.timing)
+                {
+                    _rowTimingBinds.push_back({ sessionId, v.timing });
+                }
+            }
+        }
+        catch (...)
+        {
+            // An allocation failed: the tick skips the rows not listed until the next pass. Rule #18.
+            AgentLogCaughtException(L"tree: rebuild the rows' tick lists");
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration — the board column pass, for the tree.
+    bool AgentManagerContent::_SyncTreeRealized(const bool modelsChanged, const size_t anchorRow)
+    {
+        if (!_treeVirtualMode || !_treeHost || !_treeTopSpacer || !_treeBottomSpacer || !_treeScroll)
+        {
+            return true;
+        }
+        if (_treeRealizing)
+        {
+            return true; // a spacer write's ViewChanged landed inside a pass: the pass plans from the final state
+        }
+        _treeRealizing = true;
+        const auto realizingDone = wil::scope_exit([this]() noexcept { _treeRealizing = false; });
+
+        auto children = _treeHost.Children();
+        if (children.Size() != _treeOrder.size() + 2 || _treeViews.size() != _treeOrder.size())
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log",
+                                          L"[tree] the Explorer Tree was out of step with its mirror (panel " + std::to_wstring(children.Size()) +
+                                              L", mirror " + std::to_wstring(_treeOrder.size()) + L", rows " + std::to_wstring(_treeViews.size()) +
+                                              L") \x2014 rebuilt from empty\n");
+            _ResetTreeRows(/*virtualMode*/ true);
+            children = _treeHost.Children();
+            if (children.Size() != 2)
+            {
+                return false;
+            }
+        }
+
+        // 1. The stride: measured once from the realized rows' natural heights (not the rename box), then every pinnable
+        //    row is pinned to it — a folder header and a session row are one height, so the planner's uniform rows hold.
+        if (_treeStride <= 0.0)
+        {
+            std::vector<double> measured;
+            for (const auto& [id, v] : _treeViews)
+            {
+                if (v.element && v.pinnable && !v.heightPinned)
+                {
+                    const double h = v.element.ActualHeight();
+                    if (h > 0.0)
+                    {
+                        measured.push_back(h);
+                    }
+                }
+            }
+            if (!measured.empty())
+            {
+                _treeStride = ::Agentmaster::MedianRowHeight(std::move(measured), ::Agentmaster::kTreeRowDefaultStride);
+            }
+        }
+        const double stride = _treeStride > 0.0 ? _treeStride : ::Agentmaster::kTreeRowDefaultStride;
+        if (_treeStride > 0.0)
+        {
+            for (auto& [id, v] : _treeViews)
+            {
+                if (v.element && v.pinnable && !v.heightPinned)
+                {
+                    v.element.Height(_treeStride);
+                    v.heightPinned = true;
+                }
+            }
+        }
+
+        // 2. The plan.
+        const size_t count = _treeRows.size();
+        const ::Agentmaster::RowRange current{ (std::min)(_treeRealizedFirst, count), (std::min)(_treeRealizedLast, count) };
+        const double viewTop = (std::max)(0.0, _treeScroll.VerticalOffset() - 8.0); // the host's 8-DIP top margin sits above row 0
+        const double viewHeight = _treeScroll.ViewportHeight();
+        const ::Agentmaster::RowRange target = (anchorRow < count) ? ::Agentmaster::RowsAroundRow(count, stride, anchorRow, viewHeight) :
+                                                                     ::Agentmaster::PlanRealizedRows(count, stride, viewTop, viewHeight, current);
+        std::vector<std::wstring> targetIds;
+        targetIds.reserve(target.Size());
+        for (size_t row = target.first; row < target.last; ++row)
+        {
+            targetIds.push_back(_treeRows[row].id);
+        }
+
+        // 3. The rows: keep an element whose key still matches, remake a changed one in its place, build a new row's.
+        bool built = false;
+        const auto build = [&](const size_t row) -> TreeRowView {
+            auto v = _MakeTreeRowView(_treeRows[row]);
+            if (_treeStride > 0.0 && v.pinnable && v.element)
+            {
+                v.element.Height(_treeStride);
+                v.heightPinned = true;
+            }
+            built = true;
+            return v;
+        };
+        for (size_t row = target.first; row < target.last; ++row)
+        {
+            const std::wstring& id = _treeRows[row].id;
+            if (const auto it = _treeViews.find(id); it != _treeViews.end())
+            {
+                if (modelsChanged && it->second.key != _treeRows[row].key)
+                {
+                    auto fresh = build(row);
+                    const auto at = std::find(_treeOrder.begin(), _treeOrder.end(), id);
+                    if (at == _treeOrder.end())
+                    {
+                        return false;
+                    }
+                    children.SetAt(static_cast<uint32_t>(at - _treeOrder.begin()) + 1, fresh.element);
+                    it->second = std::move(fresh);
+                }
+                continue;
+            }
+            _treeViews.emplace(id, build(row));
+        }
+
+        // 4. The order: the fewest removes / inserts / moves, on the panel and the mirror in step.
+        for (const auto& op : ::Agentmaster::PlanKeyedListOps(_treeOrder, targetIds))
+        {
+            switch (op.kind)
+            {
+            case ::Agentmaster::KeyedListOpKind::Remove:
+                children.RemoveAt(static_cast<uint32_t>(op.from + 1));
+                _treeViews.erase(op.key);
+                break;
+            case ::Agentmaster::KeyedListOpKind::Insert:
+                children.InsertAt(static_cast<uint32_t>(op.to + 1), _treeViews.at(op.key).element);
+                break;
+            case ::Agentmaster::KeyedListOpKind::Move:
+                children.Move(static_cast<uint32_t>(op.from + 1), static_cast<uint32_t>(op.to + 1));
+                break;
+            }
+            if (!::Agentmaster::ApplyKeyedListOp(_treeOrder, op))
+            {
+                return false;
+            }
+        }
+
+        // 5. The spacers (written only when their height moved).
+        const auto spacers = ::Agentmaster::SpacersFor(count, stride, target);
+        const auto setHeight = [](const Border& spacer, const double height) {
+            const double shown = spacer.Height();
+            if (!(std::abs(shown - height) <= 0.01))
+            {
+                spacer.Height(height);
+            }
+        };
+        setHeight(_treeTopSpacer, spacers.top);
+        setHeight(_treeBottomSpacer, spacers.bottom);
+        _treeRealizedFirst = target.first;
+        _treeRealizedLast = target.last;
+
+        // 6. Verify, and measure the rows just built once laid out (the first measurement fixes the stride).
+        if (_treeOrder != targetIds || _treeViews.size() != targetIds.size() || children.Size() != targetIds.size() + 2)
+        {
+            return false;
+        }
+        if (built && _treeStride <= 0.0)
+        {
+            _QueueTreeRealize();
+        }
+        return true;
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration.
+    void AgentManagerContent::_RunTreeRealize(const wchar_t* why, const size_t anchorRow) noexcept
+    {
+        try
+        {
+            if (!_SyncTreeRealized(/*modelsChanged*/ false, anchorRow))
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log", std::wstring{ L"[tree] the Explorer Tree ended out of step with its mirror (" } + why + L") \x2014 rebuilt from empty\n");
+                _ResetTreeRows(/*virtualMode*/ true);
+                _SyncTreeRealized(/*modelsChanged*/ false, anchorRow);
+            }
+        }
+        catch (...)
+        {
+            // XAML refused an edit (a page being torn down): the tree keeps what it has; the next pass tries again.
+            AgentLogCaughtException(L"tree: a realize pass");
+        }
+        _RebuildTreeBookkeeping();
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration (handled synchronously, as the board's columns).
+    void AgentManagerContent::_OnTreeViewChanged() noexcept
+    {
+        try
+        {
+            if (!_lensVisible || !_treeVirtualMode || _treeRealizing || !_treeScroll)
+            {
+                return;
+            }
+            const size_t count = _treeRows.size();
+            const double stride = _treeStride > 0.0 ? _treeStride : ::Agentmaster::kTreeRowDefaultStride;
+            const ::Agentmaster::RowRange current{ (std::min)(_treeRealizedFirst, count), (std::min)(_treeRealizedLast, count) };
+            const double viewTop = (std::max)(0.0, _treeScroll.VerticalOffset() - 8.0);
+            const auto target = ::Agentmaster::PlanRealizedRows(count, stride, viewTop, _treeScroll.ViewportHeight(), current);
+            if (target == current)
+            {
+                return; // the realized rows still cover the viewport (the common case: nothing is touched)
+            }
+            _RunTreeRealize(L"scroll", ::Agentmaster::kNoAnchorRow);
+        }
+        catch (...)
+        {
+            AgentLogCaughtException(L"tree: a scroll");
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration.
+    bool AgentManagerContent::_AnyRealizePassRunning() const noexcept
+    {
+        if (_treeRealizing)
+        {
+            return true;
+        }
+        for (const auto& [key, column] : _boardColumns)
+        {
+            if (column.realizing)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Agentmaster (UI_THREAD.md §20j item 4): see the declaration (Low: after the layout pass).
+    void AgentManagerContent::_QueueTreeRealize() noexcept
+    {
+        try
+        {
+            if (_treeRealizeQueued || !_treeVirtualMode || !_dispatcher)
+            {
+                return;
+            }
+            _treeRealizeQueued = true;
+            const bool queued = _dispatcher.TryEnqueue(winrt::Windows::System::DispatcherQueuePriority::Low, [weak = get_weak()]() {
+                const auto self = weak.get();
+                if (!self)
+                {
+                    return;
+                }
+                self->_treeRealizeQueued = false;
+                if (self->_lensVisible)
+                {
+                    self->_RunTreeRealize(L"measure", ::Agentmaster::kNoAnchorRow);
+                }
+            });
+            if (!queued)
+            {
+                _treeRealizeQueued = false; // the dispatcher is going away: never leave the latch shut
+            }
+        }
+        catch (...)
+        {
+            AgentLogCaughtException(L"tree: queue a realize pass");
         }
     }
 

@@ -591,11 +591,28 @@ and shells comes back per park; the cost is a 3–5 s wake the next time the tab
   another window marks itself dirty too, and catches up once when its window is activated
   (`NoteWindowActivated`, queued at Low priority behind the activation's own paint; UI_THREAD.md §18). Until then
   a background window's board shows the state it last drew.
-- ⚠ Opening the page pays that catch-up synchronously, with the root already in the live tree: every card and
-  row is destroyed and made again, ~5 ms per session in scope (583 cards + 583 rows ≈ 3.2 s, most of it destroying
-  the old ones; 5–11 s at times), and each element that enters, leaves or dies also walks XAML's 32-slot event
-  table (UI_THREAD.md §15). `SetExternalClaudes` rebuilds a page that is up at once, unpaced (in the foreground
-  window only: a minimized or background window's page waits for its window, §18).
+- **Virtualized and edited in place** (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe",
+  2026-12-04; the side panel's recipe, SIDE_PANEL.md §2f). Each STATE column of the board and the Explorer Tree
+  (LOCAL / GLOBAL) holds only the cards / rows near its viewport — `[top spacer][realized][bottom spacer]`, the
+  planner `VirtualListWindow.h`, the fewest edits `KeyedListDiff.h` — and every card or row has a KEY
+  (`BoardVirtualList.h`'s `CardKeyBuilder`: every fact it draws, framed): a refresh keeps each realized element
+  whose key still matches, remakes a changed one in its place, and builds only rows that scroll near the viewport.
+  So a show (Home) touches only what changed while the page was hidden. The pieces: `_RebuildBoard` writes each
+  column's rows (ids, keys, `_boardSnapshot` indexes) and `_SyncBoardColumnRealized` realizes them;
+  `_RebuildTree` writes `_treeRows` (`TreeRowSpec`: folder headers, session rows, the rename box, the empty-tree
+  line — folders grouped ONCE by `NormDirKey`) and `_SyncTreeRealized` realizes them; `_boardSnapshot` (the
+  refresh's `SnapshotLive`) is kept until the next refresh, so a row a scroll brings in is built from the data its
+  key was computed from; the ticks' lists (`_cardTimingBinds`, `_cardProgress`, `_cardWarmShown`,
+  `_boardCardsById`, `_rowTimingBinds`, `_treeRowsById`) are rebuilt from the realized elements after each pass;
+  `BringSelectedIntoView` realizes the selected card's and row's rows first (`RowsAroundRow`); a refresh that
+  re-entered a pass is deferred a tick (`_AnyRealizePassRunning`). The External column and the EXTERNAL tree keep
+  plain lists (a handful of rows).
+- **One card height per column:** the stride is measured once per column from the first realized cards and
+  every card is pinned to it; so a card's optional parts no longer change its height — the tag strip, the timing,
+  model and queue rows are always there (empty when they have nothing), the unsent draft's dots lead the queue row,
+  the codex pill sits beside the folder, and in the Error column the reason is clamped to two lines (its tooltip
+  has all of it). Tree rows (not the rename box) are pinned to the tree's measured row height.
+- `SetExternalClaudes` goes through the paced path (`_RefreshFromRegistryEvent`) like every registry change.
 - Live sessions only (`SessionRegistry::SnapshotLive()`); menus are built lazily (`_MakeLazySessionMenu`,
   `_MakeLazyExternalMenu`, filled in `Opening`); `LoadDirColors` is cached by the file's (size, mtime);
   `AgentmasterStateDir()` re-asserts its folder at most every 2 s; the package family name is memoized;

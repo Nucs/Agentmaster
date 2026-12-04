@@ -932,6 +932,42 @@ namespace winrt::TerminalApp::implementation
             {
                 return;
             }
+            // Agentmaster (UI_THREAD.md §20j item 4): a virtualized column has cards only near its viewport, so the
+            // selected session's card may not exist: realize its column around its row first (RowsAroundRow), then the
+            // layout below gives the card its place and StartBringIntoView scrolls to it. Noexcept.
+            for (auto& [key, column] : self->_boardColumns)
+            {
+                if (!column.virtualized)
+                {
+                    continue;
+                }
+                const auto pos = std::find(column.rowIds.begin(), column.rowIds.end(), self->_selectedId);
+                if (pos != column.rowIds.end())
+                {
+                    const auto row = static_cast<size_t>(pos - column.rowIds.begin());
+                    if (row < column.realizedFirst || row >= column.realizedLast)
+                    {
+                        self->_RunBoardColumnRealize(column, L"reveal", row);
+                    }
+                    break; // a session has one card on the board
+                }
+            }
+            // The tree's twin: its row may not exist either (UI_THREAD.md §20j item 4).
+            if (self->_treeVirtualMode)
+            {
+                const std::wstring rowId = L"t:" + self->_selectedId;
+                for (size_t row = 0; row < self->_treeRows.size(); ++row)
+                {
+                    if (self->_treeRows[row].id == rowId)
+                    {
+                        if (row < self->_treeRealizedFirst || row >= self->_treeRealizedLast)
+                        {
+                            self->_RunTreeRealize(L"reveal", row); // noexcept
+                        }
+                        break;
+                    }
+                }
+            }
             if (self->_boardHost)
             {
                 self->_boardHost.UpdateLayout();
@@ -1674,6 +1710,30 @@ namespace winrt::TerminalApp::implementation
                 auto sv = ScrollViewer{};
                 sv.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
                 sv.Content(_treeHost);
+                // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe"): the tree is
+                // VIRTUALIZED — its viewport and its two spacers are kept for the page's life (_SyncTreeRealized; the
+                // spacers take no input). A scroll re-plans and passes only when the realized rows no longer cover the
+                // viewport; a resize queues one pass after the layout that sized it (SizeChanged is layout-driven). WEAK:
+                // the ScrollViewer lives as long as the page.
+                _treeScroll = sv;
+                _treeTopSpacer = Border{};
+                _treeBottomSpacer = Border{};
+                _treeTopSpacer.Height(0.0);
+                _treeBottomSpacer.Height(0.0);
+                _treeTopSpacer.IsHitTestVisible(false);
+                _treeBottomSpacer.IsHitTestVisible(false);
+                sv.ViewChanged([weak = get_weak()](const IInspectable&, const ScrollViewerViewChangedEventArgs&) {
+                    if (const auto self = weak.get())
+                    {
+                        self->_OnTreeViewChanged(); // noexcept
+                    }
+                });
+                sv.SizeChanged([weak = get_weak()](const IInspectable&, const SizeChangedEventArgs&) {
+                    if (const auto self = weak.get())
+                    {
+                        self->_QueueTreeRealize(); // noexcept
+                    }
+                });
                 Grid::SetRow(sv, 1);
                 outer.Children().Append(sv);
 
@@ -2391,11 +2451,35 @@ namespace winrt::TerminalApp::implementation
         // exclusively (the board + tree filter on s.live, the plan shows "select a session" for a closed
         // one, dormant == live && !started, keep-awake looks at live Running) — the full Snapshot deep-
         // copied the 800+ archived records (every string + every queued prompt) per refresh for nothing.
-        std::vector<SessionInfo> sessions;
+        // Agentmaster (UI_THREAD.md §20j item 4): never inside a realize pass — it reads _boardSnapshot and its rows, which
+        // this refresh replaces. Such a refresh (an element a pass removed handing focus on synchronously) runs on the next
+        // tick instead, after the pass; the page stays marked dirty meanwhile.
+        if (_AnyRealizePassRunning())
+        {
+            _refreshDirty = true;
+            if (_dispatcher)
+            {
+                _dispatcher.TryEnqueue(winrt::Windows::System::DispatcherQueuePriority::Low, [weak = get_weak()]() {
+                    if (const auto self = weak.get())
+                    {
+                        self->_Refresh();
+                    }
+                });
+            }
+            return;
+        }
+        // Agentmaster (UI_THREAD.md §20j item 4): KEPT in _boardSnapshot until the next refresh — the virtualized board
+        // columns build a card a scroll brings near the viewport later from the same data its row was keyed on
+        // (BoardColumnView::rowSnapshot indexes this vector), so `sessions` below IS the member.
         if (_registry)
         {
-            sessions = _registry->SnapshotLive();
+            _boardSnapshot = _registry->SnapshotLive();
         }
+        else
+        {
+            _boardSnapshot.clear();
+        }
+        const std::vector<SessionInfo>& sessions = _boardSnapshot;
         _cardTimingBinds.clear(); // re-seeded by _MakeCard (the 30s tick rewrites these in place)
         _cardWarmShown.clear();
         _RebuildBoard(sessions);

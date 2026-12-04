@@ -913,6 +913,22 @@ namespace winrt::TerminalApp::implementation
         // that drives it depending on whether any bar is tracked. _RebuildBoard re-seeds the tracks.
         void _UpdateCardProgress();
         void _SyncProgressTimer();
+        // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe", 2026-12-04): one REALIZED
+        // board card of a virtualized state column, kept while its row stays near the viewport and its key stays the same.
+        // What _MakeCard registered for the card (its 30-s timing text, its countdown bar, its ⚡ state) lives here, so the
+        // page-wide lists those ticks walk (_cardTimingBinds, _cardProgress, _cardWarmShown, _boardCardsById) can be
+        // rebuilt from the realized cards alone (_RebuildBoardBookkeeping) — a kept card's _MakeCard did not run again.
+        struct BoardCardView
+        {
+            winrt::Windows::UI::Xaml::Controls::Button card{ nullptr };
+            uint64_t key{ 0 }; // the _BoardCardKey the card was built for
+            winrt::Windows::UI::Xaml::Controls::TextBlock timing{ nullptr }; // the "created …, active … ago" text (null: none)
+            winrt::Windows::UI::Xaml::Controls::Border progressBar{ nullptr }; // the Waiting-for-you countdown bar (null: none)
+            int64_t progressLastActivityUnixMs{ 0 }; // the countdown's anchor (CardProgress::lastActivityUnixMs)
+            int64_t progressTimeoutMs{ 0 }; // the countdown's full span (CardProgress::timeoutMs)
+            bool warmShown{ false }; // the card drew the ⚡ "still server-cached" glyph (_cardWarmShown)
+            bool heightPinned{ false }; // the card's Height was set to its column's measured stride (a measured card is natural)
+        };
         // Agentmaster (UI_THREAD.md §12 — the board's PERSISTENT columns): one Triage Board column. A window
         // builds each column ONCE, the first time a rebuild shows it, and keeps it for the window's life; a
         // rebuild only rewrites the header's count and refills `cards`. Until 2026-10-14 every rebuild made
@@ -939,6 +955,28 @@ namespace winrt::TerminalApp::implementation
             // External only: the collapsed state the column shows now (mirrors _externalCollapsed after a
             // rebuild), so a rebuild touches the chevron, the scroller and the alignment only on a change.
             bool shownCollapsed{ false };
+            // --- Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe"): a STATE column's
+            // card list is VIRTUALIZED and edited in place, the side panel's recipe (SIDE_PANEL.md §2f). `cards` holds
+            // [topSpacer][the realized cards][bottomSpacer]: only the rows near the column's viewport have cards
+            // (VirtualListWindow.h's planner), every row above them folds into the top spacer and every row below into
+            // the bottom one, at the column's stride — so the list is rowIds.size() * stride tall whichever rows are
+            // realized, and a scroll in flight never sees its extent move. A realized card stays while its row's key
+            // (_BoardCardKey) is the one it was built for; a changed key remakes that one card in place. The External
+            // census keeps a plain list (a handful of cards): `virtualized` false, no spacers.
+            bool virtualized{ false };
+            winrt::Windows::UI::Xaml::Controls::Border topSpacer{ nullptr }; // the rows above the realized range
+            winrt::Windows::UI::Xaml::Controls::Border bottomSpacer{ nullptr }; // the rows below it
+            std::vector<std::wstring> rowIds; // the column's sessions in board order (the last rebuild's)
+            std::vector<uint64_t> rowKeys; // each row's card key, parallel to rowIds
+            std::vector<size_t> rowSnapshot; // each row's index into _boardSnapshot (what a new card is built from), parallel to rowIds
+            size_t realizedFirst{ 0 }; // the realized rows [realizedFirst, realizedLast)
+            size_t realizedLast{ 0 };
+            std::vector<std::wstring> order; // the realized cards' ids in panel order, between the spacers (the plan's mirror)
+            std::unordered_map<std::wstring, BoardCardView> views; // id -> its realized card
+            double stride{ 0.0 }; // a card's measured height + its bottom margin; 0 until a card of this column was measured
+            bool errorColumn{ false }; // the Error column: its cards carry two more lines (the default stride differs)
+            bool realizing{ false }; // a pass is running: a spacer write's ViewChanged lands here and is dropped
+            bool realizeQueued{ false }; // a follow-up pass (to measure the cards a pass built) is queued
         };
         // Agentmaster (UI_THREAD.md §12): the persistent column for `key`, built on its first use with a
         // pinned header over a vertically scrolling card list. The column fills the board height, so a tall
@@ -977,6 +1015,58 @@ namespace winrt::TerminalApp::implementation
         //   throws — winrt::hresult_error from XAML construction / writes.
         void _FillExternalColumn(BoardColumnView& view);
         winrt::Windows::UI::Xaml::Controls::Button _MakeExternalCard(const ::Agentmaster::ExternalClaudeRow& ex);
+        // Agentmaster (UI_THREAD.md §20j item 4): the KEY of a session's board card — every fact _MakeCard draws, framed
+        // (BoardVirtualList.h's CardKeyBuilder): the title, the state, the selection, the resolved band color, dormancy,
+        // the recap, the tags and their colors, the draft (its first line, its staleness bucket, its paste refs, still or
+        // pulsing), the kind, both folders, the error, whether a timing line exists, the model and the context count, the
+        // queue badge and the runner's mode and hold, the ⚡ state, the countdown bar's anchor and span. NOT the timing
+        // text or the bar's fill: the 30-s tick and the 1-s drainer update those in place.
+        //   s       - the session (from _boardSnapshot).
+        //   warmNow - ServerCacheStillWarm for it now (the ⚡), computed once per rebuild by the caller.
+        //   returns - the key; equal keys = an identical card. Never throws (a failed lookup leaves its field empty).
+        uint64_t _BoardCardKey(const ::Agentmaster::SessionInfo& s, bool warmNow) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): bring one virtualized column's cards in step with its rows (the side
+        // panel's _SidePanelSyncRealizedCards, for a board column): measure the stride from the realized cards (once:
+        // after it, every card is pinned to it — the "one fixed height per column" of the owner's pick); plan the realized
+        // rows around `anchorRow` or from the viewport; keep each realized card whose key still matches, remake one whose
+        // key changed (in its place), build the new rows' cards from _boardSnapshot; move them into the range's order with
+        // the fewest removes / inserts / moves; size the spacers; queue a follow-up pass when cards were built (their
+        // heights are known only after layout).
+        //   view          - the column (virtualized; a plain column is left alone).
+        //   modelsChanged - the rows' keys may have changed (a rebuild): compare them; a scroll pass passes false.
+        //   anchorRow     - a row to realize around (BringSelectedIntoView), or ::Agentmaster::kNoAnchorRow.
+        //   returns       - false when the column ended out of step with its mirror (the caller resets it and retries).
+        //   throws        - winrt::hresult_error from XAML edits, std::bad_alloc; every caller contains it.
+        bool _SyncBoardColumnRealized(BoardColumnView& view, bool modelsChanged, size_t anchorRow);
+        // Agentmaster (UI_THREAD.md §20j item 4): drop every realized card of a column and put its panel back to
+        // [topSpacer][bottomSpacer] (a mirror that went out of step; the Error column leaving the board).
+        //   view   - the column.
+        //   throws - winrt::hresult_error from the panel edits (the callers contain it).
+        void _ResetBoardColumnCards(BoardColumnView& view);
+        // Agentmaster (UI_THREAD.md §20j item 4): rebuild the page-wide card lists the ticks walk — _cardTimingBinds,
+        // _cardProgress, _cardWarmShown, _boardCardsById — from the realized cards of every virtualized column (a kept
+        // card's _MakeCard did not run this time, so its entries come from its BoardCardView). Never throws (allocation
+        // failure is contained and logged: the ticks then skip a card until the next pass).
+        void _RebuildBoardBookkeeping() noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): a column's ScrollViewer moved, or its viewport changed size: plan again
+        // (a few multiplications) and run a pass only when the realized rows no longer cover the viewport's NEAR rows.
+        //   key - the column's key in _boardColumns. Never throws.
+        void _OnBoardColumnViewChanged(const std::wstring& key) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): queue ONE Low-priority pass for a column (after the layout pass that
+        // measures the cards a pass just built). Coalesced per column. Never throws.
+        //   key - the column's key.
+        void _QueueBoardColumnRealize(const std::wstring& key) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): run one realize pass outside a rebuild (a scroll, a follow-up measure, a
+        // reveal) and keep the page-wide card lists and the countdown timer in step. A pass that ends out of step resets
+        // the column and runs once more. Never throws (logged, Rule #18).
+        //   view      - the column.
+        //   why       - for the log line of a reset ("scroll", "measure", "reveal").
+        //   anchorRow - a row to realize around, or ::Agentmaster::kNoAnchorRow.
+        void _RunBoardColumnRealize(BoardColumnView& view, const wchar_t* why, size_t anchorRow) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): the last rebuild's live sessions, KEPT until the next one, so a card a
+        // scroll realizes later is built from the same data its row was keyed on (rowSnapshot indexes it). One copy of the
+        // live set, replaced by each _Refresh (which already made it).
+        std::vector<::Agentmaster::SessionInfo> _boardSnapshot;
 
         // Draggable pane splitters (resize + on-hover cursor + persisted sizes).
         // `vertical` == a vertical bar dividing the bottom COLUMNS (↔, resizes Tree/Plan);
@@ -1491,6 +1581,93 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Button _treeSortBtn{ nullptr }; // Agentmaster: the NEWEST/OLDEST/MOST ACTIVE/MOST RECENT/A-Z/BY PID sort toggle after the scope toggle (global, persisted, default MOST RECENT; AppSettings::treeSort)
         winrt::Windows::UI::Xaml::Controls::Button _treeRefreshBtn{ nullptr }; // Agentmaster: the ↻ refresh button after the sort toggle (reload the current scope's data)
         winrt::Windows::UI::Xaml::Controls::StackPanel _treeHost{ nullptr };
+        // --- Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe", 2026-12-04): the Explorer
+        // Tree (LOCAL / GLOBAL) VIRTUALIZED and edited in place, as the board's state columns. _RebuildTree computes the
+        // flat list of rows (_treeRows: folder headers, session rows, the rename box, the empty-tree message), each with a
+        // KEY (BoardVirtualList.h); the realize pass (_SyncTreeRealized) keeps only the rows near the viewport as elements
+        // between two spacers, keeps an element whose key still matches, and remakes or builds only what changed. Every
+        // row but the rename box is pinned to the tree's measured row height. The EXTERNAL scope keeps its plain list
+        // (_treeVirtualMode false: no spacers, _RebuildExternalTree appends as before).
+        struct TreeRowSpec
+        {
+            enum class Kind : uint8_t
+            {
+                Message, // the empty tree's one line (`dir` holds its text)
+                Header, // a working folder
+                Session, // a session row
+                Rename, // the in-place rename box standing in for a session's row
+            };
+            Kind kind{ Kind::Message };
+            std::wstring id; // "m:" / "h:<folder>" / "t:<session id>" / "r:<session id>": unique per row
+            uint64_t key{ 0 }; // equal key = the realized element is current
+            std::wstring dir; // Header: the folder; Message: the text
+            std::wstring prevDir; // Header: the header above it ("" for the topmost) — its click's collapse rule
+            int count{ 0 }; // Header: the open sessions in the folder
+            bool collapsed{ false }; // Header: folded
+            size_t snapshot{ 0 }; // Session / Rename: the session's index in _boardSnapshot
+            bool local{ true }; // Session: hosted by this window (GLOBAL scope shows the others with an "outside" pill)
+        };
+        struct TreeRowView
+        {
+            winrt::Windows::UI::Xaml::FrameworkElement element{ nullptr };
+            uint64_t key{ 0 };
+            winrt::Windows::UI::Xaml::Controls::TextBlock timing{ nullptr }; // a session row's 30-s timing text (null: none)
+            winrt::Windows::UI::Xaml::Controls::Button sessionButton{ nullptr }; // a session row's Button (the focus-restore map)
+            bool pinnable{ true }; // false for the rename box (it wraps and grows)
+            bool heightPinned{ false }; // the element's Height was set to the tree's measured stride
+        };
+        winrt::Windows::UI::Xaml::Controls::ScrollViewer _treeScroll{ nullptr }; // the tree's viewport (built with _treeHost)
+        winrt::Windows::UI::Xaml::Controls::Border _treeTopSpacer{ nullptr }; // the rows above the realized range
+        winrt::Windows::UI::Xaml::Controls::Border _treeBottomSpacer{ nullptr }; // the rows below it
+        bool _treeVirtualMode{ false }; // _treeHost holds [top spacer][rows][bottom spacer] (false: the EXTERNAL plain list)
+        std::vector<TreeRowSpec> _treeRows; // the last rebuild's rows, in tree order
+        std::vector<std::wstring> _treeOrder; // the realized rows' ids in panel order between the spacers (the mirror)
+        std::unordered_map<std::wstring, TreeRowView> _treeViews; // id -> its realized element
+        size_t _treeRealizedFirst{ 0 }; // the realized rows [first, last)
+        size_t _treeRealizedLast{ 0 };
+        double _treeStride{ 0.0 }; // a row's measured height; 0 until a row was measured (kTreeRowDefaultStride until then)
+        bool _treeRealizing{ false }; // a pass is running (a spacer write's ViewChanged is dropped)
+        bool _treeRealizeQueued{ false }; // a follow-up pass is queued
+        // The folder header of one row (the old _RebuildTree's header block, unchanged): ▸/▾, the path, the count; a click
+        // un-collapses, scopes, or collapses and scopes the folder above (spec.prevDir). Throws what XAML construction throws.
+        winrt::Windows::UI::Xaml::Controls::Button _MakeTreeHeader(const TreeRowSpec& spec);
+        // One session row (the old _RebuildTree's row block, unchanged): the state dot, the title, the codex and "outside"
+        // pills, the state label, the timing line, and its click / keys / menu. Registers its timing text in
+        // _rowTimingBinds and itself in _treeRowsById, as before (the pass copies both into its view).
+        //   s     - the session (from _boardSnapshot).
+        //   local - hosted by this window. Throws what XAML construction throws.
+        winrt::Windows::UI::Xaml::Controls::Button _MakeTreeSessionRow(const ::Agentmaster::SessionInfo& s, bool local);
+        // The in-place rename editor standing in for a session's row (the old block, unchanged); sets _renameBox.
+        winrt::Windows::UI::Xaml::Controls::TextBox _MakeTreeRenameBox(const ::Agentmaster::SessionInfo& s);
+        // Build the element of one row spec into a view (what it registered copied in). Throws what the builders throw.
+        TreeRowView _MakeTreeRowView(const TreeRowSpec& spec);
+        // The tree's realize pass: the board column pass for the tree (measure once and pin, plan, keep / remake / build,
+        // the fewest edits, the spacers, verify). Returns false when the panel ended out of step with its mirror.
+        //   modelsChanged - compare the rows' keys (a rebuild); a scroll pass passes false.
+        //   anchorRow     - a row to realize around (BringSelectedIntoView), or ::Agentmaster::kNoAnchorRow.
+        //   throws        - winrt::hresult_error from XAML edits, std::bad_alloc; the callers contain it.
+        bool _SyncTreeRealized(bool modelsChanged, size_t anchorRow);
+        // Drop every realized row and put _treeHost back to [top spacer][bottom spacer] (`virtualMode`), or empty (the
+        // EXTERNAL scope's plain list). Throws what the panel edits throw.
+        void _ResetTreeRows(bool virtualMode);
+        // Rebuild _rowTimingBinds and _treeRowsById from the realized rows (a kept row's builder did not run again).
+        // Never throws (an allocation failure is logged: the tick skips a row until the next pass).
+        void _RebuildTreeBookkeeping() noexcept;
+        // The tree's ScrollViewer moved: plan, and pass only when the realized rows no longer cover the viewport's NEAR
+        // rows. Never throws.
+        void _OnTreeViewChanged() noexcept;
+        // Queue ONE Low-priority tree pass (after the layout that sized the viewport or measured new rows). Never throws.
+        void _QueueTreeRealize() noexcept;
+        // Run one tree pass outside a rebuild (a scroll, a measure, a reveal); a pass that ends out of step resets the
+        // rows and runs once more. Never throws (logged).
+        //   why       - for the reset's log line.
+        //   anchorRow - a row to realize around, or ::Agentmaster::kNoAnchorRow.
+        void _RunTreeRealize(const wchar_t* why, size_t anchorRow) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): is a realize pass of the tree or of a board column running right now? A
+        // pass reads _boardSnapshot and its rows, so _Refresh never replaces them under one: a refresh that re-entered a
+        // pass (an element the pass removed handing focus on synchronously) is deferred to the next tick instead.
+        //   returns - true while a pass runs. Never throws.
+        bool _AnyRealizePassRunning() const noexcept;
         // Agentmaster: id -> the live board card / tree row Button, repopulated on every _Refresh
         // (cleared + refilled by _RebuildBoard / _RebuildTree). Used ONLY to RESTORE keyboard focus
         // onto the same card/row after a rebuild: _Refresh recreates every element on any registry
