@@ -46,8 +46,12 @@ alternatives.
   while free RAM is under `lowRamParkBelowMb` (off by default), the tab quiet the longest — at least
   `lowRamParkIdleHours`, 24 by default, since it went idle or since the owner's last visit or prompt — is parked, one
   per minute across all windows. Its build needs a purge (`SessionModels.h`, `Engine.h`, `TerminalPage.h`).
-- **3, the statusline — in progress:** a native port of `statusline.sh` in Rust (`~/.claude/src`), byte-identical
-  output proven against the script.
+- **3, the statusline — done 2026-12-04** (`~/.claude` commit `8f928089`): `~/.claude/scripts/statusline.exe`, a
+  byte-identical Rust port of `statusline.sh` (source `~/.claude/src/statusline-rs`; its golden test ran both on 460
+  cases, 100 real transcripts among them, every byte identical), is what settings.json's statusLine command runs now.
+  Per render, measured in a Job object on a 13.4 MB transcript: 603 ms wall / 276 ms CPU / 9 processes before,
+  106 ms / 91 ms / 3 after; most of what is left is the Git Bash Claude Code starts around the command (~65 ms of CPU
+  with this PC's `BASH_ENV`). `statusline.sh` stays the specification and the fallback.
 - **4–8:** not started.
 
 ## 1. The kernel token leak (Windows; fed by Git Bash)
