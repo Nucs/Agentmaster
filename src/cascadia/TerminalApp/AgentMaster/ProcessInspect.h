@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <functional> // CollectDeadConsoleGroup's injected console-host lookup (the orphan reaper)
+#include <memory> // IncrementalTranscriptAnalysis keeps its state behind a std::unique_ptr (the header stays free of the parser)
 #include <optional>
 #include <string>
 #include <string_view>
@@ -729,6 +730,99 @@ namespace Agentmaster
     // without this ONE transcript was read + widened + parsed 2-4x simultaneously (the memory burst
     // behind the v0.6.x resume crash-loop). An append moves (size, mtime) => a fresh analyze.
     SessionSummary AnalyzeSessionTranscript(std::wstring_view transcriptPath, size_t maxBytes);
+
+    /// <summary>
+    /// The CLASSIC analysis: the whole text read at once and walked three times (the live branch, the main pass, the
+    /// compaction segments), no cache, no kept state. What a HEAD read (maxBytes != 0) always runs, and the reference the
+    /// incremental analysis must equal (TestIncrementalSummaryAnalysis) — never needed by an ordinary caller, which goes
+    /// through AnalyzeSessionTranscript.
+    /// </summary>
+    /// <param name="transcriptPath">The transcript .jsonl.</param>
+    /// <param name="maxBytes">0 for the whole file; otherwise a HEAD read of that many bytes (no live branch, no compaction
+    /// restarts, no previous segments, the unterminated last line left out).</param>
+    /// <returns>The summary; `found` false when the file cannot be read or is empty.</returns>
+    /// <remarks>Never throws: a failure is logged ([exc]) and answered with an empty summary, as AnalyzeSessionTranscript
+    /// answers.</remarks>
+    SessionSummary AnalyzeSessionTranscriptClassic(std::wstring_view transcriptPath, size_t maxBytes) noexcept;
+
+    /// <summary>
+    /// The INCREMENTAL summary analysis of one transcript (UI_THREAD.md §20i, item 6): it keeps the analysis state — the
+    /// live-branch graph (BranchGraph), the compaction segments, the main pass's lists and sets — and each Update feeds it
+    /// only the complete lines the file gained since, so a growing transcript costs its new bytes instead of its whole
+    /// size (a 460 MB transcript: ~20 s per whole pass, ~0.2 s per update; 44-105 MB ones: 2.3-4.7 s, 30-70 ms). The answer
+    /// is AnalyzeSessionTranscriptClassic over the lines fed (the file up to ConsumedBytes): the new lines are fed only
+    /// when every line fed before keeps its live-branch verdict.
+    /// </summary>
+    /// <remarks>
+    /// What an update does not feed yet, the next one does: an unterminated last line (usually a write in progress), and a
+    /// HOLD-BACK — a trailing run of at most 64 lines that starts at a leaf marker naming a message not written yet (Claude
+    /// Code writes some `last-prompt` markers 6-15 lines before their message; fed in between, the leaf would name no node,
+    /// which the live-branch rule reads as keep-all: two whole passes). An unterminated last line that already parses as a
+    /// JSON object — the classic pass would count it — is answered by one classic pass of the whole file (a file written
+    /// without a final newline), the state staying where it is. Starts over from the first byte (one whole pass, streamed in
+    /// chunks: no whole-file copy in memory) when: it is new; the file is another file (its id changed), shrank, or its
+    /// bytes before the fed end changed (a hash of the last 4 KiB); the question-tool list changed (its verdicts on earlier
+    /// lines would differ); or the new lines changed an earlier line's live-branch verdict (a double-ESC rewind, a stratum's
+    /// first leaf marker). Measured on real transcripts at a 150-line cadence: 96-99 % of updates incremental. ⚠ It relies on
+    /// the transcript being APPEND-ONLY (Claude Code only appends; Agentmaster only appends its rewind line, Rule #6): the
+    /// prefix check sees a replaced file, a shorter one and a change in the last 4 KiB before the fed end, but a same-length
+    /// edit of an earlier line stays unseen until the next whole pass. Not thread-safe: one owner at a time (the analysis
+    /// cache hands it to one thread). The cache in ProcessInspect.Content.cpp keeps up to 12, within a memory budget.
+    /// </remarks>
+    class IncrementalTranscriptAnalysis
+    {
+    public:
+        /// <summary>An analysis that has fed nothing yet (its first Update is a whole pass).</summary>
+        IncrementalTranscriptAnalysis();
+        /// <summary>Frees the kept state.</summary>
+        ~IncrementalTranscriptAnalysis();
+        IncrementalTranscriptAnalysis(const IncrementalTranscriptAnalysis&) = delete;
+        IncrementalTranscriptAnalysis& operator=(const IncrementalTranscriptAnalysis&) = delete;
+        /// <summary>Moves the kept state (the source is left empty: its next Update is a whole pass).</summary>
+        IncrementalTranscriptAnalysis(IncrementalTranscriptAnalysis&&) noexcept;
+        /// <summary>Moves the kept state (the source is left empty: its next Update is a whole pass).</summary>
+        /// <returns>This analysis.</returns>
+        IncrementalTranscriptAnalysis& operator=(IncrementalTranscriptAnalysis&&) noexcept;
+
+        /// <summary>Brings the analysis up to the file's current end and answers the summary.</summary>
+        /// <param name="transcriptPath">The transcript .jsonl (always the same file for one analysis; another file is
+        /// detected and starts over).</param>
+        /// <returns>The summary, equal to AnalyzeSessionTranscriptClassic(path, 0) on the same bytes; `found` false when
+        /// the file cannot be opened (the kept state is left as it was) or is empty.</returns>
+        /// <exception cref="std::bad_alloc">When the state or a read buffer cannot grow (the state may then be half fed:
+        /// the caller drops the analysis, as the cache does).</exception>
+        SessionSummary Update(const std::wstring& transcriptPath);
+
+        /// <summary>An estimate of the kept state's heap use (the analysis cache's memory budget).</summary>
+        /// <returns>Approximate bytes.</returns>
+        size_t EstimatedBytes() const noexcept;
+
+        /// <summary>How many bytes of the file were fed (the offset just past the last complete line fed).</summary>
+        /// <returns>The fed bytes.</returns>
+        uint64_t ConsumedBytes() const noexcept;
+
+        /// <summary>How many Updates fed the file from its first byte (the first, and every start-over).</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t WholePasses() const noexcept;
+
+        /// <summary>How many Updates fed only the lines added since the one before.</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t IncrementalPasses() const noexcept;
+
+        /// <summary>How many Updates were answered by a classic pass because the file ended in an unterminated line that
+        /// already parses.</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t TailFallbacks() const noexcept;
+
+        /// <summary>How many Updates left complete lines for the next one: a hold-back at a leaf marker whose message was
+        /// not written yet (see the class remarks).</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t HeldBackUpdates() const noexcept;
+
+    private:
+        struct Impl; // ProcessInspect.Content.cpp: the graph, the segments, the main pass, the fed offset and the checks
+        std::unique_ptr<Impl> _impl;
+    };
 
     // Agentmaster (conversation lineage): split a transcript's COMPLETE text into segments at each
     // in-file `/compact` boundary, each carrying its REAL user prompts (deduped within the segment) +

@@ -2089,6 +2089,34 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
   `DeriveSessionTitle → LoadAppSettings` reads settings.json per bind; the side panel's summary builds a whole new
   `AgentTabOverlay` (the badge and the summary panel: the conversation as XAML) at each session change
   (`_SidePanelBindSummary`).
+  - **Measured before the pick (2026-12-04, read only):** besides the new overlay per switch (~120 XAML objects made and
+    ~120 destroyed, est. 10–25 ms in the 960-tab window: a badge, a copy menu and a restart row the side panel never
+    shows, then the rows — production's tabs hold a median of 3 prompts, p90 11), the never-shown badge is rebuilt at
+    every change of the shown session, and the summary re-analyzes a GROWN transcript from its first byte at every 5-s
+    tick and change — in every window whose side panel shows a running session (collapsed or not), and in every tab
+    badge made this run (`showSummaryPanel` defaults on; a hidden tab's 5-s timer keeps running). The whole-file
+    analysis at `/O2` on production's transcripts: 4.7 MB 134 ms, 11.7 MB 140 ms, 47.6 MB 1.3 s (the session the
+    big window shows), 105 MB 2.5 s, 458 MB 20.3 s — a running big session kept a core busy per consumer. The
+    process-wide cache held 4 transcripts.
+  - **The owner's pick:** "A + incremental analysis" (over "One overlay, rebound + paced", "Only stop the waste",
+    "Leave it").
+  - **The engine half — done in code 2026-12-04, not built (no purge):** the analysis is INCREMENTAL
+    (`IncrementalTranscriptAnalysis`, `ProcessInspect.h`; TAB_OVERLAY.md §13e). The three walks of the old analyzer were
+    moved, verbatim, into per-line pieces — `BranchGraph` (`TranscriptStore.h`: ActiveBranchUuids' graph, fed line by
+    line; uuids NUMBERED so its walk is integers), `TranscriptSegmentAccumulator` and `SummaryLineAccumulator`
+    (`ProcessInspect.Content.cpp`) — and the classic analysis is now their composition (`AnalyzeSessionTranscriptClassic`).
+    The cache (12 transcripts, ~192 MB for the kept analyses, none above ~96 MB) keeps each transcript's analysis and
+    feeds it only the complete lines added since, after proving every earlier line keeps its live-branch verdict; it
+    starts over on a rewind, a replaced / shrunk / rewritten file or a changed question-tool list, and holds back up to
+    64 lines at a `last-prompt` marker written before its message (194 of 10,070 markers in the 460 MB transcript; fed
+    in between they forced two whole passes). Measured at a 150-line cadence on real transcripts: per update 20–30 ms
+    (45 MB: 31 ms vs a 2.0 s whole pass; 105 MB: 23 ms vs 2.5 s; 464 MB: 32 ms vs 11.4 s — the whole pass itself 1.7×
+    faster than before), 96–99 % of updates incremental; the 464 MB transcript's kept state 17 MB. Checked: the OLD
+    analyzer (a `/O2` build before the change) and the new one agree field by field on 152 real transcripts (64 KB to
+    160 MB, subagents included); 140 of them grown in steps (line cuts, a mid-line cut, a cut before a newline): every
+    update equal to the classic analysis of what it consumed; `TestIncrementalSummaryAnalysis` (25 checks); the harness
+    17,200 checks, the 3 known TaskbarBadge failures only; `cl /Zs` of both files with the app's and the CLI's recorded
+    flags (planted controls reported).
 
 ### 20j. The list (not implemented; the owner picks)
 
@@ -2099,7 +2127,7 @@ over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` 
 | 3 | The pointer watches: fed by the message loop, no XAML move handler on the pointer's path — **done in code (§20f), not built, PURGE** | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
 | 4 | The Agent Manager page: edit in place / virtualize (§15e) — **done in code (§15e "Done in code"), not built, PURGE** | the UI thread, waste removed | Home: a 1.55-s median freeze → small | large |
 | 5 | The logs: keep each file open (the owner's pick over a background writer) — **done in code (§20i), not built** | the caller, waste removed | a line 132 µs → 2.6 µs, still in the file when the call returns; a storm's 18 % → ~0.4 % | small |
-| 6 | The side panel's summary: one overlay, rebound | the UI thread | one overlay build fewer per switch | medium |
+| 6 | The side panel's summary: one overlay, rebound — the owner's pick "A + incremental analysis"; **the engine half (the incremental analysis) done in code (§20i), not built** | the UI thread + the workers | one overlay build fewer per switch; a growing transcript's re-analysis from O(size) to O(growth) | medium–large |
 | 7 | The frame walk: fewer hosted visuals | the UI thread | part of 16 ms/s at rest | medium |
 
 ### 20k. How to measure again

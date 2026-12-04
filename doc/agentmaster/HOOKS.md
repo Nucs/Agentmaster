@@ -715,7 +715,9 @@ to the listed tools, ~0.4 s of background PowerShell per call, was offered and d
   the CLI says NeedsApproval where the app says Running.
 - The summary's "last user msg" clock counts the answer to a listed tool like an AskUserQuestion answer
   (`AnalyzeSessionTranscript`, through `IsInteractiveTool`). Its analysis is cached by the transcript's stamp, so a
-  list change reaches an unchanged transcript at its next write.
+  list change reaches an unchanged transcript at its next write; the kept incremental analysis
+  (`IncrementalTranscriptAnalysis`, TAB_OVERLAY.md §13e) remembers the list its lines were judged by and starts over
+  from the first line when it changed.
 
 **Limits:**
 - The latest assistant line wins, as for AskUserQuestion: a question call followed by another tool_use block (a

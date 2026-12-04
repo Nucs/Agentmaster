@@ -1329,6 +1329,107 @@ namespace Agentmaster
         return label;
     }
 
+    // Agentmaster (UI_THREAD.md §20i, item 6 — the incremental summary analysis): CollectConversationSegments' loop body, fed
+    // one parsed line at a time, so a growing transcript keeps its segments and feeds only its new lines
+    // (IncrementalTranscriptAnalysis). CollectConversationSegments is a fresh accumulator fed every line of its text: one
+    // implementation for both, so the two cannot drift. The line's copy check is the CALLER's (a re-written copy of an
+    // earlier line arrives with firstOccurrence false): CollectConversationSegments keeps its own set of seen uuids, the
+    // incremental analysis asks its live-branch graph (BranchGraph::FirstLineOf) instead of keeping a second set.
+    class TranscriptSegmentAccumulator
+    {
+    public:
+        /// <summary>Starts with one empty segment: the conversation before any compaction boundary.</summary>
+        TranscriptSegmentAccumulator() :
+            _segs(1)
+        {
+        }
+
+        /// <summary>
+        /// Feeds one parsed line: a compaction boundary closes the current segment (its label and its compaction kept on
+        /// it) and opens the next; a real prompt (a typed one, or a message typed mid-turn) joins the current segment once
+        /// (deduped within it).
+        /// </summary>
+        /// <param name="obj">The parsed line (a JSON object).</param>
+        /// <param name="firstOccurrence">False for a re-written copy of a line seen earlier (the same uuid): skipped, so a
+        /// copied boundary never splits a bogus extra "previous session" out of the copy. True for a line without a uuid.</param>
+        /// <exception cref="std::bad_alloc">When a segment, a prompt or a label cannot be stored.</exception>
+        void FeedLine(const json::Value& obj, bool firstOccurrence)
+        {
+            if (!firstOccurrence)
+            {
+                return; // a re-written copy of an earlier line (the callers' first-occurrence rule)
+            }
+            // Kept past the copy check: it is also each prompt's identity in `uuids` (the summary's
+            // conversation chain drops a fork's copied prompts by uuid, never by text).
+            const std::wstring lineUuid = obj.StrAt(L"uuid");
+            const std::wstring type = obj.StrAt(L"type");
+            if (type == L"system" && obj.StrAt(L"subtype") == L"compact_boundary")
+            {
+                _segs.back().label = SeFormatCompactionLabel(obj.Find(L"compactMetadata"));
+                // Agentmaster (the summary's compaction lines): the boundary that ended this segment, with its uuid —
+                // a fork's copy of its parent's boundary keeps the parent's uuid, so the summary can draw it once.
+                _segs.back().compactions.push_back(SegmentCompaction{ _segs.back().label, lineUuid });
+                _segs.emplace_back();
+                _seen.clear();
+                return;
+            }
+            if (type == L"user" && obj.StrAt(L"userType") == L"external")
+            {
+                if (std::wstring p = SeExtractRealUserPrompt(obj); !p.empty() && _seen.insert(p).second)
+                {
+                    _segs.back().userMsgs.push_back(std::move(p));
+                    _segs.back().uuids.push_back(lineUuid); // lockstep with userMsgs
+                }
+            }
+            // Agentmaster (mid-turn messages): a message the user typed while claude was still working is
+            // a queued_command ATTACHMENT line, not a user line (SeQueuedHumanPromptRawText). It belongs to
+            // the segment it was absorbed in — by file position, like every prompt here — and goes through
+            // the SAME rule AnalyzeSessionTranscriptImpl applies to the current segment, so a compaction
+            // never moves a mid-turn message out of sight (it was listed while current, so it must still be
+            // listed once it becomes a "previous session").
+            else if (type == L"attachment")
+            {
+                if (std::wstring p = SeExtractQueuedHumanPrompt(obj); !p.empty() && _seen.insert(p).second)
+                {
+                    _segs.back().userMsgs.push_back(std::move(p));
+                    _segs.back().uuids.push_back(lineUuid); // lockstep with userMsgs
+                }
+            }
+        }
+
+        /// <summary>The segments so far, in file order (the last one is the current part).</summary>
+        /// <returns>The segments.</returns>
+        const std::vector<ConversationSegment>& Segments() const noexcept
+        {
+            return _segs;
+        }
+
+        /// <summary>An estimate of the heap the segments and the dedup set hold (the analysis cache's memory budget).</summary>
+        /// <returns>Approximate bytes.</returns>
+        size_t EstimatedBytes() const noexcept
+        {
+            size_t bytes = _segs.capacity() * sizeof(ConversationSegment);
+            for (const auto& seg : _segs)
+            {
+                for (const auto& p : seg.userMsgs)
+                {
+                    bytes += sizeof(std::wstring) + p.capacity() * sizeof(wchar_t);
+                }
+                bytes += seg.uuids.size() * (sizeof(std::wstring) + 40 * sizeof(wchar_t));
+                bytes += seg.compactions.size() * (sizeof(SegmentCompaction) + 120 * sizeof(wchar_t));
+            }
+            for (const auto& p : _seen)
+            {
+                bytes += sizeof(std::wstring) + 64 + p.capacity() * sizeof(wchar_t);
+            }
+            return bytes;
+        }
+
+    private:
+        std::vector<ConversationSegment> _segs;
+        std::unordered_set<std::wstring> _seen; // dedup within the current segment; resets at each boundary
+    };
+
     std::vector<ConversationSegment> CollectConversationSegments(std::wstring_view transcriptText)
     {
         // Split a transcript's COMPLETE text into segments at each system/compact_boundary, collecting
@@ -1341,8 +1442,8 @@ namespace Agentmaster
         // summary, a copied continuation file) that a chain walk has to work around. AnalyzeSessionTranscript
         // restarts its Messages list at each boundary by the same file-order rule, so the two cannot
         // disagree on where the current segment begins. Pure.
-        std::vector<ConversationSegment> segs(1);
-        std::unordered_set<std::wstring> seen; // dedup within the current segment; resets at each boundary
+        // Agentmaster (item 6): the loop body is TranscriptSegmentAccumulator::FeedLine; this function feeds it every line.
+        TranscriptSegmentAccumulator segments;
         // Agentmaster (HOOKS.md "Compaction" — re-appended history): the FIRST occurrence of a uuid is its
         // authentic position; a later one is a re-written copy (a legacy resume re-appended whole
         // histories, boundaries included). Skipping copies keeps the segments chronological: a copied
@@ -1371,48 +1472,10 @@ namespace Agentmaster
                 continue;
             }
             const auto& obj = *parsed;
-            // Kept past the copy check: it is also each prompt's identity in `uuids` (the summary's
-            // conversation chain drops a fork's copied prompts by uuid, never by text).
             const std::wstring lineUuid = obj.StrAt(L"uuid");
-            if (!lineUuid.empty() && !seenUuids.insert(lineUuid).second)
-            {
-                continue; // a re-written copy of an earlier line (see seenUuids)
-            }
-            const std::wstring type = obj.StrAt(L"type");
-            if (type == L"system" && obj.StrAt(L"subtype") == L"compact_boundary")
-            {
-                segs.back().label = SeFormatCompactionLabel(obj.Find(L"compactMetadata"));
-                // Agentmaster (the summary's compaction lines): the boundary that ended this segment, with its uuid —
-                // a fork's copy of its parent's boundary keeps the parent's uuid, so the summary can draw it once.
-                segs.back().compactions.push_back(SegmentCompaction{ segs.back().label, lineUuid });
-                segs.emplace_back();
-                seen.clear();
-                continue;
-            }
-            if (type == L"user" && obj.StrAt(L"userType") == L"external")
-            {
-                if (std::wstring p = SeExtractRealUserPrompt(obj); !p.empty() && seen.insert(p).second)
-                {
-                    segs.back().userMsgs.push_back(std::move(p));
-                    segs.back().uuids.push_back(lineUuid); // lockstep with userMsgs
-                }
-            }
-            // Agentmaster (mid-turn messages): a message the user typed while claude was still working is
-            // a queued_command ATTACHMENT line, not a user line (SeQueuedHumanPromptRawText). It belongs to
-            // the segment it was absorbed in — by file position, like every prompt here — and goes through
-            // the SAME rule AnalyzeSessionTranscriptImpl applies to the current segment, so a compaction
-            // never moves a mid-turn message out of sight (it was listed while current, so it must still be
-            // listed once it becomes a "previous session").
-            else if (type == L"attachment")
-            {
-                if (std::wstring p = SeExtractQueuedHumanPrompt(obj); !p.empty() && seen.insert(p).second)
-                {
-                    segs.back().userMsgs.push_back(std::move(p));
-                    segs.back().uuids.push_back(lineUuid); // lockstep with userMsgs
-                }
-            }
+            segments.FeedLine(obj, lineUuid.empty() || seenUuids.insert(lineUuid).second);
         }
-        return segs;
+        return segments.Segments();
     }
 
     // Agentmaster (the summary's conversation chain): see the header. Dispatches on the line's type to
@@ -1453,17 +1516,1186 @@ namespace Agentmaster
 
     static SessionSummary AnalyzeSessionTranscriptImpl(std::wstring_view transcriptPath, size_t maxBytes);
 
+    // Agentmaster (UI_THREAD.md §20i, item 6 — the incremental summary analysis): the summary analysis's MAIN PASS — the old
+    // AnalyzeSessionTranscriptImpl loop body, moved verbatim — fed one parsed line at a time with the two verdicts the
+    // CALLER decides: a re-written copy (a later occurrence of a uuid) and the live branch. The classic whole-file analysis
+    // (AnalyzeSessionTranscriptImpl) feeds it every line of its text; the incremental one (IncrementalTranscriptAnalysis)
+    // keeps one per transcript and feeds it only the transcript's new lines. Finalize applies the end-of-transcript rules
+    // to a COPY, so the accumulator can be fed on after a snapshot.
+    class SummaryLineAccumulator
+    {
+    public:
+        /// <summary>An accumulator that has seen no line.</summary>
+        /// <param name="truncated">A HEAD read (maxBytes != 0): an on-branch compaction boundary then never restarts the
+        /// Messages list (a truncated head read gets no previous segments, so cutting there would drop the earlier
+        /// prompts from every list).</param>
+        explicit SummaryLineAccumulator(bool truncated) noexcept :
+            _truncated{ truncated }
+        {
+        }
+
+        /// <summary>
+        /// Feeds one parsed line through the main pass: timestamps, the branch, the compaction restart, the plan-start and
+        /// plan-parent signals, the typed and mid-turn prompts, the recap, the tool uses (files, plans, tasks, skills, the
+        /// question tools) and the deferred Write verdicts.
+        /// </summary>
+        /// <param name="obj">The parsed line (a JSON object).</param>
+        /// <param name="firstOccurrence">False for a re-written copy of a line seen earlier (the same uuid): skipped — its
+        /// content was counted at its first occurrence. True for a line without a uuid.</param>
+        /// <param name="onActiveBranch">False for a line a double-ESC rewind abandoned (off the live branch): skipped,
+        /// before its timestamp can count. True when the branch is unknown (keep-all) or the line has no uuid.</param>
+        /// <exception cref="std::bad_alloc">When a list or a set cannot grow.</exception>
+        void FeedLine(const json::Value& obj, bool firstOccurrence, bool onActiveBranch)
+        {
+            if (!firstOccurrence || !onActiveBranch)
+            {
+                return; // a re-written copy, or not part of the live conversation (the callers' verdicts)
+            }
+            const std::wstring lineUuid = obj.StrAt(L"uuid");
+
+            const std::wstring ts = obj.StrAt(L"timestamp");
+            if (!ts.empty())
+            {
+                if (_out.firstTs.empty())
+                {
+                    _out.firstTs = ts;
+                }
+                _out.lastTs = ts;
+            }
+            if (_out.branch.empty())
+            {
+                const std::wstring gb = obj.StrAt(L"gitBranch");
+                if (!gb.empty())
+                {
+                    _out.branch = gb;
+                }
+            }
+
+            const std::wstring type = obj.StrAt(L"type");
+            const bool externalUser = (type == L"user" && obj.StrAt(L"userType") == L"external");
+
+            // Agentmaster (HOOKS.md "Compaction"): the live branch now CROSSES a /compact boundary
+            // (ActiveBranchUuids follows its logical parent, its preserved messages and the leaf written
+            // before it), so the conversation before a compaction is on-branch here — which is what keeps the session's true first timestamp
+            // (duration), its pre-compaction Files Read/Edited/Created + Skills, and the plan-restart
+            // parent link (the TRUE first prompt; before the crossing, the first on-branch external user
+            // was the compact SUMMARY, whose "read the full transcript at: <self>.jsonl" named the session
+            // itself). The Messages list is the one field that must stay the CURRENT segment: the earlier
+            // segments are surfaced separately (out.previousSegments, by the same file-order split in
+            // CollectConversationSegments), so restart it at each on-branch boundary — an off-branch one
+            // (a rewind past it) never reaches here. Full reads only: a truncated HEAD read gets no
+            // previousSegments, so cutting there would drop the earlier prompts from every list.
+            if (!_truncated && type == L"system" && obj.StrAt(L"subtype") == L"compact_boundary")
+            {
+                _out.userMsgs.clear();
+                _out.userMsgUuids.clear(); // lockstep with userMsgs
+                _seenMsgs.clear(); // dedup is per segment, like CollectConversationSegments
+            }
+
+            if (externalUser && _isFirstUser)
+            {
+                _isFirstUser = false;
+                if (const auto* pc = obj.Find(L"planContent");
+                    pc && pc->type != json::Value::Type::Null &&
+                    !(pc->type == json::Value::Type::Bool && !pc->boolean) &&
+                    !(pc->type == json::Value::Type::Str && pc->str.empty()))
+                {
+                    _out.hasPlanContent = true;
+                }
+                // Parent: "read the full transcript at: <...>.jsonl" in the (string) content.
+                const auto* msg = obj.Find(L"message");
+                std::wstring contentStr;
+                if (msg && msg->type == json::Value::Type::Obj)
+                {
+                    if (const auto* c = msg->Find(L"content"); c && c->type == json::Value::Type::Str)
+                    {
+                        contentStr = c->str;
+                    }
+                }
+                if (!contentStr.empty())
+                {
+                    std::wstring lc = contentStr;
+                    for (auto& ch : lc)
+                    {
+                        if (ch >= L'A' && ch <= L'Z')
+                        {
+                            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                        }
+                    }
+                    const auto mk = lc.find(L"read the full transcript at:");
+                    if (mk != std::wstring::npos)
+                    {
+                        size_t p = mk + 28; // == len("read the full transcript at:")
+                        while (p < contentStr.size() && (contentStr[p] == L' ' || contentStr[p] == L'\t'))
+                        {
+                            ++p;
+                        }
+                        size_t e = p;
+                        while (e < contentStr.size() && contentStr[e] != L' ' && contentStr[e] != L'\t' && contentStr[e] != L'\r' && contentStr[e] != L'\n')
+                        {
+                            ++e;
+                        }
+                        const std::wstring tok = contentStr.substr(p, e - p);
+                        if (tok.size() >= 6)
+                        {
+                            std::wstring tl = tok;
+                            for (auto& ch : tl)
+                            {
+                                if (ch >= L'A' && ch <= L'Z')
+                                {
+                                    ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                                }
+                            }
+                            if (tl.rfind(L".jsonl") == tl.size() - 6)
+                            {
+                                std::wstring stem = SeBasename(tok);
+                                stem.resize(stem.size() - 6); // drop ".jsonl"
+                                _out.parentSessionId = stem;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (externalUser)
+            {
+                const auto* msg = obj.Find(L"message");
+                if (msg && msg->type == json::Value::Type::Obj)
+                {
+                    const auto* c = msg->Find(L"content");
+                    std::wstring content;
+                    if (c)
+                    {
+                        if (c->type == json::Value::Type::Str)
+                        {
+                            content = c->str;
+                        }
+                        else if (c->type == json::Value::Type::Arr)
+                        {
+                            for (const auto& blk : c->arr)
+                            {
+                                if (blk.type == json::Value::Type::Obj && blk.StrAt(L"type") == L"text")
+                                {
+                                    content = blk.StrAt(L"text");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Agentmaster: a slash command (/clear, /compact, /<custom>, ...) arrives as a user
+                    // message wrapped in <command-name>/x</command-name> + <command-args>...</command-args>.
+                    // Reconstruct the prompt the user actually typed — "/x args", wrapper tags stripped —
+                    // so it reads as a real numbered Message instead of being dropped as noise below. The
+                    // reconstructed text has no <command-*> wrappers, so it sails through SeIsCommandNoise;
+                    // a malformed wrapper (no reconstruction) keeps the original and is filtered as before.
+                    if (!content.empty() && content.find(L"<command-name>") != std::wstring::npos)
+                    {
+                        if (std::wstring cmd = SeReconstructCommandPrompt(content); !cmd.empty())
+                        {
+                            content = std::move(cmd);
+                        }
+                    }
+                    // Agentmaster (summary fix): strip leading whitespace/newlines BEFORE the noise
+                    // checks AND before storing. A pasted prompt (e.g. a terminal-screen capture) often
+                    // begins with a newline — left in place it (a) defeats SeIsCommandNoise's startsWith
+                    // prefixes (a "\nCaveat:" line would slip through) and (b) used to get the WHOLE
+                    // message dropped by the old startsWith('\n') rule (a 100% false positive, now gone),
+                    // leaving the summary panel empty for a session whose only human input is a paste.
+                    // A whitespace-only message trims to empty and is dropped by the !content.empty() gate.
+                    if (const size_t nb = content.find_first_not_of(L" \t\r\n"); nb == std::wstring::npos)
+                    {
+                        content.clear();
+                    }
+                    else if (nb > 0)
+                    {
+                        content.erase(0, nb);
+                    }
+                    // isCompactSummary == the synthetic "This session is being continued… Summary: …"
+                    // bridge a /compact writes. It rides a userType:"external" user line and is NOT
+                    // caught by SeIsCommandNoise, so without this guard it leaked into the Messages list
+                    // as a fake "1st message" (session-end.js treats it as meta). The compaction is
+                    // surfaced instead by the `compacted` flag + the previous-session segments.
+                    if (!content.empty() && !SeAllWhitespace(content) && !SeIsCommandNoise(content) && !obj.BoolAt(L"isCompactSummary") && !obj.BoolAt(L"isMeta"))
+                    {
+                        // Track the LAST real user prompt's time (for the "last user msg" ago), even if
+                        // the text dedups against an earlier identical prompt — recency is what matters.
+                        _out.lastUserTs = ts;
+                        if (_seenMsgs.insert(content).second)
+                        {
+                            _out.userMsgs.push_back(content);
+                            _out.userMsgUuids.push_back(lineUuid); // lockstep with userMsgs
+                        }
+                    }
+                    // Agentmaster: answering an AskUserQuestion is a real user interaction, so it advances
+                    // "last user msg" too — but the answer's content is a tool_result block (not a typed
+                    // text prompt), so the text path above skips it. Detect the answer by correlating the
+                    // tool_result's tool_use_id back to a prior interactive (AskUserQuestion) tool_use
+                    // (interactiveAskIds, populated in the assistant branch below). Advance the TIMESTAMP
+                    // only — the synthetic "User has answered your questions…" text stays OUT of the
+                    // Messages list (userMsgs is real typed prompts).
+                    else if (c && c->type == json::Value::Type::Arr && !_interactiveAskIds.empty())
+                    {
+                        for (const auto& blk : c->arr)
+                        {
+                            if (blk.type == json::Value::Type::Obj && blk.StrAt(L"type") == L"tool_result" &&
+                                _interactiveAskIds.count(blk.StrAt(L"tool_use_id")) != 0)
+                            {
+                                _out.lastUserTs = ts;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Agentmaster (mid-turn messages): a message the user typed WHILE claude was working never
+            // becomes a user line — the running turn absorbs it at its next tool-result boundary and claude
+            // records it as a queued_command ATTACHMENT on the live chain (SeQueuedHumanPromptRawText: the
+            // shape, and why only a human prompt-mode one counts). Without this branch the Messages list
+            // dropped every such message — session f62a102b's second message, typed while its first turn
+            // ran, never reached the summary. It is listed like a typed prompt: in file order (the point the
+            // turn took it in), through the same normalization and the same per-segment dedup — which also
+            // folds an older build's rare double delivery (one text written as a user line AND as an
+            // attachment). It advances "last user msg" to its OWN timestamp (the Enter time), but only
+            // forward: the line is written at absorption, AFTER lines that may carry a later time (e.g. an
+            // AskUserQuestion answer given meanwhile), and an older stamp must never pull the clock back.
+            // Claude Code's timestamps are uniform ISO-8601 UTC ("YYYY-MM-DDTHH:MM:SS.mmmZ"), so the string
+            // order IS the time order.
+            if (type == L"attachment")
+            {
+                if (std::wstring queued = SeExtractQueuedHumanPrompt(obj); !queued.empty())
+                {
+                    if (!ts.empty() && ts > _out.lastUserTs)
+                    {
+                        _out.lastUserTs = ts;
+                    }
+                    if (_seenMsgs.insert(queued).second)
+                    {
+                        _out.userMsgs.push_back(std::move(queued));
+                        _out.userMsgUuids.push_back(lineUuid); // lockstep with userMsgs
+                    }
+                }
+            }
+
+            // Agentmaster: the Claude Code idle RECAP (a {"type":"system","subtype":"away_summary"}
+            // line written when the session sits idle >5 min — a one-paragraph "what we did / what's
+            // next"). The LAST one wins (newer recaps supersede); the "(disable recaps in /config)" UI
+            // hint is stripped (NormalizeRecapText). Empty content is ignored so a malformed line never
+            // clears a good recap.
+            if (type == L"system" && obj.StrAt(L"subtype") == L"away_summary")
+            {
+                if (std::wstring r = NormalizeRecapText(obj.StrAt(L"content")); !r.empty())
+                {
+                    _out.awaySummary = std::move(r);
+                }
+            }
+
+            if (type == L"assistant")
+            {
+                const auto* msg = obj.Find(L"message");
+                if (msg && msg->type == json::Value::Type::Obj)
+                {
+                    if (const auto* c = msg->Find(L"content"); c && c->type == json::Value::Type::Arr)
+                    {
+                        for (const auto& blk : c->arr)
+                        {
+                            if (blk.type != json::Value::Type::Obj || blk.StrAt(L"type") != L"tool_use")
+                            {
+                                continue;
+                            }
+                            const std::wstring name = blk.StrAt(L"name");
+                            const auto* input = blk.Find(L"input");
+                            std::wstring fp;
+                            if (input && input->type == json::Value::Type::Obj)
+                            {
+                                fp = input->StrAt(L"file_path");
+                            }
+                            if (!fp.empty())
+                            {
+                                const std::wstring base = SeSummaryFileLabel(fp); // basename, or scratchpad/<basename>
+                                if (name == L"Read")
+                                {
+                                    if (_seenRead.insert(base).second)
+                                    {
+                                        _out.filesRead.push_back(base);
+                                    }
+                                    if (SeIsPlansPath(fp))
+                                    {
+                                        _out.planFilesRead.push_back(fp);
+                                    }
+                                }
+                                else if (name == L"Edit")
+                                {
+                                    // Edit always targets an EXISTING file (Claude requires a prior Read).
+                                    if (_seenCreated.find(base) == _seenCreated.end() && _seenEdit.insert(base).second)
+                                    {
+                                        _out.filesEdited.push_back(base);
+                                    }
+                                }
+                                else if (name == L"Write")
+                                {
+                                    // Defer: created (new file) vs edited (overwrite) is decided by the
+                                    // tool_result text, resolved below. Keep the plan-file capture here.
+                                    if (const std::wstring id = blk.StrAt(L"id"); !id.empty())
+                                    {
+                                        _pendingWrites[id] = fp;
+                                    }
+                                    if (SeIsPlansPath(fp))
+                                    {
+                                        _out.planFilePath = fp;
+                                    }
+                                }
+                            }
+                            if (name == L"TodoWrite" && input && input->type == json::Value::Type::Obj)
+                            {
+                                if (const auto* todos = input->Find(L"todos"); todos && todos->type == json::Value::Type::Arr)
+                                {
+                                    _lastTodos = *todos;
+                                    _haveTodos = true;
+                                }
+                            }
+                            if (name == L"ExitPlanMode")
+                            {
+                                _out.hasExitPlanMode = true;
+                            }
+                            // Agentmaster: remember each interactive tool_use id (AskUserQuestion, or a QUESTION
+                            // TOOL the user listed — HOOKS.md "Question tools") so the user's later tool_result
+                            // answering it advances "last user msg" (see the externalUser branch above). Asks
+                            // SessionScanner.h's IsInteractiveTool itself, so the summary and the state machine
+                            // agree on what a question is. ⚠ The analysis is cached by the file's stamp: a
+                            // question-tool list change reaches an unchanged transcript at its next write.
+                            if (IsInteractiveTool(name))
+                            {
+                                if (const std::wstring askId = blk.StrAt(L"id"); !askId.empty())
+                                {
+                                    _interactiveAskIds.insert(askId);
+                                }
+                            }
+                            // Agentmaster: a Skill tool_use LOADS a skill — its input carries the skill
+                            // name in `skill` (e.g. {"skill":"codex-cli","args":"..."}). Collect the name
+                            // for the summary box's "Skills Loaded" section (deduped + sorted like the file
+                            // lists). No file_path, so it lives OUTSIDE the fp block above.
+                            if (name == L"Skill" && input && input->type == json::Value::Type::Obj)
+                            {
+                                if (std::wstring sk = input->StrAt(L"skill"); !sk.empty() && _seenSkills.insert(sk).second)
+                                {
+                                    _out.skillsLoaded.push_back(std::move(sk));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // tool_result blocks (carried in user messages) resolve a deferred Write: "File created
+            // successfully at:" => a NEW file (Files Created), anything else (an overwrite) => Files
+            // Edited. Created wins over Edited for the same basename.
+            if (type == L"user" && !_pendingWrites.empty())
+            {
+                const auto* msg = obj.Find(L"message");
+                if (msg && msg->type == json::Value::Type::Obj)
+                {
+                    if (const auto* c = msg->Find(L"content"); c && c->type == json::Value::Type::Arr)
+                    {
+                        for (const auto& blk : c->arr)
+                        {
+                            if (blk.type != json::Value::Type::Obj || blk.StrAt(L"type") != L"tool_result")
+                            {
+                                continue;
+                            }
+                            const auto pw = _pendingWrites.find(blk.StrAt(L"tool_use_id"));
+                            if (pw == _pendingWrites.end())
+                            {
+                                continue;
+                            }
+                            const std::wstring base = SeSummaryFileLabel(pw->second);
+                            _pendingWrites.erase(pw);
+                            std::wstring res; // the tool_result text (a string, or {type:text} blocks)
+                            if (const auto* rc = blk.Find(L"content"))
+                            {
+                                if (rc->type == json::Value::Type::Str)
+                                {
+                                    res = rc->str;
+                                }
+                                else if (rc->type == json::Value::Type::Arr)
+                                {
+                                    for (const auto& rb : rc->arr)
+                                    {
+                                        if (rb.type == json::Value::Type::Obj && rb.StrAt(L"type") == L"text")
+                                        {
+                                            res += rb.StrAt(L"text");
+                                        }
+                                    }
+                                }
+                            }
+                            if (res.find(L"File created successfully at:") != std::wstring::npos)
+                            {
+                                if (_seenCreated.insert(base).second)
+                                {
+                                    _out.filesCreated.push_back(base);
+                                }
+                            }
+                            else if (_seenCreated.find(base) == _seenCreated.end() && _seenEdit.insert(base).second)
+                            {
+                                _out.filesEdited.push_back(base);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// The summary of every line fed so far, with the end-of-transcript rules applied to a COPY: a Write whose
+        /// tool_result never arrived counts as edited, the lists sorted (scratchpad labels last), a file under Created or
+        /// Edited dropped from Read, and the task counts taken from the last TodoWrite. `found` and `previousSegments` are
+        /// the caller's (the bytes read, and the compaction segments).
+        /// </summary>
+        /// <returns>The summary.</returns>
+        /// <exception cref="std::bad_alloc">When the copy cannot be made.</exception>
+        SessionSummary Finalize() const
+        {
+            SessionSummary out = _out;
+            // The fallback below adds to the Edited set: a copy, so the accumulator stays as fed (a later line may still
+            // resolve the Write).
+            std::unordered_set<std::wstring> seenEdit = _seenEdit;
+            // Any Write whose tool_result never arrived (a truncated tail) falls back to "edited".
+            for (const auto& [id, fp] : _pendingWrites)
+            {
+                const std::wstring base = SeSummaryFileLabel(fp);
+                if (_seenCreated.find(base) == _seenCreated.end() && seenEdit.insert(base).second)
+                {
+                    out.filesEdited.push_back(base);
+                }
+            }
+
+            // Agentmaster: ordinal within each origin class, the `scratchpad/…` labels grouped LAST
+            // (SeSummaryLabelLess) — repo files first, then the session's scratch files, in every list.
+            std::sort(out.filesRead.begin(), out.filesRead.end(), SeSummaryLabelLess);
+            std::sort(out.filesCreated.begin(), out.filesCreated.end(), SeSummaryLabelLess);
+            std::sort(out.filesEdited.begin(), out.filesEdited.end(), SeSummaryLabelLess);
+            std::sort(out.skillsLoaded.begin(), out.skillsLoaded.end());
+            // A file shown under Files Created / Files Edited is already accounted for there — drop it
+            // from Files Read so the same basename is never listed twice (working on a file is the
+            // meaningful line; the read of it is implied). Read keeps only files that were ONLY read.
+            if (!out.filesRead.empty() && (!out.filesEdited.empty() || !out.filesCreated.empty()))
+            {
+                std::unordered_set<std::wstring> written(out.filesEdited.begin(), out.filesEdited.end());
+                written.insert(out.filesCreated.begin(), out.filesCreated.end());
+                out.filesRead.erase(std::remove_if(out.filesRead.begin(), out.filesRead.end(),
+                                                    [&written](const std::wstring& f) { return written.count(f) != 0; }),
+                                    out.filesRead.end());
+            }
+            if (_haveTodos)
+            {
+                for (const auto& t : _lastTodos.arr)
+                {
+                    if (t.type != json::Value::Type::Obj)
+                    {
+                        continue;
+                    }
+                    const std::wstring st = t.StrAt(L"status");
+                    if (st == L"completed")
+                    {
+                        ++out.tasksCompleted;
+                    }
+                    else if (st == L"pending" || st == L"in_progress")
+                    {
+                        ++out.tasksPending;
+                    }
+                }
+            }
+            return out;
+        }
+
+        /// <summary>An estimate of the heap the accumulator holds (the analysis cache's memory budget).</summary>
+        /// <returns>Approximate bytes.</returns>
+        size_t EstimatedBytes() const noexcept
+        {
+            const auto strings = [](const std::vector<std::wstring>& v) {
+                size_t bytes = v.capacity() * sizeof(std::wstring);
+                for (const auto& s : v)
+                {
+                    bytes += s.capacity() * sizeof(wchar_t);
+                }
+                return bytes;
+            };
+            const auto set = [](const std::unordered_set<std::wstring>& v) {
+                size_t bytes = v.bucket_count() * sizeof(void*);
+                for (const auto& s : v)
+                {
+                    bytes += sizeof(std::wstring) + 32 + s.capacity() * sizeof(wchar_t);
+                }
+                return bytes;
+            };
+            size_t bytes = strings(_out.userMsgs) + strings(_out.userMsgUuids) + strings(_out.filesRead) + strings(_out.filesCreated) +
+                           strings(_out.filesEdited) + strings(_out.skillsLoaded) + strings(_out.planFilesRead);
+            bytes += set(_seenMsgs) + set(_seenRead) + set(_seenEdit) + set(_seenCreated) + set(_seenSkills) + set(_interactiveAskIds);
+            for (const auto& [id, fp] : _pendingWrites)
+            {
+                bytes += 2 * sizeof(std::wstring) + 32 + (id.capacity() + fp.capacity()) * sizeof(wchar_t);
+            }
+            return bytes;
+        }
+
+    private:
+        bool _truncated; // a HEAD read: no compaction restarts (see the constructor)
+        SessionSummary _out; // the lists and stamps so far, before the end-of-transcript rules
+        std::unordered_set<std::wstring> _seenMsgs, _seenRead, _seenEdit, _seenCreated, _seenSkills;
+        // A Write's created-vs-overwrote verdict is in its tool_result ("File created successfully at:"
+        // for a NEW file, "...has been updated successfully" otherwise), which arrives in a later user
+        // message — so defer Write classification: map the Write's tool_use id -> its file_path here,
+        // resolve it when the matching tool_result is seen, and fall back to "edited" for any with no
+        // result by end-of-transcript (a truncated tail).
+        std::unordered_map<std::wstring, std::wstring> _pendingWrites;
+        // Agentmaster: tool_use ids of interactive blocks seen so far (AskUserQuestion, or a listed QUESTION
+        // TOOL) — a later user tool_result answering one is a REAL user interaction (the user chose an
+        // answer), so it must advance "last user msg" (out.lastUserTs) like a typed prompt. The
+        // interactive-tool set IS SessionScanner.h's IsInteractiveTool (asked directly in FeedLine).
+        std::unordered_set<std::wstring> _interactiveAskIds;
+        json::Value _lastTodos; // the LAST TodoWrite's todos (the task counts)
+        bool _haveTodos = false;
+        bool _isFirstUser = true; // the next external user line is the conversation's first (plan-start, plan parent)
+    };
+
+    // Agentmaster (item 6): the previous-segments tail of the summary analysis (the old AnalyzeSessionTranscriptImpl's last
+    // step, moved verbatim), shared by the classic pass and the incremental one.
+    //   out  — the summary to complete (out.compacted and out.previousSegments are set).
+    //   segs — the transcript's compaction segments in file order (CollectConversationSegments or the kept accumulator's),
+    //          taken by value: the current segment is popped off and the rest moved into `out`.
+    // Throws std::bad_alloc only.
+    static void ApplyPreviousSegments(SessionSummary& out, std::vector<ConversationSegment> segs)
+    {
+        // Agentmaster (conversation lineage): split by in-file compaction boundaries. The LAST segment
+        // is the active conversation (== out.userMsgs: leaf-filtered above AND restarted at each
+        // on-branch boundary, now that the live branch crosses compactions); the EARLIER ones are the
+        // "previous session(s)" /compact summarized away — surfaced (oldest first) by the summary panel's
+        // previous-sessions toggle. Skipped on a truncated head read (a boundary may be cut off). Only
+        // non-empty previous segments are kept (an empty one — e.g. back-to-back compactions — is noise).
+        // Agentmaster (the summary's compaction lines): the boundary that ended a DROPPED empty segment still
+        // happened — it is carried onto the segment kept before it (ConversationSegment::compactions), so the
+        // summary's line there reads "×2" instead of losing it. That includes the empty segments right before the
+        // current part: a session compacted twice since its last prompt shows both after that prompt.
+        if (segs.size() > 1)
+        {
+            out.compacted = true;
+            segs.pop_back(); // drop the current/active segment (already in out.userMsgs)
+            for (auto& s : segs)
+            {
+                if (!s.userMsgs.empty())
+                {
+                    out.previousSegments.push_back(std::move(s));
+                }
+                else if (!out.previousSegments.empty() && !s.compactions.empty())
+                {
+                    auto& kept = out.previousSegments.back().compactions;
+                    kept.insert(kept.end(), s.compactions.begin(), s.compactions.end());
+                }
+            }
+        }
+    }
+
+    // ===== the incremental summary analysis (UI_THREAD.md §20i, item 6) ======================================================
+
+    namespace
+    {
+        // How many bytes one read takes: a whole pass streams the file in chunks of this size, so a 458 MB transcript never
+        // sits in memory whole and widened, as the classic pass holds it (~1 GB).
+        constexpr uint64_t kIncrementalChunkBytes = 8ull << 20;
+        // The main pass reuses the first pass's widened text while the new lines hold at most this many bytes (the usual
+        // few KB of growth); a bigger region (a whole pass) is read again instead of kept.
+        constexpr size_t kIncrementalKeepTextBytes = 16u << 20;
+        // How many bytes before the fed end the prefix check hashes: enough to catch a file rewritten in place, one read.
+        constexpr uint64_t kIncrementalPrefixCheckBytes = 4096;
+
+        // Closes a file handle when it leaves scope (the engine does not use wil).
+        struct TranscriptHandleCloser
+        {
+            HANDLE handle;
+            ~TranscriptHandleCloser()
+            {
+                if (handle != INVALID_HANDLE_VALUE)
+                {
+                    ::CloseHandle(handle);
+                }
+            }
+        };
+
+        // Reads up to `length` bytes of `h` at `offset`.
+        // Returns what was read: shorter at the end of the file, empty when the seek or the first read failed.
+        // Throws std::bad_alloc only (the buffer).
+        std::string ReadTranscriptRange(HANDLE h, uint64_t offset, uint64_t length)
+        {
+            LARGE_INTEGER at{};
+            at.QuadPart = static_cast<LONGLONG>(offset);
+            if (length == 0 || !::SetFilePointerEx(h, at, nullptr, FILE_BEGIN))
+            {
+                return {};
+            }
+            std::string bytes(static_cast<size_t>(length), '\0');
+            size_t got = 0;
+            while (got < bytes.size())
+            {
+                DWORD n = 0;
+                const DWORD want = static_cast<DWORD>(std::min<uint64_t>(bytes.size() - got, 1u << 20));
+                if (!::ReadFile(h, bytes.data() + got, want, &n, nullptr) || n == 0)
+                {
+                    break;
+                }
+                got += n;
+            }
+            bytes.resize(got);
+            return bytes;
+        }
+
+        // FNV-1a 64 of `bytes` (the prefix check: a changed byte changes it).
+        uint64_t TranscriptBytesHash(std::string_view bytes) noexcept
+        {
+            uint64_t h = 14695981039346656037ull;
+            for (const char c : bytes)
+            {
+                h ^= static_cast<unsigned char>(c);
+                h *= 1099511628211ull;
+            }
+            return h;
+        }
+
+        // The hash of the last kIncrementalPrefixCheckBytes before `end` (fewer at a small offset): what an append can never
+        // change, so a different hash means the bytes already fed are not this file's any more.
+        // Throws std::bad_alloc only.
+        uint64_t TranscriptPrefixTailHash(HANDLE h, uint64_t end)
+        {
+            const uint64_t from = end > kIncrementalPrefixCheckBytes ? end - kIncrementalPrefixCheckBytes : 0;
+            const std::string bytes = ReadTranscriptRange(h, from, end - from);
+            // A short read hashes differently from the full one taken at the last feed: a start-over, the safe side.
+            return TranscriptBytesHash(bytes) ^ (bytes.size() == end - from ? 0 : 0x9E3779B97F4A7C15ull);
+        }
+
+        // Whether two FileIdInfo answers name the same file (volume + 128-bit id).
+        bool SameTranscriptFile(const FILE_ID_INFO& a, const FILE_ID_INFO& b) noexcept
+        {
+            return a.VolumeSerialNumber == b.VolumeSerialNumber && std::memcmp(&a.FileId, &b.FileId, sizeof(a.FileId)) == 0;
+        }
+
+        // The HOLD-BACK (item 6): Claude Code sometimes writes a `last-prompt` leaf marker BEFORE the message it names (194 of
+        // 10,070 markers in a 460 MB transcript, the message 6-15 lines later). Fed in between, the leaf names no node yet,
+        // which the live-branch rule reads as "keep every line" — a different verdict for every earlier line, so a whole
+        // pass, and another one once the message is written. An update therefore stops before such a marker when it is among
+        // the last kHoldBackLines lines, and the next update feeds it with its message: the answer stays the classic analysis
+        // of the lines fed, a few lines behind for a moment. A marker whose node is still missing kHoldBackLines lines later is
+        // fed (the classic rule then applies: keep-all, a start-over) — a copied file whose history lives in another file.
+        constexpr size_t kHoldBackLines = 64;
+        // How many bytes before the end of the complete lines the hold-back looks at (its lines and the nodes they name).
+        constexpr uint64_t kHoldBackWindowBytes = 4ull << 20;
+
+        // The offset just past the last '\n' in [from, size), or `from` when there is none (reads backwards in blocks).
+        // Throws std::bad_alloc only.
+        uint64_t FindTranscriptLineEnd(HANDLE h, uint64_t from, uint64_t size)
+        {
+            constexpr uint64_t kBlock = 64u << 10;
+            uint64_t end = size;
+            while (end > from)
+            {
+                const uint64_t begin = end - from > kBlock ? end - kBlock : from;
+                const std::string block = ReadTranscriptRange(h, begin, end - begin);
+                if (block.size() != end - begin)
+                {
+                    return from; // a failed read: feed nothing new now (the next update reads again)
+                }
+                const size_t nl = block.rfind('\n');
+                if (nl != std::string::npos)
+                {
+                    return begin + nl + 1;
+                }
+                end = begin;
+            }
+            return from;
+        }
+
+        // The value of a raw JSONL line's `"leafUuid":"…"` field ("" when the line has none). A raw byte search: Claude Code
+        // writes compact JSON, and the same text inside a message's string is escaped (\"leafUuid\":\"), so it never matches;
+        // a false match could only hold lines back for a moment (the answer stays the classic one of the lines fed).
+        std::string RawLeafUuid(std::string_view line)
+        {
+            constexpr std::string_view kKey = "\"leafUuid\":\"";
+            const size_t at = line.find(kKey);
+            if (at == std::string_view::npos)
+            {
+                return {};
+            }
+            const size_t from = at + kKey.size();
+            const size_t to = line.find('"', from);
+            return to == std::string_view::npos ? std::string{} : std::string{ line.substr(from, to - from) };
+        }
+
+        // How far an update feeds: `completeEnd`, or the start of a run of trailing leaf-marker lines (within the last
+        // kHoldBackLines lines of [from, completeEnd)) whose leaves name no node yet — neither one fed before (`graph`) nor
+        // one in the bytes the update would feed before that marker. Walks back marker by marker, so the last marker the
+        // update feeds names a known node. Never moves before `from`.
+        // Throws std::bad_alloc only.
+        uint64_t FindTranscriptFeedEnd(HANDLE h, uint64_t from, uint64_t completeEnd, const BranchGraph& graph)
+        {
+            if (completeEnd <= from)
+            {
+                return completeEnd;
+            }
+            const uint64_t winStart = completeEnd - from > kHoldBackWindowBytes ? completeEnd - kHoldBackWindowBytes : from;
+            const std::string win = ReadTranscriptRange(h, winStart, completeEnd - winStart);
+            if (win.size() != completeEnd - winStart)
+            {
+                return completeEnd; // a short read: no hold-back (the classic rule applies)
+            }
+            // The window's complete lines (it ends with '\n'; a window that starts mid-line skips that partial first line).
+            std::vector<size_t> starts;
+            size_t pos = 0;
+            if (winStart > from)
+            {
+                const size_t nl = win.find('\n');
+                if (nl == std::string::npos)
+                {
+                    return completeEnd;
+                }
+                pos = nl + 1;
+            }
+            const size_t firstLine = pos;
+            while (pos < win.size())
+            {
+                starts.push_back(pos);
+                const size_t nl = win.find('\n', pos);
+                pos = nl == std::string::npos ? win.size() : nl + 1;
+            }
+            const size_t firstCandidate = starts.size() > kHoldBackLines ? starts.size() - kHoldBackLines : 0;
+            size_t hold = starts.size(); // feed every line before starts[hold]; starts.size() = nothing held back
+            for (;;)
+            {
+                size_t m = hold;
+                std::string leaf;
+                while (m > firstCandidate)
+                {
+                    --m;
+                    const size_t lineEnd = m + 1 < starts.size() ? starts[m + 1] : win.size();
+                    leaf = RawLeafUuid(std::string_view{ win }.substr(starts[m], lineEnd - starts[m]));
+                    if (!leaf.empty())
+                    {
+                        break;
+                    }
+                }
+                if (leaf.empty())
+                {
+                    break; // no marker among the candidate lines before the hold: feed up to it
+                }
+                if (graph.FirstLineOf(std::wstring(leaf.begin(), leaf.end())) != UINT64_MAX)
+                {
+                    break; // its node was fed before
+                }
+                const std::string node = "\"uuid\":\"" + leaf + "\"";
+                const size_t holdAt = hold < starts.size() ? starts[hold] : win.size();
+                if (std::string_view{ win }.substr(firstLine, holdAt - firstLine).find(node) != std::string_view::npos)
+                {
+                    break; // its node is among the lines this update feeds
+                }
+                hold = m; // not written yet: hold back from this marker on, and look at the marker before it
+            }
+            return hold == starts.size() ? completeEnd : winStart + starts[hold];
+        }
+
+        // Calls f(line) for every non-empty line of `text`, each without its trailing '\r's — the classic pass's own split
+        // (its loops over the widened text), so both passes see the same lines in the same order.
+        template <typename F>
+        void ForEachTranscriptLine(std::wstring_view text, F&& f)
+        {
+            size_t start = 0;
+            for (size_t i = 0; i <= text.size(); ++i)
+            {
+                if (i < text.size() && text[i] != L'\n')
+                {
+                    continue;
+                }
+                std::wstring_view line = text.substr(start, i - start);
+                start = i + 1;
+                while (!line.empty() && line.back() == L'\r')
+                {
+                    line.remove_suffix(1);
+                }
+                if (!line.empty())
+                {
+                    f(line);
+                }
+            }
+        }
+    }
+
+    // The kept state of one transcript's analysis (IncrementalTranscriptAnalysis; see ProcessInspect.h).
+    struct IncrementalTranscriptAnalysis::Impl
+    {
+        BranchGraph graph; // the live-branch graph of every line fed (ActiveBranchUuids' pass 1)
+        TranscriptSegmentAccumulator segments; // the compaction segments of every line fed
+        SummaryLineAccumulator lines{ false }; // the main pass over every line fed (a whole-file analysis: never truncated)
+        std::vector<bool> activeMarks; // the live branch every fed line was judged by, per uuid id (empty = keep-all)
+        uint64_t consumedBytes = 0; // every byte before this offset (just past a '\n') was fed
+        uint64_t linesFed = 0; // non-empty lines fed: the next line's ordinal
+        uint64_t prefixHash = 0; // TranscriptPrefixTailHash at consumedBytes
+        FILE_ID_INFO fileId{}; // the file fed (a different id = another file at the path)
+        bool fileIdKnown = false;
+        bool found = false; // the file had bytes at the last feed (SessionSummary::found)
+        std::shared_ptr<const std::vector<std::wstring>> questionTools; // the question-tool list the main pass judged by
+        uint64_t wholePasses = 0;
+        uint64_t incrementalPasses = 0;
+        uint64_t tailFallbacks = 0;
+        uint64_t heldBackUpdates = 0; // updates that left complete lines for the next one (a leaf marker's message not written yet)
+
+        // Forgets everything fed (the counters stay): the next feed is a whole pass from the first byte.
+        // Throws std::bad_alloc only (the fresh members).
+        void StartOver()
+        {
+            graph = BranchGraph{};
+            segments = TranscriptSegmentAccumulator{};
+            lines = SummaryLineAccumulator{ false };
+            activeMarks.clear();
+            consumedBytes = 0;
+            linesFed = 0;
+            prefixHash = 0;
+            found = false;
+        }
+
+        // Whether every line fed before `earlierLines` keeps its live-branch verdict under `now`: the same keep-all state,
+        // and the same membership for every node those lines carried first (a later occurrence is skipped either way, and
+        // an edge to a uuid no line carries decides no line). False = a rewind (or a leaf marker appearing, or naming a node
+        // written only now) changed an earlier verdict, and those lines must be judged again.
+        bool EarlierVerdictsKept(const std::vector<bool>& now, uint64_t earlierLines) const
+        {
+            if (now.empty() != activeMarks.empty())
+            {
+                return false; // keep-all on one side only: every earlier line's verdict may differ
+            }
+            if (now.empty())
+            {
+                return true; // keep-all before and now: every earlier line was and is kept
+            }
+            // One mark per uuid id: the ids met since the last update extend the marks (absent = off the branch then).
+            const size_t ids = now.size() > activeMarks.size() ? now.size() : activeMarks.size();
+            for (size_t id = 0; id < ids; ++id)
+            {
+                if (graph.FirstLineOfId(static_cast<uint32_t>(id)) >= earlierLines)
+                {
+                    continue; // first carried by a new line, or by no line (an edge's target): it decides no earlier line
+                }
+                const bool before = id < activeMarks.size() && activeMarks[id];
+                const bool after = id < now.size() && now[id];
+                if (before != after)
+                {
+                    return false; // an earlier line moved on or off the branch
+                }
+            }
+            return true;
+        }
+
+        // The summary of everything fed: the main pass finalized on a copy, the bytes' presence, the previous segments.
+        // Throws std::bad_alloc only.
+        SessionSummary Snapshot() const
+        {
+            SessionSummary out = lines.Finalize();
+            out.found = found;
+            ApplyPreviousSegments(out, segments.Segments());
+            return out;
+        }
+
+        // Feeds the complete lines of [consumedBytes, size) — less a run held back at a leaf marker whose message is not
+        // written yet (FindTranscriptFeedEnd) — and answers the summary (Update's work after its checks). Two passes over the
+        // new lines, as the classic analysis makes over the whole text: the first feeds the graph and the segments, then the
+        // live branch is computed, then the second feeds the main pass with each line's verdicts. When the new lines changed
+        // an earlier line's verdict it starts over once and feeds the whole file. The answer is the classic analysis of the
+        // lines fed — or, when the file ends in an unterminated line that already parses, one classic pass of the whole file.
+        // Throws std::bad_alloc only.
+        SessionSummary FeedTo(HANDLE h, uint64_t size, const std::wstring& transcriptPath);
+    };
+
+    SessionSummary IncrementalTranscriptAnalysis::Impl::FeedTo(HANDLE h, uint64_t size, const std::wstring& transcriptPath)
+    {
+        const uint64_t startBytes = consumedBytes;
+        const uint64_t startLines = linesFed;
+
+        // What this update feeds: the complete lines added since the last one (up to the last newline; an unterminated last
+        // line is usually a write in progress), less a trailing run held back at a leaf marker whose message is not written
+        // yet (FindTranscriptFeedEnd).
+        const uint64_t completeEnd = FindTranscriptLineEnd(h, startBytes, size);
+        const uint64_t feedEnd = FindTranscriptFeedEnd(h, startBytes, completeEnd, graph);
+
+        // PASS 1 (the graph and the segments) over [startBytes, feedEnd), read in chunks. `carry` holds a chunk's bytes after
+        // its last newline (a line longer than one chunk). The scrub and the widening run per chunk of COMPLETE lines: a JSON
+        // string never spans a newline and a UTF-8 sequence never contains one, so a chunk boundary changes neither.
+        std::string carry;
+        uint64_t pos = startBytes;
+        uint64_t ordinal = startLines;
+        std::vector<std::wstring> keptText;
+        size_t keptBytes = 0;
+        bool keepText = true;
+        const auto feedGraph = [this, &ordinal](std::wstring_view line) {
+            const uint64_t lineOrdinal = ordinal++;
+            const auto parsed = json::Parse(line);
+            if (!parsed || parsed->type != json::Value::Type::Obj)
+            {
+                return; // counted (the ordinal), never fed: as every pass skips it
+            }
+            graph.FeedLine(*parsed, lineOrdinal);
+            const std::wstring uuid = parsed->StrAt(L"uuid");
+            // The graph was fed this line first, so its uuid's first line is this one exactly when this is its first occurrence.
+            segments.FeedLine(*parsed, uuid.empty() || graph.FirstLineOf(uuid) == lineOrdinal);
+        };
+        while (pos < feedEnd)
+        {
+            std::string chunk = ReadTranscriptRange(h, pos, std::min<uint64_t>(kIncrementalChunkBytes, feedEnd - pos));
+            if (chunk.empty())
+            {
+                break; // a failed read: caught below (the two passes would not agree)
+            }
+            pos += chunk.size();
+            carry.append(chunk);
+            const size_t lastNewline = carry.rfind('\n');
+            if (lastNewline == std::string::npos)
+            {
+                continue; // one line longer than the chunk so far: keep reading until it ends
+            }
+            std::string complete = carry.substr(0, lastNewline + 1);
+            carry.erase(0, lastNewline + 1);
+            std::wstring wide = Utf8ToWide(ScrubLargeBase64Payloads(std::move(complete)));
+            ForEachTranscriptLine(wide, feedGraph);
+            if (keepText)
+            {
+                keptBytes += wide.size() * sizeof(wchar_t);
+                if (keptBytes <= kIncrementalKeepTextBytes)
+                {
+                    keptText.push_back(std::move(wide));
+                }
+                else
+                {
+                    keepText = false; // a whole pass: the second pass reads the file again rather than keep it all
+                    keptText.clear();
+                    keptText.shrink_to_fit();
+                }
+            }
+        }
+        const uint64_t firstPassEnd = ordinal;
+        if (pos != feedEnd || !carry.empty())
+        {
+            // A read failed, or the bytes changed under the read (feedEnd ends a line, so a full read leaves no carry): the
+            // graph may hold part of a line set — forget it all; the next update starts over.
+            StartOver();
+            return SessionSummary{};
+        }
+
+        std::vector<bool> nowActive = graph.ActiveMarks();
+        if (startLines > 0 && !EarlierVerdictsKept(nowActive, startLines))
+        {
+            // The new lines moved the live branch over earlier lines (a double-ESC rewind; a stratum's first leaf marker): those
+            // lines must be judged again, so feed the whole file once from its first byte (startLines is 0 then: no recursion).
+            StartOver();
+            return FeedTo(h, size, transcriptPath);
+        }
+
+        // PASS 2 (the main pass) over the same lines, each with the classic pass's two verdicts.
+        ordinal = startLines;
+        const auto feedLines = [this, &ordinal, &nowActive](std::wstring_view line) {
+            const uint64_t lineOrdinal = ordinal++;
+            const auto parsed = json::Parse(line);
+            if (!parsed || parsed->type != json::Value::Type::Obj)
+            {
+                return;
+            }
+            const std::wstring uuid = parsed->StrAt(L"uuid");
+            // A re-written copy is a LATER occurrence of a uuid (its first line is another); the live branch is the one the
+            // lines fed give now (empty = keep-all), as AnalyzeSessionTranscriptImpl decides both.
+            const uint32_t id = uuid.empty() ? BranchGraph::kNoId : graph.IdOf(uuid);
+            const bool firstOccurrence = uuid.empty() || graph.FirstLineOfId(id) == lineOrdinal;
+            const bool onActiveBranch = nowActive.empty() || uuid.empty() || (id < nowActive.size() && nowActive[id]);
+            lines.FeedLine(*parsed, firstOccurrence, onActiveBranch);
+        };
+        if (keepText)
+        {
+            for (const auto& wide : keptText)
+            {
+                ForEachTranscriptLine(wide, feedLines);
+            }
+        }
+        else
+        {
+            // A region too big to keep (a whole pass): read it again in chunks of complete lines (the file only grows, so the
+            // bytes before feedEnd are the ones the first pass read).
+            std::string again;
+            uint64_t at = startBytes;
+            while (at < feedEnd)
+            {
+                std::string chunk = ReadTranscriptRange(h, at, std::min<uint64_t>(kIncrementalChunkBytes, feedEnd - at));
+                if (chunk.empty())
+                {
+                    break;
+                }
+                at += chunk.size();
+                again.append(chunk);
+                const size_t lastNewline = again.rfind('\n');
+                if (lastNewline == std::string::npos)
+                {
+                    continue;
+                }
+                std::string complete = again.substr(0, lastNewline + 1);
+                again.erase(0, lastNewline + 1);
+                ForEachTranscriptLine(Utf8ToWide(ScrubLargeBase64Payloads(std::move(complete))), feedLines);
+            }
+        }
+        if (ordinal != firstPassEnd)
+        {
+            // The second pass did not see the lines the first one fed (a failed re-read, a file rewritten in between): the
+            // state is no longer one file's — forget it and answer "cannot read" (the next update starts over).
+            StartOver();
+            return SessionSummary{};
+        }
+
+        activeMarks = std::move(nowActive);
+        consumedBytes = feedEnd;
+        linesFed = ordinal;
+        prefixHash = TranscriptPrefixTailHash(h, feedEnd);
+        found = size > 0;
+        if (startBytes == 0)
+        {
+            ++wholePasses;
+        }
+        else
+        {
+            ++incrementalPasses;
+        }
+        if (feedEnd < completeEnd)
+        {
+            ++heldBackUpdates;
+        }
+
+        // The unterminated last line: the classic pass reads it as a line too. When it already parses as a JSON object, only
+        // the classic pass gives the classic answer — run it once (rare in a live transcript: Claude Code writes a line and
+        // its newline in one write; a hand-written file without a final newline is the usual case), the state staying where
+        // it is. Otherwise it fails to parse there as here and changes nothing.
+        if (size > completeEnd)
+        {
+            const std::string rawTail = ReadTranscriptRange(h, completeEnd, size - completeEnd);
+            const std::wstring tail = Utf8ToWide(ScrubLargeBase64Payloads(rawTail));
+            std::wstring_view tailLine{ tail };
+            while (!tailLine.empty() && tailLine.back() == L'\r')
+            {
+                tailLine.remove_suffix(1);
+            }
+            if (!tailLine.empty())
+            {
+                if (const auto parsed = json::Parse(tailLine); parsed && parsed->type == json::Value::Type::Obj)
+                {
+                    ++tailFallbacks;
+                    return AnalyzeSessionTranscriptImpl(transcriptPath, 0);
+                }
+            }
+        }
+        return Snapshot();
+    }
+
+    IncrementalTranscriptAnalysis::IncrementalTranscriptAnalysis() :
+        _impl{ std::make_unique<Impl>() }
+    {
+    }
+
+    IncrementalTranscriptAnalysis::~IncrementalTranscriptAnalysis() = default;
+    IncrementalTranscriptAnalysis::IncrementalTranscriptAnalysis(IncrementalTranscriptAnalysis&&) noexcept = default;
+    IncrementalTranscriptAnalysis& IncrementalTranscriptAnalysis::operator=(IncrementalTranscriptAnalysis&&) noexcept = default;
+
+    SessionSummary IncrementalTranscriptAnalysis::Update(const std::wstring& transcriptPath)
+    {
+        if (!_impl)
+        {
+            _impl = std::make_unique<Impl>(); // a moved-from analysis starts afresh
+        }
+        Impl& s = *_impl;
+        // The classic pass's read: shared read / write / delete, so a live transcript is read while Claude writes it.
+        const HANDLE h = ::CreateFileW(transcriptPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            return SessionSummary{}; // ReadFileHead's "cannot read" (found false); the kept state waits for the next update
+        }
+        const TranscriptHandleCloser closer{ h };
+        LARGE_INTEGER sizeNow{};
+        if (!::GetFileSizeEx(h, &sizeNow))
+        {
+            return SessionSummary{}; // as unreadable as a file the classic pass reads 0 bytes of
+        }
+        const uint64_t size = static_cast<uint64_t>(sizeNow.QuadPart);
+        FILE_ID_INFO fileId{};
+        const bool fileIdKnown = ::GetFileInformationByHandleEx(h, FileIdInfo, &fileId, sizeof(fileId)) != FALSE;
+        const auto questionTools = InstalledQuestionToolPatterns();
+        if (s.consumedBytes > 0)
+        {
+            // The bytes fed must still be this file's first bytes, and the question tools the ones the fed lines were judged
+            // by (their "last user msg" verdicts); else start over from the first byte.
+            const bool sameFile = !(s.fileIdKnown && fileIdKnown) || SameTranscriptFile(s.fileId, fileId);
+            const bool onlyGrew = size >= s.consumedBytes && TranscriptPrefixTailHash(h, s.consumedBytes) == s.prefixHash;
+            if (!sameFile || !onlyGrew || s.questionTools != questionTools)
+            {
+                s.StartOver();
+            }
+        }
+        s.fileId = fileId;
+        s.fileIdKnown = fileIdKnown;
+        s.questionTools = questionTools;
+        return s.FeedTo(h, size, transcriptPath);
+    }
+
+    size_t IncrementalTranscriptAnalysis::EstimatedBytes() const noexcept
+    {
+        if (!_impl)
+        {
+            return 0;
+        }
+        const Impl& s = *_impl;
+        return sizeof(Impl) + s.graph.EstimatedBytes() + s.segments.EstimatedBytes() + s.lines.EstimatedBytes() + s.activeMarks.capacity() / 8;
+    }
+
+    uint64_t IncrementalTranscriptAnalysis::ConsumedBytes() const noexcept
+    {
+        return _impl ? _impl->consumedBytes : 0;
+    }
+
+    uint64_t IncrementalTranscriptAnalysis::WholePasses() const noexcept
+    {
+        return _impl ? _impl->wholePasses : 0;
+    }
+
+    uint64_t IncrementalTranscriptAnalysis::IncrementalPasses() const noexcept
+    {
+        return _impl ? _impl->incrementalPasses : 0;
+    }
+
+    uint64_t IncrementalTranscriptAnalysis::TailFallbacks() const noexcept
+    {
+        return _impl ? _impl->tailFallbacks : 0;
+    }
+
+    uint64_t IncrementalTranscriptAnalysis::HeldBackUpdates() const noexcept
+    {
+        return _impl ? _impl->heldBackUpdates : 0;
+    }
+
     // Agentmaster (analyze footprint): the process-wide analyze cache + in-flight serialization.
     // The summary surfaces (per-tab overlay panel, the Manager's release Summary pane, the Sessions
     // detail + neighbor prefetches) all whole-file-analyze the SAME transcript within one tick of a
     // resume's SessionStart; before this, one heavy file was read + widened + parsed 2-4x
     // CONCURRENTLY — the transient burst (5-8x file size each) behind the v0.6.x resume crash-loop.
-    // Keyed by (path, maxBytes) and validated by (size, mtime): an append moves both => fresh analyze.
+    // Keyed by (path, maxBytes) and validated by (size, mtime): an append moves both => a fresh pass.
     // A caller that finds its key IN FLIGHT blocks on the condvar and then serves the finisher's
-    // cached result — so N simultaneous consumers cost ONE analyze + N-1 copies. Kept tiny (4 slots,
-    // LRU): the point is collapsing a burst, not long-term caching. Throws inside the Impl release the
-    // in-flight key via RAII (waiters retry; nothing is cached), and the wrapper's catch still returns
-    // empty. Plain statics — the engine has no init order dependency on these (function-local scope).
+    // cached result — so N simultaneous consumers cost ONE analyze + N-1 copies. Throws inside the
+    // analysis release the in-flight key via RAII (waiters retry; nothing is cached), and the wrapper's
+    // catch still returns empty. Plain statics — the engine has no init order dependency on these.
+    //
+    // Agentmaster (UI_THREAD.md §20i, item 6 — the incremental summary analysis): a whole-file entry also KEEPS its
+    // transcript's analysis (IncrementalTranscriptAnalysis), so the next pass after an append feeds only the new lines: a
+    // running session's summary costs its growth, not its size (a 458 MB transcript: ~20 s per pass before, at every 5-s
+    // tick of every summary showing it). 12 entries (4 before), within a memory budget for the kept analyses: the least
+    // recently used analysis is dropped (its summary kept) when they hold more than kAnalyzeStateBudgetBytes, and one larger
+    // than kAnalyzeStateMaxBytes is never kept (its next pass is a whole one again). A kept analysis is taken OUT of its
+    // entry while one thread updates it — the in-flight key keeps every other caller of the path waiting meanwhile.
     namespace
     {
         struct AnalyzeCacheEntry
@@ -1474,18 +2706,55 @@ namespace Agentmaster
             int64_t mtime = -1;
             uint64_t lastUse = 0;
             SessionSummary result;
+            // The kept analysis of a whole-file entry; null for a head read, while a thread updates it, and once dropped
+            // for the budget (the next pass of the path then starts over from the first byte).
+            std::unique_ptr<IncrementalTranscriptAnalysis> state;
+            size_t stateBytes = 0; // state->EstimatedBytes() when it was stored (0 without a state)
         };
-        constexpr size_t kAnalyzeCacheSlots = 4;
+        constexpr size_t kAnalyzeCacheSlots = 12;
+        constexpr size_t kAnalyzeStateBudgetBytes = 192ull << 20; // ~192 MB for every kept analysis together
+        constexpr size_t kAnalyzeStateMaxBytes = 96ull << 20; // a single analysis above ~96 MB is not kept
         std::mutex g_analyzeMutex;
         std::condition_variable g_analyzeCv;
         std::vector<AnalyzeCacheEntry> g_analyzeCache; // <= kAnalyzeCacheSlots entries
         std::vector<std::pair<std::wstring, size_t>> g_analyzeInFlight; // keys being analyzed RIGHT NOW
         uint64_t g_analyzeUseTick = 0;
+
+        // Takes the least recently used kept analyses out of their entries (their summaries stay) until the kept ones fit the
+        // budget; `keep`, the entry just stored, goes last. The analyses taken out go to `dropped`, freed by the caller AFTER
+        // the lock (a big analysis takes milliseconds to free). Callers hold g_analyzeMutex and reserved `dropped` for every
+        // slot, so the push never allocates. Never throws.
+        void EnforceAnalyzeStateBudget(const AnalyzeCacheEntry* keep, std::vector<std::unique_ptr<IncrementalTranscriptAnalysis>>& dropped) noexcept
+        {
+            for (;;)
+            {
+                size_t total = 0;
+                AnalyzeCacheEntry* oldest = nullptr;
+                for (auto& e : g_analyzeCache)
+                {
+                    if (!e.state)
+                    {
+                        continue;
+                    }
+                    total += e.stateBytes;
+                    if (&e != keep && (!oldest || e.lastUse < oldest->lastUse))
+                    {
+                        oldest = &e;
+                    }
+                }
+                if (total <= kAnalyzeStateBudgetBytes || !oldest || dropped.size() == dropped.capacity())
+                {
+                    return; // fits, or only the new entry's analysis is left (it is within kAnalyzeStateMaxBytes)
+                }
+                dropped.push_back(std::move(oldest->state));
+                oldest->stateBytes = 0;
+            }
+        }
     }
 
     static SessionSummary AnalyzeSessionTranscriptCached(std::wstring_view transcriptPath, size_t maxBytes)
     {
-        // Stat first: no stat => no cache identity => analyze directly (the Impl's own read returns
+        // Stat first: no stat => no cache identity => analyze directly (the classic pass's own read returns
         // empty for a missing file, preserving the legacy "not found" result exactly).
         const std::wstring path{ transcriptPath };
         WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -1502,26 +2771,40 @@ namespace Agentmaster
         const int64_t size = static_cast<int64_t>(sz.QuadPart);
         const int64_t mtime = static_cast<int64_t>(mt.QuadPart);
 
-        std::unique_lock<std::mutex> lk(g_analyzeMutex);
-        for (;;)
+        std::unique_ptr<IncrementalTranscriptAnalysis> state; // a whole-file entry's kept analysis, taken out to update
         {
-            for (auto& e : g_analyzeCache) // hit: same key, file unchanged since it was computed
+            std::unique_lock<std::mutex> lk(g_analyzeMutex);
+            for (;;)
             {
-                if (e.maxBytes == maxBytes && e.size == size && e.mtime == mtime && e.path == path)
+                for (auto& e : g_analyzeCache) // hit: same key, file unchanged since it was computed
                 {
-                    e.lastUse = ++g_analyzeUseTick;
-                    return e.result; // a COPY — callers mutate their result freely
+                    if (e.maxBytes == maxBytes && e.size == size && e.mtime == mtime && e.path == path)
+                    {
+                        e.lastUse = ++g_analyzeUseTick;
+                        return e.result; // a COPY — callers mutate their result freely
+                    }
+                }
+                const auto key = std::make_pair(path, maxBytes);
+                if (std::find(g_analyzeInFlight.begin(), g_analyzeInFlight.end(), key) == g_analyzeInFlight.end())
+                {
+                    g_analyzeInFlight.push_back(key);
+                    break; // we analyze
+                }
+                g_analyzeCv.wait(lk); // someone else is analyzing this file — wait, then re-check the cache
+            }
+            if (maxBytes == 0)
+            {
+                for (auto& e : g_analyzeCache)
+                {
+                    if (e.maxBytes == 0 && e.path == path && e.state)
+                    {
+                        state = std::move(e.state); // ours until stored back below (the key is in flight)
+                        e.stateBytes = 0;
+                        break;
+                    }
                 }
             }
-            const auto key = std::make_pair(path, maxBytes);
-            if (std::find(g_analyzeInFlight.begin(), g_analyzeInFlight.end(), key) == g_analyzeInFlight.end())
-            {
-                g_analyzeInFlight.push_back(key);
-                break; // we analyze
-            }
-            g_analyzeCv.wait(lk); // someone else is analyzing this file — wait, then re-check the cache
         }
-        lk.unlock();
 
         // RAII: ALWAYS release the in-flight key + wake waiters — a throw below must not strand them.
         struct InFlightGuard
@@ -1538,8 +2821,26 @@ namespace Agentmaster
             }
         } guard{ path, maxBytes };
 
-        SessionSummary result = AnalyzeSessionTranscriptImpl(transcriptPath, maxBytes);
+        // A whole-file read goes through the kept analysis (new lines only, or a whole pass the first time); a head read is
+        // the classic pass. A throw leaves `state` to die here: a half-fed analysis is never stored back.
+        SessionSummary result;
+        if (maxBytes == 0)
+        {
+            if (!state)
+            {
+                state = std::make_unique<IncrementalTranscriptAnalysis>();
+            }
+            result = state->Update(path);
+        }
+        else
+        {
+            result = AnalyzeSessionTranscriptImpl(transcriptPath, maxBytes);
+        }
 
+        // Analyses dropped below (an evicted entry's, the budget's) are freed after the lock, when this goes out of scope;
+        // reserved for every slot plus this call's own, so no push under the lock ever allocates.
+        std::vector<std::unique_ptr<IncrementalTranscriptAnalysis>> dropped;
+        dropped.reserve(kAnalyzeCacheSlots + 1);
         {
             std::lock_guard<std::mutex> g(g_analyzeMutex);
             AnalyzeCacheEntry* slot = nullptr;
@@ -1572,8 +2873,23 @@ namespace Agentmaster
             slot->mtime = mtime;
             slot->lastUse = ++g_analyzeUseTick;
             slot->result = result;
+            if (slot->state)
+            {
+                dropped.push_back(std::move(slot->state)); // an evicted entry's analysis (another path's)
+            }
+            slot->stateBytes = 0;
+            if (state)
+            {
+                const size_t bytes = state->EstimatedBytes();
+                if (bytes <= kAnalyzeStateMaxBytes)
+                {
+                    slot->state = std::move(state);
+                    slot->stateBytes = bytes;
+                }
+            }
+            EnforceAnalyzeStateBudget(slot, dropped);
         }
-        return result;
+        return result; // `dropped`, and an analysis too big to keep, are freed here — outside the lock
     }
 
     // Agentmaster (extra-safe): a transcript parser must NEVER throw into its caller. Most callers run on
@@ -1600,6 +2916,22 @@ namespace Agentmaster
         {
             OutputDebugStringW(L"[Agentmaster] AnalyzeSessionTranscript: swallowed parse exception (no crash)\n");
             LogSwallowedException(L"AnalyzeSessionTranscript"); // + hooks.log: OutputDebugString needs a live debugger
+            return {};
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20i, item 6): the classic analysis without the cache — see ProcessInspect.h. The same
+    // containment as AnalyzeSessionTranscript: a throw is logged and answered with an empty summary.
+    SessionSummary AnalyzeSessionTranscriptClassic(std::wstring_view transcriptPath, size_t maxBytes) noexcept
+    {
+        try
+        {
+            return AnalyzeSessionTranscriptImpl(transcriptPath, maxBytes);
+        }
+        catch (...)
+        {
+            OutputDebugStringW(L"[Agentmaster] AnalyzeSessionTranscriptClassic: swallowed parse exception (no crash)\n");
+            LogSwallowedException(L"AnalyzeSessionTranscriptClassic");
             return {};
         }
     }
@@ -1719,6 +3051,11 @@ namespace Agentmaster
         return lineage;
     }
 
+    // Agentmaster (UI_THREAD.md §20i, item 6): the CLASSIC analysis — the whole text read at once, then its three walks (the
+    // live branch, the main pass, the compaction segments) — composed from the same pieces the incremental analysis feeds
+    // (ActiveBranchUuids / BranchGraph, SummaryLineAccumulator, CollectConversationSegments / TranscriptSegmentAccumulator,
+    // ApplyPreviousSegments). What a head read (maxBytes != 0) runs, what a transcript's unterminated-but-parseable last line
+    // falls back to, and the reference TestIncrementalSummaryAnalysis compares the incremental analysis with.
     static SessionSummary AnalyzeSessionTranscriptImpl(std::wstring_view transcriptPath, size_t maxBytes)
     {
         SessionSummary out;
@@ -1733,7 +3070,6 @@ namespace Agentmaster
         {
             return out;
         }
-        out.found = true;
         const bool truncated = (maxBytes != 0);
         const std::wstring wide = Utf8ToWide(bytes);
 
@@ -1747,23 +3083,8 @@ namespace Agentmaster
         // reverted message stays findable) — see TranscriptStore::ActiveBranchUuids.
         const std::unordered_set<std::wstring> activeBranch = truncated ? std::unordered_set<std::wstring>{} : ActiveBranchUuids(wide);
 
-        std::unordered_set<std::wstring> seenMsgs, seenRead, seenEdit, seenCreated, seenSkills;
+        SummaryLineAccumulator lines{ truncated };
         std::unordered_set<std::wstring> seenUuids; // every message uuid processed so far — a later occurrence is a re-written copy (skipped)
-        // A Write's created-vs-overwrote verdict is in its tool_result ("File created successfully at:"
-        // for a NEW file, "...has been updated successfully" otherwise), which arrives in a later user
-        // message — so defer Write classification: map the Write's tool_use id -> its file_path here,
-        // resolve it when the matching tool_result is seen, and fall back to "edited" for any with no
-        // result by end-of-transcript (a truncated tail).
-        std::unordered_map<std::wstring, std::wstring> pendingWrites;
-        // Agentmaster: tool_use ids of interactive blocks seen so far (AskUserQuestion, or a listed QUESTION
-        // TOOL) — a later user tool_result answering one is a REAL user interaction (the user chose an
-        // answer), so it must advance "last user msg" (out.lastUserTs) like a typed prompt. The
-        // interactive-tool set IS SessionScanner.h's IsInteractiveTool (asked directly below).
-        std::unordered_set<std::wstring> interactiveAskIds;
-        json::Value lastTodos;
-        bool haveTodos = false;
-        bool isFirstUser = true;
-
         size_t start = 0;
         for (size_t i = 0; i <= wide.size(); ++i)
         {
@@ -1803,485 +3124,17 @@ namespace Agentmaster
             // a partial compaction can re-write a preserved message). Its content was already counted at
             // its first occurrence, so skip it — else, with the live branch now crossing compactions, the
             // copy would re-list every prompt and re-cut the Messages list at each copied boundary.
-            if (!lineUuid.empty() && !seenUuids.insert(lineUuid).second)
-            {
-                continue;
-            }
+            const bool firstOccurrence = lineUuid.empty() || seenUuids.insert(lineUuid).second;
             const bool onActiveBranch = activeBranch.empty() || lineUuid.empty() || activeBranch.count(lineUuid) != 0;
-            if (!onActiveBranch)
-            {
-                continue; // not part of the live conversation
-            }
-
-            const std::wstring ts = obj.StrAt(L"timestamp");
-            if (!ts.empty())
-            {
-                if (out.firstTs.empty())
-                {
-                    out.firstTs = ts;
-                }
-                out.lastTs = ts;
-            }
-            if (out.branch.empty())
-            {
-                const std::wstring gb = obj.StrAt(L"gitBranch");
-                if (!gb.empty())
-                {
-                    out.branch = gb;
-                }
-            }
-
-            const std::wstring type = obj.StrAt(L"type");
-            const bool externalUser = (type == L"user" && obj.StrAt(L"userType") == L"external");
-
-            // Agentmaster (HOOKS.md "Compaction"): the live branch now CROSSES a /compact boundary
-            // (ActiveBranchUuids follows its logical parent, its preserved messages and the leaf written
-            // before it), so the conversation before a compaction is on-branch here — which is what keeps the session's true first timestamp
-            // (duration), its pre-compaction Files Read/Edited/Created + Skills, and the plan-restart
-            // parent link (the TRUE first prompt; before the crossing, the first on-branch external user
-            // was the compact SUMMARY, whose "read the full transcript at: <self>.jsonl" named the session
-            // itself). The Messages list is the one field that must stay the CURRENT segment: the earlier
-            // segments are surfaced separately (out.previousSegments, by the same file-order split in
-            // CollectConversationSegments), so restart it at each on-branch boundary — an off-branch one
-            // (a rewind past it) never reaches here. Full reads only: a truncated HEAD read gets no
-            // previousSegments, so cutting there would drop the earlier prompts from every list.
-            if (!truncated && type == L"system" && obj.StrAt(L"subtype") == L"compact_boundary")
-            {
-                out.userMsgs.clear();
-                out.userMsgUuids.clear(); // lockstep with userMsgs
-                seenMsgs.clear(); // dedup is per segment, like CollectConversationSegments
-            }
-
-            if (externalUser && isFirstUser)
-            {
-                isFirstUser = false;
-                if (const auto* pc = obj.Find(L"planContent");
-                    pc && pc->type != json::Value::Type::Null &&
-                    !(pc->type == json::Value::Type::Bool && !pc->boolean) &&
-                    !(pc->type == json::Value::Type::Str && pc->str.empty()))
-                {
-                    out.hasPlanContent = true;
-                }
-                // Parent: "read the full transcript at: <...>.jsonl" in the (string) content.
-                const auto* msg = obj.Find(L"message");
-                std::wstring contentStr;
-                if (msg && msg->type == json::Value::Type::Obj)
-                {
-                    if (const auto* c = msg->Find(L"content"); c && c->type == json::Value::Type::Str)
-                    {
-                        contentStr = c->str;
-                    }
-                }
-                if (!contentStr.empty())
-                {
-                    std::wstring lc = contentStr;
-                    for (auto& ch : lc)
-                    {
-                        if (ch >= L'A' && ch <= L'Z')
-                        {
-                            ch = static_cast<wchar_t>(ch - L'A' + L'a');
-                        }
-                    }
-                    const auto mk = lc.find(L"read the full transcript at:");
-                    if (mk != std::wstring::npos)
-                    {
-                        size_t p = mk + 28; // == len("read the full transcript at:")
-                        while (p < contentStr.size() && (contentStr[p] == L' ' || contentStr[p] == L'\t'))
-                        {
-                            ++p;
-                        }
-                        size_t e = p;
-                        while (e < contentStr.size() && contentStr[e] != L' ' && contentStr[e] != L'\t' && contentStr[e] != L'\r' && contentStr[e] != L'\n')
-                        {
-                            ++e;
-                        }
-                        const std::wstring tok = contentStr.substr(p, e - p);
-                        if (tok.size() >= 6)
-                        {
-                            std::wstring tl = tok;
-                            for (auto& ch : tl)
-                            {
-                                if (ch >= L'A' && ch <= L'Z')
-                                {
-                                    ch = static_cast<wchar_t>(ch - L'A' + L'a');
-                                }
-                            }
-                            if (tl.rfind(L".jsonl") == tl.size() - 6)
-                            {
-                                std::wstring stem = SeBasename(tok);
-                                stem.resize(stem.size() - 6); // drop ".jsonl"
-                                out.parentSessionId = stem;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (externalUser)
-            {
-                const auto* msg = obj.Find(L"message");
-                if (msg && msg->type == json::Value::Type::Obj)
-                {
-                    const auto* c = msg->Find(L"content");
-                    std::wstring content;
-                    if (c)
-                    {
-                        if (c->type == json::Value::Type::Str)
-                        {
-                            content = c->str;
-                        }
-                        else if (c->type == json::Value::Type::Arr)
-                        {
-                            for (const auto& blk : c->arr)
-                            {
-                                if (blk.type == json::Value::Type::Obj && blk.StrAt(L"type") == L"text")
-                                {
-                                    content = blk.StrAt(L"text");
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    // Agentmaster: a slash command (/clear, /compact, /<custom>, ...) arrives as a user
-                    // message wrapped in <command-name>/x</command-name> + <command-args>...</command-args>.
-                    // Reconstruct the prompt the user actually typed — "/x args", wrapper tags stripped —
-                    // so it reads as a real numbered Message instead of being dropped as noise below. The
-                    // reconstructed text has no <command-*> wrappers, so it sails through SeIsCommandNoise;
-                    // a malformed wrapper (no reconstruction) keeps the original and is filtered as before.
-                    if (!content.empty() && content.find(L"<command-name>") != std::wstring::npos)
-                    {
-                        if (std::wstring cmd = SeReconstructCommandPrompt(content); !cmd.empty())
-                        {
-                            content = std::move(cmd);
-                        }
-                    }
-                    // Agentmaster (summary fix): strip leading whitespace/newlines BEFORE the noise
-                    // checks AND before storing. A pasted prompt (e.g. a terminal-screen capture) often
-                    // begins with a newline — left in place it (a) defeats SeIsCommandNoise's startsWith
-                    // prefixes (a "\nCaveat:" line would slip through) and (b) used to get the WHOLE
-                    // message dropped by the old startsWith('\n') rule (a 100% false positive, now gone),
-                    // leaving the summary panel empty for a session whose only human input is a paste.
-                    // A whitespace-only message trims to empty and is dropped by the !content.empty() gate.
-                    if (const size_t nb = content.find_first_not_of(L" \t\r\n"); nb == std::wstring::npos)
-                    {
-                        content.clear();
-                    }
-                    else if (nb > 0)
-                    {
-                        content.erase(0, nb);
-                    }
-                    // isCompactSummary == the synthetic "This session is being continued… Summary: …"
-                    // bridge a /compact writes. It rides a userType:"external" user line and is NOT
-                    // caught by SeIsCommandNoise, so without this guard it leaked into the Messages list
-                    // as a fake "1st message" (session-end.js treats it as meta). The compaction is
-                    // surfaced instead by the `compacted` flag + the previous-session segments.
-                    if (!content.empty() && !SeAllWhitespace(content) && !SeIsCommandNoise(content) && !obj.BoolAt(L"isCompactSummary") && !obj.BoolAt(L"isMeta"))
-                    {
-                        // Track the LAST real user prompt's time (for the "last user msg" ago), even if
-                        // the text dedups against an earlier identical prompt — recency is what matters.
-                        out.lastUserTs = ts;
-                        if (seenMsgs.insert(content).second)
-                        {
-                            out.userMsgs.push_back(content);
-                            out.userMsgUuids.push_back(lineUuid); // lockstep with userMsgs
-                        }
-                    }
-                    // Agentmaster: answering an AskUserQuestion is a real user interaction, so it advances
-                    // "last user msg" too — but the answer's content is a tool_result block (not a typed
-                    // text prompt), so the text path above skips it. Detect the answer by correlating the
-                    // tool_result's tool_use_id back to a prior interactive (AskUserQuestion) tool_use
-                    // (interactiveAskIds, populated in the assistant branch below). Advance the TIMESTAMP
-                    // only — the synthetic "User has answered your questions…" text stays OUT of the
-                    // Messages list (userMsgs is real typed prompts).
-                    else if (c && c->type == json::Value::Type::Arr && !interactiveAskIds.empty())
-                    {
-                        for (const auto& blk : c->arr)
-                        {
-                            if (blk.type == json::Value::Type::Obj && blk.StrAt(L"type") == L"tool_result" &&
-                                interactiveAskIds.count(blk.StrAt(L"tool_use_id")) != 0)
-                            {
-                                out.lastUserTs = ts;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Agentmaster (mid-turn messages): a message the user typed WHILE claude was working never
-            // becomes a user line — the running turn absorbs it at its next tool-result boundary and claude
-            // records it as a queued_command ATTACHMENT on the live chain (SeQueuedHumanPromptRawText: the
-            // shape, and why only a human prompt-mode one counts). Without this branch the Messages list
-            // dropped every such message — session f62a102b's second message, typed while its first turn
-            // ran, never reached the summary. It is listed like a typed prompt: in file order (the point the
-            // turn took it in), through the same normalization and the same per-segment dedup — which also
-            // folds an older build's rare double delivery (one text written as a user line AND as an
-            // attachment). It advances "last user msg" to its OWN timestamp (the Enter time), but only
-            // forward: the line is written at absorption, AFTER lines that may carry a later time (e.g. an
-            // AskUserQuestion answer given meanwhile), and an older stamp must never pull the clock back.
-            // Claude Code's timestamps are uniform ISO-8601 UTC ("YYYY-MM-DDTHH:MM:SS.mmmZ"), so the string
-            // order IS the time order.
-            if (type == L"attachment")
-            {
-                if (std::wstring queued = SeExtractQueuedHumanPrompt(obj); !queued.empty())
-                {
-                    if (!ts.empty() && ts > out.lastUserTs)
-                    {
-                        out.lastUserTs = ts;
-                    }
-                    if (seenMsgs.insert(queued).second)
-                    {
-                        out.userMsgs.push_back(std::move(queued));
-                        out.userMsgUuids.push_back(lineUuid); // lockstep with userMsgs
-                    }
-                }
-            }
-
-            // Agentmaster: the Claude Code idle RECAP (a {"type":"system","subtype":"away_summary"}
-            // line written when the session sits idle >5 min — a one-paragraph "what we did / what's
-            // next"). The LAST one wins (newer recaps supersede); the "(disable recaps in /config)" UI
-            // hint is stripped (NormalizeRecapText). Empty content is ignored so a malformed line never
-            // clears a good recap.
-            if (type == L"system" && obj.StrAt(L"subtype") == L"away_summary")
-            {
-                if (std::wstring r = NormalizeRecapText(obj.StrAt(L"content")); !r.empty())
-                {
-                    out.awaySummary = std::move(r);
-                }
-            }
-
-            if (type == L"assistant")
-            {
-                const auto* msg = obj.Find(L"message");
-                if (msg && msg->type == json::Value::Type::Obj)
-                {
-                    if (const auto* c = msg->Find(L"content"); c && c->type == json::Value::Type::Arr)
-                    {
-                        for (const auto& blk : c->arr)
-                        {
-                            if (blk.type != json::Value::Type::Obj || blk.StrAt(L"type") != L"tool_use")
-                            {
-                                continue;
-                            }
-                            const std::wstring name = blk.StrAt(L"name");
-                            const auto* input = blk.Find(L"input");
-                            std::wstring fp;
-                            if (input && input->type == json::Value::Type::Obj)
-                            {
-                                fp = input->StrAt(L"file_path");
-                            }
-                            if (!fp.empty())
-                            {
-                                const std::wstring base = SeSummaryFileLabel(fp); // basename, or scratchpad/<basename>
-                                if (name == L"Read")
-                                {
-                                    if (seenRead.insert(base).second)
-                                    {
-                                        out.filesRead.push_back(base);
-                                    }
-                                    if (SeIsPlansPath(fp))
-                                    {
-                                        out.planFilesRead.push_back(fp);
-                                    }
-                                }
-                                else if (name == L"Edit")
-                                {
-                                    // Edit always targets an EXISTING file (Claude requires a prior Read).
-                                    if (seenCreated.find(base) == seenCreated.end() && seenEdit.insert(base).second)
-                                    {
-                                        out.filesEdited.push_back(base);
-                                    }
-                                }
-                                else if (name == L"Write")
-                                {
-                                    // Defer: created (new file) vs edited (overwrite) is decided by the
-                                    // tool_result text, resolved below. Keep the plan-file capture here.
-                                    if (const std::wstring id = blk.StrAt(L"id"); !id.empty())
-                                    {
-                                        pendingWrites[id] = fp;
-                                    }
-                                    if (SeIsPlansPath(fp))
-                                    {
-                                        out.planFilePath = fp;
-                                    }
-                                }
-                            }
-                            if (name == L"TodoWrite" && input && input->type == json::Value::Type::Obj)
-                            {
-                                if (const auto* todos = input->Find(L"todos"); todos && todos->type == json::Value::Type::Arr)
-                                {
-                                    lastTodos = *todos;
-                                    haveTodos = true;
-                                }
-                            }
-                            if (name == L"ExitPlanMode")
-                            {
-                                out.hasExitPlanMode = true;
-                            }
-                            // Agentmaster: remember each interactive tool_use id (AskUserQuestion, or a QUESTION
-                            // TOOL the user listed — HOOKS.md "Question tools") so the user's later tool_result
-                            // answering it advances "last user msg" (see the externalUser branch above). Asks
-                            // SessionScanner.h's IsInteractiveTool itself, so the summary and the state machine
-                            // agree on what a question is. ⚠ The analysis is cached by the file's stamp: a
-                            // question-tool list change reaches an unchanged transcript at its next write.
-                            if (IsInteractiveTool(name))
-                            {
-                                if (const std::wstring askId = blk.StrAt(L"id"); !askId.empty())
-                                {
-                                    interactiveAskIds.insert(askId);
-                                }
-                            }
-                            // Agentmaster: a Skill tool_use LOADS a skill — its input carries the skill
-                            // name in `skill` (e.g. {"skill":"codex-cli","args":"..."}). Collect the name
-                            // for the summary box's "Skills Loaded" section (deduped + sorted like the file
-                            // lists). No file_path, so it lives OUTSIDE the fp block above.
-                            if (name == L"Skill" && input && input->type == json::Value::Type::Obj)
-                            {
-                                if (std::wstring sk = input->StrAt(L"skill"); !sk.empty() && seenSkills.insert(sk).second)
-                                {
-                                    out.skillsLoaded.push_back(std::move(sk));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // tool_result blocks (carried in user messages) resolve a deferred Write: "File created
-            // successfully at:" => a NEW file (Files Created), anything else (an overwrite) => Files
-            // Edited. Created wins over Edited for the same basename.
-            if (type == L"user" && !pendingWrites.empty())
-            {
-                const auto* msg = obj.Find(L"message");
-                if (msg && msg->type == json::Value::Type::Obj)
-                {
-                    if (const auto* c = msg->Find(L"content"); c && c->type == json::Value::Type::Arr)
-                    {
-                        for (const auto& blk : c->arr)
-                        {
-                            if (blk.type != json::Value::Type::Obj || blk.StrAt(L"type") != L"tool_result")
-                            {
-                                continue;
-                            }
-                            const auto pw = pendingWrites.find(blk.StrAt(L"tool_use_id"));
-                            if (pw == pendingWrites.end())
-                            {
-                                continue;
-                            }
-                            const std::wstring base = SeSummaryFileLabel(pw->second);
-                            pendingWrites.erase(pw);
-                            std::wstring res; // the tool_result text (a string, or {type:text} blocks)
-                            if (const auto* rc = blk.Find(L"content"))
-                            {
-                                if (rc->type == json::Value::Type::Str)
-                                {
-                                    res = rc->str;
-                                }
-                                else if (rc->type == json::Value::Type::Arr)
-                                {
-                                    for (const auto& rb : rc->arr)
-                                    {
-                                        if (rb.type == json::Value::Type::Obj && rb.StrAt(L"type") == L"text")
-                                        {
-                                            res += rb.StrAt(L"text");
-                                        }
-                                    }
-                                }
-                            }
-                            if (res.find(L"File created successfully at:") != std::wstring::npos)
-                            {
-                                if (seenCreated.insert(base).second)
-                                {
-                                    out.filesCreated.push_back(base);
-                                }
-                            }
-                            else if (seenCreated.find(base) == seenCreated.end() && seenEdit.insert(base).second)
-                            {
-                                out.filesEdited.push_back(base);
-                            }
-                        }
-                    }
-                }
-            }
+            lines.FeedLine(obj, firstOccurrence, onActiveBranch);
         }
 
-        // Any Write whose tool_result never arrived (a truncated tail) falls back to "edited".
-        for (const auto& [id, fp] : pendingWrites)
-        {
-            const std::wstring base = SeSummaryFileLabel(fp);
-            if (seenCreated.find(base) == seenCreated.end() && seenEdit.insert(base).second)
-            {
-                out.filesEdited.push_back(base);
-            }
-        }
-
-        // Agentmaster: ordinal within each origin class, the `scratchpad/…` labels grouped LAST
-        // (SeSummaryLabelLess) — repo files first, then the session's scratch files, in every list.
-        std::sort(out.filesRead.begin(), out.filesRead.end(), SeSummaryLabelLess);
-        std::sort(out.filesCreated.begin(), out.filesCreated.end(), SeSummaryLabelLess);
-        std::sort(out.filesEdited.begin(), out.filesEdited.end(), SeSummaryLabelLess);
-        std::sort(out.skillsLoaded.begin(), out.skillsLoaded.end());
-        // A file shown under Files Created / Files Edited is already accounted for there — drop it
-        // from Files Read so the same basename is never listed twice (working on a file is the
-        // meaningful line; the read of it is implied). Read keeps only files that were ONLY read.
-        if (!out.filesRead.empty() && (!out.filesEdited.empty() || !out.filesCreated.empty()))
-        {
-            std::unordered_set<std::wstring> written(out.filesEdited.begin(), out.filesEdited.end());
-            written.insert(out.filesCreated.begin(), out.filesCreated.end());
-            out.filesRead.erase(std::remove_if(out.filesRead.begin(), out.filesRead.end(),
-                                                [&written](const std::wstring& f) { return written.count(f) != 0; }),
-                                out.filesRead.end());
-        }
-        if (haveTodos)
-        {
-            for (const auto& t : lastTodos.arr)
-            {
-                if (t.type != json::Value::Type::Obj)
-                {
-                    continue;
-                }
-                const std::wstring st = t.StrAt(L"status");
-                if (st == L"completed")
-                {
-                    ++out.tasksCompleted;
-                }
-                else if (st == L"pending" || st == L"in_progress")
-                {
-                    ++out.tasksPending;
-                }
-            }
-        }
-
-        // Agentmaster (conversation lineage): split by in-file compaction boundaries. The LAST segment
-        // is the active conversation (== out.userMsgs: leaf-filtered above AND restarted at each
-        // on-branch boundary, now that the live branch crosses compactions); the EARLIER ones are the
-        // "previous session(s)" /compact summarized away — surfaced (oldest first) by the summary panel's
-        // previous-sessions toggle. Skipped on a truncated head read (a boundary may be cut off). Only
-        // non-empty previous segments are kept (an empty one — e.g. back-to-back compactions — is noise).
-        // Agentmaster (the summary's compaction lines): the boundary that ended a DROPPED empty segment still
-        // happened — it is carried onto the segment kept before it (ConversationSegment::compactions), so the
-        // summary's line there reads "×2" instead of losing it. That includes the empty segments right before the
-        // current part: a session compacted twice since its last prompt shows both after that prompt.
+        out = lines.Finalize();
+        out.found = true;
+        // The previous segments: skipped on a truncated head read (a boundary may be cut off); see ApplyPreviousSegments.
         if (!truncated)
         {
-            std::vector<ConversationSegment> segs = CollectConversationSegments(wide);
-            if (segs.size() > 1)
-            {
-                out.compacted = true;
-                segs.pop_back(); // drop the current/active segment (already in out.userMsgs)
-                for (auto& s : segs)
-                {
-                    if (!s.userMsgs.empty())
-                    {
-                        out.previousSegments.push_back(std::move(s));
-                    }
-                    else if (!out.previousSegments.empty() && !s.compactions.empty())
-                    {
-                        auto& kept = out.previousSegments.back().compactions;
-                        kept.insert(kept.end(), s.compactions.begin(), s.compactions.end());
-                    }
-                }
-            }
+            ApplyPreviousSegments(out, CollectConversationSegments(wide));
         }
         return out;
     }

@@ -400,7 +400,18 @@ the same name — sessions write to the scratchpad constantly, and a bare `compl
 say which one was touched; a repo folder merely NAMED scratchpad stays a bare basename —, branch,
 first/last timestamps, tasks, plan
 signals, parent/plan) — analyzed **off-thread** (`_LoadSummaryAsync`) and reloaded only when the
-transcript **mtime grows** (a quiet tab costs one `GetFileAttributesEx`). The displayed panel is a
+transcript **mtime grows** (a quiet tab costs one `GetFileAttributesEx`). **The analysis is incremental**
+(UI_THREAD.md §20i, item 6): the process-wide cache (12 transcripts, within ~192 MB) keeps each whole-file analysis
+(`IncrementalTranscriptAnalysis`: the live-branch graph `BranchGraph`, the compaction segments, the main pass's lists),
+and a grown transcript feeds it only its new complete lines — a 460 MB running session costs ~30 ms per growth instead
+of an 11–20 s whole pass (45–105 MB ones: 20–30 ms instead of 2–2.5 s). Its answer is exactly the classic three-walk
+analysis (`AnalyzeSessionTranscriptClassic`) of the lines it fed: it starts over from the first byte when the new lines
+change an earlier line's live-branch verdict (a double-ESC rewind), when the file was replaced, shrank or changed under
+the fed end, or when the question-tool list changed; it leaves an unterminated last line, and a run of at most 64 lines
+from a `last-prompt` marker written before its message (Claude Code writes some 6–15 lines early), for the next growth;
+an unterminated last line that already parses is answered by one classic pass. Measured on this PC's transcripts at a
+150-line cadence: 96–99 % of updates incremental; 152 transcripts identical to the old analyzer, field by field
+(`TestIncrementalSummaryAnalysis` holds the rule). The displayed panel is a
 **TRIMMED** view (omits what the badge already shows); the copy menu's `Summary` yields the COMPLETE
 box. A live **times bar** ticks *age · last user msg · last activity*. It is **resizable** (left /
 bottom / corner grips; size persisted GLOBALLY as pane fractions, or Shift-drag for a per-tab

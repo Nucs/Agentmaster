@@ -40,8 +40,14 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+namespace Agentmaster::json
+{
+    struct Value; // Json.h — BranchGraph::FeedLine takes a parsed line; the header stays free of the parser
+}
 
 namespace Agentmaster
 {
@@ -185,6 +191,125 @@ namespace Agentmaster
     // all-messages behavior), and MUST NOT call this on a truncated/head read (an early in-window
     // `last-prompt` marker would name a STALE leaf). Pure; no file IO; cycle-safe.
     std::unordered_set<std::wstring> ActiveBranchUuids(std::wstring_view transcriptText);
+
+    /// <summary>
+    /// ActiveBranchUuids' graph, FED LINE BY LINE (UI_THREAD.md §20i, item 6: the incremental summary analysis): every
+    /// uuid-bearing line's upward edges, the compaction roots' crossing edges, the last leaf marker and the physical tail.
+    /// A growing transcript keeps one, feeds it only its NEW lines, and asks <see cref="ActiveUuids"/> again — the same
+    /// answer ActiveBranchUuids gives for the whole text, without reading the file again. ActiveBranchUuids itself is a
+    /// fresh graph fed every line of its text, so the two can never disagree.
+    /// </summary>
+    /// <remarks>
+    /// Not thread-safe: one owner at a time (the analysis cache hands a graph to one thread). Every uuid it meets — a node,
+    /// an edge's target, a leaf marker — is NUMBERED once (an id, dense from 0); edges and walks use the numbers, so a walk
+    /// over a 150,000-node transcript costs integers, not string copies and hashes (the 463 MB transcript's update fell
+    /// from ~210 ms). Memory grows with the distinct uuids (~200 bytes each); <see cref="EstimatedBytes"/> reports it for
+    /// the cache's budget. Each node remembers the ordinal of the line that first carried its uuid (<see cref="FirstLineOf"/>),
+    /// which is how the incremental analysis tells a first occurrence from a re-written copy, and an old line from a new one.
+    /// </remarks>
+    class BranchGraph
+    {
+    public:
+        /// <summary>The id no uuid has (<see cref="IdOf"/> of a uuid never met).</summary>
+        static constexpr uint32_t kNoId = UINT32_MAX;
+
+        /// <summary>Feeds one parsed transcript line (ActiveBranchUuids' pass 1, unchanged): registers its uuid as a node,
+        /// adds its parent edge, a compaction root's crossing edges and pre-boundary leaf candidates, and advances the leaf
+        /// marker and the tails.</summary>
+        /// <param name="obj">The parsed line (a JSON object; anything else is ignored).</param>
+        /// <param name="lineOrdinal">The line's ordinal in the file (every non-empty line counts, parsed or not, from 0);
+        /// recorded as the uuid's first line at its first sighting.</param>
+        /// <exception cref="std::bad_alloc">When a node or an edge cannot be stored.</exception>
+        void FeedLine(const json::Value& obj, uint64_t lineOrdinal);
+
+        /// <summary>
+        /// The set of message uuids on the active branch of everything fed so far — exactly ActiveBranchUuids over the same
+        /// lines: empty when no leaf marker was fed or the leaf names no node (callers then keep every line).
+        /// </summary>
+        /// <returns>The live branch's uuids (an edge to a uuid that is no node of the file is kept in the set, as before).</returns>
+        /// <exception cref="std::bad_alloc">When the set cannot be built.</exception>
+        /// <remarks>The compaction roots' pre-boundary edges are resolved here at every call, never stored: whether a
+        /// candidate is a KNOWN node depends on everything fed so far, so a later line can change which edge applies.</remarks>
+        std::unordered_set<std::wstring> ActiveUuids() const;
+
+        /// <summary>
+        /// The same live branch as one mark per uuid id (ActiveUuids' walk without the strings): the incremental analysis
+        /// judges each line by <c>marks[IdOf(uuid)]</c> and compares two updates' marks over the earlier nodes. Empty exactly
+        /// when ActiveUuids is empty (keep every line); otherwise sized <see cref="IdCount"/>.
+        /// </summary>
+        /// <returns>The marks, indexed by uuid id.</returns>
+        /// <exception cref="std::bad_alloc">When the marks cannot be built.</exception>
+        std::vector<bool> ActiveMarks() const;
+
+        /// <summary>The id of <paramref name="uuid"/>.</summary>
+        /// <param name="uuid">A uuid.</param>
+        /// <returns>Its id, or <see cref="kNoId"/> when the graph never met it.</returns>
+        uint32_t IdOf(const std::wstring& uuid) const noexcept;
+
+        /// <summary>The ordinal of the line that first carried <paramref name="uuid"/>.</summary>
+        /// <param name="uuid">A message uuid.</param>
+        /// <returns>The first line's ordinal, or UINT64_MAX when no fed line carried it.</returns>
+        uint64_t FirstLineOf(const std::wstring& uuid) const noexcept;
+
+        /// <summary>The ordinal of the line that first carried the uuid of <paramref name="id"/>.</summary>
+        /// <param name="id">A uuid id.</param>
+        /// <returns>The first line's ordinal, or UINT64_MAX when no fed line carried it (an edge target or a marker's leaf
+        /// that is no node, or an id out of range).</returns>
+        uint64_t FirstLineOfId(uint32_t id) const noexcept;
+
+        /// <summary>How many uuids were numbered (nodes, edge targets and leaf markers): the size of the marks.</summary>
+        /// <returns>The id count.</returns>
+        size_t IdCount() const noexcept { return _entries.size(); }
+
+        /// <summary>How many distinct uuids were fed as nodes (carried by a line).</summary>
+        /// <returns>The node count.</returns>
+        size_t NodeCount() const noexcept { return _nodeCount; }
+
+        /// <summary>An estimate of the graph's heap use, for the analysis cache's memory budget.</summary>
+        /// <returns>Approximate bytes (strings, edges and hash nodes); O(1).</returns>
+        size_t EstimatedBytes() const noexcept;
+
+    private:
+        /// <summary>One uuid: its upward edges (the union over every occurrence, as ids), the line that first carried it,
+        /// and whether a line carried it at all (a node) — an edge target or a marker's leaf may never be.</summary>
+        struct Entry
+        {
+            std::vector<uint32_t> up;
+            uint64_t firstLine = UINT64_MAX; // set by FeedLine at the first sighting; UINT64_MAX = carried by no fed line
+            bool isNode = false;
+        };
+        /// <summary>A compaction root's pre-boundary leaf candidates, captured at the root's FIRST occurrence (its
+        /// authentic position) and resolved by ActiveUuids against the nodes known then.</summary>
+        struct PreBoundaryLeaf
+        {
+            uint32_t markerLeaf = kNoId; // the leafUuid in force when the boundary was written
+            uint32_t tailBefore = kNoId; // the last NON-sidechain node before it (an inlined subagent chain is not the conversation)
+            bool nodeAfterMarker{ false }; // a node followed that marker => the tail continues the marker's branch
+        };
+        /// <summary>The id of a non-empty uuid, numbering it at its first meeting.</summary>
+        /// <exception cref="std::bad_alloc">When the uuid cannot be stored.</exception>
+        uint32_t _Intern(const std::wstring& uuid);
+        /// <summary>Adds an upward edge from a node to a uuid (none for an empty target or a self-reference; a repeated edge
+        /// is kept once).</summary>
+        /// <exception cref="std::bad_alloc">When the edge cannot be stored.</exception>
+        void _AddEdge(uint32_t node, const std::wstring& target);
+        /// <summary>The walk behind ActiveUuids and ActiveMarks: marks every id reachable upward from the anchor (the leaf,
+        /// or the physical tail when it descends from the leaf). Empty when the leaf is missing or names no node.</summary>
+        /// <exception cref="std::bad_alloc">When the marks cannot be built.</exception>
+        std::vector<bool> _Walk() const;
+
+        std::unordered_map<std::wstring, uint32_t> _ids; // every uuid met -> its id
+        std::vector<const std::wstring*> _uuidOf; // id -> its uuid (the key in _ids: stable, the map never erases)
+        std::vector<Entry> _entries; // id -> its edges and first line
+        std::vector<std::pair<uint32_t, PreBoundaryLeaf>> _preBoundaryOf; // compaction roots, in the order first seen
+        uint32_t _leaf = kNoId; // the last leafUuid marker (file order => the authoritative current leaf)
+        uint32_t _tail = kNoId; // the last uuid-bearing line (the physical tip)
+        uint32_t _mainTail = kNoId; // the last NON-sidechain uuid-bearing line (the pre-boundary tail candidate)
+        bool _nodeAfterMarker{ false }; // a uuid line appeared AFTER the last leafUuid marker
+        size_t _nodeCount{ 0 }; // entries carried by a line
+        size_t _edgeCount{ 0 }; // edges stored (EstimatedBytes)
+        size_t _uuidChars{ 0 }; // characters held in the uuid keys (EstimatedBytes)
+    };
 
     // Classify EVERY line of a transcript's COMPLETE text into per-message facts, AND stamp each
     // message's `onActiveBranch` ("IsActiveLeaf") from the current leaf chain (ActiveBranchUuids). The

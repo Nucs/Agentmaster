@@ -392,6 +392,16 @@ namespace Agentmaster
     }
 
     // The question tools in effect, as one immutable snapshot.
+    // The list INSTALLED in this process, as its snapshot pointer: null while none was installed (the shipped default then
+    // applies). Every install is a new snapshot, so a holder of the pointer can tell the list changed since — the incremental
+    // summary analysis (ProcessInspect.h, IncrementalTranscriptAnalysis) keeps the one its "last user msg" verdicts were
+    // judged by and starts over from the first line when it differs, as the whole-file analysis did at the next write.
+    // Returns the installed snapshot or null. Never throws (an atomic load).
+    inline std::shared_ptr<const std::vector<std::wstring>> InstalledQuestionToolPatterns() noexcept
+    {
+        return detail::QuestionToolPatternsSlot().load();
+    }
+
     // Returns the installed list, or the shipped default (ParseQuestionToolPatterns(kDefaultQuestionTools)) when nothing
     // was installed in this process. Throws std::bad_alloc only (only in the never-installed case, which allocates the
     // default's copy).

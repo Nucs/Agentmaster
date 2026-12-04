@@ -778,65 +778,324 @@ namespace Agentmaster
 
     // ===== active-branch (revert-aware) reconstruction =======================================
 
+    // Agentmaster (UI_THREAD.md §20i, item 6 — the incremental summary analysis): ActiveBranchUuids' PASS 1 is
+    // BranchGraph::FeedLine and its post-pass work (the pre-boundary leaves, the stale-marker extension, the upward walk)
+    // is BranchGraph::ActiveUuids, so a growing transcript keeps its graph and feeds only its new lines. ActiveBranchUuids
+    // is a fresh graph fed every line of its text: one implementation, so the two cannot drift. The comments below are
+    // the original pass's, moved with its code.
+    //
+    // Pass 1: index every tree node's UPWARD edges, and track the LAST `leafUuid` marker (file
+    // order => the authoritative current leaf). EVERY uuid-bearing line is a node, INCLUDING
+    // attachment lines (skill_listing / file snippets injected mid-turn) — they are pass-through
+    // hops in the chain, so omitting them would break the walk at the first one. Also track the
+    // PHYSICAL TAIL (the last uuid-bearing line) and whether any node was written AFTER the last
+    // leafUuid marker — the stale-marker extension below needs both.
+    //
+    // Agentmaster (HOOKS.md "Compaction" — the walk CROSSES compactions). A /compact (manual or auto)
+    // is IN-PLACE — same file, same id — and its system/compact_boundary line is written with a NULL
+    // parentUuid (the post-compaction chain starts there), so a walk over parentUuid alone stopped at
+    // every boundary and orphaned the whole conversation before it (99.2% of the pre-compaction typed
+    // prompts measured off-branch over the 193 compacted transcripts on this machine). A node's upward
+    // edges are therefore:
+    //   * its parentUuid, from EVERY occurrence of the uuid — a legacy resume (Claude Code <= 2.1.147)
+    //     re-appended whole histories, and a partial compaction re-links preserved messages, so one
+    //     uuid can carry more than one parent; the union keeps each of them reachable;
+    //   * for a COMPACTION ROOT (a null parentUuid on a system/compact_boundary, or on any line that
+    //     declares a logicalParentUuid) — CROSSING edges into the conversation it summarized:
+    //       - every preserved message it names (compactMetadata.preservedMessages.uuids/allUuids,
+    //         preservedSegment.headUuid/tailUuid): a partial compaction keeps those verbatim, and an
+    //         auto-compaction writes the preserved TAIL after the summary, so that tail alone never
+    //         leads back;
+    //       - its logicalParentUuid (the last message before the compaction; sometimes never
+    //         written to disk);
+    //       - the PRE-BOUNDARY LEAF: the last node written before the boundary when one followed the
+    //         last leafUuid marker (the stale-marker rule below), else that marker's leaf — which is
+    //         what reaches the middle a "summarize from here" partial compaction folded away (its
+    //         logical parent + preserved list name only the EARLY messages it kept).
+    // A rewound-away branch is never an ancestor of any of these, so it stays excluded. Measured: the
+    // off-branch share fell to 11.0%, 225 of the remaining 233 prompts hang off a live node (genuine
+    // rewinds), and no prompt the parentUuid-only walk kept is ever dropped.
+
+    uint32_t BranchGraph::_Intern(const std::wstring& uuid)
+    {
+        const auto [it, inserted] = _ids.try_emplace(uuid, static_cast<uint32_t>(_entries.size()));
+        if (inserted)
+        {
+            try
+            {
+                _uuidOf.push_back(&it->first); // the key's address is stable: the map never erases, a rehash keeps elements
+                _entries.emplace_back();
+            }
+            catch (...)
+            {
+                // Rethrown, not swallowed (Rule #18 is about a swallowed one): first keep the three in step — an id always has
+                // its uuid and its entry — so the graph stays usable after the failure.
+                if (_uuidOf.size() > _entries.size())
+                {
+                    _uuidOf.pop_back();
+                }
+                _ids.erase(it);
+                throw;
+            }
+            _uuidChars += uuid.size();
+        }
+        return it->second;
+    }
+
+    void BranchGraph::_AddEdge(uint32_t node, const std::wstring& target)
+    {
+        if (target.empty() || target == *_uuidOf[node])
+        {
+            return; // no edge (a true root's null parent) / a self-reference (malformed)
+        }
+        const uint32_t to = _Intern(target);
+        auto& edges = _entries[node].up; // taken after _Intern, which may grow the entries
+        if (std::find(edges.begin(), edges.end(), to) == edges.end())
+        {
+            edges.push_back(to); // a verbatim re-append repeats the same edge: keep it once
+            ++_edgeCount;
+        }
+    }
+
+    void BranchGraph::FeedLine(const json::Value& obj, uint64_t lineOrdinal)
+    {
+        if (obj.type != json::Value::Type::Obj)
+        {
+            return; // the pass only ever read JSON objects
+        }
+        if (const std::wstring lu = obj.StrAt(L"leafUuid"); !lu.empty())
+        {
+            _leaf = _Intern(lu); // a `last-prompt` (or bare leafUuid) line advances the current leaf
+            _nodeAfterMarker = false; // this marker supersedes; nothing seen after it yet
+        }
+        if (const std::wstring u = obj.StrAt(L"uuid"); !u.empty())
+        {
+            // Register the node even when it has no upward edge (a true root); its first line is remembered at the first
+            // sighting only (a re-written copy keeps the authentic position). The uuid may have been met before as an edge's
+            // target or a marker's leaf: it becomes a NODE only now.
+            const uint32_t id = _Intern(u);
+            const bool firstSighting = !_entries[id].isNode;
+            if (firstSighting)
+            {
+                _entries[id].isNode = true;
+                _entries[id].firstLine = lineOrdinal;
+                ++_nodeCount;
+            }
+            // parentUuid "" (StrAt returns "" for a JSON null/absent) == a chain ROOT.
+            const std::wstring p = obj.StrAt(L"parentUuid");
+            _AddEdge(id, p);
+            if (p.empty())
+            {
+                const std::wstring lp = obj.StrAt(L"logicalParentUuid");
+                if (!lp.empty() || obj.StrAt(L"subtype") == L"compact_boundary")
+                {
+                    // A COMPACTION ROOT: cross into the conversation it summarized (see the header).
+                    _AddEdge(id, lp);
+                    if (const auto* md = obj.Find(L"compactMetadata"); md && md->type == json::Value::Type::Obj)
+                    {
+                        if (const auto* pm = md->Find(L"preservedMessages"); pm && pm->type == json::Value::Type::Obj)
+                        {
+                            for (const wchar_t* key : { L"uuids", L"allUuids" })
+                            {
+                                if (const auto* list = pm->Find(key); list && list->type == json::Value::Type::Arr)
+                                {
+                                    for (const auto& item : list->arr)
+                                    {
+                                        if (item.type == json::Value::Type::Str)
+                                        {
+                                            _AddEdge(id, item.str);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (const auto* ps = md->Find(L"preservedSegment"); ps && ps->type == json::Value::Type::Obj)
+                        {
+                            _AddEdge(id, ps->StrAt(L"headUuid"));
+                            _AddEdge(id, ps->StrAt(L"tailUuid"));
+                        }
+                    }
+                    if (firstSighting)
+                    {
+                        _preBoundaryOf.emplace_back(id, PreBoundaryLeaf{ _leaf, _mainTail, _nodeAfterMarker });
+                    }
+                }
+            }
+            _tail = id;
+            if (!obj.BoolAt(L"isSidechain"))
+            {
+                _mainTail = id;
+            }
+            _nodeAfterMarker = true; // a real node was written after the last marker
+        }
+    }
+
+    std::vector<bool> BranchGraph::_Walk() const
+    {
+        // Resolve each compaction root's PRE-BOUNDARY LEAF now that every node is known: the tail written
+        // after the last marker continues that marker's branch (a rewind writes its own newer marker —
+        // the invariant the stale-marker extension below rests on), else the marker names the leaf; a
+        // candidate that is not a node of this file (a copy whose history lives in another file) adds no
+        // edge. Always added, never only as a fallback: it is the one edge that reaches the middle of a
+        // "summarize from here" compaction, and on an ordinary one it lands on the same chain as the
+        // logical parent (a no-op for the result).
+        // Agentmaster (item 6): resolved into a LOCAL map at every call, never stored into the nodes — which candidate is a
+        // KNOWN node depends on every line fed so far, so a later line may change the edge (the whole-text pass resolved it
+        // once, after its last line; resolving at every call gives exactly that answer for the lines fed). A walk reads a
+        // node's own edges, then its resolved pre-boundary edge: reachability is all either walk computes, so an edge
+        // already among the node's own (the pass's addEdge kept it once) changes nothing.
+        std::unordered_map<uint32_t, uint32_t> preEdge;
+        for (const auto& [root, pre] : _preBoundaryOf)
+        {
+            const bool tailKnown = pre.tailBefore != kNoId && _entries[pre.tailBefore].isNode;
+            const bool markerKnown = pre.markerLeaf != kNoId && _entries[pre.markerLeaf].isNode;
+            uint32_t target = kNoId;
+            if (pre.nodeAfterMarker && tailKnown)
+            {
+                target = pre.tailBefore;
+            }
+            else if (markerKnown)
+            {
+                target = pre.markerLeaf;
+            }
+            else if (tailKnown)
+            {
+                target = pre.tailBefore;
+            }
+            if (target != kNoId && target != root) // _AddEdge's rule: no self-reference
+            {
+                preEdge.emplace(root, target);
+            }
+        }
+        const auto pushUp = [this, &preEdge](uint32_t node, std::vector<uint32_t>& pending) {
+            const auto& up = _entries[node].up;
+            pending.insert(pending.end(), up.begin(), up.end());
+            if (const auto pe = preEdge.find(node); pe != preEdge.end())
+            {
+                pending.push_back(pe->second);
+            }
+        };
+
+        std::vector<bool> marks;
+        // No leaf marker, OR the leaf names a node that isn't present (a truncated read, or a
+        // stratum that never wrote markers) => return EMPTY so the caller keeps every line. NEVER
+        // return a partial set built from an unknown leaf — that would wrongly orphan the whole file.
+        if (_leaf == kNoId || !_entries[_leaf].isNode)
+        {
+            return marks;
+        }
+        // STALE-MARKER EXTENSION: the `leafUuid` marker records the tip as of the LAST `last-prompt`
+        // event, but ONE turn keeps producing assistant/tool lines after that — a mid-turn attachment
+        // / context-refresh writes the marker, then the SAME turn streams more (assistant text, a
+        // tool_use, its tool_result, more text). So the marker routinely UNDERSHOOTS the real live
+        // tip, and walking from it would orphan the true final assistant message. Extend the anchor
+        // to the PHYSICAL TAIL when (a) a node was written after the last marker AND (b) that tail
+        // descends from the marked leaf (the turn continued THIS branch — a rewind would have written
+        // its OWN newer marker, so post-marker content is never a fork). A rewind-then-STOP is the
+        // mirror case and stays correct: its marker is written AFTER the now-abandoned tail (no node
+        // follows it => nodeAfterMarker=false), so the anchor stays on the marker's live branch and
+        // the abandoned tail is excluded. [the 80bdb9f0 report: a purely linear conversation whose
+        // last `last-prompt` sat 6 lines before the real final assistant message, so every
+        // Transcript / Summary / Followup reader dropped the true closing answer.]
+        uint32_t anchor = _leaf;
+        if (_nodeAfterMarker && _tail != kNoId && _tail != _leaf)
+        {
+            // Agentmaster (HOOKS.md "Compaction"): this search follows EVERY upward edge, compaction
+            // crossings included. A marker written before an auto-compaction while the same turn keeps
+            // streaming after it is the common shape; stopping at the boundary missed the leaf, so the
+            // anchor stayed pre-compaction and the whole live post-compaction tail read as off-branch.
+            std::vector<bool> up(_entries.size(), false); // visited marks: the cycle guard of the upward search
+            std::vector<uint32_t> pending{ _tail };
+            while (!pending.empty())
+            {
+                const uint32_t c = pending.back();
+                pending.pop_back();
+                if (up[c])
+                {
+                    continue;
+                }
+                up[c] = true;
+                if (c == _leaf)
+                {
+                    anchor = _tail; // the tail is a descendant of the marked leaf => it IS the live tip
+                    break;
+                }
+                pushUp(c, pending);
+            }
+            // Not found anywhere above the tail => a root off the marked branch: keep the marker (safety).
+        }
+        // Pass 2: every node reachable UPWARD from the anchor — parent edges, compaction crossings. The
+        // mark test is the cycle guard (a malformed loop — e.g. a logical parent pointing at the
+        // boundary's own descendant, which a copied continuation file really writes — stops instead of
+        // spinning); an edge to a uuid that is not a node of this file is marked too (as the
+        // single-parent walk always kept it in the set) and simply has nothing above it.
+        marks.assign(_entries.size(), false);
+        std::vector<uint32_t> pending{ anchor };
+        while (!pending.empty())
+        {
+            const uint32_t c = pending.back();
+            pending.pop_back();
+            if (marks[c])
+            {
+                continue;
+            }
+            marks[c] = true;
+            pushUp(c, pending);
+        }
+        return marks;
+    }
+
+    std::unordered_set<std::wstring> BranchGraph::ActiveUuids() const
+    {
+        const std::vector<bool> marks = _Walk();
+        std::unordered_set<std::wstring> active;
+        for (size_t id = 0; id < marks.size(); ++id)
+        {
+            if (marks[id])
+            {
+                active.insert(*_uuidOf[id]);
+            }
+        }
+        return active;
+    }
+
+    std::vector<bool> BranchGraph::ActiveMarks() const
+    {
+        return _Walk();
+    }
+
+    uint32_t BranchGraph::IdOf(const std::wstring& uuid) const noexcept
+    {
+        const auto it = _ids.find(uuid);
+        return it == _ids.end() ? kNoId : it->second;
+    }
+
+    uint64_t BranchGraph::FirstLineOf(const std::wstring& uuid) const noexcept
+    {
+        return FirstLineOfId(IdOf(uuid));
+    }
+
+    uint64_t BranchGraph::FirstLineOfId(uint32_t id) const noexcept
+    {
+        return id < _entries.size() ? _entries[id].firstLine : UINT64_MAX; // UINT64_MAX for kNoId and a non-node alike
+    }
+
+    size_t BranchGraph::EstimatedBytes() const noexcept
+    {
+        // Per uuid: its key (a std::wstring and its characters), a hash-table node and bucket, its Entry and its pointer; per
+        // edge: one id. Approximate by design (the analysis cache budgets with it), and O(1): the counts are kept as fed.
+        return _ids.size() * (sizeof(std::wstring) + sizeof(uint32_t) + 48 + sizeof(Entry) + sizeof(const std::wstring*)) +
+               _uuidChars * sizeof(wchar_t) + _edgeCount * sizeof(uint32_t) +
+               _preBoundaryOf.capacity() * sizeof(std::pair<uint32_t, PreBoundaryLeaf>);
+    }
+
     std::unordered_set<std::wstring> ActiveBranchUuids(std::wstring_view transcriptText)
     {
-        // Pass 1: index every tree node's UPWARD edges, and track the LAST `leafUuid` marker (file
-        // order => the authoritative current leaf). EVERY uuid-bearing line is a node, INCLUDING
-        // attachment lines (skill_listing / file snippets injected mid-turn) — they are pass-through
-        // hops in the chain, so omitting them would break the walk at the first one. Also track the
-        // PHYSICAL TAIL (the last uuid-bearing line) and whether any node was written AFTER the last
-        // leafUuid marker — the stale-marker extension below needs both.
-        //
-        // Agentmaster (HOOKS.md "Compaction" — the walk CROSSES compactions). A /compact (manual or auto)
-        // is IN-PLACE — same file, same id — and its system/compact_boundary line is written with a NULL
-        // parentUuid (the post-compaction chain starts there), so a walk over parentUuid alone stopped at
-        // every boundary and orphaned the whole conversation before it (99.2% of the pre-compaction typed
-        // prompts measured off-branch over the 193 compacted transcripts on this machine). A node's upward
-        // edges are therefore:
-        //   * its parentUuid, from EVERY occurrence of the uuid — a legacy resume (Claude Code <= 2.1.147)
-        //     re-appended whole histories, and a partial compaction re-links preserved messages, so one
-        //     uuid can carry more than one parent; the union keeps each of them reachable;
-        //   * for a COMPACTION ROOT (a null parentUuid on a system/compact_boundary, or on any line that
-        //     declares a logicalParentUuid) — CROSSING edges into the conversation it summarized:
-        //       - every preserved message it names (compactMetadata.preservedMessages.uuids/allUuids,
-        //         preservedSegment.headUuid/tailUuid): a partial compaction keeps those verbatim, and an
-        //         auto-compaction writes the preserved TAIL after the summary, so that tail alone never
-        //         leads back;
-        //       - its logicalParentUuid (the last message before the compaction; sometimes never
-        //         written to disk);
-        //       - the PRE-BOUNDARY LEAF: the last node written before the boundary when one followed the
-        //         last leafUuid marker (the stale-marker rule below), else that marker's leaf — which is
-        //         what reaches the middle a "summarize from here" partial compaction folded away (its
-        //         logical parent + preserved list name only the EARLY messages it kept).
-        // A rewound-away branch is never an ancestor of any of these, so it stays excluded. Measured: the
-        // off-branch share fell to 11.0%, 225 of the remaining 233 prompts hang off a live node (genuine
-        // rewinds), and no prompt the parentUuid-only walk kept is ever dropped.
-        std::unordered_map<std::wstring, std::vector<std::wstring>> upEdges;
-        const auto addEdge = [&upEdges](const std::wstring& node, const std::wstring& target) {
-            if (target.empty() || target == node)
-            {
-                return; // no edge (a true root's null parent) / a self-reference (malformed)
-            }
-            auto& edges = upEdges[node];
-            if (std::find(edges.begin(), edges.end(), target) == edges.end())
-            {
-                edges.push_back(target); // a verbatim re-append repeats the same edge: keep it once
-            }
-        };
-        // A compaction root's pre-boundary leaf candidates, captured at the root's FIRST occurrence (its
-        // authentic position — a legacy re-append repeats the boundary elsewhere) and resolved once every
-        // node is known.
-        struct PreBoundaryLeaf
-        {
-            std::wstring markerLeaf; // the leafUuid in force when the boundary was written
-            std::wstring tailBefore; // the last NON-sidechain node before it (an inlined subagent chain is not the conversation)
-            bool nodeAfterMarker{ false }; // a node followed that marker => the tail continues the marker's branch
-        };
-        std::unordered_map<std::wstring, PreBoundaryLeaf> preBoundaryOf;
-        std::wstring leaf;
-        std::wstring tailUuid; // the last uuid-bearing line in the file (the physical tip)
-        std::wstring mainTailUuid; // the last NON-sidechain uuid-bearing line (the pre-boundary tail candidate)
-        bool nodeAfterMarker = false; // a uuid line appeared AFTER the last leafUuid marker
+        // A fresh graph fed every line of the text (the old pass 1, moved into BranchGraph::FeedLine), then its walk
+        // (BranchGraph::ActiveUuids). Every non-empty line counts toward the ordinal, parsed or not — the ordinal only
+        // matters to a graph that is kept (the incremental analysis), never to this answer.
+        BranchGraph graph;
+        uint64_t ordinal = 0;
         size_t start = 0;
         for (size_t i = 0; i <= transcriptText.size(); ++i)
         {
@@ -854,167 +1113,15 @@ namespace Agentmaster
             {
                 continue;
             }
+            const uint64_t lineOrdinal = ordinal++;
             const auto parsed = json::Parse(line);
             if (!parsed || parsed->type != json::Value::Type::Obj)
             {
                 continue;
             }
-            const auto& obj = *parsed;
-            if (const std::wstring lu = obj.StrAt(L"leafUuid"); !lu.empty())
-            {
-                leaf = lu; // a `last-prompt` (or bare leafUuid) line advances the current leaf
-                nodeAfterMarker = false; // this marker supersedes; nothing seen after it yet
-            }
-            if (const std::wstring u = obj.StrAt(L"uuid"); !u.empty())
-            {
-                const bool firstSighting = (upEdges.find(u) == upEdges.end());
-                upEdges.try_emplace(u); // register the node even when it has no upward edge (a true root)
-                // parentUuid "" (StrAt returns "" for a JSON null/absent) == a chain ROOT.
-                const std::wstring p = obj.StrAt(L"parentUuid");
-                addEdge(u, p);
-                if (p.empty())
-                {
-                    const std::wstring lp = obj.StrAt(L"logicalParentUuid");
-                    if (!lp.empty() || obj.StrAt(L"subtype") == L"compact_boundary")
-                    {
-                        // A COMPACTION ROOT: cross into the conversation it summarized (see the header).
-                        addEdge(u, lp);
-                        if (const auto* md = obj.Find(L"compactMetadata"); md && md->type == json::Value::Type::Obj)
-                        {
-                            if (const auto* pm = md->Find(L"preservedMessages"); pm && pm->type == json::Value::Type::Obj)
-                            {
-                                for (const wchar_t* key : { L"uuids", L"allUuids" })
-                                {
-                                    if (const auto* list = pm->Find(key); list && list->type == json::Value::Type::Arr)
-                                    {
-                                        for (const auto& item : list->arr)
-                                        {
-                                            if (item.type == json::Value::Type::Str)
-                                            {
-                                                addEdge(u, item.str);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (const auto* ps = md->Find(L"preservedSegment"); ps && ps->type == json::Value::Type::Obj)
-                            {
-                                addEdge(u, ps->StrAt(L"headUuid"));
-                                addEdge(u, ps->StrAt(L"tailUuid"));
-                            }
-                        }
-                        if (firstSighting)
-                        {
-                            preBoundaryOf.emplace(u, PreBoundaryLeaf{ leaf, mainTailUuid, nodeAfterMarker });
-                        }
-                    }
-                }
-                tailUuid = u;
-                if (!obj.BoolAt(L"isSidechain"))
-                {
-                    mainTailUuid = u;
-                }
-                nodeAfterMarker = true; // a real node was written after the last marker
-            }
+            graph.FeedLine(*parsed, lineOrdinal);
         }
-
-        // Resolve each compaction root's PRE-BOUNDARY LEAF now that every node is known: the tail written
-        // after the last marker continues that marker's branch (a rewind writes its own newer marker —
-        // the invariant the stale-marker extension below rests on), else the marker names the leaf; a
-        // candidate that is not a node of this file (a copy whose history lives in another file) adds no
-        // edge. Always added, never only as a fallback: it is the one edge that reaches the middle of a
-        // "summarize from here" compaction, and on an ordinary one it lands on the same chain as the
-        // logical parent (a no-op for the result).
-        for (const auto& [root, pre] : preBoundaryOf)
-        {
-            const bool tailKnown = !pre.tailBefore.empty() && upEdges.find(pre.tailBefore) != upEdges.end();
-            const bool markerKnown = !pre.markerLeaf.empty() && upEdges.find(pre.markerLeaf) != upEdges.end();
-            if (pre.nodeAfterMarker && tailKnown)
-            {
-                addEdge(root, pre.tailBefore);
-            }
-            else if (markerKnown)
-            {
-                addEdge(root, pre.markerLeaf);
-            }
-            else if (tailKnown)
-            {
-                addEdge(root, pre.tailBefore);
-            }
-        }
-
-        std::unordered_set<std::wstring> active;
-        // No leaf marker, OR the leaf names a node that isn't present (a truncated read, or a
-        // stratum that never wrote markers) => return EMPTY so the caller keeps every line. NEVER
-        // return a partial set built from an unknown leaf — that would wrongly orphan the whole file.
-        if (leaf.empty() || upEdges.find(leaf) == upEdges.end())
-        {
-            return active;
-        }
-        // STALE-MARKER EXTENSION: the `leafUuid` marker records the tip as of the LAST `last-prompt`
-        // event, but ONE turn keeps producing assistant/tool lines after that — a mid-turn attachment
-        // / context-refresh writes the marker, then the SAME turn streams more (assistant text, a
-        // tool_use, its tool_result, more text). So the marker routinely UNDERSHOOTS the real live
-        // tip, and walking from it would orphan the true final assistant message. Extend the anchor
-        // to the PHYSICAL TAIL when (a) a node was written after the last marker AND (b) that tail
-        // descends from the marked leaf (the turn continued THIS branch — a rewind would have written
-        // its OWN newer marker, so post-marker content is never a fork). A rewind-then-STOP is the
-        // mirror case and stays correct: its marker is written AFTER the now-abandoned tail (no node
-        // follows it => nodeAfterMarker=false), so the anchor stays on the marker's live branch and
-        // the abandoned tail is excluded. [the 80bdb9f0 report: a purely linear conversation whose
-        // last `last-prompt` sat 6 lines before the real final assistant message, so every
-        // Transcript / Summary / Followup reader dropped the true closing answer.]
-        std::wstring anchor = leaf;
-        if (nodeAfterMarker && !tailUuid.empty() && tailUuid != leaf)
-        {
-            // Agentmaster (HOOKS.md "Compaction"): this search follows EVERY upward edge, compaction
-            // crossings included. A marker written before an auto-compaction while the same turn keeps
-            // streaming after it is the common shape; stopping at the boundary missed the leaf, so the
-            // anchor stayed pre-compaction and the whole live post-compaction tail read as off-branch.
-            std::unordered_set<std::wstring> up; // visited set: the cycle guard of the upward search
-            std::vector<std::wstring> pending{ tailUuid };
-            while (!pending.empty())
-            {
-                std::wstring c = std::move(pending.back());
-                pending.pop_back();
-                if (c.empty() || !up.insert(c).second)
-                {
-                    continue;
-                }
-                if (c == leaf)
-                {
-                    anchor = tailUuid; // the tail is a descendant of the marked leaf => it IS the live tip
-                    break;
-                }
-                const auto it = upEdges.find(c);
-                if (it != upEdges.end())
-                {
-                    pending.insert(pending.end(), it->second.begin(), it->second.end());
-                }
-            }
-            // Not found anywhere above the tail => a root off the marked branch: keep the marker (safety).
-        }
-        // Pass 2: every node reachable UPWARD from the anchor — parent edges, compaction crossings. The
-        // `active.insert().second` test is the cycle guard (a malformed loop — e.g. a logical parent
-        // pointing at the boundary's own descendant, which a copied continuation file really writes —
-        // stops instead of spinning); an edge to a uuid that is not a node of this file is kept in the
-        // set (as the single-parent walk always did) and simply has nothing above it.
-        std::vector<std::wstring> pending{ anchor };
-        while (!pending.empty())
-        {
-            std::wstring cur = std::move(pending.back());
-            pending.pop_back();
-            if (cur.empty() || !active.insert(cur).second)
-            {
-                continue;
-            }
-            const auto it = upEdges.find(cur);
-            if (it != upEdges.end())
-            {
-                pending.insert(pending.end(), it->second.begin(), it->second.end());
-            }
-        }
-        return active;
+        return graph.ActiveUuids();
     }
 
     std::vector<TranscriptLineFacts> ClassifyTranscriptLines(std::wstring_view transcriptText, size_t maxUserTextChars, size_t maxAgentTextChars, bool markActiveBranch)
