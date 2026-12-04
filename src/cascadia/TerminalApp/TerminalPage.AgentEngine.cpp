@@ -3036,6 +3036,10 @@ namespace winrt::TerminalApp::implementation
                     // page; the content only hears other windows' broadcasts) — without this line, the next
                     // sort click in this window would silently turn the toggle back.
                     s.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab;
+                    // ...and the funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember"): written only by a
+                    // section header's own RMW (_SidePanelToggleFilterSection), never this form — and, like the ⌖ toggle, never
+                    // learned by the Manager content's copy that the board-sort cycle carries here.
+                    s.sidePanelFilterSections = disk.sidePanelFilterSections;
                     // ...and the auto-hiding tab row (TAB_STRIP.md "Auto-hiding the tab row"): its two writers, the strip's ▾
                     // menu item and the cog's switch, are both INSTANT-APPLY RMWs (_SetTabRowAutoHide), never this form — a
                     // stale form copy (or the board-sort cycle's content copy, which never learns of this window's own flip)

@@ -1243,9 +1243,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Border _sidePanelFilterCard{ nullptr }; // the panel's card: the outside-press boundary, the key handlers' owner, the placement's measured size
         winrt::Windows::UI::Xaml::Controls::StackPanel _sidePanelFilterRowsHost{ nullptr }; // the card's rows (cleared and refilled at every open)
         std::vector<AgentSidePanelFilterRowView> _sidePanelFilterRows; // what each row stands for + its check and count texts (rewritten in place after each pick)
-        // Which sections of the panel are expanded (SidePanelFacetBit of State / Tag / Active): remembered for the window's
-        // life, so the panel reopens as the user left it. All folded at first (the panel opens short).
-        uint32_t _sidePanelFilterExpanded{ 0 };
+        // Which sections of the panel are expanded (By State / By Tag / Active within) is NOT this window's: it is the ONE app-wide
+        // AppSettings::sidePanelFilterSections (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04), read
+        // from _appSettings at every fill and written only by _SidePanelToggleFilterSection. Active within is open by default.
         // Where the panel's corner sits, in Root() coordinates (the funnel's press point, else under the funnel) — and where the
         // folder card opens after "By Folder…" (the panel closes, the card takes its place).
         winrt::Windows::Foundation::Point _sidePanelFilterAnchor{ 0.0f, 0.0f };
@@ -5204,11 +5204,25 @@ namespace winrt::TerminalApp::implementation
         // rule). Logs [nav] sidepanel filter panel close (<reason>). A no-op when closed. Never throws.
         //   reason - why it closed ("outside press", "esc", "funnel again", "by folder", "tab switch", ...).
         void _SidePanelCloseFilterPanel(std::wstring_view reason);
+        // Fold or expand one SECTION of the panel — a click (or Enter) on its header (SIDE_PANEL.md §2l "The sections remember";
+        // the user's request of 2026-12-04: "remember their collapsed/expanded state across all windows so if i open active it
+        // stays open for all windows"). The new mask is computed from the one this window's panel SHOWS (the click means "flip
+        // what I see"), saved as a freshest-disk read-modify-write of AppSettings::sidePanelFilterSections alone (another
+        // window may have saved other settings since this one loaded, and writing this window's whole copy back would regress
+        // them), adopted here, and BROADCAST — the struct just read from disk, never this window's copy — so every other window's
+        // panel opens the same way at its next open (a panel already open elsewhere keeps its rows until it reopens). Logs
+        // [nav] sidepanel filter section <token> -> open|folded. Does NOT refill the panel: the caller does, so it can keep the
+        // keyboard on the header.
+        //   facet  - the section's facet (State, Tag or Active); any other facet changes nothing (SidePanelToggleFilterSection).
+        //   throws - nothing that escapes: the save logs its own failures at the WriteAllUtf8 chokepoint, and the broadcast is
+        //            contained and logged (a window mid-teardown can refuse its dispatcher hop), the change applied here either way.
+        void _SidePanelToggleFilterSection(::Agentmaster::SidePanelFacet facet) noexcept;
         // True while the panel's Popup is open. Never throws.
         bool _SidePanelFilterPanelOpen() const noexcept;
         // (Re)build the panel's rows from the live fleet and this window's filters: By Folder… · By State ▸ (six states) ·
         // By Tag ▸ (every tag of the counted sessions, plus Untagged) · Active within ▸ (Any time and four windows) · the four
-        // flags · Clear all filters. Sections show their rows while expanded (_sidePanelFilterExpanded). Counts come from
+        // flags · Clear all filters. Sections show their rows while expanded (the app-wide AppSettings::sidePanelFilterSections,
+        // read here at every fill; Active within open by default). Counts come from
         // _SidePanelFilterCensus. Throws what building XAML throws (the open contains it).
         void _SidePanelFillFilterPanel();
         // After a pick: rewrite every row's check and count IN PLACE (the census again), never rebuild the rows — the row

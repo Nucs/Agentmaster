@@ -2768,6 +2768,13 @@ namespace Agentmaster
         UserOwned, // matches nothing we ever shipped: hand-edited or foreign — NEVER touched
     };
 
+    // Agentmaster (SIDE_PANEL.md §2l "The sections remember"): the default of AppSettings::sidePanelFilterSections — Active within
+    // open, By State and By Tag folded (the user's request of 2026-12-04, "make Active within expanded by default"). The value is
+    // SidePanelFilters.h's SidePanelFacetBit(SidePanelFacet::Active), spelled as a number here because this header cannot
+    // include that one (it includes this); SidePanelFilters.h static_asserts the two are equal, so a renumbered facet enum fails
+    // the build instead of opening another section. Only the in-memory mask uses the number: settings.json stores tokens.
+    inline constexpr uint32_t kDefaultSidePanelFilterSections = 1u << 7;
+
     struct AppSettings
     {
         // --- Claude sessions (spawn recipe; see ClaudeSpawn) ---
@@ -3460,6 +3467,19 @@ namespace Agentmaster
         // fallback is ON as well — the two must agree, or a pre-toggle file and a missing file would
         // behave differently); a stored false is the user's explicit OFF and always wins.
         bool sidePanelScrollToSelectedTab{ true };
+        // Agentmaster (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04, "make the expandable items in
+        // the sidemenu's filter remember their collapsed/expanded state across all windows so if i open active it stays open for
+        // all windows", and "make Active within expanded by default"): which SECTIONS of the funnel's filter panel are expanded —
+        // By State, By Tag, Active within. ONE state for every window and every start: a mask of SidePanelFilters.h's facet bits
+        // (SidePanelFacetBit of State / Tag / Active; every other bit is dropped on the way in and never stored). Written only by
+        // a section header's click (TerminalPage::_SidePanelToggleFilterSection), a freshest-disk read-modify-write of this ONE
+        // field, then BROADCAST, so every window's panel opens as the user last left one; read at every open of a panel. Written
+        // OUTSIDE the cog form, so BOTH cog-Save preserve blocks restore it from disk. Stored as the sections' TOKENS ("state tag
+        // active", SidePanelFilterSectionTokens), never the number, so a renumbered facet keeps a saved choice; an unknown token
+        // is skipped. ⚠ The default (Active within open) reaches only a settings.json that LACKS the key — AppSettingsFromJson's
+        // absent-key fallback is the same kDefaultSidePanelFilterSections; a stored "" is the user's "every section folded" and
+        // always wins.
+        uint32_t sidePanelFilterSections{ kDefaultSidePanelFilterSections };
         // Agentmaster (SIDE_PANEL.md §2q; the user's picks of 2026-11-20, "Switchable in settings"): which LEATHER the
         // collapsed side panel's card wears — Cognac & Cream (the DEFAULT) or Charcoal Pebble & Silver
         // (SidePanelLeatherCard.h has both designs' numbers). A FORM setting (the cog's Tabs & Overlay -> SIDE PANEL box,

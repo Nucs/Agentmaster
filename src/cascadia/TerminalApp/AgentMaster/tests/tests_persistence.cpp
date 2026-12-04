@@ -25,6 +25,7 @@
 #include "../LaunchPresets.h" // PERSISTENCE.md §17: launch-presets.json's consumed migration key (TestStateCompat)
 #include "../SidePanelHistory.h" // SIDE_PANEL.md §2r: the "Sess" scope bits whose tokens the settings and the window record store (TestWindowRecord, TestAppSettings)
 #include "../SidePanelCardReach.h" // SIDE_PANEL.md §2t: the collapsed card's day count, stored per window record (TestWindowRecord)
+#include "../SidePanelFilters.h" // SIDE_PANEL.md §2l "The sections remember": the funnel panel's section bits, stored as tokens in settings.json (TestAppSettings)
 #include "../StateBackups.h" // PERSISTENCE.md §17: the snapshots, the shadow paths, the version-change check (TestStateCompat)
 #include "../StateCompat.h" // PERSISTENCE.md §17: the residue, the lookups, the writer stamp, the older-writer repair (TestStateCompat)
 #include "../WindowName.h" // AGENT_MANAGER.md "The window name": the header's name rules (TestWindowRecord)
@@ -1149,6 +1150,38 @@ void TestAppSettings()
         CHECK(on.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab PRESENT true -> ON");
     }
 
+    // Agentmaster (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04): the funnel panel's expanded
+    // sections are ONE app-wide memory. The default (Active within open) must hold on BOTH load paths - the struct default (a
+    // missing file) and the absent-key fallback (a settings.json from before the setting) - while a PRESENT "" is the user's
+    // "every section folded" and must win; the stored form is the tokens, never the mask's number.
+    {
+        const uint32_t active = SidePanelFacetBit(SidePanelFacet::Active);
+        const uint32_t state = SidePanelFacetBit(SidePanelFacet::State);
+        const uint32_t tag = SidePanelFacetBit(SidePanelFacet::Tag);
+        CHECK(AppSettings{}.sidePanelFilterSections == active, "settings sidePanelFilterSections struct default: Active within open, By State and By Tag folded");
+        const auto preSetting = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"model\":\"opus\"}}");
+        CHECK(preSetting.model == L"opus" && preSetting.sidePanelFilterSections == active,
+              "settings sidePanelFilterSections ABSENT key (a settings.json from before the setting) -> Active within open (the default)");
+        const auto folded = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelFilterSections\":\"\"}}");
+        CHECK(folded.sidePanelFilterSections == 0u, "settings sidePanelFilterSections PRESENT \"\" == every section folded -> kept (not the default)");
+        const auto odd = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelFilterSections\":\"Tag, telepathy;STATE\"}}");
+        CHECK(odd.sidePanelFilterSections == (state | tag), "settings sidePanelFilterSections tokens read without case and with any separator; an unknown token is skipped");
+        const auto damaged = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelFilterSections\":7}}");
+        CHECK(damaged.sidePanelFilterSections == active, "settings sidePanelFilterSections that is no string reads as absent -> the default (never 'everything folded')");
+        AppSettings in;
+        in.sidePanelFilterSections = state | active; // two non-adjacent sections, so a dropped or shifted bit fails
+        const std::wstring text = SerializeAppSettings(in);
+        CHECK(text.find(L"\"sidePanelFilterSections\":\"state active\"") != std::wstring::npos, "settings sidePanelFilterSections is stored as its tokens, in the panel's order");
+        CHECK(DeserializeAppSettings(text).sidePanelFilterSections == (state | active), "settings sidePanelFilterSections round-trips through its tokens");
+        AppSettings none;
+        none.sidePanelFilterSections = 0;
+        const auto noneBack = DeserializeAppSettings(SerializeAppSettings(none));
+        CHECK(noneBack.sidePanelFilterSections == 0u, "settings sidePanelFilterSections 0 (every section folded) round-trips as 0, not as the default");
+        AppSettings stray;
+        stray.sidePanelFilterSections = SidePanelFacetBit(SidePanelFacet::Draft) | tag; // a bit that is no section is never stored
+        CHECK(DeserializeAppSettings(SerializeAppSettings(stray)).sidePanelFilterSections == tag, "settings sidePanelFilterSections stores section bits only");
+    }
+
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the setting is OFF on both load paths - the struct default (a
     // missing file, the empty block below) AND the absent-key fallback (a VALID settings.json from before the setting
     // existed). If they disagreed, an upgrade would hide every existing user's tab row. A PRESENT true is the user's ON.
@@ -1233,6 +1266,7 @@ void TestAppSettings()
         CHECK(out.sidePanelHistory == false, "settings sidePanelHistory default false (the open cards alone) on empty");
         CHECK(out.sidePanelHistoryScopes == 0u, "settings sidePanelHistoryScopes default 0 (names, folders, branches, ids only) on empty");
         CHECK(out.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab default true (scroll-to-tab ON) on empty");
+        CHECK(out.sidePanelFilterSections == SidePanelFacetBit(SidePanelFacet::Active), "settings sidePanelFilterSections default Active within open on empty");
         const auto out2 = DeserializeAppSettings(L"not json");
         CHECK(out2.skipPermissions == true && out2.confirmBeforeKill == true, "settings defaults on garbage");
         CHECK(out2.uiStallAutoRestart == true, "settings uiStallAutoRestart defaults ON on garbage (the restart tier is a default-armed backstop)");

@@ -4731,6 +4731,40 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // The funnel panel's section header click (SIDE_PANEL.md §2l "The sections remember"): TerminalPage.h has the contract. The
+    // ⌖ toggle's recipe above — a freshest-disk RMW of the ONE field, adopted here, then broadcast from the struct just read
+    // from disk — so a section opened in one window opens in every window, and survives a restart.
+    void TerminalPage::_SidePanelToggleFilterSection(::Agentmaster::SidePanelFacet facet) noexcept
+    {
+        // Flipped from the mask THIS window's panel shows: the click means "fold / expand what I see", even when another
+        // window changed the memory since this panel was filled (the broadcast reached this window's _appSettings, and the
+        // panel re-reads it at its next fill).
+        const uint32_t next = ::Agentmaster::SidePanelToggleFilterSection(_appSettings.sidePanelFilterSections, facet);
+        if (next == (_appSettings.sidePanelFilterSections & ::Agentmaster::kSidePanelFilterSectionBits))
+        {
+            return; // no section (a facet that is not State / Tag / Active): nothing to fold, save or tell
+        }
+        _appSettings.sidePanelFilterSections = next; // first, so this window's refill shows the click even when the save fails
+        try
+        {
+            auto s = ::Agentmaster::LoadAppSettings();
+            s.sidePanelFilterSections = next;
+            ::Agentmaster::SaveAppSettings(s); // a failed write is logged at the WriteAllUtf8 chokepoint
+            const bool open = (next & ::Agentmaster::SidePanelFacetBit(facet)) != 0;
+            ::Agentmaster::LogNav(L"sidepanel filter section " + ::Agentmaster::SidePanelFilterSectionTokens(::Agentmaster::SidePanelFacetBit(facet)) +
+                                  (open ? L" -> open" : L" -> folded"));
+            // Every OTHER window (the source is excluded) adopts the struct through _ApplyBroadcastSettings; its panel opens
+            // the same way at its next open.
+            ::Agentmaster::BroadcastSettingsChanged(s, _windowId);
+        }
+        catch (...)
+        {
+            // The click is applied here either way; the memory only misses the disk (or the other windows) until the next
+            // click saves it. Contained so a click can never escape into the XAML event dispatch (Rule #18: logged).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleFilterSection");
+        }
+    }
+
     // Fill the header's ⋯ menu (SIDE_PANEL.md §2i) from the live state. The Opening handler empties the menu and calls this
     // at EVERY open, so no check or label can be stale: another window may have moved the order, ⌖ or the dock since the
     // last open. The items, in the user's order (2026-11-03; the dock moved below the separator, before the collapse, on
@@ -12015,7 +12049,7 @@ namespace winrt::TerminalApp::implementation
             addRow(std::move(view), dot(StateColor(::Agentmaster::SessionState::Running)), L"By State", false,
                    L"Show the states to pick from. Picks add up: Running and Waiting for you lists the sessions in either state.",
                    L"am.side.filter.section.state");
-            if (SidePanelHasFacet(_sidePanelFilterExpanded, SidePanelFacet::State))
+            if (SidePanelHasFacet(_appSettings.sidePanelFilterSections, SidePanelFacet::State))
             {
                 for (const auto& choice : ::Agentmaster::kSidePanelStateChoices)
                 {
@@ -12034,7 +12068,7 @@ namespace winrt::TerminalApp::implementation
             addRow(std::move(view), SidePanelFluentGlyph(kSidePanelTagGlyph, 12, 0.9), L"By Tag", false,
                    L"Show the tags to pick from: every tag a session here carries, and Untagged. Picks add up.",
                    L"am.side.filter.section.tag");
-            if (SidePanelHasFacet(_sidePanelFilterExpanded, SidePanelFacet::Tag))
+            if (SidePanelHasFacet(_appSettings.sidePanelFilterSections, SidePanelFacet::Tag))
             {
                 for (const auto& [name, count] : census.tags)
                 {
@@ -12058,7 +12092,7 @@ namespace winrt::TerminalApp::implementation
             addRow(std::move(view), SidePanelFluentGlyph(kSidePanelClockGlyph, 12, 0.9), L"Active within", false,
                    L"Show how recently a session must have been active to be listed (the card's \x201C" L"active \x2026 ago\x201D).",
                    L"am.side.filter.section.active");
-            if (SidePanelHasFacet(_sidePanelFilterExpanded, SidePanelFacet::Active))
+            if (SidePanelHasFacet(_appSettings.sidePanelFilterSections, SidePanelFacet::Active))
             {
                 AgentSidePanelFilterRowView any;
                 any.kind = Kind::Active;
@@ -12104,7 +12138,7 @@ namespace winrt::TerminalApp::implementation
         // The checks, the counts and the Clear row's enabled state, written by the one function the in-place refresh uses.
         for (auto& row : _sidePanelFilterRows)
         {
-            const auto [check, count] = SidePanelFilterRowTexts(row, census, _sidePanelFilters, _sidePanelFilterExpanded);
+            const auto [check, count] = SidePanelFilterRowTexts(row, census, _sidePanelFilters, _appSettings.sidePanelFilterSections);
             if (row.check)
             {
                 row.check.Text(winrt::hstring{ check });
@@ -12136,7 +12170,7 @@ namespace winrt::TerminalApp::implementation
             const auto census = _SidePanelFilterCensus();
             // A tag row set that no longer matches the census (a tag that appeared, a picked tag gone and dropped) cannot be
             // patched in place: refill, keeping the keyboard on the row it was on.
-            if (SidePanelHasFacet(_sidePanelFilterExpanded, ::Agentmaster::SidePanelFacet::Tag))
+            if (SidePanelHasFacet(_appSettings.sidePanelFilterSections, ::Agentmaster::SidePanelFacet::Tag))
             {
                 std::vector<std::wstring> shownTags;
                 for (const auto& row : _sidePanelFilterRows)
@@ -12189,7 +12223,7 @@ namespace winrt::TerminalApp::implementation
             const bool clearable = ::Agentmaster::SidePanelFiltersActive(_sidePanelFilters) || !::Agentmaster::ParseSessionQuery(_sidePanelSearchText).empty();
             for (auto& row : _sidePanelFilterRows)
             {
-                const auto [check, count] = SidePanelFilterRowTexts(row, census, _sidePanelFilters, _sidePanelFilterExpanded);
+                const auto [check, count] = SidePanelFilterRowTexts(row, census, _sidePanelFilters, _appSettings.sidePanelFilterSections);
                 // Written only on a change: a same-value Text write still re-measures the TextBlock.
                 if (row.check && std::wstring_view{ row.check.Text() } != check)
                 {
@@ -12243,7 +12277,9 @@ namespace winrt::TerminalApp::implementation
             case Kind::Section:
             {
                 // Expand / fold the section, in place: the rows are rebuilt (a few dozen) and the keyboard stays on the header.
-                _sidePanelFilterExpanded ^= ::Agentmaster::SidePanelFacetBit(row.facet);
+                // Which sections are open is ONE app-wide memory (SIDE_PANEL.md §2l "The sections remember"): the toggle saves
+                // it and tells every other window, so their panels open the same way.
+                _SidePanelToggleFilterSection(row.facet);
                 _SidePanelFillFilterPanel();
                 for (const auto& rebuilt : _sidePanelFilterRows)
                 {

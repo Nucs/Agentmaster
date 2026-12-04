@@ -1982,11 +1982,25 @@ Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the 
   tick after it opens (Up / Down walk the rows — XY focus —, Tab cycles inside, Enter / Space pick), and focus returns to
   the current tab when it closes while holding it. **A section opens in place of a submenu** — By State ▸, By Tag ▸ and
   Active within ▸ are header rows whose click (or Enter) expands or folds their rows under them (`⌄` / `›`), so a pick
-  never closes or moves anything; which sections are open is remembered for the window's life (`_sidePanelFilterExpanded`).
+  never closes or moves anything; which sections are open is ONE app-wide memory (*The sections remember*, below).
   The rows are rebuilt at every open from the live fleet (`_SidePanelFillFilterPanel`); a pick rewrites every row's check
   and count IN PLACE (`_SidePanelRefreshFilterPanel`), so the row under the pointer stays put. 248 DIP wide, scrolling
   inside the window's height (a long tag list). A pick runs one tick after its click (the clicked Button must not leave the
   tree inside its own Click).
+- **The sections remember** (2026-12-04, NOT BUILT; the user's request: "make the expandable items in the sidemenu's filter
+  to remember their collapsed/expanded state across all windows so if i open active it stays open for all windows", and
+  "make Active within expanded by default"): which of By State, By Tag and Active within are open is ONE memory for every
+  window and every start, the GLOBAL setting `sidePanelFilterSections` (SETTINGS.md) — a mask of the three sections' facet
+  bits, stored as their tokens (`state tag active`; `""` = every section folded). **Default: Active within open**, By State
+  and By Tag folded (`kDefaultSidePanelFilterSections`): a settings.json without the key opens Active within; a stored `""`
+  is the user's own "all folded" and wins. A header's click (or Enter) folds or expands its section from the state THAT
+  panel shows (`_SidePanelToggleFilterSection`: `SidePanelToggleFilterSection`, then a freshest-disk read-modify-write of
+  the one field, then a broadcast of the struct just read), so every other window's panel opens the same way at its next
+  open — a panel already open in another window keeps its rows until it reopens. Every fill reads the window's
+  `_appSettings` (`_SidePanelFillFilterPanel`, `_SidePanelRefreshFilterPanel`); both cog-Save preserve blocks restore the
+  field from disk (the cog never edits it). Logs `[nav] sidepanel filter section <token> -> open|folded`. Tests:
+  `TestSidePanelFilters` (the toggle, the tokens both ways, every mask's round trip) and `TestAppSettings` (both default
+  paths, a stored `""`, a damaged value, the stored form).
 - **The counts** beside each row are faceted (`_SidePanelFilterCensus`): how many sessions of the panel's scope (LOCAL /
   GLOBAL) that pass the typed text would be listed with that pick, every OTHER filter as it is
   (`SidePanelPassesAllBut`). A section header shows what is picked in it ("2 on", "1 h"); By Folder… shows how many

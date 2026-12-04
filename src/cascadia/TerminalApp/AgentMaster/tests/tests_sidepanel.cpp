@@ -2023,6 +2023,40 @@ void TestSidePanelFilters()
         CHECK(SidePanelPassesAllBut(kSidePanelAllFacets, SidePanelFacet::Active), "filters facets: a listed session passes 'every facet but X' for any X");
     }
 
+    // The panel's sections and their app-wide memory (SIDE_PANEL.md §2l "The sections remember"; the user's request of
+    // 2026-12-04): which of By State / By Tag / Active within are expanded, stored as tokens in settings.json.
+    {
+        const uint32_t state = SidePanelFacetBit(SidePanelFacet::State);
+        const uint32_t tag = SidePanelFacetBit(SidePanelFacet::Tag);
+        const uint32_t active = SidePanelFacetBit(SidePanelFacet::Active);
+        CHECK(kSidePanelFilterSectionBits == (state | tag | active), "filters sections: exactly By State, By Tag and Active within are sections");
+        CHECK(kDefaultSidePanelFilterSections == active, "filters sections: the default opens Active within alone");
+        CHECK(SidePanelIsFilterSection(SidePanelFacet::Tag) && !SidePanelIsFilterSection(SidePanelFacet::Draft) && !SidePanelIsFilterSection(SidePanelFacet::Folder),
+              "filters sections: a flag or By Folder is no section");
+        // The header's click.
+        CHECK(SidePanelToggleFilterSection(active, SidePanelFacet::Active) == 0u, "filters sections: a click folds an open section");
+        CHECK(SidePanelToggleFilterSection(active, SidePanelFacet::State) == (state | active), "filters sections: a click opens a folded section and keeps the others");
+        CHECK(SidePanelToggleFilterSection(active, SidePanelFacet::Draft) == active, "filters sections: a facet that is no section changes nothing");
+        CHECK(SidePanelToggleFilterSection(active | SidePanelFacetBit(SidePanelFacet::Unread), SidePanelFacet::Tag) == (tag | active),
+              "filters sections: a stray bit that is no section is dropped on a click");
+        // The stored form, both ways.
+        CHECK(SidePanelFilterSectionTokens(0) == L"", "filters sections: every section folded stores as \"\"");
+        CHECK(SidePanelFilterSectionTokens(active | state) == L"state active" && SidePanelFilterSectionTokens(state | tag | active) == L"state tag active",
+              "filters sections: the tokens in the panel's order, space-separated");
+        CHECK(SidePanelFilterSectionTokens(SidePanelFacetBit(SidePanelFacet::Favorite) | tag) == L"tag", "filters sections: a bit that is no section is never stored");
+        CHECK(ParseSidePanelFilterSectionTokens(L"") == 0u && ParseSidePanelFilterSectionTokens(L" ,; ") == 0u, "filters sections: an empty list reads as every section folded");
+        CHECK(ParseSidePanelFilterSectionTokens(L"ACTIVE;tag, telepathy  state") == (state | tag | active),
+              "filters sections: tokens read without case and with any separator; an unknown token is skipped");
+        CHECK(ParseSidePanelFilterSectionTokens(L"activ act ive") == 0u, "filters sections: a partial token is no token");
+        bool roundTrip = true;
+        for (uint32_t mask = 0; mask <= kSidePanelFilterSectionBits; ++mask)
+        {
+            const uint32_t sections = mask & kSidePanelFilterSectionBits;
+            roundTrip = roundTrip && ParseSidePanelFilterSectionTokens(SidePanelFilterSectionTokens(mask)) == sections;
+        }
+        CHECK(roundTrip, "filters sections: every mask round-trips through its tokens (section bits only)");
+    }
+
     // The six states.
     {
         uint32_t seen = 0;

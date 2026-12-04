@@ -5574,6 +5574,7 @@ namespace winrt::TerminalApp::implementation
             _appSettings.sidePanelHistory = disk.sidePanelHistory; // the header "Sess" toggle's own RMW (SIDE_PANEL.md §2r) — this form never edits it
             _appSettings.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Sess hover panel's scopes — written by their own RMW, never this form
             _appSettings.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab; // the header ⌖ toggle's own RMW — this form never edits it
+            _appSettings.sidePanelFilterSections = disk.sidePanelFilterSections; // the funnel panel's expanded sections: a section header's own RMW (SIDE_PANEL.md §2l) — this form never edits it
             _appSettings.autoHideTabRow = disk.autoHideTabRow; // the auto-hiding tab row: its switch here and the strip's ▾ menu item are instant-apply writers (TerminalPage::_SetTabRowAutoHide) — this form's Save never writes it
         }
         // MESSAGING.md: commit the bot token to Windows Credential Manager BEFORE the sink runs, so the engine

@@ -1061,6 +1061,9 @@ namespace Agentmaster
         o.Set(L"sidePanelHistoryScopes", json::Value::MkStr(SidePanelHistoryScopeTokens(s.sidePanelHistoryScopes)));
         // The header ⌖ toggle — a GLOBAL behavior preference (no per-window copy), not a new-window default.
         o.Set(L"sidePanelScrollToSelectedTab", json::Value::MkBool(s.sidePanelScrollToSelectedTab));
+        // The funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember") — GLOBAL, written as the sections'
+        // tokens ("state tag active"; "" = every section folded), never the mask's number.
+        o.Set(L"sidePanelFilterSections", json::Value::MkStr(SidePanelFilterSectionTokens(s.sidePanelFilterSections)));
         // The collapsed card's leather (SIDE_PANEL.md §2q) — a cog FORM setting, GLOBAL; written as its word, never the integer.
         o.Set(std::wstring{ kSidePanelCardLeatherKey }, json::Value::MkStr(std::wstring{ SidePanelCardLeatherToken(s.sidePanelCardLeather) }));
         o.Set(L"allowUpdatePrerelease", json::Value::MkBool(s.allowUpdatePrerelease));
@@ -1421,6 +1424,19 @@ namespace Agentmaster
             // settings.json from before the toggle existed behaves exactly like a missing file. A PRESENT
             // false is the user's explicit OFF and wins.
             s.sidePanelScrollToSelectedTab = v.BoolAt(L"sidePanelScrollToSelectedTab", true);
+            // The funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember"): ABSENT (a file from before the
+            // setting) => the default, Active within open — the SAME value as the struct default, so a pre-setting file and a
+            // missing file behave alike; PRESENT => its tokens, read leniently (an unknown token is skipped), and a present ""
+            // is the user's "every section folded", which wins. A non-string value reads as absent (a hand edit's damage
+            // falls back to the default rather than folding everything).
+            if (const auto* sections = v.Find(L"sidePanelFilterSections"); sections && sections->type == json::Value::Type::Str)
+            {
+                s.sidePanelFilterSections = ParseSidePanelFilterSectionTokens(sections->str);
+            }
+            else
+            {
+                s.sidePanelFilterSections = kDefaultSidePanelFilterSections;
+            }
             // The collapsed card's leather (SIDE_PANEL.md §2q): a word; absent, empty or unknown (a hand edit, a newer
             // build's leather) => Cognac, the struct default, so a file from before the setting draws the default card.
             s.sidePanelCardLeather = SidePanelCardLeatherFromToken(v.StrAt(kSidePanelCardLeatherKey));

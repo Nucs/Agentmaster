@@ -127,6 +127,108 @@ namespace Agentmaster
         return (passed | SidePanelFacetBit(facet)) == kSidePanelAllFacets;
     }
 
+    // ===== The panel's sections: which are expanded (SIDE_PANEL.md §2l "The sections remember") ========================
+    // The funnel's panel shows By State, By Tag and Active within as SECTIONS: a header row whose click expands or folds the
+    // rows under it. Which ones are expanded is ONE app-wide memory, AppSettings::sidePanelFilterSections (the user's request of
+    // 2026-12-04): a mask of the three sections' facet bits, stored in settings.json as tokens.
+
+    // One section of the panel: its facet (whose bit marks it expanded) and the token settings.json stores for it.
+    struct SidePanelFilterSectionChoice
+    {
+        SidePanelFacet facet; // the section's facet: State, Tag or Active
+        const wchar_t* token; // its stored word ("state"); never the label, so a renamed section keeps a saved choice
+    };
+    // The three sections, in the panel's order (the stored form lists them in this order too).
+    inline constexpr SidePanelFilterSectionChoice kSidePanelFilterSectionChoices[] = {
+        { SidePanelFacet::State, L"state" },
+        { SidePanelFacet::Tag, L"tag" },
+        { SidePanelFacet::Active, L"active" },
+    };
+    // The bits a section mask may hold: every other bit is dropped on the way in, so a stray bit can never be stored.
+    inline constexpr uint32_t kSidePanelFilterSectionBits = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::Tag) |
+                                                            SidePanelFacetBit(SidePanelFacet::Active);
+    // SessionModels.h spells the default (Active within open) as a number, because it cannot include this header: the two must
+    // agree, or a renumbered facet would silently open another section by default.
+    static_assert(kDefaultSidePanelFilterSections == SidePanelFacetBit(SidePanelFacet::Active),
+                  "AppSettings::sidePanelFilterSections' default must be Active within's facet bit");
+
+    // Is `facet`'s section a section at all (State, Tag or Active)?
+    //   facet   - the facet.
+    //   returns - true for the three section facets.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr bool SidePanelIsFilterSection(SidePanelFacet facet) noexcept
+    {
+        return (kSidePanelFilterSectionBits & SidePanelFacetBit(facet)) != 0;
+    }
+
+    // Fold or expand one section: the mask after a click on `facet`'s header.
+    //   mask    - the sections expanded now (AppSettings::sidePanelFilterSections).
+    //   facet   - the clicked section; a facet that is no section changes nothing.
+    //   returns - the new mask, holding section bits only.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr uint32_t SidePanelToggleFilterSection(uint32_t mask, SidePanelFacet facet) noexcept
+    {
+        const uint32_t sections = mask & kSidePanelFilterSectionBits;
+        return SidePanelIsFilterSection(facet) ? (sections ^ SidePanelFacetBit(facet)) : sections;
+    }
+
+    // The stored form of a section mask: its sections' tokens, space-separated, in the panel's order ("" = every section folded).
+    //   mask    - the mask; bits that are no section are ignored.
+    //   returns - e.g. "state active".
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline std::wstring SidePanelFilterSectionTokens(uint32_t mask)
+    {
+        std::wstring out;
+        for (const auto& choice : kSidePanelFilterSectionChoices)
+        {
+            if ((mask & SidePanelFacetBit(choice.facet)) != 0)
+            {
+                if (!out.empty())
+                {
+                    out += L' ';
+                }
+                out += choice.token;
+            }
+        }
+        return out;
+    }
+
+    // Read a stored section list back. Tokens are separated by spaces, commas or semicolons and compared without case; an
+    // unknown token (a newer build's section, a hand edit) is skipped, so a damaged value can only fold a section.
+    //   text    - the stored value.
+    //   returns - the section mask (0 = every section folded, for an empty or unreadable value).
+    //   throws  - nothing.
+    [[nodiscard]] inline uint32_t ParseSidePanelFilterSectionTokens(std::wstring_view text) noexcept
+    {
+        const auto isSeparator = [](wchar_t c) { return c == L' ' || c == L',' || c == L';' || c == L'\t'; };
+        uint32_t mask = 0;
+        size_t i = 0;
+        while (i < text.size())
+        {
+            while (i < text.size() && isSeparator(text[i]))
+            {
+                ++i;
+            }
+            const size_t start = i;
+            while (i < text.size() && !isSeparator(text[i]))
+            {
+                ++i;
+            }
+            const std::wstring_view token = text.substr(start, i - start);
+            for (const auto& choice : kSidePanelFilterSectionChoices)
+            {
+                const std::wstring_view known{ choice.token };
+                if (!token.empty() && known.size() == token.size() &&
+                    std::equal(known.begin(), known.end(), token.begin(), [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }))
+                {
+                    mask |= SidePanelFacetBit(choice.facet);
+                    break;
+                }
+            }
+        }
+        return mask;
+    }
+
     // ===== The states (By State) ========================================================================================
 
     // One state the By State section offers: the session state, its bit in SidePanelFilters::states, the words the panel and the
