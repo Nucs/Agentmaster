@@ -2221,10 +2221,11 @@ namespace winrt::TerminalApp::implementation
             _livenessToken = _scanner->AddLivenessProbe([weakThis]() {
                 if (auto self = weakThis.get())
                 {
-                    self->_ReconcileClaudeTabs(); // bind/attach + re-home hooked sessions (tabToken)
-                    self->_ObserverProbe(); // Fleet Observer: publish this window's roster + bind via the correlation table (PULL; no hooks needed)
-                    self->_SweepClaudeLiveness(); // then archive dead tabs (all self-marshal to the UI thread)
-                    self->_ScanPendingInput(); // PENDING_INPUT.md: record each live Claude tab's unsent input-box draft
+                    // UI_THREAD.md §20e (item 2): the four tab lanes — the bind reconcile (tabToken), the Fleet Observer probe (the
+                    // roster + the correlation binds), the liveness sweep (archive a dead claude's session, the started flag) and the
+                    // pending-input scan (PENDING_INPUT.md: the unsent drafts) — as ONE tick that decides on a worker and applies the
+                    // rare changes on the UI thread (TerminalPage.AgentLanes.cpp). Self-marshals; never throws.
+                    self->_RunAgentLanesTick();
                     self->_ScanCacheWarmTabs(); // SPARK CROWN: re-evaluate ServerCacheStillWarm per hosted session -> the tab-strip glow + rising embers (polled: warmth ENDS on a clock, nothing pushes it)
                     self->_PumpHandoverInjections(); // COMMANDS.md §5: paste-inject a spawned successor's FULL over-budget handover document once its claude starts
                     self->_SweepHandoverDeletes(); // COMMANDS.md §6b: delete a handed-over md once its successor actually STARTED (opt-in; keeps the file if the successor never comes up)
@@ -2250,6 +2251,9 @@ namespace winrt::TerminalApp::implementation
                 // holding no tab at all, just the Manager page (its last tab closed or torn out) — schedule the
                 // debounced check that self-closes / un-persists such a window once its tab set settles.
                 self->_ScheduleManagerOnlyCheck();
+                // Agentmaster (UI_THREAD.md §20e): a tab added, removed or moved — the lanes' tab table walks every tab at the
+                // next tick (a new tab can take a closed one's address, the table's key).
+                self->_LaneMarkAllDirty();
             }
         });
         if (_tabContent)

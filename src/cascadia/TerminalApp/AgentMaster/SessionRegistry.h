@@ -89,10 +89,13 @@ namespace Agentmaster
 
     // Agentmaster (UI_THREAD.md §10a #4 — the lean registry reads): the three facts that tie one LIVE session
     // to the tab that hosts it, copied WITHOUT the rest of the record. The tab reconcile
-    // (TerminalPage::_ReconcileClaudeTabsImpl) runs every ~2.5 s in every window and used to take a full
+    // (TerminalPage::_ReconcileClaudeTabsImpl) ran every ~2.5 s in every window and used to take a full
     // SnapshotLive for exactly these three fields: a deep copy of every live session with its prompt-queue
     // history and transcript texts, ~9 ms/s of the release UI thread at 555 tabs (measured 2026-10-04,
-    // UI_THREAD.md §10e). Returned by SessionRegistry::LiveTabBindings.
+    // UI_THREAD.md §10e). The reconcile now runs on the lanes tick's worker over SharedLiveForCards
+    // (UI_THREAD.md §20e); the state-scoped Deactivate's "other windows" count, the AI search's and
+    // Telegram's open-session reads and the database refresher still read these bindings. Returned by
+    // SessionRegistry::LiveTabBindings.
     struct SessionTabBinding
     {
         std::wstring id; // the session id (the registry key)
@@ -492,7 +495,7 @@ namespace Agentmaster
         void SetStarted(const std::wstring& id, bool started);
 
         // Agentmaster (PENDING_INPUT.md): record the session's UNSENT input-box DRAFT (read out-of-band
-        // from the rendered buffer by the UI lane — TerminalPage::_ScanPendingInput). The field updates
+        // from the rendered buffer by the UI lane — TerminalPage::_PendingScanStarted). The field updates
         // every change, but _notify fires ONLY on the BOOLEAN hasPending FLIP (empty<->non-empty) — the
         // "yes pending / no pending" transition the tab-strip + Triage-Board animations key on — at
         // presence-heartbeat (turn) cadence, never per-keystroke (a text-only edit stays QUIET so it

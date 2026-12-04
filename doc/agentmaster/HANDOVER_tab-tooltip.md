@@ -548,7 +548,7 @@ notify (the CPU fix — with 19+ active sessions the per-notify rebuild was a st
 6. **The `!live` edge** of the registry-observer push (`_UpdateTabAgentDot`) — the gone/archived branch
    clears to the default tooltip and drops the cached Summary.
 
-The **liveness sweep** (`_SweepClaudeLivenessImpl`, ~2.5 s) no longer builds anything: it only re-arms the
+The **liveness sweep** (the lanes tick, `_RunAgentLanesTickImpl`, ~2.5 s) no longer builds anything: it only re-arms the
 hover hook for a tab that entered `_claudeTabs` without passing the bind funnel (a window-restored dormant
 tab, a re-home) — one bool probe per tab per tick.
 

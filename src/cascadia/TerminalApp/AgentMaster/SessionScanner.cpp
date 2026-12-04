@@ -2456,8 +2456,8 @@ namespace Agentmaster
                 }
                 catch (...)
                 {
-                    // Forensics: the per-window liveness probe fan-out — it ticks _ObserverProbe,
-                    // _ReconcileClaudeTabs, _SweepClaudeLiveness and _ScanPendingInput. A throw here
+                    // Forensics: the per-window liveness probe fan-out — it ticks the lanes (_RunAgentLanesTick:
+                    // the reconcile, the observer probe, the liveness sweep, the pending scan). A throw here
                     // silently stops THAT window binding new tabs at all.
                     LogSwallowedException(L"SessionScanner liveness probe");
                 }

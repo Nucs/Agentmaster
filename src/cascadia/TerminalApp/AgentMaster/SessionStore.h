@@ -83,7 +83,7 @@ namespace Agentmaster
     // fleet record being dropped (a resume-fresh stale-drop) and is an O(1) read for any surface /
     // tool that knows only the id. `draftAtUnixMs` is the same honesty device as
     // SessionInfo::pendingInputUnixMs — its AGE is what distinguishes a live draft from a carried
-    // memory. Written by exactly ONE seam (TerminalPage::_ScanPendingInputImpl -> _PersistSessionDraft)
+    // memory. Written by exactly ONE seam (TerminalPage::_PendingScanStarted -> _PersistSessionDraft)
     // so the two copies cannot disagree, and the draft's paste placeholders are EXPANDED against the
     // paste-cache before storing when they resolve (so the stored value is the whole prompt, not a
     // "[Pasted text #N +M lines]" label); an unresolvable marker falls back to the rendered text

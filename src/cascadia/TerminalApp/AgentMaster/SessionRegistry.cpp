@@ -2114,7 +2114,7 @@ namespace Agentmaster
     // but the appear/clear TRANSITIONS are infrequent (turn-cadence) and are what the tab-strip + board
     // animations key on. A text-only edit (still non-empty) updates the field QUIETLY. Returns true iff
     // the boolean flipped (== whether it notified), so the caller logs/acts exactly on a transition.
-    // The UI-lane caller (TerminalPage::_ScanPendingInput) debounces the CLEAR so a single mis-read of a
+    // The UI-lane caller (TerminalPage::_PendingScanStarted) debounces the CLEAR so a single mis-read of a
     // mid-repaint frame can't produce a spurious flip. No-op for an unknown id. Thread-safe; notify is
     // raised OUTSIDE the lock (observers may re-enter), like every other _notify.
     bool SessionRegistry::SetPendingInput(const std::wstring& id, const std::wstring& text)

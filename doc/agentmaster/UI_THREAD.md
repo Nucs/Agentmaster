@@ -1903,6 +1903,47 @@ worker from that table's snapshot and the registry's shared lean copies (`Shared
 and posts back only the tabs whose UI must change — the UI thread keeps the XAML writes and the terminal-buffer reads,
 which concern started tabs only (8 today); (3) the folder colors cached by the file's stamp.
 
+**Done in code 2026-12-04 (the owner's pick "Move the lanes to a worker"; NOT BUILT — a PURGE: `TerminalPage.h` gained
+members):** `TerminalPage.AgentLanes.cpp` runs the four lanes as ONE tick (`_RunAgentLanesTick`, from the scanner's
+liveness probe in place of the four calls):
+
+1. **UI thread, cheap.** The heartbeat (`NoteUiHeartbeat`) and the note belt; the **tab table** (`_laneTabs`: each tab's
+   terminal panes in `WalkTree` order — the connection, its lowercased WT_SESSION formatted once per connection object,
+   the shell pid) brought up to date by `_LaneRefreshTable`: only the tabs an event marked (`_LaneMarkTabDirty` from
+   `_activePaneChanged`), every tab after `_tabs.VectorChanged`, a connection swap (the two restarts and upstream's) or
+   the deactivate's content swap (`_LaneMarkAllDirty`), and every 30 s (the belt); one pass over `_claudeTabs` (each bound
+   session's tab key and whether the reconcile would call it set up, and the hover-arm self-heal).
+2. **Worker** (`winrt::resume_background`): the panes' connection states (an atomic in the connection), the ConPTY
+   shell pids, the registry's `SharedLiveForCards` (one shared pointer per session, no per-tab copy); the decisions over
+   plain facts (`AgentMaster/TabLanes.h`, the old rules, pinned by `TestTabLanes`): started changes and deaths
+   (`JudgeLiveness`), adoption candidates, the pending scan's sorting (not Claude / swap / restore pending / not started /
+   started); the roster published to the observer (`PublishRoster` locks).
+3. **UI thread, rare.** Only what changed: every adoption re-checked against `_claudeTabs`; every started change and
+   death re-judged over a LIVE walk of that one tab (`_LaneLiveFacts`, the controls' own states) before
+   `SetStarted` / the archive (`_LaneArchiveDead`, the sweep's block moved unchanged); a box state set to Unknown only
+   after the control is seen not started; a not-started tab's dots painted only when they change (`_laneDotsApplied`;
+   every 30 s all of them, the belt for a recolor nobody repainted); the started sessions' input boxes read as before
+   (`_PendingScanStarted`, the old per-session body moved unchanged). A stale table can delay an action by a tick, never
+   cause a wrong one.
+4. **The probe's settle and its copies of the observer's tables** (and the two maps built from them, rows moved, not
+   copied) on the worker, then the bind pass on the UI thread (`_ObserverProbeBindPass`, the old second pass; the External
+   census pushed first, as before).
+
+The tick never stacks (`_laneTickInFlight`; a tick asked for meanwhile — the Manager's refresh, which now calls
+`_ObserverProbe` → `_RunAgentLanesTick` — runs once more after it), and its whole body after the latch runs in one `try`,
+so a throw anywhere is logged and the latch still clears. The worker never touches a Tab, a control or XAML; the tick's
+frame ends on the UI thread. Kept on the UI thread: the cache-warm and inferred-color scans and the side panel's tick
+(not among the four).
+
+Checked without a build: the engine harness on a Q: copy — 17,046 checks, `TestTabLanes` all passing, only the 3 known
+TaskbarBadge failures; `cl /Zs` of `TerminalPage.AgentLanes.cpp` (0 errors; three planted errors — the tick, the moved
+pending read, the moved bind pass — each reported), `TerminalPage.AgentObserver.cpp`, `.AgentEngine.cpp` and
+`.AgentSessions.cpp` (0 errors each), `TerminalPage.cpp` (only HEAD's own 83 old-projection errors; a planted error at
+the `_activePaneChanged` mark reported; the restart mark lies past the old projection's reach and was read by hand).
+After the build: `tlan.py` on a recording — `_RunAgentLanesTickImpl` a fraction of the old four lanes' ~10 ms/s and no
+40-ms+ burst from them; hooks.log keeps its `[reconcile]`, `[liveness] dead -> archived`, `[pending]` and `[discover]`
+lines as before (a session's death still archives within a tick or two; a new claude still binds).
+
 ### 20f. Moving the mouse
 
 - While the pointer moves over a window, the UI thread runs at up to ~60 % duty, in stretches of 0.3–1 s (the longest
@@ -1955,7 +1996,7 @@ which concern started tabs only (8 today); (3) the folder colors cached by the f
 | # | What | Where it would run | What it buys | Size |
 |---|---|---|---|---|
 | 1 | The re-theme: brushes after the gate; skip a window whose inputs did not change — **done in code (§20d), not built** | the UI thread, waste removed | every switch and Alt+Tab of the 960-tab window: ~50–100+ ms → ~0 | small |
-| 2 | The periodic lanes: a tab table + the lanes' data work on a worker | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
+| 2 | The periodic lanes: a tab table + the lanes' data work on a worker — **done in code (§20e), not built, PURGE** | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
 | 3 | The pointer watches: one shared handler, attached only when needed, no transform objects | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
 | 4 | The Agent Manager page: edit in place / virtualize (§15e), its data gathered on a worker | both | Home: a 1.55-s median freeze → small | large |
 | 5 | The logs: a background writer | a worker | every log line's file work off every caller | small–medium |

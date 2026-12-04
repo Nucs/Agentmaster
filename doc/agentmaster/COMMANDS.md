@@ -429,7 +429,7 @@ dispatched to `_HandleCommandHandover(…, standby=true)`.
 `_HandleCommandHandover` wrote the same UI-thread-only maps from the UI thread — a genuine
 cross-thread `unordered_map` race (narrow, never observed, real). Both are now
 `fire_and_forget` + `Impl` coroutines that marshal to the UI thread first (the
-`_ScanPendingInput` idiom, terminate-nets included) — which is also what makes the standby
+`_RunAgentLanesTick` idiom, terminate-nets included) — which is also what makes the standby
 lane's `ReadPendingInputDraft` (a UI-affine TermControl call) legal.
 
 ## 6. The shipped command definition — one of only TWO writes outside the profile

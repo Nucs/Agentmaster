@@ -248,7 +248,7 @@ Mirror the Manager's proven pattern (`AgentManagerContent.cpp:390-416`) but **id
 | The Agent Manager page | **No** (it *is* the manager — a page behind the tab strip's Home button, not a tab; `AgentManagerContent`, not a `TerminalPaneContent`) |
 
 When a session is **archived in place** by the liveness sweep (claude exited, tab left open —
-`_SweepClaudeLiveness`), the record flips `live=false` and the injector unbinds; the badge
+the lanes tick's `_LaneArchiveDead`), the record flips `live=false` and the injector unbinds; the badge
 refreshes to a muted `done · not linked` (or hides) so a dead tab doesn't look live.
 
 ## 9. Settings — the off switch

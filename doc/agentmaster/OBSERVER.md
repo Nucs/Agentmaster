@@ -959,7 +959,8 @@ helpers to `AgentMaster/tests/`.
   - a synchronous `SaveSessions(Snapshot())` of the whole fleet;
   - registry notifications, so the Agent Manager page rebuilt itself about once a second (UI_THREAD.md §12).
 - **Facts flipping:** the copies' observations and hooks wrote their own tab token onto the record in turn.
-  The liveness sweep looks for the record's token in the bound tab (`_SweepClaudeLivenessImpl`); when the
+  The liveness sweep looks for the record's token in the bound tab (`TabLanes::JudgeLiveness`, the lanes
+  tick's rule); when the
   token named the other tab, it found no pane and archived the session (`[liveness] dead -> archived`).
 
 ### 20b. The rule
@@ -1003,7 +1004,7 @@ helpers to `AgentMaster/tests/`.
   - A hook from the same tab for ANOTHER session (that tab ran `/clear` or `/resume` into a conversation of
     its own) is applied as before.
   - The set is REPLACED by each survey, so a tab that is no longer a duplicate is heard again at once.
-- **The UI lane** (`TerminalPage::_ObserverProbeImpl`, PASS 2) never binds a row with `duplicateOfWt`. A
+- **The UI lane** (`TerminalPage::_ObserverProbeBindPass`, the lanes tick's bind pass) never binds a row with `duplicateOfWt`. A
   belt also refuses a row whose conversation this window binds to ANOTHER tab whose claude still runs it
   (a survey that predates the roster publish). Such a tab gets the observe badge
   `○ claude · same conversation as another tab · unlinked` and a gray status dot; one
@@ -1119,7 +1120,7 @@ The pure rules are `AgentMaster/BackgroundSessions.h`; the survey's half is `Pro
    observation carries the JOB's session id with THIS tab's `WT_SESSION`, the job's heartbeat, busy children, model and
    folder, `bgJobId`, `bgParentId`, and — when the job's parent is the conversation the tab is bound to —
    `carryTitleFrom`. `ObserveClaude` stamps the tab's token on the job's record and gives it the tab's title; the
-   reconcile tick (`_ReconcileClaudeTabs` → `_BindClaudeSessionToTab`) re-homes the tab onto it (the old record
+   reconcile tick (the lanes tick's reconcile → `_BindClaudeSessionToTab`) re-homes the tab onto it (the old record
    archived; the note, the side panel pin and the managed provenance carried as for a `/clear`), and from then on the
    job's token-less hooks drive the TAB's card. The pid stays the tab's own claude: what Restart and Deactivate end
    (the job is the daemon's and outlives both), and why their rewind seams see the job as a holder they cannot end.

@@ -4106,6 +4106,10 @@ namespace winrt::TerminalApp::implementation
     {
         if (const auto tab{ _GetTabImpl(sender) })
         {
+            // Agentmaster (UI_THREAD.md §20e): a split, a pane closed or focused — the lanes' tab table walks this tab again at
+            // the next tick (its terminal panes or their order may have changed).
+            _LaneMarkTabDirty(sender);
+
             // Possibly update the icon of the tab.
             _UpdateTabIcon(*tab);
 
@@ -5484,6 +5488,7 @@ namespace winrt::TerminalApp::implementation
             const auto& termControl = paneContent.GetTermControl();
             termControl.HardResetWithoutErase();
             termControl.Connection(connection);
+            _LaneMarkAllDirty(); // Agentmaster (UI_THREAD.md §20e): the control's connection changed — the lanes' tab table walks it again
             connection.Start();
         }
     }

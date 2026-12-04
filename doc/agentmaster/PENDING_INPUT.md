@@ -277,7 +277,7 @@ consecutive re-paste refreshes the newest entry; ≤16 entries / 16 M chars per 
 entry over 4 M chars is never kept, and the fleet stays under 64 M chars (globally oldest evicted). A side
 map, never inside `SessionInfo` (a paste can be megabytes and snapshots are copied on hot UI paths).
 **Transient** — an app restart forgets it (a restored draft then falls back to §2b, i.e. the pre-journal
-behavior). **Pruned** when the scan confirms the draft CLEARED (`_ScanPendingInput`'s flip to empty — the
+behavior). **Pruned** when the scan confirms the draft CLEARED (the pending scan's flip to empty, `_PendingScanStarted` — the
 prompt was sent or discarded), moved onto the new id by a restore-fresh (`_LaunchClaudeSession`), dropped by
 `Remove`; a send's own fill is **forgotten** one entry at a time (`ForgetPastedText`, above).
 
@@ -368,8 +368,9 @@ the verdict is **Empty**.
 ## 3. Architecture (one pure brain, a thin adapter, a UI-lane poll)
 
 ```
-TerminalPage::_ScanPendingInput()      (TerminalApp; UI thread, ticked by the shared SessionScanner's
-  └─ per bound, started CLAUDE tab:     liveness probe — alongside _SweepClaudeLiveness / _ObserverProbe)
+TerminalPage::_RunAgentLanesTick()     (TerminalApp; ticked by the shared SessionScanner's liveness probe;
+  │                                      its worker sorts the bound tabs, UI_THREAD.md §20e)
+  └─ _PendingScanStarted(id)            (UI thread; per bound, started CLAUDE tab)
        ├─ TermControl::ReadPendingInputDraft()                                     TerminalControl
        │    └─ ControlCore::ReadPendingInputDraft()   (read-only, under the read-lock)
        │         ├─ copy the last ~120 rows' text of the ACTIVE buffer — main OR alt (§12)
@@ -419,14 +420,17 @@ TerminalPage::_ScanPendingInput()      (TerminalApp; UI thread, ticked by the sh
   draft-guarded sibling for the §2b annotation. Unit-tested (`TestRegistry`): appear notifies, a
   text-only edit is quiet, clear notifies, the stamp refreshes quietly, a late paste-resolve can't land
   on a cleared draft.
-- **`TerminalPage::_ScanPendingInput()`** (`TerminalPage.AgentObserver.cpp`) — the **UI lane** (the only
-  place a control's buffer is readable). Ticked once per scanner liveness pass. For each **bound, started,
+- **The pending scan** (`TerminalPage::_RunAgentLanesTick` → `_PendingScanStarted`,
+  `TerminalPage.AgentLanes.cpp`) — the **UI lane** (the only place a control's buffer is readable). Ticked once
+  per scanner liveness pass; the tick's worker sorts the bound sessions (UI_THREAD.md §20e), and only the
+  started Claude ones are read on the UI thread. For each **bound, started,
   Claude** session it reads the draft, applies the **clear debounce** (below), commits it via
   `SetPendingInput`, and drives **this window's tab-strip pulse directly** (`_SetTabPending` — it holds the
   tab) every tick + idempotently. **Background (unfocused) tabs are scanned too** — the whole point is to
   notice a draft left in a tab the user switched away from. A **NotConnected/dormant tab** (window-restored,
   not yet started) is not readable — the branch leaves the stored draft + streak untouched AND drives the
-  dots **from the persisted memory** so a restored draft is visible before its claude ever starts (§5).
+  dots **from the persisted memory** so a restored draft is visible before its claude ever starts (§5);
+  the tick paints such a tab's dots only when they change, and every tab's again every 30 s.
   On a draft-text change the scan also kicks the **off-thread §2b paste resolve**, and a QUIET text drift
   (no flip ⇒ no autosave) triggers a **~10s-throttled direct `SaveSessions`** so the persisted memory
   tracks the live box instead of freezing at its appear-flip snapshot (the staleness the `[pending]` log
@@ -459,7 +463,7 @@ luminance** of the background the dots ride on (`AgentStatusColors.h` — `Backg
 `PendingDotsColorFor`, the same ~0.179 crossover `PreferDarkTextOn` uses for the card title band): a LIGHT
 background ⇒ the DARK dots, a DARK background ⇒ the LIGHT dots — so the dots never wash out:
   - **Tab strip** — the background is the tab header = the session's **per-directory tab color** (Rule #12;
-    `GetDirColor` ?? `AutoDirColorHex`). `_ScanPendingInput` computes the picked color each tick and hands
+    `GetDirColor` ?? `AutoDirColorHex`). The pending scan computes the picked color each tick and hands
     it to `_SetTabPending`, which re-points `AgentPendingBrush` only on a genuine color change (idempotent),
     so a cog color change applies on the next scan tick (~2 s) with no extra plumbing.
   - **Triage-Board card** — the dots sit on the card BODY, which is the always-dark Manager fill
@@ -474,7 +478,7 @@ re-read it on their next tick/rebuild.
 Yes. The boolean is stable between polls (the box text persists until sent), so normal use is two clean
 flips per message — appear (you type), clear (you send). The only spurious-flip risk is a buffer read
 landing in a **mid-repaint frame** (Claude's Ink TUI redraws the box constantly) reading a momentarily
-empty box. `_ScanPendingInput` guards against it with **eager-show / lazy-hide** hysteresis: a non-empty
+empty box. The pending scan guards against it with **eager-show / lazy-hide** hysteresis: a non-empty
 read shows the dots **immediately**, but an empty read only **clears** after `kPendingClearConfirmTicks`
 (2) **consecutive** empty scans (`_pendingClearStreak`). So a one-frame mis-read can't flicker the
 indicator off; a real send clears within ~2 ticks (~4 s). Latency to *appear* is ≤ one tick (~2 s).
@@ -856,7 +860,7 @@ Both are ONE fact, so they are written and cleared in **one** read-modify-write
 writes can never leave a draft with no stamp, or a stamp with no draft. An empty draft **removes both
 keys**, and a session whose only datum was a draft loses its file — the store stays sparse.
 
-**One writer, at the seam that already knows** (`TerminalPage::_ScanPendingInputImpl`, beside the
+**One writer, at the seam that already knows** (`TerminalPage::_PendingScanStarted`, beside the
 existing throttled `SaveSessions`), so the fleet copy and the per-session copy cannot disagree:
 
 ```
@@ -1134,7 +1138,7 @@ submission that later aborts rolls the prompt back **itself** (`RollbackPromptTo
 holds on every path. `refundAutoSend` is true only for the autorunner paths, which spent an
 `autoSendsThisRun` slot; a Send-now never did.
 
-**Interaction with the scan lane.** `_ScanPendingInput` **skips** a session whose swap is in flight:
+**Interaction with the scan lane.** The pending scan **skips** a session whose swap is in flight:
 mid-swap the box is deliberately empty, and letting the clear debounce see that would erase the very
 draft the swap is carrying (and drop the dots for a second). The swap re-records the draft when it
 finishes.
@@ -1204,7 +1208,7 @@ draft-swap toggles; **default ON** — OFF restores the display-only memory verb
   `NeedsApproval` seed deliberately doesn't either ("you were answering this when the app died" is
   exactly a box worth re-filling). A pre-fill box already holding ANY text also drops the entry —
   the user typed their own draft, theirs wins, and the scan records it as the new memory.
-- **SCAN HOLD** — while an entry is armed/in flight, `_ScanPendingInput` **skips** that session (the
+- **SCAN HOLD** — while an entry is armed/in flight, the pending scan **skips** that session (the
   §9 swap-skip idiom) and drives the dots from the memory: the freshly resumed box is empty until the
   pump fills it, and letting the 2-tick clear debounce see those first empty reads would erase the
   very memory being delivered. The hold releases the moment the entry resolves (verified / refused /

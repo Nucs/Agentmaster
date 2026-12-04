@@ -619,7 +619,7 @@ namespace Agentmaster
     // Agentmaster: UI-thread stall WATCHDOG (the 2026-08-14 RDP freeze's observability gap — the UI
     // thread ground for 20+ minutes while every engine lane logged normally, so hooks.log contained
     // no line SAYING the window was dead). Each window's UI lane stamps NoteUiHeartbeat from
-    // _ObserverProbeImpl once it is ON the UI thread (every ~2s scanner tick, dispatched as a
+    // _RunAgentLanesTickImpl once it is ON the UI thread (every ~2s scanner tick, dispatched as a
     // dispatcher item — so a beat PROVES dispatcher items are draining); a lazy background checker
     // logs [ui-stall] into hooks.log when a window that has beaten before goes 20s+ silent, re-logs
     // each minute, and logs the recovery with its duration. The checker thread starts on the FIRST

@@ -433,7 +433,7 @@ everything again), `release`.
 | `ClaudeSpawn.{h,cpp}` | `--plugin-dir` + `AM_LINK` / `AM_LINK_TOKEN` at every launch seam; a "linked" variant of `BuildHooksSettingsJson` (D4); the shim adds `--plugin-dir` too. |
 | `SessionRegistry` | `OnLinkEvent`; `linkState`; link-authoritative state; `switch` re-keying; Typed records from `prompt` events; acks → Sent / rollback. |
 | `Scheduler` | Unchanged decision; a link submitter registered per linked session (`SetPromptSubmitter`); the piggyback path for turn-end advances; per-session settle (D6). |
-| `SessionScanner` / `TerminalPage._ScanPendingInputImpl` / `ProcessObserver` | Skip linked sessions' tail judgment, screen reads and enrichment; census unchanged. |
+| `SessionScanner` / `TerminalPage._PendingScanStarted` / `ProcessObserver` | Skip linked sessions' tail judgment, screen reads and enrichment; census unchanged. |
 | `CommandWatch` | Accept `handover` events from the link; transcript detection stays for unlinked sessions. |
 | Settings cog | SESSION LINK: Off / Shadow / On (the session database's idiom); hold; parking (off, after N minutes); band on/off. |
 | CLI | `show` gains `link: live · absent · lost (mod <v>, protocol <n>)`. |

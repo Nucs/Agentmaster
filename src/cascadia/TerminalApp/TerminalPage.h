@@ -76,6 +76,12 @@ namespace Agentmaster
     struct ApiErrorRewindPlan; // Agentmaster: ApiErrorRewind.h — the take-back plan the automatic restart after a lost connection judges (complete type included by TerminalPage.AgentTurns.cpp)
     struct ConnectionLostRestartFacts; // Agentmaster: ConnectionLostRestart.h — the registry facts of the automatic restart's gate (complete type included by TerminalPage.AgentTurns.cpp)
     struct DirColorIndex; // Agentmaster: Persistence.h — one snapshot of the folder colors; a parameter of the side panel's AI result model (complete type included by TerminalPage.AgentSidePanel.cpp)
+    struct CorrelationRow; // Agentmaster: Activity.h — one row of the Fleet Observer's correlation table (a parameter of _ObserverProbeBindPass; complete in TerminalPage.AgentObserver.cpp)
+    struct TabActivityRow; // Agentmaster: Activity.h — one tab's foreground activity (a parameter of _ObserverProbeBindPass and _ReconcileManagedCodex)
+    namespace TabLanes
+    {
+        struct TabFacts; // Agentmaster (UI_THREAD.md §20e): TabLanes.h — a tab's terminal panes as the lanes judge them (the return type of _LaneLiveFacts; complete in TerminalPage.AgentLanes.cpp)
+    }
     // Agentmaster (SIDE_PANEL.md §2l): SidePanelFilters.h — the kind of filter a row of the funnel's panel belongs to. An OPAQUE
     // declaration (its underlying type fixed, so the type is complete): the panel's row views store one, and only
     // TerminalPage.AgentSidePanel.cpp, which includes the header, names its values. Keeps the header's Persistence.h /
@@ -1482,7 +1488,7 @@ namespace winrt::TerminalApp::implementation
         // claude runs a conversation that another tab hosts (the observer marked the row a duplicate, the
         // registry lists the pair as a duplicate host, or the conversation is still bound to another tab
         // of this window whose claude still runs it). A pair is logged once, not once per ~2.5 s probe tick
-        // — a duplicate can last for days. _ObserverProbeImpl prunes a pair when no source reports it any
+        // — a duplicate can last for days. _ObserverProbeBindPass prunes a pair when no source reports it any
         // more, so a later duplicate of the same pair logs again. UI thread only; empty in the normal case.
         std::unordered_set<std::wstring> _duplicateConversationLogged;
         // Agentmaster (alt+up/down prompt nav): per-session cache of the transcript's sent prompts + the
@@ -2231,7 +2237,7 @@ namespace winrt::TerminalApp::implementation
         // Enter-retry watchdog back it exactly like any other sent prompt. Transient (not persisted):
         // after a restart the prompt is still Pending in the session's queue — visible in Auto
         // Testing, deliverable by Send-now — it just no longer auto-injects. UI thread only —
-        // BOTH sweeps below marshal (fire_and_forget + resume_foreground, the _ScanPendingInput
+        // BOTH sweeps below marshal (fire_and_forget + resume_foreground, the _RunAgentLanesTick
         // idiom) since the scanner's liveness probe fires on the SCANNER thread while
         // _HandleCommandHandover writes these maps on the UI thread.
         //
@@ -2263,8 +2269,8 @@ namespace winrt::TerminalApp::implementation
             int32_t fillAttempts{ 0 }; // STANDBY: fills injected so far (capped at kStandbyMaxAttempts)
         };
         std::unordered_map<std::wstring, PendingHandoverInjection> _pendingHandoverInjections;
-        winrt::Windows::Foundation::IAsyncAction _PumpHandoverInjectionsImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _PumpHandoverInjections(); // ticked alongside _ScanPendingInput (TerminalPage.AgentObserver.cpp); self-marshals to the UI thread
+        winrt::Windows::Foundation::IAsyncAction _PumpHandoverInjectionsImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _RunAgentLanesTick)
+        winrt::fire_and_forget _PumpHandoverInjections(); // ticked alongside the lanes tick (_RunAgentLanesTick, TerminalPage.AgentLanes.cpp); self-marshals to the UI thread
         // Agentmaster (COMMANDS.md §6b — "delete the handover file after a successful hand-off"):
         // the opt-in delete is deferred until the successor has actually STARTED (its ConPTY/claude
         // launched — SessionInfo.started), not merely been created: a tab spawned in the background
@@ -2283,7 +2289,7 @@ namespace winrt::TerminalApp::implementation
             int64_t armedMs{ 0 };
         };
         std::unordered_map<std::wstring, PendingHandoverDelete> _pendingHandoverDeletes;
-        winrt::Windows::Foundation::IAsyncAction _SweepHandoverDeletesImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _SweepHandoverDeletesImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _SweepHandoverDeletes(); // ticked beside _PumpHandoverInjections (TerminalPage.AgentObserver.cpp); self-marshals to the UI thread
         // Agentmaster (PENDING_INPUT.md §10 — the restore RE-FILL): a REOPENED session whose record
         // carries a persisted unsent-draft MEMORY gets that draft TYPED BACK into its fresh claude's
@@ -2300,7 +2306,7 @@ namespace winrt::TerminalApp::implementation
         // a prompt submitted at/after it means the user / the autorunner owns the session
         // (RestoredDraftSessionTakenOver — the resume twin of the standby latch, whose bare "!= 0"
         // test a resumed session's history would always trip). While an entry is armed,
-        // _ScanPendingInput HOLDS that session's clear debounce (the freshly resumed box is empty
+        // the pending scan (_PendingScanStarted) HOLDS that session's clear debounce (the freshly resumed box is empty
         // until the pump fills it — those first empty reads must not erase the very memory being
         // delivered) and drives the dots from the memory. UI-thread-only state: the arm
         // (fire_and_forget off _LaunchClaudeSession) and the pump both land on the dispatcher.
@@ -2409,7 +2415,7 @@ namespace winrt::TerminalApp::implementation
         //   returns   — the session id, or "".
         //   throws    — nothing (a control torn down mid-walk reads as "no match").
         std::wstring _ClaudeSessionForContentId(uint64_t contentId);
-        winrt::Windows::Foundation::IAsyncAction _PumpDraftRestoresImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _PumpDraftRestoresImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _PumpDraftRestores(); // ticked beside _PumpHandoverInjections (TerminalPage.AgentObserver.cpp); self-marshals to the UI thread
         winrt::fire_and_forget _RestoreClaudeSessions(); // Agentmaster: load persisted sessions as ARCHIVED (restorable) — does NOT auto-launch (Rule #6)
         void _RestoreWindowTabs(); // Agentmaster (M10 window-grouped restore): re-home THIS window's persisted tabs — resume each Claude session + replay each Other (shell) tab from its WindowRecord, in order. Only a claimed record (a reopened window) restores.
@@ -2516,7 +2522,7 @@ namespace winrt::TerminalApp::implementation
         // or one holding the watched prompt; Foreign refreshes pendingInput, NoBox/MenuOpen refresh
         // pendingBoxState (an Enter into a menu SELECTS the highlighted option) — both refuse, logged.
         winrt::fire_and_forget _PressEnterForWatchedPrompt(std::wstring sessionId, std::wstring promptId, std::wstring promptText);
-        // Sessions whose swap is running right now. Read by _ScanPendingInput, which SKIPS them: mid-swap
+        // Sessions whose swap is running right now. Read by the lanes tick's pending scan, which SKIPS them: mid-swap
         // the box is deliberately empty, and letting the scan's clear debounce see that would erase the
         // very draft we are holding for the user. UI-thread-only state.
         std::unordered_map<std::wstring, bool> _draftSwapsInFlight; // sessionId -> "the control was ALREADY read-only before we took it" (so we never clear a read-only the user set)
@@ -2730,7 +2736,7 @@ namespace winrt::TerminalApp::implementation
         void _MoveSessionTriageState(const std::wstring& sessionId); // Agentmaster (Waiting-for-you + Error triage): the tab context-menu's status-adaptive move — demote a WaitingForInput session to Idle ("Move to Idle/Done"), DISMISS an Error one the same way (records the errorDismissed ack so the scanner's level-derived Error can't bounce it back), or plainly promote an Idle/Done one to WaitingForInput ("Move to Waiting-for-you"); direction re-derived from the live registry state. EXPLICITLY separate from _MarkSessionUnread (no sticky manualUnread, no ring flash)
         void _EvaluateAgentNotification(const std::wstring& sessionId, const TerminalApp::Tab& tab, ::Agentmaster::SessionState newState, bool live); // Agentmaster (System notifications): detect the Running -> X edge per registry update on a HOSTED tab and raise the Windows toast per the Notifications settings (per-state switches, focused-tab skip); tracks the Running-entry time for the "after <duration>" clause; HOLDS an Idle/Waiting toast while the external-work signal is live (spurious-completion suppression — SessionScanner's ShouldHoldCompletionToast) and DROPS the hold on a Running re-entry; forgets state on !live like _EvaluateAgentFlash; UI thread
         void _FireAgentCompletionToast(const std::wstring& sessionId, const TerminalApp::Tab& tab, ::Agentmaster::SessionState state, int64_t runningSinceMs, int64_t heldForMs); // Agentmaster (System notifications): the FIRE half shared by the immediate edge and the sweep's deferred fire — per-state cog switch, focused-tab skip, the kNotifyDuplicateToastMs double-toast guard, title/body build, the [notify] log (+ "held Ns" when deferred), the toast itself; UI thread
-        winrt::fire_and_forget _SweepAgentPendingToasts(); // Agentmaster (System notifications): liveness-ticked sweep of _agentToastHeld — DecideHeldToast per held session (DROP re-lit / FIRE with the current state / KEEP); the _ScanPendingInput marshal + terminate-net shape
+        winrt::fire_and_forget _SweepAgentPendingToasts(); // Agentmaster (System notifications): liveness-ticked sweep of _agentToastHeld — DecideHeldToast per held session (DROP re-lit / FIRE with the current state / KEEP); the _RunAgentLanesTick marshal + terminate-net shape
         winrt::Windows::Foundation::IAsyncAction _SweepAgentPendingToastsImpl();
         // Agentmaster (NOTIFICATIONS.md §11, the CARD notification): what a Windows notification carries beyond its three lines.
         struct AgentToastExtras
@@ -4093,25 +4099,77 @@ namespace winrt::TerminalApp::implementation
         void _ClearDockPreview(); // Agentmaster (cross-window docking): hide the last previewed target's caret (pointer left it / gesture ended)
         void _ApplyTabDragPolicy(const Microsoft::UI::Xaml::Controls::TabViewItem& tabViewItem); // Agentmaster: settle the strip + pin the tab CanDrag(false) — native MUX drag is permanently OFF (the drag-AV resolution; the pointer-owned gesture replaces it)
         std::wstring _DescribeTabForLog(const TerminalApp::Tab& tab); // Agentmaster: `<sid8> "<title>"` (title-only for a shell tab) — the tab-strip forensic log identity; never throws
-        winrt::Windows::Foundation::IAsyncAction _AdoptExternalSessionImpl(winrt::hstring sessionId, winrt::hstring cwd, winrt::hstring tabToken); // Agentmaster (terminate-net): the body of _AdoptExternalSession, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _AdoptExternalSessionImpl(winrt::hstring sessionId, winrt::hstring cwd, winrt::hstring tabToken); // Agentmaster (terminate-net): the body of _AdoptExternalSession, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _AdoptExternalSession(winrt::hstring sessionId, winrt::hstring cwd, winrt::hstring tabToken); // Agentmaster: bind a hand-typed `claude` to its ConPTY
-        winrt::Windows::Foundation::IAsyncAction _SweepClaudeLivenessImpl(); // Agentmaster (terminate-net): the body of _SweepClaudeLiveness, awaited inside its try/catch so a throw can't escape the fire_and_forget (std::terminate)
-        winrt::fire_and_forget _SweepClaudeLiveness(); // Agentmaster: archive this window's claude tabs whose ConPTY has Closed (scanner-ticked)
-        winrt::Windows::Foundation::IAsyncAction _ReconcileClaudeTabsImpl(); // Agentmaster (terminate-net): the body of _ReconcileClaudeTabs, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _ReconcileClaudeTabs(); // Agentmaster: poll backstop — bind/attach + re-home claude tabs by stable WT_SESSION (scanner-ticked)
-        winrt::Windows::Foundation::IAsyncAction _ObserverProbeImpl(); // Agentmaster (terminate-net): the body of _ObserverProbe, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _ObserverProbe(); // Agentmaster: the Fleet Observer UI lane — publish this window's tab roster, then bind via the observer's correlation table (replaces _DiscoverClaudeTabsByCwd; OBSERVER.md §10)
-        winrt::Windows::Foundation::IAsyncAction _ScanPendingInputImpl(); // Agentmaster (terminate-net): the body of _ScanPendingInput, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _ScanPendingInput(); // Agentmaster (PENDING_INPUT.md): read each bound Claude tab's unsent input-box draft from its buffer + record it on the session (scanner-ticked)
+        // ---- Agentmaster (UI_THREAD.md §20e, item 2): the FOUR TAB LANES on a worker (TerminalPage.AgentLanes.cpp) ----
+        // Every liveness tick (the scanner's, ~2.5 s) used to run the reconcile, the observer probe, the liveness sweep and the
+        // pending-input scan on this window's UI thread, each walking every tab's panes, formatting each connection's GUID and
+        // copying registry records per tab: ~10 ms/s and ~75 stretches of 40 ms or more per 15 minutes at ~960 tabs (production
+        // 0.8.0.21, 2026-12-04). Now ONE tick: the UI thread refreshes the tab table (only tabs an event marked; all of them on a
+        // structural change and every 30 s) and takes one pass over _claudeTabs; a worker reads the connections' states and the
+        // registry's shared copies and decides (AgentMaster/TabLanes.h, the same rules); the UI thread applies only what changed,
+        // and re-checks every binding, archive and started change against the LIVE tab first, so a stale table can delay an
+        // action but never cause a wrong one. The probe's 300-ms settle and its copies of the observer's tables run on the worker;
+        // the binds they lead to stay on the UI thread (_ObserverProbeBindPass, the old pass unchanged).
+        /// <summary>One terminal pane of the tab table.</summary>
+        struct AgentLanePane
+        {
+            /// <summary>The control's connection (agile: State / SessionId / RootProcessHandle are read on the worker); null for a control without one.</summary>
+            winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection connection{ nullptr };
+            /// <summary>The connection's WT_SESSION, lowercased — formatted once per connection object (reused while the same object stays).</summary>
+            std::wstring tokenLower;
+            /// <summary>The ConPTY root process id, learned by the worker once the connection started; 0 until then.</summary>
+            uint32_t shellPid{ 0 };
+        };
+        /// <summary>One tab of the tab table.</summary>
+        struct AgentLaneTab
+        {
+            /// <summary>The tab. UI thread only: the worker never resolves it (a Tab must never be released off its thread).</summary>
+            winrt::weak_ref<winrt::TerminalApp::Tab> tab;
+            /// <summary>The tab's identity in the worker's facts: its ABI pointer while it lives in _tabs (a reused address comes with a _tabs change, which refreshes the whole table).</summary>
+            uint64_t key{ 0 };
+            /// <summary>Its terminal panes, Pane::WalkTree order (the order every lane used).</summary>
+            std::vector<AgentLanePane> panes;
+        };
+        /// <summary>One tab as the probe's bind pass needs it (the pass's own record, as before the move).</summary>
+        struct AgentProbeTab
+        {
+            winrt::weak_ref<winrt::TerminalApp::Tab> tab; // weak: the 300-ms settle never delays a tab's teardown
+            winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection conn{ nullptr }; // the tab's first connected pane's connection (the bind's)
+            std::wstring wt; // its WT_SESSION, lowercased
+        };
+        std::vector<AgentLaneTab> _laneTabs; // the tab table, in _tabs order. UI thread only
+        std::unordered_set<uint64_t> _laneDirtyTabKeys; // tabs whose panes or connections changed since the last refresh (ActivePaneChanged). UI thread only
+        bool _laneAllDirty{ true }; // walk every tab at the next tick: a tab added / removed / moved, a content or connection swapped. UI thread only
+        int64_t _laneFullRefreshMs{ 0 }; // when the whole table was last walked (GetTickCount64) — the 30-s belt for an event nobody marked
+        bool _laneTickInFlight{ false }; // a tick is between its snapshot and its last apply; a tick asked for meanwhile sets _laneTickAgain
+        bool _laneTickAgain{ false }; // run one more tick when the running one ends (a manual refresh, a tick that came early)
+        std::unordered_map<std::wstring, bool> _laneDotsApplied; // session id -> the pending dots the pipeline last put on its not-started tab
+        int64_t _laneDotsFullMs{ 0 }; // when every not-started tab's dots were last re-applied (the 30-s belt for a recolor that missed them)
+        static uint64_t _LaneKey(const winrt::TerminalApp::Tab& tab) noexcept; // the tab table's identity of a tab (0 for null)
+        void _LaneMarkAllDirty() noexcept; // the next tick walks every tab (structural changes, content / connection swaps)
+        void _LaneMarkTabDirty(const winrt::TerminalApp::Tab& tab) noexcept; // the next tick walks this tab again (its panes changed)
+        std::vector<AgentLanePane> _LaneWalkTab(const winrt::TerminalApp::Tab& tab, const std::vector<AgentLanePane>* previous); // a tab's terminal panes, tokens reused from `previous` by connection identity; UI thread
+        void _LaneRefreshTable(); // bring _laneTabs up to date with _tabs (dirty tabs only; all of them when due); UI thread
+        ::Agentmaster::TabLanes::TabFacts _LaneLiveFacts(const winrt::TerminalApp::Tab& tab); // the LIVE facts of one tab (a fresh walk, the controls' own states) — the re-check before any action; UI thread
+        winrt::fire_and_forget _RunAgentLanesTick(); // the liveness tick's four lanes, on a worker (see above); never throws (terminate-net)
+        winrt::Windows::Foundation::IAsyncAction _RunAgentLanesTickImpl(); // its body, awaited inside the try/catch
+        void _LaneArchiveDead(const std::vector<std::wstring>& dead); // archive sessions whose claude is gone (the sweep's archive block, moved unchanged); UI thread
+        void _PendingScanStarted(const std::wstring& id, const std::function<const ::Agentmaster::DirColorIndex*()>& passDirColors); // the pending scan's read of ONE started session's input box (the old per-tab body, moved unchanged; passDirColors = the tick's lazily loaded folder colors); UI thread
+        void _ObserverProbeBindPass(const std::vector<AgentProbeTab>& probeTabs,
+                                    const std::unordered_map<std::wstring, ::Agentmaster::CorrelationRow>& byWt,
+                                    const std::unordered_map<std::wstring, ::Agentmaster::TabActivityRow>& actByWt,
+                                    bool anyObserverRows); // the probe's second pass after the settle: the binds and the observe badges (moved; its two maps now built on the worker); UI thread
+        winrt::fire_and_forget _ObserverProbe(); // Agentmaster: re-publish this window's roster and bind now (the Manager's refresh) — runs a lanes tick
         winrt::fire_and_forget _ResolvePendingPasteRefsFor(std::wstring sessionId, std::wstring draft); // Agentmaster (PENDING_INPUT.md §2b): resolve the draft's "[Pasted text …]" placeholders to their paste-cache file OFF-THREAD (content-anchored, arithmetic-verified) and record the annotation quietly; detached — captures the shared registry by value, never touches UI state after the hop
         int64_t _pendingDraftSaveMs{ 0 }; // Agentmaster (PENDING_INPUT.md §5): last direct sessions.json save for a QUIET draft text drift (a text-only edit raises no notify → no autosave; a ~10s-throttled direct save keeps the persisted draft memory fresh). UI thread only
         winrt::fire_and_forget _PersistSessionDraft(std::wstring sessionId, std::wstring draft); // Agentmaster (PENDING_INPUT.md §8c): upsert (or CLEAR, when `draft` is empty) the session's unsent draft in the DURABLE per-session store, paste-EXPANDED where the cache resolves it. Detached + off-thread (the expansion reads the paste cache); re-reads the registry as the ordering guard so a late write can't resurrect a sent draft
         std::unordered_map<std::wstring, int64_t> _pendingDraftStoreMs; // Agentmaster (PENDING_INPUT.md §8c): per-session throttle for the store UPSERT (~10s, like the sessions.json drift save) so one busy session can't starve another's; a CLEAR bypasses it. UI thread only
-        winrt::Windows::Foundation::IAsyncAction _ScanCacheWarmTabsImpl(); // Agentmaster (terminate-net): the body of _ScanCacheWarmTabs, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _ScanCacheWarmTabsImpl(); // Agentmaster (terminate-net): the body of _ScanCacheWarmTabs, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _ScanCacheWarmTabs(); // Agentmaster (SPARK CROWN): re-evaluate ServerCacheStillWarm for each hosted session and drive its tab-strip glow + embers (scanner-ticked — warmth lapses on a CLOCK, so no event ever pushes its end)
-        winrt::Windows::Foundation::IAsyncAction _ScanInferredTabColorsImpl(); // Agentmaster (terminate-net): the body of _ScanInferredTabColors, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _ScanInferredTabColorsImpl(); // Agentmaster (terminate-net): the body of _ScanInferredTabColors, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _ScanInferredTabColors(); // Agentmaster (tab color modes — InferredWorkingDirectory + the home-dir forcing): mtime-gated, throttled off-thread re-inference of each ADMITTED (SessionInfersWorkingDir) hosted Claude session's ACTUAL working dir from its tool-touched paths (the sessions-index sidecar), recoloring the tab when the inference changes (scanner-ticked; every session under the Inferred mode, only %USERPROFILE%-launched ones in the other modes)
-        winrt::Windows::Foundation::IAsyncAction _RefreshObserverDataImpl(); // Agentmaster (terminate-net): the body of _RefreshObserverData, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _RefreshObserverDataImpl(); // Agentmaster (terminate-net): the body of _RefreshObserverData, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _RefreshObserverData(); // Agentmaster: the Explorer Tree "refresh" button's action — Wake the observer (force a survey now) + re-probe + force a Manager redraw once it lands
         void _BindClaudeSessionToTab(const TerminalApp::Tab& hostTab, const winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection& conn, const std::wstring& id, const std::wstring& cwd, const std::wstring& origin); // Agentmaster: shared bind tail for adoption + discovery
         void _WireAgentManagerContent(const winrt::com_ptr<implementation::AgentManagerContent>& content); // Agentmaster

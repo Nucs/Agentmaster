@@ -2045,7 +2045,7 @@ namespace Agentmaster
         std::wstring recap;
         // Agentmaster (PENDING_INPUT.md): the session's UNSENT input-box DRAFT — text the user typed
         // into Claude's input box but has NOT yet submitted. Read out-of-band from the rendered terminal
-        // buffer by the UI lane (TerminalPage::_ScanPendingInput -> ControlCore::ReadPendingInputDraft;
+        // buffer by the UI lane (TerminalPage::_PendingScanStarted -> ControlCore::ReadPendingInputDraft;
         // the bottom-most ❯ prompt line wrapped by ── rules, PendingInput.h). This is the ONE session
         // fact hooks can never carry — a draft is by definition not yet submitted, so no UserPromptSubmit
         // ever fires for it — so it is the lone screen-READ fact (analogous to the presence heartbeat;

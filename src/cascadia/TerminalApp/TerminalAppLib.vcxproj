@@ -232,6 +232,8 @@
     <ClInclude Include="AgentMaster\InterruptedTurns.h" />
     <!-- Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart"): the automatic restart of a cut-off response, its gates and ledger. -->
     <ClInclude Include="AgentMaster\ConnectionLostRestart.h" />
+    <!-- Agentmaster (AGENT_MANAGER.md "Keep Awake"): the one app-wide Keep Awake - the pure rule and the hub that holds the PC awake through a Windows power request. -->
+    <ClInclude Include="AgentMaster\KeepAwake.h" />
     <!-- Agentmaster (SESSIONS_DB.md §4, §7.6): the session database's wire contract, its client and the app's
          refresh tick (D16). The GUI never links DuckDB: the service (agentmaster-sessiondb.exe) owns the file. -->
     <ClInclude Include="AgentMaster\SessionDbProtocol.h" />
@@ -309,6 +311,7 @@
     <ClInclude Include="AgentMaster\MessagingOutbox.h" />
     <ClInclude Include="AgentMaster\MessagingOutboxJournal.h" />
     <ClInclude Include="AgentMaster\MessagingStateDb.h" />
+    <ClInclude Include="AgentMaster\TabLanes.h" />
     <ClInclude Include="AgentMaster\TelegramApi.h" />
     <ClInclude Include="AgentMaster\Messaging.h" />
     <ClInclude Include="AgentMaster\RemoteLaunch.h" />
@@ -505,6 +508,13 @@
       <DependentUpon>TerminalPage.xaml</DependentUpon>
       <SubType>Code</SubType>
     </ClCompile>
+    <!-- Agentmaster (UI_THREAD.md §20e): the TAB LANES ON A WORKER - the liveness tick's reconcile, observer probe, liveness
+         sweep and pending-input scan as one tick: the tab table (UI thread), the decisions on a worker over plain facts
+         (AgentMaster/TabLanes.h), the rare changes applied on the UI thread after a live re-check. -->
+    <ClCompile Include="TerminalPage.AgentLanes.cpp">
+      <DependentUpon>TerminalPage.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </ClCompile>
     <ClCompile Include="ActionPreviewHandlers.cpp">
       <DependentUpon>TerminalPage.xaml</DependentUpon>
       <SubType>Code</SubType>
@@ -636,6 +646,10 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="AgentMaster\CommandWatch.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (AGENT_MANAGER.md "Keep Awake"): the Keep Awake hub and its Windows power-request backend. -->
+    <ClCompile Include="AgentMaster\KeepAwake.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="AgentMaster\ProcessInspect.cpp">

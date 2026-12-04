@@ -217,7 +217,7 @@ is set (`LBe()` in its bundle), and every Agentmaster tab sets it.
   `_UpdateCacheWarmAnimation`). They do not follow `Loaded` / `Unloaded`, as the board and side-panel
   dots do (`BuildPendingDots`).
 - A dormant tab with a remembered draft turns its dots on before its claude starts (the
-  `NotConnected` branch of `_ScanPendingInputImpl`, PENDING_INPUT.md §5). The release had 50 such tabs
+  `NotConnected` branch of the pending scan, PENDING_INPUT.md §5). The release had 50 such tabs
   among its 537. One of them sat two tabs from a selected tab, so its pulse ran all the time.
 - XAML's frame thread (`Windows.UI.Xaml.dll+0x6F59C0`) woke 62–68 times/s in both Agentmaster
   instances, and 0 times/s in the idle Store Windows Terminal. While any animation runs, XAML and DWM

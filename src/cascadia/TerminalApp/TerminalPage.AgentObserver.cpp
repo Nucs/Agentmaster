@@ -1092,7 +1092,7 @@ namespace winrt::TerminalApp::implementation
     // the session's per-dir color so they're never invisible). The brush is set BEFORE the visibility flips
     // true (so the dots never show with a null/stale brush) and only when the color actually changed; the
     // WINRT_OBSERVABLE_PROPERTY no-ops when unchanged, so re-asserting the same state every scan tick is
-    // free. _ScanPendingInput passes the computed color when on; off leaves the (hidden) brush as-is. UI thread.
+    // free. The lanes tick and _PendingScanStarted pass the computed color when on; off leaves the (hidden) brush as-is. UI thread.
     void TerminalPage::_SetTabPending(const TerminalApp::Tab& tab, bool on, const std::optional<winrt::Windows::UI::Color>& dotsColor)
     {
         if (!tab)
@@ -4557,7 +4557,7 @@ namespace winrt::TerminalApp::implementation
     // fleet; FIRE when the signal cleared (the common one-tick "busy" linger), the session moved to a
     // hard needs-you state, or the kNotifyExternalHoldCapMs backstop elapsed; KEEP otherwise. A
     // deferred fire passes the CURRENT state, and _FireAgentCompletionToast re-applies the cog
-    // switches / focused-skip / double-toast guard at fire time. Mirrors _ScanPendingInput's
+    // switches / focused-skip / double-toast guard at fire time. Mirrors _RunAgentLanesTick's
     // marshal + terminate-net shape (the probe ticks on the scanner thread; the Impl resumes onto
     // the UI thread where the maps live).
     winrt::fire_and_forget TerminalPage::_SweepAgentPendingToasts()
@@ -7315,7 +7315,7 @@ namespace winrt::TerminalApp::implementation
 
     winrt::fire_and_forget TerminalPage::_SubmitPromptWithDraftSwap(::Agentmaster::PromptSubmission submission)
     {
-        // Terminate-net (the _SweepClaudeLiveness idiom): an exception escaping a fire_and_forget is
+        // Terminate-net (the _RunAgentLanesTick idiom): an exception escaping a fire_and_forget is
         // std::terminate, so the body is an awaitable IAsyncAction whose exceptions land on this
         // co_await. The Impl additionally unlocks the control on its own failure paths — releasing
         // read-only is UI-thread-affine, so it can never ride a scope_exit that a pool-thread frame
@@ -7333,7 +7333,7 @@ namespace winrt::TerminalApp::implementation
 
     // One VERIFIED read of a session's input box. The live buffer read is authoritative, but the
     // detector can miss a single mid-repaint frame (Claude's Ink TUI redraws constantly — the same
-    // reason _ScanPendingInput debounces its CLEAR over two ticks), so an empty result is re-read
+    // reason the pending scan (_PendingScanStarted) debounces its CLEAR over two ticks), so an empty result is re-read
     // once before it is believed. `remembered` (the observer's SessionInfo::pendingInput) is the
     // payload FALLBACK for a read that cannot see the box at all, per PickCurrentPromptText (§8).
     // NOT a coroutine on purpose: the caller controls the pacing between reads.
@@ -9610,7 +9610,7 @@ namespace winrt::TerminalApp::implementation
         // work (_BindClaudeSessionToTab: injector + overlay + title + color). An exception escaping this
         // fire_and_forget (incl. resume_foreground on a dying dispatcher at window close) would
         // std::terminate the app. The body is an awaitable IAsyncAction (_AdoptExternalSessionImpl)
-        // whose exceptions propagate to this co_await (see _SweepClaudeLiveness).
+        // whose exceptions propagate to this co_await (see _RunAgentLanesTick).
         auto strongThis{ get_strong() };
         try
         {
@@ -9762,7 +9762,7 @@ namespace winrt::TerminalApp::implementation
         // passes (the observer probe, the reconcile tick's _AdoptExternalSession, hook adoption). When the last
         // survey found this tab running a conversation that ANOTHER tab hosts, binding it here would move the
         // session off the tab whose claude still runs it — the re-bind loop of 2026-10-11..14 (UI_THREAD.md
-        // §12). Refuse, and log the first refusal per (session, tab); _ObserverProbeImpl forgets the pair once
+        // §12). Refuse, and log the first refusal per (session, tab); _ObserverProbeBindPass forgets the pair once
         // the registry stops listing it, so a later duplicate of the same pair logs again. A tab stops being a
         // duplicate on the first survey after the host's claude exits or switches conversation, and then
         // binds normally.
@@ -10029,262 +10029,15 @@ namespace winrt::TerminalApp::implementation
         ::Agentmaster::AppendStateLog(L"hooks.log", L"[adopt] " + id + L" bound via " + origin + L"\n");
     }
 
-    // Agentmaster: the scanner's interval liveness sweep, marshaled onto THIS window's UI thread
-    // (the ConnectionState read + XAML tab walk are UI-thread-only, so the plain-C++ scanner can't
-    // do it itself — it just TICKS this probe on its slow cadence). Walk this window's claude tabs;
-    // any whose hosting ConPTY connection has reached Closed — the claude.exe exited (crashed with
-    // no SessionEnd, ran `/exit`, or a clean SessionEnd that only set state=Done) — is archived in
-    // place: flip the record to Archived (live=false), unbind its stdin injector, drop the
-    // sessionId->tab mapping, and persist. The (now-dead) tab is LEFT for the user to read/close;
-    // the session leaves the Triage Board and lists under "Archived", restorable via `claude
-    // --resume`. No confirm dialog — the process is already gone (unlike the user-initiated archive
-    // seam). Best-effort + idempotent: a tab with no terminal, or any live terminal, is left alone.
-    winrt::fire_and_forget TerminalPage::_SweepClaudeLiveness()
-    {
-        // Agentmaster (terminate-net): a fire_and_forget must never let an exception escape — that
-        // std::terminates the app (the _RefreshPromptNavCache / _ScrollAdjacentPrompt idiom). This UI-lane
-        // sweep touches cross-ABI control state (ConnectionState()) + the registry; the body runs as an
-        // awaitable IAsyncAction (_SweepClaudeLivenessImpl) whose exceptions PROPAGATE to this co_await
-        // (unlike a fire_and_forget's, which terminate), so the catch contains them.
-        auto strongThis{ get_strong() };
-        try
-        {
-            co_await _SweepClaudeLivenessImpl();
-        }
-        catch (...)
-        {
-            ::Agentmaster::AgentLogCaughtException(L"_SweepClaudeLiveness");
-        }
-    }
+    // Agentmaster (UI_THREAD.md §20e): the liveness sweep (its archive is _LaneArchiveDead) moved to TerminalPage.AgentLanes.cpp (the tab lanes on a worker).
 
-    winrt::Windows::Foundation::IAsyncAction TerminalPage::_SweepClaudeLivenessImpl()
-    {
-        auto strongThis{ get_strong() };
-        co_await wil::resume_foreground(Dispatcher());
-
-        if (!_sessionRegistry || _claudeTabs.empty())
-        {
-            co_return;
-        }
-
-        // Agentmaster (SESSION_NOTES.md §4b): the cross-window belt of the tab NOTE markers — a note edited in another window
-        // (or on a surface that does not repaint this window's tabs) moved the process-wide notes epoch; one atomic load per
-        // tick while nothing changed. noexcept (contained and logged inside).
-        _RefreshAllTabNotesIfChanged();
-
-        // Collect first, mutate after — never erase from _claudeTabs while iterating it.
-        std::vector<std::wstring> dead;
-        for (const auto& [id, weakTab] : _claudeTabs)
-        {
-            const auto tab = weakTab.get();
-            if (!tab)
-            {
-                continue; // weak_ref already lapsed (tab fully torn down) — the close path owns it
-            }
-            const auto tabImpl = _GetTabImpl(tab);
-            if (!tabImpl)
-            {
-                continue;
-            }
-            // LAZY tab tooltip (the CPU fix): the sweep no longer BUILDS anything — it only self-heals the
-            // hover ARM for any tab that entered _claudeTabs without passing the bind funnel (a
-            // window-restored dormant tab, a re-home). Already-armed = one bool probe per tab per tick.
-            // The card itself (and its "ago" line) is built fresh at hover time, which is strictly more
-            // current than the old per-sweep rebuild ever was — and costs zero while nobody hovers.
-            _ArmTabAgentToolTipHover(tab);
-            // The session's OWN connection WT_SESSION (== its tabToken, kept current by hooks + the
-            // observer). When known, judge liveness by THIS session's connection specifically — NOT "any
-            // terminal in the tab" — so a Claude pane closed/dead beside a still-live shell sibling (a
-            // user split) is archived instead of lingering live=true (the sibling kept anyAlive true,
-            // so the old rule never fired -> the card lingered until the WHOLE tab died).
-            // The token alone (UI_THREAD.md §10a #4): this sweep reads no other field, and a full Get per tab per
-            // tick copied each record's prompt-queue history (~2 ms/s of the release UI thread at 555 tabs).
-            // An unknown id reads empty, exactly like the null Get it replaces.
-            std::wstring sessionWt = _sessionRegistry->GetTabToken(id);
-            for (auto& c : sessionWt)
-            {
-                if (c >= L'A' && c <= L'Z')
-                {
-                    c = static_cast<wchar_t>(c - L'A' + L'a');
-                }
-            }
-            bool sawTerminal = false;
-            bool anyAlive = false;
-            bool foundSessionConn = false;
-            bool sessionConnAlive = false;
-            // Agentmaster (eager-init / "started" reconcile): has this session's control left
-            // ConnectionState::NotConnected (claude actually running) vs. live-but-dormant? Prefer the
-            // session's OWN connection (tabToken match); fall back to "any control started" when we
-            // can't pinpoint it. Reconciled into SessionInfo::started below (change-gated, so a steady
-            // re-assert is free) — the half-hollow dot + "Activate" gates read it.
-            bool anyStarted = false;
-            bool sessionStarted = false;
-            tabImpl->GetRootPane()->WalkTree([&](auto&& pane) {
-                const auto content = pane->GetContent();
-                if (!content)
-                {
-                    return;
-                }
-                const auto term = content.try_as<TerminalApp::TerminalPaneContent>();
-                if (!term)
-                {
-                    return;
-                }
-                const auto ctrl = term.GetTermControl();
-                if (!ctrl)
-                {
-                    return;
-                }
-                sawTerminal = true;
-                // < Closed == NotConnected / Connecting / Connected / Closing -> still alive.
-                const auto connState = ctrl.ConnectionState();
-                const bool alive = connState < TerminalConnection::ConnectionState::Closed;
-                const bool startedThis = connState != TerminalConnection::ConnectionState::NotConnected;
-                anyAlive = anyAlive || alive;
-                anyStarted = anyStarted || startedThis;
-                if (!sessionWt.empty())
-                {
-                    if (const auto cc = ctrl.Connection())
-                    {
-                        std::wstring wt = ::Microsoft::Console::Utils::GuidToPlainString(cc.SessionId());
-                        for (auto& c : wt)
-                        {
-                            if (c >= L'A' && c <= L'Z')
-                            {
-                                c = static_cast<wchar_t>(c - L'A' + L'a');
-                            }
-                        }
-                        if (wt == sessionWt)
-                        {
-                            foundSessionConn = true;
-                            sessionConnAlive = alive;
-                            sessionStarted = startedThis;
-                        }
-                    }
-                }
-            });
-            // Reconcile the dormant/started flag. Prefer the pinpointed session connection; else use
-            // "any control started". Skip (leave the flag as-is) when we couldn't read any terminal, so
-            // an unreadable tab never spuriously flips a started session back to dormant.
-            if (foundSessionConn)
-            {
-                _sessionRegistry->SetStarted(id, sessionStarted);
-            }
-            else if (sawTerminal)
-            {
-                _sessionRegistry->SetStarted(id, anyStarted);
-            }
-            bool isDead;
-            if (!sessionWt.empty() && sawTerminal)
-            {
-                // We can pinpoint THIS session's connection: dead iff its pane is GONE from the tab
-                // (closed — e.g. a closePane on one pane of a split) or its connection reached Closed
-                // (claude exited). A live sibling pane no longer protects it.
-                isDead = !foundSessionConn || !sessionConnAlive;
-            }
-            else
-            {
-                // No tabToken yet (a just-launched session before its first hook/observe) -> fall back to
-                // the original rule: archive only a tab we positively saw a dead terminal in, with no
-                // still-live terminal. (Never archive a tab whose content we couldn't read.)
-                isDead = sawTerminal && !anyAlive;
-            }
-            // Agentmaster (deactivate unbind fix — now the BELT): NEVER archive a fully-DORMANT tab — one
-            // where every control sits on a NotConnected connection (anyStarted == false, so nothing is
-            // running). A DEACTIVATED session is parked exactly this way (a never-initialized control on a
-            // never-started resume connection, pid=0), as is a window-restored tab not yet entered. There
-            // is no live claude to have DIED, so the strict "pane gone -> dead" arm above
-            // (foundSessionConn==false) must not fire here. The ROOT cause of that arm firing — the Fleet
-            // Observer re-stamping tabToken off the dying OLD connection through the not-yet-republished
-            // roster — is closed at the source now (SessionRegistry::RetireHostToken drops the closing
-            // claude's observations and hooks); this guard stays for any other way a dormant record's token
-            // can go stale. Archiving a parked tab sets live=false, clears the injector, and ERASES it from
-            // _claudeTabs (below) -> the tab UNBINDS: _ClaudeSessionForTab / _DuplicateTab stop recognizing
-            // it, so a fork lands in %USERPROFILE% as a default-profile PowerShell and focusing it shows the
-            // pwsh host, not the session (the 2026-08-26 deactivate -> "all tabs became a powershell
-            // terminal" bug). A GENUINE crash leaves the connection Closed (startedThis==true -> anyStarted
-            // true), so this never shields a real death; and restored-dormant tabs (empty tabToken) already
-            // took the safe else-branch.
-            if (isDead && !anyStarted)
-            {
-                isDead = false;
-            }
-            if (isDead)
-            {
-                dead.push_back(id);
-            }
-        }
-
-        if (dead.empty())
-        {
-            _MaybeParkIdleTabForLowRam(); // AGENT_MANAGER.md "The low-RAM park": the usual path (no dead tab) - see the sweep's end
-            co_return;
-        }
-        for (const auto& id : dead)
-        {
-            // Tab status dot: clear it BEFORE dropping the _claudeTabs entry — the sweep leaves the
-            // dead tab open for the user to read, and the registry-observer path can't reach it
-            // after the map erase (its Update bounce would land on a map miss).
-            if (const auto deadIt = _claudeTabs.find(id); deadIt != _claudeTabs.end())
-            {
-                if (const auto t = deadIt->second.get())
-                {
-                    _SetTabAgentDot(t, std::nullopt, /*dormant*/ false, /*sessionId*/ {}, /*stateWord*/ {}); // the dot AND its accessible facts go
-                    if (const auto ti = _GetTabImpl(t))
-                    {
-                        ti->ClearAgentToolTip(); // revert the dead tab to the default tooltip
-                    }
-                }
-            }
-            _sessionRegistry->Update(id, [](::Agentmaster::SessionInfo& s) {
-                s.live = false;
-                // PENDING_INPUT.md §5: the draft is deliberately KEPT. The dead claude's input box is
-                // gone, so this record is the ONLY copy of an unsent message — archiving must not be
-                // the erasure ("persist and load on startup the message"; Rule #16's never-lose
-                // spirit). The frozen pendingInputUnixMs marks it a stale MEMORY for display, and a
-                // later resume revalidates: the new claude's empty box debounce-clears it honestly.
-            });
-            _sessionRegistry->SetInjector(id, nullptr);
-            _sessionRegistry->SetPromptSubmitter(id, nullptr); // PENDING_INPUT.md §9 — same lifetime as the injector
-            _sessionRegistry->SetEnterPresser(id, nullptr); // DELIVERY_PLAN.md R8 — same lifetime as the submitter
-            _claudeTabs.erase(id);
-            _claudeOverlays.erase(id); // drop the per-tab overlay (detaches its registry observer)
-            _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
-            _pendingClearStreak.erase(id); // PENDING_INPUT.md: drop the debounce counter with the tab
-            ::Agentmaster::AppendStateLog(L"hooks.log", L"[liveness] dead -> archived " + id + L"\n");
-        }
-        // SESSIONS_STORE.md §4.4: the archives above are critical — committed now (the changed records only).
-        ::Agentmaster::PersistFleetNow();
-        // AGENT_MANAGER.md "The low-RAM park": LAST, after every erase above, because a park swaps a tab's pane and
-        // re-stamps its record - never while this sweep walks _claudeTabs. Throttled inside (one RAM read per 30 s per
-        // window, nothing at all while the setting is off). noexcept.
-        _MaybeParkIdleTabForLowRam();
-        co_return;
-    }
-
-    // Agentmaster (PENDING_INPUT.md): once per scanner tick, read the BOTTOM of each bound, started
-    // CLAUDE session's terminal buffer and detect an UNSENT draft in Claude's input box — the
-    // bottom-most ❯ line wrapped by ── rules (PendingInput.h). This is the ONE session fact hooks can
-    // never carry: they fire on SUBMIT, but a draft is by definition not yet submitted, so the only
-    // way to know a tab holds an unsent message is to read the rendered buffer. Strictly READ-ONLY —
-    // a transient draft FACT, never SessionState (Rule #7/#13). BACKGROUND (unfocused) tabs are scanned
-    // too — the whole point is to notice a draft left in a tab the user switched away from.
-    //
-    // The (debounced) draft is committed via SetPendingInput, which NOTIFIES on the empty<->non-empty
-    // FLIP — that drives the Triage-Board card's "3 dots" pulse (it rebuilds on the notify) and, cross-
-    // window, every other window's board. THIS window's tab-strip pulse is driven directly here
-    // (_SetTabPending — we hold the tab), every tick + idempotently, so a re-homed tab re-asserts. The
-    // flip is logged ([pending]). CLEAR DEBOUNCE (eager show / lazy hide): a non-empty read shows the
-    // dots immediately; an empty read only CLEARS after kPendingClearConfirmTicks consecutive empty
-    // scans, so a single mid-repaint frame (Claude's Ink TUI redraws the box constantly) can't flicker
-    // the indicator off. UI thread (the only place a control's buffer is readable).
     // Agentmaster (SPARK CROWN — the cache-warm hint): re-evaluate ServerCacheStillWarm for every session
     // this window hosts and drive its tab-strip glow + embers. This has to be POLLED rather than pushed:
     // warmth BEGINS on an event (a turn's hook / the observer's transcript enrichment) but ENDS on a
     // CLOCK — nothing fires when the ~5-minute window lapses — so a push-only indicator would stay lit
     // forever on an abandoned tab. The scanner's ~2.5s tick is far finer than a minutes-long window, so
     // the hint appears within one tick of a prompt and clears within one tick of going cold.
-    // Deliberately its own sweep rather than a rider on _ScanPendingInput: that scan's early-outs are
+    // Deliberately its own sweep rather than a rider on the pending scan (_PendingScanStarted): that scan's early-outs are
     // draft-specific (it skips a Codex session and any tab whose control hasn't STARTED), whereas warmth
     // is pure registry + clock and is meaningful for a dormant window-restored tab too — resuming such a
     // conversation inside the window genuinely does reuse the cached prefix.
@@ -10292,7 +10045,7 @@ namespace winrt::TerminalApp::implementation
     {
         // Agentmaster (terminate-net): an exception escaping a fire_and_forget is std::terminate, so the
         // body is an awaitable IAsyncAction whose exceptions propagate to this co_await (see
-        // _SweepClaudeLiveness).
+        // _RunAgentLanesTick).
         auto strongThis{ get_strong() };
         try
         {
@@ -10363,289 +10116,7 @@ namespace winrt::TerminalApp::implementation
         co_return;
     }
 
-    winrt::fire_and_forget TerminalPage::_ScanPendingInput()
-    {
-        // Agentmaster (terminate-net): the inner per-control ReadPendingInputDraft is already try/caught,
-        // but the surrounding UI-thread work (_SetTabPending / _PendingDotsColorForTab / registry) is not —
-        // an exception escaping this fire_and_forget would std::terminate. The body is an awaitable
-        // IAsyncAction (_ScanPendingInputImpl) whose exceptions propagate to this co_await (see
-        // _SweepClaudeLiveness).
-        auto strongThis{ get_strong() };
-        try
-        {
-            co_await _ScanPendingInputImpl();
-        }
-        catch (...)
-        {
-            ::Agentmaster::AgentLogCaughtException(L"_ScanPendingInput");
-        }
-    }
-
-    winrt::Windows::Foundation::IAsyncAction TerminalPage::_ScanPendingInputImpl()
-    {
-        auto strongThis{ get_strong() };
-        co_await wil::resume_foreground(Dispatcher());
-        if (!_sessionRegistry || _claudeTabs.empty())
-        {
-            co_return;
-        }
-        // Snapshot the ids first — never read controls while iterating _claudeTabs.
-        std::vector<std::wstring> ids;
-        ids.reserve(_claudeTabs.size());
-        for (const auto& [id, weakTab] : _claudeTabs)
-        {
-            ids.push_back(id);
-        }
-        constexpr int kPendingClearConfirmTicks = 2; // consecutive empty reads required to CLEAR (anti-flicker)
-        // UI_THREAD.md §19: one folder-color snapshot for the whole pass, read at the first tab that shows the dots,
-        // instead of a dir-colors.json stat and a copy of its whole color list for every such tab (GetDirColor).
-        std::optional<::Agentmaster::DirColorIndex> dirColors;
-        const auto passDirColors = [&dirColors]() -> const ::Agentmaster::DirColorIndex* {
-            if (!dirColors)
-            {
-                dirColors = ::Agentmaster::LoadDirColorIndex();
-            }
-            return &*dirColors;
-        };
-        for (const auto& id : ids)
-        {
-            // The card list's lean copy (UI_THREAD.md §19): this pass reads kind, the draft (pendingInput, kept) and the
-            // color fields, never the queue or the transcript texts. The full Get it made for every tab of every window,
-            // every ~2.5 s, copied each session's whole queue history.
-            const auto info = _sessionRegistry->GetForCards(id);
-            if (!info || info->kind != ::Agentmaster::AgentKind::Claude)
-            {
-                _pendingClearStreak.erase(id);
-                continue; // Codex's TUI has no ❯ input box — only Claude is monitored in v1
-            }
-            // Agentmaster (PENDING_INPUT.md §9): a DRAFT SWAP is holding this session's box right now.
-            // Mid-swap the box is deliberately empty — that is the whole point — so letting this scan
-            // observe it would run the clear debounce down and ERASE the very draft the swap is
-            // carrying for the user (and drop the "3 dots" for a second). The swap re-records the
-            // draft itself when it finishes; until then, leave every pending-input fact alone.
-            if (_draftSwapsInFlight.count(id) != 0)
-            {
-                continue;
-            }
-            // This session's tab (for the local tab-strip pulse) — a weak_ref in _claudeTabs.
-            TerminalApp::Tab hostTab{ nullptr };
-            if (const auto it = _claudeTabs.find(id); it != _claudeTabs.end())
-            {
-                hostTab = it->second.get();
-            }
-            // Agentmaster (PENDING_INPUT.md §10): a restore RE-FILL is armed/in flight for this
-            // session. The freshly resumed box is EMPTY until the pump types the remembered draft
-            // back in — letting the clear debounce observe those first empty reads would erase the
-            // very memory the re-fill is about to deliver (and a read landing mid-paste could commit
-            // a half-filled body as the draft). Drive the dots from the memory (the NotConnected
-            // branch's rule below) and leave every stored fact + the streak alone until the pump
-            // resolves the entry (verified / refused / abandoned); the next tick then revalidates
-            // against the live box as usual. The §11 FORK CARRY rides the same entry map, so a fork
-            // whose copied prompt is still being typed (piece by piece) is held exactly the same way —
-            // its SEEDED memory drives the dots, and no half-typed box is ever recorded as its draft.
-            if (_pendingDraftRestores.count(id) != 0)
-            {
-                if (hostTab)
-                {
-                    const bool restoredPending = !info->pendingInput.empty();
-                    std::optional<winrt::Windows::UI::Color> dotsColor;
-                    if (restoredPending)
-                    {
-                        dotsColor = _PendingDotsColorForTab(hostTab, *info, passDirColors());
-                    }
-                    _SetTabPending(hostTab, restoredPending, dotsColor);
-                }
-                continue;
-            }
-            const auto control = _ControlForSession(id);
-            // The buffer exists only once the control has STARTED (left NotConnected). A dormant
-            // window-restored tab has no claude running -> no LIVE draft readable. Leave the stored
-            // draft + streak untouched so a momentarily-unreadable tab doesn't drop a real pending
-            // state — but DO drive the tab-strip dots from the stored value: a RESTORED record may
-            // carry a persisted draft MEMORY (PENDING_INPUT.md §5), and this branch is the only one
-            // that runs before the tab first starts. Once the tab starts, the live read below either
-            // confirms it or the clear debounce honestly erases it (claude never restores its own
-            // input box across a restart).
-            if (!control || control.ConnectionState() == TerminalConnection::ConnectionState::NotConnected)
-            {
-                // R5: a dormant tab has no box to have a state — record Unknown so a stale
-                // NoBox/MenuOpen from before the restart-swap/teardown can't keep holding advances.
-                _sessionRegistry->SetPendingBoxState(id, ::Agentmaster::InputBoxState::Unknown);
-                if (hostTab)
-                {
-                    const bool restoredPending = !info->pendingInput.empty();
-                    std::optional<winrt::Windows::UI::Color> dotsColor;
-                    if (restoredPending)
-                    {
-                        dotsColor = _PendingDotsColorForTab(hostTab, *info, passDirColors());
-                    }
-                    _SetTabPending(hostTab, restoredPending, dotsColor);
-                }
-                continue;
-            }
-            std::wstring draft;
-            auto boxState = ::Agentmaster::InputBoxState::Unknown;
-            try
-            {
-                const auto h = control.ReadPendingInputDraft();
-                draft.assign(h.c_str(), h.size());
-                // R5: the verdict of the SAME cached scan (a second view over one mutation-gated
-                // read — ~free in steady state). Recorded beside the draft so the pure deciders
-                // (DecideAdvance's hold, DecideEnterRetry's refusal) see what the screen shows.
-                boxState = static_cast<::Agentmaster::InputBoxState>(control.ReadPendingInputBoxState());
-            }
-            catch (...)
-            {
-                ::Agentmaster::AgentLogCaughtException(L"_ScanPendingInput read (skip tab)");
-                continue; // a control torn down mid-tick — skip it
-            }
-            _sessionRegistry->SetPendingBoxState(id, boxState);
-
-            // Clear debounce: decide what the registry should hold THIS tick.
-            std::wstring effectiveDraft;
-            if (!draft.empty())
-            {
-                _pendingClearStreak.erase(id);
-                effectiveDraft = draft; // a real draft takes effect immediately
-            }
-            else if (info->pendingInput.empty())
-            {
-                effectiveDraft.clear(); // already clear; nothing to do
-            }
-            else if (++_pendingClearStreak[id] >= kPendingClearConfirmTicks)
-            {
-                _pendingClearStreak.erase(id);
-                effectiveDraft.clear(); // empty confirmed over consecutive scans -> CLEAR
-            }
-            else
-            {
-                effectiveDraft = info->pendingInput; // keep showing during the confirm window
-            }
-
-            // Commit (SetPendingInput notifies only on the boolean flip — appear/clear) + drive the
-            // local tab-strip pulse every tick (idempotent).
-            const bool textChanged = info->pendingInput != effectiveDraft; // pre-set snapshot vs committed
-            const bool flipped = _sessionRegistry->SetPendingInput(id, effectiveDraft);
-            const bool hasPending = !effectiveDraft.empty();
-            if (textChanged && hasPending)
-            {
-                // Paste placeholders ("[Pasted text #N +M lines]" / "[...Truncated ...]") resolve to
-                // their real paste-cache file OFF-THREAD (content-anchored + arithmetic-verified,
-                // PendingPaste.h) and land quietly on the record; no markers clears a stale annotation
-                // synchronously (cheap pure scan).
-                if (::Agentmaster::FindPasteMarkers(effectiveDraft).empty())
-                {
-                    _sessionRegistry->SetPendingPasteRefs(id, L"");
-                }
-                else
-                {
-                    _ResolvePendingPasteRefsFor(id, effectiveDraft);
-                }
-            }
-            // Agentmaster (PENDING_INPUT.md §8c): mirror the draft into the DURABLE PER-SESSION store
-            // — "if the observer finds out there was a change then empty the cache or upsert the cache
-            // in the per session persistence". This is the ONE seam that writes it (the same seam that
-            // already knows a change happened), so the fleet record and the per-session file can never
-            // disagree about what a session's unsent message is. The registry stays AUTHORITATIVE; the
-            // store is the copy that survives the fleet record being dropped and is readable by id
-            // alone. The write (and the paste EXPANSION it does first) happens off-thread.
-            if (textChanged)
-            {
-                if (!hasPending)
-                {
-                    // "Empty the cache." Deliberately NOT throttled: a clear is rare (turn cadence) and
-                    // it is the correctness-relevant half — a stale stored draft would keep being
-                    // offered for a message the user already sent.
-                    _pendingDraftStoreMs.erase(id);
-                    _PersistSessionDraft(id, std::wstring{});
-                }
-                else
-                {
-                    // "Upsert the cache." Throttled PER SESSION at the same ~10s as the sessions.json
-                    // drift save above (the draft moves per keystroke; the durable copy only has to stay
-                    // within a throttle window of the live box), so one busy session cannot starve
-                    // another's.
-                    const int64_t nowMs = TtNowMs();
-                    auto& lastStoreMs = _pendingDraftStoreMs[id];
-                    if (nowMs - lastStoreMs >= 10000)
-                    {
-                        lastStoreMs = nowMs;
-                        _PersistSessionDraft(id, effectiveDraft);
-                    }
-                }
-            }
-            if (textChanged && hasPending && !flipped)
-            {
-                // A text-only edit is QUIET (no notify), so the PERSISTED draft would otherwise freeze
-                // at its appear-flip snapshot — the staleness the [pending] log already exhibits must
-                // not leak into the on-disk memory (PENDING_INPUT.md §5). The registry marks such an
-                // edit for the fleet store anyway (SetPendingInput → the writer's 250-ms commit,
-                // SESSIONS_STORE.md §4.3); this throttled critical commit is the belt that keeps the
-                // durable copy within ~10s of the live box even when the writer thread is behind, and
-                // the teardown/close archive persists once more, so a graceful exit always lands the
-                // final text. It commits only the records marked dirty (never the whole fleet).
-                const int64_t nowMs = TtNowMs();
-                if (nowMs - _pendingDraftSaveMs >= 10000)
-                {
-                    _pendingDraftSaveMs = nowMs;
-                    ::Agentmaster::PersistFleetNow();
-                }
-            }
-            else if (flipped)
-            {
-                _pendingDraftSaveMs = TtNowMs(); // the flip notify just autosaved — restart the window
-            }
-            if (hostTab)
-            {
-                // Contrast-pick the "3 dots" color from the tab's CURRENT effective header background
-                // (_PendingDotsColorForTab), so the dots are never invisible: the LIGHT pending color on a
-                // dark background, the DARK one on a light one. The background is the per-dir tab color
-                // (Rule #12) AS RENDERED — which SHIFTS with the selected/unselected state (an unfocused
-                // colored tab draws at 30% over the dark tab row, much darker than its full color), so the
-                // dots re-pick on a focus change too (also refreshed eagerly from _OnTabSelectionChanged).
-                // Only computed when actually showing (cleared tabs don't need it).
-                std::optional<winrt::Windows::UI::Color> dotsColor;
-                if (hasPending)
-                {
-                    dotsColor = _PendingDotsColorForTab(hostTab, *info, passDirColors());
-                }
-                _SetTabPending(hostTab, hasPending, dotsColor);
-            }
-            if (flipped)
-            {
-                if (!hasPending)
-                {
-                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[pending] " + ::Agentmaster::ShortId(id) + L" cleared\n");
-                    // PENDING_INPUT.md §2c: the box emptied (the prompt was sent or discarded), so no paste in
-                    // the journal can back a placeholder any more — prune it, or an OLD same-length paste could
-                    // later be assigned to a NEW placeholder whose own paste went unrecorded (a drag-dropped
-                    // text). Only a CONFIRMED clear lands here (the 2-tick debounce), and a §9 swap's deliberate
-                    // mid-send empty box never does (this scan skips a session while its swap is in flight).
-                    _sessionRegistry->ClearPasteJournal(id);
-                }
-                else
-                {
-                    auto firstLine = effectiveDraft.substr(0, effectiveDraft.find(L'\n'));
-                    if (firstLine.size() > 80)
-                    {
-                        firstLine = firstLine.substr(0, 80) + L"...";
-                    }
-                    // Diagnostic: the leading code points (hex) of the draft. If an EMPTY box ever still
-                    // appears as "pending" (a cursor/placeholder glyph the detector didn't strip), this
-                    // names the exact culprit char from the log — no extra deploy needed to diagnose.
-                    std::wstring cp;
-                    for (size_t i = 0; i < firstLine.size() && i < 6; ++i)
-                    {
-                        wchar_t b[8];
-                        ::swprintf(b, 8, L"%04X ", static_cast<unsigned>(firstLine[i]));
-                        cp += b;
-                    }
-                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[pending] " + ::Agentmaster::ShortId(id) + L" draft (chars=" + std::to_wstring(effectiveDraft.size()) + L" cp: " + cp + L"): " + firstLine + L"\n");
-                }
-            }
-        }
-        co_return;
-    }
+    // Agentmaster (UI_THREAD.md §20e): the pending-input scan (its per-session read is _PendingScanStarted) moved to TerminalPage.AgentLanes.cpp (the tab lanes on a worker).
 
     // Agentmaster (PENDING_INPUT.md §2b): resolve a draft's paste placeholders to their real
     // paste-cache file. DETACHED background work — the whole cache read (~hundreds of small files)
@@ -10777,8 +10248,8 @@ namespace winrt::TerminalApp::implementation
     // its claude has actually STARTED. The commandline tier caps at the CreateProcessW ceiling;
     // the stdin pipe has none — this pump is what makes "never truncate the message" hold for
     // arbitrarily large documents. Ticked by the scanner's liveness probe (~2.5s) alongside
-    // _ScanPendingInput; steady state with no pending injections is one empty-map check.
-    // SELF-MARSHALS to the UI thread (the _ScanPendingInput fire_and_forget + Impl idiom): the
+    // the lanes tick (_RunAgentLanesTick); steady state with no pending injections is one empty-map check.
+    // SELF-MARSHALS to the UI thread (the _RunAgentLanesTick fire_and_forget + Impl idiom): the
     // probe fires on the SCANNER thread while _HandleCommandHandover writes the map on the UI
     // thread — the map is UI-thread-only state (and the standby lane below reads the tab's
     // TermControl, which is UI-affine).
@@ -10822,7 +10293,7 @@ namespace winrt::TerminalApp::implementation
     //     signals are 0 on a fresh standby successor until a real submit).
     winrt::fire_and_forget TerminalPage::_PumpHandoverInjections()
     {
-        // Terminate-net (the _SweepClaudeLiveness idiom): an exception escaping a fire_and_forget
+        // Terminate-net (the _RunAgentLanesTick idiom): an exception escaping a fire_and_forget
         // IS winrt::terminate, so the body lives in an awaitable IAsyncAction whose exceptions
         // propagate to this co_await.
         auto strongThis{ get_strong() };
@@ -11122,7 +10593,7 @@ namespace winrt::TerminalApp::implementation
     // UI thread like the pump — the map is UI-thread-only state written by _HandleCommandHandover.
     winrt::fire_and_forget TerminalPage::_SweepHandoverDeletes()
     {
-        // Terminate-net (the _SweepClaudeLiveness idiom).
+        // Terminate-net (the _RunAgentLanesTick idiom).
         auto strongThis{ get_strong() };
         try
         {
@@ -11414,7 +10885,7 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Agentmaster (PENDING_INPUT.md §2c): see the header. Ids are snapshotted first — never read controls
-    // while iterating _claudeTabs (the _ScanPendingInput rule).
+    // while iterating _claudeTabs (the pending scan's rule).
     std::wstring TerminalPage::_ClaudeSessionForContentId(uint64_t contentId)
     {
         try
@@ -11464,7 +10935,7 @@ namespace winrt::TerminalApp::implementation
     //   * a STARTED session that never resolves (box unreadable forever) is capped by a deadline
     //     anchored at startedSeenMs, so a wedged entry can't hold the scan's revalidation off
     //     forever.
-    // While an entry exists, _ScanPendingInput HOLDS the session's clear debounce (the freshly
+    // While an entry exists, the pending scan (_PendingScanStarted) HOLDS the session's clear debounce (the freshly
     // resumed box is empty until this pump fills it) and drives the dots from the memory — so the
     // indicator never flickers across the restart→fill hand-off. SELF-MARSHALS to the UI thread
     // (the map is UI-thread-only state; the verify reads the tab's TermControl, which is UI-affine).
@@ -11480,7 +10951,7 @@ namespace winrt::TerminalApp::implementation
     // give up and leave the box EXACTLY as it is — never type onto text we can't account for.
     winrt::fire_and_forget TerminalPage::_PumpDraftRestores()
     {
-        // Terminate-net (the _SweepClaudeLiveness idiom).
+        // Terminate-net (the _RunAgentLanesTick idiom).
         auto strongThis{ get_strong() };
         try
         {
@@ -12072,7 +11543,7 @@ namespace winrt::TerminalApp::implementation
     winrt::fire_and_forget TerminalPage::_ScanInferredTabColors()
     {
         // Agentmaster (terminate-net): contain any exception so this scanner-ticked lane can never
-        // std::terminate the app (the _SweepClaudeLiveness idiom).
+        // std::terminate the app (the _RunAgentLanesTick idiom).
         auto strongThis{ get_strong() };
         try
         {
@@ -12299,531 +11770,9 @@ namespace winrt::TerminalApp::implementation
         co_return;
     }
 
-    // Agentmaster (TAB_OVERLAY.md): the periodic tab<->session BIND reconcile — the POLL backstop to
-    // event-driven adoption. Ticked by the shared SessionScanner alongside the liveness sweep. For
-    // every LIVE session that has reported a hosting WT_SESSION (tabToken), re-run the idempotent
-    // bind (_AdoptExternalSession), UNLESS it is already fully set up in THIS window (bound tab +
-    // overlay) — that skip keeps the common case free of work and log noise. This catches: a session
-    // whose SessionStart adoption was missed; a missed overlay attach; and a tab whose claude changed
-    // its session id via an in-session /resume (the id changed; the tabToken — the ConPTY — did not,
-    // and ANY later hook refreshes s.tabToken, so the poll re-homes even with no fresh SessionStart).
-    // Only LIVE sessions are reconciled: a re-home archives the superseded id (live=false), so two
-    // ids sharing one ConPTY can't ping-pong over the tab.
-    winrt::fire_and_forget TerminalPage::_ReconcileClaudeTabs()
-    {
-        // Agentmaster (terminate-net): contain any exception so this scanner-ticked bind/re-home lane can
-        // never std::terminate the app. The body is an awaitable IAsyncAction (_ReconcileClaudeTabsImpl)
-        // whose exceptions propagate to this co_await (see _SweepClaudeLiveness).
-        auto strongThis{ get_strong() };
-        try
-        {
-            co_await _ReconcileClaudeTabsImpl();
-        }
-        catch (...)
-        {
-            ::Agentmaster::AgentLogCaughtException(L"_ReconcileClaudeTabs");
-        }
-    }
+    // Agentmaster (UI_THREAD.md §20e): the tab<->session bind reconcile moved to TerminalPage.AgentLanes.cpp (the tab lanes on a worker).
 
-    winrt::Windows::Foundation::IAsyncAction TerminalPage::_ReconcileClaudeTabsImpl()
-    {
-        auto strongThis{ get_strong() };
-        co_await wil::resume_foreground(Dispatcher());
-        if (!_sessionRegistry)
-        {
-            co_return;
-        }
-        // Storm guard (multi-window): the registry is a process-wide singleton (M9), so Snapshot()
-        // returns the ENTIRE fleet — sessions hosted in OTHER windows included. A session can only be
-        // bound where its ConPTY physically lives, so collect THIS window's live WT_SESSION tokens
-        // (== ITerminalConnection::SessionId(), the tabToken) up front and reconcile ONLY sessions whose
-        // tabToken is in that set. Without this, every window re-ran _AdoptExternalSession for every
-        // OTHER window's sessions on EVERY scanner tick, and each call queues a fire_and_forget UI-thread
-        // coroutine — so the dispatcher floods faster than the UI thread can drain it. Observed live: 2-3
-        // windows over a 44-session fleet drove a ~100 line/s [bind-try]/[adopt] storm, a 7.4 GB working
-        // set, and a Responding=False window that still processed input but NEVER rendered (transparent/
-        // black). Each window now reconciles only its own tabs (a Manager-only window does zero attempts).
-        const auto lower = [](std::wstring s) {
-            for (auto& c : s)
-            {
-                if (c >= L'A' && c <= L'Z')
-                {
-                    c = static_cast<wchar_t>(c - L'A' + L'a');
-                }
-            }
-            return s;
-        };
-        std::unordered_set<std::wstring> windowTokens;
-        for (const auto& projectedTab : _tabs)
-        {
-            // (Every tab can host a ConPTY now — the Agent Manager is a page, not a tab in _tabs; a
-            // non-terminal tab such as Settings simply yields no connection from the walk below.)
-            const auto tabImpl = _GetTabImpl(projectedTab);
-            if (!tabImpl)
-            {
-                continue;
-            }
-            TerminalConnection::ITerminalConnection conn{ nullptr };
-            tabImpl->GetRootPane()->WalkTree([&](auto&& pane) {
-                if (conn)
-                {
-                    return;
-                }
-                const auto content = pane->GetContent();
-                if (!content)
-                {
-                    return;
-                }
-                const auto term = content.try_as<TerminalApp::TerminalPaneContent>();
-                if (!term)
-                {
-                    return;
-                }
-                const auto ctrl = term.GetTermControl();
-                if (!ctrl)
-                {
-                    return;
-                }
-                conn = ctrl.Connection();
-            });
-            if (conn)
-            {
-                // The exact tab id: WT_SESSION == ITerminalConnection::SessionId() (the correlation key).
-                windowTokens.insert(lower(::Microsoft::Console::Utils::GuidToPlainString(conn.SessionId())));
-            }
-        }
-
-        // perf: this ~2.5 s tick, run in every window, reads three fields of each LIVE session — id, tabToken,
-        // workingDir — so it takes exactly those (UI_THREAD.md §10a #4). The SnapshotLive it used to take deep-
-        // copied every live record with its prompt-queue history: ~9 ms/s of the release UI thread at 555 tabs
-        // (UI_THREAD.md §10e). LiveTabBindings returns live sessions only, in the same order.
-        const auto sessions = _sessionRegistry->LiveTabBindings();
-        size_t attempts = 0;
-        for (const auto& s : sessions)
-        {
-            if (s.tabToken.empty())
-            {
-                continue; // no hook has revealed a hosting ConPTY yet
-            }
-            // Only a session whose hosting ConPTY lives in THIS window is bindable here — skip the rest
-            // of the (process-wide) fleet so a window never re-attempts another window's sessions (the
-            // dispatcher-flood fix above). A window that doesn't host this tabToken isn't its reconciler.
-            if (windowTokens.find(lower(s.tabToken)) == windowTokens.end())
-            {
-                continue;
-            }
-            // Skip sessions already fully set up in THIS window (bound tab + overlay) — no work, no log.
-            const auto it = _claudeTabs.find(s.id);
-            const auto boundTab = (it != _claudeTabs.end()) ? it->second.get() : TerminalApp::Tab{ nullptr };
-            const bool boundHere = boundTab != nullptr;
-            // A badge deferred for the bound tab (made at its first showing, _deferredOverlays) counts as in place: counting
-            // only built badges sent every never-shown tab's session back through the bind on every tick (the 2026-12-04
-            // 0.8.0.20 loop, ~9,800 binds a minute; see _AdoptExternalSessionImpl's fast path).
-            const auto deferred = _deferredOverlays.find(s.id);
-            const bool overlayOk = (_claudeOverlays.find(s.id) != _claudeOverlays.end()) ||
-                                   (boundHere && deferred != _deferredOverlays.end() && deferred->second.get() == boundTab) ||
-                                   !_appSettings.showTabOverlay;
-            if (boundHere && overlayOk)
-            {
-                continue;
-            }
-            ++attempts;
-            _AdoptExternalSession(winrt::hstring{ s.id }, winrt::hstring{ s.workingDir }, winrt::hstring{ s.tabToken });
-        }
-        if (attempts > 0)
-        {
-            ::Agentmaster::AppendStateLog(L"hooks.log",
-                                          L"[reconcile] sessions=" + std::to_wstring(sessions.size()) +
-                                              L" windowTabs=" + std::to_wstring(windowTokens.size()) +
-                                              L" attempts=" + std::to_wstring(attempts) +
-                                              L" boundTabs=" + std::to_wstring(_claudeTabs.size()) + L"\n");
-        }
-        co_return;
-    }
-
-    // Agentmaster (Fleet Observer, OBSERVER.md §10): the UI lane of the PULL observer — the one
-    // WinRT thread that touches XAML. Replaces _DiscoverClaudeTabsByCwd (the per-tab Toolhelp walk).
-    // Two halves, each scanner tick (alongside the reconcile + liveness sweep):
-    //   PUBLISH — build THIS window's tab roster {WT_SESSION, shell PID, already-bound} (both reads
-    //     are µs: ITerminalConnection::SessionId() + RootProcessHandle()->GetProcessId) and hand it
-    //     to the process-wide ProcessObserver, which surveys ALL claude PEBs off-thread in ONE
-    //     snapshot and keys correlation on the exact WT_SESSION.
-    //   READ + BIND — read the observer's correlation table and, for each of our UNBOUND tabs whose
-    //     claude the observer resolved to an OURS conversation id, run the shared
-    //     _BindClaudeSessionToTab (injector + overlay + title + color) — full observe+control with
-    //     NO hooks / shim / settings, so a hand-typed `claude` after a `cd` still binds to the right
-    //     tab + id. A short settle between publish and read lets the publish-triggered survey land,
-    //     so a freshly-typed claude binds this tick (≤ ~one cadence) rather than next.
-    // External (WindowsTerminal) claudes are observe-only (runningApp != Agentmaster) and never bind.
-    winrt::fire_and_forget TerminalPage::_ObserverProbe()
-    {
-        // Agentmaster (terminate-net): the Fleet Observer UI lane touches many cross-ABI control reads
-        // (SessionId() / RootProcessHandle()) + XAML bind work every ~2s tick; an exception escaping this
-        // fire_and_forget would std::terminate the app. The body is an awaitable IAsyncAction
-        // (_ObserverProbeImpl) whose exceptions propagate to this co_await (see _SweepClaudeLiveness).
-        auto strongThis{ get_strong() };
-        try
-        {
-            co_await _ObserverProbeImpl();
-        }
-        catch (...)
-        {
-            ::Agentmaster::AgentLogCaughtException(L"_ObserverProbe");
-        }
-    }
-
-    winrt::Windows::Foundation::IAsyncAction TerminalPage::_ObserverProbeImpl()
-    {
-        auto strongThis{ get_strong() };
-        co_await wil::resume_foreground(Dispatcher());
-        if (!_sessionRegistry || !_observer)
-        {
-            co_return;
-        }
-
-        // Agentmaster: UI-thread heartbeat for the engine's [ui-stall] watchdog. This coroutine is
-        // ON the UI thread here (the resume_foreground above), dispatched as a dispatcher item off
-        // the scanner's ~2s tick — so a beat PROVES the window's dispatcher is draining. When the
-        // UI thread wedges (the 2026-08-14 RDP theme-storm class), the beats stop while the engine
-        // lanes keep running, and the watchdog names the dead window in hooks.log instead of the
-        // freeze being invisible in our own logs.
-        ::Agentmaster::NoteUiHeartbeat(_windowId);
-
-        // Lowercase a GUID-plain string to match the observer's roster key form (it lowercases too).
-        const auto lower = [](std::wstring s) {
-            for (auto& c : s)
-            {
-                if (c >= L'A' && c <= L'Z')
-                {
-                    c = static_cast<wchar_t>(c - L'A' + L'a');
-                }
-            }
-            return s;
-        };
-
-        // --- PASS 1 (UI thread): build this window's roster + remember each tab's conn for the bind. ---
-        struct ProbeTab
-        {
-            winrt::weak_ref<TerminalApp::Tab> tab; // weak so the 300ms settle below never delays a tab teardown
-            TerminalConnection::ITerminalConnection conn{ nullptr };
-            std::wstring wt;
-        };
-        std::vector<ProbeTab> probeTabs;
-        std::vector<::Agentmaster::TabRosterEntry> roster;
-        // Which session each tab is bound to, from ONE pass over _claudeTabs (UI_THREAD.md §19). A scan of the whole map
-        // for every tab was quadratic: 18 % of the shared UI thread's busy time at 980 tabs on 2026-11-15, the main part
-        // of the stalls that delayed typing in every window. Nothing in this pass changes _claudeTabs, so one snapshot
-        // answers every tab. It is reset right after the loop: it holds a reference to every bound tab, and this
-        // coroutine frame lives through the 300 ms settle below, which must never delay a tab's teardown. PASS 2 builds
-        // its own in the same slot after the settle.
-        std::optional<AgentClaudeTabIndex> boundSessions;
-        boundSessions.emplace(_claudeTabs);
-        for (const auto& projectedTab : _tabs)
-        {
-            // (No Manager tab to skip any more — a non-terminal tab just yields no connection below.)
-            const auto tabImpl = _GetTabImpl(projectedTab);
-            if (!tabImpl)
-            {
-                continue;
-            }
-            TerminalConnection::ITerminalConnection conn{ nullptr };
-            tabImpl->GetRootPane()->WalkTree([&](auto&& pane) {
-                if (conn)
-                {
-                    return;
-                }
-                const auto content = pane->GetContent();
-                if (!content)
-                {
-                    return;
-                }
-                const auto term = content.try_as<TerminalApp::TerminalPaneContent>();
-                if (!term)
-                {
-                    return;
-                }
-                const auto ctrl = term.GetTermControl();
-                if (!ctrl)
-                {
-                    return;
-                }
-                conn = ctrl.Connection();
-            });
-            if (!conn)
-            {
-                continue; // not a terminal tab
-            }
-            // The exact tab id: WT_SESSION == ITerminalConnection::SessionId() (the correlation key).
-            const std::wstring wt = lower(::Microsoft::Console::Utils::GuidToPlainString(conn.SessionId()));
-            // The tab's shell PID, from the ConPTY root process HANDLE (the observer reads the claude
-            // DESCENDANT's PEB; we hand it the shell so its tree walk is anchored to this exact tab).
-            uint32_t shellPid = 0;
-            if (const auto cpc = conn.try_as<TerminalConnection::ConptyConnection>())
-            {
-                if (const auto h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(cpc.RootProcessHandle())))
-                {
-                    shellPid = ::GetProcessId(h);
-                }
-            }
-            // Which session this window binds to the tab (OBSERVER.md §20), if any: the index's answer is the one the old
-            // per-tab scan of _claudeTabs gave (the first match in the map's order).
-            const std::wstring* const boundSession = boundSessions->Find(projectedTab);
-            const bool bound = boundSession != nullptr;
-            std::wstring boundSessionId = bound ? *boundSession : std::wstring{};
-            ::Agentmaster::TabRosterEntry e;
-            e.wtSession = wt;
-            e.shellPid = shellPid;
-            e.bound = bound;
-            // The survey keeps a conversation that runs in two or more tabs on the tab that is bound to it
-            // (ConversationHosts.h, rule 1), so it must know WHICH session the tab is bound to, not only
-            // that it is bound to one.
-            e.boundSessionId = std::move(boundSessionId);
-            roster.push_back(std::move(e));
-            probeTabs.push_back({ winrt::make_weak(projectedTab), conn, wt });
-        }
-        boundSessions.reset(); // drop its tab references BEFORE the settle (see where it is built)
-
-        // PUBLISH (the observer diffs + Wake()s its survey when this roster changed).
-        _observer->PublishRoster(_windowId, std::move(roster));
-
-        // Let a publish-triggered survey land before we read, so a just-appeared claude binds THIS
-        // tick rather than next. resume_after resumes on the threadpool — hop back to the UI thread.
-        co_await winrt::resume_after(std::chrono::milliseconds(300));
-        co_await wil::resume_foreground(Dispatcher());
-        if (!_sessionRegistry || !_observer)
-        {
-            co_return;
-        }
-
-        // --- PASS 2 (UI thread): push the External census to the Manager, then bind our tabs. ---
-        // External (WindowsTerminal) claudes aren't in any roster, so push them regardless of corr
-        // (a window with zero OUR tabs can still surface the external group). The setter diffs.
-        if (const auto ipc = _agentManagerContent.get())
-        {
-            if (auto* const mgr = winrt::get_self<implementation::AgentManagerContent>(ipc))
-            {
-                mgr->SetExternalClaudes(_observer->External());
-            }
-        }
-
-        const auto corr = _observer->Correlation();
-        const auto act = _observer->Activity(); // every tab's foreground activity (pwsh / cmd / claude / codex)
-        std::unordered_map<std::wstring, ::Agentmaster::CorrelationRow> byWt;
-        for (const auto& c : corr)
-        {
-            byWt[c.wtSession] = c;
-        }
-        std::unordered_map<std::wstring, ::Agentmaster::TabActivityRow> actByWt;
-        for (const auto& a : act)
-        {
-            actByWt[a.wtSession] = a; // the whole row (Codex carries its model, to enrich the badge)
-        }
-        std::unordered_set<std::wstring> rosterWts; // this window's tabs this tick (for observe-badge pruning)
-        // "<session id>|<WT_SESSION>" of every tab this tick left unbound because another tab hosts its
-        // conversation (OBSERVER.md §20) — keeps their _duplicateConversationLogged entries alive below.
-        std::unordered_set<std::wstring> duplicateSkipsNow;
-        // Which session each tab is bound to (UI_THREAD.md §19): PASS 1's index slot again, empty since the settle. Unlike
-        // PASS 1, this pass CHANGES _claudeTabs while it walks the tabs: a bind gives a session a tab (and can take it from
-        // another), and a Codex reconcile updates a record whose observers run now. The old per-tab scan saw each change
-        // at the next tab, so the index is dropped after either call and built again before the next question: binds are
-        // rare and Codex tabs few, so the pass stays linear. Nothing below awaits, so the tab references it holds last
-        // only as long as this synchronous loop and delay no teardown.
-        for (const auto& pt : probeTabs)
-        {
-            rosterWts.insert(pt.wt);
-            const auto hostTab = pt.tab.get();
-            if (!hostTab)
-            {
-                continue; // tab torn down during the settle
-            }
-            // One session per tab; is this tab already bound (has a real overlay)?
-            if (!boundSessions)
-            {
-                boundSessions.emplace(_claudeTabs);
-            }
-            const std::wstring boundId = boundSessions->SessionFor(hostTab);
-            if (!boundId.empty())
-            {
-                _DropPendingOverlay(pt.wt); // bound -> the real overlay owns the slot now
-                // Managed Codex (Codex-launch, lifecycle + state): a Codex record has NO hook/scanner
-                // feed, so the C2 rollout-tail is its state authority. Pull the resolved rollout uuid +
-                // the turn-state from the observer's activity row onto the record (cheap no-op when
-                // unchanged); also stamps tabToken so the census dedups it out of the External group.
-                if (const auto ait = actByWt.find(pt.wt); ait != actByWt.end() && ait->second.activity == ::Agentmaster::TabActivity::Codex)
-                {
-                    _ReconcileManagedCodex(boundId, ait->second);
-                    boundSessions.reset(); // the registry update's observers ran just now: ask _claudeTabs afresh
-                }
-                continue;
-            }
-
-            const auto it = byWt.find(pt.wt);
-            const bool oursClaude = (it != byWt.end()) && it->second.runningApp == ::Agentmaster::RunningApp::Agentmaster;
-
-            if (oursClaude && !it->second.sessionId.empty())
-            {
-                // Agentmaster (duplicate conversations, OBSERVER.md §20): never bind a tab whose claude runs a
-                // conversation that ANOTHER tab hosts. Claude Code lets one conversation run in several
-                // processes (a `/resume` of a conversation that is already open, a second `claude -c`, a
-                // Restart beside a copy that keeps running); a session binds to ONE tab, so binding this tab
-                // would MOVE the session off a tab whose claude still runs it, and the next tick would move it
-                // back. On the release of 2026-10-11..14 that loop bound one session ~175,000 times in 2.8
-                // days; every bind built a new overlay and saved sessions.json, and the registry change
-                // rebuilt the Agent Manager page each time (UI_THREAD.md §12).
-                //   * The observer marks such a row (duplicateOfWt = the host tab), from the facts of every
-                //     window: the tab already bound to the conversation keeps it.
-                //   * The belt: the conversation is bound to ANOTHER tab of this window whose claude still
-                //     runs it (the observer did not group the two rows — a survey that predates the roster
-                //     publish, an id spelled differently). Moving it is the same loop.
-                // A row whose host stopped running the conversation is no duplicate any more, so the session
-                // then follows the remaining tab through the ordinary bind below.
-                std::wstring hostOfConversation = it->second.duplicateOfWt;
-                if (hostOfConversation.empty())
-                {
-                    if (const auto bit = _claudeTabs.find(it->second.sessionId); bit != _claudeTabs.end())
-                    {
-                        if (const auto boundTab = bit->second.get(); boundTab && boundTab != hostTab)
-                        {
-                            for (const auto& other : probeTabs)
-                            {
-                                if (other.wt == pt.wt || other.tab.get() != boundTab)
-                                {
-                                    continue;
-                                }
-                                if (const auto oit = byWt.find(other.wt); oit != byWt.end() && oit->second.sessionId == it->second.sessionId)
-                                {
-                                    hostOfConversation = other.wt; // its claude still runs the conversation
-                                }
-                                break; // found the bound tab's row (or learned that its claude moved on)
-                            }
-                        }
-                    }
-                }
-                if (!hostOfConversation.empty())
-                {
-                    const std::wstring pairKey = it->second.sessionId + L"|" + pt.wt;
-                    duplicateSkipsNow.insert(pairKey);
-                    if (_duplicateConversationLogged.insert(pairKey).second)
-                    {
-                        ::Agentmaster::AppendStateLog(L"hooks.log",
-                                                      L"[discover] " + it->second.sessionId + L" wt=" + pt.wt + L" (pid " + std::to_wstring(it->second.claudePid) +
-                                                          L") not bound: tab wt=" + hostOfConversation +
-                                                          L" hosts the same conversation; this tab shows an observe badge until it runs a conversation of its own\n");
-                    }
-                    _SetTabActivityBadge(hostTab, pt.wt, L"claude  \x00B7  same conversation as another tab");
-                    continue;
-                }
-
-                // This window hosts the connection NOW (it's in OUR roster, walked from _tabs), so we are
-                // its rightful local owner. Bind via the shared tail — keyed on the exact WT_SESSION, so a
-                // hand-typed claude after a `cd` binds to the right id even with no hook; the bound overlay
-                // replaces any pending badge in the slot.
-                //
-                // HasInjector here does NOT mean "skip". Reaching this point means the tab is NOT in our
-                // _claudeTabs (the alreadyBound check above already `continue`d if it were). If the session
-                // ALSO already has an injector, it was bound by ANOTHER window and the tab just arrived
-                // here via a cross-window tear-out / move-to-window: WT moves the live ConPTY between
-                // TerminalPages, the origin evicted its stale entry in _DetachClaudeTabForMove, and
-                // WT_SESSION is stable across the move. RE-HOME it — a connection lives in exactly one
-                // window at a time, so this window provably owns it now and binding can't double-bind.
-                // _BindClaudeSessionToTab re-points the injector to THIS tab's surviving connection and
-                // recreates the local _claudeTabs entry + overlay, giving Activate / Archive / Rename a
-                // handle. (The old behavior — skipping on HasInjector — left a moved session headless in
-                // the destination: a visible card with no local control.)
-                const bool moved = _sessionRegistry->HasInjector(it->second.sessionId);
-                _DropPendingOverlay(pt.wt);
-                const std::wstring why = (moved ? L"observer re-home (moved) wt=" : L"observer wt=") + pt.wt;
-                ::Agentmaster::AppendStateLog(L"hooks.log", L"[discover] " + it->second.sessionId + L" cwd=" + it->second.cwd + L" (" + why + L")\n");
-                _BindClaudeSessionToTab(hostTab, pt.conn, it->second.sessionId, it->second.cwd, why);
-                boundSessions.reset(); // the bind changed _claudeTabs: the next tab asks a fresh index
-                continue;
-            }
-
-            // Non-bound and not a resolved claude -> show an "observe" badge for whatever the observer
-            // classified this tab as: an unresolved claude (no transcript id yet, §11d), or a shell /
-            // codex from the activity table. So a pwsh / cmd tab carries "○ pwsh · unlinked" too, and
-            // it flips to "claude" the instant the user runs claude (then to the linked overlay on the
-            // first prompt).
-            std::wstring kind;
-            if (oursClaude)
-            {
-                kind = L"claude"; // correlated to a claude, but no conversation id yet
-            }
-            else if (const auto ait = actByWt.find(pt.wt); ait != actByWt.end())
-            {
-                const auto& arow = ait->second;
-                switch (arow.activity)
-                {
-                case ::Agentmaster::TabActivity::Powershell:
-                    kind = L"pwsh";
-                    break;
-                case ::Agentmaster::TabActivity::Cmd:
-                    kind = L"cmd";
-                    break;
-                case ::Agentmaster::TabActivity::Codex:
-                {
-                    // Codex is observe-only — enrich the badge with the model + turn state (Phase C2):
-                    // "○ codex · gpt-5.5 · running · unlinked" (the kind string is the badge's
-                    // idempotency key, so it re-renders as the model lands / the turn flips).
-                    std::wstring k = arow.model.empty() ? std::wstring{ L"codex" } : (std::wstring{ L"codex  \x00B7  " } + arow.model);
-                    if (arow.codexState == ::Agentmaster::CodexState::Running)
-                    {
-                        k += L"  \x00B7  running";
-                    }
-                    else if (arow.codexState == ::Agentmaster::CodexState::Waiting)
-                    {
-                        k += L"  \x00B7  waiting";
-                    }
-                    kind = std::move(k);
-                    break;
-                }
-                case ::Agentmaster::TabActivity::ClaudeCode:
-                    kind = L"claude"; // activity caught the claude before correlation did
-                    break;
-                default:
-                    break; // Other / Unknown -> no badge
-                }
-            }
-            if (!kind.empty())
-            {
-                _SetTabActivityBadge(hostTab, pt.wt, kind);
-            }
-            else if (!corr.empty() || !act.empty())
-            {
-                // A fresh survey says this tab is nothing we badge (or its claude exited) -> drop the badge.
-                _DropPendingOverlay(pt.wt);
-            }
-        }
-        // Tabs that left THIS window's roster (closed / moved) -> drop their pending badge.
-        for (auto pit = _pendingOverlays.begin(); pit != _pendingOverlays.end();)
-        {
-            if (rosterWts.count(pit->first))
-            {
-                ++pit;
-            }
-            else
-            {
-                if (pit->second)
-                {
-                    pit->second->Root().Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);
-                }
-                pit = _pendingOverlays.erase(pit);
-            }
-        }
-        // Agentmaster (duplicate conversations, OBSERVER.md §20): forget a logged pair when nothing reports it
-        // as a duplicate any more — neither this tick's skips above nor the registry's duplicate set, which
-        // the bind chokepoint (_BindClaudeSessionToTab) logs against. A pair that returns later logs again.
-        // Empty in the normal case, so this costs nothing then.
-        for (auto lit = _duplicateConversationLogged.begin(); lit != _duplicateConversationLogged.end();)
-        {
-            const auto bar = lit->find(L'|');
-            const bool stillDuplicate =
-                duplicateSkipsNow.count(*lit) != 0 ||
-                (bar != std::wstring::npos && _sessionRegistry->IsDuplicateConversationHost(lit->substr(0, bar), lit->substr(bar + 1)));
-            lit = stillDuplicate ? std::next(lit) : _duplicateConversationLogged.erase(lit);
-        }
-        co_return;
-    }
+    // Agentmaster (UI_THREAD.md §20e): the observer probe (_ObserverProbe; its bind pass is _ObserverProbeBindPass) moved to TerminalPage.AgentLanes.cpp (the tab lanes on a worker).
 
     // Agentmaster (Codex-launch): reconcile a MANAGED Codex record from the Fleet Observer's per-tab
     // activity row — the Codex analog of the hook/scanner state feed (Codex has neither). Fills the
@@ -12893,7 +11842,7 @@ namespace winrt::TerminalApp::implementation
     {
         // Agentmaster (terminate-net): the Explorer-tree refresh button's lane — contain any exception so
         // it can never std::terminate the app. The body is an awaitable IAsyncAction
-        // (_RefreshObserverDataImpl) whose exceptions propagate to this co_await (see _SweepClaudeLiveness).
+        // (_RefreshObserverDataImpl) whose exceptions propagate to this co_await (see _RunAgentLanesTick).
         auto strongThis{ get_strong() };
         try
         {

@@ -936,6 +936,7 @@ namespace winrt::TerminalApp::implementation
         // connection, which shuts the origin claude down.
         control.HardResetWithoutErase();
         control.Connection(newConn);
+        _LaneMarkAllDirty(); // UI_THREAD.md §20e: the control's connection changed — the lanes' tab table walks it again
         newConn.Start();
 
         // ONE bookkeeping seam re-homes the tab onto the successor (see the function comment):
@@ -1171,7 +1172,7 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster: suppress the profile's closeOnExit auto-close for this Claude pane.
         // The ConPTY root is now pwsh (it hosts claude), so this fires when the user EXITS pwsh
         // (claude quitting just drops to the pwsh prompt — the connection stays alive). When pwsh
-        // does exit, the pane must NOT auto-close: _SweepClaudeLiveness intentionally leaves dead
+        // does exit, the pane must NOT auto-close: the liveness sweep (_LaneArchiveDead) intentionally leaves dead
         // tabs open for the user to read while archiving the session. Without this, a graceful exit
         // fires CloseRequested → Pane::Close() → Tab::Closed → _RemoveTab, bypassing the design.
         pane->WalkTree([](auto&& p) {
@@ -3395,6 +3396,7 @@ namespace winrt::TerminalApp::implementation
         // "press Enter to restart" INTO the restarted pane (the reported banner). Same teardown, silent.
         control.HardResetWithoutErase();
         control.Connection(newConn);
+        _LaneMarkAllDirty(); // UI_THREAD.md §20e: the control's connection changed — the lanes' tab table walks it again
         if (holdStartForInterruptRewind)
         {
             // HOOKS.md "Interrupted turns": the same hold for the first question's "Restart uninterrupted" — wait for the old claude, take the
@@ -3923,6 +3925,7 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AgentLogCaughtException(L"_DeactivateManagedTab (content swap)");
         }
+        _LaneMarkAllDirty(); // UI_THREAD.md §20e: the pane's content (and its control) changed — the lanes' tab table walks it again
         if (!swapped)
         {
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[deactivate] " + sid8 + L" skipped - the tab refused the content swap (the session keeps running)\n");

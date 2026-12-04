@@ -40,7 +40,7 @@ menu) are committed; this one needs dev builds and live tests at every step, so 
 
 ## The seams (each must be read and decided before the code)
 
-1. **The liveness sweep** (`_SweepClaudeLivenessImpl`, TerminalPage.AgentObserver.cpp): it archives a session whose
+1. **The liveness sweep** (the lanes tick's `TabLanes::JudgeLiveness` + `_LaneArchiveDead`, TerminalPage.AgentLanes.cpp): it archives a session whose
    pane it can pinpoint by tab token when that pane is GONE from the tab, with a carve-out for a window-restored tab not
    yet entered (a never-started resume connection). A placeholder must fall under the carve-out - never "pane gone" -
    or every dormant session would be archived. Its `started` reconcile must read a placeholder as dormant.
@@ -49,7 +49,7 @@ menu) are committed; this one needs dev builds and live tests at every step, so 
    `GetTermControl()` reads in the TerminalPage.Agent*.cpp files: each is classified as (a) must materialize first
    (it starts or types into the session), (b) reads facts and treats "no control" as dormant (sweeps, scans, screen
    pictures - a parked tab already has no picture), or (c) only runs on the focused tab, which is always materialized.
-3. **The roster and the Fleet Observer** (`PublishRoster`, `_ObserverProbe`, `_ReconcileClaudeTabs`): a placeholder has
+3. **The roster and the Fleet Observer** (`PublishRoster`, the lanes tick's reconcile and `_ObserverProbeBindPass`): a placeholder has
    no connection, so no `WT_SESSION` and no shell pid; nothing runs, so nothing needs correlating. The binder must not
    read the missing entry as "tab without its claude" (the duplicate-host and re-home paths).
 4. **Delivery** (the injector, `SubmitPrompt`, the draft swap, the Enter-retry watch, `/enter`, Esc / Enter from

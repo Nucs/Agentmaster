@@ -970,7 +970,7 @@ Before: an 8 DIP dot with no stroke, no ring, no crown, and the draft dots a sep
 
 | Indicator | The tab reads | The card reads | When the card follows |
 |---|---|---|---|
-| 3 dots | `SessionInfo::pendingInput` (the debounced draft, `_ScanPendingInput`) | the same field (`SnapshotLiveForCards` keeps it) | the list update the draft's appear / clear notify triggers (500 ms min gap, else the next ~2.5 s tick) |
+| 3 dots | `SessionInfo::pendingInput` (the debounced draft, the pending scan `_PendingScanStarted`) | the same field (`SnapshotLiveForCards` keeps it) | the list update the draft's appear / clear notify triggers (500 ms min gap, else the next ~2.5 s tick) |
 | flash ring | its window's `_flashingSessions ∪ _manualUnreadSessions` | the process-wide UNREAD CENSUS — every window publishes exactly that set (`PublishWindowUnreadSessions`), and `CurrentUnreadSessionIds` returns their union, sorted, so a GLOBAL list rings for other windows' tabs too | at once: the census's count sink hops into EVERY window, and the hop now also re-rings that window's cards (`_SidePanelNoteUnreadChanged`); a change that keeps the count (no sink hears it) is caught by the periodic tick |
 | fire | `ServerCacheStillWarm(info, cacheMin, now)`, polled every ~2.5 s (`_ScanCacheWarmTabs`) — warmth ENDS on a clock, which nothing pushes | the same predicate at every list update, and on every periodic tick for the REALIZED cards with a fresh lean read each (`GetWithoutQueue`) — the tab's poll, same cadence, right after it in the same liveness probe | the same tick as the tab's crown; a row a scroll realizes shows the value of the last list update until the next tick |
 
