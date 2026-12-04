@@ -44,7 +44,10 @@ namespace winrt::TerminalApp::implementation
         _rootPane = rootPane;
         _activePane = nullptr;
 
-        _closePaneMenuItem.Visibility(WUX::Visibility::Collapsed);
+        if (_closePaneMenuItem) // Agentmaster (item 4, stage 3): NULL before the menu's first open; EnsureContextMenu sets it then
+        {
+            _closePaneMenuItem.Visibility(WUX::Visibility::Collapsed);
+        }
 
         auto firstId = _nextPaneId;
 
@@ -94,8 +97,9 @@ namespace winrt::TerminalApp::implementation
         Content(_rootPane->GetRootElement());
 
         _MakeTabViewItem();
-        _CreateContextMenu();
-        _UpdateMenuItemStates();
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): only the EMPTY menu here; EnsureContextMenu fills it at the
+        // first open and applies _UpdateMenuItemStates then (every tab used to build its ~70 lines right here).
+        _CreateContextMenuShell();
 
         _headerControl.TabStatus(_tabStatus);
 
@@ -888,7 +892,10 @@ namespace winrt::TerminalApp::implementation
         auto [original, newPane] = _activePane->Split(splitType, splitSize, pane);
 
         // After split, Close Pane Menu Item should be visible
-        _closePaneMenuItem.Visibility(WUX::Visibility::Visible);
+        if (_closePaneMenuItem) // Agentmaster (item 4, stage 3): NULL before the menu's first open; EnsureContextMenu sets it then
+        {
+            _closePaneMenuItem.Visibility(WUX::Visibility::Visible);
+        }
 
         // The active pane has an id if it is a leaf
         if (activePaneId)
@@ -1672,7 +1679,10 @@ namespace winrt::TerminalApp::implementation
 
         if (_rootPane->GetLeafPaneCount() == 1)
         {
-            _closePaneMenuItem.Visibility(WUX::Visibility::Collapsed);
+            if (_closePaneMenuItem) // Agentmaster (item 4, stage 3): NULL before the menu's first open; EnsureContextMenu sets it then
+            {
+                _closePaneMenuItem.Visibility(WUX::Visibility::Collapsed);
+            }
         }
 
         _RecalculateAndApplyReadOnly();
@@ -1703,6 +1713,12 @@ namespace winrt::TerminalApp::implementation
 
     void Tab::_UpdateMenuItemStates()
     {
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): no lines before the menu's first open; EnsureContextMenu runs
+        // this right after the build.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
         // Terminal-specific menu items
         const auto content = _activePane ? _activePane->GetContent() : nullptr;
         const auto isTerm = content && content.try_as<winrt::TerminalApp::TerminalPaneContent>() != nullptr;
@@ -2314,6 +2330,9 @@ namespace winrt::TerminalApp::implementation
     void Tab::_CreateContextMenu()
     {
         auto weakThis{ get_weak() };
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): the member items are NULL until now (EnsureContextMenu runs this
+        // build at the menu's first open); create them, then fill them exactly as before.
+        _AllocateContextMenuMembers();
 
         // "Change tab color..."
         // Agentmaster: kept as a member (_chooseColorMenuItem) so the page can gray it per the
@@ -2805,7 +2824,9 @@ namespace winrt::TerminalApp::implementation
         }
 
         // Build the menu
-        Controls::MenuFlyout contextMenuFlyout;
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): into the tab's existing, so far EMPTY ContextFlyout, which
+        // _CreateContextMenuShell made with its Opening and Closed handlers.
+        auto contextMenuFlyout = _contextMenuFlyout;
         Controls::MenuFlyoutSeparator menuSeparator;
         contextMenuFlyout.Items().Append(_activateSessionMenuItem); // Agentmaster (eager-init): "Activate Tab" — FIRST item, shown only when this tab's session is dormant
         contextMenuFlyout.Items().Append(_renameTabMenuItem);
@@ -2837,6 +2858,24 @@ namespace winrt::TerminalApp::implementation
         _AppendDeactivateMenuItems(contextMenuFlyout); // Agentmaster (deactivate): "Deactivate ▸" directly ABOVE "Close ▸" — park it vs end it
         auto closeSubMenu = _AppendCloseMenuItems(contextMenuFlyout);
         closeSubMenu.Items().Append(_closePaneMenuItem);
+    }
+
+    // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): see Tab.h. The Closed handler below is upstream's (GH#5750,
+    // GH#10112) with Agentmaster's TCM-K2 popup guard, moved here unchanged from _CreateContextMenu, so it is attached
+    // once, to the empty menu, whether or not the menu is ever built.
+    void Tab::_CreateContextMenuShell()
+    {
+        auto weakThis{ get_weak() };
+        Controls::MenuFlyout contextMenuFlyout;
+        _contextMenuFlyout = contextMenuFlyout;
+        // The first open builds the lines. The page's own Opening (TerminalPage::_PrepareTabContextMenu) builds them as its
+        // first step too, so whichever of the two handlers XAML raises first, the lines exist before the page sets them.
+        contextMenuFlyout.Opening([weakThis](auto&&, auto&&) {
+            if (auto tab{ weakThis.get() })
+            {
+                tab->EnsureContextMenu();
+            }
+        });
 
         // GH#5750 - When the context menu is dismissed with ESC, toss the focus
         // back to our control.
@@ -2895,6 +2934,93 @@ namespace winrt::TerminalApp::implementation
         TabViewItem().ContextFlyout(contextMenuFlyout);
     }
 
+    // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): see Tab.h. One fresh object per member line or submenu; the three
+    // Copy items (_copyClaudeCliItem, _copyCodexCliItem, _copyCurrentPromptItem) are assigned by the builder itself.
+    void Tab::_AllocateContextMenuMembers()
+    {
+        _duplicateTabMenuItem = Controls::MenuFlyoutItem{};
+        _splitTabMenuItem = Controls::MenuFlyoutItem{};
+        _moveToNewWindowMenuItem = Controls::MenuFlyoutItem{};
+        _moveRightMenuItem = Controls::MenuFlyoutItem{};
+        _moveLeftMenuItem = Controls::MenuFlyoutItem{};
+        _moveToStartMenuItem = Controls::MenuFlyoutItem{};
+        _moveToEndMenuItem = Controls::MenuFlyoutItem{};
+        _exportTabMenuItem = Controls::MenuFlyoutItem{};
+        _findMenuItem = Controls::MenuFlyoutItem{};
+        _restartConnectionMenuItem = Controls::MenuFlyoutItem{};
+        _newSessionHereMenuItem = Controls::MenuFlyoutItem{};
+        _newSessionHereSubMenu = Controls::MenuFlyoutSubItem{};
+        _forkSessionSubMenu = Controls::MenuFlyoutSubItem{};
+        _markUnreadMenuItem = Controls::MenuFlyoutItem{};
+        _openInExplorerMenuItem = Controls::MenuFlyoutItem{};
+        _triageMoveMenuItem = Controls::MenuFlyoutItem{};
+        _favoriteMenuItem = Controls::MenuFlyoutItem{};
+        _tagMenuItem = Controls::MenuFlyoutItem{};
+        _noteMenuItem = Controls::MenuFlyoutItem{};
+        _filterSubMenu = Controls::MenuFlyoutSubItem{};
+        _activateSessionMenuItem = Controls::MenuFlyoutItem{};
+        _closeOtherTabsMenuItem = Controls::MenuFlyoutItem{};
+        _closeTabsBeforeMenuItem = Controls::MenuFlyoutItem{};
+        _closeTabsAfterMenuItem = Controls::MenuFlyoutItem{};
+        _closeAllTabsMenuItem = Controls::MenuFlyoutItem{};
+        _favoriteAndCloseAllTabsMenuItem = Controls::MenuFlyoutItem{};
+        _closeSessionsOfSameFolderMenuItem = Controls::MenuFlyoutItem{};
+        _closeOtherSessionsOfSameFolderMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateSubMenu = Controls::MenuFlyoutSubItem{};
+        _deactivateTabMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateTabsBeforeMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateTabsAfterMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateOtherTabsMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateSessionsOfSameFolderMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateOtherSessionsOfSameFolderMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateAllTabsMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateIdleTabsMenuItem = Controls::MenuFlyoutItem{};
+        _deactivateWaitingTabsMenuItem = Controls::MenuFlyoutItem{};
+        _closePaneMenuItem = Controls::MenuFlyoutItem{};
+        _moveSubMenu = Controls::MenuFlyoutSubItem{};
+        _closeSubMenu = Controls::MenuFlyoutSubItem{};
+        _closeTabMenuItem = Controls::MenuFlyoutItem{};
+        _renameTabMenuItem = Controls::MenuFlyoutItem{};
+        _chooseColorMenuItem = Controls::MenuFlyoutItem{};
+        _copySessionSubMenu = Controls::MenuFlyoutSubItem{};
+        _showTranscriptMenuItem = Controls::MenuFlyoutItem{};
+    }
+
+    // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): see Tab.h.
+    void Tab::EnsureContextMenu() noexcept
+    {
+        if (_contextMenuBuilt || !_contextMenuFlyout)
+        {
+            return;
+        }
+        try
+        {
+            // Set first: a call from inside the build (none today) must never start a second build into the same menu.
+            _contextMenuBuilt = true;
+            _CreateContextMenu();
+            // What was recorded or skipped while the menu did not exist:
+            _UpdateMenuItemStates(); // the items that depend on the active pane being a terminal
+            _EnableMenuItems(); // the grays that depend on the tab's index (UpdateTabViewIndex skipped them)
+            // Close Pane shows only while the tab is split (Split and the pane close keep it current from now on). The
+            // color picker's gray needs nothing: the builder reads _colorPickerDisabled.
+            _closePaneMenuItem.Visibility(_rootPane && _rootPane->GetLeafPaneCount() > 1 ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"Tab::EnsureContextMenu");
+            // A half-built menu must not stay: take its lines out so the next open builds it whole (with fresh members).
+            _contextMenuBuilt = false;
+            try
+            {
+                _contextMenuFlyout.Items().Clear();
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"Tab::EnsureContextMenu clearing a failed build");
+            }
+        }
+    }
+
     // Method Description:
     // - Enable menu items based on tab index and total number of tabs
     // Arguments:
@@ -2903,6 +3029,12 @@ namespace winrt::TerminalApp::implementation
     // - <none>
     void Tab::_EnableMenuItems()
     {
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): no lines before the menu's first open; EnsureContextMenu runs
+        // this right after the build, with the index UpdateTabViewIndex recorded.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
         const auto tabIndex = TabViewIndex();
         const auto numOfTabs = TabViewNumTabs();
 
@@ -2958,7 +3090,12 @@ namespace winrt::TerminalApp::implementation
         ASSERT_UI_THREAD();
 
         _colorPickerDisabled = !enabled;
-        _chooseColorMenuItem.IsEnabled(enabled);
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): before the menu's first open only the flag is kept; the builder
+        // grays the line from it.
+        if (_chooseColorMenuItem)
+        {
+            _chooseColorMenuItem.IsEnabled(enabled);
+        }
     }
 
     // Agentmaster: show/hide the "Copy >" submenu (session id / path / branch / launch CLI / summary /
@@ -2969,6 +3106,13 @@ namespace winrt::TerminalApp::implementation
     void Tab::SetAgentCopyMenuVisible(bool visible, bool isCodex)
     {
         ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
 
         _copySessionSubMenu.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
         // Agentmaster (transcript overlay): "Show Transcript" sits right below "Copy >" and is session-only
@@ -3002,6 +3146,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         _markUnreadMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
     }
 
@@ -3012,6 +3163,13 @@ namespace winrt::TerminalApp::implementation
     void Tab::SetAgentOpenInExplorerVisible(bool visible)
     {
         ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
 
         _openInExplorerMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
     }
@@ -3025,6 +3183,13 @@ namespace winrt::TerminalApp::implementation
     void Tab::SetAgentTriageMoveState(bool visible, bool toIdle, bool fromError)
     {
         ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
 
         _triageMoveMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
         if (!visible)
@@ -3062,6 +3227,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         _favoriteMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
         _favoriteMenuItem.Text(isFavorite ? L"Unfavorite" : L"Favorite");
     }
@@ -3073,6 +3245,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         _tagMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
     }
 
@@ -3083,6 +3262,13 @@ namespace winrt::TerminalApp::implementation
     void Tab::SetAgentNoteState(bool visible, bool hasNote)
     {
         ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
 
         _noteMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
         if (!visible)
@@ -3113,6 +3299,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         _activateSessionMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
     }
 
@@ -3131,6 +3324,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         _deactivateSubMenu.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
         _deactivateTabMenuItem.IsEnabled(!thisTabDormant);
     }
@@ -3147,6 +3347,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         _deactivateIdleTabsMenuItem.IsEnabled(enabled);
     }
 
@@ -3159,6 +3366,13 @@ namespace winrt::TerminalApp::implementation
     void Tab::SetAgentDeactivateWaitingEnabled(bool enabled)
     {
         ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
 
         _deactivateWaitingTabsMenuItem.IsEnabled(enabled);
     }
@@ -3177,6 +3391,13 @@ namespace winrt::TerminalApp::implementation
     void Tab::SetNewSessionModels(const std::vector<std::pair<std::wstring, std::wstring>>& models, bool isCodex, std::function<void(std::function<void(winrt::hstring)>)> specify, std::function<void()> addPresets)
     {
         ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
 
         const bool plain = isCodex || models.empty();
         _newSessionHereMenuItem.Visibility(plain ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
@@ -3228,6 +3449,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         const bool plain = !isManagedClaude || models.empty();
         _duplicateTabMenuItem.Visibility(plain ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
         _forkSessionSubMenu.Visibility(plain ? WUX::Visibility::Collapsed : WUX::Visibility::Visible);
@@ -3270,6 +3498,13 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
+
         _favoriteAndCloseAllTabsMenuItem.Visibility(visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed);
     }
 
@@ -3280,6 +3515,13 @@ namespace winrt::TerminalApp::implementation
     void Tab::SetAgentFolderCloseVisible(bool visible)
     {
         ASSERT_UI_THREAD();
+
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): nothing to set before the menu's first open; the page sets
+        // this again at every open (TerminalPage::_PrepareTabContextMenu), right after building the menu.
+        if (!_contextMenuBuilt)
+        {
+            return;
+        }
 
         const auto vis = visible ? WUX::Visibility::Visible : WUX::Visibility::Collapsed;
         _closeSessionsOfSameFolderMenuItem.Visibility(vis);

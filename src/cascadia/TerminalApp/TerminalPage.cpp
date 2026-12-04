@@ -3215,8 +3215,12 @@ namespace winrt::TerminalApp::implementation
     //   returns - nothing.
     //   throws  - what its setters' XAML writes throw (winrt::hresult_error) and std::bad_alloc: the Opening lets that reach
     //             XAML as it always did, and the card's caller contains it.
+    // PRESSURE_POINTS.md item 4 (stage 3): a tab's menu lines are built at its FIRST open, so this builds them first
+    // (Tab::EnsureContextMenu, once per tab, noexcept): the tab's own Opening may run after this one, and the card's copy
+    // reads the lines right after this returns. Every setter below needs the lines (each skips while they do not exist).
     void TerminalPage::_PrepareTabContextMenu(Tab& tab)
     {
+        tab.EnsureContextMenu();
         const auto sid = _ClaudeSessionForTab(tab);
         const bool isSession = !sid.empty();
         // Agentmaster: resolve the session's agent so the "Copy >" submenu offers ONLY the

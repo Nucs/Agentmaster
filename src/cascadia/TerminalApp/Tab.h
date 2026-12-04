@@ -223,9 +223,23 @@ namespace winrt::TerminalApp::implementation
         // its menu; the page fills it, shows it or hides it at every open (TerminalPage::_SidePanelFillTabFilterMenu, from
         // the flyout's Opening: a managed session tab only, like Tags), because its lines are the session's facts and the
         // side panel's filter as they are at that moment — the tab knows neither.
-        //   returns - the line (a member: the same object for the tab's whole life, never null).
+        //   returns - the line (a member: the same object from the menu's first build on), or NULL while the menu has never
+        //             been built (PRESSURE_POINTS.md item 4: the menu is built at its first open) - every caller checks.
         //   throws  - nothing (a projected object's copy only adds a reference).
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem AgentFilterSubMenu() const noexcept;
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): builds this tab's right-click menu the first time it is needed,
+        // and never again. Until then the tab holds only an EMPTY MenuFlyout (its ContextFlyout, so the right click, the
+        // menu key and Shift+F10 still open it): on the 1,193-tab production window the ~70 lines, their 45 ToolTips and
+        // ~50 member items were ~245 KB of XAML per tab (≈290 MB), built at every tab's creation for menus almost never
+        // opened. Called by the flyout's own Opening and FIRST by TerminalPage::_PrepareTabContextMenu (the page's Opening
+        // and the notification card's copy of the menu), so the build always precedes the page's line updates whatever
+        // order XAML raises the two Opening handlers in. After the build it applies what was recorded while the menu did
+        // not exist: the color picker's gray, the pane-dependent items, the index-dependent grays, Close Pane's visibility.
+        // Footgun: a tab's first open pays the build (~70 lines, a few ms); every member item is NULL before it, so any
+        // new code that touches a menu item outside the build or _PrepareTabContextMenu must check for null.
+        //   returns - nothing. UI thread.
+        //   throws  - nothing: a failed build is logged, its half-built lines are removed, and the next open tries again.
+        void EnsureContextMenu() noexcept;
         void SetAgentActivateVisible(bool visible); // Agentmaster (eager-init): show/hide the "Activate Tab" item (shown only when this tab's managed session is DORMANT — its claude hasn't started; page-driven at flyout-open from ConnectionState())
         void SetAgentDeactivateState(bool visible, bool thisTabDormant); // Agentmaster (deactivate): show/hide the "Deactivate ▸" submenu (managed, NON-adopted session tabs only; page-driven at flyout-open) + gray its "Deactivate Tab" item while THIS session is already dormant (nothing running to stop — "Activate Tab" is the offered verb then; the batch items do not follow it, because OTHER tabs may be running — the strip-position ones are gated by tab index in _EnableMenuItems instead)
         // Agentmaster (deactivate — "Deactivate All Idle Tabs"): gray that item of the "Deactivate ▸" submenu while no window
@@ -328,68 +342,74 @@ namespace winrt::TerminalApp::implementation
         static constexpr double HeaderRenameBoxWidthTitleLength{ std::numeric_limits<double>::infinity() };
 
         winrt::Windows::UI::Xaml::FocusState _focusState{ winrt::Windows::UI::Xaml::FocusState::Unfocused };
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _duplicateTabMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _splitTabMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveToNewWindowMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveRightMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveLeftMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveToStartMenuItem{}; // Agentmaster
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveToEndMenuItem{}; // Agentmaster
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _exportTabMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _findMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _restartConnectionMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _newSessionHereMenuItem{}; // Agentmaster: spawn a managed agent session in this tab's working dir (the PLAIN form — shown for a Codex tab / an empty model list; see _newSessionHereSubMenu)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _newSessionHereSubMenu{}; // Agentmaster (launch-model picker): the SUBMENU form of "New Session Here" — Default + one item per configured model; the page repopulates it at flyout-open (SetNewSessionModels) and exactly one of the pair is visible
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _duplicateTabMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _splitTabMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveToNewWindowMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveRightMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveLeftMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveToStartMenuItem{ nullptr }; // Agentmaster
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _moveToEndMenuItem{ nullptr }; // Agentmaster
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _exportTabMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _findMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _restartConnectionMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _newSessionHereMenuItem{ nullptr }; // Agentmaster: spawn a managed agent session in this tab's working dir (the PLAIN form — shown for a Codex tab / an empty model list; see _newSessionHereSubMenu)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _newSessionHereSubMenu{ nullptr }; // Agentmaster (launch-model picker): the SUBMENU form of "New Session Here" — Default + one item per configured model; the page repopulates it at flyout-open (SetNewSessionModels) and exactly one of the pair is visible
         std::wstring _newSessionModelsKey; // Agentmaster (launch-model picker): change-gate for the submenu rebuild — the joined {name,id} list last built, so an unchanged settings list skips the item churn at every flyout-open
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _forkSessionSubMenu{}; // Agentmaster (launch-model picker): the SUBMENU form of "Fork session" — Default + one item per configured model, raising ForkSessionRequested; the page repopulates it at flyout-open (SetForkSessionModels) and exactly one of {_duplicateTabMenuItem, this} is visible
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _forkSessionSubMenu{ nullptr }; // Agentmaster (launch-model picker): the SUBMENU form of "Fork session" — Default + one item per configured model, raising ForkSessionRequested; the page repopulates it at flyout-open (SetForkSessionModels) and exactly one of {_duplicateTabMenuItem, this} is visible
         std::wstring _forkModelsKey; // Agentmaster (launch-model picker): the fork submenu's rebuild change-gate (the _newSessionModelsKey idiom)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _markUnreadMenuItem{}; // Agentmaster: "Mark Unread" — flash this tab's red ring until visited; kept as a member so the page can show/hide it per managed-session-tab (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _openInExplorerMenuItem{}; // Agentmaster: "Open In Explorer" — open the session's working dir; kept as a member so the page can show/hide it per managed-session-tab (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _triageMoveMenuItem{}; // Agentmaster (Waiting-for-you + Error triage): status-adaptive "Move to Idle/Done" / "Move to Waiting-for-you" — member so the page sets its visibility + label/icon per the session's state at flyout-open (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _favoriteMenuItem{}; // Agentmaster (FAVORITES.md): "Favorite"/"Unfavorite" — toggle this tab's session star; member so the page sets visibility + label per managed-session-tab (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _tagMenuItem{}; // Agentmaster (bookmark tags): "Tag" — open the tag panel for this tab's session; member so the page can show/hide it per managed-session-tab (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _noteMenuItem{}; // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" / "Edit Note… (F3)" right under "Rename tab (F2)" — raises NoteEditorRequested; a member so the page can show it (managed-session tabs only) and set its label at flyout-open (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _filterSubMenu{}; // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"): "Filter ▸" right under "Tags" — the side panel card menu's Filter lines for this tab's session; built EMPTY and collapsed (no tooltip, no AutomationId: a tab whose menu never opens carries neither), filled + shown per managed-session tab at every flyout-open by the page (AgentFilterSubMenu → TerminalPage::_SidePanelFillTabFilterMenu)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _activateSessionMenuItem{}; // Agentmaster (eager-init): "Activate Tab" — start this tab's DORMANT session in place; member so the page shows it only when the session's claude hasn't started (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeOtherTabsMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeTabsBeforeMenuItem{}; // Agentmaster: "Close tabs to the left" (the left-hand twin of _closeTabsAfterMenuItem)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeTabsAfterMenuItem{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeAllTabsMenuItem{}; // Agentmaster: "Close all tabs" — the whole-window twin of "Close other tabs"
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _favoriteAndCloseAllTabsMenuItem{}; // Agentmaster (FAVORITES.md): "★ Favorite & close all tabs" — star every managed session, then close all; member so the page can show/hide it per whether the window hosts a managed session (collapsed by default)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeSessionsOfSameFolderMenuItem{}; // Agentmaster: "Close ▸ Of Same Folder" — close every live managed session sharing this tab's session's folder; collapsed by default, shown only for a managed session tab (SetAgentFolderCloseVisible)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeOtherSessionsOfSameFolderMenuItem{}; // Agentmaster: "Close ▸ Other of Same Folder" — the same folder batch minus this tab's session
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _deactivateSubMenu{}; // Agentmaster (deactivate): the "Deactivate ▸" submenu directly ABOVE "Close ▸" — park session tabs dormant (claude shut down, tab kept; focus/activate resumes); collapsed by default, shown only for a managed, non-adopted session tab (SetAgentDeactivateState)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateTabMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ Deactivate Tab" — this tab; grayed while its session is already dormant
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateTabsBeforeMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ Tabs to the Left" — every managed session tab LEFT of this one in this window (the twin of "Close tabs to the left"); grayed on the left-most tab (_EnableMenuItems)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateTabsAfterMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ Tabs to the Right" — every managed session tab RIGHT of this one in this window (the twin of "Close tabs to the right"); grayed on the right-most tab (_EnableMenuItems)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateOtherTabsMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ Other Tabs" — every OTHER managed session tab in this window (this one keeps running); grayed when this is the window's only tab (_EnableMenuItems)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateSessionsOfSameFolderMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ Of Same Folder" — every live managed session sharing this tab's session's effective work dir, this one included, in EVERY window (the twin of "Close ▸ Of Same Folder", without its confirm)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateOtherSessionsOfSameFolderMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ Other of Same Folder" — the same folder batch minus this tab's session, which keeps running
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateAllTabsMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ All Tabs" — every managed session tab in this window ("as if the app had just opened")
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateIdleTabsMenuItem{}; // Agentmaster (deactivate): "Deactivate ▸ Deactivate All Idle Tabs" — every tab of this window whose session is Idle (kDeactivateScopeIdleTabs), or of every window when the page's question is answered so; grayed while none would park in any window (SetAgentDeactivateIdleEnabled)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateWaitingTabsMenuItem{}; // Agentmaster (deactivate, 2026-11-04): "Deactivate ▸ Deactivate All Waiting-for-you" — every tab of this window whose session is Waiting-for-you (kDeactivateScopeWaitingTabs), or of every window when the page's question is answered so; the submenu's last item; grayed while none would park in any window (SetAgentDeactivateWaitingEnabled)
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closePaneMenuItem{};
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _markUnreadMenuItem{ nullptr }; // Agentmaster: "Mark Unread" — flash this tab's red ring until visited; kept as a member so the page can show/hide it per managed-session-tab (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _openInExplorerMenuItem{ nullptr }; // Agentmaster: "Open In Explorer" — open the session's working dir; kept as a member so the page can show/hide it per managed-session-tab (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _triageMoveMenuItem{ nullptr }; // Agentmaster (Waiting-for-you + Error triage): status-adaptive "Move to Idle/Done" / "Move to Waiting-for-you" — member so the page sets its visibility + label/icon per the session's state at flyout-open (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _favoriteMenuItem{ nullptr }; // Agentmaster (FAVORITES.md): "Favorite"/"Unfavorite" — toggle this tab's session star; member so the page sets visibility + label per managed-session-tab (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _tagMenuItem{ nullptr }; // Agentmaster (bookmark tags): "Tag" — open the tag panel for this tab's session; member so the page can show/hide it per managed-session-tab (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _noteMenuItem{ nullptr }; // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" / "Edit Note… (F3)" right under "Rename tab (F2)" — raises NoteEditorRequested; a member so the page can show it (managed-session tabs only) and set its label at flyout-open (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _filterSubMenu{ nullptr }; // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"): "Filter ▸" right under "Tags" — the side panel card menu's Filter lines for this tab's session; built EMPTY and collapsed (no tooltip, no AutomationId: a tab whose menu never opens carries neither), filled + shown per managed-session tab at every flyout-open by the page (AgentFilterSubMenu → TerminalPage::_SidePanelFillTabFilterMenu)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _activateSessionMenuItem{ nullptr }; // Agentmaster (eager-init): "Activate Tab" — start this tab's DORMANT session in place; member so the page shows it only when the session's claude hasn't started (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeOtherTabsMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeTabsBeforeMenuItem{ nullptr }; // Agentmaster: "Close tabs to the left" (the left-hand twin of _closeTabsAfterMenuItem)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeTabsAfterMenuItem{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeAllTabsMenuItem{ nullptr }; // Agentmaster: "Close all tabs" — the whole-window twin of "Close other tabs"
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _favoriteAndCloseAllTabsMenuItem{ nullptr }; // Agentmaster (FAVORITES.md): "★ Favorite & close all tabs" — star every managed session, then close all; member so the page can show/hide it per whether the window hosts a managed session (collapsed by default)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeSessionsOfSameFolderMenuItem{ nullptr }; // Agentmaster: "Close ▸ Of Same Folder" — close every live managed session sharing this tab's session's folder; collapsed by default, shown only for a managed session tab (SetAgentFolderCloseVisible)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeOtherSessionsOfSameFolderMenuItem{ nullptr }; // Agentmaster: "Close ▸ Other of Same Folder" — the same folder batch minus this tab's session
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _deactivateSubMenu{ nullptr }; // Agentmaster (deactivate): the "Deactivate ▸" submenu directly ABOVE "Close ▸" — park session tabs dormant (claude shut down, tab kept; focus/activate resumes); collapsed by default, shown only for a managed, non-adopted session tab (SetAgentDeactivateState)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateTabMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ Deactivate Tab" — this tab; grayed while its session is already dormant
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateTabsBeforeMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ Tabs to the Left" — every managed session tab LEFT of this one in this window (the twin of "Close tabs to the left"); grayed on the left-most tab (_EnableMenuItems)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateTabsAfterMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ Tabs to the Right" — every managed session tab RIGHT of this one in this window (the twin of "Close tabs to the right"); grayed on the right-most tab (_EnableMenuItems)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateOtherTabsMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ Other Tabs" — every OTHER managed session tab in this window (this one keeps running); grayed when this is the window's only tab (_EnableMenuItems)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateSessionsOfSameFolderMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ Of Same Folder" — every live managed session sharing this tab's session's effective work dir, this one included, in EVERY window (the twin of "Close ▸ Of Same Folder", without its confirm)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateOtherSessionsOfSameFolderMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ Other of Same Folder" — the same folder batch minus this tab's session, which keeps running
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateAllTabsMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ All Tabs" — every managed session tab in this window ("as if the app had just opened")
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateIdleTabsMenuItem{ nullptr }; // Agentmaster (deactivate): "Deactivate ▸ Deactivate All Idle Tabs" — every tab of this window whose session is Idle (kDeactivateScopeIdleTabs), or of every window when the page's question is answered so; grayed while none would park in any window (SetAgentDeactivateIdleEnabled)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _deactivateWaitingTabsMenuItem{ nullptr }; // Agentmaster (deactivate, 2026-11-04): "Deactivate ▸ Deactivate All Waiting-for-you" — every tab of this window whose session is Waiting-for-you (kDeactivateScopeWaitingTabs), or of every window when the page's question is answered so; the submenu's last item; grayed while none would park in any window (SetAgentDeactivateWaitingEnabled)
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closePaneMenuItem{ nullptr };
         // Agentmaster: the "Move tab" / "Close" sub-menus and the "Close tab" item are members (not
         // locals in _CreateContextMenu). They were promoted so the old pinned Manager tab could gray
         // them out; the Manager is a page behind the tab strip's Home button now (never a tab), so
         // nothing grays them any more — they simply stay members.
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _moveSubMenu{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _closeSubMenu{};
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeTabMenuItem{};
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _moveSubMenu{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _closeSubMenu{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _closeTabMenuItem{ nullptr };
         // Agentmaster: the "Rename Tab" item, a member for the same historical reason (every tab is
         // renameable now — the fixed-title Manager tab that disabled it is gone).
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _renameTabMenuItem{};
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _renameTabMenuItem{ nullptr };
         // Agentmaster (tab color modes — NoColor/"Remove colors"): the "Change tab color..." item, kept
         // as a member so SetColorPickerEnabled can gray/restore it per the GLOBAL tab-color mode (a
         // TOGGLE, not a one-shot disable). _colorPickerDisabled also gates
         // AttachColorPicker() so the openTabColorPicker action / command-palette path is blocked too.
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _chooseColorMenuItem{};
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _chooseColorMenuItem{ nullptr };
         bool _colorPickerDisabled{ false };
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): the tab's ContextFlyout, made EMPTY in _Setup; its lines are
+        // added by EnsureContextMenu at the first open. Every menu member item above and below stays NULL until then.
+        winrt::Windows::UI::Xaml::Controls::MenuFlyout _contextMenuFlyout{ nullptr };
+        // True once EnsureContextMenu built the lines. Every setter that is not part of the open path checks it: before
+        // the build it only records its state (or does nothing, when _PrepareTabContextMenu re-applies it at every open).
+        bool _contextMenuBuilt{ false };
         // Agentmaster: the "Copy >" submenu (session id / path / branch / current prompt / Claude & Codex
         // launch CLI / summary / transcript) mirroring the per-tab overlay's copy button. Kept as a member so the page
         // can show/hide it (SetAgentCopyMenuVisible) per whether this tab currently hosts a managed agent
         // session; built collapsed in _CreateContextMenu, its items raise CopySessionFieldRequested.
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _copySessionSubMenu{};
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutSubItem _copySessionSubMenu{ nullptr };
         // Agentmaster: the two launch-CLI items inside _copySessionSubMenu, kept as members so
         // SetAgentCopyMenuVisible can reveal ONLY the one matching the session's agent (Claude vs Codex).
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _copyClaudeCliItem{ nullptr };
@@ -401,7 +421,7 @@ namespace winrt::TerminalApp::implementation
         // SetAgentCopyMenuVisible shows / hides it TOGETHER with the Copy submenu — it is session-only for
         // the same reason (a plain shell tab has no transcript). Raises ShowTranscriptRequested. The label
         // names F4, the agentShowSessionTranscript action's default key (TRANSCRIPT_OVERLAY.md §3m).
-        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _showTranscriptMenuItem{};
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _showTranscriptMenuItem{ nullptr };
         uint32_t _reservedLeadingTabs{ 0 }; // Agentmaster: count of pinned, non-bulk-closable leading tabs — 0 today (the pinned Manager tab it counted is now a page behind the Home button); fed by UpdateTabViewIndex, read by _EnableMenuItems
         winrt::TerminalApp::ShortcutActionDispatch _dispatch;
         Microsoft::Terminal::Settings::Model::IActionMapView _actionMap{ nullptr };
@@ -510,6 +530,14 @@ namespace winrt::TerminalApp::implementation
         void _UpdateHeaderControlMaxWidth();
 
         void _CreateContextMenu();
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): makes the EMPTY flyout (_contextMenuFlyout) the tab item's
+        // ContextFlyout, with its Opening (EnsureContextMenu) and its Closed (GH#5750's focus hand-back, TCM-K2's
+        // popup guard). Runs once, from _Setup, after _MakeTabViewItem. Throws what XAML throws (a fresh tab only).
+        void _CreateContextMenuShell();
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 3): creates every member menu item and submenu (they are NULL
+        // until the menu is built), so _CreateContextMenu and its helpers can fill them exactly as before. Called at
+        // the start of every build attempt: a retry after a failed build gets fresh objects. Throws what XAML throws.
+        void _AllocateContextMenuMembers();
         winrt::hstring _CreateToolTipTitle();
 
         void _DetachEventHandlersFromContent(const uint32_t paneId);
