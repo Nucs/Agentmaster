@@ -22,8 +22,8 @@ a cost that grows with every line already built.
 | # | Hotspot | Measured (worker2) | Where | Lever |
 |---|---|---|---|---|
 | 1 | **The Diff tab builds every changed line as live XAML, and each frame costs O(everything built)**: the build is quadratic | 73-turn session: 192 / 217 / 224 s (120 s in the one traced run); 50-turn KvNode: 175 s; 152-turn NumSharp: 1,308 s. The UI thread busy 99–100 % throughout; 82 % of it XAML's frame (composition sync 45 %, rising from ~40 to ~900 ms of every second), Agentmaster's own building ~5 % | `_MakeDiffLines` (two text blocks + a grid row per line), `_Pump` | virtualize the view (P1); build card bodies lazily (P2); fewer elements per line (P7) |
-| 2 | **Closing a built Diff view freezes every window** (one UI thread) | 73-turn: 24.5 s (22.5 s of UI CPU), or 7.4 s until it answers with key waits up to 3.0 s and 16 s more of work; 152-turn: ~105 s, the app's own `[ui-stall]` watchdog firing ("NOT pumped for ~21s", input waits of 10 s+) | `Close` → `_ReleaseLevels` → `_bodyHost.Children().Clear()`; any tab switch, Esc, click outside, F4 | P1; tear down in slices (P4) |
-| 2b | **A change of width re-measures every built text block: the ↵ wrap toggle froze the app for 4.4 minutes** | on the built 73-turn Diff view: 263 s until the window answered, ONE key wait of 254 s, then ≥ 300 s more of a busy UI thread (516 s of UI CPU in all); private 2.2 → 3.2 GB | `_ToggleWrapLines` → `_SyncWrapMode` → `UpdateLayout()` (the view on screen: every text block measured again at once); by the same mechanism, not timed: ⛶ full screen, a window resize, maximize / restore while the view is open | P1 (only the realized blocks re-measure) |
+| 2 | **Closing a built Diff view freezes every window** (one UI thread) | 73-turn: 24.5 s (22.5 s of UI CPU), or 7.4 s until it answers with key waits up to 3.0 s and 16 s more of work (53.6 s, one 32-s wait, after two wrap re-layouts); 152-turn: ~105 s, the app's own `[ui-stall]` watchdog firing ("NOT pumped for ~21s", input waits of 10 s+). A third of it is shared brushes / font / menu finding each leaving element in a parent list (`RemoveParent`, quadratic) | `Close` → `_ReleaseLevels` → `_bodyHost.Children().Clear()`; any tab switch, Esc, click outside, F4 | P1; tear down in slices (P4) |
+| 2b | **A change of width re-measures every built text block: the ↵ wrap toggle froze the app for 4.4 minutes** | on the built 73-turn Diff view: 263 s until the window answered, ONE key wait of 254 s, then ≥ 300 s more of a busy UI thread (516 s of UI CPU in all); back on: 265 s, one 257-s wait, 520 s; private 2.2 → 3.2 GB | `_ToggleWrapLines` → `_SyncWrapMode` → `UpdateLayout()` (the view on screen: every text block measured again at once); by the same mechanism, not timed: ⛶ full screen, a window resize, maximize / restore while the view is open | P1 (only the realized blocks re-measure) |
 | 3 | **Typing waits up to 1.6–2.7 s during the build** | 73-turn: 19–35 waits ≥ 100 ms a minute, the longest 1,070–1,607 ms; 152-turn: 74 `[ui-latency]` lines in 22 min, waits up to 2.7 s | a slice builds at least `kMinBlocksPerSlice = 16` blocks, and a diff card (up to 300 lines) is ONE block | budget a slice by lines (P3) |
 | 4 | **A built Diff view holds 2–4 GB** | 73-turn 2.1 GB private, 50-turn 2.2 GB, 152-turn 3.7 GB (an idle instance: ~200 MB) | the same live elements (#1) | P1, P2, P7 |
 | 5 | **Every tab open re-reads and re-parses the whole transcript** (off the UI thread) | 2.2–3.6 s per open at 126 MB; 10.3–13.4 s at ~500 MB (NumSharp's Minimal: 10.3 s to show 226 K characters); peak working set 2.5 GB | `RenderTranscriptTurnsFile` / `RenderTranscriptDiffFile` → `LoadHistory` → `ParseTranscriptJsonl`: the base64 scrub 30 % (2.8 s of it a 500 MB string regrowing), the JSON DOM of every line 35 %, the read 11 % | parse once per open, share across tabs (P5); reserve the scrub's output; a lighter parse |
@@ -51,8 +51,8 @@ panels, and collapsed XAML is neither laid out nor rendered nor composed.
   in the guest); `transcriptOverlayLevel` in settings.json picks the tab. A script clicks the card and follows the
   overlay's status by UI Automation: the click → "Laying out …" (the off-thread render landed) → "… rendered in …" (every
   block built), the UI thread's CPU, the memory after, the app's own `[transcript]` and `[ui-latency]` lines. A close is
-  timed with WM_NULL pings. The 73-turn Diff open and NumSharp's Default open ran inside `wpr -start CPU`; `etlprof.cs`
-  symbolized them with the build's PDBs and Microsoft's.
+  timed with WM_NULL pings. The 73-turn Diff open, NumSharp's Default open and one close ran inside `wpr -start CPU`;
+  `etlprof.cs` symbolized them with the build's PDBs and Microsoft's.
 - **The sessions** (real ones from this PC; the desktop and its files were deleted afterwards):
 
 | | Session | Transcript | Typed prompts | Recorded edits | Its Diff document |
@@ -126,9 +126,19 @@ their visuals one by one (`DirectComposition::CVisualMarshaler::RemoveChild` in 
 | L Diff (closed through UI Automation's Invoke of ✕) | 24.5 s | — | 22.5 s | 2,099 → 215 MB |
 | L Diff (a click on the backdrop) | 7.4 s, then 16.2 s more of work | 3.0 s | 22.0 s | 2,116 → 242 MB |
 | XXL Diff (a click on the backdrop) | ~105 s of a busy UI thread | 10 s+ (six times; `[ui-stall]` "RECOVERED after ~75s") | ~105 s | 3.7 GB → 263 MB |
+| L Diff after the two wrap re-layouts (traced) | 53.6 s | 32.2 s | 55 s | 2,271 → 358 MB |
 | probe 600 × 60 | `Clear()` 6.8 s, idle after 11.8 s | — | — | 1,652 → 447 MB |
 
 Every window of the instance shares that UI thread, so all of them stop: a closed transcript freezes the whole app.
+
+**What the close spends it on** (the traced close, 55 s of UI CPU): `CCollection::Clear` → the elements' destructors 71 %;
+inside it **`CMultiParentShareableDependencyObject::RemoveParent` 18.5 s (34 %)**, called from
+`CFrameworkElement::ResetReferenceFromChild` as each element lets go of the SHARED objects it references — the overlay
+gives every line the same brush objects (`_diff.code`, `_diff.number`, the bands'), the same `_monoFont` and the same
+`_textMenu` — and a shared object finds the leaving parent in its parent list by a linear search: ~100,000 elements on a
+handful of shared brushes make the teardown quadratic too. Then `~CDependencyObject` 6.6 s self, DComp's
+`CVisualMarshaler::RemoveChild` 5.2 s, the heap 2.2 s. Sliced teardown (P4) spreads that work over idle time but does not
+shrink it; fewer live elements (P1) does.
 
 ## 2b. A change of width: the ↵ wrap toggle
 
@@ -139,8 +149,9 @@ measured — then rendered and composed — again, in one go on the UI thread. O
 click on ↵ at 19:53:56): the window answered a WM_NULL again only after **263 s**, the longest single wait **254 s**, and
 the UI thread was still busy 300 s later (the script's limit; 516 s of UI CPU in all); the app's monitor logged
 `[ui-latency] … did not answer for 10000 ms or more`. Private memory grew from 2.2 to 3.2 GB (the text layouts at an
-infinite width). Turning it back on started the same again. Anything that changes the view's width does the same by the
-same mechanism (not timed separately): ⛶ full screen (§3n), a window resize, maximize / restore with the view open.
+infinite width). Turning it back on (20:03:23) cost the same: **265 s** until the window answered, one wait of **257 s**,
+520 s of UI CPU — each toggle keeps the UI thread busy ~9 minutes. Anything that changes the view's width does the same
+by the same mechanism (not timed separately): ⛶ full screen (§3n), a window resize, maximize / restore with the view open.
 
 ## 3. Input during the build
 

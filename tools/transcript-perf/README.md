@@ -46,6 +46,13 @@ island, to test a remedy without building the app.
    Agentmaster loads; later runs take ~30 s).
 7. **A close's profile**: with a big view open and built, `guest\close-trace.ps1 -Label <name>` records a trace around one
    backdrop click that closes it.
+8. **Who calls a hot function**: `python -I callers.py <report>.<tid>.folded.txt "<function>" [depth] [rows]` sums the
+   caller chains above it (the analyzer's `--focus` shows the callees below). It is how the close's
+   `CMultiParentShareableDependencyObject::RemoveParent` was traced to `CFrameworkElement::ResetReferenceFromChild`: every
+   line letting go of the shared brushes.
+9. **The other measurements** on a built view: `guest\scroll-test.ps1` (real wheel notches, the UI CPU per notch),
+   `guest\click-freeze.ps1` (a click on a header button - the ↵ wrap toggle by default - and the freeze it causes);
+   `guest\sequence.ps1` is the 2026-12-04 run's last steps in one go.
 
 ## Files
 
@@ -57,6 +64,10 @@ island, to test a remedy without building the app.
 | `guest\batch.ps1` | runs a queue of `run.ps1` lines, skipping finished ones, logging headline numbers |
 | `guest\queue.example.txt` | the queue of the 2026-12-04 measurement |
 | `guest\close-trace.ps1` | a WPR trace around one close of a built view |
+| `guest\scroll-test.ps1` | real wheel notches over a built view: the UI thread's CPU per notch and a WM_NULL after each |
+| `guest\click-freeze.ps1` | one click on a header button (the ↵ wrap toggle by default) and the freeze it causes |
+| `guest\sequence.ps1` | the 2026-12-04 run's last steps in one go (a traced giant render, a rebuild, scroll, wrap off / on, a traced close) |
+| `callers.py` | the caller chains of one function in an analyzer's folded-stacks file |
 | `guest\uia-listener.ps1` | an assistive UI Automation client (structure, property and focus events on the whole window) to run beside a timed open |
 | `etlprof.cs` | the trace analyzer: a .NET 10 file-based app over Microsoft.Windows.EventTracing.Processing.All 1.12.10 |
 | `NuGet.config` | nuget.org for the analyzer (the repository's root NuGet.config clears it and puts packages on K:) |
