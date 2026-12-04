@@ -221,7 +221,8 @@ line".
 
 ## The design of the picks (P1 with P3, P4, P5)
 
-Not implemented yet; this is the plan the implementation follows, milestone by milestone.
+The plan the implementation follows, milestone by milestone. Milestone 1 is in (the pure header and its tests, below); the
+overlay itself is not changed yet.
 
 **The model (P1).** When a view's render lands, its blocks become ITEMS — the units the view realizes or releases: one
 top-level block, a whole fold (its summary row and its area's blocks), an empty area's note (its area), and on the Diff
@@ -275,6 +276,19 @@ copy, never a regrow.
 **Milestones.** (1) `TranscriptVirtualList.h` + its harness tests; (2) the item model and the realization for the text
 levels and box tabs (folds, chain, turn headings, jumps, Expand all, wrap); (3) the Diff tab (cards, outline, Expand);
 (4) P3's budget and P4's close; (5) P5; (6) a build, then the kit's queue again on worker2 against the numbers above.
+
+**Milestone 1, as built.** `AgentMaster/TranscriptVirtualList.h` (pure, header-only): `ItemHeights` (the Fenwick tree:
+`Assign` the estimates, `Set` a height - a measurement replaces an estimate, an estimate never replaces a measurement
+unless forced, a change under 0.05 DIP is none -, `OffsetOf`, `ItemAt`, which steps over zero-height items, so a closed
+fold's hidden blocks are never "the item at the top"); `PlanRealizedItems` (the side panel's NEAR / FAR policy in DIPs:
+NEAR max(half a viewport, 300), FAR max(a viewport, 600), a kept range trimmed past twice FAR's span); `ItemsAroundItem`
+(a jump); `TranscriptSpacersFor`; `AnchorShift`; the growth of a plan one item at a time (`KeptRealizedItems` keeps the
+realized items the plan holds while some are on screen, else starts again at the viewport; `NextRealizeStep` grows the
+nearer end first, a tie downward); the estimators (`EstimateVisualLines`, `EstimateLinesHeight`). An open fold's blocks are
+items of their own (zero-height while it is closed), not one whole-fold item: a fold of 243 calls is virtualized like the
+rest. `TestTranscriptVirtualList` (tests_turns.cpp, 95 checks) holds the tree to naive sums over seeded lists, every
+equal-height plan to the side panel's `PlanRealizedRows`, the anchor shift to an exact sweep, and the growth to "nearest
+first, ending at the plan"; four planted bugs were each caught.
 
 ## What to change (proposals; P1, P3, P4 and P5 picked, none implemented yet)
 

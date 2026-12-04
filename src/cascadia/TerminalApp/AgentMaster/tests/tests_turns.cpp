@@ -16,7 +16,10 @@
 // orders) and TestConversationUpstream
 // (CollectConversationUpstream end to end on synthetic transcripts — every kind of link, never downstream,
 // the cache rules). Plus the transcript overlay's DIFF tab (TestTranscriptDiff: TranscriptDiff.h's pure half and the
-// RenderTranscriptDiff document on a synthetic session). Shared CHECK/fixtures/decls live in m5_tests.h.
+// RenderTranscriptDiff document on a synthetic session). Plus the overlay's VIRTUALIZED views (TestTranscriptVirtualList:
+// TranscriptVirtualList.h's item heights and offsets against naive sums, the plans against the side panel's proven row plans,
+// the anchor shift, and a plan grown one item at a time, nearest the viewport first). Shared CHECK/fixtures/decls live in
+// m5_tests.h.
 #include "m5_tests.h"
 
 #include "../CliShowTurns.h" // `agentmaster show --last / --turn / --wait`: counts, the wait's verdicts, exit codes (TestCliShowTurns)
@@ -25,8 +28,10 @@
 #include "../TranscriptTurns.h"
 #include "../TranscriptDiff.h" // the overlay's Diff tab: unified diffs, the net change per turn, the cards' arithmetic (TestTranscriptDiff)
 #include "../TranscriptViews.h" // the overlay's box tabs: names, boxes, options, ticks, tips (TestTranscriptViews)
+#include "../TranscriptVirtualList.h" // the overlay's virtualized views: item heights, plans, growth (TestTranscriptVirtualList)
 
 #include <algorithm> // std::find (the conversation-chain tests), std::any_of (the level guide's coverage)
+#include <cmath> // std::nan / std::isfinite / HUGE_VAL - TestTranscriptVirtualList
 #include <set> // TestTranscriptViews: the names seen
 #include <cwchar> // std::swprintf
 #include <fstream>
@@ -3181,4 +3186,532 @@ void TestTranscriptDiff()
     expect(has(older, L"```diff C:/w/nb.ipynb") && has(older, L"```diff C:/w/multi.py"), "Diff: a NotebookEdit and a MultiEdit are cards too", older);
     const std::wstring olderTurn2 = DiffLineStartingWith(older, L"### Turn 2");
     expect(!olderTurn2.empty() && !has(olderTurn2, L" file"), "Diff: an Edit that never got a result changed nothing", older);
+}
+
+namespace
+{
+    // One range check of TestTranscriptVirtualList: `got` must be exactly [first, last); a miss prints both ranges.
+    //   got         - the range a function answered.
+    //   first, last - the range expected.
+    //   what        - the check's name.
+    void ExpectItemRange(const RowRange& got, size_t first, size_t last, const char* what)
+    {
+        const bool ok = got.first == first && got.last == last;
+        if (!ok)
+        {
+            std::wprintf(L"    got [%zu, %zu), want [%zu, %zu)\n", got.first, got.last, first, last);
+        }
+        CHECK(ok, what);
+    }
+
+    // The deterministic random source of TestTranscriptVirtualList's sweeps (splitmix64): a failure reproduces exactly from
+    // its seed, on every machine.
+    struct VirtualItemsRandom
+    {
+        uint64_t state;
+
+        // The next 64 random bits. Never throws.
+        uint64_t Bits() noexcept
+        {
+            state += 0x9E3779B97F4A7C15ull;
+            uint64_t z = state;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            return z ^ (z >> 31);
+        }
+
+        // A whole number in [0, count) (0 for count 0; the modulo's bias is irrelevant to a sweep). Never throws.
+        //   count   - how many values there are.
+        //   returns - the next one.
+        size_t Below(size_t count) noexcept
+        {
+            return count == 0 ? 0 : static_cast<size_t>(Bits() % count);
+        }
+    };
+
+    // What the Fenwick tree must answer, the slow way: the heights of items [0, i) summed one by one.
+    //   heights - every item's height; i - the item (past the end: the whole list).
+    //   returns - the offset (DIPs).
+    double NaiveItemOffset(const std::vector<double>& heights, size_t i)
+    {
+        double sum = 0.0;
+        for (size_t k = 0; k < i && k < heights.size(); ++k)
+        {
+            sum += heights[k];
+        }
+        return sum;
+    }
+
+    // ItemAt, the slow way: the first item whose [start, start + height) holds `offset` (a zero-height item holds nothing);
+    // above the content, NaN or infinite the first item, at or past its end the last (the first when nothing has a height).
+    //   heights - every item's height (non-empty); offset - DIPs.
+    //   returns - the item's index.
+    size_t NaiveItemAt(const std::vector<double>& heights, double offset)
+    {
+        const double total = NaiveItemOffset(heights, heights.size());
+        if (!std::isfinite(offset) || offset < 0.0)
+        {
+            return 0;
+        }
+        if (offset >= total)
+        {
+            return total > 0.0 ? heights.size() - 1 : 0;
+        }
+        double start = 0.0;
+        for (size_t i = 0; i < heights.size(); ++i)
+        {
+            if (heights[i] > 0.0 && offset >= start && offset < start + heights[i])
+            {
+                return i;
+            }
+            start += heights[i];
+        }
+        return heights.size() - 1; // unreachable while offset < total
+    }
+
+    // A sweep's list: `count` items of 1..maxHeight whole DIPs, about one in `hiddenOneIn` of them 0 (a block of a closed
+    // fold). Whole numbers keep every sum exact, so the tree and the naive sums can be compared with ==.
+    //   random - the sweep's source; count - the items; maxHeight - the tallest; hiddenOneIn - 0 for none hidden.
+    //   returns - the heights.
+    std::vector<double> RandomItemHeights(VirtualItemsRandom& random, size_t count, size_t maxHeight, size_t hiddenOneIn)
+    {
+        std::vector<double> heights(count, 0.0);
+        for (auto& h : heights)
+        {
+            h = (hiddenOneIn > 0 && random.Below(hiddenOneIn) == 0) ? 0.0 : static_cast<double>(1 + random.Below(maxHeight));
+        }
+        return heights;
+    }
+}
+
+// TranscriptVirtualList.h (TRANSCRIPT_PERF.md "The design of the picks", P1): which items of the transcript overlay's
+// VIRTUALIZED views get their real elements. Items differ in height (a one-line note, a 300-line diff card), so every
+// item has its own measured-else-estimated height in a Fenwick tree; the plan uses the side panel's NEAR / FAR margins in
+// DIPs; a plan larger than one tick's budget grows one item at a time, nearest to the viewport first.
+void TestTranscriptVirtualList()
+{
+    std::wprintf(L"\n[TranscriptVirtualList] the transcript overlay's virtualized views: heights, offsets, plans, growth\n");
+    const double nan = std::nan("");
+    const double inf = HUGE_VAL;
+
+    // ---- ItemHeights: the offsets both ways ----
+    {
+        ItemHeights empty;
+        CHECK(empty.Count() == 0 && empty.Total() == 0.0 && empty.OffsetOf(0) == 0.0 && empty.ItemAt(50.0) == 0,
+              "heights: an empty list has no items, no height, and answers 0 everywhere");
+        CHECK(empty.Set(0, 10.0, true) == 0.0 && empty.Count() == 0, "heights: setting an item of an empty list changes nothing");
+
+        ItemHeights h;
+        h.Assign({ 10, 20, 0, 30, 5 });
+        CHECK(h.Count() == 5 && h.Total() == 65.0, "heights: five items, 65 DIPs");
+        CHECK(h.OffsetOf(0) == 0.0 && h.OffsetOf(1) == 10.0 && h.OffsetOf(2) == 30.0 && h.OffsetOf(3) == 30.0 && h.OffsetOf(4) == 60.0,
+              "heights: each item starts where the ones above it end (a zero-height item where the next one starts)");
+        CHECK(h.OffsetOf(5) == 65.0 && h.OffsetOf(99) == 65.0, "heights: an offset past the last item is the whole list");
+        CHECK(h.Height(2) == 0.0 && h.Height(3) == 30.0 && h.Height(9) == 0.0 && !h.Measured(0) && !h.Measured(9),
+              "heights: an assigned height is an estimate; an index past the end has none");
+        CHECK(h.ItemAt(0) == 0 && h.ItemAt(9.5) == 0 && h.ItemAt(10) == 1 && h.ItemAt(29.5) == 1,
+              "item at: an offset belongs to the item whose span holds it; a boundary to the item that starts there");
+        CHECK(h.ItemAt(30) == 3 && h.ItemAt(59.5) == 3, "item at: a zero-height item is stepped over - the item at 30 is the 30-DIP one after it");
+        CHECK(h.ItemAt(60) == 4 && h.ItemAt(64.5) == 4 && h.ItemAt(65) == 4 && h.ItemAt(1000) == 4, "item at: at or past the end, the last item");
+        CHECK(h.ItemAt(-1) == 0 && h.ItemAt(nan) == 0 && h.ItemAt(inf) == 0 && h.ItemAt(-inf) == 0,
+              "item at: above the content, NaN or infinite reads as the first item");
+
+        ItemHeights leading;
+        leading.Assign({ 0, 0, 40, 0, 60 });
+        CHECK(leading.ItemAt(0) == 2 && leading.ItemAt(39.5) == 2 && leading.ItemAt(40) == 4,
+              "item at: a list that opens with a closed fold answers its first VISIBLE item at offset 0");
+        ItemHeights hidden;
+        hidden.Assign({ 0, 0, 0 });
+        CHECK(hidden.Total() == 0.0 && hidden.ItemAt(0) == 0 && hidden.ItemAt(50) == 0, "item at: when nothing has a height, every offset reads as the first item");
+        ItemHeights junk;
+        junk.Assign({ -5, nan, inf, 7 });
+        CHECK(junk.Height(0) == 0.0 && junk.Height(1) == 0.0 && junk.Height(2) == 0.0 && junk.Total() == 7.0,
+              "heights: a negative, NaN or infinite estimate counts as 0");
+    }
+
+    // ---- ItemHeights::Set: a measurement replaces an estimate, never the other way round ----
+    {
+        ItemHeights h;
+        h.Assign({ 10, 20, 0, 30, 5 });
+        CHECK(h.Set(1, 25, true) == 5.0 && h.Total() == 70.0 && h.Measured(1), "set: a measured height replaces the estimate and answers the change");
+        CHECK(h.OffsetOf(2) == 35.0 && h.OffsetOf(4) == 65.0 && h.ItemAt(34.5) == 1, "set: every item below moves by the change");
+        CHECK(h.Set(1, 50, false) == 0.0 && h.Height(1) == 25.0 && h.Measured(1), "set: a new ESTIMATE never replaces a measured height");
+        CHECK(h.Set(1, 50, false, true) == 25.0 && h.Height(1) == 50.0 && !h.Measured(1),
+              "set: ... unless forced (a change of width makes every measurement stale) - and the item is an estimate again");
+        CHECK(h.Set(3, 30.01, true) == 0.0 && h.Height(3) == 30.0 && h.Measured(3),
+              "set: a measurement within the rounding epsilon changes nothing but marks the item measured");
+        CHECK(h.Set(3, 30.5, true) == 0.5 && h.Height(3) == 30.5, "set: half a DIP more is a change");
+        CHECK(h.Set(2, -4, true) == 0.0 && h.Height(2) == 0.0, "set: a negative height counts as 0 (no change for a hidden item)");
+        CHECK(h.Set(2, 12, true) == 12.0 && h.ItemAt(h.OffsetOf(2)) == 2, "set: a hidden item that gets a height is found at its offset again");
+        CHECK(h.Set(7, 99, true) == 0.0 && h.Count() == 5, "set: an index past the end changes nothing");
+    }
+
+    // ---- the tree against the naive sums, over seeded random lists and changes ----
+    {
+        VirtualItemsRandom random{ 0x7A11E57u };
+        size_t states = 0;
+        size_t badOffsets = 0;
+        size_t badItems = 0;
+        size_t badDeltas = 0;
+        for (int round = 0; round < 120; ++round)
+        {
+            const size_t count = 1 + random.Below(300);
+            std::vector<double> naive = RandomItemHeights(random, count, 160, 5);
+            std::vector<bool> naiveMeasured(count, false);
+            ItemHeights tree;
+            tree.Assign(naive);
+            for (int change = 0; change <= 40; ++change)
+            {
+                if (change > 0)
+                {
+                    // One change, mirrored on the naive list by the same rule: an estimate never replaces a measurement
+                    // unless forced.
+                    const size_t i = random.Below(count);
+                    const double height = random.Below(4) == 0 ? 0.0 : static_cast<double>(random.Below(200));
+                    const bool measured = random.Below(2) == 0;
+                    const bool force = random.Below(4) == 0;
+                    double expected = 0.0;
+                    if (measured || !naiveMeasured[i] || force)
+                    {
+                        expected = height - naive[i];
+                        naive[i] = height;
+                        naiveMeasured[i] = measured;
+                    }
+                    if (tree.Set(i, height, measured, force) != expected)
+                    {
+                        ++badDeltas;
+                    }
+                }
+                ++states;
+                if (tree.Total() != NaiveItemOffset(naive, count))
+                {
+                    ++badOffsets;
+                }
+                for (size_t i = 0; i <= count; ++i)
+                {
+                    if (tree.OffsetOf(i) != NaiveItemOffset(naive, i) || (i < count && tree.Measured(i) != naiveMeasured[i]))
+                    {
+                        ++badOffsets;
+                    }
+                }
+                // ItemAt at every item's start (the exact boundaries) and at random offsets in, above and past the content.
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const double at = NaiveItemOffset(naive, i);
+                    if (tree.ItemAt(at) != NaiveItemAt(naive, at))
+                    {
+                        ++badItems;
+                    }
+                }
+                const double total = tree.Total();
+                for (int probe = 0; probe < 20; ++probe)
+                {
+                    const double at = static_cast<double>(random.Below(static_cast<size_t>(total) + 40)) - 20.0 + 0.5 * static_cast<double>(random.Below(2));
+                    if (tree.ItemAt(at) != NaiveItemAt(naive, at))
+                    {
+                        ++badItems;
+                    }
+                }
+            }
+        }
+        CHECK(badOffsets == 0, "sweep: every offset, the total and every measured flag equal the naive sums in every state");
+        CHECK(badItems == 0, "sweep: the item at any offset (every boundary, random offsets in, above and past the content) equals the naive scan");
+        CHECK(badDeltas == 0, "sweep: every Set answers exactly the change the naive list saw (an estimate kept off a measurement unless forced)");
+        CHECK(states == 120 * 41, "sweep: 120 lists, 41 states each");
+    }
+
+    // ---- ItemsInSpan and the viewport clamp ----
+    {
+        ItemHeights ten;
+        ten.Assign(std::vector<double>(10, 100.0));
+        ExpectItemRange(ItemsInSpan(ten, 0, 100), 0, 1, "span: [0, 100) is item 0 alone");
+        ExpectItemRange(ItemsInSpan(ten, 100, 200), 1, 2, "span: [100, 200) is item 1 alone - the item starting at 200 is outside (half-open)");
+        ExpectItemRange(ItemsInSpan(ten, 99.5, 100.5), 0, 2, "span: a span across a boundary touches both items");
+        ExpectItemRange(ItemsInSpan(ten, -50, 50), 0, 1, "span: a span starting above the content starts at item 0");
+        ExpectItemRange(ItemsInSpan(ten, 950, 2000), 9, 10, "span: a span running past the end stops at the last item");
+        ExpectItemRange(ItemsInSpan(ten, -500, -100), 0, 1, "span: a span above the content gives its nearest item, the first");
+        ExpectItemRange(ItemsInSpan(ten, 1500, 1600), 9, 10, "span: a span below the content gives the last item");
+        CHECK(ItemsInSpan(ten, 100, 100).Empty() && ItemsInSpan(ten, 200, 100).Empty(), "span: an empty or inverted span holds no item");
+        CHECK(ItemsInSpan(ten, nan, 500).Empty() && ItemsInSpan(ten, 0, inf).Empty(), "span: a non-finite edge holds no item");
+        CHECK(ItemsInSpan(ItemHeights{}, 0, 500).Empty(), "span: an empty list has no items");
+        ItemHeights folded;
+        folded.Assign({ 10, 0, 0, 10 });
+        ExpectItemRange(ItemsInSpan(folded, 5, 15), 0, 4, "span: the hidden items between two items of the span are part of the range");
+        ExpectItemRange(ItemsInSpan(folded, 10, 20), 3, 4, "span: a span starting where hidden items sit starts at the visible item after them");
+        ExpectItemRange(ItemsInSpan(folded, 0, 10), 0, 1, "span: ... and one ending there stops before them");
+
+        CHECK(ClampTranscriptViewTop(ten, 500, 300) == 500 && ClampTranscriptViewTop(ten, 900, 300) == 700, "clamp: an offset is kept inside [0, total - viewport]");
+        CHECK(ClampTranscriptViewTop(ten, -5, 300) == 0 && ClampTranscriptViewTop(ten, nan, 300) == 0, "clamp: a negative or NaN offset reads as 0");
+        CHECK(ClampTranscriptViewTop(ten, 500, 0) == 100, "clamp: a viewport with no height yet counts as 900 DIPs");
+        ItemHeights two;
+        two.Assign({ 100, 100 });
+        CHECK(ClampTranscriptViewTop(two, 50, 300) == 0, "clamp: content shorter than its viewport cannot scroll");
+    }
+
+    // ---- equal heights: exactly the side panel's proven plan (VirtualListWindow.h) ----
+    // With every item 60 DIPs and a viewport of 600 DIPs or more, the two headers' margins are the same DIPs (NEAR half a
+    // viewport, FAR a viewport), so every plan must be PlanRealizedRows' - over random offsets and realized ranges. Whole
+    // offsets: the side panel's row arithmetic divides, and a fraction could round across a row boundary there.
+    {
+        VirtualItemsRandom random{ 0x5EED60u };
+        size_t cases = 0;
+        size_t mismatches = 0;
+        for (const size_t count : { size_t{ 1 }, size_t{ 5 }, size_t{ 40 }, size_t{ 706 } })
+        {
+            ItemHeights uniform;
+            uniform.Assign(std::vector<double>(count, 60.0));
+            for (const double viewport : { 600.0, 720.0, 1000.0 })
+            {
+                RowRange realized{};
+                for (int step = 0; step < 400; ++step)
+                {
+                    const double top = static_cast<double>(random.Below(count * 60 + 200)) - 100.0;
+                    RowRange current = realized;
+                    if (random.Below(4) == 0)
+                    {
+                        const size_t a = random.Below(count + 4);
+                        current = RowRange{ a, a + random.Below(80) };
+                    }
+                    const RowRange mine = PlanRealizedItems(uniform, top, viewport, current);
+                    const RowRange rows = PlanRealizedRows(count, 60.0, top, viewport, current);
+                    ++cases;
+                    if (!(mine == rows))
+                    {
+                        ++mismatches;
+                    }
+                    realized = mine;
+                }
+            }
+        }
+        CHECK(mismatches == 0, "equal heights: every plan is the side panel's PlanRealizedRows plan");
+        CHECK(cases == 4 * 3 * 400, "equal heights: 4 lists x 3 viewports x 400 viewports");
+    }
+
+    // ---- uneven heights: one tall item (a long card) between short ones ----
+    {
+        std::vector<double> list(30, 40.0);
+        list.push_back(5000.0);
+        list.insert(list.end(), 30, 40.0);
+        ItemHeights tall;
+        tall.Assign(list); // 61 items, 7400 DIPs: the tall one, item 30, spans [1200, 6200)
+        CHECK(tall.Count() == 61 && tall.Total() == 7400.0, "uneven: 30 short items, a 5000-DIP one, 30 short ones");
+        const RowRange inside = PlanRealizedItems(tall, 3000, 600, RowRange{});
+        ExpectItemRange(inside, 30, 31, "uneven: a viewport inside the tall item realizes it alone - it covers NEAR and FAR");
+        ExpectItemRange(PlanRealizedItems(tall, 3000, 600, RowRange{ 25, 40 }), 25, 40,
+                        "uneven: a range around it is kept - its 5560 DIPs are within twice FAR's 5000");
+        ExpectItemRange(PlanRealizedItems(tall, 3000, 600, RowRange{ 0, 61 }), 0, 61, "uneven: ... even the whole list (7400 DIPs) is");
+        ExpectItemRange(PlanRealizedItems(tall, 6300, 600, inside), 30, 61,
+                        "uneven: just past the tall item NEAR reaches item 55 - the FAR range from the tall item to the end");
+        ExpectItemRange(PlanRealizedItems(tall, 9999, 600, RowRange{}), 31, 61,
+                        "uneven: an offset past the end plans from the last viewport (6800): FAR from the tall item's end");
+        ExpectItemRange(ItemsAroundItem(tall, 30, 600), 15, 31, "uneven: a jump to the tall item realizes the 600 DIPs above its top (items 15..29) and it");
+        ExpectItemRange(ItemsAroundItem(tall, 0, 600), 0, 30,
+                        "uneven: a jump to the first item realizes its viewport and the margin below - the tall item starts exactly at the margin's end");
+    }
+
+    // ---- jumps and spacers on the side panel's list shape (706 items of 60 DIPs, a 600-DIP viewport) ----
+    ItemHeights rows;
+    rows.Assign(std::vector<double>(706, 60.0));
+    {
+        const RowRange around = ItemsAroundItem(rows, 500, 600);
+        ExpectItemRange(around, 490, 520, "jump: item 500 at the viewport's top (30000) with FAR on each side: items 490..519");
+        CHECK(PlanRealizedItems(rows, 30000, 600, around) == around, "jump: ... and the plan at the jump's offset keeps that range - no second pass");
+        ExpectItemRange(ItemsAroundItem(rows, 0, 600), 0, 20, "jump: the first item's range is clamped at the top");
+        const RowRange last = ItemsAroundItem(rows, 705, 600);
+        ExpectItemRange(last, 686, 706, "jump: the last item cannot reach the top edge - the range is the last viewport's (41760) FAR");
+        CHECK(PlanRealizedItems(rows, 41760, 600, last) == last, "jump: ... and the plan at the end keeps it");
+        CHECK(ItemsAroundItem(rows, 706, 600).Empty() && ItemsAroundItem(ItemHeights{}, 0, 600).Empty(), "jump: an item past the end gives no range");
+        CHECK(ItemsAroundItem(rows, 300, 0).Contains(300) && ItemsAroundItem(rows, 300, nan).Contains(300), "jump: the range holds the item whatever the viewport reads");
+
+        const auto spacers = TranscriptSpacersFor(rows, around);
+        CHECK(spacers.top == 29400.0 && spacers.bottom == 11160.0, "spacers: items 490..519 realized = 29400 DIPs above and 11160 below");
+        CHECK(spacers.top + SpanOf(rows, around) + spacers.bottom == rows.Total(), "spacers: ... the two and the realized items make the whole list");
+        const auto nothing = TranscriptSpacersFor(rows, RowRange{});
+        CHECK(nothing.top == rows.Total() && nothing.bottom == 0.0, "spacers: nothing realized - the top spacer stands for the whole list");
+        const auto clamped = TranscriptSpacersFor(rows, RowRange{ 700, 900 });
+        CHECK(clamped.top == 42000.0 && clamped.bottom == 0.0, "spacers: a range past the end is clamped to the list");
+    }
+
+    // ---- the anchor keeps the reader's place through any height change ----
+    CHECK(AnchorShift(3, 5, 12.5) == 12.5 && AnchorShift(3, 5, -7.0) == -7.0, "anchor: an item above the reader's anchor moves the offset by its whole change");
+    CHECK(AnchorShift(5, 5, 12.5) == 0.0 && AnchorShift(9, 5, 12.5) == 0.0, "anchor: the anchor itself or an item below it moves nothing");
+    CHECK(AnchorShift(3, 5, nan) == 0.0, "anchor: a NaN change moves nothing");
+    {
+        VirtualItemsRandom random{ 0xA7C40Bu };
+        size_t moved = 0;
+        size_t cases = 0;
+        for (int round = 0; round < 200; ++round)
+        {
+            const size_t count = 2 + random.Below(200);
+            ItemHeights h;
+            h.Assign(RandomItemHeights(random, count, 300, 6));
+            for (int change = 0; change < 30; ++change)
+            {
+                double top = static_cast<double>(random.Below(static_cast<size_t>(h.Total()) + 1));
+                const size_t anchor = h.ItemAt(top);
+                const double onScreen = h.OffsetOf(anchor) - top; // where the anchor's top sits relative to the top edge
+                const size_t changed = random.Below(count);
+                if (changed == anchor)
+                {
+                    continue; // the anchor's own growth happens under the reader's eye: nothing to keep
+                }
+                const double delta = h.Set(changed, static_cast<double>(random.Below(400)), true);
+                top += AnchorShift(changed, anchor, delta);
+                ++cases;
+                if (h.OffsetOf(anchor) - top != onScreen)
+                {
+                    ++moved;
+                }
+            }
+        }
+        CHECK(moved == 0, "anchor sweep: after another item's height changes, the shifted offset keeps the anchor exactly where it was on screen");
+        CHECK(cases > 5000, "anchor sweep: thousands of changes, above and below the anchor");
+    }
+
+    // ---- growing a plan one item at a time, nearest to the viewport first (P3's budget builds it across ticks) ----
+    {
+        ExpectItemRange(IntersectItemRanges(RowRange{ 3, 9 }, RowRange{ 5, 12 }), 5, 9, "intersect: the overlap of two ranges");
+        ExpectItemRange(IntersectItemRanges(RowRange{ 3, 5 }, RowRange{ 7, 9 }), 7, 7, "intersect: ranges that do not meet give an empty range at the later start");
+        CHECK(RealizeStartItem(rows, RowRange{ 200, 230 }, 6000, 600) == 200 && RealizeStartItem(rows, RowRange{ 0, 50 }, 6000, 600) == 49,
+              "start: an item at the top edge outside the plan is moved into it");
+        CHECK(ItemGapToViewport(rows, 100, 6000, 600) == 0.0 && ItemGapToViewport(rows, 99, 6000, 600) == 0.0 && ItemGapToViewport(rows, 98, 6000, 600) == 60.0 &&
+                  ItemGapToViewport(rows, 110, 6000, 600) == 0.0 && ItemGapToViewport(rows, 112, 6000, 600) == 120.0,
+              "gap: 0 inside or touching the viewport, else the DIPs between the item and the viewport's nearer edge");
+
+        const RowRange target = PlanRealizedItems(rows, 6000, 600, RowRange{});
+        ExpectItemRange(target, 90, 120, "grow: the plan at 6000 is FAR, items 90..119");
+        ExpectItemRange(KeptRealizedItems(rows, RowRange{ 95, 125 }, target, 6000, 600), 95, 120, "keep: a realized range still on screen keeps what the plan holds of it");
+        ExpectItemRange(KeptRealizedItems(rows, RowRange{ 111, 125 }, target, 6000, 600), 100, 100,
+                        "keep: an overlap with the plan that shows nothing on screen is dropped - growing starts again at the viewport");
+        const RowRange start = KeptRealizedItems(rows, RowRange{}, target, 6000, 600);
+        ExpectItemRange(start, 100, 100, "grow: nothing realized - growing starts, empty, at the item on the viewport's top edge");
+        std::vector<size_t> order;
+        RowRange grown = start;
+        for (auto step = NextRealizeStep(rows, target, grown, 6000, 600); step != RealizeStep::None && order.size() <= 706;
+             step = NextRealizeStep(rows, target, grown, 6000, 600))
+        {
+            if (step == RealizeStep::Down)
+            {
+                order.push_back(grown.last++);
+            }
+            else
+            {
+                order.push_back(--grown.first);
+            }
+        }
+        CHECK(grown == target && order.size() == 30, "grow: the steps build exactly the plan, each item once");
+        const std::vector<size_t> visibleFirst{ 100, 101, 102, 103, 104, 105, 106, 107, 108, 109 };
+        CHECK(order.size() >= 14 && std::vector<size_t>(order.begin(), order.begin() + 10) == visibleFirst,
+              "grow: the ten visible items come first, top to bottom");
+        CHECK(order.size() >= 14 && order[10] == 110 && order[11] == 99 && order[12] == 111 && order[13] == 98,
+              "grow: then the margins, below and above in turn by distance (a tie goes below)");
+        CHECK(NextRealizeStep(rows, target, target, 6000, 600) == RealizeStep::None, "grow: a range that is the plan has nothing left to build");
+
+        // The sweep: random lists with hidden items, random viewports, jumps and scrolls, and items MEASURED at other
+        // heights between plans - every plan, grown from what was kept, is built nearest first and completely.
+        VirtualItemsRandom random{ 0x6A0E51u };
+        size_t plans = 0;
+        size_t outside = 0;
+        size_t unordered = 0;
+        size_t incomplete = 0;
+        size_t unstable = 0;
+        size_t uncovered = 0;
+        for (int round = 0; round < 150; ++round)
+        {
+            const size_t count = 1 + random.Below(400);
+            ItemHeights h;
+            h.Assign(RandomItemHeights(random, count, 300, 7));
+            const double viewport = static_cast<double>(200 + random.Below(1000));
+            RowRange realized{};
+            double top = 0.0;
+            for (int step = 0; step < 60; ++step)
+            {
+                // A jump anywhere one time in four, else a scroll of up to a viewport either way.
+                if (random.Below(4) == 0)
+                {
+                    top = static_cast<double>(random.Below(static_cast<size_t>(h.Total()) + 1));
+                }
+                else
+                {
+                    top += static_cast<double>(random.Below(static_cast<size_t>(viewport) * 2)) - viewport;
+                }
+                top = ClampTranscriptViewTop(h, top, viewport);
+                const RowRange plan = PlanRealizedItems(h, top, viewport, realized);
+                RowRange built = KeptRealizedItems(h, realized, plan, top, viewport);
+                if (built.first < plan.first || built.last > plan.last)
+                {
+                    ++outside;
+                }
+                double lastGap = -1.0;
+                size_t steps = 0;
+                for (auto next = NextRealizeStep(h, plan, built, top, viewport); next != RealizeStep::None && steps <= count;
+                     next = NextRealizeStep(h, plan, built, top, viewport))
+                {
+                    const size_t item = next == RealizeStep::Down ? built.last : built.first - 1;
+                    if (!plan.Contains(item))
+                    {
+                        ++outside;
+                    }
+                    const double gap = ItemGapToViewport(h, item, top, viewport);
+                    if (gap < lastGap)
+                    {
+                        ++unordered;
+                    }
+                    lastGap = gap;
+                    if (next == RealizeStep::Down)
+                    {
+                        ++built.last;
+                    }
+                    else
+                    {
+                        --built.first;
+                    }
+                    ++steps;
+                }
+                ++plans;
+                if (!(built == plan))
+                {
+                    ++incomplete;
+                }
+                if (!(PlanRealizedItems(h, top, viewport, built) == built))
+                {
+                    ++unstable;
+                }
+                if (!built.Covers(ItemsInSpan(h, top, top + viewport)))
+                {
+                    ++uncovered;
+                }
+                realized = built;
+                // Now and then a realized item is MEASURED at another height than its estimate: the next plan works with it.
+                if (random.Below(3) == 0 && !realized.Empty())
+                {
+                    h.Set(realized.first + random.Below(realized.Size()), static_cast<double>(random.Below(300)), true);
+                }
+            }
+        }
+        CHECK(outside == 0, "grow sweep: what is kept and everything built lies inside the plan");
+        CHECK(unordered == 0, "grow sweep: items are built by their distance to the viewport, never a farther one before a nearer one");
+        CHECK(incomplete == 0, "grow sweep: growing ends exactly at the plan");
+        CHECK(unstable == 0, "grow sweep: a built plan is a fixed point - planning again for the same viewport changes nothing");
+        CHECK(uncovered == 0, "grow sweep: every item on screen is built");
+        CHECK(plans == 150 * 60, "grow sweep: 150 lists, 60 viewports each");
+    }
+
+    // ---- estimates: rough, but proportional to what an item holds ----
+    {
+        CHECK(EstimateVisualLines(0, 10, 500, true) == 1 && EstimateVisualLines(50, 10, 500, true) == 1,
+              "estimate: an empty line and a line that just fits take one visual line");
+        CHECK(EstimateVisualLines(51, 10, 500, true) == 2 && EstimateVisualLines(100, 10, 500, true) == 2 && EstimateVisualLines(101, 10, 500, true) == 3,
+              "estimate: a longer line wraps every 50 characters (500 DIPs at 10 per character)");
+        CHECK(EstimateVisualLines(400, 10, 500, false) == 1, "estimate: without wrap every line is one visual line");
+        CHECK(EstimateVisualLines(400, 10, 0, true) == 1 && EstimateVisualLines(400, nan, 500, true) == 1 && EstimateVisualLines(400, 10, inf, true) == 1,
+              "estimate: an unusable width or character width counts each line once");
+        CHECK(EstimateVisualLines(400, 1000, 500, true) == 400, "estimate: a column narrower than one character still fits one per line");
+        TranscriptMetrics metrics;
+        metrics.width = 500;
+        CHECK(EstimateLinesHeight({ 10, 120, 0 }, 10, 20, metrics) == 100.0, "estimate: 1 + 3 + 1 visual lines of 20 DIPs");
+        CHECK(EstimateLinesHeight({}, 10, 20, metrics) == 20.0, "estimate: no line at all is still one line tall");
+        metrics.wrap = false;
+        CHECK(EstimateLinesHeight({ 10, 120, 0 }, 10, 20, metrics) == 60.0, "estimate: without wrap, three hard lines are three lines");
+    }
 }
