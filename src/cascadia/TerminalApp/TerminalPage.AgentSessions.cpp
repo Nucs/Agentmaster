@@ -1593,7 +1593,14 @@ namespace winrt::TerminalApp::implementation
                     // 2026-10-09 incident (c47e90a2) is that fact being lost right here. Remember it
                     // BEFORE the normalization; the scanner joins it with the transcript tail and reads
                     // a turn that never finished as Error instead of a ready Idle.
-                    s.midTurnAtRestore = ::Agentmaster::RestoredMidTurnFlag(s.state, s.midTurnAtRestore);
+                    // Agentmaster (PERSISTENCE.md §14 "A busy session no run started"): busy when Agentmaster last went down —
+                    // by the saved state, or by the mark a run that never started this session saved for it (busyAtAppRestart:
+                    // the normalization below makes the record Idle and the next write saves that Idle, so without the mark the
+                    // SECOND start lost the fact — 2026-12-04's 12:58 and 13:16 swaps). Folded into the cut-off flag too, so
+                    // the restore wake starts the tab and the scanner judges its tail exactly as at the first start.
+                    // SessionRegistry::SetStarted(true) spends the mark.
+                    s.busyAtAppRestart = ::Agentmaster::RestoredMidTurnFlag(s.state, s.busyAtAppRestart);
+                    s.midTurnAtRestore = ::Agentmaster::RestoredMidTurnFlag(s.state, s.midTurnAtRestore || s.busyAtAppRestart);
                     s.state = ::Agentmaster::RestoredSessionState(s.state);
                     // The question-guard flag (persisted too) rides ONLY a preserved needs-you state:
                     // keep it for a WaitingForInput turn that ended on a question (so the Autorunner queue

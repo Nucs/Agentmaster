@@ -2100,6 +2100,14 @@ namespace Agentmaster
             SessionInfo& rec = it->second.Mut();
             const auto settleBefore = CaptureSettleFacts(rec);
             rec.started = started;
+            // Agentmaster (PERSISTENCE.md §14 "A busy session no run started"): its claude came back, so the mark that kept "busy
+            // when Agentmaster went down" for the next app start is spent — the restart's cut is the new claude's now, and its own
+            // state says what the next start finds. The _notify below marks the record for the fleet store, so the saved mark goes
+            // with this same change. Only a START clears it: a park (started -> false) neither sets nor keeps one.
+            if (started)
+            {
+                rec.busyAtAppRestart = false;
+            }
             StampSettleClock(rec, settleBefore, NowMs());
             snapshot = rec;
         }

@@ -821,6 +821,15 @@ namespace Agentmaster
         {
             o.Set(L"stopForkedTurn", json::Value::MkBool(true));
         }
+        // Agentmaster (PERSISTENCE.md §14 "A busy session no run started" — SessionModels.h SessionInfo::busyAtAppRestart): the
+        // session was busy when Agentmaster last went down and no claude has run it since, so the next start's restore wake still
+        // starts it although its state saves as the normalized Idle. Written only while it is set AND the session is not started
+        // (a claude that runs it spends the mark; the second test guards a start the registry did not see), and omitted
+        // otherwise, so every other record is byte-unchanged.
+        if (s.busyAtAppRestart && !s.started)
+        {
+            o.Set(L"busyAtAppRestart", json::Value::MkBool(true));
+        }
         // Agentmaster (the summary's conversation chain — SessionModels.h SessionInfo::continuedFromId):
         // the session this one continues when Agentmaster SAW it happen (a /clear in the same tab, a
         // /handover origin) — no transcript records it, so this record is the only durable copy, and the
@@ -885,6 +894,7 @@ namespace Agentmaster
         s.codexSessionId = v.StrAt(L"codexSessionId");
         s.forkParentId = v.StrAt(L"forkParentId"); // PERSISTED: the fork SOURCE, for re-forking a never-messaged fork on restore (absent => "")
         s.stopForkedTurn = v.BoolAt(L"stopForkedTurn"); // PERSISTED (HOOKS.md "Interrupted turns"): the "Fork interrupted" answer, re-armed at the next start (absent => false)
+        s.busyAtAppRestart = v.BoolAt(L"busyAtAppRestart"); // PERSISTED (PERSISTENCE.md §14): busy when Agentmaster last went down, no claude since — the app start's load folds it back in (absent => false)
         s.continuedFromId = v.StrAt(L"continuedFromId"); // PERSISTED (the summary's conversation chain): the /clear predecessor or /handover origin Agentmaster recorded (absent => "")
         s.continuedVia = v.StrAt(L"continuedVia"); // how it continued: "clear" | "handover" (absent => "")
         s.pendingInput = v.StrAt(L"pendingInput"); // PERSISTED (PENDING_INPUT.md §5): the unsent input-box draft memory (absent => "")
@@ -3740,6 +3750,9 @@ namespace Agentmaster
                 L"sessions[].pendingInput",       L"sessions[].pendingInputUnixMs", L"sessions[].pendingPasteRefs",
                 L"sessions[].lastMessageWasQuestion", L"sessions[].stopForkedTurn", L"sessions[].forkParentId",
                 L"sessions[].aiTitlePendingFrom",
+                // PERSISTENCE.md §14: a one-shot mark the app spends when the session's claude starts — never brought back from
+                // the shadow, or a session that started since would be started again at the next app start.
+                L"sessions[].busyAtAppRestart",
             };
             std::vector<RepairTarget> targets = {
                 { profileDir + L"\\sessions.json", L"sessions.json", &SessionsRoundTrip, true, &kSessionsVolatile },

@@ -9959,6 +9959,10 @@ namespace winrt::TerminalApp::implementation
                 if (supersededStarted)
                 {
                     s.started = true;
+                    // PERSISTENCE.md §14 "A busy session no run started": a claude runs this conversation now (an in-session
+                    // /resume of one Agentmaster found busy at its start), so its mark is spent — as SessionRegistry::SetStarted
+                    // spends it — and a later park of this tab can never save it back.
+                    s.busyAtAppRestart = false;
                 }
             });
             if (flipped)

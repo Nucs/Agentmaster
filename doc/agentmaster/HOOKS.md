@@ -805,7 +805,9 @@ away the fact that a turn was in flight, so the four seams that apply it to a Cl
 fact first (`RestoredMidTurnFlag`): the `sessions.json` load, the restored launch, "Restart session" and
 "Deactivate". It is set for `Running`, `NeedsApproval` and `Error`. `Error` counts so that a cut-off
 session, which persists as `Error`, is found again after a second restart. `SessionRegistry::OnHookEvent`
-clears the hint the moment the session is `Running`.
+clears the hint the moment the session is `Running`. The hint itself is never saved; a session that no
+run started between two app starts keeps its fact in `SessionInfo::busyAtAppRestart`, which the next
+load folds back into the hint (PERSISTENCE.md §14 *A busy session no run started*).
 
 **The synth.** `ShouldSynthesizeCutOff` fires from `Idle`, `WaitingForInput`, `NeedsApproval` and `Done`,
 never from `Running`. It holds while a just-submitted prompt has not reached the transcript (the shared

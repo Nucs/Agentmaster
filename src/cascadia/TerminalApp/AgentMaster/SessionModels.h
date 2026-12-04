@@ -2033,7 +2033,25 @@ namespace Agentmaster
         // ClassifyCutOffTurn (SessionScanner.h); it never decides anything by itself.
         // ⚠ Do not clear it on a mere SessionStart or SessionEnd: a resume proves no turn, and that
         // would lose the cut-off the moment its tab is opened.
+        // ⚠ "The next load derives it again" holds only for a session whose claude RAN in between: one no run started keeps
+        // its fact in busyAtAppRestart (below), which the app start's load folds back into this flag.
         bool midTurnAtRestore{ false };
+        // Agentmaster (PERSISTENCE.md §14 "A busy session no run started"; PERSISTED while true — Persistence.cpp writes it only
+        // then, so every other record is byte-unchanged; volatile for the older-writer repair): the session was BUSY (Running,
+        // NeedsApproval or Error) when Agentmaster last went down, and no claude has run it since. Set at ONE seam, the app
+        // start's fleet load (_RestoreClaudeSessions: RestoredMidTurnFlag over the persisted state and this persisted mark),
+        // which also folds it into midTurnAtRestore — so the restore wake (RestoreWakeWantsSession) starts the tab and the scanner
+        // judges its tail although the record now reads Idle. Cleared by SessionRegistry::SetStarted(true): the session's claude
+        // came back, the restart's cut is handed to it (Claude Code's continuation, the cut-off reader, the background-work
+        // wake), and from then on its own state says what the next start finds.
+        // Why: RestoredSessionState makes a busy record Idle and the next write saves that Idle, while midTurnAtRestore is not
+        // saved — so a run that never STARTED the session handed the next start an Idle record, and the restore wake left the
+        // tab dormant. On 2026-12-04 0.8.0.20's restore of a 960-tab window never finished; the 13:16 swap then found six
+        // sessions busy at the 12:58 one (two waiting on a background shell, two cut mid-turn, two in Error) Idle, and they
+        // stayed dormant for hours. The same happens to a quit inside the restore wake's barrier or a conversation-hold skip.
+        // ⚠ Never set it at the restart, deactivate or restored-launch seams: a park (Deactivate) is the user's own, and its
+        // tab must not start by itself at the next app start; nor is it cleared by a park (started -> false).
+        bool busyAtAppRestart{ false };
         // Transient (NOT persisted; Persistence.cpp must not write it): the Claude Code idle RECAP —
         // the latest {"type":"system","subtype":"away_summary"} body the SessionScanner tailed from this
         // session's transcript, normalized (NormalizeRecapText: the "(disable recaps in /config)" hint

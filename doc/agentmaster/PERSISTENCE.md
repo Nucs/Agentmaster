@@ -689,7 +689,40 @@ at wake time, because the scanner refines a restored record while it waits:
 A record that was Idle, Waiting-for-you or Done at the restart has no flag and is never woken,
 even when the scanner later reads it as Error (an error the user had dismissed comes back as Error
 after a restart): the rule is the state at the restart, and re-running a turn the user abandoned
-would spend tokens on it. A restore-FRESH (the transcript was gone) removes the old id, so it is
+would spend tokens on it.
+
+**A busy session no run started** (2026-12-04, NOT BUILT; the user's "on restart the session didn't
+even start and was kept deactivated"). "The state at the restart" was read from the saved state
+alone, and the load saves a busy record back as Idle (`RestoredSessionState`) while the flag itself
+is never saved. So a run that never STARTED a busy session handed the next start an Idle record, and
+its tab stayed dormant. On 2026-12-04 the 12:58 swap (to 0.8.0.20) found 10 sessions busy (5 Running,
+3 Error, 2 NeedsApproval, from the version-change backup's `sessions.db`); 0.8.0.20's restore of the
+960-tab window never finished (its bind loop: 183,805 `[bind-try]` lines in 18 minutes), so no
+restore wake ran; the 13:16 swap then found six of them saved as Idle: `e31c68f7` and `f1b1aef7`,
+each waiting on a background shell after an ended turn; `9ad57a4c` and `2faaf9ef`, cut mid-turn;
+`f9ce8540` and `d8fab464`, in Error. Its restore wake wanted 3 tabs; the six stayed dormant until
+opened by hand (f1b1aef7 for ten hours; f9ce8540 and d8fab464 not by the evening). The same loss
+follows a quit inside the barrier below, a window closed before its wake, and a conversation-hold
+skip.
+
+Now the app start's load (`_RestoreClaudeSessions`) MARKS such a record
+(`SessionInfo::busyAtAppRestart` = `RestoredMidTurnFlag` over the saved state OR the saved mark) and
+folds the mark into `midTurnAtRestore`, so the restore wake and the scanner see it as at the first
+start. The mark is saved (`"busyAtAppRestart": true`, only while the session is not started, on the
+sessions.json repair's volatile list), and spent when the session's claude starts
+(`SessionRegistry::SetStarted(true)`, and the `/clear` / in-session `/resume` bind that carries
+`started`): from then on the record's own state says what the next start finds. Only the app start
+sets it. A Deactivate mid-turn sets `midTurnAtRestore` but never the mark, so a tab the user parked
+stays parked at the next app start. Tests: `TestRestoreWake`'s "across restarts" checks (the 12-04
+sequence through the document round trip; a start spends it; a park, a session at rest and Done
+carry none).
+
+**What a woken busy tab does next** is the session's. Claude Code continues a turn cut mid-step
+(`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`); an ended turn whose background work the restart stopped
+gets "Resume" from the background-work wake (HOOKS.md *Background work a restart stopped — the
+wake*); a cut-off Error waits for the user. A session killed while a QUESTION waited (an
+`AskUserHtmlQuestion` call, 11-28's `e1aada0a`) reads as a cut-off Error at every start: it is
+woken each time, and its resumed claude cannot ask again, so it waits there. A restore-FRESH (the transcript was gone) removes the old id, so it is
 not a candidate: a new conversation has no turn to continue. At wake time a candidate is also
 skipped when its tab started meanwhile (the focused one, or one the user opened), was closed, or
 moved to another window.
