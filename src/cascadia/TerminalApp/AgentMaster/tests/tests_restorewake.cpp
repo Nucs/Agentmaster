@@ -25,6 +25,7 @@
 #include "m5_tests.h"
 
 #include "../HeldTabRefs.h" // TestHeldTabRefs: PERSISTENCE.md §16 — the saved tabs a restore could not bring back
+#include "../LaunchPresets.h" // CompiledClaudeLaunch: the plain launch a re-homed busy tab's start compiles (TestRestoreWakeResumeAgeBound)
 // (Engine.h stays out of this unit: its `Agentmaster::Msg` namespace collides with the harness's `Msg` hook-message builder
 // used above. The engine's held-session set is tested beside the other engine seams: tests_persistence.cpp,
 // TestEngineHeldSessions.)
@@ -520,6 +521,62 @@ namespace
         CHECK(AppStartLoad(MakeSession(L"bw-na", SessionState::NeedsApproval)).busyAtAppRestart, "across restarts: a NeedsApproval at the stop is marked");
         CHECK(!AppStartLoad(MakeSession(L"bw-done", SessionState::Done)).busyAtAppRestart, "across restarts: a Done at the stop is not");
     }
+
+    // PERSISTENCE.md §14 "Claude Code's age bound": a reopened window's tab busy when Agentmaster went down lifts Claude Code's
+    // interrupted-turn age bound for its start (the owner's 5 days are counted from the LAST MESSAGE: d8fab464 asked its
+    // questions 5.5 days before the restart that cut it, and no start since continued it) - and nothing else does.
+    void TestRestoreWakeResumeAgeBound()
+    {
+        // The record a reopened window re-homes, busy at the stop (the app start's load marked it).
+        const SessionInfo busy = AppStartLoad(MakeSession(L"age-busy", SessionState::Error));
+        CHECK(busy.busyAtAppRestart, "age bound: (the app start's load marked the busy record)");
+        CHECK(RestoreWakeLiftsResumeAgeBound(true, true, busy), "age bound: a re-homed busy tab resuming its own conversation lifts it");
+        CHECK(!RestoreWakeLiftsResumeAgeBound(false, true, busy), "age bound: a resume the user asks for from the history (Sessions page, AI search, Telegram) keeps the owner's bound");
+        CHECK(!RestoreWakeLiftsResumeAgeBound(true, false, busy), "age bound: a fork, a re-fork or an attach (not its own conversation resumed) keeps it");
+        {
+            auto ext = busy;
+            ext.external = true;
+            CHECK(!RestoreWakeLiftsResumeAgeBound(true, true, ext), "age bound: an external (adopted) session is not ours to continue");
+        }
+        // At rest at the stop: no mark, no lift.
+        CHECK(!RestoreWakeLiftsResumeAgeBound(true, true, AppStartLoad(MakeSession(L"age-rest", SessionState::WaitingForInput))),
+              "age bound: a tab at rest when Agentmaster went down keeps the bound");
+        // Once its claude started, the mark is spent: a later re-home (Reopen Windows of that window) keeps the bound.
+        {
+            SessionRegistry reg;
+            const auto rehomed = RehomeDormant(reg, busy);
+            CHECK(RestoreWakeLiftsResumeAgeBound(true, true, rehomed), "age bound: (the re-homed dormant record still carries the mark)");
+            reg.SetStarted(L"age-busy", true);
+            CHECK(!RestoreWakeLiftsResumeAgeBound(true, true, *reg.GetWithoutQueue(L"age-busy")), "age bound: a session whose claude started since keeps the bound");
+        }
+        // A tab parked mid-turn (Deactivate) never carries the mark: its turn does not continue by itself at the next start.
+        {
+            SessionInfo parked = MakeSession(L"age-park", SessionState::Running);
+            parked.midTurnAtRestore = RestoredMidTurnFlag(parked.state, parked.midTurnAtRestore);
+            parked.state = RestoredSessionState(parked.state);
+            CHECK(parked.midTurnAtRestore && !RestoreWakeLiftsResumeAgeBound(true, true, AppStartLoad(SessionFromJson(ToJson(parked)))),
+                  "age bound: a tab parked mid-turn keeps the bound at the next start");
+        }
+
+        // The value: no practical bound for both of the variable's uses, well past the owner's 5 days and Claude Code's 30-day flag ceiling.
+        const long long lifted = std::stoll(std::wstring{ kRestoreWakeResumeMaxAgeMs });
+        CHECK(lifted == 315'360'000'000LL, "age bound: the lifted value is ten years in ms");
+        CHECK(lifted > 432'000'000LL && lifted > 2'592'000'000LL, "age bound: it is past the owner's 5 days and Claude Code's 30-day flag ceiling");
+        CHECK(kResumeInterruptedTurnMaxAgeEnv == std::wstring_view{ L"CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS" }, "age bound: Claude Code's variable, spelled exactly");
+
+        // What the launch carries: a PLAIN compiled launch adds no argument (so only the settings file changes), and the
+        // settings document holds the hooks object plus the env block with the variable.
+        CompiledClaudeLaunch plain;
+        CHECK(RenderLaunchExtraArgs(plain).empty(), "age bound: a plain compiled launch renders no extra arguments");
+        plain.settingsEnv.emplace_back(std::wstring{ kResumeInterruptedTurnMaxAgeEnv }, std::wstring{ kRestoreWakeResumeMaxAgeMs });
+        const std::wstring doc = BuildLaunchSettingsJson(L"{\n  \"hooks\": {}\n}\n", plain.settingsEnv);
+        CHECK(doc.find(L"\"hooks\": {}") != std::wstring::npos && doc.find(L"\"env\": {") != std::wstring::npos &&
+                  doc.find(L"\"CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS\": \"315360000000\"") != std::wstring::npos,
+              "age bound: the launch settings file carries the hooks and the lifted bound in its env");
+        const auto parsed = json::Parse(doc);
+        CHECK(parsed.has_value() && parsed->Find(L"env") != nullptr && parsed->Find(L"env")->StrAt(L"CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS") == L"315360000000",
+              "age bound: and it is valid JSON Claude Code reads the value from");
+    }
 }
 
 void TestRestoreWake()
@@ -530,6 +587,7 @@ void TestRestoreWake()
     TestRestoreWakeBarrier();
     TestRestoreWakePacer();
     TestRestoreWakeAcrossRestarts(); // PERSISTENCE.md §14 "A busy session no run started"
+    TestRestoreWakeResumeAgeBound(); // PERSISTENCE.md §14 "Claude Code's age bound"
 }
 
 // ===== HELD TAB REFS (PERSISTENCE.md §16) ===============================================================================

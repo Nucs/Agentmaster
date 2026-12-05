@@ -1861,6 +1861,14 @@ namespace winrt::TerminalApp::implementation
         // open" path. _InitializeTab skips the SelectedItem switch; _ResumeSessionFromDisk /
         // _ForkSessionFromDisk skip _HideSessionsPage. Set around ONE open, reset right after.
         bool _openClaudeTabInBackground{ false };
+        // Agentmaster (PERSISTENCE.md §14 "Claude Code's age bound"): true while _RestoreOneManagedTab runs ONE synchronous
+        // _LaunchClaudeSession for a tab a window restore re-homes (a reopened window at the app's start, or Reopen Windows).
+        // It is how _LaunchClaudeSession tells that re-home from every resume the user asks for (the Sessions page, the AI
+        // search, Telegram's reactivate), which all pass a restored record too: only the re-home of a session busy when
+        // Agentmaster went down lifts Claude Code's interrupted-turn age bound (RestoreWakeLiftsResumeAgeBound), so the owner's
+        // own bound keeps holding for an old session resumed from history. Saved and restored around the launch by a scope
+        // guard (a throwing launch never leaves it set), like _openClaudeTabInBackground. UI thread only.
+        bool _relaunchingRestoredWindowTab{ false };
         // Agentmaster (MGR-K1, 2026-10-23): true while _LaunchFromManagerPage runs ONE synchronous launch the user started
         // on the Agent Manager page. While it is set, _NoteLaunchedSessionTab records the id of the tab the launch opened in
         // _managerPageLaunchOpened — the seams behind an Adopt or a Codex launch return no id, and the page must know which

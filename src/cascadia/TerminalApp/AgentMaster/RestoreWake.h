@@ -141,8 +141,10 @@ namespace Agentmaster
     /// classified a cut-off yet).</para>
     /// <para>NeedsApproval — kept as is by the restore (a question or a permission prompt that died with its process): wake,
     /// so the conversation is up again and can be answered or continued; what the resumed claude does with the open
-    /// question is Claude Code's (under CLAUDE_CODE_RESUME_INTERRUPTED_TURN it continues the turn — not verified for an
-    /// unanswered question). The scanner usually re-reads such a dormant tab as a cut-off Error before the wake.</para>
+    /// question is Claude Code's: under CLAUDE_CODE_RESUME_INTERRUPTED_TURN it continues the turn and asks again (seen
+    /// 2026-12-05: 2b784fcb, cut 9.5 hours after it asked, re-asked a minute after its wake) — while the question is younger
+    /// than Claude Code's age bound, which a re-homed busy tab's start lifts (RestoreWakeLiftsResumeAgeBound). The scanner
+    /// usually re-reads such a dormant tab as a cut-off Error before the wake.</para>
     /// <para>Error — the scanner's cut-off / API-error verdict since the restore: wake; a resumed claude continues the turn
     /// (CLAUDE_CODE_RESUME_INTERRUPTED_TURN, and the API-error rewind of HOOKS.md applied before the tab could start).</para>
     /// <para>WaitingForInput — the scanner's recon-stop proved the turn ended: no wake — EXCEPT for a PINNED session,
@@ -173,6 +175,67 @@ namespace Agentmaster
         default:
             return false;
         }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------
+    // THAT a woken tab continues: Claude Code's own age bound (PERSISTENCE.md §14 "Claude Code's age bound").
+    // ------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The variable Claude Code (2.1.322) reads for the age bound on re-running an interrupted turn at a resume, from the
+    /// environment its settings files set: an interrupted turn is continued only while its conversation's LAST MESSAGE is
+    /// younger than this many milliseconds (and the same value bounds an API-error row its classifier steps over).
+    /// </summary>
+    /// <remarks>
+    /// ⚠ The age runs from the last message, NOT from when the claude died. A turn that WAITED before Agentmaster went down — a
+    /// question open for days, a long tool call, a long wait — reads "stale" although it was alive until the stop: on this PC
+    /// (the owner's ~/.claude/settings.json sets 432000000, 5 days) d8fab464 asked its questions on 11-28, was cut by the
+    /// 12-03 restart 5 days 12 hours later, and every start since resumed it without re-running the turn (an idle claude in a
+    /// cut-off Error tab). Measured on a copy with claude.exe 2.1.322: the 5-day value re-ran nothing; the same value plus a
+    /// --settings value of this variable re-ran the turn ("Continue from where you left off.").
+    /// </remarks>
+    inline constexpr std::wstring_view kResumeInterruptedTurnMaxAgeEnv = L"CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS";
+
+    /// <summary>
+    /// The bound a restored busy tab's start passes through its launch settings file: 315,360,000,000 ms, ten years — no
+    /// practical bound, for both of the variable's uses.
+    /// </summary>
+    /// <remarks>
+    /// Not "0": Claude Code reads 0 as "no bound" for the interrupted turn but then falls back to ITS default (6 hours) for a
+    /// stepped-over API-error row, which would be tighter than the owner's own 5 days there. A large value keeps both open.
+    /// </remarks>
+    inline constexpr std::wstring_view kRestoreWakeResumeMaxAgeMs = L"315360000000";
+
+    /// <summary>
+    /// Does this Claude launch lift Claude Code's interrupted-turn age bound (kResumeInterruptedTurnMaxAgeEnv =
+    /// kRestoreWakeResumeMaxAgeMs through its launch settings file)? Only the RE-HOME of a reopened window's tab whose session
+    /// was busy when Agentmaster last went down and has not run since: that session was alive until the stop, so Claude Code's
+    /// "last message" age says nothing about how long ago it was cut, and the restore wake (or the user's visit) must see its
+    /// turn continue, as the owner asked ("That should also launch when possible").
+    /// </summary>
+    /// <param name="windowRestoreRehome">The launch is a window restore's re-home of a saved tab (TerminalPage::
+    /// _RestoreOneManagedTab — a reopened window at the app's start, or Reopen Windows), not a resume the user asked for from
+    /// the Sessions page, the AI search or Telegram.</param>
+    /// <param name="resumesOwnConversation">The launch resumes the session's OWN conversation: a resume (a transcript exists),
+    /// not a fork or a re-fork (the turn would be the source's), and not an attach to a live background job (nothing is
+    /// resumed).</param>
+    /// <param name="record">The restored record the launch starts from.</param>
+    /// <returns>True when the bound is lifted for this start.</returns>
+    /// <remarks>
+    /// <para>The owner's bound stays for everything else, by design: it exists so a session closed in the middle of a turn
+    /// does not continue that turn when it is opened again weeks later (the 2026-10-09 settings commit), which is exactly a
+    /// Sessions-page resume of an old archived session — never lifted here, whatever its record says.</para>
+    /// <para>busyAtAppRestart is the right fact: set only by the app start's load for a session busy at the stop, spent when its
+    /// claude starts. A tab the user parked mid-turn (Deactivate) never carries it, so a parked turn never continues by
+    /// itself here; an external (adopted) session is not ours to continue.</para>
+    /// <para>The lift covers the whole life of that claude: an in-session /resume of another old conversation in the same tab
+    /// is not bounded either. The settings file is the content-addressed launch file presets use (ClaudeSpawn.h,
+    /// MaterializeLaunchSettingsFile); the session's launchArgs snapshot never carries it, so a later restart or fork does
+    /// not inherit it.</para>
+    /// </remarks>
+    inline bool RestoreWakeLiftsResumeAgeBound(bool windowRestoreRehome, bool resumesOwnConversation, const SessionInfo& record) noexcept
+    {
+        return windowRestoreRehome && resumesOwnConversation && record.busyAtAppRestart && !record.external;
     }
 
     // ------------------------------------------------------------------------------------------------------------------

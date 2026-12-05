@@ -911,7 +911,10 @@ prompt, a fork, a user interrupt, a dismissed card).
   NOT BUILT, also Agentmaster's shipped Global env default for every managed claude, ENV_VARS.md §8 v3) it sends
   it at once.
 - The last message must be younger than `CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS` (5 days on this
-  machine). A skipped API-error row has its own bound (that variable, then a server flag, then 6 h).
+  machine). A skipped API-error row has its own bound (that variable, then a server flag, then 6 h). The age runs
+  from the LAST MESSAGE, not from the claude's death, so a turn that waited days on a question before a restart
+  never continues: a reopened window's tab that was busy when Agentmaster went down starts with the bound lifted
+  (PERSISTENCE.md §14 *Claude Code's age bound*).
 - A marker with `rewound: true` makes the next resume treat its leaf as the user's own rewind and NOT
   continue (`rewindAnchorUuid`).
 

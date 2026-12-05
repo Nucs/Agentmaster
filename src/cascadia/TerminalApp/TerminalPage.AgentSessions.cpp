@@ -1117,6 +1117,41 @@ namespace winrt::TerminalApp::implementation
         {
             _RewindApiErrorBeforeRestore(*restored, appSettings);
         }
+        // Agentmaster (PERSISTENCE.md §14 "Claude Code's age bound"): a reopened window's tab whose session was busy when
+        // Agentmaster went down must see its interrupted turn CONTINUE, but Claude Code re-runs one only while the conversation's
+        // last message is younger than CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS — the owner's settings say 5 days, counted
+        // from the last message, so a turn that waited days on a question before the stop (d8fab464, 2026-12-05) was resumed
+        // at every start and never continued. This one start lifts the bound through the content-addressed launch settings
+        // file (the hooks plus this env, as a preset's — a --settings value beats the owner's settings files): the compiled
+        // launch is created for a plain session (no preset, no model pick: it then adds nothing but the file). Never for a
+        // resume the user asks for from the history (_relaunchingRestoredWindowTab), a fork / re-fork, or an attach: the
+        // owner's bound exists so an OLD session does not continue a turn by itself when it is opened again.
+        if (restored && ::Agentmaster::RestoreWakeLiftsResumeAgeBound(_relaunchingRestoredWindowTab, wantResume && effectiveForkFrom.empty() && liveJobForResume.empty(), *restored))
+        {
+            if (!compiledLaunch)
+            {
+                compiledLaunch.emplace();
+            }
+            // Replace a value a preset set, else add it: the bound has ONE value per launch.
+            bool replaced = false;
+            for (auto& kv : compiledLaunch->settingsEnv)
+            {
+                if (kv.first == ::Agentmaster::kResumeInterruptedTurnMaxAgeEnv)
+                {
+                    kv.second = std::wstring{ ::Agentmaster::kRestoreWakeResumeMaxAgeMs };
+                    replaced = true;
+                }
+            }
+            if (!replaced)
+            {
+                compiledLaunch->settingsEnv.emplace_back(std::wstring{ ::Agentmaster::kResumeInterruptedTurnMaxAgeEnv }, std::wstring{ ::Agentmaster::kRestoreWakeResumeMaxAgeMs });
+            }
+            compiledLaunch->sessionSettings = true;
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[restore-wake] " + ::Agentmaster::ShortId(restored->id) +
+                                                            L" was busy when Agentmaster went down: its start lifts Claude Code's interrupted-turn age bound (" +
+                                                            std::wstring{ ::Agentmaster::kResumeInterruptedTurnMaxAgeEnv } + L"=" + std::wstring{ ::Agentmaster::kRestoreWakeResumeMaxAgeMs } +
+                                                            L" in its launch settings file), so a turn that waited before the stop still continues\n");
+        }
         const auto spec = ::Agentmaster::BuildClaudeSpawn(dir, ttl, _hooksBridge->PipeName(), resumeId, appSettings, effectiveForkFrom, ::Agentmaster::SharedEngine().claudeExePath, forkIntoId, {}, launchPrompt, compiledLaunch ? &*compiledLaunch : nullptr);
         // OBSERVER.md §21: the spec ATTACHES (`claude attach <job>`) when a live Claude Code background job runs the resumed
         // conversation (the builder asked the background-job lookup): this tab SHOWS a running conversation, it reloads nothing.

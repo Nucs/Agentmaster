@@ -719,11 +719,46 @@ sequence through the document round trip; a start spends it; a park, a session a
 carry none).
 
 **What a woken busy tab does next** is the session's. Claude Code continues a turn cut mid-step
-(`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`); an ended turn whose background work the restart stopped
-gets "Resume" from the background-work wake (HOOKS.md *Background work a restart stopped — the
-wake*); a cut-off Error waits for the user. A session killed while a QUESTION waited (an
-`AskUserHtmlQuestion` call, 11-28's `e1aada0a`) reads as a cut-off Error at every start: it is
-woken each time, and its resumed claude cannot ask again, so it waits there. A restore-FRESH (the transcript was gone) removes the old id, so it is
+(`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`), a question included: on 2026-12-05 `2b784fcb`, cut by the
+05:34 swap 9.5 hours after it asked (an `AskUserHtmlQuestion`), continued a minute after its wake and
+asked again. An ended turn whose background work the restart stopped gets "Resume" from the
+background-work wake (HOOKS.md *Background work a restart stopped — the wake*).
+
+**Claude Code's age bound** (2026-12-05, NOT BUILT; the user's "I have a session that is now stuck in
+error state although it was running before restart … That should also launch when possible").
+Claude Code re-runs an interrupted turn only while the conversation's LAST MESSAGE is younger than
+`CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS` — the owner set 5 days in `~/.claude/settings.json`
+on 2026-10-09 so that "a session that was closed in the middle of a turn" does not continue it when
+it is opened again weeks later. The age runs from the last message, not from the stop, so a turn
+that WAITED before Agentmaster went down reads stale although it was alive until then: `d8fab464`
+asked its four design questions on 11-28 07:31; the owner opened the tab several times without
+answering; the 12-03 19:12 restart cut it 5 days 12 hours later; and every start since (12-03,
+12-05 05:36) woke it, and its claude loaded the conversation and did nothing — a cut-off Error with
+an idle claude. `e1aada0a` (11-28, the same shape) too. Measured on a copy of d8fab464's transcript
+with claude.exe 2.1.322, an isolated config holding the owner's 5 days and the bench's fake API:
+nothing was re-run; with a `--settings` value of the variable (inline, and as a file as Agentmaster
+passes it) the turn was re-run (`Continue from where you left off.`, then the reply); with no bound,
+re-run too.
+
+So the RE-HOME of a reopened window's tab whose session was busy when Agentmaster went down
+(`busyAtAppRestart`, unspent) lifts the bound for that start (`RestoreWakeLiftsResumeAgeBound`,
+`AgentMaster/RestoreWake.h`): `_LaunchClaudeSession` adds
+`CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS=315360000000` (ten years; not `0`, which Claude Code
+would read as its own 6-hour default for a stepped-over API-error row) to the launch's settings env,
+so the claude starts on the content-addressed launch settings file a preset uses (the same hooks plus
+that env — a `--settings` value beats the owner's files); a plain session gets a compiled launch that
+adds nothing else. `_RestoreOneManagedTab` marks its launch (`_relaunchingRestoredWindowTab`, a scope
+guard like `_openClaudeTabInBackground`). It covers the restore wake's start and the user's later
+visit of that dormant tab (one connection). One `[restore-wake] <id8> was busy when Agentmaster went
+down: its start lifts Claude Code's interrupted-turn age bound …` line per such launch.
+
+Never lifted: a resume the user asks for from the history (the Sessions page, the AI search,
+Telegram's reactivate — the case the owner's bound is for), a fork or re-fork, an attach, a session
+whose claude ran since the stop (the mark is spent), a tab parked mid-turn (Deactivate sets no mark),
+an external session, and Restart session (its own interrupted / uninterrupted question). The lift
+lasts that claude's life, so an in-session `/resume` of another old conversation in that tab is not
+bounded either; the session's launchArgs snapshot never carries it, so a later restart or fork does
+not inherit it. Tests: `TestRestoreWake`'s "age bound" checks. A restore-FRESH (the transcript was gone) removes the old id, so it is
 not a candidate: a new conversation has no turn to continue. At wake time a candidate is also
 skipped when its tab started meanwhile (the focused one, or one the user opened), was closed, or
 moved to another window.

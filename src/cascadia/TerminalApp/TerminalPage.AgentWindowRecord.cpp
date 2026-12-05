@@ -1115,6 +1115,12 @@ namespace winrt::TerminalApp::implementation
         const bool previousBackground = _openClaudeTabInBackground;
         _openClaudeTabInBackground = background;
         auto resetBackground = wil::scope_exit([this, previousBackground]() noexcept { _openClaudeTabInBackground = previousBackground; });
+        // Agentmaster (PERSISTENCE.md §14 "Claude Code's age bound"): this launch is a window restore's RE-HOME, which is what
+        // lets _LaunchClaudeSession lift Claude Code's interrupted-turn age bound for a session busy when Agentmaster went down
+        // (RestoreWakeLiftsResumeAgeBound) — and only here, never for a resume the user asks for from the history.
+        const bool previousRestoreRehome = _relaunchingRestoredWindowTab;
+        _relaunchingRestoredWindowTab = true;
+        auto resetRestoreRehome = wil::scope_exit([this, previousRestoreRehome]() noexcept { _relaunchingRestoredWindowTab = previousRestoreRehome; });
         const auto homed = isCodex
             ? _LaunchCodexSession(winrt::hstring{ info->workingDir }, winrt::hstring{ info->title }, *info, {}, insertPosition)
             : _LaunchClaudeSession(winrt::hstring{ info->workingDir }, winrt::hstring{ info->title }, *info, {}, insertPosition);
