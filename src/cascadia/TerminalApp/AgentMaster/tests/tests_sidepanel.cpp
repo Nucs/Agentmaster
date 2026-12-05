@@ -2014,9 +2014,11 @@ void TestSidePanelFilters()
         {
             all |= SidePanelFacetBit(static_cast<SidePanelFacet>(i));
         }
-        CHECK(all == kSidePanelAllFacets && kSidePanelFacetCount == 11, "filters facets: the eleven facet bits are distinct and make the all-pass mask");
+        CHECK(all == kSidePanelAllFacets && kSidePanelFacetCount == 21, "filters facets: the twenty-one facet bits (eleven + ten NOT twins) are distinct and make the all-pass mask");
         CHECK(static_cast<int>(SidePanelFacet::Text) == 8 && static_cast<int>(SidePanelFacet::Branch) == 9 && static_cast<int>(SidePanelFacet::ForkFamily) == 10,
               "filters facets: Branch and ForkFamily were added at the enum's end - no earlier facet's value moved");
+        CHECK(static_cast<int>(SidePanelFacet::NotFolder) == 11 && static_cast<int>(SidePanelFacet::NotForkFamily) == 20,
+              "filters facets: the NOT twins were added after ForkFamily - no earlier facet's value moved");
         const uint32_t allButState = kSidePanelAllFacets & ~SidePanelFacetBit(SidePanelFacet::State);
         CHECK(SidePanelPassesAllBut(allButState, SidePanelFacet::State), "filters facets: failing only By State passes 'every facet but State'");
         CHECK(!SidePanelPassesAllBut(allButState, SidePanelFacet::Tag), "filters facets: failing By State does not pass 'every facet but Tag'");
@@ -3172,6 +3174,533 @@ void TestSidePanelFilters()
             }
         }
         CHECK(agree, "folder menu: a line's coverage equals the matcher's By Folder verdict for that folder alone (with and without subfolders)");
+    }
+
+    // ===== NOT - LEAVE OUT (SIDE_PANEL.md section 2l "NOT: leave out") =====
+    // The user's request of 2026-12-05 ("how should we filter with a NOT, so we can NOT active somehow") and their picks from
+    // live mockups: a ⊘ beside each row, the Active NOT reading "not active in 1 h", a NOT chip = "not" + a red edge, and the
+    // card / tab Filter menu's LEAVE OUT group + the stats circles' right-click.
+
+    // The twins.
+    {
+        bool pairs = true;
+        for (uint32_t i = 0; i < kSidePanelFacetCount; ++i)
+        {
+            const auto facet = static_cast<SidePanelFacet>(i);
+            if (facet == SidePanelFacet::Text)
+            {
+                pairs = pairs && SidePanelFacetTwin(facet) == SidePanelFacet::Text && !SidePanelIsNotFacet(facet);
+                continue;
+            }
+            const auto twin = SidePanelFacetTwin(facet);
+            pairs = pairs && twin != facet && SidePanelFacetTwin(twin) == facet && SidePanelIsNotFacet(facet) != SidePanelIsNotFacet(twin) &&
+                    SidePanelFacetPairBits(facet) == (SidePanelFacetBit(facet) | SidePanelFacetBit(twin));
+        }
+        CHECK(pairs, "filters NOT: every facet but Text has a twin of the other kind, the twin's twin is itself, and a pair's bits are its two");
+        CHECK(SidePanelFacetTwin(SidePanelFacet::Active) == SidePanelFacet::NotActive && SidePanelIsNotFacet(SidePanelFacet::NotActive) && !SidePanelIsNotFacet(SidePanelFacet::Active),
+              "filters NOT: Active within's twin is the NOT-active facet");
+        const uint32_t failsPair = kSidePanelAllFacets & ~SidePanelFacetPairBits(SidePanelFacet::State);
+        CHECK(SidePanelPassesAllButMask(failsPair, SidePanelFacetPairBits(SidePanelFacet::State)) && !SidePanelPassesAllBut(failsPair, SidePanelFacet::State),
+              "filters NOT: failing a facet and its twin passes 'all but the pair', never 'all but the one'");
+    }
+
+    // THE RULE, for every kind: a ⊘ pick hides EXACTLY the sessions the same ✓ pick alone keeps, and only its own NOT bit
+    // fails - over a grid of facts with every edge (a closed session, an unknown activity, an unknown branch, the inferred
+    // folder, no tags at all, tags in another case).
+    {
+        struct NotKind
+        {
+            const char* name;
+            SidePanelFilters pick;
+            SidePanelFilters leaveOut;
+            SidePanelFacet notFacet;
+        };
+        std::vector<NotKind> kinds;
+        const auto add = [&](const char* name, SidePanelFacet notFacet, const auto& set) {
+            NotKind k{ name, {}, {}, notFacet };
+            set(k.pick, false);
+            set(k.leaveOut, true);
+            kinds.push_back(std::move(k));
+        };
+        add("folder", SidePanelFacet::NotFolder, [](SidePanelFilters& f, bool n) { n ? (void)SidePanelAddNotFolderFilter(f, L"K:\\src", true) : (void)SidePanelAddFolderFilter(f, L"K:\\src", true); });
+        add("folder exactly", SidePanelFacet::NotFolder, [](SidePanelFilters& f, bool n) { n ? (void)SidePanelAddNotFolderFilter(f, L"K:\\src", false) : (void)SidePanelAddFolderFilter(f, L"K:\\src", false); });
+        add("state", SidePanelFacet::NotState, [](SidePanelFilters& f, bool n) { (n ? f.notStates : f.states) = SidePanelStateBit(SessionState::Running) | SidePanelStateBit(SessionState::Done); });
+        add("tag", SidePanelFacet::NotTag, [](SidePanelFilters& f, bool n) { (n ? f.notTags : f.tags).push_back(L"wip"); });
+        add("untagged", SidePanelFacet::NotTag, [](SidePanelFilters& f, bool n) { (n ? f.notUntagged : f.untagged) = true; });
+        add("draft", SidePanelFacet::NotDraft, [](SidePanelFilters& f, bool n) { (n ? f.notDraft : f.draft) = true; });
+        add("unread", SidePanelFacet::NotUnread, [](SidePanelFilters& f, bool n) { (n ? f.notUnread : f.unread) = true; });
+        add("pinned", SidePanelFacet::NotPinned, [](SidePanelFilters& f, bool n) { (n ? f.notPinned : f.pinned) = true; });
+        add("favorite", SidePanelFacet::NotFavorite, [](SidePanelFilters& f, bool n) { (n ? f.notFavorite : f.favorite) = true; });
+        add("active", SidePanelFacet::NotActive, [](SidePanelFilters& f, bool n) { (n ? f.notActiveWithinMinutes : f.activeWithinMinutes) = 60; });
+        add("branch", SidePanelFacet::NotBranch, [](SidePanelFilters& f, bool n) { (n ? f.notBranches : f.branches).push_back(L"main"); });
+        add("fork family", SidePanelFacet::NotForkFamily, [](SidePanelFilters& f, bool n) { (n ? f.notForkFamiliesOf : f.forkFamiliesOf).push_back(L"anchor-id"); });
+        const std::vector<std::wstring> noTags;
+        const std::vector<std::wstring> wip{ L"WIP" }; // another case: a tag is matched folded
+        const std::vector<std::wstring> bugWip{ L"bug", L"wip" };
+        const std::vector<const std::vector<std::wstring>*> tagSets{ nullptr, &noTags, &wip, &bugWip };
+        size_t judged = 0;
+        const char* firstMiss = nullptr;
+        for (const auto& k : kinds)
+        {
+            const SidePanelFilterMatcher keep{ k.pick, kNow };
+            const SidePanelFilterMatcher hide{ k.leaveOut, kNow };
+            for (const auto& choice : kSidePanelStateChoices)
+            {
+                for (const bool closed : { false, true })
+                {
+                    for (const auto* tags : tagSets)
+                    {
+                        for (const bool flags : { false, true })
+                        {
+                            for (const int64_t agoMinutes : { int64_t{ -1 }, int64_t{ 5 }, int64_t{ 120 } })
+                            {
+                                for (const wchar_t* branch : { L"", L"main", L"dev" })
+                                {
+                                    for (const int where : { 0, 1, 2 }) // working under K:\src · working elsewhere, inferred K:\SRC · elsewhere
+                                    {
+                                        for (const bool member : { false, true })
+                                        {
+                                            auto f = FilterFacts(where == 0 ? L"K:\\src\\a" : L"D:\\work", where == 1 ? L"k:\\SRC" : L"", choice.state, tags);
+                                            f.closed = closed;
+                                            f.draft = f.unread = f.pinned = f.favorite = flags;
+                                            f.lastActivityMs = agoMinutes < 0 ? 0 : kNow - agoMinutes * 60'000;
+                                            f.branch = branch;
+                                            f.inForkFamily = member; // the caller's verdicts: the same family in both lists
+                                            f.inNotForkFamily = member;
+                                            const bool kept = keep.Matches(f, true);
+                                            const uint32_t passed = hide.Passed(f, true);
+                                            const bool listed = passed == kSidePanelAllFacets;
+                                            const bool onlyItsBit = listed || passed == (kSidePanelAllFacets & ~SidePanelFacetBit(k.notFacet));
+                                            if ((kept == listed || !onlyItsBit) && !firstMiss)
+                                            {
+                                                firstMiss = k.name;
+                                            }
+                                            ++judged;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (firstMiss)
+        {
+            std::wprintf(L"    the first kind that missed: %S\n", firstMiss);
+        }
+        CHECK(!firstMiss && judged == kinds.size() * 6 * 2 * 4 * 2 * 3 * 3 * 3 * 2,
+              "filters NOT: for every kind (folder, exactly, state, tag, untagged, the four flags, active, branch, fork family) a NOT pick hides exactly what its pick alone keeps - and only its own NOT bit fails");
+    }
+
+    // THE RANGE (the user's "NOT active"): ✓ Active within 24 h + ⊘ 1 h lists the sessions active today but quiet this hour.
+    {
+        SidePanelFilters f;
+        CHECK(SidePanelSetActiveWithin(f, 1440) && SidePanelSetNotActiveWithin(f, 60) && f.activeWithinMinutes == 1440 && f.notActiveWithinMinutes == 60,
+              "filters NOT active: 24 h and NOT 1 h stand together (a range)");
+        const SidePanelFilterMatcher m{ f, kNow };
+        const auto at = [&](int64_t agoMinutes) {
+            auto facts = FilterFacts(L"K:\\a", L"");
+            facts.lastActivityMs = agoMinutes < 0 ? 0 : kNow - agoMinutes * 60'000;
+            return m.Matches(facts, true);
+        };
+        CHECK(!at(5) && at(61) && at(23 * 60) && !at(25 * 60) && !at(-1),
+              "filters NOT active: the range keeps 1 h < quiet <= 24 h - not the last hour, not older than a day, not an unknown activity");
+        const SidePanelFilterMatcher only{ [] { SidePanelFilters n; n.notActiveWithinMinutes = 60; return n; }(), kNow };
+        auto quiet = FilterFacts(L"K:\\a", L"");
+        quiet.lastActivityMs = kNow - 3 * 24 * 60 * 60'000LL;
+        auto busy = FilterFacts(L"K:\\a", L"");
+        busy.lastActivityMs = kNow - 2 * 60'000;
+        auto unknown = FilterFacts(L"K:\\a", L"");
+        CHECK(only.Matches(quiet, true) && !only.Matches(busy, true) && only.Matches(unknown, true),
+              "filters NOT active: NOT active in 1 h alone keeps the quiet sessions (and an unknown activity, which no window holds)");
+    }
+
+    // The edits: a value is ✓ or ⊘, never both - the newest pick wins.
+    {
+        const uint32_t idle = SidePanelStateBit(SessionState::Idle);
+        SidePanelFilters f;
+        CHECK(SidePanelToggleState(f, idle) && SidePanelToggleNotState(f, idle) && f.notStates == idle && f.states == 0,
+              "filters NOT edits: leaving a picked state out takes its pick out");
+        CHECK(SidePanelToggleState(f, idle) && f.states == idle && f.notStates == 0, "filters NOT edits: picking a left-out state takes its NOT out");
+        CHECK(SidePanelToggleState(f, idle) && f.states == 0 && f.notStates == 0, "filters NOT edits: dropping a pick does not bring back a NOT");
+        CHECK(SidePanelToggleNotState(f, idle) && SidePanelToggleNotState(f, idle) && f.notStates == 0 && !SidePanelToggleNotState(f, 1u << 20),
+              "filters NOT edits: a NOT state toggles off again; a bit no state owns changes nothing");
+        CHECK(SidePanelToggleTag(f, L"Release") && SidePanelToggleNotTag(f, L"RELEASE") && f.tags.empty() && f.notTags.size() == 1 && f.notTags[0] == L"RELEASE",
+              "filters NOT edits: leaving a tag out (any case) takes its pick out, in the spelling given");
+        CHECK(SidePanelToggleTag(f, L"release") && f.notTags.empty() && f.tags.size() == 1, "filters NOT edits: picking it again takes the NOT out");
+        CHECK(SidePanelToggleNotTag(f, L"bug") && SidePanelToggleNotTag(f, L"Bug") && f.notTags.empty() && !SidePanelToggleNotTag(f, L"  "),
+              "filters NOT edits: a NOT tag toggles off in any case; a blank name changes nothing");
+        CHECK(SidePanelToggleUntagged(f) && SidePanelToggleNotUntagged(f) && f.notUntagged && !f.untagged && SidePanelToggleUntagged(f) && f.untagged && !f.notUntagged,
+              "filters NOT edits: Untagged and NOT untagged exclude each other");
+        CHECK(SidePanelToggleFlag(f, SidePanelFacet::Draft) && SidePanelToggleNotFlag(f, SidePanelFacet::Draft) && f.notDraft && !f.draft &&
+                  SidePanelToggleFlag(f, SidePanelFacet::NotDraft) && f.draft && !f.notDraft,
+              "filters NOT edits: a flag and its NOT exclude each other (either twin names the flag)");
+        CHECK(SidePanelToggleNotFlag(f, SidePanelFacet::Favorite) && f.notFavorite && !SidePanelToggleFlag(f, SidePanelFacet::State) && !SidePanelToggleNotFlag(f, SidePanelFacet::Text),
+              "filters NOT edits: the four flags only");
+        SidePanelFilters w;
+        CHECK(SidePanelSetActiveWithin(w, 60) && SidePanelSetNotActiveWithin(w, 1440) && w.activeWithinMinutes == 0 && w.notActiveWithinMinutes == 1440,
+              "filters NOT edits: NOT 24 h after a 1 h window (nothing could be listed) takes the window out");
+        CHECK(SidePanelSetActiveWithin(w, 60) && w.notActiveWithinMinutes == 0 && w.activeWithinMinutes == 60,
+              "filters NOT edits: a 1 h window after NOT 24 h takes the NOT out");
+        CHECK(SidePanelSetNotActiveWithin(w, 60) && w.activeWithinMinutes == 0 && w.notActiveWithinMinutes == 60,
+              "filters NOT edits: NOT of the very window picked takes the pick out");
+        CHECK(SidePanelSetActiveWithin(w, 60) && w.notActiveWithinMinutes == 0 && !SidePanelSetActiveWithin(w, 60),
+              "filters NOT edits: picking the very window left out takes the NOT out; the same pick again changes nothing");
+        CHECK(SidePanelSetNotActiveWithin(w, 15) && w.activeWithinMinutes == 60 && SidePanelSetNotActiveWithin(w, kSidePanelActiveMaxMinutes + 1) && w.notActiveWithinMinutes == 0,
+              "filters NOT edits: a shorter NOT stands with the window; a NOT past a year reads as none");
+        SidePanelFilters d;
+        CHECK(SidePanelAddFolderFilter(d, L"K:\\src", true) && SidePanelAddNotFolderFilter(d, L" k:/SRC/ ", false) && d.folders.empty() && d.notFolders.size() == 1 &&
+                  !d.notFolders[0].includeSubfolders,
+              "filters NOT edits: leaving a picked folder out (any spelling) takes its pick out");
+        CHECK(!SidePanelAddNotFolderFilter(d, L"K:\\src", false) && SidePanelAddNotFolderFilter(d, L"K:\\src", true) && d.notFolders.size() == 1 && d.notFolders[0].includeSubfolders,
+              "filters NOT edits: the same NOT again changes nothing; another choice takes its place");
+        d.notFolders[0].off = true;
+        CHECK(SidePanelAddNotFolderFilter(d, L"K:\\src", true) && !d.notFolders[0].off, "filters NOT edits: leaving a dimmed NOT folder out again switches it on");
+        CHECK(SidePanelAddFolderFilter(d, L"K:\\SRC", true) && d.notFolders.empty() && d.folders.size() == 1, "filters NOT edits: picking a left-out folder takes its NOT out");
+        CHECK(!SidePanelAddNotFolderFilter(d, L"relative\\x", true), "filters NOT edits: a relative path is never left out");
+    }
+
+    // Picked, applied and the counts' record: the NOT facets are filters like the others.
+    {
+        SidePanelFilters f;
+        f.notStates = SidePanelStateBit(SessionState::Done);
+        CHECK(SidePanelFiltersActive(f) && SidePanelFiltersHaveNot(f) && SidePanelActiveFacets(f, false) == SidePanelFacetBit(SidePanelFacet::NotState),
+              "filters NOT applied: a NOT alone is a pick, of its own facet");
+        CHECK(SidePanelFiltersNarrow(f) && SidePanelFiltersStatusText(f) == L"1 filter on", "filters NOT applied: it narrows, and counts as a filter");
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::NotState);
+        CHECK(!SidePanelFiltersNarrow(f) && SidePanelFiltersInEffect(f).notStates == 0 && SidePanelFiltersStatusText(f) == L"1 filter paused",
+              "filters NOT applied: its chip switched off leaves it out of what applies");
+        f.offFacets = 0;
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\src", true);
+        f.notFolders[0].off = true;
+        CHECK(!SidePanelFacetInEffect(f, SidePanelFacet::NotFolder) && SidePanelFiltersInEffect(f).notFolders.empty() && SidePanelFacetInEffect(f, SidePanelFacet::NotState),
+              "filters NOT applied: a NOT folder switched off applies nothing, like a folder");
+        f.paused = true;
+        const SidePanelFilterMatcher m{ f, kNow };
+        CHECK(m.Matches(FilterFacts(L"K:\\src", L"", SessionState::Done), true) && !m.NeedsFolderKeys(), "filters NOT applied: a paused row applies no NOT");
+        SidePanelFilters needs;
+        needs.notTags = { L"wip" };
+        needs.notFavorite = true;
+        needs.notUnread = true;
+        needs.notBranches = { L"main" };
+        needs.notForkFamiliesOf = { L"x" };
+        needs.notFolders = { SidePanelFolderFilter{ L"K:\\src", true } };
+        const SidePanelFilterMatcher n{ needs, kNow };
+        CHECK(n.NeedsTags() && n.NeedsFavorite() && n.NeedsUnread() && n.NeedsBranch() && n.NeedsNotForkFamily() && !n.NeedsForkFamily() && n.NeedsFolderKeys(),
+              "filters NOT applied: a NOT asks the caller for the facts it reads");
+    }
+
+    // The counts' helpers: a tag's row and a folder's line lift their OWN NOT, never another.
+    {
+        SidePanelFilters f;
+        f.notTags = { L"wip", L"Bug" };
+        f.notFolders = { SidePanelFolderFilter{ L"K:\\src", true }, SidePanelFolderFilter{ L"K:\\src\\app", true } };
+        const SidePanelFilterMatcher m{ f, kNow };
+        const std::vector<std::wstring> wipOnly{ L"WIP" };
+        const std::vector<std::wstring> wipBug{ L"wip", L"bug" };
+        CHECK(!m.CarriesOtherNotTag(FilterFacts(L"D:\\x", L"", SessionState::Idle, &wipOnly), FoldTagName(L"wip")) &&
+                  m.CarriesOtherNotTag(FilterFacts(L"D:\\x", L"", SessionState::Idle, &wipBug), FoldTagName(L"wip")) &&
+                  !m.CarriesOtherNotTag(FilterFacts(L"D:\\x", L"", SessionState::Idle, nullptr), FoldTagName(L"wip")),
+              "filters NOT counts: a tag row counts a session whose only NOT tag is its own, never one carrying another");
+        CHECK(m.OtherNotFolderCovers(FilterFacts(L"K:\\src\\app\\x", L""), NormDirKey(L"K:\\src")) &&
+                  !m.OtherNotFolderCovers(FilterFacts(L"K:\\src\\docs", L""), NormDirKey(L"K:\\src")) &&
+                  m.OtherNotFolderCovers(FilterFacts(L"K:\\src\\docs", L""), std::wstring{}),
+              "filters NOT counts: a folder line lifts its own NOT folder but not another that still covers the session");
+    }
+
+    // Normalizing a hand-edited record: ✓ wins where both are picked; the NOT window must be shorter than the window.
+    {
+        SidePanelFilters raw;
+        raw.states = SidePanelStateBit(SessionState::Idle);
+        raw.notStates = SidePanelStateBit(SessionState::Idle) | SidePanelStateBit(SessionState::Done) | (1u << 20);
+        raw.tags = { L"wip" };
+        raw.notTags = { L"WIP", L"bug", L"BUG", L"  " };
+        raw.untagged = true;
+        raw.notUntagged = true;
+        raw.draft = true;
+        raw.notDraft = true;
+        raw.notUnread = true;
+        raw.activeWithinMinutes = 60;
+        raw.notActiveWithinMinutes = 60;
+        raw.folders = { SidePanelFolderFilter{ L"K:\\src", true } };
+        raw.notFolders = { SidePanelFolderFilter{ L"k:/SRC/", false }, SidePanelFolderFilter{ L"K:\\other", true }, SidePanelFolderFilter{ L"K:\\OTHER", false }, SidePanelFolderFilter{ L"rel", true } };
+        raw.branches = { L"main" };
+        raw.notBranches = { L"main", L"dev", L"dev", L"a\nb" };
+        raw.forkFamiliesOf = { L"ABC" };
+        raw.notForkFamiliesOf = { L"abc", L"def", L"DEF" };
+        raw.offFacets = SidePanelFacetBit(SidePanelFacet::NotPinned) | SidePanelFacetBit(SidePanelFacet::NotUnread);
+        const auto n = NormalizeSidePanelFilters(raw);
+        CHECK(n.notStates == SidePanelStateBit(SessionState::Done) && n.notTags == std::vector<std::wstring>{ L"bug" } && !n.notUntagged && !n.notDraft && n.notUnread,
+              "filters NOT normalize: a NOT of a value also picked goes (the pick wins); unknown bits, blanks and case duplicates go");
+        CHECK(n.notActiveWithinMinutes == 0 && n.activeWithinMinutes == 60, "filters NOT normalize: a NOT window not shorter than the window goes");
+        CHECK(n.notFolders.size() == 1 && n.notFolders[0].path == L"K:\\other" && n.notBranches == std::vector<std::wstring>{ L"dev" } &&
+                  n.notForkFamiliesOf == std::vector<std::wstring>{ L"def" },
+              "filters NOT normalize: folders by key (the picked one goes, a relative one goes), branches exactly and one line, families folded");
+        CHECK(n.offFacets == SidePanelFacetBit(SidePanelFacet::NotUnread), "filters NOT normalize: a switch with no NOT pick goes");
+        SidePanelFilters shorter;
+        shorter.activeWithinMinutes = 1440;
+        shorter.notActiveWithinMinutes = 60;
+        CHECK(NormalizeSidePanelFilters(shorter).notActiveWithinMinutes == 60, "filters NOT normalize: a shorter NOT window stays (a range)");
+    }
+
+    // The chips: each NOT right after its twin's place, its words the twin's ("not" drawn apart), its tip "Leaves out ...".
+    {
+        SidePanelFilters f;
+        f.states = SidePanelStateBit(SessionState::Running);
+        f.notStates = SidePanelStateBit(SessionState::Idle) | SidePanelStateBit(SessionState::Done);
+        f.notTags = { L"wip" };
+        f.notUntagged = true;
+        f.notActiveWithinMinutes = 60;
+        f.notUnread = true;
+        f.notFolders = { SidePanelFolderFilter{ L"K:\\source\\stoploss", true }, SidePanelFolderFilter{ L"K:\\catalog", false } };
+        f.notBranches = { L"main" };
+        f.notForkFamiliesOf = { L"0123456789ab", L"fedcba987654" };
+        const auto chips = SidePanelFilterChips(f, L"", false, {}, { L"stoploss tab", L"" });
+        std::vector<SidePanelChipKind> kinds;
+        std::vector<std::wstring> words;
+        for (const auto& chip : chips)
+        {
+            kinds.push_back(chip.kind);
+            words.push_back(SidePanelChipWords(chip));
+        }
+        CHECK((kinds == std::vector<SidePanelChipKind>{ SidePanelChipKind::NotFolder, SidePanelChipKind::NotFolder, SidePanelChipKind::NotBranch, SidePanelChipKind::NotForkFamily,
+                                                        SidePanelChipKind::State, SidePanelChipKind::NotState, SidePanelChipKind::NotTag, SidePanelChipKind::NotUnread,
+                                                        SidePanelChipKind::NotActive }),
+              "filters NOT chips: each NOT stands right after its pick's place (folders, branch, family, states, tags, flags, window)");
+        CHECK((words == std::vector<std::wstring>{ L"not stoploss", L"not catalog (exactly)", L"not main", L"not fork family: stoploss tab or fedcba98", L"Running",
+                                                   L"not Idle or Done", L"not wip or untagged", L"not unread", L"not active in 1 h" }),
+              "filters NOT chips: the words are 'not' + the pick's words - the user's 'not active in 1 h'");
+        CHECK(chips[0].text == L"stoploss" && SidePanelChipIsNot(chips[0].kind) && !SidePanelChipIsNot(chips[4].kind) && chips[8].text == L"active in 1 h",
+              "filters NOT chips: a chip's own text has no 'not' (the chip draws it apart, in the NOT color)");
+        bool tips = true;
+        for (const auto& chip : chips)
+        {
+            tips = tips && (SidePanelChipIsNot(chip.kind) == (chip.tip.rfind(L"Leaves out", 0) == 0));
+        }
+        CHECK(tips && chips[6].tip == L"Leaves out the sessions tagged wip, and the ones that carry no tag." && chips[1].folderIndex == 1,
+              "filters NOT chips: every NOT chip's tip says what it leaves out; a NOT folder chip knows its folder");
+        auto dim = f;
+        dim.notFolders[1].off = true;
+        dim.offFacets = SidePanelFacetBit(SidePanelFacet::NotTag);
+        const auto dimmed = SidePanelFilterChips(dim, L"");
+        CHECK(!dimmed[0].off && dimmed[1].off && dimmed[6].off && !dimmed[5].off, "filters NOT chips: a NOT folder's own switch and a NOT facet's switch dim their chip alone");
+        dim.paused = true;
+        bool allOff = true;
+        for (const auto& chip : SidePanelFilterChips(dim, L""))
+        {
+            allOff = allOff && chip.off;
+        }
+        CHECK(allOff, "filters NOT chips: a paused row dims the NOT chips too");
+        const auto oneFamily = SidePanelFilterChips([] { SidePanelFilters o; o.notForkFamiliesOf = { L"x" }; return o; }(), L"");
+        CHECK(oneFamily.size() == 1 && oneFamily[0].text == L"fork family" && oneFamily[0].tip.rfind(L"Leaves out one session", 0) == 0,
+              "filters NOT chips: one unnamed NOT family reads 'not fork family'");
+    }
+
+    // The NOT chips' click, ✕, Resume and "a pick resumes".
+    {
+        SidePanelFilters f;
+        f.states = SidePanelStateBit(SessionState::Running);
+        f.notStates = SidePanelStateBit(SessionState::Done);
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\a", true);
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\b", true);
+        const auto chips = SidePanelFilterChips(f, L"");
+        const auto chipOf = [&](SidePanelChipKind kind, size_t index = 0) {
+            for (const auto& chip : chips)
+            {
+                if (chip.kind == kind && chip.folderIndex == index)
+                {
+                    return chip;
+                }
+            }
+            return SidePanelFilterChip{};
+        };
+        const auto withoutNotState = SidePanelFiltersWithoutChip(f, chipOf(SidePanelChipKind::NotState));
+        CHECK(withoutNotState.notStates == 0 && withoutNotState.states == f.states, "filters NOT chips: a NOT chip's x drops its NOTs alone, the pick stays");
+        const auto withoutB = SidePanelFiltersWithoutChip(f, chipOf(SidePanelChipKind::NotFolder, 1));
+        CHECK(withoutB.notFolders.size() == 1 && withoutB.notFolders[0].path == L"K:\\a", "filters NOT chips: a NOT folder chip's x drops that folder");
+        bool textOff = false;
+        auto t = f;
+        CHECK(SidePanelToggleChip(t, chipOf(SidePanelChipKind::NotState), false, textOff) && (t.offFacets & SidePanelFacetBit(SidePanelFacet::NotState)) != 0 &&
+                  SidePanelToggleChip(t, chipOf(SidePanelChipKind::NotFolder, 1), false, textOff) && t.notFolders[1].off && !t.notFolders[0].off,
+              "filters NOT chips: a click switches a NOT chip off - by its facet, a NOT folder by its own switch");
+        auto p = f;
+        p.paused = true;
+        CHECK(SidePanelToggleChip(p, chipOf(SidePanelChipKind::NotFolder, 0), false, textOff) && !p.paused && !p.notFolders[0].off && p.notFolders[1].off &&
+                  (p.offFacets & SidePanelFacetBit(SidePanelFacet::NotState)) != 0 && (p.offFacets & SidePanelFacetBit(SidePanelFacet::State)) != 0,
+              "filters NOT chips: a click on a NOT chip of a paused row brings it back ALONE");
+        auto r = f;
+        r.offFacets = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::NotState);
+        r.notFolders[0].off = r.notFolders[1].off = true;
+        bool rt = false;
+        CHECK(SidePanelResumeAll(r, false, rt) && r.offFacets == 0 && !r.notFolders[0].off && !r.notFolders[1].off,
+              "filters NOT chips: Resume filter with nothing applying switches every chip on, NOT folders too");
+        auto before = f;
+        before.paused = true;
+        before.offFacets = SidePanelFacetBit(SidePanelFacet::NotTag);
+        auto added = before;
+        added.notTags = { L"wip" };
+        const auto resumed = SidePanelFiltersAfterPick(before, added);
+        CHECK(!resumed.paused && (resumed.offFacets & SidePanelFacetBit(SidePanelFacet::NotTag)) == 0, "filters NOT pick: a NOT added resumes the row and its chip is on");
+        auto removed = before;
+        removed.notStates = 0;
+        CHECK(SidePanelFiltersAfterPick(before, removed).paused, "filters NOT pick: a NOT taken out resumes nothing");
+        auto window = before;
+        window.notActiveWithinMinutes = 15;
+        CHECK(!SidePanelFiltersAfterPick(before, window).paused, "filters NOT pick: a NOT window set resumes the row");
+    }
+
+    // The window record's JSON: new keys only, an older build's view, tolerant reads.
+    {
+        SidePanelFilters f;
+        f.states = SidePanelStateBit(SessionState::Running);
+        f.notStates = SidePanelStateBit(SessionState::Idle) | SidePanelStateBit(SessionState::Done);
+        f.notTags = { L"wip", L"Bug" };
+        f.notUntagged = true;
+        f.notDraft = f.notUnread = f.notPinned = f.notFavorite = true;
+        f.notActiveWithinMinutes = 60;
+        f.notBranches = { L"main", L"dev" };
+        f.notForkFamiliesOf = { L"abc" };
+        f.notFolders = { SidePanelFolderFilter{ L"K:\\src", false, true }, SidePanelFolderFilter{ L"K:\\b", true } };
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::NotTag) | SidePanelFacetBit(SidePanelFacet::NotActive);
+        const auto o = SidePanelFiltersToJson(f);
+        const auto back = SidePanelFiltersFromJson(o);
+        CHECK(back == NormalizeSidePanelFilters(f), "filters NOT json: every NOT member and switch survives a save and a load");
+        const auto* off = o.Find(L"off");
+        const auto* notOff = o.Find(L"notOff");
+        CHECK(off && off->arr.size() == 1 && off->arr[0].str == L"state" && notOff && notOff->arr.size() == 2 && notOff->arr[0].str == L"notTag" && notOff->arr[1].str == L"notActive",
+              "filters NOT json: the pick chips' switches stay in 'off', the NOT chips' go to 'notOff' (an older build keeps a key it never reads)");
+        const auto* notStates = o.Find(L"notStates");
+        CHECK(notStates && notStates->arr.size() == 2 && notStates->arr[0].str == L"idle" && notStates->arr[1].str == L"done" &&
+                  o.Find(L"notFolders") && o.Find(L"notFolders")->arr[0].BoolAt(L"off", false) && o.NumAt(L"notActiveWithinMinutes", 0) == 60.0,
+              "filters NOT json: the states' tokens, a NOT folder's own switch, the window in minutes");
+        SidePanelFilters plain;
+        plain.states = SidePanelStateBit(SessionState::Running);
+        const auto p = SidePanelFiltersToJson(plain);
+        bool noNotKey = true;
+        for (const auto& [key, value] : p.members)
+        {
+            noNotKey = noNotKey && key.rfind(L"not", 0) != 0;
+        }
+        CHECK(noNotKey, "filters NOT json: a record with no NOT writes no NOT key - the object as before the feature");
+        // A JSON text as a value (an unparsable one as null, which reads as no filter).
+        const auto parse = [](std::wstring_view text) {
+            auto v = json::Parse(text);
+            return v ? *v : json::Value{};
+        };
+        // An older build's save: it rewrites 'off' from the tokens it knows and keeps the NOT keys as residue untouched.
+        const auto olderView = SidePanelFiltersFromJson(parse(L"{\"states\":[\"running\"],\"off\":[\"state\",\"notTag\"],\"notTags\":[\"wip\"],\"notOff\":[\"notTag\"]}"));
+        CHECK(olderView.notTags == std::vector<std::wstring>{ L"wip" } && (olderView.offFacets & SidePanelFacetBit(SidePanelFacet::NotTag)) != 0 &&
+                  (olderView.offFacets & SidePanelFacetBit(SidePanelFacet::State)) != 0,
+              "filters NOT json: the NOT switch reads from 'notOff' (a NOT token in 'off' is unknown there and ignored)");
+        const auto tolerant = SidePanelFiltersFromJson(parse(
+            L"{\"notStates\":\"idle\",\"notTags\":[1,\"ok\"],\"notUntagged\":\"yes\",\"notActiveWithinMinutes\":-5,\"notBranches\":{},\"notFolders\":[{\"path\":\"rel\"},3,{\"path\":\"K:\\\\x\",\"subfolders\":\"no\"}],\"notOff\":[\"bogus\",\"notState\"]}"));
+        CHECK(tolerant.notStates == 0 && tolerant.notTags == std::vector<std::wstring>{ L"ok" } && !tolerant.notUntagged && tolerant.notActiveWithinMinutes == 0 &&
+                  tolerant.notBranches.empty() && tolerant.notFolders.size() == 1 && tolerant.notFolders[0].includeSubfolders && tolerant.offFacets == 0,
+              "filters NOT json: wrong types read as not set, a relative folder goes, an unknown or orphan switch reads as on");
+        const auto both = SidePanelFiltersFromJson(parse(L"{\"states\":[\"idle\"],\"notStates\":[\"idle\",\"done\"],\"activeWithinMinutes\":60,\"notActiveWithinMinutes\":1440}"));
+        CHECK(both.states == SidePanelStateBit(SessionState::Idle) && both.notStates == SidePanelStateBit(SessionState::Done) && both.notActiveWithinMinutes == 0,
+              "filters NOT json: a hand-edited record with both keeps the pick (and drops a NOT window that would list nothing)");
+    }
+
+    // The card / tab menu's LEAVE OUT lines (negated picks).
+    {
+        const uint32_t done = SidePanelStateBit(SessionState::Done);
+        SidePanelCardPick notDone;
+        notDone.kind = SidePanelCardPickKind::State;
+        notDone.stateBit = done;
+        notDone.negated = true;
+        CHECK(SidePanelCardPickFacetOf(notDone) == SidePanelFacet::NotState && SidePanelFiltersForCardPick(notDone).notStates == done && SidePanelFiltersForCardPick(notDone).states == 0,
+              "filters NOT card: a LEAVE OUT line's pick lands in the NOT twin");
+        SidePanelFilters f;
+        f.states = done | SidePanelStateBit(SessionState::Idle);
+        CHECK(SidePanelApplyCardPick(f, notDone) == SidePanelCardPickOutcome::Added && f.notStates == done && f.states == SidePanelStateBit(SessionState::Idle),
+              "filters NOT card: 'Not Done' adds the NOT and takes Done's pick out, the other states stay");
+        CHECK(SidePanelCardPickApplies(f, notDone) && SidePanelApplyCardPick(f, notDone) == SidePanelCardPickOutcome::Removed && f.notStates == 0,
+              "filters NOT card: a checked 'Not Done' takes the NOT out");
+        (void)SidePanelApplyCardPick(f, notDone);
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::NotState);
+        CHECK(!SidePanelCardPickApplies(f, notDone) && SidePanelCardPickPicked(f, notDone) && SidePanelApplyCardPick(f, notDone) == SidePanelCardPickOutcome::SwitchedOn &&
+                  f.offFacets == 0,
+              "filters NOT card: a dimmed NOT is switched on, not added twice");
+        SidePanelCardPick doneLine = notDone;
+        doneLine.negated = false;
+        CHECK(SidePanelApplyCardPick(f, doneLine) == SidePanelCardPickOutcome::Added && (f.states & done) != 0 && f.notStates == 0,
+              "filters NOT card: the plain 'State: Done' line on a left-out Done takes the NOT out");
+        SidePanelCardPick notTag;
+        notTag.kind = SidePanelCardPickKind::Tag;
+        notTag.value = L"WIP";
+        notTag.negated = true;
+        SidePanelFilters g;
+        g.tags = { L"wip", L"bug" };
+        CHECK(SidePanelApplyCardPick(g, notTag) == SidePanelCardPickOutcome::Added && g.tags == std::vector<std::wstring>{ L"bug" } && g.notTags.size() == 1,
+              "filters NOT card: 'Not tagged WIP' takes the wip pick out (any case)");
+        SidePanelCardPick notUntagged;
+        notUntagged.kind = SidePanelCardPickKind::Untagged;
+        notUntagged.negated = true;
+        g.untagged = true;
+        CHECK(SidePanelApplyCardPick(g, notUntagged) == SidePanelCardPickOutcome::Added && g.notUntagged && !g.untagged, "filters NOT card: 'Not untagged'");
+        SidePanelCardPick notMain;
+        notMain.kind = SidePanelCardPickKind::Branch;
+        notMain.value = L"main";
+        notMain.negated = true;
+        g.branches = { L"main", L"dev" };
+        CHECK(SidePanelApplyCardPick(g, notMain) == SidePanelCardPickOutcome::Added && g.branches == std::vector<std::wstring>{ L"dev" } && g.notBranches == std::vector<std::wstring>{ L"main" },
+              "filters NOT card: 'Not on branch main' takes main's pick out");
+        SidePanelCardPick notIn;
+        notIn.kind = SidePanelCardPickKind::Folder;
+        notIn.value = L"K:\\source\\stoploss";
+        notIn.negated = true;
+        g.folders = { SidePanelFolderFilter{ L"k:/SOURCE/stoploss", false } };
+        CHECK(SidePanelApplyCardPick(g, notIn) == SidePanelCardPickOutcome::Added && g.folders.empty() && g.notFolders.size() == 1 && g.notFolders[0].includeSubfolders,
+              "filters NOT card: 'Not in stoploss' takes the folder's pick out (by key, any choice)");
+        CHECK(SidePanelCardPickApplies(g, notIn) && SidePanelApplyCardPick(g, notIn) == SidePanelCardPickOutcome::Removed && g.notFolders.empty(),
+              "filters NOT card: a checked 'Not in' takes the NOT folder out");
+        SidePanelCardPick notFamily;
+        notFamily.kind = SidePanelCardPickKind::ForkFamily;
+        notFamily.value = L"me";
+        notFamily.twinFamilyAnchors = { L"Sibling" };
+        notFamily.negated = true;
+        g.forkFamiliesOf = { L"SIBLING", L"other" };
+        CHECK(SidePanelApplyCardPick(g, notFamily) == SidePanelCardPickOutcome::Added && g.forkFamiliesOf == std::vector<std::wstring>{ L"other" } &&
+                  g.notForkFamiliesOf == std::vector<std::wstring>{ L"me" },
+              "filters NOT card: 'Not this fork family' takes out every pick naming the card's family");
+        SidePanelCardPick familyLine;
+        familyLine.kind = SidePanelCardPickKind::ForkFamily;
+        familyLine.value = L"me";
+        familyLine.twinFamilyAnchors = { L"ME" };
+        CHECK(SidePanelApplyCardPick(g, familyLine) == SidePanelCardPickOutcome::Added && g.notForkFamiliesOf.empty() && g.forkFamiliesOf.size() == 2,
+              "filters NOT card: the plain Fork family line takes the family's NOT out");
+        SidePanelCardPick blank;
+        blank.kind = SidePanelCardPickKind::Tag;
+        blank.value = L"  ";
+        blank.negated = true;
+        CHECK(SidePanelApplyCardPick(g, blank) == SidePanelCardPickOutcome::Nothing, "filters NOT card: a line that names nothing changes nothing");
+    }
+
+    // By Folder's submenu: the NOT folders are lines too, and a line's ⊘ toggles its folder's NOT.
+    {
+        const std::vector<SidePanelFolderFilter> history{ { L"K:\\a", true }, { L"K:\\b", false } };
+        SidePanelFilters f;
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\card", true); // a NOT made from a card's menu: not in the history
+        (void)SidePanelAddNotFolderFilter(f, L"k:\\B", true);
+        (void)SidePanelAddFolderFilter(f, L"K:\\picked", true);
+        const auto lines = SidePanelFolderMenuLines(history, f);
+        CHECK(lines.size() == 4 && lines[0].path == L"K:\\picked" && lines[0].checked && lines[1].path == L"K:\\card" && lines[1].negated && !lines[1].checked &&
+                  lines[2].path == L"K:\\a" && !lines[2].negated && lines[3].negated && lines[3].path == L"k:\\B" && lines[3].includeSubfolders,
+              "folder menu NOT: the checked ones, then the NOT folders the history lacks, then the history - a NOT one marked, in its NOT spelling and choice");
+        auto t = f;
+        bool leftOut = false;
+        CHECK(SidePanelToggleNotFolderLine(t, lines[2], leftOut) && leftOut && t.notFolders.size() == 3, "folder menu NOT: a line's NOT leaves its folder out");
+        CHECK(SidePanelToggleNotFolderLine(t, lines[2], leftOut) && !leftOut && t.notFolders.size() == 2, "folder menu NOT: and brings it back");
+        CHECK(SidePanelToggleNotFolderLine(t, lines[0], leftOut) && leftOut && t.folders.empty(), "folder menu NOT: leaving a checked folder out takes its pick out");
+        bool turnedOn = false;
+        CHECK(SidePanelToggleFolderLine(t, lines[1], turnedOn) && turnedOn && t.folders.size() == 1 &&
+                  std::none_of(t.notFolders.begin(), t.notFolders.end(), [](const SidePanelFolderFilter& x) { return x.path == L"K:\\card"; }),
+              "folder menu NOT: a left-out line's own click picks it and takes its NOT out");
+        auto line = lines[3];
+        line.negated = false;
+        CHECK(!SidePanelSyncFolderMenuLine(line, f) && line.negated && !line.checked, "folder menu NOT: a sync marks a left-out folder's line");
     }
 }
 
@@ -4927,38 +5456,41 @@ void TestSidePanelStats()
         counts.closed = 1;
         const auto none = SidePanelStatsCircles(counts, SidePanelFilters{});
         CHECK(SidePanelStatsCircleTip(none[0], SidePanelFilters{}) ==
-                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states.",
-              "stats tip: no state picked - a click lists only that state");
+                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states. Right-click to leave Running out of the list.",
+              "stats tip: no state picked - a click lists only that state, a right-click leaves it out");
         SidePanelFilters pausedFolder;
         (void)SidePanelAddFolderFilter(pausedFolder, L"K:\\src", true);
         pausedFolder.paused = true;
         const auto pausedNone = SidePanelStatsCircles(counts, pausedFolder);
         CHECK(SidePanelStatsCircleTip(pausedNone[0], pausedFolder) ==
-                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states. The paused filters apply again with it.",
+                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states. The paused filters apply again with it. Right-click to leave Running out of the list.",
               "stats tip: in a paused row the click resumes it (a pick resumes), and the tip says so");
 
         SidePanelFilters picked;
         (void)SidePanelToggleState(picked, runningBit);
         const auto applied = SidePanelStatsCircles(counts, picked);
-        CHECK(SidePanelStatsCircleTip(applied[0], picked) == L"Running \x00B7 4 sessions, listed by the state filter. Click to drop Running from it.",
+        CHECK(SidePanelStatsCircleTip(applied[0], picked) == L"Running \x00B7 4 sessions, listed by the state filter. Click to drop Running from it. Right-click to leave Running out of the list.",
               "stats tip: a picked state that applies - a click drops it");
         CHECK(SidePanelStatsCircleTip(applied[1], picked) ==
-                  L"Waiting for you \x00B7 1 session, not listed now: the state filter lists other states. Click to add Waiting for you to it.",
+                  L"Waiting for you \x00B7 1 session, not listed now: the state filter lists other states. Click to add Waiting for you to it. Right-click to leave Waiting for you out of the list.",
               "stats tip: a dimmed state - a click adds it (one session singular)");
 
         SidePanelFilters paused = picked;
         paused.paused = true;
         const auto held = SidePanelStatsCircles(counts, paused);
-        CHECK(SidePanelStatsCircleTip(held[0], paused) == L"Running \x00B7 4 sessions. Running is in the state filter, which is paused. Click to drop it from the filter.",
+        CHECK(SidePanelStatsCircleTip(held[0], paused) == L"Running \x00B7 4 sessions. Running is in the state filter, which is paused. Click to drop it from the filter. Right-click to leave Running out of the list.",
               "stats tip: a picked state in a paused row - a click drops it (a removal never resumes)");
-        CHECK(SidePanelStatsCircleTip(held[1], paused) == L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter: the paused filters apply again with it.",
+        CHECK(SidePanelStatsCircleTip(held[1], paused) ==
+                  L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter: the paused filters apply again with it. Right-click to leave Waiting for you out of the list.",
               "stats tip: an unpicked state beside held picks in a paused row - a click ADDS to them (never 'only this one') and resumes the row");
         SidePanelFilters chipOff = picked;
         chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
         const auto off = SidePanelStatsCircles(counts, chipOff);
-        CHECK(SidePanelStatsCircleTip(off[0], chipOff) == L"Running \x00B7 4 sessions. Running is in the state filter, whose chip is switched off. Click to drop it from the filter.",
+        CHECK(SidePanelStatsCircleTip(off[0], chipOff) ==
+                  L"Running \x00B7 4 sessions. Running is in the state filter, whose chip is switched off. Click to drop it from the filter. Right-click to leave Running out of the list.",
               "stats tip: a picked state whose chip is off says so");
-        CHECK(SidePanelStatsCircleTip(off[1], chipOff) == L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter, which then applies again.",
+        CHECK(SidePanelStatsCircleTip(off[1], chipOff) ==
+                  L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter, which then applies again. Right-click to leave Waiting for you out of the list.",
               "stats tip: an unpicked state beside held picks whose chip is off - a click adds it and switches the state filter on");
 
         const std::wstring closedTip = SidePanelStatsCircleTip(none[6], SidePanelFilters{});
@@ -4976,5 +5508,47 @@ void TestSidePanelStats()
         CHECK(SidePanelStatsCircleStatus(applied[0]) == L"checked" && SidePanelStatsCircleStatus(held[0]) == L"checked; paused" &&
                   SidePanelStatsCircleStatus(applied[1]) == L"not listed" && SidePanelStatsCircleStatus(none[0]).empty() && SidePanelStatsCircleStatus(none[6]).empty(),
               "stats status: checked / checked; paused / not listed / nothing - the ring and the dimming in words");
+    }
+
+    // --- NOT (SIDE_PANEL.md section 2l "NOT: leave out"; the user's pick "+ menu + stats circles"): a right-click leaves a state
+    //     out; its circle wears the NOT ring and keeps its count, never dimmed ---
+    {
+        SidePanelStatsCounts counts;
+        counts.states[0] = 4; // Running
+        counts.states[4] = 2; // Idle
+        const uint32_t idleBit = kSidePanelStateChoices[4].bit;
+        const uint32_t doneBit = kSidePanelStateChoices[5].bit;
+        SidePanelFilters notIdle;
+        notIdle.notStates = idleBit | doneBit;
+        const auto c = SidePanelStatsCircles(counts, notIdle);
+        CHECK(c[4].pick == SidePanelStatsPick::NotApplied && !c[4].dimmed && c[4].shown && c[4].count == 2 && SidePanelStatsPickIsNot(c[4].pick),
+              "stats NOT: a left-out state's circle - the bright NOT ring, its count kept, never dimmed");
+        CHECK(c[5].shown && c[5].count == 0 && c[5].pick == SidePanelStatsPick::NotApplied,
+              "stats NOT: a left-out state with no session keeps its circle (the NOT can be dropped from the row)");
+        CHECK(c[0].pick == SidePanelStatsPick::None && !c[0].dimmed, "stats NOT: the other states are neither ringed nor dimmed by a NOT");
+        auto paused = notIdle;
+        paused.paused = true;
+        auto chipOff = notIdle;
+        chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::NotState);
+        CHECK(SidePanelStatsCircles(counts, paused)[4].pick == SidePanelStatsPick::NotOff && SidePanelStatsCircles(counts, chipOff)[4].pick == SidePanelStatsPick::NotOff,
+              "stats NOT: a paused row, or the 'not' chip switched off - the faint NOT ring");
+        SidePanelFilters mixed;
+        mixed.states = kSidePanelStateChoices[0].bit;
+        mixed.notStates = idleBit;
+        const auto m = SidePanelStatsCircles(counts, mixed);
+        CHECK(m[0].pick == SidePanelStatsPick::Applied && m[4].pick == SidePanelStatsPick::NotApplied && !m[4].dimmed && m[1].dimmed,
+              "stats NOT: with a state picked too, the left-out one keeps its NOT ring undimmed while the other unpicked ones dim");
+        CHECK(SidePanelStatsCircleTip(c[4], notIdle) == L"Idle \x00B7 2 sessions, left out of the list (not Idle). Right-click to bring them back; click to list only the Idle sessions instead.",
+              "stats NOT tip: a left-out state - the right-click brings it back, the click picks it instead");
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(counts, paused)[4], paused) ==
+                  L"Idle \x00B7 2 sessions. Idle is left out by a filter that is paused. Right-click to drop that; click to list the Idle sessions instead.",
+              "stats NOT tip: a left-out state in a paused row says so");
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(counts, chipOff)[4], chipOff) ==
+                  L"Idle \x00B7 2 sessions. Idle is left out by the \x201Cnot\x201D chip, which is switched off. Right-click to drop that; click to list the Idle sessions instead.",
+              "stats NOT tip: a left-out state whose chip is off says so");
+        CHECK(SidePanelStatsCircleStatus(c[4]) == L"left out" && SidePanelStatsCircleStatus(SidePanelStatsCircles(counts, paused)[4]) == L"left out; paused",
+              "stats NOT status: left out / left out; paused");
+        CHECK(!SidePanelStatsPickIsNot(SidePanelStatsPick::Applied) && !SidePanelStatsPickIsNot(SidePanelStatsPick::None) && SidePanelStatsPickIsNot(SidePanelStatsPick::NotOff),
+              "stats NOT: only the two NOT picks are NOT");
     }
 }

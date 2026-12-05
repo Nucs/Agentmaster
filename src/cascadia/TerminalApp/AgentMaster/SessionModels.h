@@ -4504,12 +4504,43 @@ namespace Agentmaster
         // fork made later joins them and a restart needs nothing but these ids. Set from a card's (or a tab's) right-click
         // menu alone, like `branches`; several since 2026-11-28, like `branches` (saved as "forkFamilyOf" + "forkFamiliesOf").
         std::vector<std::wstring> forkFamiliesOf;
+        // ===== NOT: the picks that LEAVE sessions OUT (SIDE_PANEL.md §2l "NOT: leave out") ==================================
+        // The user's request of 2026-12-05: "Suggest me via questions html tool how should we filter with a NOT, so we can NOT
+        // active somehow". Their picks the same day (design-ask with live mockups): "⊘ beside each row" — every pick row of
+        // the funnel's panel (and of By Folder's submenu) gets a ⊘ that leaves its value out —, the Active NOT's chip reads
+        // "not active in 1 h", a NOT chip is "not" + a red edge, and "+ menu + stats circles" — a card's (and a tab's)
+        // Filter menu gets a LEAVE OUT group, and a right-click on a stats-row circle leaves that state out.
+        // THE RULE: a ⊘ pick hides EXACTLY the sessions the same ✓ pick alone would keep. Each kind of NOT is a facet of its
+        // own (SidePanelFacet::Not*, SidePanelFilters.h): it narrows together (AND) with every other filter, its picks
+        // each hide theirs (a session is listed only when it matches NONE of them), and it has its own chip with its own
+        // switch. A value is ✓ or ⊘, never both: every edit takes the twin out, and normalizing drops the ⊘ of a value that
+        // is also picked ✓ (a hand-edited record).
+        // Every member below is empty / false / 0 by default, so a record of an older build reads as "no NOT", and an older
+        // build keeps these keys as residue (they are new keys: PERSISTENCE.md §17).
+        std::vector<SidePanelFolderFilter> notFolders; // ⊘ By Folder: hides the sessions any of them covers (working or inferred folder); each its own chip and switch (`off`). A folder (by key) is in `folders` or here, never both
+        uint32_t notStates{ 0 }; // ⊘ By State: SidePanelStateChoice bits; hides the sessions in any of these states (a closed session is in none, so it is never hidden by them)
+        std::vector<std::wstring> notTags; // ⊘ By Tag: display spellings; hides the sessions carrying any of these tags
+        bool notUntagged{ false }; // ⊘ Untagged: hides the sessions that carry no tag
+        bool notDraft{ false }; // ⊘ Unsent draft: hides the sessions whose input box holds a draft
+        bool notUnread{ false }; // ⊘ Unread: hides the sessions in the unread census
+        bool notPinned{ false }; // ⊘ Pinned to top: hides the pinned cards
+        bool notFavorite{ false }; // ⊘ Favorite: hides the ★ favorites
+        // ⊘ Active within (the user's "NOT active"): hides the sessions active in the last N minutes, so the list keeps the
+        // ones quiet LONGER (0 = none). With `activeWithinMinutes` it makes a RANGE — ✓ 24 h + ⊘ 1 h lists the sessions
+        // active today but quiet this hour —, so it is kept only SHORTER than that window (normalizing drops a ⊘ window
+        // that is not, which would list nothing). A session whose activity is unknown is never hidden by it (no ✓ window
+        // keeps it either).
+        uint32_t notActiveWithinMinutes{ 0 };
+        std::vector<std::wstring> notBranches; // ⊘ By Branch (a card's / tab's menu alone): hides the sessions on any of these branches (exactly, like `branches`)
+        // ⊘ Fork family (a card's / tab's menu alone): the ids of the sessions whose fork families are hidden — the ANCHORS,
+        // never the members, like `forkFamiliesOf`; the members are worked out again at every list update.
+        std::vector<std::wstring> notForkFamiliesOf;
         // The chips SWITCHED OFF one by one (a click on a chip — the user's "clicking each filter item with x toggle it",
         // 2026-11-12): SidePanelFacetBit bits (SidePanelFilters.h) of State, Tag, Draft, Unread, Pinned, Favorite, Active,
-        // Branch and ForkFamily (kSidePanelOffFacetBits). A facet whose bit is set keeps its picks and its chip, dimmed,
-        // and constrains nothing.
-        // By Folder has a chip per folder (SidePanelFolderFilter::off); the typed text's switch is the panel's own
-        // (TerminalPage::_sidePanelFilterTextOff: the text is not part of this record). Normalizing clears the bit of a
+        // Branch and ForkFamily, and of their NOT twins but NotFolder (kSidePanelOffFacetBits). A facet whose bit is set
+        // keeps its picks and its chip, dimmed, and constrains nothing.
+        // By Folder and its NOT have a chip per folder (SidePanelFolderFilter::off); the typed text's switch is the panel's
+        // own (TerminalPage::_sidePanelFilterTextOff: the text is not part of this record). Normalizing clears the bit of a
         // facet that holds no pick, so a pick made later in that facet starts on.
         uint32_t offFacets{ 0 };
         // "Pause filter" (the user's request of 2026-11-12, the link beside Clear): the WHOLE ROW is off — every chip, the

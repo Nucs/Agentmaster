@@ -590,6 +590,21 @@ namespace
     constexpr DWORD kSidePanelFolderMenuMaxDelayMs = 5000;
     // The ink of a folder line's path: dim beside the leaf (the mockup's #8C8C8C).
     constexpr Color kSidePanelFolderMenuPathColor{ 0xFF, 0x8C, 0x8C, 0x8C };
+    // THE NOT COLORS (SIDE_PANEL.md §2l "NOT: leave out" — the user's picks of 2026-12-05: "⊘ beside each row", a NOT chip
+    // "“not” + red edge", the stats circles' right-click). One coral red, the mockup's, in a few strengths: what is LEFT OUT
+    // reads red everywhere the panel shows it. Never the Error state's crimson (a state color): a NOT is no state.
+    constexpr Color kSidePanelNotInk{ 0xFF, 0xFF, 0x7B, 0x72 }; // the "not" of a NOT chip, a ⊘ mark, a left-out row's check
+    constexpr Color kSidePanelNotWords{ 0xFF, 0xFF, 0xB3, 0xAD }; // a left-out row's words: lighter, so a long name stays readable
+    constexpr Color kSidePanelNotEdge{ 0xC0, 0xFF, 0x7B, 0x72 }; // a NOT chip's edge; a left-out circle's ring while its NOT applies
+    constexpr Color kSidePanelNotEdgeFaint{ 0x60, 0xFF, 0x7B, 0x72 }; // a left-out circle's ring while its NOT is held but off
+    constexpr Color kSidePanelNotFill{ 0xB0, 0x8C, 0x28, 0x24 }; // a lit ⊘ button's fill; a left-out circle's pill
+    constexpr Color kSidePanelNotLitInk{ 0xFF, 0xFF, 0xD2, 0xCE }; // a lit ⊘ button's glyph, on the NOT fill
+    constexpr Color kSidePanelNotHoverFill{ 0x30, 0xFF, 0x7B, 0x72 }; // a ⊘ button under the pointer
+    // The ⊘ itself: U+2298 CIRCLED DIVISION SLASH, from the symbol font by name (never an emoji), at the rows' check size.
+    constexpr const wchar_t* kSidePanelNotGlyph = L"\x2298";
+    // A row's ⊘ button at rest: dim, so a panel of ⊘s reads as the rows' words first; full while the pointer is over its row
+    // or while its value is left out (the user's mockup: "dim until hovered").
+    constexpr double kSidePanelNotRestOpacity = 0.42;
 
     // The hover delay of By Folder's submenu: Windows' own menu show delay (SPI_GETMENUSHOWDELAY — what every desktop menu
     // waits before a resting pointer opens or leaves a submenu; Control Panel's MenuShowDelay), so the panel's submenu feels
@@ -661,7 +676,9 @@ namespace
     //   throws  - std::bad_alloc.
     SidePanelFolderMenuLine SidePanelLineOf(const winrt::TerminalApp::implementation::AgentSidePanelFolderMenuRowView& row)
     {
-        return SidePanelFolderMenuLine{ row.path, row.key, row.includeSubfolders, row.checked };
+        SidePanelFolderMenuLine line{ row.path, row.key, row.includeSubfolders, row.checked };
+        line.negated = row.negated; // the folder is left out (SIDE_PANEL.md §2l "NOT: leave out")
+        return line;
     }
 
     // A Segoe Fluent Icons glyph as a TextBlock (a TextBlock, not a FontIcon: its line box matches the text beside it, the
@@ -857,11 +874,55 @@ namespace
         return (mask & ::Agentmaster::SidePanelFacetBit(facet)) != 0;
     }
 
-    // The two texts one row of the funnel's panel shows from the record and the census: its CHECK column (a pick row: "✓" or
-    // nothing; an Active within row: "●" for the window in effect, "○" for the others; a section header: "⌄" expanded, "›"
-    // folded) and its COUNT column (how many sessions would be listed with that pick, every other facet as it is; a section
-    // header: what is picked in it). By Folder… and Clear show neither. One function for the build and the in-place refresh,
-    // so the two can never write different texts for one state.
+    // Is the value one row of the funnel's panel stands for LEFT OUT by the record — the row's ⊘ in effect as a pick (SIDE_PANEL.md
+    // §2l "NOT: leave out")? What lights the row's ⊘ button, draws its words in the NOT color and puts ⊘ in its check column.
+    //   row     - the row (what it stands for).
+    //   filters - the window's record.
+    //   returns - true for a state, tag, Untagged, flag or Active within window the record leaves out; false for every other
+    //             row (By Folder…, a section, "Any time", Clear).
+    //   throws  - std::bad_alloc (a tag fold).
+    bool SidePanelFilterRowLeftOut(const winrt::TerminalApp::implementation::AgentSidePanelFilterRowView& row, const ::Agentmaster::SidePanelFilters& filters)
+    {
+        using Kind = winrt::TerminalApp::implementation::AgentSidePanelFilterRowView::Kind;
+        using ::Agentmaster::SidePanelFacet;
+        switch (row.kind)
+        {
+        case Kind::State:
+            return (filters.notStates & row.stateBit) != 0;
+        case Kind::Tag:
+        {
+            const std::wstring folded = ::Agentmaster::FoldTagName(row.tag);
+            return std::any_of(filters.notTags.begin(), filters.notTags.end(), [&](const std::wstring& t) { return ::Agentmaster::FoldTagName(t) == folded; });
+        }
+        case Kind::Untagged:
+            return filters.notUntagged;
+        case Kind::Flag:
+            switch (row.facet)
+            {
+            case SidePanelFacet::Draft:
+                return filters.notDraft;
+            case SidePanelFacet::Unread:
+                return filters.notUnread;
+            case SidePanelFacet::Pinned:
+                return filters.notPinned;
+            case SidePanelFacet::Favorite:
+                return filters.notFavorite;
+            default:
+                return false;
+            }
+        case Kind::Active:
+            return row.minutes != 0 && filters.notActiveWithinMinutes == row.minutes;
+        default:
+            return false;
+        }
+    }
+
+    // The two texts one row of the funnel's panel shows from the record and the census: its CHECK column (a pick row: "✓",
+    // "⊘" while its value is left out, or nothing; an Active within row: "●" for the window in effect, "⊘" for the window left
+    // out, "○" for the others; a section header: "⌄" expanded, "›" folded) and its COUNT column (how many sessions would be
+    // listed with that pick, every other facet as it is — the row's own ⊘ lifted, as its ✓ click lifts it; a section header:
+    // what is picked in it, and what is left out). By Folder… and Clear show neither. One function for the build and the
+    // in-place refresh, so the two can never write different texts for one state.
     //   row      - the row (what it stands for).
     //   census   - the counts (_SidePanelFilterCensus).
     //   filters  - the window's record.
@@ -875,7 +936,18 @@ namespace
     {
         using Kind = winrt::TerminalApp::implementation::AgentSidePanelFilterRowView::Kind;
         using ::Agentmaster::SidePanelFacet;
-        const auto mark = [](bool on) { return std::wstring{ on ? L"\x2713" : L"" }; }; // ✓
+        // ✓ for a pick, ⊘ for a value left out (SIDE_PANEL.md §2l "NOT: leave out": never both), nothing else.
+        const bool leftOut = SidePanelFilterRowLeftOut(row, filters);
+        const auto mark = [leftOut](bool on) { return std::wstring{ leftOut ? kSidePanelNotGlyph : (on ? L"\x2713" : L"") }; };
+        // A section's summary: "2 on", "1 not", "2 on, 1 not" — what is picked in it and what it leaves out.
+        const auto summary = [](size_t on, size_t not_) {
+            std::wstring words = on ? std::to_wstring(on) + L" on" : std::wstring{};
+            if (not_)
+            {
+                words += (words.empty() ? L"" : L", ") + std::to_wstring(not_) + L" not";
+            }
+            return words;
+        };
         switch (row.kind)
         {
         case Kind::ByFolder:
@@ -888,16 +960,29 @@ namespace
             if (row.facet == SidePanelFacet::State)
             {
                 const auto n = std::popcount(filters.states & ::Agentmaster::kSidePanelAllStateBits);
-                picked = n ? std::to_wstring(n) + L" on" : L"";
+                const auto notN = std::popcount(filters.notStates & ::Agentmaster::kSidePanelAllStateBits);
+                picked = summary(static_cast<size_t>(n), static_cast<size_t>(notN));
             }
             else if (row.facet == SidePanelFacet::Tag)
             {
                 const size_t n = filters.tags.size() + (filters.untagged ? 1u : 0u);
-                picked = n ? std::to_wstring(n) + L" on" : L"";
+                const size_t notN = filters.notTags.size() + (filters.notUntagged ? 1u : 0u);
+                picked = summary(n, notN);
             }
-            else if (row.facet == SidePanelFacet::Active && filters.activeWithinMinutes != 0)
+            else if (row.facet == SidePanelFacet::Active)
             {
-                picked = ::Agentmaster::SidePanelActiveChipText(filters.activeWithinMinutes).substr(std::wstring_view{ L"active in " }.size());
+                // "1 h", "not 1 h", or a range "24 h, not 1 h" — the chips' own words without "active in ".
+                const auto windowWords = [](uint32_t minutes) {
+                    return ::Agentmaster::SidePanelActiveChipText(minutes).substr(std::wstring_view{ L"active in " }.size());
+                };
+                if (filters.activeWithinMinutes != 0)
+                {
+                    picked = windowWords(filters.activeWithinMinutes);
+                }
+                if (filters.notActiveWithinMinutes != 0)
+                {
+                    picked += (picked.empty() ? L"not " : L", not ") + windowWords(filters.notActiveWithinMinutes);
+                }
             }
             return { chevron, picked };
         }
@@ -954,12 +1039,141 @@ namespace
                     count = census.active[i + 1];
                 }
             }
-            return { std::wstring{ on ? L"\x25CF" : L"\x25CB" }, std::to_wstring(count) }; // ● / ○ — one window at a time
+            // ● / ⊘ / ○ — one window at a time each way ("Any time" is never left out: leftOut is false for it).
+            return { std::wstring{ leftOut ? kSidePanelNotGlyph : (on ? L"\x25CF" : L"\x25CB") }, std::to_wstring(count) };
         }
         case Kind::Clear:
         default:
             return {};
         }
+    }
+
+    // Can a row of the funnel's panel be LEFT OUT — does it get a ⊘ (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "⊘
+    // beside each row")? Every row that stands for a value: a state, a tag, Untagged, a flag, an Active within window. Not By
+    // Folder… (its submenu's lines have their own ⊘), a section header, "Any time" (no value) or Clear.
+    //   row     - the row.
+    //   returns - true when the row gets a ⊘.
+    //   throws  - nothing.
+    bool SidePanelFilterRowCanBeLeftOut(const winrt::TerminalApp::implementation::AgentSidePanelFilterRowView& row) noexcept
+    {
+        using Kind = winrt::TerminalApp::implementation::AgentSidePanelFilterRowView::Kind;
+        return row.kind == Kind::State || row.kind == Kind::Tag || row.kind == Kind::Untagged || row.kind == Kind::Flag ||
+               (row.kind == Kind::Active && row.minutes != 0);
+    }
+
+    // Are two colors the same, channel by channel (the projected struct's own comparison is not relied on)?
+    //   a, b    - the colors.
+    //   returns - true when every channel matches.
+    //   throws  - nothing.
+    bool SidePanelSameColor(const Color& a, const Color& b) noexcept
+    {
+        return a.A == b.A && a.R == b.R && a.G == b.G && a.B == b.B;
+    }
+
+    // Paint a ⊘ button (a funnel row's, or a By Folder submenu line's — SIDE_PANEL.md §2l "NOT: leave out"): LIT while its value
+    // is left out (the NOT fill, a bright glyph, full opacity), else AT REST (transparent, the panel's ink, dim — the user's
+    // mockup: "dim until hovered" — unless the pointer is over its row). A flat square Button: never rounded (a rounded Button
+    // is a composition node each, and the panel holds dozens of rows). Each value written only when it moves.
+    //   button - the ⊘ (null = nothing to paint).
+    //   lit    - the value is left out.
+    //   hot    - the pointer is over the ⊘'s row.
+    //   throws - what a XAML write throws (every caller contains it).
+    void SidePanelPaintNotButton(const Button& button, bool lit, bool hot)
+    {
+        if (!button)
+        {
+            return;
+        }
+        const double opacity = (lit || hot) ? 1.0 : kSidePanelNotRestOpacity;
+        if (button.Opacity() != opacity)
+        {
+            button.Opacity(opacity);
+        }
+        const Color fill = lit ? kSidePanelNotFill : Colors::Transparent();
+        const auto background = button.Background().try_as<SolidColorBrush>();
+        if (!background || !SidePanelSameColor(background.Color(), fill))
+        {
+            button.Background(SolidColorBrush{ fill });
+        }
+        const Color ink = lit ? kSidePanelNotLitInk : Color{ 0xFF, 0xD0, 0xD0, 0xD0 };
+        const auto foreground = button.Foreground().try_as<SolidColorBrush>();
+        if (!foreground || !SidePanelSameColor(foreground.Color(), ink))
+        {
+            button.Foreground(SolidColorBrush{ ink });
+        }
+    }
+
+    // Draw a row's words and check column for its NOT state: the NOT colors while its value is left out, else the ink they
+    // inherit from the row's Button (ClearValue: the TextBlocks were made with no ink of their own).
+    //   label    - the row's words (null = none to paint).
+    //   check    - the row's check column (null = none).
+    //   leftOut  - the row's value is left out.
+    //   throws   - what a XAML write throws (every caller contains it).
+    void SidePanelPaintRowWordsForNot(const TextBlock& label, const TextBlock& check, bool leftOut)
+    {
+        if (label)
+        {
+            if (leftOut)
+            {
+                label.Foreground(SolidColorBrush{ kSidePanelNotWords });
+            }
+            else
+            {
+                label.ClearValue(TextBlock::ForegroundProperty());
+            }
+        }
+        if (check)
+        {
+            if (leftOut)
+            {
+                check.Foreground(SolidColorBrush{ kSidePanelNotInk });
+            }
+            else
+            {
+                check.ClearValue(TextBlock::ForegroundProperty());
+            }
+        }
+    }
+
+    // Make a ⊘ button (SIDE_PANEL.md §2l "NOT: leave out"): the symbol font's ⊘ at the check column's size, a flat square
+    // transparent Button with no hover or press fill of the Button's own but the NOT tints, out of the tab order (the row
+    // holds the keyboard; the − key on a row is the ⊘'s key). Painted at rest; the caller wires its Click and its ids.
+    //   tip     - the ⊘'s tooltip (also its help text).
+    //   returns - the button.
+    //   throws  - what building XAML throws (the panel's fill contains it).
+    Button SidePanelMakeNotButton(const std::wstring& tip)
+    {
+        Button notBtn{};
+        auto glyph = Text(kSidePanelNotGlyph, 12, false, 1.0);
+        glyph.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ kSidePanelSymbolFont });
+        notBtn.Content(glyph);
+        notBtn.Padding(ThicknessHelper::FromLengths(4, 0, 4, 0));
+        notBtn.Margin(ThicknessHelper::FromLengths(6, 0, 0, 0));
+        notBtn.MinWidth(0);
+        notBtn.MinHeight(0);
+        notBtn.VerticalAlignment(VerticalAlignment::Center);
+        notBtn.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        notBtn.CornerRadius(CornerRadiusHelper::FromUniformRadius(0));
+        notBtn.IsTabStop(false);
+        // The hover and press tints, in the button's OWN resources before it enters the tree (lightweight styling: the
+        // template's ThemeResource lookup finds them first).
+        notBtn.Resources().Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), SolidColorBrush{ kSidePanelNotHoverFill });
+        notBtn.Resources().Insert(winrt::box_value(L"ButtonBackgroundPressed"), SolidColorBrush{ kSidePanelNotFill });
+        notBtn.Resources().Insert(winrt::box_value(L"ButtonForegroundPointerOver"), SolidColorBrush{ kSidePanelNotInk });
+        notBtn.Resources().Insert(winrt::box_value(L"ButtonForegroundPressed"), SolidColorBrush{ kSidePanelNotLitInk });
+        winrt::TerminalApp::implementation::AgentSetTip(notBtn, winrt::hstring{ tip }, kSidePanelButtonTipDelay); // the tip host lives in the implementation namespace
+        SidePanelPaintNotButton(notBtn, /*lit*/ false, /*hot*/ false);
+        return notBtn;
+    }
+
+    // Is a key the ⊘'s key — the − of the main keys or of the number pad (SIDE_PANEL.md §2l "NOT: leave out": a focused row's
+    // value left out from the keyboard, as a search engine's −word leaves a word out)?
+    //   key     - the key.
+    //   returns - true for VK_SUBTRACT and VK_OEM_MINUS.
+    //   throws  - nothing.
+    bool SidePanelIsNotKey(winrt::Windows::System::VirtualKey key) noexcept
+    {
+        return key == winrt::Windows::System::VirtualKey::Subtract || static_cast<int>(key) == VK_OEM_MINUS;
     }
 
     // Are two rows of the funnel's panel the SAME pick (the kind and what it stands for)? A refill (a section expanded, a tag
@@ -1862,6 +2076,8 @@ namespace winrt::TerminalApp::implementation
         std::unordered_set<std::wstring> hidden; // the Sessions page's "Hide from list" ids, folded (SidePanelFoldId)
         bool forkFamilyApplies{ false }; // the Fork family facet applies: `forkFamily` holds its members
         std::unordered_set<std::wstring> forkFamily; // the family's members, folded (the list's own cache, _sidePanelForkFamilyIds)
+        bool notForkFamilyApplies{ false }; // the ⊘ Fork family facet applies (SIDE_PANEL.md §2l "NOT: leave out"): `notForkFamily` holds its members
+        std::unordered_set<std::wstring> notForkFamily; // the ⊘ families' members, folded (the list's own cache, _sidePanelNotForkFamilyIds)
         std::unordered_set<std::wstring> contentIds; // the content search's hits for `key` so far: the tier-1 rows
         uint32_t pendingArgb{ 0 }; // the draft dots' color on a card body (PendingDotsColorFor, packed)
         bool animationsEnabled{ true }; // Windows' animation switch (a model field, like an open card's)
@@ -2224,7 +2440,8 @@ namespace winrt::TerminalApp::implementation
             {
                 matcher.emplace(in.filters, in.nowMs);
             }
-            const bool folderKeys = matcher.has_value() && !in.filters.folders.empty();
+            // The folder keys while By Folder or its ⊘ has a pick (SIDE_PANEL.md §2l "NOT: leave out").
+            const bool folderKeys = matcher.has_value() && (!in.filters.folders.empty() || !in.filters.notFolders.empty());
 
             // The text rule over a row's names and — with the paths scope — its touched paths, term by term (each term may land
             // on a different field): 0 = listed by names or paths (or no text), 1 = found only in its conversation (a content
@@ -2422,8 +2639,10 @@ namespace winrt::TerminalApp::implementation
                 out.indexById.emplace(out.candidates[i].id, i);
                 if (matcher)
                 {
-                    const bool inFamily = in.forkFamilyApplies && in.forkFamily.count(SidePanelFoldId(out.candidates[i].id)) != 0;
-                    if (!matcher->Matches(SidePanelHistoryFactsOf(out.candidates[i], folderKeys, inFamily), /*textOk*/ true))
+                    const std::wstring foldedId = SidePanelFoldId(out.candidates[i].id);
+                    const bool inFamily = in.forkFamilyApplies && in.forkFamily.count(foldedId) != 0;
+                    const bool inNotFamily = in.notForkFamilyApplies && in.notForkFamily.count(foldedId) != 0;
+                    if (!matcher->Matches(SidePanelHistoryFactsOf(out.candidates[i], folderKeys, inFamily, inNotFamily), /*textOk*/ true))
                     {
                         continue;
                     }
@@ -5627,7 +5846,9 @@ namespace winrt::TerminalApp::implementation
         // that turned unread must appear, one just visited must leave. The in-place patch above never adds or drops a row, so
         // the list update runs too — the throttled one (an unread flip is no user action), which the next tick catches up.
         // Only while the flag APPLIES: paused, or its chip switched off, it lists nothing differently (SidePanelFacetInEffect).
-        if (::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::Unread))
+        // Its ⊘ (SIDE_PANEL.md §2l "NOT: leave out" — "not unread") reads the same census the other way round.
+        if (::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::Unread) ||
+            ::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::NotUnread))
         {
             _SidePanelScheduleRebuild(/*force*/ false);
         }
@@ -5814,7 +6035,11 @@ namespace winrt::TerminalApp::implementation
         // Sessions page, a tab's menu, another window) moves the facts epoch the ★ cache was read at — and decides which
         // cards are listed. One atomic load per tick, only while the flag is on AND applies (a paused row, or the flag's chip
         // switched off, lists the same cards whatever the ★ says).
-        if (!_sidePanelDirty && ::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::Favorite) && ::Agentmaster::SessionFactsEpoch() != _sidePanelFavoritesEpoch)
+        // "not favorite" (its ⊘, SIDE_PANEL.md §2l "NOT: leave out") reads the same ★ the other way round.
+        if (!_sidePanelDirty &&
+            (::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::Favorite) ||
+             ::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::NotFavorite)) &&
+            ::Agentmaster::SessionFactsEpoch() != _sidePanelFavoritesEpoch)
         {
             _sidePanelDirty = true;
         }
@@ -5826,8 +6051,10 @@ namespace winrt::TerminalApp::implementation
         // menu bring a family up to date without touching them — so a newer index is never missed. The index is asked to
         // refresh at once when this window never asked (a window that opened with the filter saved, in a process where
         // no search built the index), then at most once in five minutes: it refreshes only when asked, and a refresh
-        // copies the whole index (kSidePanelForkIndexRefreshMs).
-        if (::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::ForkFamily))
+        // copies the whole index (kSidePanelForkIndexRefreshMs). The ⊘ fork families (SIDE_PANEL.md §2l "NOT: leave out")
+        // come from the same index, so their facet runs the same belt.
+        if (::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::ForkFamily) ||
+            ::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::NotForkFamily))
         {
             _SidePanelEnsureForkIndex(/*force*/ false); // noexcept; returns at once
             if (!_sidePanelDirty)
@@ -6032,8 +6259,11 @@ namespace winrt::TerminalApp::implementation
             // periodic tick compares the newest published index with. The list's own copy of the stamps, taken here and
             // nowhere else — the cache's stamps also move when the funnel panel's counts bring the family up to date, and
             // a newer index consumed there would otherwise never re-filter the list.
-            _sidePanelForkFamilyListBuiltMs = _sidePanelForkFamilyIndexBuiltMs;
-            _sidePanelForkFamilyListSize = _sidePanelForkFamilyIndexSize;
+            // With only ⊘ families picked (SIDE_PANEL.md §2l "NOT: leave out"), their set's stamps: both sets are worked out
+            // from the index published at this moment, so whichever is in use names the index this update judged with.
+            const bool onlyNotFamilies = _sidePanelFilters.forkFamiliesOf.empty() && !_sidePanelFilters.notForkFamiliesOf.empty();
+            _sidePanelForkFamilyListBuiltMs = onlyNotFamilies ? _sidePanelNotForkFamilyIndexBuiltMs : _sidePanelForkFamilyIndexBuiltMs;
+            _sidePanelForkFamilyListSize = onlyNotFamilies ? _sidePanelNotForkFamilyIndexSize : _sidePanelForkFamilyIndexSize;
             // The status icon's per-update inputs (SIDE_PANEL.md §2g) — read here, before the rows, because the Unread filter
             // (SIDE_PANEL.md §2l) judges membership by the same census the rings show.
             const SidePanelIndicatorInputs indicators = SidePanelReadIndicatorInputs(_appSettings);
@@ -6111,8 +6341,10 @@ namespace winrt::TerminalApp::implementation
                     }
                     // The facet mask rather than a yes / no (Matches is exactly "every bit"): the stats row needs to know whether
                     // By State ALONE hides the session — then its state's circle still counts it, dimmed, as a click's worth.
+                    // "By State" with its ⊘ twin (SIDE_PANEL.md §2l "NOT: leave out"): a left-out state's circle counts what a
+                    // click would bring back (the click picks the state and lifts its ⊘).
                     const uint32_t passed = matcher->Passed(facts, /*textOk*/ true);
-                    if (::Agentmaster::SidePanelPassesAllBut(passed, ::Agentmaster::SidePanelFacet::State))
+                    if (::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(::Agentmaster::SidePanelFacet::State)))
                     {
                         stats.Note(s.state);
                     }
@@ -11465,6 +11697,23 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelSyncFactCaches: the fork family");
         }
+        // ...and the ⊘ fork families (SIDE_PANEL.md §2l "NOT: leave out"), their own set, the same way.
+        try
+        {
+            if (_sidePanelFilters.notForkFamiliesOf.empty())
+            {
+                _sidePanelNotForkFamilyIds.clear();
+                _sidePanelNotForkFamilyAnchors.clear();
+            }
+            else
+            {
+                (void)_SidePanelNotForkFamilyIds(_sidePanelFilters.notForkFamiliesOf);
+            }
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelSyncFactCaches: the NOT fork family");
+        }
     }
 
     const std::vector<std::wstring>& TerminalPage::_SidePanelTagsOf(const std::wstring& id)
@@ -11507,8 +11756,9 @@ namespace winrt::TerminalApp::implementation
     ::Agentmaster::SidePanelFilterFacts TerminalPage::_SidePanelFilterFactsOf(const ::Agentmaster::SessionInfo& s, bool needTags, bool needFavorite, const std::vector<std::wstring>& unreadSorted)
     {
         ::Agentmaster::SidePanelFilterFacts f;
-        // The folder keys only while By Folder has a pick: a NormDirKey per session per update is cheap, but not free.
-        if (!_sidePanelFilters.folders.empty())
+        // The folder keys only while By Folder — or its ⊘ (SIDE_PANEL.md §2l "NOT: leave out") — has a pick: a NormDirKey per
+        // session per update is cheap, but not free.
+        if (!_sidePanelFilters.folders.empty() || !_sidePanelFilters.notFolders.empty())
         {
             f.launchKey = s.workingDir.empty() ? std::wstring{} : ::Agentmaster::NormDirKey(s.workingDir);
             f.inferredKey = s.inferredWorkingDir.empty() ? std::wstring{} : ::Agentmaster::NormDirKey(s.inferredWorkingDir);
@@ -11524,7 +11774,7 @@ namespace winrt::TerminalApp::implementation
         // The two facets a card's Filter menu sets (SIDE_PANEL.md §2l "The card's Filter menu"), each read only while the
         // record holds a pick for it — like the folder keys above: a branch copy and a set lookup per session per update
         // are for the windows that filter by them.
-        if (!_sidePanelFilters.branches.empty())
+        if (!_sidePanelFilters.branches.empty() || !_sidePanelFilters.notBranches.empty())
         {
             f.branch = s.branch; // the registry's branch: live from the transcript, saved for a tab not started yet
         }
@@ -11533,6 +11783,11 @@ namespace winrt::TerminalApp::implementation
             // The families' members were brought up to date for this record's anchors by _SidePanelSyncFactCaches, which
             // every caller runs before it judges a session — once per update, never per session. Here: one set lookup.
             f.inForkFamily = _sidePanelForkFamilyIds.count(::Agentmaster::SidePanelFoldId(s.id)) != 0;
+        }
+        if (!_sidePanelFilters.notForkFamiliesOf.empty())
+        {
+            // The ⊘ families' members, brought up to date the same way (their own cache: _SidePanelNotForkFamilyIds).
+            f.inNotForkFamily = _sidePanelNotForkFamilyIds.count(::Agentmaster::SidePanelFoldId(s.id)) != 0;
         }
         return f;
     }
@@ -11560,7 +11815,25 @@ namespace winrt::TerminalApp::implementation
         }
         const auto unread = ::Agentmaster::CurrentUnreadSessionIds();
         const int64_t now = NowMs();
-        const ::Agentmaster::SidePanelFilterMatcher matcher{ ::Agentmaster::SidePanelFiltersForCounts(_sidePanelFilters), now };
+        const auto counted = ::Agentmaster::SidePanelFiltersForCounts(_sidePanelFilters);
+        const ::Agentmaster::SidePanelFilterMatcher matcher{ counted, now };
+        // EVERY ROW COUNTS WHAT ITS ✓ CLICK WOULD LIST (SIDE_PANEL.md §2l "NOT: leave out"): the click picks the row's value
+        // AND lifts that value's ⊘, so a row's count leaves its facet and its NOT twin out (SidePanelFacetPairBits) — but
+        // keeps every OTHER ⊘ of the same kind, which the click leaves standing: a tag row skips a session carrying another
+        // ⊘ tag (CarriesOtherNotTag), an Active row keeps a ⊘ window shorter than its own (the range it would make).
+        const uint32_t statePair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::State);
+        const uint32_t tagPair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Tag);
+        const uint32_t activePair = ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Active);
+        // Does an Active within window `minutes` keep a session, the ⊘ window counted as the ✓ click would leave it (kept
+        // only while SHORTER than the window: SidePanelSetActiveWithin drops one that is not)?
+        const auto activeRowKeeps = [&](int64_t lastActivityMs, uint32_t minutes) {
+            if (!::Agentmaster::SidePanelActiveWithin(lastActivityMs, now, minutes))
+            {
+                return false;
+            }
+            const uint32_t notMinutes = counted.notActiveWithinMinutes;
+            return notMinutes == 0 || notMinutes >= minutes || !::Agentmaster::SidePanelActiveWithin(lastActivityMs, now, notMinutes);
+        };
         // folded tag -> (display spelling, sessions): the first spelling seen is shown (every carrier folds to one tag).
         std::map<std::wstring, std::pair<std::wstring, size_t>> tagCounts;
         for (const auto& s : snap)
@@ -11581,7 +11854,7 @@ namespace winrt::TerminalApp::implementation
             {
                 ++census.listed;
             }
-            if (::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::State))
+            if (::Agentmaster::SidePanelPassesAllButMask(passed, statePair))
             {
                 for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelStateChoices); ++i)
                 {
@@ -11591,7 +11864,7 @@ namespace winrt::TerminalApp::implementation
                     }
                 }
             }
-            if (::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Tag))
+            if (::Agentmaster::SidePanelPassesAllButMask(passed, tagPair))
             {
                 if (!facts.tags || facts.tags->empty())
                 {
@@ -11601,25 +11874,31 @@ namespace winrt::TerminalApp::implementation
                 {
                     for (const auto& tag : *facts.tags)
                     {
-                        auto& entry = tagCounts[::Agentmaster::FoldTagName(tag)];
+                        const std::wstring folded = ::Agentmaster::FoldTagName(tag);
+                        auto& entry = tagCounts[folded];
                         if (entry.first.empty())
                         {
                             entry.first = tag;
                         }
-                        ++entry.second;
+                        // Counted only when no OTHER ⊘ tag would still hide it after this tag's ✓.
+                        entry.second += matcher.CarriesOtherNotTag(facts, folded) ? 0u : 1u;
                     }
                 }
             }
-            census.draft += (facts.draft && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Draft)) ? 1u : 0u;
-            census.unread += (facts.unread && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Unread)) ? 1u : 0u;
-            census.pinned += (facts.pinned && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Pinned)) ? 1u : 0u;
-            census.favorite += (facts.favorite && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Favorite)) ? 1u : 0u;
+            census.draft += (facts.draft && ::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Draft))) ? 1u : 0u;
+            census.unread += (facts.unread && ::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Unread))) ? 1u : 0u;
+            census.pinned += (facts.pinned && ::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Pinned))) ? 1u : 0u;
+            census.favorite += (facts.favorite && ::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Favorite))) ? 1u : 0u;
+            // "Any time" drops the ✓ window alone: the ⊘ window stays, so it counts with every facet but Active.
             if (::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Active))
             {
-                ++census.active[0]; // "Any time"
+                ++census.active[0];
+            }
+            if (::Agentmaster::SidePanelPassesAllButMask(passed, activePair))
+            {
                 for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelActiveChoices); ++i)
                 {
-                    if (::Agentmaster::SidePanelActiveWithin(facts.lastActivityMs, now, ::Agentmaster::kSidePanelActiveChoices[i].minutes))
+                    if (activeRowKeeps(facts.lastActivityMs, ::Agentmaster::kSidePanelActiveChoices[i].minutes))
                     {
                         ++census.active[i + 1];
                     }
@@ -11635,17 +11914,20 @@ namespace winrt::TerminalApp::implementation
         {
             const auto history = _sidePanelHistory->result; // kept alive for the loop (a query landing meanwhile cannot run here: one thread)
             census.inScope += history->inScope; // every closed session counts in "of M", the ones the text hides too
-            const bool folderKeys = !_sidePanelFilters.folders.empty();
+            // The folder keys while By Folder or its ⊘ has a pick; each fork family verdict while its facet holds one.
+            const bool folderKeys = !_sidePanelFilters.folders.empty() || !_sidePanelFilters.notFolders.empty();
             for (const auto& row : history->candidates)
             {
-                const bool inFamily = !_sidePanelFilters.forkFamiliesOf.empty() && _sidePanelForkFamilyIds.count(::Agentmaster::SidePanelFoldId(row.id)) != 0;
-                const auto facts = ::Agentmaster::SidePanelHistoryFactsOf(row, folderKeys, inFamily);
+                const std::wstring foldedId = ::Agentmaster::SidePanelFoldId(row.id);
+                const bool inFamily = !_sidePanelFilters.forkFamiliesOf.empty() && _sidePanelForkFamilyIds.count(foldedId) != 0;
+                const bool inNotFamily = !_sidePanelFilters.notForkFamiliesOf.empty() && _sidePanelNotForkFamilyIds.count(foldedId) != 0;
+                const auto facts = ::Agentmaster::SidePanelHistoryFactsOf(row, folderKeys, inFamily, inNotFamily);
                 const uint32_t passed = matcher.Passed(facts, /*textOk*/ true);
                 if (passed == ::Agentmaster::kSidePanelAllFacets)
                 {
                     ++census.listed;
                 }
-                if (::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Tag))
+                if (::Agentmaster::SidePanelPassesAllButMask(passed, tagPair))
                 {
                     if (row.tags.empty())
                     {
@@ -11655,23 +11937,27 @@ namespace winrt::TerminalApp::implementation
                     {
                         for (const auto& tag : row.tags)
                         {
-                            auto& entry = tagCounts[::Agentmaster::FoldTagName(tag)];
+                            const std::wstring folded = ::Agentmaster::FoldTagName(tag);
+                            auto& entry = tagCounts[folded];
                             if (entry.first.empty())
                             {
                                 entry.first = tag;
                             }
-                            ++entry.second;
+                            entry.second += matcher.CarriesOtherNotTag(facts, folded) ? 0u : 1u; // as an open card's
                         }
                     }
                 }
-                census.draft += (facts.draft && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Draft)) ? 1u : 0u;
-                census.favorite += (facts.favorite && ::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Favorite)) ? 1u : 0u;
+                census.draft += (facts.draft && ::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Draft))) ? 1u : 0u;
+                census.favorite += (facts.favorite && ::Agentmaster::SidePanelPassesAllButMask(passed, ::Agentmaster::SidePanelFacetPairBits(SidePanelFacet::Favorite))) ? 1u : 0u;
                 if (::Agentmaster::SidePanelPassesAllBut(passed, SidePanelFacet::Active))
                 {
-                    ++census.active[0]; // "Any time"
+                    ++census.active[0]; // "Any time": the ⊘ window stays
+                }
+                if (::Agentmaster::SidePanelPassesAllButMask(passed, activePair))
+                {
                     for (size_t i = 0; i < std::size(::Agentmaster::kSidePanelActiveChoices); ++i)
                     {
-                        if (::Agentmaster::SidePanelActiveWithin(facts.lastActivityMs, now, ::Agentmaster::kSidePanelActiveChoices[i].minutes))
+                        if (activeRowKeeps(facts.lastActivityMs, ::Agentmaster::kSidePanelActiveChoices[i].minutes))
                         {
                             ++census.active[i + 1];
                         }
@@ -11679,13 +11965,18 @@ namespace winrt::TerminalApp::implementation
                 }
             }
         }
-        // A picked tag no counted session carries any more still gets its row (count 0), so it can be unchecked.
-        for (const auto& tag : _sidePanelFilters.tags)
+        // A picked tag no counted session carries any more still gets its row (count 0), so it can be unchecked — and so does
+        // a tag LEFT OUT (SIDE_PANEL.md §2l "NOT: leave out"), whose carriers its own ⊘ may hide from every other count: its
+        // row (and its lit ⊘) must stay, so it can be brought back.
+        for (const auto* list : { &_sidePanelFilters.tags, &_sidePanelFilters.notTags })
         {
-            auto& entry = tagCounts[::Agentmaster::FoldTagName(tag)];
-            if (entry.first.empty())
+            for (const auto& tag : *list)
             {
-                entry.first = tag;
+                auto& entry = tagCounts[::Agentmaster::FoldTagName(tag)];
+                if (entry.first.empty())
+                {
+                    entry.first = tag;
+                }
             }
         }
         census.tags.reserve(tagCounts.size());
@@ -11806,6 +12097,28 @@ namespace winrt::TerminalApp::implementation
                         self->_sidePanelFilterArmedKey = key;
                         e.Handled(true);
                         return;
+                    }
+                    // The − key on a row with a ⊘ (SIDE_PANEL.md §2l "NOT: leave out"): that row's ⊘, from the keyboard. Acted
+                    // on at the key-DOWN, on a clean tick like a click: the row keeps the keyboard (nothing closes), so the key's
+                    // character goes nowhere. Its index and the weak page are captured, never the row.
+                    if (SidePanelIsNotKey(key))
+                    {
+                        const void* const source = SidePanelLaunchIdentity(e.OriginalSource());
+                        for (size_t i = 0; i < self->_sidePanelFilterRows.size(); ++i)
+                        {
+                            const auto& row = self->_sidePanelFilterRows[i];
+                            if (row.notButton && source && source == SidePanelLaunchIdentity(row.button))
+                            {
+                                e.Handled(true);
+                                self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, i]() {
+                                    if (const auto page = weakThis.get())
+                                    {
+                                        page->_SidePanelOnFilterRowNot(i); // noexcept
+                                    }
+                                });
+                                return;
+                            }
+                        }
                     }
                     if (key == VirtualKey::Enter || key == VirtualKey::Space)
                     {
@@ -12166,11 +12479,16 @@ namespace winrt::TerminalApp::implementation
             // column takes no width on the other rows.
             ColumnDefinition cChevron{};
             cChevron.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+            // The ⊘'s column (SIDE_PANEL.md §2l "NOT: leave out"): at the row's right end, after the count; empty (no width) on
+            // a row that cannot be left out.
+            ColumnDefinition cNot{};
+            cNot.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
             line.ColumnDefinitions().Append(cCheck);
             line.ColumnDefinitions().Append(cIcon);
             line.ColumnDefinitions().Append(cText);
             line.ColumnDefinitions().Append(cCount);
             line.ColumnDefinitions().Append(cChevron);
+            line.ColumnDefinitions().Append(cNot);
             if (view.kind != Kind::ByFolder && view.kind != Kind::Clear)
             {
                 view.check = Text(L"", 12, false, 0.9);
@@ -12190,6 +12508,11 @@ namespace winrt::TerminalApp::implementation
             label.VerticalAlignment(VerticalAlignment::Center);
             Grid::SetColumn(label, 2);
             line.Children().Append(label);
+            const bool canBeLeftOut = SidePanelFilterRowCanBeLeftOut(view);
+            if (canBeLeftOut)
+            {
+                view.label = label; // its words turn the NOT color while the row's value is left out
+            }
             if (view.kind != Kind::Clear)
             {
                 view.count = Text(L"", 11.5, false, 0.55);
@@ -12197,6 +12520,39 @@ namespace winrt::TerminalApp::implementation
                 view.count.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
                 Grid::SetColumn(view.count, 3);
                 line.Children().Append(view.count);
+            }
+            // THE ⊘ (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick of 2026-12-05, "⊘ beside each row"): leave the row's
+            // value out of the list, or bring it back. A Button inside the row's Button: its click is its own (the row's toggle
+            // never fires with it). Its click captures the weak page and the row's INDEX, never an element, and runs one tick
+            // later like the row's (_SidePanelOnFilterRowNot).
+            if (canBeLeftOut)
+            {
+                const size_t notIndex = _sidePanelFilterRows.size();
+                view.notButton = SidePanelMakeNotButton(L"Leave " + text + L" out of the list (NOT): the cards then list every session but these. Click again, or the \x2212 key on this row, to bring them back.");
+                AgentSetAutomationId(view.notButton, autoId + L".not");
+                AgentSetAccessibleName(view.notButton, L"Leave out " + text);
+                view.notButton.Click([weakThis, notIndex](const IInspectable&, const RoutedEventArgs&) {
+                    const auto self = weakThis.get();
+                    if (!self)
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, notIndex]() {
+                            if (const auto page = weakThis.get())
+                            {
+                                page->_SidePanelOnFilterRowNot(notIndex); // noexcept
+                            }
+                        });
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"side panel filter panel: queue a NOT click"); // the click is lost
+                    }
+                });
+                Grid::SetColumn(view.notButton, 5);
+                line.Children().Append(view.notButton);
             }
             if (view.kind == Kind::ByFolder)
             {
@@ -12275,6 +12631,42 @@ namespace winrt::TerminalApp::implementation
                         self->_SidePanelFolderMenuHover(SidePanelFolderMenuHover::LeaveByFolder);
                     } }),
                     true /* handledEventsToo */);
+            }
+            if (canBeLeftOut)
+            {
+                // The ⊘ shows BRIGHT while the pointer is over its row (the user's mockup: "dim until hovered"), dim again
+                // when it leaves. handledEventsToo: the row's Button may mark its pointer events handled. Through the row's
+                // INDEX and the weak page — never an element (a handler must not own its own element). A finger has no
+                // hover: its ⊘ stays as painted.
+                const size_t hotIndex = _sidePanelFilterRows.size();
+                const auto setHot = [weakThis, hotIndex](bool hot) {
+                    try
+                    {
+                        const auto self = weakThis.get();
+                        if (!self || hotIndex >= self->_sidePanelFilterRows.size())
+                        {
+                            return;
+                        }
+                        auto& row = self->_sidePanelFilterRows[hotIndex];
+                        row.hot = hot;
+                        SidePanelPaintNotButton(row.notButton, row.leftOutShown, hot);
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"side panel filter panel: the NOT button's hover"); // it stays as painted
+                    }
+                };
+                btn.AddHandler(UIElement::PointerEnteredEvent(),
+                               winrt::box_value(PointerEventHandler{ [setHot](const IInspectable&, const PointerRoutedEventArgs& e) {
+                                   if (e.Pointer().PointerDeviceType() != winrt::Windows::Devices::Input::PointerDeviceType::Touch)
+                                   {
+                                       setHot(true);
+                                   }
+                               } }),
+                               true /* handledEventsToo */);
+                btn.AddHandler(UIElement::PointerExitedEvent(),
+                               winrt::box_value(PointerEventHandler{ [setHot](const IInspectable&, const PointerRoutedEventArgs&) { setHot(false); } }),
+                               true /* handledEventsToo */);
             }
             view.button = btn;
             _sidePanelFilterRowsHost.Children().Append(btn);
@@ -12411,9 +12803,19 @@ namespace winrt::TerminalApp::implementation
             {
                 row.button.IsEnabled(::Agentmaster::SidePanelFiltersActive(_sidePanelFilters) || !::Agentmaster::ParseSessionQuery(_sidePanelSearchText).empty());
             }
+            // The NOT look (SIDE_PANEL.md §2l "NOT: leave out"): a row whose value is left out has its ⊘ lit and its words and
+            // check in the NOT colors; its status says so in words (the colors are pixels only).
+            const bool leftOut = SidePanelFilterRowCanBeLeftOut(row) && SidePanelFilterRowLeftOut(row, _sidePanelFilters);
+            if (SidePanelFilterRowCanBeLeftOut(row))
+            {
+                row.leftOutShown = leftOut;
+                SidePanelPaintRowWordsForNot(row.label, row.check, leftOut);
+                SidePanelPaintNotButton(row.notButton, leftOut, row.hot);
+                AgentSetItemStatus(row.notButton, leftOut ? L"checked" : L"");
+            }
             if (row.button && row.kind != Kind::ByFolder && row.kind != Kind::Section && row.kind != Kind::Clear)
             {
-                AgentSetItemStatus(row.button, check == L"\x2713" || check == L"\x25CF" ? L"checked" : L"");
+                AgentSetItemStatus(row.button, leftOut ? L"left out" : (check == L"\x2713" || check == L"\x25CF" ? L"checked" : L""));
             }
         }
     }
@@ -12497,9 +12899,18 @@ namespace winrt::TerminalApp::implementation
                 {
                     row.button.IsEnabled(clearable);
                 }
+                // The NOT look (SIDE_PANEL.md §2l "NOT: leave out"), repainted only when the row's NOT state moved.
+                const bool leftOut = SidePanelFilterRowCanBeLeftOut(row) && SidePanelFilterRowLeftOut(row, _sidePanelFilters);
+                if (SidePanelFilterRowCanBeLeftOut(row) && leftOut != row.leftOutShown)
+                {
+                    row.leftOutShown = leftOut;
+                    SidePanelPaintRowWordsForNot(row.label, row.check, leftOut);
+                    SidePanelPaintNotButton(row.notButton, leftOut, row.hot);
+                    AgentSetItemStatus(row.notButton, leftOut ? L"checked" : L"");
+                }
                 if (row.button && row.kind != Kind::ByFolder && row.kind != Kind::Section && row.kind != Kind::Clear)
                 {
-                    AgentSetItemStatus(row.button, check == L"\x2713" || check == L"\x25CF" ? L"checked" : L""); // change-gated inside
+                    AgentSetItemStatus(row.button, leftOut ? L"left out" : (check == L"\x2713" || check == L"\x25CF" ? L"checked" : L"")); // change-gated inside
                 }
             }
             // By Folder's open submenu: its checks follow the record, and its counts every other filter and the typed text
@@ -12560,25 +12971,16 @@ namespace winrt::TerminalApp::implementation
                 _SidePanelSetFilters(std::move(next), L"tag");
                 return;
             case Kind::Untagged:
-                next.untagged = !next.untagged;
+                // Through the pure toggle: Untagged turned on also takes "not untagged" out (SIDE_PANEL.md §2l "NOT: leave
+                // out": a value is ✓ or ⊘, never both).
+                ::Agentmaster::SidePanelToggleUntagged(next);
                 _SidePanelSetFilters(std::move(next), L"untagged");
                 return;
             case Kind::Flag:
-                switch (row.facet)
+                // Draft / Unread / Pinned / Favorite, each through the pure toggle, which takes the flag's ⊘ out when it turns
+                // the flag on (and changes nothing for any other facet).
+                if (!::Agentmaster::SidePanelToggleFlag(next, row.facet))
                 {
-                case SidePanelFacet::Draft:
-                    next.draft = !next.draft;
-                    break;
-                case SidePanelFacet::Unread:
-                    next.unread = !next.unread;
-                    break;
-                case SidePanelFacet::Pinned:
-                    next.pinned = !next.pinned;
-                    break;
-                case SidePanelFacet::Favorite:
-                    next.favorite = !next.favorite;
-                    break;
-                default:
                     return;
                 }
                 _SidePanelSetFilters(std::move(next), L"flag");
@@ -12600,6 +13002,64 @@ namespace winrt::TerminalApp::implementation
         {
             // The pick is lost; the panel shows the record as it is. Recorded (Rule #18).
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelOnFilterRowClick");
+        }
+    }
+
+    void TerminalPage::_SidePanelOnFilterRowNot(size_t index) noexcept
+    {
+        using Kind = AgentSidePanelFilterRowView::Kind;
+        try
+        {
+            if (!_SidePanelFilterPanelOpen() || index >= _sidePanelFilterRows.size())
+            {
+                return; // closed before the tick ran, or the rows were rebuilt meanwhile
+            }
+            const AgentSidePanelFilterRowView row = _sidePanelFilterRows[index]; // a copy: a refill below replaces the vector
+            if (!SidePanelFilterRowCanBeLeftOut(row))
+            {
+                return; // a row with no ⊘ (the − key on a section header, By Folder…, "Any time" or Clear)
+            }
+            // SIDE_PANEL.md §2l "NOT: leave out" (the user's pick "⊘ beside each row"): each kind's pure ⊘ toggle, which takes
+            // the value's ✓ out as it leaves the value out (a value is ✓ or ⊘, never both). The one writer then resumes a
+            // paused row when the ⊘ ADDS a NOT (SidePanelFiltersAfterPick), saves the window's record, re-filters the cards and
+            // rewrites this panel's checks and counts in place. The nav line names the kind alone (never a tag's name).
+            auto next = _sidePanelFilters;
+            const wchar_t* what = L"not state";
+            switch (row.kind)
+            {
+            case Kind::State:
+                (void)::Agentmaster::SidePanelToggleNotState(next, row.stateBit);
+                break;
+            case Kind::Tag:
+                (void)::Agentmaster::SidePanelToggleNotTag(next, row.tag);
+                what = L"not tag";
+                break;
+            case Kind::Untagged:
+                (void)::Agentmaster::SidePanelToggleNotUntagged(next);
+                what = L"not untagged";
+                break;
+            case Kind::Flag:
+                if (!::Agentmaster::SidePanelToggleNotFlag(next, row.facet))
+                {
+                    return;
+                }
+                what = L"not flag";
+                break;
+            case Kind::Active:
+                // The user's "NOT active": leave the sessions active in this window out — or, on the window already left out,
+                // bring them back. A ✓ window not longer than it goes (the pure rule: the two would list nothing).
+                (void)::Agentmaster::SidePanelSetNotActiveWithin(next, next.notActiveWithinMinutes == row.minutes ? 0u : row.minutes);
+                what = L"not active-within";
+                break;
+            default:
+                return;
+            }
+            _SidePanelSetFilters(std::move(next), what);
+        }
+        catch (...)
+        {
+            // The ⊘ is lost; the panel shows the record as it is. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelOnFilterRowNot");
         }
     }
 
@@ -12694,6 +13154,12 @@ namespace winrt::TerminalApp::implementation
             {
                 return;
             }
+            // ...and a ⊘ folder chip by its index into the ⊘ folders (SIDE_PANEL.md §2l "NOT: leave out").
+            if (chip.kind == ::Agentmaster::SidePanelChipKind::NotFolder &&
+                (chip.folderIndex >= _sidePanelFilters.notFolders.size() || ::Agentmaster::SidePanelFolderChipText(_sidePanelFilters.notFolders[chip.folderIndex]) != chip.text))
+            {
+                return;
+            }
             const bool textActive = !::Agentmaster::ParseSessionQuery(_sidePanelSearchText).empty();
             auto next = _sidePanelFilters;
             bool textOff = _sidePanelFilterTextOff;
@@ -12706,9 +13172,10 @@ namespace winrt::TerminalApp::implementation
             _sidePanelFilterTextOff = textOff;
             // The nav line says which way the chip went — never its words (a folder, a tag, typed text). The toggle succeeded,
             // so a Folder chip's index is inside `next.folders`.
-            const bool nowOff = chip.kind == ::Agentmaster::SidePanelChipKind::Text   ? textOff :
-                                chip.kind == ::Agentmaster::SidePanelChipKind::Folder ? next.folders[chip.folderIndex].off :
-                                                                                        (next.offFacets & ::Agentmaster::SidePanelFacetBit(::Agentmaster::SidePanelChipFacet(chip.kind))) != 0;
+            const bool nowOff = chip.kind == ::Agentmaster::SidePanelChipKind::Text      ? textOff :
+                                chip.kind == ::Agentmaster::SidePanelChipKind::Folder    ? next.folders[chip.folderIndex].off :
+                                chip.kind == ::Agentmaster::SidePanelChipKind::NotFolder ? next.notFolders[chip.folderIndex].off :
+                                                                                           (next.offFacets & ::Agentmaster::SidePanelFacetBit(::Agentmaster::SidePanelChipFacet(chip.kind))) != 0;
             _SidePanelSetFilters(std::move(next), wasPaused ? L"chip on (alone, from a paused row)" : (nowOff ? L"chip off" : L"chip on"), textChipMoved);
         }
         catch (...)
@@ -12792,8 +13259,10 @@ namespace winrt::TerminalApp::implementation
                     _sidePanelForkLinksSeen.clear();
                     // The map's size is the links' version only while links are ADDED; after a start-over it could grow
                     // back to the very size the list's family was worked out at, over other links. A size no map has
-                    // makes the next list update work the family out again, whatever the map then holds.
+                    // makes the next list update work the family out again, whatever the map then holds — the ⊘ families'
+                    // set too (SIDE_PANEL.md §2l "NOT: leave out").
                     _sidePanelForkFamilyLinksSeenSize = SIZE_MAX;
+                    _sidePanelNotForkFamilyLinksSeenSize = SIZE_MAX;
                 }
                 // try_emplace: a link already seen is left as it is (a fork's parent never changes), so the map's size —
                 // the links' version (_sidePanelForkFamilyLinksSeenSize) — moves only for a link that is new.
@@ -12840,6 +13309,39 @@ namespace winrt::TerminalApp::implementation
         _sidePanelForkFamilyIndexSize = indexSize;
         _sidePanelForkFamilyLinksSeenSize = _sidePanelForkLinksSeen.size();
         return _sidePanelForkFamilyIds;
+    }
+
+    const std::unordered_set<std::wstring>& TerminalPage::_SidePanelNotForkFamilyIds(const std::vector<std::wstring>& anchorIds)
+    {
+        // The twin of _SidePanelForkFamilyIds for the ⊘ families (SIDE_PANEL.md §2l "NOT: leave out"): the same key (the
+        // anchors folded, in the record's order), the same index read (never waited for) and the same walk, into a set and
+        // stamps of its own — the ⊘ anchors move independently of the ✓ ones, and one cache keyed on both would work both
+        // out again at every change of either.
+        std::vector<std::wstring> anchors;
+        anchors.reserve(anchorIds.size());
+        for (const auto& id : anchorIds)
+        {
+            anchors.push_back(::Agentmaster::SidePanelFoldId(id));
+        }
+        std::shared_ptr<const ::Agentmaster::SessionCatalog> index;
+        if (const auto keeper = ::Agentmaster::SharedSessionCatalogKeeper())
+        {
+            index = keeper->Current();
+        }
+        const int64_t builtMs = index ? index->gatheredUnixMs : 0;
+        const size_t indexSize = index ? index->entries.size() : 0;
+        if (anchors == _sidePanelNotForkFamilyAnchors && builtMs == _sidePanelNotForkFamilyIndexBuiltMs && indexSize == _sidePanelNotForkFamilyIndexSize &&
+            _sidePanelForkLinksSeen.size() == _sidePanelNotForkFamilyLinksSeenSize)
+        {
+            return _sidePanelNotForkFamilyIds; // the same ⊘ anchors over the same links: the set stands
+        }
+        // Assigned whole, then stamped: a throw leaves the old set with its old stamps.
+        _sidePanelNotForkFamilyIds = SidePanelWorkOutForkFamilies(anchors, index.get(), _sidePanelForkLinksSeen);
+        _sidePanelNotForkFamilyAnchors = std::move(anchors);
+        _sidePanelNotForkFamilyIndexBuiltMs = builtMs;
+        _sidePanelNotForkFamilyIndexSize = indexSize;
+        _sidePanelNotForkFamilyLinksSeenSize = _sidePanelForkLinksSeen.size();
+        return _sidePanelNotForkFamilyIds;
     }
 
     void TerminalPage::_SidePanelEnsureForkIndex(bool force) noexcept
@@ -12955,8 +13457,9 @@ namespace winrt::TerminalApp::implementation
             default:
                 break;
             }
-            // "card menu: ..." as before the tab menu existed; "tab menu: ..." from a tab's Filter line.
-            _SidePanelSetFilters(std::move(next), std::wstring{ ::Agentmaster::SidePanelFilterMenuName(from) } + verb + kind, /*textChipMoved*/ false);
+            // "card menu: ..." as before the tab menu existed; "tab menu: ..." from a tab's Filter line. A LEAVE OUT line's kind
+            // reads "not <kind>" (SIDE_PANEL.md §2l "NOT: leave out"): "card menu: add not state -> 1 filter on".
+            _SidePanelSetFilters(std::move(next), std::wstring{ ::Agentmaster::SidePanelFilterMenuName(from) } + verb + (pick.negated ? L"not " : L"") + kind, /*textChipMoved*/ false);
             if (from == ::Agentmaster::SidePanelFilterMenu::Tab)
             {
                 // The user's "Show the result": a pick from a TAB's menu brings the cards on screen (a collapsed panel
@@ -12969,10 +13472,12 @@ namespace winrt::TerminalApp::implementation
             {
                 return; // a pick taken out is no pick: no history, no index refresh
             }
-            if (pick.kind == SidePanelCardPickKind::Folder)
+            if (pick.kind == SidePanelCardPickKind::Folder && !pick.negated)
             {
                 // By Folder's pick history (SIDE_PANEL.md §2l "The By Folder submenu"), the user's "repicking moves to
                 // top": a folder added (or switched on) from a card is a pick like one made in the folder card. Never throws.
+                // A folder LEFT OUT is no such pick (the history lists folders to turn on); By Folder's submenu lists it from
+                // the window's record while it is left out (SidePanelFolderMenuLines).
                 _SidePanelRememberFolderPick(pick.value, pick.includeSubfolders);
             }
             else if (pick.kind == SidePanelCardPickKind::ForkFamily)
@@ -13001,7 +13506,7 @@ namespace winrt::TerminalApp::implementation
         filterIcon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ kSidePanelFluentFont });
         filterIcon.Glyph(kSidePanelFilterGlyph);
         filterSub.Icon(filterIcon);
-        AgentSetTip(filterSub, L"Filter the cards to sessions like this one: its folder, its state, a tag, its branch or its fork family. A pick is added to the filters already set \x2014 a second pick of one kind widens the filter (\x201CRunning or Waiting for you\x201D), a pick of another kind narrows it. A checked line is a filter in effect: click it to take it out.");
+        AgentSetTip(filterSub, L"Filter the cards to sessions like this one: its folder, its state, a tag, its branch or its fork family \x2014 or, under Leave out, hide the sessions like it. A pick is added to the filters already set \x2014 a second pick of one kind widens the filter (\x201CRunning or Waiting for you\x201D), a pick of another kind narrows it. A checked line is a filter in effect: click it to take it out.");
         AgentSetAutomationId(filterSub, ::Agentmaster::SidePanelFilterMenuAutomationStem(::Agentmaster::SidePanelFilterMenu::Card));
         if (_SidePanelFillFilterLines(filterSub.Items(), id, ::Agentmaster::SidePanelFilterMenu::Card, menu))
         {
@@ -13195,6 +13700,9 @@ namespace winrt::TerminalApp::implementation
         //    index differs from those stamps. A menu that refreshed the cache (for this card's family, or for the
         //    filter's own with a newer index) would move the stamps without the list having been judged again, and the
         //    tick would never see the newer index.
+        // The LEAVE OUT group's fork family line (5b below) is filled here too, from the same family: its pick and its hint.
+        SidePanelCardPick notFamilyPick;
+        std::wstring familyHint;
         {
             const auto snap = _sessionRegistry->SnapshotLiveForCards();
             _SidePanelNoteForkLinks(snap); // noexcept
@@ -13233,8 +13741,143 @@ namespace winrt::TerminalApp::implementation
                     pick.familyAnchors.push_back(anchor);
                 }
             }
-            addPick(lines, L"Fork family", fontIcon(kSidePanelFluentFont, kSidePanelForkGlyph), members <= 1 ? std::wstring{ L"this session alone" } : std::to_wstring(members) + L" sessions", pick,
+            // ...and the ⊘ anchors that name this family (SIDE_PANEL.md §2l "NOT: leave out"): the family's ✓ click takes
+            // them out (a family is ✓ or ⊘, never both), and they are the NOT line's own names.
+            for (const auto& anchor : _sidePanelFilters.notForkFamiliesOf)
+            {
+                if (family.count(::Agentmaster::SidePanelFoldId(anchor)) != 0)
+                {
+                    pick.twinFamilyAnchors.push_back(anchor);
+                }
+            }
+            familyHint = members <= 1 ? std::wstring{ L"this session alone" } : std::to_wstring(members) + L" sessions";
+            addPick(lines, L"Fork family", fontIcon(kSidePanelFluentFont, kSidePanelForkGlyph), familyHint, pick,
                     L"this session's fork family: the session, the one it was forked from, and their forks", idStem + L".family");
+            // The NOT line's pick: the same family, the two anchor lists swapped.
+            notFamilyPick = pick;
+            notFamilyPick.negated = true;
+            notFamilyPick.familyAnchors = pick.twinFamilyAnchors;
+            notFamilyPick.twinFamilyAnchors = pick.familyAnchors;
+        }
+
+        // 5b. LEAVE OUT (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick of 2026-12-05, "+ menu + stats circles", over the
+        //     card menu's 11-12 "not 'hide sessions like this'"): the NOT twin of every line above, under a header — "Not in
+        //     <folder> ▸", "Not <state>", "Not tagged <tag>" (or "Not untagged"), "Not on branch <branch>", "Not this fork
+        //     family". The same three states and rules as the lines above (SidePanelApplyCardPick on a negated pick): in
+        //     effect — checked, its click takes the NOT out —, held but off — switched on —, else added, taking the value's
+        //     ✓ out (a value is ✓ or ⊘, never both). Each line's icon is the ⊘, in the NOT color.
+        {
+            lines.Append(MenuFlyoutSeparator{});
+            // The group's header: a disabled line the keyboard skips, its words the mockup's.
+            MenuFlyoutItem header;
+            header.Text(L"Leave out");
+            header.IsEnabled(false);
+            AgentSetAutomationId(header, idStem + L".not");
+            lines.Append(header);
+            const auto notIcon = [&]() {
+                auto icon = fontIcon(kSidePanelSymbolFont, kSidePanelNotGlyph);
+                icon.Foreground(SolidColorBrush{ kSidePanelNotInk });
+                return icon;
+            };
+            // Not in <folder> ▸ — the card's folder and each folder above it, then "exactly", left out; a click on the line
+            // itself leaves out the card's whole working folder with its subfolders (the Folder line's own rule).
+            if (!levels.empty())
+            {
+                SidePanelCardPick notFolderLinePick = ::Agentmaster::SidePanelFolderLinePick(levels);
+                notFolderLinePick.negated = true;
+                const bool notFolderOn = ::Agentmaster::SidePanelCardPickApplies(_sidePanelFilters, notFolderLinePick);
+                const bool notFolderOff = !notFolderOn && ::Agentmaster::SidePanelCardPickPicked(_sidePanelFilters, notFolderLinePick);
+                const std::wstring leaf = ::Agentmaster::SidePanelFolderLeaf(levels.front());
+                MenuFlyoutSubItem notFolderSub;
+                notFolderSub.Text(winrt::hstring{ (notFolderOn ? L"\x2713 Not in " : L"Not in ") + leaf });
+                notFolderSub.Icon(notIcon());
+                AgentSetTip(notFolderSub,
+                            winrt::hstring{ notFolderOn  ? L"The filter leaves out " + levels.front() + L" and every folder under it. Click to take that out \x2014 the other filters stay. Rest on it, or press \x2192, for the folders above it." :
+                                            notFolderOff ? L"The filter leaves out " + levels.front() + L" and every folder under it, switched off (its chip is dimmed, or the filter is paused). Click to switch it on. Rest on it, or press \x2192, for the folders above it." :
+                                                           L"Click: leave out the sessions that work in " + levels.front() + L" or in any folder under it (the filters already set stay). Rest on it, or press \x2192, to choose a folder above it, or this one exactly." });
+                AgentSetAutomationId(notFolderSub, idStem + L".not.folder");
+                AgentSetItemStatus(notFolderSub, notFolderOn ? L"checked" : L"");
+                // The line's own click, as the Folder line's (AgentWireSubmenuHeaderClick: a MenuFlyoutSubItem raises no Click).
+                AgentWireSubmenuHeaderClick(
+                    notFolderSub,
+                    rootMenu,
+                    nullptr, // always clickable: the line exists only for a session with a folder
+                    [weakThis, notFolderLinePick, from, menuName]() {
+                        if (const auto self = weakThis.get())
+                        {
+                            ::Agentmaster::LogNav(L"sidepanel filter " + menuName + L": the Not in line's own click");
+                            self->_SidePanelRunMenuCommand(menuName + L": the Not in line", [notFolderLinePick, from](TerminalPage& page) { page._SidePanelApplyCardFilterPick(notFolderLinePick, from); });
+                        }
+                    },
+                    L"side panel filter menu: the Not in line");
+                for (size_t level = 0; level < levels.size(); ++level)
+                {
+                    SidePanelCardPick pick;
+                    pick.kind = SidePanelCardPickKind::Folder;
+                    pick.value = levels[level];
+                    pick.includeSubfolders = true;
+                    pick.negated = true;
+                    addPick(notFolderSub.Items(), L"Not in " + ::Agentmaster::SidePanelFolderLeaf(levels[level]), notIcon(), ::Agentmaster::SidePanelFolderHint(levels[level]), pick,
+                            L"leaving out the folder " + levels[level] + L" and every folder under it", idStem + L".not.folder." + std::to_wstring(level));
+                }
+                notFolderSub.Items().Append(MenuFlyoutSeparator{});
+                SidePanelCardPick exact;
+                exact.kind = SidePanelCardPickKind::Folder;
+                exact.value = levels.front();
+                exact.includeSubfolders = false;
+                exact.negated = true;
+                addPick(notFolderSub.Items(), L"Not in " + ::Agentmaster::SidePanelFolderLineName(levels.front(), false), notIcon(), L"its subfolders stay", exact,
+                        L"leaving out exactly the folder " + levels.front() + L" (its subfolders stay)", idStem + L".not.folder.exact");
+                lines.Append(notFolderSub);
+            }
+            // Not <state>: the card's state.
+            for (const auto& choice : ::Agentmaster::kSidePanelStateChoices)
+            {
+                if (choice.state != lean->state)
+                {
+                    continue;
+                }
+                SidePanelCardPick pick;
+                pick.kind = SidePanelCardPickKind::State;
+                pick.stateBit = choice.bit;
+                pick.negated = true;
+                addPick(lines, std::wstring{ L"Not " } + choice.label, notIcon(), std::wstring{}, pick, std::wstring{ L"leaving out the sessions that are " } + choice.label + L" now",
+                        idStem + L".not.state");
+                break;
+            }
+            // Not tagged <tag> per tag the card carries; "Not untagged" for a card with none.
+            for (const auto& tag : tags)
+            {
+                SidePanelCardPick pick;
+                pick.kind = SidePanelCardPickKind::Tag;
+                pick.value = tag;
+                pick.negated = true;
+                addPick(lines, L"Not tagged " + tag, notIcon(), std::wstring{}, pick, L"leaving out the sessions tagged " + tag,
+                        idStem + L".not.tag." + ::Agentmaster::FoldTagName(tag));
+            }
+            if (tags.empty())
+            {
+                SidePanelCardPick pick;
+                pick.kind = SidePanelCardPickKind::Untagged;
+                pick.negated = true;
+                addPick(lines, L"Not untagged", notIcon(), std::wstring{}, pick, L"leaving out the sessions that carry no tag", idStem + L".not.untagged");
+            }
+            // Not on branch <branch>: the card's git branch, when it has one.
+            if (const std::wstring branch = ::Agentmaster::SidePanelOneLineOrEmpty(lean->branch, ::Agentmaster::kSidePanelBranchMaxChars); !branch.empty())
+            {
+                SidePanelCardPick pick;
+                pick.kind = SidePanelCardPickKind::Branch;
+                pick.value = branch;
+                pick.negated = true;
+                addPick(lines, L"Not on branch " + branch, notIcon(), std::wstring{}, pick, L"leaving out the sessions on the git branch " + branch + L" (in any repository)",
+                        idStem + L".not.branch");
+            }
+            // Not this fork family: the family worked out for the Fork family line above (its pick, the anchor lists swapped).
+            if (!notFamilyPick.value.empty())
+            {
+                addPick(lines, L"Not this fork family", notIcon(), familyHint, notFamilyPick,
+                        L"leaving out this session's fork family: the session, the one it was forked from, and their forks", idStem + L".not.family");
+            }
         }
 
         // 6. Pause filter / Resume filter and Clear all filters (the user's "Pause / Resume and Clear"): the chips row's two
@@ -13826,14 +14469,39 @@ namespace winrt::TerminalApp::implementation
                 {
                     continue;
                 }
-                // Every facet but By Folder itself: the folders offered are those where another pick still lists something.
+                // Every facet but By Folder itself — and its ⊘ twin, judged per folder below: the folders offered are those
+                // where another pick still lists something.
                 const auto f = _SidePanelFilterFactsOf(s, matcher.NeedsTags(), matcher.NeedsFavorite(), unread);
-                if (!::Agentmaster::SidePanelPassesAllBut(matcher.Passed(f, true), ::Agentmaster::SidePanelFacet::Folder))
+                if (!::Agentmaster::SidePanelPassesAllButMask(matcher.Passed(f, true), ::Agentmaster::SidePanelFacetPairBits(::Agentmaster::SidePanelFacet::Folder)))
                 {
                     continue;
                 }
                 const int64_t last = s.convLastActivityUnixMs ? s.convLastActivityUnixMs : s.lastActivityUnixMs;
-                facts.push_back(::Agentmaster::SessionFolderFacts{ s.workingDir, s.inferredWorkingDir, last });
+                // A session a ⊘ folder hides (SIDE_PANEL.md §2l "NOT: leave out") counts only under a folder whose pick would
+                // bring it back: its own working or inferred folder, when that folder's ⊘ is the only one covering it (a pick
+                // lifts its own folder's ⊘, never another's). So a left-out folder can be picked back here, and its count is
+                // what the pick lists.
+                std::wstring working = s.workingDir;
+                std::wstring inferred = s.inferredWorkingDir;
+                if (matcher.OtherNotFolderCovers(f, std::wstring{}))
+                {
+                    const auto liftedBy = [&](const std::wstring& dir) {
+                        return !dir.empty() && !matcher.OtherNotFolderCovers(f, ::Agentmaster::NormDirKey(::Agentmaster::TrimFolderPath(dir)));
+                    };
+                    if (!liftedBy(working))
+                    {
+                        working.clear();
+                    }
+                    if (!liftedBy(inferred))
+                    {
+                        inferred.clear();
+                    }
+                    if (working.empty() && inferred.empty())
+                    {
+                        continue; // no single folder's pick brings it back
+                    }
+                }
+                facts.push_back(::Agentmaster::SessionFolderFacts{ working, inferred, last });
                 if (const auto band = HexToColor(::Agentmaster::ResolveSessionColorHex(mode, s, dirColors)))
                 {
                     const uint32_t argb = SidePanelPackArgb(*band);
@@ -14417,7 +15085,8 @@ namespace winrt::TerminalApp::implementation
             _sidePanelFolderMenuRowsHost.Children().Append(btn);
             _sidePanelFolderMenuRows.push_back(std::move(view));
         };
-        // A grid of [check 16][middle *][count Auto] — the folder lines' columns; Pick… puts its icon and words in the middle.
+        // A grid of [check 16][middle *][count Auto][⊘ Auto] — the folder lines' columns; Pick… puts its icon and words in the
+        // middle and leaves the ⊘'s column empty (no width).
         const auto makeGrid = []() {
             Grid g{};
             ColumnDefinition cCheck{};
@@ -14426,9 +15095,12 @@ namespace winrt::TerminalApp::implementation
             cMiddle.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
             ColumnDefinition cCount{};
             cCount.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+            ColumnDefinition cNot{};
+            cNot.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
             g.ColumnDefinitions().Append(cCheck);
             g.ColumnDefinitions().Append(cMiddle);
             g.ColumnDefinitions().Append(cCount);
+            g.ColumnDefinitions().Append(cNot);
             return g;
         };
 
@@ -14472,6 +15144,7 @@ namespace winrt::TerminalApp::implementation
             view.key = line.key;
             view.includeSubfolders = line.includeSubfolders;
             view.checked = line.checked;
+            view.negated = line.negated;
             auto g = makeGrid();
             view.check = Text(L"", 12, false, 0.9);
             Grid::SetColumn(view.check, 0);
@@ -14491,9 +15164,72 @@ namespace winrt::TerminalApp::implementation
             g.Children().Append(view.count);
             const std::wstring tip = view.path +
                                      (view.includeSubfolders ? std::wstring{ L" and every folder under it." } : std::wstring{ L" \x2014 exactly this folder (its subfolders are not included)." }) +
-                                     L" A click turns it on or off for this window's list (\x2713 = on); the count is how many sessions it alone would list.";
+                                     L" A click turns it on or off for this window's list (\x2713 = on); the count is how many sessions it alone would list. Its \x2298 leaves the folder out instead.";
             const std::wstring name = SidePanelFolderMenuLineAccessibleName(view.path, view.includeSubfolders);
+            // THE LINE'S ⊘ (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick "⊘ beside each row"): leave the folder out of
+            // the list, or bring it back. Its click captures the weak page and the line's INDEX (the row's, once added below),
+            // never an element, and runs one tick later like the line's own click.
+            const size_t lineIndex = _sidePanelFolderMenuRows.size();
+            view.notButton = SidePanelMakeNotButton(L"Leave " + view.path + L" out of the list (NOT): the cards then list every session but the ones that work there. Click again to bring them back.");
+            AgentSetAutomationId(view.notButton, L"am.side.filter.folderMenu.folder." + std::to_wstring(i) + L".not");
+            AgentSetAccessibleName(view.notButton, L"Leave out " + name);
+            view.notButton.Click([weakThis, lineIndex](const IInspectable&, const RoutedEventArgs&) {
+                const auto self = weakThis.get();
+                if (!self)
+                {
+                    return;
+                }
+                try
+                {
+                    self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, lineIndex]() {
+                        if (const auto page = weakThis.get())
+                        {
+                            page->_SidePanelOnFolderMenuNot(lineIndex); // noexcept
+                        }
+                    });
+                }
+                catch (...)
+                {
+                    ::Agentmaster::AgentLogCaughtException(L"side panel folder menu: queue a NOT click"); // the click is lost
+                }
+            });
+            Grid::SetColumn(view.notButton, 3);
+            g.Children().Append(view.notButton);
             addRow(std::move(view), g, tip, L"am.side.filter.folderMenu.folder." + std::to_wstring(i), name);
+            // The ⊘ BRIGHT while the pointer is over its line (the panel rows' "dim until hovered"), through the line's index
+            // and the weak page; handledEventsToo, as the row's Button may mark its pointer events handled. A finger has no hover.
+            if (lineIndex < _sidePanelFolderMenuRows.size() && _sidePanelFolderMenuRows[lineIndex].button)
+            {
+                const auto setHot = [weakThis, lineIndex](bool hot) {
+                    try
+                    {
+                        const auto self = weakThis.get();
+                        if (!self || lineIndex >= self->_sidePanelFolderMenuRows.size())
+                        {
+                            return;
+                        }
+                        auto& row = self->_sidePanelFolderMenuRows[lineIndex];
+                        row.hot = hot;
+                        SidePanelPaintNotButton(row.notButton, row.negated, hot);
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"side panel folder menu: the NOT button's hover"); // it stays as painted
+                    }
+                };
+                const auto rowButton = _sidePanelFolderMenuRows[lineIndex].button;
+                rowButton.AddHandler(UIElement::PointerEnteredEvent(),
+                                     winrt::box_value(PointerEventHandler{ [setHot](const IInspectable&, const PointerRoutedEventArgs& e) {
+                                         if (e.Pointer().PointerDeviceType() != winrt::Windows::Devices::Input::PointerDeviceType::Touch)
+                                         {
+                                             setHot(true);
+                                         }
+                                     } }),
+                                     true /* handledEventsToo */);
+                rowButton.AddHandler(UIElement::PointerExitedEvent(),
+                                     winrt::box_value(PointerEventHandler{ [setHot](const IInspectable&, const PointerRoutedEventArgs&) { setHot(false); } }),
+                                     true /* handledEventsToo */);
+            }
         }
         // The checks and the counts: the in-place refresh's own writes, so the two can never draw one state differently.
         const auto counts = _SidePanelFolderMenuCounts();
@@ -14506,15 +15242,20 @@ namespace winrt::TerminalApp::implementation
             }
             if (row.check)
             {
-                row.check.Text(row.checked ? L"\x2713" : L"");
+                row.check.Text(row.negated ? kSidePanelNotGlyph : (row.checked ? L"\x2713" : L""));
             }
             if (row.count)
             {
                 row.count.Text(winrt::hstring{ i < counts.size() ? std::to_wstring(counts[i]) : std::wstring{} });
             }
+            // The NOT look of a folder left out (SIDE_PANEL.md §2l "NOT: leave out"): its words and check in the NOT colors, its
+            // ⊘ lit; its status in words.
+            SidePanelPaintRowWordsForNot(row.label, row.check, row.negated);
+            SidePanelPaintNotButton(row.notButton, row.negated, row.hot);
+            AgentSetItemStatus(row.notButton, row.negated ? L"checked" : L"");
             if (row.button)
             {
-                AgentSetItemStatus(row.button, row.checked ? L"checked" : L"");
+                AgentSetItemStatus(row.button, row.negated ? L"left out" : (row.checked ? L"checked" : L""));
             }
         }
     }
@@ -14541,6 +15282,7 @@ namespace winrt::TerminalApp::implementation
                 row.path = line.path;
                 row.includeSubfolders = line.includeSubfolders;
                 row.checked = line.checked;
+                row.negated = line.negated; // left out now (SIDE_PANEL.md §2l "NOT: leave out")
                 if (wordsMoved && row.label)
                 {
                     SidePanelSetFolderMenuLabel(row.label, row.path, row.includeSubfolders);
@@ -14556,19 +15298,23 @@ namespace winrt::TerminalApp::implementation
                 {
                     continue;
                 }
-                const std::wstring check = row.checked ? L"\x2713" : L"";
+                const std::wstring check = row.negated ? std::wstring{ kSidePanelNotGlyph } : std::wstring{ row.checked ? L"\x2713" : L"" };
                 const std::wstring count = i < counts.size() ? std::to_wstring(counts[i]) : std::wstring{};
                 if (row.check && std::wstring_view{ row.check.Text() } != check)
                 {
                     row.check.Text(winrt::hstring{ check });
+                    // The NOT colors follow the check (a ✓ ↔ ⊘ ↔ nothing move is the only thing that changes them).
+                    SidePanelPaintRowWordsForNot(row.label, row.check, row.negated);
                 }
                 if (row.count && std::wstring_view{ row.count.Text() } != count)
                 {
                     row.count.Text(winrt::hstring{ count });
                 }
+                SidePanelPaintNotButton(row.notButton, row.negated, row.hot); // change-gated inside
+                AgentSetItemStatus(row.notButton, row.negated ? L"checked" : L"");
                 if (row.button)
                 {
-                    AgentSetItemStatus(row.button, row.checked ? L"checked" : L""); // change-gated inside
+                    AgentSetItemStatus(row.button, row.negated ? L"left out" : (row.checked ? L"checked" : L"")); // change-gated inside
                 }
             }
         }
@@ -14622,6 +15368,39 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    void TerminalPage::_SidePanelOnFolderMenuNot(size_t index) noexcept
+    {
+        using Kind = AgentSidePanelFolderMenuRowView::Kind;
+        try
+        {
+            if (!_SidePanelFolderMenuOpen() || index >= _sidePanelFolderMenuRows.size())
+            {
+                return; // closed before the tick ran, or the rows were rebuilt meanwhile
+            }
+            const AgentSidePanelFolderMenuRowView row = _sidePanelFolderMenuRows[index];
+            if (row.kind != Kind::Folder)
+            {
+                return; // Pick… has no ⊘
+            }
+            // SIDE_PANEL.md §2l "NOT: leave out": judged against the record AS IT IS (the pure rule) — left out → back, else left
+            // out with the line's choice, its ✓ taken out. The one writer persists, re-filters and rewrites the checks and counts
+            // in place (the lines keep their place). A folder left out is no pick of the history (that list holds folders to
+            // turn on): nothing is remembered.
+            auto next = _sidePanelFilters;
+            bool leftOut = false;
+            if (!::Agentmaster::SidePanelToggleNotFolderLine(next, SidePanelLineOf(row), leftOut))
+            {
+                return; // not an absolute folder (never, for a line made from the history): nothing to change
+            }
+            _SidePanelSetFilters(std::move(next), leftOut ? L"not folder+ (folder menu)" : L"not folder- (folder menu)");
+        }
+        catch (...)
+        {
+            // The ⊘ is lost; the submenu shows the record as it is. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelOnFolderMenuNot");
+        }
+    }
+
     std::vector<size_t> TerminalPage::_SidePanelFolderMenuCounts()
     {
         using Kind = AgentSidePanelFolderMenuRowView::Kind;
@@ -14660,19 +15439,21 @@ namespace winrt::TerminalApp::implementation
                 continue;
             }
             auto f = _SidePanelFilterFactsOf(s, matcher.NeedsTags(), matcher.NeedsFavorite(), unread);
-            if (!::Agentmaster::SidePanelPassesAllBut(matcher.Passed(f, true), ::Agentmaster::SidePanelFacet::Folder))
+            // Every facet but By Folder AND its ⊘ twin (SIDE_PANEL.md §2l "NOT: leave out"): a line's ✓ lifts the line's own
+            // ⊘ — the other ⊘ folders are judged per line below, as they stay after the click.
+            if (!::Agentmaster::SidePanelPassesAllButMask(matcher.Passed(f, true), ::Agentmaster::SidePanelFacetPairBits(::Agentmaster::SidePanelFacet::Folder)))
             {
                 continue; // another filter (or the text) already hides it: no line would list it
             }
-            if (_sidePanelFilters.folders.empty())
+            if (_sidePanelFilters.folders.empty() && _sidePanelFilters.notFolders.empty())
             {
-                // _SidePanelFilterFactsOf fills the folder keys only while By Folder has a pick; a line needs them always.
+                // _SidePanelFilterFactsOf fills the folder keys only while By Folder (or its ⊘) has a pick; a line needs them always.
                 f.launchKey = s.workingDir.empty() ? std::wstring{} : ::Agentmaster::NormDirKey(s.workingDir);
                 f.inferredKey = s.inferredWorkingDir.empty() ? std::wstring{} : ::Agentmaster::NormDirKey(s.inferredWorkingDir);
             }
             for (size_t i = 0; i < lines.size(); ++i)
             {
-                if (lines[i] && ::Agentmaster::SidePanelFolderLineCovers(*lines[i], f))
+                if (lines[i] && ::Agentmaster::SidePanelFolderLineCovers(*lines[i], f) && !matcher.OtherNotFolderCovers(f, lines[i]->key))
                 {
                     ++counts[i];
                 }
@@ -14949,7 +15730,19 @@ namespace winrt::TerminalApp::implementation
                 familyNames.push_back(anchor ? std::wstring{ OneLine(anchor->title) } : std::wstring{}); // aligned with the anchors
             }
         }
-        const auto chips = ::Agentmaster::SidePanelFilterChips(_sidePanelFilters, textActive ? SidePanelAiTrim(_sidePanelSearchText) : std::wstring{}, _sidePanelFilterTextOff, familyNames);
+        // The ⊘ fork family chip's names (SIDE_PANEL.md §2l "NOT: leave out"), looked up the same way.
+        std::vector<std::wstring> notFamilyNames;
+        if (!_sidePanelFilters.notForkFamiliesOf.empty() && _sessionRegistry)
+        {
+            notFamilyNames.reserve(_sidePanelFilters.notForkFamiliesOf.size());
+            for (const auto& anchorId : _sidePanelFilters.notForkFamiliesOf)
+            {
+                const auto anchor = _sessionRegistry->GetWithoutQueue(anchorId);
+                notFamilyNames.push_back(anchor ? std::wstring{ OneLine(anchor->title) } : std::wstring{});
+            }
+        }
+        const auto chips = ::Agentmaster::SidePanelFilterChips(_sidePanelFilters, textActive ? SidePanelAiTrim(_sidePanelSearchText) : std::wstring{}, _sidePanelFilterTextOff, familyNames,
+                                                               notFamilyNames);
         // THE STATS LINE (SIDE_PANEL.md §2s — the user's "a whole row dedicated to stats", shown "Always, in card mode"): the
         // circles and the count, edited in place (cheap when nothing moved). Its count reads "N of M" exactly while the
         // chips line below shows (a filter picked or text typed — the old chips row's "N of M", which "stays"), else "N
@@ -14993,12 +15786,16 @@ namespace winrt::TerminalApp::implementation
             // The glyph and the words are the face of ONE BUTTON, the chip's body (the user's "clicking each filter item with
             // x toggle it"): a click switches that filter off and on again; the ✕ beside it drops it.
             size_t folderOrdinal = 0;
+            size_t notFolderOrdinal = 0;
             for (const auto& chip : chips)
             {
+                // A ⊘ chip (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick "“not” + red edge"): the NOT edge, and "not" in
+                // the NOT color before its words; otherwise drawn as its ✓ twin's chip (its glyph, its words, its switch).
+                const bool isNot = ::Agentmaster::SidePanelChipIsNot(chip.kind);
                 Grid cell{};
                 Border back{};
                 back.Background(SolidColorBrush{ kSidePanelChipFill });
-                back.BorderBrush(Fill(0xFF, 0x56, 0x56, 0x56));
+                back.BorderBrush(isNot ? SolidColorBrush{ kSidePanelNotEdge } : Fill(0xFF, 0x56, 0x56, 0x56));
                 back.BorderThickness(ThicknessHelper::FromUniformLength(1));
                 back.CornerRadius(CornerRadiusHelper::FromUniformRadius(kSidePanelChipCornerRadius));
                 cell.Children().Append(back);
@@ -15043,9 +15840,38 @@ namespace winrt::TerminalApp::implementation
                 face.Orientation(Orientation::Horizontal);
                 face.Spacing(4);
                 face.VerticalAlignment(VerticalAlignment::Center);
-                // The glyph of the facet (the state's dot, the first tag's ribbon, the icon font for the rest).
+                // The glyph of the facet (the state's dot, the first tag's ribbon, the icon font for the rest). A ⊘ chip wears its
+                // ✓ twin's glyph — its OWN first state's dot, its own first tag's ribbon — so the facet reads the same both ways.
+                using ChipKind = ::Agentmaster::SidePanelChipKind;
+                const auto plainKind = [](ChipKind kind) {
+                    switch (kind)
+                    {
+                    case ChipKind::NotFolder:
+                        return ChipKind::Folder;
+                    case ChipKind::NotState:
+                        return ChipKind::State;
+                    case ChipKind::NotTag:
+                        return ChipKind::Tag;
+                    case ChipKind::NotDraft:
+                        return ChipKind::Draft;
+                    case ChipKind::NotUnread:
+                        return ChipKind::Unread;
+                    case ChipKind::NotPinned:
+                        return ChipKind::Pinned;
+                    case ChipKind::NotFavorite:
+                        return ChipKind::Favorite;
+                    case ChipKind::NotActive:
+                        return ChipKind::Active;
+                    case ChipKind::NotBranch:
+                        return ChipKind::Branch;
+                    case ChipKind::NotForkFamily:
+                        return ChipKind::ForkFamily;
+                    default:
+                        return kind;
+                    }
+                };
                 UIElement glyph{ nullptr };
-                switch (chip.kind)
+                switch (plainKind(chip.kind))
                 {
                 case ::Agentmaster::SidePanelChipKind::Folder:
                     glyph = SidePanelFluentGlyph(kSidePanelFolderGlyph, 10, 0.85);
@@ -15053,9 +15879,10 @@ namespace winrt::TerminalApp::implementation
                 case ::Agentmaster::SidePanelChipKind::State:
                 {
                     auto stateDot = Text(L"\x25CF", 9, false, 1.0);
+                    const uint32_t chipStates = isNot ? _sidePanelFilters.notStates : _sidePanelFilters.states;
                     for (const auto& choice : ::Agentmaster::kSidePanelStateChoices)
                     {
-                        if ((_sidePanelFilters.states & choice.bit) != 0)
+                        if ((chipStates & choice.bit) != 0)
                         {
                             stateDot.Foreground(SolidColorBrush{ StateColor(choice.state) }); // the first picked state's color
                             break;
@@ -15065,9 +15892,12 @@ namespace winrt::TerminalApp::implementation
                     break;
                 }
                 case ::Agentmaster::SidePanelChipKind::Tag:
-                    glyph = _sidePanelFilters.tags.empty() ? SidePanelMakeTagRibbon(Color{ 0xFF, 0x55, 0x55, 0x55 }) :
-                                                             SidePanelMakeTagRibbon(ResolveTagDisplayColor(_sidePanelFilters.tags.front(), _sidePanelTagColors));
+                {
+                    const auto& chipTags = isNot ? _sidePanelFilters.notTags : _sidePanelFilters.tags;
+                    glyph = chipTags.empty() ? SidePanelMakeTagRibbon(Color{ 0xFF, 0x55, 0x55, 0x55 }) :
+                                               SidePanelMakeTagRibbon(ResolveTagDisplayColor(chipTags.front(), _sidePanelTagColors));
                     break;
+                }
                 case ::Agentmaster::SidePanelChipKind::Draft:
                     glyph = Text(L"\x2022\x2022\x2022", 9, true, 0.9);
                     break;
@@ -15113,6 +15943,15 @@ namespace winrt::TerminalApp::implementation
                     fe.VerticalAlignment(VerticalAlignment::Center);
                 }
                 face.Children().Append(glyph);
+                if (isNot)
+                {
+                    // The "not" of a ⊘ chip, in the NOT color, between the glyph and the words: "🕐 not active in 1 h" (the
+                    // user's pick of the Active NOT's words). Its own TextBlock, so the words keep their ink and trimming.
+                    auto notWord = Text(L"not", kSidePanelChipFontSize, true, 1.0);
+                    notWord.Foreground(SolidColorBrush{ kSidePanelNotInk });
+                    notWord.VerticalAlignment(VerticalAlignment::Center);
+                    face.Children().Append(notWord);
+                }
                 auto words = Text(winrt::hstring{ chip.text }, kSidePanelChipFontSize, false, 0.95);
                 words.VerticalAlignment(VerticalAlignment::Center);
                 words.TextTrimming(TextTrimming::CharacterEllipsis);
@@ -15213,6 +16052,13 @@ namespace winrt::TerminalApp::implementation
                             {
                                 return;
                             }
+                            // ...and a ⊘ folder chip by its index into the ⊘ folders, the same way (SIDE_PANEL.md §2l "NOT: leave out").
+                            if (chip.kind == ::Agentmaster::SidePanelChipKind::NotFolder &&
+                                (chip.folderIndex >= page->_sidePanelFilters.notFolders.size() ||
+                                 ::Agentmaster::SidePanelFolderChipText(page->_sidePanelFilters.notFolders[chip.folderIndex]) != chip.text))
+                            {
+                                return;
+                            }
                             page->_SidePanelSetFilters(::Agentmaster::SidePanelFiltersWithoutChip(page->_sidePanelFilters, chip), L"chip x");
                         });
                     }
@@ -15230,6 +16076,8 @@ namespace winrt::TerminalApp::implementation
                                                              L"Paused with the whole row: " + chip.tip + L" Click the chip to apply this filter alone, or Resume filter for all of them." :
                                                              L"Paused: " + chip.tip + L" Click the chip to apply it again.") :
                                                         chip.tip + L" Click the chip to pause this filter without dropping it.";
+                // The chip's WHOLE words — "not wip" for a ⊘ chip — for its accessible names (its "not" is a TextBlock of its own).
+                const std::wstring chipWords = ::Agentmaster::SidePanelChipWords(chip);
                 AgentSetTip(cell, winrt::hstring{ chipTip }, kSidePanelButtonTipDelay);
                 AgentSetTip(toggle, winrt::hstring{ chipTip }, kSidePanelButtonTipDelay);
                 // Ids: am.side.chip.<kind>[.<n>] — n counts the folder chips from 0 — on the chip's WORDS (as before the body was
@@ -15267,6 +16115,38 @@ namespace winrt::TerminalApp::implementation
                 case ::Agentmaster::SidePanelChipKind::ForkFamily:
                     id += L"family";
                     break;
+                // The ⊘ chips (SIDE_PANEL.md §2l "NOT: leave out"): their "notOff" tokens — notState, notTag, … — and
+                // notFolder.<n>, n counting the ⊘ folder chips from 0 (E2E_TESTING.md §6.3; ids are added, never renamed).
+                case ::Agentmaster::SidePanelChipKind::NotFolder:
+                    id += L"notFolder." + std::to_wstring(notFolderOrdinal++);
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotState:
+                    id += L"notState";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotTag:
+                    id += L"notTag";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotDraft:
+                    id += L"notDraft";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotUnread:
+                    id += L"notUnread";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotPinned:
+                    id += L"notPinned";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotFavorite:
+                    id += L"notFavorite";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotActive:
+                    id += L"notActive";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotBranch:
+                    id += L"notBranch";
+                    break;
+                case ::Agentmaster::SidePanelChipKind::NotForkFamily:
+                    id += L"notFamily";
+                    break;
                 case ::Agentmaster::SidePanelChipKind::Text:
                 default:
                     id += L"text";
@@ -15275,11 +16155,16 @@ namespace winrt::TerminalApp::implementation
                 AgentSetAutomationId(words, id);
                 AgentSetAutomationId(toggle, id + L".toggle");
                 // Named by what a click does (its content is a glyph and words, which name nothing by themselves), and its
-                // state in words: "paused" while the filter does not apply (the dimming is pixels only).
-                AgentSetAccessibleName(toggle, (chip.off ? L"Resume the filter " : L"Pause the filter ") + chip.text);
+                // state in words: "paused" while the filter does not apply (the dimming is pixels only). A ⊘ chip by its whole
+                // words ("not wip"), and its words' own element named so (its "not" is drawn apart).
+                AgentSetAccessibleName(toggle, (chip.off ? L"Resume the filter " : L"Pause the filter ") + chipWords);
                 AgentSetItemStatus(toggle, chip.off ? L"paused" : L"");
+                if (isNot)
+                {
+                    AgentSetAccessibleName(words, chipWords);
+                }
                 AgentSetAutomationId(remove, id + L".remove");
-                AgentSetAccessibleName(remove, L"Remove the filter " + chip.text);
+                AgentSetAccessibleName(remove, L"Remove the filter " + chipWords);
                 children.Append(cell);
             }
             // Pause filter / Resume filter (the user's request of 2026-11-12: "Next to the clear button add clickable 'pause
@@ -15515,6 +16400,17 @@ namespace winrt::TerminalApp::implementation
             face.Spacing(kSidePanelStatsDotGapPx);
             face.VerticalAlignment(VerticalAlignment::Center);
             face.Children().Append(dot);
+            if (!place.closed)
+            {
+                // The ⊘ of a state LEFT OUT (SIDE_PANEL.md §2l "NOT: leave out" — a right-click on the circle), between the dot
+                // and the number, in the NOT color; collapsed until the state is left out (a collapsed child takes no room).
+                view.notMark = Text(kSidePanelNotGlyph, kSidePanelChipFontSize, true, 1.0);
+                view.notMark.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ kSidePanelSymbolFont });
+                view.notMark.Foreground(SolidColorBrush{ kSidePanelNotInk });
+                view.notMark.VerticalAlignment(VerticalAlignment::Center);
+                view.notMark.Visibility(Visibility::Collapsed);
+                face.Children().Append(view.notMark);
+            }
             face.Children().Append(view.number);
             if (place.closed)
             {
@@ -15577,6 +16473,32 @@ namespace winrt::TerminalApp::implementation
                     catch (...)
                     {
                         ::Agentmaster::AgentLogCaughtException(L"side panel stats circle: queue the toggle"); // the click is lost
+                    }
+                });
+                // THE RIGHT-CLICK (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick "+ menu + stats circles", 2026-12-05):
+                // leave the state out of the list, or bring it back. ContextRequested, not RightTapped: it is the one event
+                // every context gesture raises (a mouse's right button, a pen's barrel, a finger's press-and-hold), and marking
+                // it handled keeps any menu an ancestor holds from opening over the circle. Behind the same double-click guard
+                // as the click; on a clean tick; the state's bit by value, the page weakly.
+                body.ContextRequested([weakThis, bit](const IInspectable&, const winrt::Windows::UI::Xaml::Input::ContextRequestedEventArgs& e) {
+                    e.Handled(true);
+                    const auto self = weakThis.get();
+                    if (!self || !self->_SidePanelFilterRowClickAllowed(/*toggle*/ true))
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        self->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weakThis, bit]() {
+                            if (const auto page = weakThis.get())
+                            {
+                                page->_SidePanelToggleStatsNotState(bit); // noexcept
+                            }
+                        });
+                    }
+                    catch (...)
+                    {
+                        ::Agentmaster::AgentLogCaughtException(L"side panel stats circle: queue the NOT toggle"); // the right-click is lost
                     }
                 });
                 view.cell.Children().Append(body);
@@ -15647,11 +16569,25 @@ namespace winrt::TerminalApp::implementation
                     view.back.BorderBrush(SolidColorBrush{ kSidePanelStatsRingOff });
                     view.back.Background(SolidColorBrush{ kSidePanelStatsPickedFill });
                     break;
+                // A state LEFT OUT (SIDE_PANEL.md §2l "NOT: leave out"): the NOT ring — bright while its NOT applies, faint while
+                // held but off — over the NOT fill, and the ⊘ before its number.
+                case ::Agentmaster::SidePanelStatsPick::NotApplied:
+                    view.back.BorderBrush(SolidColorBrush{ kSidePanelNotEdge });
+                    view.back.Background(SolidColorBrush{ kSidePanelNotFill });
+                    break;
+                case ::Agentmaster::SidePanelStatsPick::NotOff:
+                    view.back.BorderBrush(SolidColorBrush{ kSidePanelNotEdgeFaint });
+                    view.back.Background(SolidColorBrush{ kSidePanelNotFill });
+                    break;
                 case ::Agentmaster::SidePanelStatsPick::None:
                 default:
                     view.back.BorderBrush(SolidColorBrush{ Colors::Transparent() });
                     view.back.Background(SolidColorBrush{ Colors::Transparent() });
                     break;
+                }
+                if (view.notMark)
+                {
+                    view.notMark.Visibility(::Agentmaster::SidePanelStatsPickIsNot(circle.pick) ? Visibility::Visible : Visibility::Collapsed);
                 }
             }
             if (view.dimmed != circle.dimmed)
@@ -15735,6 +16671,27 @@ namespace winrt::TerminalApp::implementation
         {
             // The pick is lost; the line shows the record as it is. Recorded (Rule #18).
             ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleStatsState");
+        }
+    }
+
+    void TerminalPage::_SidePanelToggleStatsNotState(uint32_t stateBit) noexcept
+    {
+        try
+        {
+            // The funnel's state row's ⊘ (_SidePanelOnFilterRowNot, Kind::State): the bit flips in ⊘ By State — taking the
+            // state's ✓ out when it leaves it out — and the one writer does the rest (a NOT ADDED switches its chip on and
+            // resumes a paused row; a NOT dropped leaves both). The nav line says where it came from.
+            auto next = _sidePanelFilters;
+            if (!::Agentmaster::SidePanelToggleNotState(next, stateBit))
+            {
+                return; // a bit no state owns (never from a built cell)
+            }
+            _SidePanelSetFilters(std::move(next), L"stats not state");
+        }
+        catch (...)
+        {
+            // The NOT is lost; the line shows the record as it is. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_SidePanelToggleStatsNotState");
         }
     }
 
@@ -17777,6 +18734,13 @@ namespace winrt::TerminalApp::implementation
                 _SidePanelSyncFactCaches();
                 in->forkFamilyApplies = true;
                 in->forkFamily = _sidePanelForkFamilyIds;
+            }
+            if (::Agentmaster::SidePanelFacetInEffect(_sidePanelFilters, ::Agentmaster::SidePanelFacet::NotForkFamily))
+            {
+                // The ⊘ families (SIDE_PANEL.md §2l "NOT: leave out"), from their own cache the same way.
+                _SidePanelSyncFactCaches();
+                in->notForkFamilyApplies = true;
+                in->notForkFamily = _sidePanelNotForkFamilyIds;
             }
             if (st.contentKey == in->key)
             {

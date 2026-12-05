@@ -51,6 +51,22 @@
 // fork family), picks of different kinds narrow it together (AND). So Branch and Fork family hold SEVERAL values now. A
 // line whose pick is in effect shows a check, and its click takes that one pick out (SidePanelApplyCardPick).
 //
+// NOT — LEAVE OUT (the user's request of 2026-12-05: "Suggest me via questions html tool how should we filter with a NOT, so
+// we can NOT active somehow"; their picks the same day, from live mockups: "⊘ beside each row", the Active NOT's chip "not
+// active in 1 h", a NOT chip "“not” + red edge", and "+ menu + stats circles"): every kind of filter has a ⊘ TWIN — a facet
+// of its own (SidePanelFacet::Not*) that hides EXACTLY the sessions the same ✓ pick alone would keep:
+//   - a ⊘ narrows together (AND) with every other filter, ✓ and ⊘ alike; the ⊘ picks of one kind each hide theirs (a session
+//     is listed only when it matches NONE of them);
+//   - a value is ✓ or ⊘, never both: every edit that picks one takes its twin out (SidePanelToggleState and the others), and
+//     normalizing drops the ⊘ of a value also picked ✓ (only a hand-edited record holds both);
+//   - ✓ Active within 24 h + ⊘ 1 h is a RANGE (active today, quiet this hour); a ⊘ window that is not shorter than the ✓
+//     window would list nothing, so the newer pick replaces the older (SidePanelSetActiveWithin, SidePanelSetNotActiveWithin);
+//   - each ⊘ kind has its chip ("not" + the words its ✓ twin's chip would show: SidePanelChipWords), its own switch and pause
+//     like any chip, and its keys in the window record (all new keys, so an older build keeps them as residue);
+//   - the funnel's counts stay "what a ✓ pick would list": a row's count leaves out its facet AND its twin (the ✓ click
+//     lifts the row's own ⊘), and By Tag's and By Folder's counts keep every OTHER ⊘ of theirs (SidePanelFilterMatcher::
+//     CarriesOtherNotTag, OtherNotFolderCovers).
+//
 // WHAT lives here (no WinRT, no XAML, no file IO): the facets and their bits, the six states and the four "active within"
 // windows the panel offers, the filter record and its edits, the per-session facts the predicate reads, the compiled
 // matcher (folder keys and tag names folded once per list update), the chips the row shows and what each chip's ✕ leaves,
@@ -71,6 +87,7 @@
 #include <string_view>
 #include <unordered_map> // the fork links' adjacency (SidePanelForkFamily)
 #include <unordered_set> // a fork family's member ids
+#include <utility> // std::pair — a flag's ✓ and ⊘ members (SidePanelFlagMembers)
 #include <vector>
 
 #include "Json.h" // json::Value — the window record's "sidePanelFilters" object
@@ -100,9 +117,22 @@ namespace Agentmaster
         Text, // the typed text in the filter box (its verdict is the caller's: SidePanelSessionMatches)
         Branch, // By Branch (a card's Filter menu): the session is on the picked git branch
         ForkFamily, // Fork family (a card's Filter menu): the session belongs to the fork family of the picked session
+        // ===== The NOT twins (SIDE_PANEL.md §2l "NOT: leave out"; the user's picks of 2026-12-05) =====
+        // Each passes a session that matches NONE of its ⊘ picks — exactly the sessions its ✓ twin would NOT keep — and an
+        // empty one passes everything. After ForkFamily, so no earlier value moved; SidePanelFacetTwin pairs them up.
+        NotFolder, // ⊘ By Folder (the panel's By Folder submenu, a card's menu): no ⊘ folder covers the session
+        NotState, // ⊘ By State: the session is in none of the ⊘ states (a closed session is in none)
+        NotTag, // ⊘ By Tag: the session carries none of the ⊘ tags, and carries one while ⊘ Untagged is picked
+        NotDraft, // ⊘ Unsent draft: the session's input box holds no draft
+        NotUnread, // ⊘ Unread: the session is not in the unread census
+        NotPinned, // ⊘ Pinned to top: the card is not pinned
+        NotFavorite, // ⊘ Favorite: the session carries no ★
+        NotActive, // ⊘ Active within (the user's "NOT active"): the session was NOT active in the ⊘ window (quiet longer)
+        NotBranch, // ⊘ By Branch (a card's menu): the session is on none of the ⊘ branches
+        NotForkFamily, // ⊘ Fork family (a card's menu): the session belongs to none of the ⊘ fork families
     };
-    // How many facets there are (the enum's size); the all-pass mask has this many bits.
-    inline constexpr uint32_t kSidePanelFacetCount = 11;
+    // How many facets there are (the enum's size); the all-pass mask has this many bits. 21 bits: a uint32_t mask holds them.
+    inline constexpr uint32_t kSidePanelFacetCount = 21;
 
     // The bit of one facet in a facet mask.
     //   facet   - the facet.
@@ -125,6 +155,93 @@ namespace Agentmaster
     [[nodiscard]] constexpr bool SidePanelPassesAllBut(uint32_t passed, SidePanelFacet facet) noexcept
     {
         return (passed | SidePanelFacetBit(facet)) == kSidePanelAllFacets;
+    }
+
+    // Does a session pass every facet except the ones of `ignored`? The question behind a count whose pick moves TWO facets: a
+    // funnel row's ✓ click picks its value AND lifts that value's ⊘ (SidePanelFacetPairBits), so the row's count judges the
+    // session with both left out.
+    //   passed  - SidePanelFilterMatcher::Passed for the session.
+    //   ignored - the facet bits whose verdicts are ignored.
+    //   returns - true when every other facet passes.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr bool SidePanelPassesAllButMask(uint32_t passed, uint32_t ignored) noexcept
+    {
+        return (passed | ignored) == kSidePanelAllFacets;
+    }
+
+    // Is a facet one of the NOT twins — a facet of ⊘ picks, which hide what they match?
+    //   facet   - the facet.
+    //   returns - true for NotFolder … NotForkFamily.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr bool SidePanelIsNotFacet(SidePanelFacet facet) noexcept
+    {
+        return static_cast<uint32_t>(facet) >= static_cast<uint32_t>(SidePanelFacet::NotFolder) &&
+               static_cast<uint32_t>(facet) < kSidePanelFacetCount;
+    }
+
+    // The TWIN of a facet: a ✓ facet's ⊘ facet (State -> NotState) and a ⊘ facet's ✓ facet (NotState -> State) — the pair
+    // whose picks of one value exclude each other (a value is ✓ or ⊘, never both). The typed text has no twin.
+    //   facet   - the facet.
+    //   returns - its twin; Text answers Text (and so does a value no entry owns).
+    //   throws  - nothing.
+    [[nodiscard]] constexpr SidePanelFacet SidePanelFacetTwin(SidePanelFacet facet) noexcept
+    {
+        switch (facet)
+        {
+        case SidePanelFacet::Folder:
+            return SidePanelFacet::NotFolder;
+        case SidePanelFacet::State:
+            return SidePanelFacet::NotState;
+        case SidePanelFacet::Tag:
+            return SidePanelFacet::NotTag;
+        case SidePanelFacet::Draft:
+            return SidePanelFacet::NotDraft;
+        case SidePanelFacet::Unread:
+            return SidePanelFacet::NotUnread;
+        case SidePanelFacet::Pinned:
+            return SidePanelFacet::NotPinned;
+        case SidePanelFacet::Favorite:
+            return SidePanelFacet::NotFavorite;
+        case SidePanelFacet::Active:
+            return SidePanelFacet::NotActive;
+        case SidePanelFacet::Branch:
+            return SidePanelFacet::NotBranch;
+        case SidePanelFacet::ForkFamily:
+            return SidePanelFacet::NotForkFamily;
+        case SidePanelFacet::NotFolder:
+            return SidePanelFacet::Folder;
+        case SidePanelFacet::NotState:
+            return SidePanelFacet::State;
+        case SidePanelFacet::NotTag:
+            return SidePanelFacet::Tag;
+        case SidePanelFacet::NotDraft:
+            return SidePanelFacet::Draft;
+        case SidePanelFacet::NotUnread:
+            return SidePanelFacet::Unread;
+        case SidePanelFacet::NotPinned:
+            return SidePanelFacet::Pinned;
+        case SidePanelFacet::NotFavorite:
+            return SidePanelFacet::Favorite;
+        case SidePanelFacet::NotActive:
+            return SidePanelFacet::Active;
+        case SidePanelFacet::NotBranch:
+            return SidePanelFacet::Branch;
+        case SidePanelFacet::NotForkFamily:
+            return SidePanelFacet::ForkFamily;
+        case SidePanelFacet::Text:
+        default:
+            return SidePanelFacet::Text;
+        }
+    }
+
+    // The bits of a facet AND its twin: what a funnel row's count leaves out (SidePanelPassesAllButMask), because the row's ✓
+    // click picks its value and lifts that value's ⊘ in one go. For Text, its one bit.
+    //   facet   - the facet (either of the pair).
+    //   returns - the two bits.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr uint32_t SidePanelFacetPairBits(SidePanelFacet facet) noexcept
+    {
+        return SidePanelFacetBit(facet) | SidePanelFacetBit(SidePanelFacetTwin(facet));
     }
 
     // ===== The panel's sections: which are expanded (SIDE_PANEL.md §2l "The sections remember") ========================
@@ -468,17 +585,28 @@ namespace Agentmaster
     // by FoldTagName, states cut to kSidePanelAllStateBits, the window either 0 or in (0, kSidePanelActiveMaxMinutes], the
     // chips' off bits cut to the facets that hold a pick (kSidePanelOffFacetBits).
 
+    // Does the record hold any ⊘ (NOT) pick? (SIDE_PANEL.md §2l "NOT: leave out".)
+    //   filters - the record.
+    //   returns - true when at least one NOT facet holds a pick.
+    //   throws  - nothing.
+    [[nodiscard]] inline bool SidePanelFiltersHaveNot(const SidePanelFilters& filters) noexcept
+    {
+        return !filters.notFolders.empty() || filters.notStates != 0 || !filters.notTags.empty() || filters.notUntagged || filters.notDraft ||
+               filters.notUnread || filters.notPinned || filters.notFavorite || filters.notActiveWithinMinutes != 0 ||
+               !filters.notBranches.empty() || !filters.notForkFamiliesOf.empty();
+    }
+
     // Does the record hold any MENU pick? (The typed text is the caller's to add: it is not part of the record.)
     // ⚠ PICKED, not applied: a paused record, or one whose every chip is switched off, still answers true (its chips row
     // shows, its picks are saved). Ask SidePanelFiltersNarrow for "does a menu filter narrow the list now".
     //   filters - the record.
-    //   returns - true when at least one facet other than Text holds a pick.
+    //   returns - true when at least one facet other than Text holds a pick — a ✓ pick or a ⊘ one.
     //   throws  - nothing.
     [[nodiscard]] inline bool SidePanelFiltersActive(const SidePanelFilters& filters) noexcept
     {
         return !filters.folders.empty() || filters.states != 0 || !filters.tags.empty() || filters.untagged || filters.draft ||
                filters.unread || filters.pinned || filters.favorite || filters.activeWithinMinutes != 0 || !filters.branches.empty() ||
-               !filters.forkFamiliesOf.empty();
+               !filters.forkFamiliesOf.empty() || SidePanelFiltersHaveNot(filters);
     }
 
     // The mask of the facets that hold a pick (a facet with none is left out). ⚠ PICKED, not applied — see
@@ -501,6 +629,17 @@ namespace Agentmaster
         mask |= textActive ? SidePanelFacetBit(SidePanelFacet::Text) : 0u;
         mask |= filters.branches.empty() ? 0u : SidePanelFacetBit(SidePanelFacet::Branch);
         mask |= filters.forkFamiliesOf.empty() ? 0u : SidePanelFacetBit(SidePanelFacet::ForkFamily);
+        // The ⊘ twins: each a facet of its own (SIDE_PANEL.md §2l "NOT: leave out").
+        mask |= filters.notFolders.empty() ? 0u : SidePanelFacetBit(SidePanelFacet::NotFolder);
+        mask |= (filters.notStates & kSidePanelAllStateBits) == 0 ? 0u : SidePanelFacetBit(SidePanelFacet::NotState);
+        mask |= (filters.notTags.empty() && !filters.notUntagged) ? 0u : SidePanelFacetBit(SidePanelFacet::NotTag);
+        mask |= filters.notDraft ? SidePanelFacetBit(SidePanelFacet::NotDraft) : 0u;
+        mask |= filters.notUnread ? SidePanelFacetBit(SidePanelFacet::NotUnread) : 0u;
+        mask |= filters.notPinned ? SidePanelFacetBit(SidePanelFacet::NotPinned) : 0u;
+        mask |= filters.notFavorite ? SidePanelFacetBit(SidePanelFacet::NotFavorite) : 0u;
+        mask |= filters.notActiveWithinMinutes == 0 ? 0u : SidePanelFacetBit(SidePanelFacet::NotActive);
+        mask |= filters.notBranches.empty() ? 0u : SidePanelFacetBit(SidePanelFacet::NotBranch);
+        mask |= filters.notForkFamiliesOf.empty() ? 0u : SidePanelFacetBit(SidePanelFacet::NotForkFamily);
         return mask;
     }
 
@@ -516,11 +655,16 @@ namespace Agentmaster
     // The facets whose ONE chip a click switches off through SidePanelFilters::offFacets. By Folder is not among them: it
     // has a chip per folder (SidePanelFolderFilter::off). Nor is Text: the typed text is not part of the record (its switch
     // is the caller's). A stored mask is cut to these bits, and to the facets that hold a pick, on normalizing.
+    // The ⊘ twins switch the same way (each its own chip, its own bit), but NotFolder: like By Folder, a chip per ⊘ folder.
     inline constexpr uint32_t kSidePanelOffFacetBits = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::Tag) |
                                                        SidePanelFacetBit(SidePanelFacet::Draft) | SidePanelFacetBit(SidePanelFacet::Unread) |
                                                        SidePanelFacetBit(SidePanelFacet::Pinned) | SidePanelFacetBit(SidePanelFacet::Favorite) |
                                                        SidePanelFacetBit(SidePanelFacet::Active) | SidePanelFacetBit(SidePanelFacet::Branch) |
-                                                       SidePanelFacetBit(SidePanelFacet::ForkFamily);
+                                                       SidePanelFacetBit(SidePanelFacet::ForkFamily) | SidePanelFacetBit(SidePanelFacet::NotState) |
+                                                       SidePanelFacetBit(SidePanelFacet::NotTag) | SidePanelFacetBit(SidePanelFacet::NotDraft) |
+                                                       SidePanelFacetBit(SidePanelFacet::NotUnread) | SidePanelFacetBit(SidePanelFacet::NotPinned) |
+                                                       SidePanelFacetBit(SidePanelFacet::NotFavorite) | SidePanelFacetBit(SidePanelFacet::NotActive) |
+                                                       SidePanelFacetBit(SidePanelFacet::NotBranch) | SidePanelFacetBit(SidePanelFacet::NotForkFamily);
 
     // One facet of kSidePanelOffFacetBits and the token the window record stores for it in "off" (never a bit number: the
     // enum may grow, a saved switch must keep its meaning). The tokens are the chips' own id words (am.side.chip.<token>).
@@ -529,7 +673,7 @@ namespace Agentmaster
         SidePanelFacet facet; // the facet whose chip is switched off
         const wchar_t* token; // the window record's stable token ("state")
     };
-    // Every facet of kSidePanelOffFacetBits, in the enum's order (the order the "off" array is written in).
+    // Every ✓ facet of kSidePanelOffFacetBits, in the enum's order (the order the "off" array is written in).
     inline constexpr SidePanelOffFacetToken kSidePanelOffFacetTokens[] = {
         { SidePanelFacet::State, L"state" },
         { SidePanelFacet::Tag, L"tag" },
@@ -540,6 +684,21 @@ namespace Agentmaster
         { SidePanelFacet::Active, L"active" },
         { SidePanelFacet::Branch, L"branch" },
         { SidePanelFacet::ForkFamily, L"family" },
+    };
+    // Every ⊘ facet of kSidePanelOffFacetBits, in the enum's order: the tokens of the record's "notOff" array (the NOT chips
+    // switched off), which are also the NOT chips' id words (am.side.chip.<token>). A key of their OWN, never more tokens in
+    // "off": an older build rewrites "off" from the tokens it knows at every save (it would drop these), but keeps a key it
+    // never reads as residue (StateCompat.h) — so a NOT chip switched off stays off across a run of an older build.
+    inline constexpr SidePanelOffFacetToken kSidePanelNotOffFacetTokens[] = {
+        { SidePanelFacet::NotState, L"notState" },
+        { SidePanelFacet::NotTag, L"notTag" },
+        { SidePanelFacet::NotDraft, L"notDraft" },
+        { SidePanelFacet::NotUnread, L"notUnread" },
+        { SidePanelFacet::NotPinned, L"notPinned" },
+        { SidePanelFacet::NotFavorite, L"notFavorite" },
+        { SidePanelFacet::NotActive, L"notActive" },
+        { SidePanelFacet::NotBranch, L"notBranch" },
+        { SidePanelFacet::NotForkFamily, L"notFamily" },
     };
 
     // Does the record hold a pick in one facet? (Picked, whether or not it applies.)
@@ -565,10 +724,11 @@ namespace Agentmaster
         {
             return false;
         }
-        if (facet == SidePanelFacet::Folder)
+        if (facet == SidePanelFacet::Folder || facet == SidePanelFacet::NotFolder)
         {
-            // One chip per folder: the facet applies while any of them is on (the folders combine with OR).
-            for (const auto& folder : filters.folders)
+            // One chip per folder: the facet applies while any of them is on (the folders combine with OR; the ⊘ folders each
+            // hide theirs).
+            for (const auto& folder : facet == SidePanelFacet::Folder ? filters.folders : filters.notFolders)
             {
                 if (!folder.off)
                 {
@@ -666,6 +826,33 @@ namespace Agentmaster
         {
             out.forkFamiliesOf = filters.forkFamiliesOf;
         }
+        // The ⊘ twins, by the same switches (a ⊘ folder by its own).
+        for (const auto& folder : filters.notFolders)
+        {
+            if (!folder.off)
+            {
+                out.notFolders.push_back(SidePanelFolderFilter{ folder.path, folder.includeSubfolders });
+            }
+        }
+        out.notStates = on(SidePanelFacet::NotState) ? filters.notStates : 0u;
+        if (on(SidePanelFacet::NotTag))
+        {
+            out.notTags = filters.notTags;
+            out.notUntagged = filters.notUntagged;
+        }
+        out.notDraft = filters.notDraft && on(SidePanelFacet::NotDraft);
+        out.notUnread = filters.notUnread && on(SidePanelFacet::NotUnread);
+        out.notPinned = filters.notPinned && on(SidePanelFacet::NotPinned);
+        out.notFavorite = filters.notFavorite && on(SidePanelFacet::NotFavorite);
+        out.notActiveWithinMinutes = on(SidePanelFacet::NotActive) ? filters.notActiveWithinMinutes : 0u;
+        if (on(SidePanelFacet::NotBranch))
+        {
+            out.notBranches = filters.notBranches;
+        }
+        if (on(SidePanelFacet::NotForkFamily))
+        {
+            out.notForkFamiliesOf = filters.notForkFamiliesOf;
+        }
         return out;
     }
 
@@ -717,6 +904,24 @@ namespace Agentmaster
     }
 
     // ===== Edits (each keeps the record normalized; each returns whether it changed anything) ==========================
+    // A VALUE IS ✓ OR ⊘, NEVER BOTH (SIDE_PANEL.md §2l "NOT: leave out"): every edit that PICKS a value — ✓ or ⊘ — takes the
+    // value's twin out in the same edit, so the newest pick wins. (The normalizer's own tie-break, the ✓ kept, is only for a
+    // hand-edited record: an edit must never leave both, or a ⊘ click on a ✓ row would be undone by the normalizer.)
+
+    // Take a folder out of a folder list by its key (any spelling, any case on Windows).
+    //   folders - By Folder's picks or its ⊘ picks.
+    //   key     - NormDirKey of the folder.
+    //   returns - true when an entry was taken out.
+    //   throws  - std::bad_alloc (a key of a held folder).
+    inline bool SidePanelEraseFolderKey(std::vector<SidePanelFolderFilter>& folders, const std::wstring& key)
+    {
+        const auto before = folders.size();
+        std::erase_if(folders, [&](const SidePanelFolderFilter& folder) {
+            const std::wstring own = TrimFolderPath(folder.path);
+            return !own.empty() && NormDirKey(own) == key;
+        });
+        return folders.size() != before;
+    }
 
     // Add a folder to By Folder — the folder card's Filter. A folder already picked (the same NormDirKey, whatever its
     // spelling or case) keeps its place and takes the new Include-subfolders choice, so picking it again with the box
@@ -724,6 +929,7 @@ namespace Agentmaster
     // A PICK APPLIES (the user's "A pick resumes", 2026-11-12): the folder picked — new, or picked again — is switched ON,
     // and a paused row is resumed, so the pick always shows its effect. Picking again a folder whose chip was dimmed, or
     // any folder while the row is paused, therefore changes the record even when the folder and its choice are the same.
+    // A folder that was ⊘ (left out) stops being so: a value is ✓ or ⊘, never both.
     //   filters           - the record to edit.
     //   rawPath           - the folder as typed or picked; trimmed here (TrimFolderPath).
     //   includeSubfolders - the card's check box.
@@ -738,13 +944,15 @@ namespace Agentmaster
             return false;
         }
         const std::wstring key = NormDirKey(path);
+        // The folder's ⊘ goes first (a normalized record never holds both, so this is a no-op whenever the ✓ is already there).
+        const bool notTakenOut = SidePanelEraseFolderKey(filters.notFolders, key);
         for (auto& existing : filters.folders)
         {
             if (NormDirKey(existing.path) == key)
             {
                 if (existing.includeSubfolders == includeSubfolders && !existing.off && !filters.paused)
                 {
-                    return false;
+                    return notTakenOut;
                 }
                 existing.includeSubfolders = includeSubfolders;
                 existing.off = false; // picked again: its chip is on
@@ -757,7 +965,44 @@ namespace Agentmaster
         return true;
     }
 
-    // Toggle one state of By State.
+    // Add a folder to ⊘ By Folder — leave out the sessions it covers (By Folder's submenu's ⊘, a card's "Not in <folder>").
+    // The twin of SidePanelAddFolderFilter, by the same rules: a ⊘ folder already there keeps its place and takes the new
+    // choice; the pick is switched on and resumes a paused row; the folder's ✓ goes (a value is ✓ or ⊘, never both).
+    //   filters           - the record to edit.
+    //   rawPath           - the folder; trimmed here (TrimFolderPath).
+    //   includeSubfolders - true: the folder and everything under it; false: exactly that folder.
+    //   returns           - true when the record changed; false for a path that is not an absolute folder, or a ⊘ pick
+    //                       identical to one already there and applied.
+    //   throws            - std::bad_alloc.
+    inline bool SidePanelAddNotFolderFilter(SidePanelFilters& filters, std::wstring_view rawPath, bool includeSubfolders)
+    {
+        std::wstring path = TrimFolderPath(rawPath);
+        if (path.empty() || !IsAbsoluteFolderPath(path))
+        {
+            return false;
+        }
+        const std::wstring key = NormDirKey(path);
+        const bool pickTakenOut = SidePanelEraseFolderKey(filters.folders, key);
+        for (auto& existing : filters.notFolders)
+        {
+            if (NormDirKey(TrimFolderPath(existing.path)) == key)
+            {
+                if (existing.includeSubfolders == includeSubfolders && !existing.off && !filters.paused)
+                {
+                    return pickTakenOut;
+                }
+                existing.includeSubfolders = includeSubfolders;
+                existing.off = false; // picked again: its chip is on
+                filters.paused = false; // ...and the row applies (a pick resumes)
+                return true;
+            }
+        }
+        filters.notFolders.push_back(SidePanelFolderFilter{ std::move(path), includeSubfolders });
+        filters.paused = false; // a pick resumes a paused row
+        return true;
+    }
+
+    // Toggle one state of By State. A state turned ON stops being ⊘ (a value is ✓ or ⊘, never both).
     //   filters - the record to edit.
     //   bit     - a SidePanelStateChoice::bit; a value outside kSidePanelAllStateBits changes nothing.
     //   returns - true when the record changed.
@@ -770,10 +1015,47 @@ namespace Agentmaster
             return false;
         }
         filters.states ^= bit;
+        if ((filters.states & bit) != 0)
+        {
+            filters.notStates &= ~bit; // picked now: its ⊘ goes
+        }
         return true;
     }
 
-    // Toggle one tag of By Tag: picked -> dropped, else added (in the spelling given, normalized).
+    // Toggle one state of ⊘ By State (the state row's ⊘, a stats circle's right-click, a card's "Not <state>"): left out ->
+    // back, else left out. A state turned ⊘ stops being ✓.
+    //   filters - the record to edit.
+    //   bit     - a SidePanelStateChoice::bit; a value outside kSidePanelAllStateBits changes nothing.
+    //   returns - true when the record changed.
+    //   throws  - nothing.
+    inline bool SidePanelToggleNotState(SidePanelFilters& filters, uint32_t bit) noexcept
+    {
+        bit &= kSidePanelAllStateBits;
+        if (bit == 0)
+        {
+            return false;
+        }
+        filters.notStates ^= bit;
+        if ((filters.notStates & bit) != 0)
+        {
+            filters.states &= ~bit; // left out now: its ✓ goes
+        }
+        return true;
+    }
+
+    // Take one tag out of a tag list by its folded name.
+    //   tags    - By Tag's picks or its ⊘ picks.
+    //   folded  - FoldTagName of the tag.
+    //   returns - true when an entry was taken out.
+    //   throws  - std::bad_alloc (a fold).
+    inline bool SidePanelEraseTag(std::vector<std::wstring>& tags, const std::wstring& folded)
+    {
+        const auto before = tags.size();
+        std::erase_if(tags, [&](const std::wstring& t) { return FoldTagName(t) == folded; });
+        return tags.size() != before;
+    }
+
+    // Toggle one tag of By Tag: picked -> dropped, else added (in the spelling given, normalized). A tag added stops being ⊘.
     //   filters - the record to edit.
     //   tag     - the tag's display name; matched to a picked one case-insensitively (FoldTagName).
     //   returns - true when the record changed; false for a name that normalizes to nothing.
@@ -794,11 +1076,127 @@ namespace Agentmaster
         else
         {
             filters.tags.push_back(name);
+            (void)SidePanelEraseTag(filters.notTags, folded); // picked now: its ⊘ goes
         }
         return true;
     }
 
-    // Put "Active within" on a window.
+    // Toggle one tag of ⊘ By Tag (the tag row's ⊘, a card's "Not tagged <tag>"): left out -> back, else left out. A tag left
+    // out stops being ✓.
+    //   filters - the record to edit.
+    //   tag     - the tag's display name; matched case-insensitively (FoldTagName).
+    //   returns - true when the record changed; false for a name that normalizes to nothing.
+    //   throws  - std::bad_alloc.
+    inline bool SidePanelToggleNotTag(SidePanelFilters& filters, const std::wstring& tag)
+    {
+        const std::wstring name = NormalizeTagName(tag);
+        if (name.empty())
+        {
+            return false;
+        }
+        const std::wstring folded = FoldTagName(name);
+        if (!SidePanelEraseTag(filters.notTags, folded))
+        {
+            filters.notTags.push_back(name);
+            (void)SidePanelEraseTag(filters.tags, folded); // left out now: its ✓ goes
+        }
+        return true;
+    }
+
+    // Toggle By Tag's "Untagged". Turned on, it stops being ⊘.
+    //   filters - the record to edit.
+    //   returns - true (the switch always moves).
+    //   throws  - nothing.
+    inline bool SidePanelToggleUntagged(SidePanelFilters& filters) noexcept
+    {
+        filters.untagged = !filters.untagged;
+        if (filters.untagged)
+        {
+            filters.notUntagged = false;
+        }
+        return true;
+    }
+
+    // Toggle ⊘ Untagged — leave out the sessions that carry no tag. Turned on, it stops being ✓.
+    //   filters - the record to edit.
+    //   returns - true (the switch always moves).
+    //   throws  - nothing.
+    inline bool SidePanelToggleNotUntagged(SidePanelFilters& filters) noexcept
+    {
+        filters.notUntagged = !filters.notUntagged;
+        if (filters.notUntagged)
+        {
+            filters.untagged = false;
+        }
+        return true;
+    }
+
+    // The ✓ member and the ⊘ member of one of the four flags.
+    //   filters - the record.
+    //   facet   - Draft, Unread, Pinned or Favorite (either twin of them is accepted and answers the same pair).
+    //   returns - { the ✓ bool, the ⊘ bool }; { null, null } for any other facet.
+    //   throws  - nothing.
+    [[nodiscard]] inline std::pair<bool*, bool*> SidePanelFlagMembers(SidePanelFilters& filters, SidePanelFacet facet) noexcept
+    {
+        const SidePanelFacet plain = SidePanelIsNotFacet(facet) ? SidePanelFacetTwin(facet) : facet;
+        switch (plain)
+        {
+        case SidePanelFacet::Draft:
+            return { &filters.draft, &filters.notDraft };
+        case SidePanelFacet::Unread:
+            return { &filters.unread, &filters.notUnread };
+        case SidePanelFacet::Pinned:
+            return { &filters.pinned, &filters.notPinned };
+        case SidePanelFacet::Favorite:
+            return { &filters.favorite, &filters.notFavorite };
+        default:
+            return { nullptr, nullptr };
+        }
+    }
+
+    // Toggle one of the four flags (the funnel's flag row): on -> off, else on — and then its ⊘ goes.
+    //   filters - the record to edit.
+    //   facet   - Draft, Unread, Pinned or Favorite; any other facet changes nothing.
+    //   returns - true when the record changed.
+    //   throws  - nothing.
+    inline bool SidePanelToggleFlag(SidePanelFilters& filters, SidePanelFacet facet) noexcept
+    {
+        const auto [on, not_] = SidePanelFlagMembers(filters, facet);
+        if (!on)
+        {
+            return false;
+        }
+        *on = !*on;
+        if (*on)
+        {
+            *not_ = false;
+        }
+        return true;
+    }
+
+    // Toggle the ⊘ of one of the four flags (the flag row's ⊘): leave out the sessions with that flag, or stop. Turned on,
+    // the flag's ✓ goes.
+    //   filters - the record to edit.
+    //   facet   - Draft, Unread, Pinned or Favorite (or a NOT twin of them); any other facet changes nothing.
+    //   returns - true when the record changed.
+    //   throws  - nothing.
+    inline bool SidePanelToggleNotFlag(SidePanelFilters& filters, SidePanelFacet facet) noexcept
+    {
+        const auto [on, not_] = SidePanelFlagMembers(filters, facet);
+        if (!not_)
+        {
+            return false;
+        }
+        *not_ = !*not_;
+        if (*not_)
+        {
+            *on = false;
+        }
+        return true;
+    }
+
+    // Put "Active within" on a window. With a ⊘ window that is NOT SHORTER than it (✓ 1 h with ⊘ 24 h would list nothing),
+    // the ⊘ goes: the newer pick wins — and so does a ✓ of the very window that was ⊘.
     //   filters - the record to edit.
     //   minutes - the window (0 = any time); a value past kSidePanelActiveMaxMinutes reads as 0.
     //   returns - true when the record changed.
@@ -806,11 +1204,39 @@ namespace Agentmaster
     inline bool SidePanelSetActiveWithin(SidePanelFilters& filters, uint32_t minutes) noexcept
     {
         const uint32_t value = minutes > kSidePanelActiveMaxMinutes ? 0u : minutes;
-        if (filters.activeWithinMinutes == value)
+        const bool notGoes = value != 0 && filters.notActiveWithinMinutes >= value;
+        if (filters.activeWithinMinutes == value && !notGoes)
         {
             return false;
         }
         filters.activeWithinMinutes = value;
+        if (notGoes)
+        {
+            filters.notActiveWithinMinutes = 0;
+        }
+        return true;
+    }
+
+    // Put ⊘ "Active within" on a window — the user's "NOT active": leave out the sessions active in the last `minutes`, so the
+    // list keeps the ones quiet longer. With a ✓ window that is NOT LONGER than it (✓ 1 h with ⊘ 24 h would list nothing),
+    // the ✓ goes: the newer pick wins.
+    //   filters - the record to edit.
+    //   minutes - the ⊘ window (0 = none); a value past kSidePanelActiveMaxMinutes reads as 0.
+    //   returns - true when the record changed.
+    //   throws  - nothing.
+    inline bool SidePanelSetNotActiveWithin(SidePanelFilters& filters, uint32_t minutes) noexcept
+    {
+        const uint32_t value = minutes > kSidePanelActiveMaxMinutes ? 0u : minutes;
+        const bool pickGoes = value != 0 && filters.activeWithinMinutes != 0 && value >= filters.activeWithinMinutes;
+        if (filters.notActiveWithinMinutes == value && !pickGoes)
+        {
+            return false;
+        }
+        filters.notActiveWithinMinutes = value;
+        if (pickGoes)
+        {
+            filters.activeWithinMinutes = 0;
+        }
         return true;
     }
 
@@ -834,6 +1260,9 @@ namespace Agentmaster
         // looks its id up in SidePanelForkFamilies' set, the union of those families (the links are the caller's to gather).
         // Read only by the ForkFamily facet.
         bool inForkFamily{ false };
+        // The session belongs to one of the ⊘ fork families (SidePanelFilters::notForkFamiliesOf): the caller's lookup in the
+        // union of THOSE families, gathered like `inForkFamily`'s. Read only by the NotForkFamily facet.
+        bool inNotForkFamily{ false };
         // The session has NO open tab: a row of the "Sess" history below the open cards (SIDE_PANEL.md §2r,
         // SidePanelHistoryFactsOf). The State facet reads it — a closed session is in no state, so every By State pick hides
         // it. False for every open card (the default), which keeps their verdicts exactly as they were.
@@ -863,27 +1292,72 @@ namespace Agentmaster
         {
         }
 
-        // Does the Tag facet read the session's tags? (The caller then reads them for every session it judges.)
-        //   returns - true while By Tag has a pick that applies (a tag or Untagged; false while its chip is off).
+        // Does the Tag facet — or its ⊘ twin — read the session's tags? (The caller then reads them for every session it judges.)
+        //   returns - true while By Tag or ⊘ By Tag has a pick that applies (a tag or Untagged; false while its chip is off).
         //   throws  - nothing.
-        [[nodiscard]] bool NeedsTags() const noexcept { return !_tags.empty() || _untagged; }
-        // Does the Favorite flag read the session's ★? (The caller then reads it for every session it judges.)
-        //   returns - true while the flag is checked and applies.
+        [[nodiscard]] bool NeedsTags() const noexcept { return !_tags.empty() || _untagged || !_notTags.empty() || _notUntagged; }
+        // Does the Favorite flag — or its ⊘ — read the session's ★? (The caller then reads it for every session it judges.)
+        //   returns - true while the flag (or its ⊘) is checked and applies.
         //   throws  - nothing.
-        [[nodiscard]] bool NeedsFavorite() const noexcept { return _favorite; }
-        // Does the Unread flag read the unread census?
-        //   returns - true while the flag is checked and applies.
+        [[nodiscard]] bool NeedsFavorite() const noexcept { return _favorite || _notFavorite; }
+        // Does the Unread flag — or its ⊘ — read the unread census?
+        //   returns - true while the flag (or its ⊘) is checked and applies.
         //   throws  - nothing.
-        [[nodiscard]] bool NeedsUnread() const noexcept { return _unread; }
-        // Does the Branch facet read the session's branch? (The caller then copies it into the facts.)
-        //   returns - true while at least one branch is picked and the facet applies.
+        [[nodiscard]] bool NeedsUnread() const noexcept { return _unread || _notUnread; }
+        // Does the Branch facet — or its ⊘ — read the session's branch? (The caller then copies it into the facts.)
+        //   returns - true while at least one branch is picked (✓ or ⊘) and the facet applies.
         //   throws  - nothing.
-        [[nodiscard]] bool NeedsBranch() const noexcept { return !_branches.empty(); }
+        [[nodiscard]] bool NeedsBranch() const noexcept { return !_branches.empty() || !_notBranches.empty(); }
         // Does the ForkFamily facet read the session's membership? (The caller then looks every judged session up in the
         // families' set — which it must have gathered the fork links for.)
         //   returns - true while at least one fork family is picked and the facet applies.
         //   throws  - nothing.
         [[nodiscard]] bool NeedsForkFamily() const noexcept { return _family; }
+        // Does the ⊘ Fork family facet read the session's membership of the ⊘ families (SidePanelFilterFacts::inNotForkFamily)?
+        //   returns - true while at least one ⊘ fork family is picked and the facet applies.
+        //   throws  - nothing.
+        [[nodiscard]] bool NeedsNotForkFamily() const noexcept { return _notFamily; }
+        // Does By Folder — or its ⊘ — read the session's folder keys (SidePanelFilterFacts::launchKey / inferredKey)?
+        //   returns - true while a folder or a ⊘ folder applies.
+        //   throws  - nothing.
+        [[nodiscard]] bool NeedsFolderKeys() const noexcept { return !_folders.empty() || !_notFolders.empty(); }
+
+        // For By Tag's per-tag COUNTS (SIDE_PANEL.md §2l "NOT: leave out"): does the session carry a ⊘ tag OTHER than
+        // `foldedTag`? A tag row's ✓ click lifts that tag's own ⊘ but no other: a session carrying another ⊘ tag stays hidden
+        // after the click, so the row must not count it.
+        //   facts     - the session's facts (its tags).
+        //   foldedTag - FoldTagName of the row's tag.
+        //   returns   - true when one of its tags is ⊘ and is not `foldedTag`.
+        //   throws    - std::bad_alloc (a fold).
+        [[nodiscard]] bool CarriesOtherNotTag(const SidePanelFilterFacts& facts, const std::wstring& foldedTag) const
+        {
+            if (_notTags.empty() || !facts.tags)
+            {
+                return false;
+            }
+            for (const auto& tag : *facts.tags)
+            {
+                const std::wstring folded = FoldTagName(tag);
+                if (folded != foldedTag && std::find(_notTags.begin(), _notTags.end(), folded) != _notTags.end())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // For By Folder's per-folder COUNTS (its submenu's lines, the folder card's choices): does a ⊘ folder OTHER than the
+        // one of `key` cover the session? Turning a folder on lifts that folder's own ⊘ but no other.
+        //   facts   - the session's facts; BOTH folder keys must be filled.
+        //   key     - NormDirKey of the line's folder ("" = none: every ⊘ folder counts).
+        //   returns - true when another ⊘ folder covers the session's working or inferred folder.
+        //   throws  - nothing.
+        [[nodiscard]] bool OtherNotFolderCovers(const SidePanelFilterFacts& facts, const std::wstring& key) const noexcept
+        {
+            return std::any_of(_notFolders.begin(), _notFolders.end(), [&](const Folder& f) {
+                return f.key != key && (FolderKeyCovers(f.key, facts.launchKey, f.includeSubfolders) || FolderKeyCovers(f.key, facts.inferredKey, f.includeSubfolders));
+            });
+        }
 
         // The mask of the facets a session passes (an inactive facet always passes).
         //   facts  - the session's facts (see SidePanelFilterFacts for what each facet reads).
@@ -908,6 +1382,19 @@ namespace Agentmaster
             // unknown ("") matches no picked branch — the record never holds an empty one (NormalizeSidePanelFilters).
             passed |= (_branches.empty() || std::find(_branches.begin(), _branches.end(), facts.branch) != _branches.end()) ? SidePanelFacetBit(SidePanelFacet::Branch) : 0u;
             passed |= (!_family || facts.inForkFamily) ? SidePanelFacetBit(SidePanelFacet::ForkFamily) : 0u;
+            // THE ⊘ TWINS (SIDE_PANEL.md §2l "NOT: leave out"): each passes a session that matches NONE of its picks — the very
+            // test its ✓ twin keeps a session by, turned around. So a closed session (in no state) is never hidden by ⊘ By
+            // State, an unknown activity never by ⊘ Active within, an unknown branch never by ⊘ By Branch.
+            passed |= _NotFolderOk(facts) ? SidePanelFacetBit(SidePanelFacet::NotFolder) : 0u;
+            passed |= (_notStates == 0 || facts.closed || (_notStates & SidePanelStateBit(facts.state)) == 0) ? SidePanelFacetBit(SidePanelFacet::NotState) : 0u;
+            passed |= _NotTagOk(facts) ? SidePanelFacetBit(SidePanelFacet::NotTag) : 0u;
+            passed |= (!_notDraft || !facts.draft) ? SidePanelFacetBit(SidePanelFacet::NotDraft) : 0u;
+            passed |= (!_notUnread || !facts.unread) ? SidePanelFacetBit(SidePanelFacet::NotUnread) : 0u;
+            passed |= (!_notPinned || !facts.pinned) ? SidePanelFacetBit(SidePanelFacet::NotPinned) : 0u;
+            passed |= (!_notFavorite || !facts.favorite) ? SidePanelFacetBit(SidePanelFacet::NotFavorite) : 0u;
+            passed |= (_notActiveMinutes == 0 || !SidePanelActiveWithin(facts.lastActivityMs, _nowMs, _notActiveMinutes)) ? SidePanelFacetBit(SidePanelFacet::NotActive) : 0u;
+            passed |= (_notBranches.empty() || std::find(_notBranches.begin(), _notBranches.end(), facts.branch) == _notBranches.end()) ? SidePanelFacetBit(SidePanelFacet::NotBranch) : 0u;
+            passed |= (!_notFamily || !facts.inNotForkFamily) ? SidePanelFacetBit(SidePanelFacet::NotForkFamily) : 0u;
             return passed;
         }
 
@@ -958,24 +1445,43 @@ namespace Agentmaster
             _activeMinutes{ filters.activeWithinMinutes > kSidePanelActiveMaxMinutes ? 0u : filters.activeWithinMinutes },
             _nowMs{ nowMs },
             _branches{ filters.branches },
-            _family{ !filters.forkFamiliesOf.empty() }
+            _family{ !filters.forkFamiliesOf.empty() },
+            _notStates{ filters.notStates & kSidePanelAllStateBits },
+            _notUntagged{ filters.notUntagged },
+            _notDraft{ filters.notDraft },
+            _notUnread{ filters.notUnread },
+            _notPinned{ filters.notPinned },
+            _notFavorite{ filters.notFavorite },
+            _notActiveMinutes{ filters.notActiveWithinMinutes > kSidePanelActiveMaxMinutes ? 0u : filters.notActiveWithinMinutes },
+            _notBranches{ filters.notBranches },
+            _notFamily{ !filters.notForkFamiliesOf.empty() }
         {
-            for (const auto& folder : filters.folders)
-            {
-                const std::wstring path = TrimFolderPath(folder.path);
-                if (!path.empty() && IsAbsoluteFolderPath(path))
+            // A folder list compiled: each folder's key and its choice (a folder that is not absolute is skipped).
+            const auto compileFolders = [](const std::vector<SidePanelFolderFilter>& from, std::vector<Folder>& to) {
+                for (const auto& folder : from)
                 {
-                    _folders.push_back(Folder{ NormDirKey(path), folder.includeSubfolders });
+                    const std::wstring path = TrimFolderPath(folder.path);
+                    if (!path.empty() && IsAbsoluteFolderPath(path))
+                    {
+                        to.push_back(Folder{ NormDirKey(path), folder.includeSubfolders });
+                    }
                 }
-            }
-            for (const auto& tag : filters.tags)
-            {
-                const std::wstring name = NormalizeTagName(tag);
-                if (!name.empty())
+            };
+            // A tag list compiled: each name folded (a name that normalizes to nothing is skipped).
+            const auto compileTags = [](const std::vector<std::wstring>& from, std::vector<std::wstring>& to) {
+                for (const auto& tag : from)
                 {
-                    _tags.push_back(FoldTagName(name));
+                    const std::wstring name = NormalizeTagName(tag);
+                    if (!name.empty())
+                    {
+                        to.push_back(FoldTagName(name));
+                    }
                 }
-            }
+            };
+            compileFolders(filters.folders, _folders);
+            compileTags(filters.tags, _tags);
+            compileFolders(filters.notFolders, _notFolders);
+            compileTags(filters.notTags, _notTags);
         }
 
         // By Folder: no pick passes; else ANY pick covers the session's working or inferred folder (OR).
@@ -1005,6 +1511,29 @@ namespace Agentmaster
             return std::any_of(_tags.begin(), _tags.end(), [&](const std::wstring& folded) { return HasTag(facts, folded); });
         }
 
+        // ⊘ By Folder: no ⊘ folder covers the session's working or inferred folder (with no ⊘ folder, everything passes).
+        bool _NotFolderOk(const SidePanelFilterFacts& facts) const noexcept
+        {
+            return std::none_of(_notFolders.begin(), _notFolders.end(), [&](const Folder& f) {
+                return FolderKeyCovers(f.key, facts.launchKey, f.includeSubfolders) || FolderKeyCovers(f.key, facts.inferredKey, f.includeSubfolders);
+            });
+        }
+
+        // ⊘ By Tag: the session carries none of the ⊘ tags, and — while ⊘ Untagged is picked — carries at least one tag.
+        bool _NotTagOk(const SidePanelFilterFacts& facts) const
+        {
+            if (_notTags.empty() && !_notUntagged)
+            {
+                return true;
+            }
+            const bool hasNone = !facts.tags || facts.tags->empty();
+            if (_notUntagged && hasNone)
+            {
+                return false;
+            }
+            return std::none_of(_notTags.begin(), _notTags.end(), [&](const std::wstring& folded) { return HasTag(facts, folded); });
+        }
+
         std::vector<Folder> _folders; // By Folder's picks, compiled
         std::vector<std::wstring> _tags; // By Tag's picks, folded
         uint32_t _states{ 0 }; // By State's bits
@@ -1017,6 +1546,18 @@ namespace Agentmaster
         int64_t _nowMs{ 0 }; // the update's clock
         std::vector<std::wstring> _branches; // By Branch's picks, OR between them (empty = no constraint)
         bool _family{ false }; // at least one fork family is picked: only their members pass (the facts say who is one)
+        // The ⊘ twins (SIDE_PANEL.md §2l "NOT: leave out"): each hides what it matches.
+        std::vector<Folder> _notFolders; // ⊘ By Folder, compiled
+        std::vector<std::wstring> _notTags; // ⊘ By Tag, folded
+        uint32_t _notStates{ 0 }; // ⊘ By State's bits
+        bool _notUntagged{ false }; // ⊘ Untagged
+        bool _notDraft{ false }; // the four flags' ⊘
+        bool _notUnread{ false };
+        bool _notPinned{ false };
+        bool _notFavorite{ false };
+        uint32_t _notActiveMinutes{ 0 }; // ⊘ Active within (0 = none)
+        std::vector<std::wstring> _notBranches; // ⊘ By Branch
+        bool _notFamily{ false }; // at least one ⊘ fork family: its members are hidden (the facts say who is one)
     };
 
     // ===== The chips row ================================================================================================
@@ -1035,6 +1576,18 @@ namespace Agentmaster
         Text, // the typed text (its ✕ empties the filter box — the caller's)
         Branch, // the picked git branch (after the folders in the row; at the enum's end so no value moved)
         ForkFamily, // the picked fork family (after the branch in the row)
+        // The ⊘ chips (SIDE_PANEL.md §2l "NOT: leave out"): each in the row RIGHT AFTER its ✓ twin's place, read "not" + the
+        // words its twin would show (SidePanelChipWords). At the enum's end, so no value moved.
+        NotFolder, // one ⊘ folder (its index in SidePanelFilters::notFolders)
+        NotState, // the whole ⊘ By State facet
+        NotTag, // the whole ⊘ By Tag facet (⊘ tags and ⊘ Untagged)
+        NotDraft, // the ⊘ Unsent draft flag
+        NotUnread, // the ⊘ Unread flag
+        NotPinned, // the ⊘ Pinned to top flag
+        NotFavorite, // the ⊘ Favorite flag
+        NotActive, // the ⊘ Active within window (the user's "not active in 1 h")
+        NotBranch, // the ⊘ git branches
+        NotForkFamily, // the ⊘ fork families
     };
 
     // One chip of the row: its kind, the folder it stands for, its words, its tooltip and whether it applies. The glyph and
@@ -1042,8 +1595,11 @@ namespace Agentmaster
     struct SidePanelFilterChip
     {
         SidePanelChipKind kind{ SidePanelChipKind::Text };
-        size_t folderIndex{ 0 }; // Folder chips: the index in SidePanelFilters::folders (0 for every other kind)
-        std::wstring text; // the chip's words ("Agentmaster", "Running or Waiting for you", "“login”")
+        size_t folderIndex{ 0 }; // Folder chips: the index in SidePanelFilters::folders; NotFolder chips: in notFolders (0 for every other kind)
+        // The chip's words ("Agentmaster", "Running or Waiting for you", "“login”"). A ⊘ chip's words are its ✓ TWIN'S ("wip",
+        // "active in 1 h"): the "not" in front is drawn apart, in the NOT color (the user's pick "“not” + red edge") — read
+        // the whole words through SidePanelChipWords.
+        std::wstring text;
         std::wstring tip; // the full words, for the chip's tooltip ("Folder K:\x and every folder under it")
         // true: the chip is drawn DIMMED (the user's pick "Dimmed chips") — its filter is picked but does not apply, because
         // the chip was switched off by a click or the whole row is paused. The two read alike on purpose: what is dim is off.
@@ -1079,10 +1635,50 @@ namespace Agentmaster
             return SidePanelFacet::Branch;
         case SidePanelChipKind::ForkFamily:
             return SidePanelFacet::ForkFamily;
+        case SidePanelChipKind::NotFolder:
+            return SidePanelFacet::NotFolder;
+        case SidePanelChipKind::NotState:
+            return SidePanelFacet::NotState;
+        case SidePanelChipKind::NotTag:
+            return SidePanelFacet::NotTag;
+        case SidePanelChipKind::NotDraft:
+            return SidePanelFacet::NotDraft;
+        case SidePanelChipKind::NotUnread:
+            return SidePanelFacet::NotUnread;
+        case SidePanelChipKind::NotPinned:
+            return SidePanelFacet::NotPinned;
+        case SidePanelChipKind::NotFavorite:
+            return SidePanelFacet::NotFavorite;
+        case SidePanelChipKind::NotActive:
+            return SidePanelFacet::NotActive;
+        case SidePanelChipKind::NotBranch:
+            return SidePanelFacet::NotBranch;
+        case SidePanelChipKind::NotForkFamily:
+            return SidePanelFacet::NotForkFamily;
         case SidePanelChipKind::Text:
         default:
             return SidePanelFacet::Text;
         }
+    }
+
+    // Is a chip a ⊘ (NOT) chip — drawn with "not" in front and the NOT edge (the user's pick "“not” + red edge")?
+    //   kind    - the chip's kind.
+    //   returns - true for NotFolder … NotForkFamily.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr bool SidePanelChipIsNot(SidePanelChipKind kind) noexcept
+    {
+        return SidePanelIsNotFacet(SidePanelChipFacet(kind));
+    }
+
+    // A chip's WHOLE words: "not " + its words for a ⊘ chip ("not wip", "not active in 1 h" — the user's pick of the Active
+    // NOT's words), its words for any other. What an accessible name, a tooltip and a nav-free label read; the chip itself
+    // draws the "not" apart, in the NOT color.
+    //   chip    - the chip.
+    //   returns - the words.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline std::wstring SidePanelChipWords(const SidePanelFilterChip& chip)
+    {
+        return SidePanelChipIsNot(chip.kind) ? L"not " + chip.text : chip.text;
     }
 
     // The last component of a folder path, for a folder chip (a drive root names itself: "K:\").
@@ -1104,24 +1700,68 @@ namespace Agentmaster
         return trimmed.substr(sep + 1);
     }
 
+    // The words a folder chip shows for one folder (By Folder's, or ⊘ By Folder's without its "not"): its leaf, then
+    // " (exactly)" when its subfolders are not included. What a folder chip's click and ✕ compare the record with, so they
+    // drop nothing when the record moved since the row was drawn.
+    //   folder  - the folder pick.
+    //   returns - the words.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline std::wstring SidePanelFolderChipText(const SidePanelFolderFilter& folder)
+    {
+        return SidePanelFolderLeaf(folder.path) + (folder.includeSubfolders ? L"" : L" (exactly)");
+    }
+
+    // The words and the "whose" phrase of a ⊘ fork family chip: the families named like the ✓ chip names its own (a title; for
+    // one unknown family the bare "fork family"; among several, an unknown one by its id's first 8 characters).
+    //   anchors - SidePanelFilters::notForkFamiliesOf.
+    //   names   - names[i] is the title of the session anchors[i] is ("" or no entry = unknown).
+    //   returns - { the chip's words (without "not"), its tooltip }.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline std::pair<std::wstring, std::wstring> SidePanelNotForkFamilyChipWords(const std::vector<std::wstring>& anchors, const std::vector<std::wstring>& names)
+    {
+        const auto nameOf = [&](size_t i) { return i < names.size() ? names[i] : std::wstring{}; };
+        if (anchors.size() == 1)
+        {
+            const std::wstring name = nameOf(0);
+            return { name.empty() ? std::wstring{ L"fork family" } : L"fork family: " + name,
+                     name.empty() ? std::wstring{ L"Leaves out one session, the session it was forked from, and their forks." } :
+                                    L"Leaves out the session \x201C" + name + L"\x201D, the session it was forked from, and their forks." };
+        }
+        std::wstring words;
+        std::wstring sessions;
+        for (size_t i = 0; i < anchors.size(); ++i)
+        {
+            const std::wstring name = nameOf(i);
+            const std::wstring shown = name.empty() ? anchors[i].substr(0, 8) : name;
+            const bool last = i + 1 == anchors.size();
+            words += (i == 0 ? L"" : L" or ") + shown;
+            sessions += (i == 0 ? L"" : (last ? L" and " : L", ")) + (name.empty() ? shown : L"\x201C" + name + L"\x201D");
+        }
+        return { L"fork family: " + words, L"Leaves out the sessions " + sessions + L", the sessions they were forked from, and their forks." };
+    }
+
     // The chips the row shows, in the row's order: one per folder, one for the branches, one for the fork families, one for
-    // the states, one for the tags, one per flag, one for the window, one for the typed text. A pick that is OFF keeps its
-    // chip (SidePanelFilterChip::off): the row shows what is picked, dimmed where it does not apply — so a paused row is
-    // still the row, and never hides. A facet that holds several picks is ONE chip naming them all ("Running or Waiting
-    // for you", "main or dev"), whose ✕ drops them all — a card's Filter line takes out one of them (SidePanelApplyCardPick).
-    //   filters      - the window's record.
-    //   typedText    - the filter box's text, trimmed by the caller ("" = no text chip).
-    //   textOff      - the text chip was switched off by a click (the caller's flag; the record's pause dims it as well).
-    //   familyNames  - the fork family chip's names: familyNames[i] is the title of the session forkFamiliesOf[i] is
-    //                  (SidePanelFilters::forkFamiliesOf), looked up by the caller at draw time so a rename shows; "" (or no
-    //                  entry) = unknown. One family with no known name reads "fork family"; among several, an unknown
-    //                  one is named by its id's first 8 characters, so the chip still tells the families apart.
-    //   returns      - the chips (empty = the row hides).
-    //   throws       - std::bad_alloc.
+    // the states, one for the tags, one per flag, one for the window, one for the typed text — each ✓ chip followed by its
+    // ⊘ twin's (one per ⊘ folder; SIDE_PANEL.md §2l "NOT: leave out"), so a pick and its NOT sit side by side. A pick that
+    // is OFF keeps its chip (SidePanelFilterChip::off): the row shows what is picked, dimmed where it does not apply — so a
+    // paused row is still the row, and never hides. A facet that holds several picks is ONE chip naming them all ("Running
+    // or Waiting for you", "main or dev"), whose ✕ drops them all — a card's Filter line takes out one of them
+    // (SidePanelApplyCardPick).
+    //   filters        - the window's record.
+    //   typedText      - the filter box's text, trimmed by the caller ("" = no text chip).
+    //   textOff        - the text chip was switched off by a click (the caller's flag; the record's pause dims it as well).
+    //   familyNames    - the fork family chip's names: familyNames[i] is the title of the session forkFamiliesOf[i] is
+    //                    (SidePanelFilters::forkFamiliesOf), looked up by the caller at draw time so a rename shows; "" (or
+    //                    no entry) = unknown. One family with no known name reads "fork family"; among several, an unknown
+    //                    one is named by its id's first 8 characters, so the chip still tells the families apart.
+    //   notFamilyNames - the same for the ⊘ fork family chip (notFamilyNames[i] names notForkFamiliesOf[i]).
+    //   returns        - the chips (empty = the row hides).
+    //   throws         - std::bad_alloc.
     [[nodiscard]] inline std::vector<SidePanelFilterChip> SidePanelFilterChips(const SidePanelFilters& filters,
                                                                               std::wstring_view typedText,
                                                                               bool textOff = false,
-                                                                              const std::vector<std::wstring>& familyNames = {})
+                                                                              const std::vector<std::wstring>& familyNames = {},
+                                                                              const std::vector<std::wstring>& notFamilyNames = {})
     {
         std::vector<SidePanelFilterChip> chips;
         for (size_t i = 0; i < filters.folders.size(); ++i)
@@ -1135,6 +1775,18 @@ namespace Agentmaster
                                                   (L"Exactly the folder " + folder.path + L" (its subfolders are not included).");
             chips.push_back(std::move(chip));
         }
+        // ⊘ By Folder: one chip per ⊘ folder, right after the folders (its words are the ✓ chip's; "not" is drawn apart).
+        for (size_t i = 0; i < filters.notFolders.size(); ++i)
+        {
+            const auto& folder = filters.notFolders[i];
+            SidePanelFilterChip chip;
+            chip.kind = SidePanelChipKind::NotFolder;
+            chip.folderIndex = i;
+            chip.text = SidePanelFolderChipText(folder);
+            chip.tip = folder.includeSubfolders ? (L"Leaves out the sessions that work in " + folder.path + L" or in any folder under it.") :
+                                                  (L"Leaves out the sessions that work in exactly the folder " + folder.path + L" (its subfolders stay).");
+            chips.push_back(std::move(chip));
+        }
         // The two facets a card's Filter menu sets (SIDE_PANEL.md §2l "The card's Filter menu"): right after the folders,
         // the other "where the session works" picks.
         if (!filters.branches.empty())
@@ -1146,6 +1798,18 @@ namespace Agentmaster
                 chip.text += (chip.text.empty() ? L"" : L" or ") + branch;
             }
             chip.tip = (filters.branches.size() == 1 ? L"Sessions on the git branch " : L"Sessions on any of the git branches ") + chip.text + L" (in any repository).";
+            chips.push_back(std::move(chip));
+        }
+        if (!filters.notBranches.empty())
+        {
+            SidePanelFilterChip chip;
+            chip.kind = SidePanelChipKind::NotBranch;
+            for (const auto& branch : filters.notBranches)
+            {
+                chip.text += (chip.text.empty() ? L"" : L" or ") + branch;
+            }
+            chip.tip = (filters.notBranches.size() == 1 ? L"Leaves out the sessions on the git branch " : L"Leaves out the sessions on any of the git branches ") + chip.text +
+                       L" (in any repository).";
             chips.push_back(std::move(chip));
         }
         if (!filters.forkFamiliesOf.empty())
@@ -1180,6 +1844,15 @@ namespace Agentmaster
             }
             chips.push_back(std::move(chip));
         }
+        if (!filters.notForkFamiliesOf.empty())
+        {
+            SidePanelFilterChip chip;
+            chip.kind = SidePanelChipKind::NotForkFamily;
+            auto [words, tip] = SidePanelNotForkFamilyChipWords(filters.notForkFamiliesOf, notFamilyNames);
+            chip.text = std::move(words);
+            chip.tip = std::move(tip);
+            chips.push_back(std::move(chip));
+        }
         if ((filters.states & kSidePanelAllStateBits) != 0)
         {
             SidePanelFilterChip chip;
@@ -1192,6 +1865,20 @@ namespace Agentmaster
                 }
             }
             chip.tip = L"Sessions that are " + chip.text + L" now.";
+            chips.push_back(std::move(chip));
+        }
+        if ((filters.notStates & kSidePanelAllStateBits) != 0)
+        {
+            SidePanelFilterChip chip;
+            chip.kind = SidePanelChipKind::NotState;
+            for (const auto& choice : kSidePanelStateChoices)
+            {
+                if ((filters.notStates & choice.bit) != 0)
+                {
+                    chip.text += (chip.text.empty() ? L"" : L" or ") + std::wstring{ choice.label };
+                }
+            }
+            chip.tip = L"Leaves out the sessions that are " + chip.text + L" now.";
             chips.push_back(std::move(chip));
         }
         if (!filters.tags.empty() || filters.untagged)
@@ -1209,22 +1896,65 @@ namespace Agentmaster
             chip.tip = L"Sessions tagged " + chip.text + L".";
             chips.push_back(std::move(chip));
         }
+        if (!filters.notTags.empty() || filters.notUntagged)
+        {
+            SidePanelFilterChip chip;
+            chip.kind = SidePanelChipKind::NotTag;
+            for (const auto& tag : filters.notTags)
+            {
+                chip.text += (chip.text.empty() ? L"" : L" or ") + tag;
+            }
+            if (filters.notUntagged)
+            {
+                chip.text += chip.text.empty() ? L"untagged" : L" or untagged";
+            }
+            // In words a reader can follow: the tags, then the untagged sessions.
+            const std::wstring tagged = [&] {
+                std::wstring list;
+                for (const auto& tag : filters.notTags)
+                {
+                    list += (list.empty() ? L"" : L" or ") + tag;
+                }
+                return list;
+            }();
+            chip.tip = tagged.empty()          ? std::wstring{ L"Leaves out the sessions that carry no tag." } :
+                       filters.notUntagged     ? L"Leaves out the sessions tagged " + tagged + L", and the ones that carry no tag." :
+                                                 L"Leaves out the sessions tagged " + tagged + L".";
+            chips.push_back(std::move(chip));
+        }
         const auto flag = [&](bool on, SidePanelChipKind kind, const wchar_t* text, const wchar_t* tip) {
             if (on)
             {
                 chips.push_back(SidePanelFilterChip{ kind, 0, text, tip });
             }
         };
+        // Each flag, then its ⊘ (the two never both: a flag is ✓ or ⊘). A ⊘ flag's words are its ✓ twin's, lower-cased as
+        // they read after "not" ("not unread", "not pinned to top").
         flag(filters.draft, SidePanelChipKind::Draft, L"Unsent draft", L"Sessions whose input box holds a draft you have not sent (the 3 dots).");
+        flag(filters.notDraft, SidePanelChipKind::NotDraft, L"unsent draft", L"Leaves out the sessions whose input box holds a draft you have not sent (the 3 dots).");
         flag(filters.unread, SidePanelChipKind::Unread, L"Unread", L"Sessions with news you have not looked at (the red ring on their tab).");
+        flag(filters.notUnread, SidePanelChipKind::NotUnread, L"unread", L"Leaves out the sessions with news you have not looked at (the red ring on their tab).");
         flag(filters.pinned, SidePanelChipKind::Pinned, L"Pinned to top", L"Cards you pinned to the top of this list.");
+        flag(filters.notPinned, SidePanelChipKind::NotPinned, L"pinned to top", L"Leaves out the cards you pinned to the top of this list.");
         flag(filters.favorite, SidePanelChipKind::Favorite, L"Favorite", L"Sessions you marked with the \x2605.");
+        flag(filters.notFavorite, SidePanelChipKind::NotFavorite, L"favorite", L"Leaves out the sessions you marked with the \x2605.");
         if (filters.activeWithinMinutes != 0)
         {
             SidePanelFilterChip chip;
             chip.kind = SidePanelChipKind::Active;
             chip.text = SidePanelActiveChipText(filters.activeWithinMinutes);
             chip.tip = L"Sessions whose last activity is at most that old.";
+            chips.push_back(std::move(chip));
+        }
+        if (filters.notActiveWithinMinutes != 0)
+        {
+            // The user's pick of the Active NOT's words: "not active in 1 h" — the ✓ chip's words with "not" in front.
+            SidePanelFilterChip chip;
+            chip.kind = SidePanelChipKind::NotActive;
+            chip.text = SidePanelActiveChipText(filters.notActiveWithinMinutes);
+            chip.tip = filters.activeWithinMinutes != 0 ?
+                           std::wstring{ L"Leaves out the sessions active more recently than that: with the Active within window, the sessions active in that window but quiet since." } :
+                           std::wstring{ L"Leaves out the sessions active more recently than that: the list keeps the ones quiet longer." };
             chips.push_back(std::move(chip));
         }
         if (!typedText.empty())
@@ -1245,6 +1975,10 @@ namespace Agentmaster
             else if (chip.kind == SidePanelChipKind::Folder)
             {
                 chip.off = chip.folderIndex < filters.folders.size() && filters.folders[chip.folderIndex].off;
+            }
+            else if (chip.kind == SidePanelChipKind::NotFolder)
+            {
+                chip.off = chip.folderIndex < filters.notFolders.size() && filters.notFolders[chip.folderIndex].off;
             }
             else if (chip.kind == SidePanelChipKind::Text)
             {
@@ -1302,6 +2036,41 @@ namespace Agentmaster
         case SidePanelChipKind::ForkFamily:
             filters.forkFamiliesOf.clear(); // every picked family, likewise
             break;
+        // The ⊘ chips drop their own picks alone; the ✓ twin's stay.
+        case SidePanelChipKind::NotFolder:
+            if (chip.folderIndex < filters.notFolders.size())
+            {
+                filters.notFolders.erase(filters.notFolders.begin() + static_cast<std::ptrdiff_t>(chip.folderIndex));
+            }
+            break;
+        case SidePanelChipKind::NotState:
+            filters.notStates = 0;
+            break;
+        case SidePanelChipKind::NotTag:
+            filters.notTags.clear();
+            filters.notUntagged = false;
+            break;
+        case SidePanelChipKind::NotDraft:
+            filters.notDraft = false;
+            break;
+        case SidePanelChipKind::NotUnread:
+            filters.notUnread = false;
+            break;
+        case SidePanelChipKind::NotPinned:
+            filters.notPinned = false;
+            break;
+        case SidePanelChipKind::NotFavorite:
+            filters.notFavorite = false;
+            break;
+        case SidePanelChipKind::NotActive:
+            filters.notActiveWithinMinutes = 0;
+            break;
+        case SidePanelChipKind::NotBranch:
+            filters.notBranches.clear();
+            break;
+        case SidePanelChipKind::NotForkFamily:
+            filters.notForkFamiliesOf.clear();
+            break;
         case SidePanelChipKind::Text:
         default:
             break;
@@ -1348,6 +2117,11 @@ namespace Agentmaster
                 changed = changed || folder.off;
                 folder.off = false;
             }
+            for (auto& folder : filters.notFolders)
+            {
+                changed = changed || folder.off;
+                folder.off = false;
+            }
             changed = changed || filters.offFacets != 0 || (textActive && textOff);
             filters.offFacets = 0;
             textOff = false;
@@ -1368,9 +2142,10 @@ namespace Agentmaster
     inline bool SidePanelToggleChip(SidePanelFilters& filters, const SidePanelFilterChip& chip, bool textActive, bool& textOff) noexcept
     {
         const SidePanelFacet facet = SidePanelChipFacet(chip.kind);
-        const bool inRow = chip.kind == SidePanelChipKind::Text   ? textActive :
-                           chip.kind == SidePanelChipKind::Folder ? chip.folderIndex < filters.folders.size() :
-                                                                    SidePanelFacetPicked(filters, facet);
+        const bool inRow = chip.kind == SidePanelChipKind::Text      ? textActive :
+                           chip.kind == SidePanelChipKind::Folder    ? chip.folderIndex < filters.folders.size() :
+                           chip.kind == SidePanelChipKind::NotFolder ? chip.folderIndex < filters.notFolders.size() :
+                                                                       SidePanelFacetPicked(filters, facet);
         if (!inRow)
         {
             return false;
@@ -1383,7 +2158,12 @@ namespace Agentmaster
             {
                 filters.folders[i].off = !(chip.kind == SidePanelChipKind::Folder && i == chip.folderIndex);
             }
-            // Folder and Text have no bit in kSidePanelOffFacetBits, so clearing "the clicked facet's bit" is a no-op for them.
+            for (size_t i = 0; i < filters.notFolders.size(); ++i)
+            {
+                filters.notFolders[i].off = !(chip.kind == SidePanelChipKind::NotFolder && i == chip.folderIndex);
+            }
+            // Folder, NotFolder and Text have no bit in kSidePanelOffFacetBits, so clearing "the clicked facet's bit" is a
+            // no-op for them.
             filters.offFacets = SidePanelActiveFacets(filters, false) & kSidePanelOffFacetBits & ~SidePanelFacetBit(facet);
             textOff = textActive && chip.kind != SidePanelChipKind::Text;
             return true;
@@ -1392,6 +2172,9 @@ namespace Agentmaster
         {
         case SidePanelChipKind::Folder:
             filters.folders[chip.folderIndex].off = !filters.folders[chip.folderIndex].off;
+            break;
+        case SidePanelChipKind::NotFolder:
+            filters.notFolders[chip.folderIndex].off = !filters.notFolders[chip.folderIndex].off;
             break;
         case SidePanelChipKind::Text:
             textOff = !textOff;
@@ -1489,6 +2272,76 @@ namespace Agentmaster
             }))
         {
             switchOn(SidePanelFacet::ForkFamily);
+        }
+        // THE ⊘ TWINS (SIDE_PANEL.md §2l "NOT: leave out"): a ⊘ pick is a pick, so it resumes the row the same way — a ⊘
+        // folder new (or with another choice, or switched back on), a ⊘ state, tag or Untagged, a ⊘ flag, a ⊘ window set or
+        // moved, a ⊘ branch or fork family.
+        for (auto& folder : after.notFolders)
+        {
+            const std::wstring path = TrimFolderPath(folder.path);
+            if (path.empty())
+            {
+                continue;
+            }
+            const std::wstring key = NormDirKey(path);
+            const auto was = std::find_if(before.notFolders.begin(), before.notFolders.end(), [&](const SidePanelFolderFilter& held) {
+                const std::wstring own = TrimFolderPath(held.path);
+                return !own.empty() && NormDirKey(own) == key;
+            });
+            if (was == before.notFolders.end() || was->includeSubfolders != folder.includeSubfolders)
+            {
+                folder.off = false; // left out now, or with another choice: its chip is on
+                added = true;
+            }
+            else if (was->off && !folder.off)
+            {
+                added = true; // a dimmed ⊘ folder switched back on: the row applies with it
+            }
+        }
+        if ((after.notStates & ~before.notStates & kSidePanelAllStateBits) != 0)
+        {
+            switchOn(SidePanelFacet::NotState);
+        }
+        const auto heldNotTag = [&](const std::wstring& tag) {
+            const std::wstring folded = FoldTagName(tag);
+            return std::any_of(before.notTags.begin(), before.notTags.end(), [&](const std::wstring& t) { return FoldTagName(t) == folded; });
+        };
+        if ((after.notUntagged && !before.notUntagged) || std::any_of(after.notTags.begin(), after.notTags.end(), [&](const std::wstring& t) { return !heldNotTag(t); }))
+        {
+            switchOn(SidePanelFacet::NotTag);
+        }
+        if (after.notDraft && !before.notDraft)
+        {
+            switchOn(SidePanelFacet::NotDraft);
+        }
+        if (after.notUnread && !before.notUnread)
+        {
+            switchOn(SidePanelFacet::NotUnread);
+        }
+        if (after.notPinned && !before.notPinned)
+        {
+            switchOn(SidePanelFacet::NotPinned);
+        }
+        if (after.notFavorite && !before.notFavorite)
+        {
+            switchOn(SidePanelFacet::NotFavorite);
+        }
+        if (after.notActiveWithinMinutes != 0 && after.notActiveWithinMinutes != before.notActiveWithinMinutes)
+        {
+            switchOn(SidePanelFacet::NotActive);
+        }
+        if (std::any_of(after.notBranches.begin(), after.notBranches.end(), [&](const std::wstring& b) {
+                return std::find(before.notBranches.begin(), before.notBranches.end(), b) == before.notBranches.end();
+            }))
+        {
+            switchOn(SidePanelFacet::NotBranch);
+        }
+        if (std::any_of(after.notForkFamiliesOf.begin(), after.notForkFamiliesOf.end(), [&](const std::wstring& anchor) {
+                const std::wstring folded = SidePanelFoldId(anchor);
+                return std::none_of(before.notForkFamiliesOf.begin(), before.notForkFamiliesOf.end(), [&](const std::wstring& held) { return SidePanelFoldId(held) == folded; });
+            }))
+        {
+            switchOn(SidePanelFacet::NotForkFamily);
         }
         if (added)
         {
@@ -1617,6 +2470,78 @@ namespace Agentmaster
             foldedAnchors.push_back(std::move(f));
             out.forkFamiliesOf.push_back(std::move(id));
         }
+        // THE ⊘ TWINS (SIDE_PANEL.md §2l "NOT: leave out"), by the same rules as their ✓ twins — and A VALUE IS ✓ OR ⊘, NEVER
+        // BOTH: a ⊘ of a value the record also picks ✓ is dropped (the ✓ kept: the record as an older build would read it).
+        // Only a hand-edited record holds both — every edit takes the twin out itself (the newest pick wins).
+        std::vector<std::wstring> notKeys;
+        for (const auto& folder : filters.notFolders)
+        {
+            std::wstring path = TrimFolderPath(folder.path);
+            if (path.empty() || !IsAbsoluteFolderPath(path))
+            {
+                continue;
+            }
+            std::wstring key = NormDirKey(path);
+            if (std::find(keys.begin(), keys.end(), key) != keys.end() || std::find(notKeys.begin(), notKeys.end(), key) != notKeys.end())
+            {
+                continue; // picked ✓ (it wins), or a duplicate ⊘
+            }
+            notKeys.push_back(std::move(key));
+            out.notFolders.push_back(SidePanelFolderFilter{ std::move(path), folder.includeSubfolders, folder.off });
+        }
+        out.notStates = filters.notStates & kSidePanelAllStateBits & ~out.states;
+        std::vector<std::wstring> notFolded;
+        for (const auto& tag : filters.notTags)
+        {
+            std::wstring name = NormalizeTagName(tag);
+            if (name.empty())
+            {
+                continue;
+            }
+            std::wstring f = FoldTagName(name);
+            if (std::find(folded.begin(), folded.end(), f) != folded.end() || std::find(notFolded.begin(), notFolded.end(), f) != notFolded.end())
+            {
+                continue; // picked ✓ (it wins), or a duplicate ⊘
+            }
+            notFolded.push_back(std::move(f));
+            out.notTags.push_back(std::move(name));
+        }
+        out.notUntagged = filters.notUntagged && !out.untagged;
+        out.notDraft = filters.notDraft && !out.draft;
+        out.notUnread = filters.notUnread && !out.unread;
+        out.notPinned = filters.notPinned && !out.pinned;
+        out.notFavorite = filters.notFavorite && !out.favorite;
+        // The ⊘ window: past the year it reads as none, and it must be SHORTER than a ✓ window (✓ 1 h + ⊘ 24 h, or the same
+        // window both ways, lists nothing — the ✓ is kept).
+        {
+            const uint32_t n = filters.notActiveWithinMinutes > kSidePanelActiveMaxMinutes ? 0u : filters.notActiveWithinMinutes;
+            out.notActiveWithinMinutes = (out.activeWithinMinutes != 0 && n >= out.activeWithinMinutes) ? 0u : n;
+        }
+        for (const auto& branch : filters.notBranches)
+        {
+            std::wstring b = SidePanelOneLineOrEmpty(branch, kSidePanelBranchMaxChars);
+            if (!b.empty() && std::find(out.branches.begin(), out.branches.end(), b) == out.branches.end() &&
+                std::find(out.notBranches.begin(), out.notBranches.end(), b) == out.notBranches.end())
+            {
+                out.notBranches.push_back(std::move(b));
+            }
+        }
+        std::vector<std::wstring> notFoldedAnchors;
+        for (const auto& anchor : filters.notForkFamiliesOf)
+        {
+            std::wstring id = SidePanelOneLineOrEmpty(anchor, kSidePanelSessionIdMaxChars);
+            if (id.empty())
+            {
+                continue;
+            }
+            std::wstring f = SidePanelFoldId(id);
+            if (std::find(foldedAnchors.begin(), foldedAnchors.end(), f) != foldedAnchors.end() || std::find(notFoldedAnchors.begin(), notFoldedAnchors.end(), f) != notFoldedAnchors.end())
+            {
+                continue; // the same session's family picked ✓ (it wins), or a duplicate ⊘
+            }
+            notFoldedAnchors.push_back(std::move(f));
+            out.notForkFamiliesOf.push_back(std::move(id));
+        }
         // After the picks: only a facet that holds one can have its chip switched off.
         out.offFacets = filters.offFacets & kSidePanelOffFacetBits & SidePanelActiveFacets(out, false);
         out.paused = filters.paused;
@@ -1713,6 +2638,62 @@ namespace Agentmaster
         };
         writeMulti(L"branch", L"branches", filters.branches);
         writeMulti(L"forkFamilyOf", L"forkFamiliesOf", filters.forkFamiliesOf);
+        // THE ⊘ TWINS (SIDE_PANEL.md §2l "NOT: leave out"): every one under a key of its own, never added to a ✓ key — an
+        // older build keeps a key it never reads as residue (StateCompat.h) and applies none of it, and a record with no ⊘
+        // writes none of these, exactly as before the feature. All of them are NEW keys, so a list is a list from the start
+        // (no one-value key to stay readable for).
+        if (!filters.notFolders.empty())
+        {
+            json::Value arr = json::Value::MkArr();
+            for (const auto& folder : filters.notFolders)
+            {
+                json::Value f = json::Value::MkObj();
+                f.Set(L"path", json::Value::MkStr(folder.path));
+                f.Set(L"subfolders", json::Value::MkBool(folder.includeSubfolders));
+                if (folder.off)
+                {
+                    f.Set(L"off", json::Value::MkBool(true)); // this ⊘ folder's chip is switched off (absent = on)
+                }
+                arr.Push(std::move(f));
+            }
+            o.Set(L"notFolders", std::move(arr));
+        }
+        if ((filters.notStates & kSidePanelAllStateBits) != 0)
+        {
+            json::Value arr = json::Value::MkArr();
+            for (const auto& choice : kSidePanelStateChoices)
+            {
+                if ((filters.notStates & choice.bit) != 0)
+                {
+                    arr.Push(json::Value::MkStr(choice.token)); // the states' own tokens, as "states" writes them
+                }
+            }
+            o.Set(L"notStates", std::move(arr));
+        }
+        const auto writeList = [&](const wchar_t* key, const std::vector<std::wstring>& values) {
+            if (values.empty())
+            {
+                return;
+            }
+            json::Value arr = json::Value::MkArr();
+            for (const auto& value : values)
+            {
+                arr.Push(json::Value::MkStr(value));
+            }
+            o.Set(key, std::move(arr));
+        };
+        writeList(L"notTags", filters.notTags);
+        flag(L"notUntagged", filters.notUntagged);
+        flag(L"notDraft", filters.notDraft);
+        flag(L"notUnread", filters.notUnread);
+        flag(L"notPinned", filters.notPinned);
+        flag(L"notFavorite", filters.notFavorite);
+        if (filters.notActiveWithinMinutes != 0)
+        {
+            o.Set(L"notActiveWithinMinutes", json::Value::MkNum(static_cast<double>(filters.notActiveWithinMinutes)));
+        }
+        writeList(L"notBranches", filters.notBranches);
+        writeList(L"notForkFamiliesOf", filters.notForkFamiliesOf);
         // The switches, only beside a pick (see the contract above: no pick = an empty object).
         if (SidePanelFiltersActive(filters))
         {
@@ -1720,15 +2701,24 @@ namespace Agentmaster
             const uint32_t off = filters.offFacets & kSidePanelOffFacetBits & SidePanelActiveFacets(filters, false);
             if (off != 0)
             {
-                json::Value arr = json::Value::MkArr();
-                for (const auto& entry : kSidePanelOffFacetTokens)
-                {
-                    if ((off & SidePanelFacetBit(entry.facet)) != 0)
+                // The ✓ chips' switches in "off", the ⊘ chips' in "notOff" (kSidePanelNotOffFacetTokens says why apart);
+                // each array written only when it holds a token.
+                const auto writeOff = [&](const wchar_t* key, const auto& tokens) {
+                    json::Value arr = json::Value::MkArr();
+                    for (const auto& entry : tokens)
                     {
-                        arr.Push(json::Value::MkStr(entry.token)); // tokens, never bit numbers: the enum may grow
+                        if ((off & SidePanelFacetBit(entry.facet)) != 0)
+                        {
+                            arr.Push(json::Value::MkStr(entry.token)); // tokens, never bit numbers: the enum may grow
+                        }
                     }
-                }
-                o.Set(L"off", std::move(arr));
+                    if (!arr.arr.empty())
+                    {
+                        o.Set(key, std::move(arr));
+                    }
+                };
+                writeOff(L"off", kSidePanelOffFacetTokens);
+                writeOff(L"notOff", kSidePanelNotOffFacetTokens);
             }
             if (filters.paused)
             {
@@ -1847,6 +2837,67 @@ namespace Agentmaster
         };
         raw.branches = readMulti(L"branch", L"branches", kSidePanelBranchMaxChars, /*foldIds*/ false);
         raw.forkFamiliesOf = readMulti(L"forkFamilyOf", L"forkFamiliesOf", kSidePanelSessionIdMaxChars, /*foldIds*/ true);
+        // THE ⊘ TWINS (SIDE_PANEL.md §2l "NOT: leave out"), read as tolerantly as their ✓ twins: a value of the wrong type
+        // reads as "not set" for that one part; normalizing then drops a ⊘ of a value also picked ✓ (the ✓ wins).
+        if (const auto* folders = v.Find(L"notFolders"); folders && folders->type == json::Value::Type::Arr)
+        {
+            for (const auto& f : folders->arr)
+            {
+                if (f.type != json::Value::Type::Obj)
+                {
+                    continue;
+                }
+                SidePanelFolderFilter folder;
+                folder.path = f.StrAt(L"path");
+                folder.includeSubfolders = f.BoolAt(L"subfolders", true); // absent or not a bool = with its subfolders
+                folder.off = f.BoolAt(L"off", false); // absent or not a bool = on
+                raw.notFolders.push_back(std::move(folder));
+            }
+        }
+        if (const auto* states = v.Find(L"notStates"); states && states->type == json::Value::Type::Arr)
+        {
+            for (const auto& s : states->arr)
+            {
+                const std::wstring token = s.AsStr();
+                for (const auto& choice : kSidePanelStateChoices)
+                {
+                    if (token == choice.token)
+                    {
+                        raw.notStates |= choice.bit;
+                    }
+                }
+            }
+        }
+        // A list of strings: anything but a string entry is skipped (normalizing trims, drops what is not one line, dedupes).
+        const auto readList = [&](const wchar_t* key) {
+            std::vector<std::wstring> values;
+            if (const auto* list = v.Find(key); list && list->type == json::Value::Type::Arr)
+            {
+                for (const auto& item : list->arr)
+                {
+                    if (item.type == json::Value::Type::Str)
+                    {
+                        values.push_back(item.str);
+                    }
+                }
+            }
+            return values;
+        };
+        raw.notTags = readList(L"notTags");
+        raw.notUntagged = v.BoolAt(L"notUntagged", false);
+        raw.notDraft = v.BoolAt(L"notDraft", false);
+        raw.notUnread = v.BoolAt(L"notUnread", false);
+        raw.notPinned = v.BoolAt(L"notPinned", false);
+        raw.notFavorite = v.BoolAt(L"notFavorite", false);
+        {
+            // As "activeWithinMinutes": a whole, positive number of minutes up to a year; anything else is 0 (none).
+            const double minutes = v.NumAt(L"notActiveWithinMinutes", 0.0);
+            raw.notActiveWithinMinutes = (minutes >= 1.0 && minutes <= static_cast<double>(kSidePanelActiveMaxMinutes) && minutes == static_cast<double>(static_cast<uint32_t>(minutes))) ?
+                                             static_cast<uint32_t>(minutes) :
+                                             0u;
+        }
+        raw.notBranches = readList(L"notBranches");
+        raw.notForkFamiliesOf = readList(L"notForkFamiliesOf");
         // The chips switched off one by one: the tokens of their facets (normalizing drops a switch whose facet has no pick).
         if (const auto* off = v.Find(L"off"); off && off->type == json::Value::Type::Arr)
         {
@@ -1854,6 +2905,21 @@ namespace Agentmaster
             {
                 const std::wstring token = s.AsStr();
                 for (const auto& entry : kSidePanelOffFacetTokens)
+                {
+                    if (token == entry.token)
+                    {
+                        raw.offFacets |= SidePanelFacetBit(entry.facet);
+                    }
+                }
+            }
+        }
+        // ...and the ⊘ chips switched off, from their own key (an unknown token reads as on, like "off"'s).
+        if (const auto* off = v.Find(L"notOff"); off && off->type == json::Value::Type::Arr)
+        {
+            for (const auto& s : off->arr)
+            {
+                const std::wstring token = s.AsStr();
+                for (const auto& entry : kSidePanelNotOffFacetTokens)
                 {
                     if (token == entry.token)
                     {
@@ -2029,7 +3095,16 @@ namespace Agentmaster
         // of them is in the record, and its click then takes them ALL out — so a family named by two anchors (two picks that
         // turned out to be one family once the session index read the link between them) goes in one click, never two.
         // Empty = the record names no family this card is in; a click then adds `value`.
+        // For a NEGATED Fork family line: the anchors of SidePanelFilters::notForkFamiliesOf whose family holds the card.
         std::vector<std::wstring> familyAnchors;
+        // ForkFamily only: the anchors of the OTHER list — notForkFamiliesOf for a ✓ line, forkFamiliesOf for a negated one —
+        // whose family holds the card, worked out by the menu builder like `familyAnchors`. A pick that adds the family
+        // takes these out of that list (a family is ✓ or ⊘, never both), with the card's own id; empty = none names it.
+        std::vector<std::wstring> twinFamilyAnchors;
+        // true: a line of the menu's LEAVE OUT group (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "+ menu + stats
+        // circles", 2026-12-05) — "Not in <folder>", "Not <state>", "Not tagged <tag>", "Not untagged", "Not on branch
+        // <branch>", "Not this fork family": the same value as its ✓ line, put into (or taken out of) the record's ⊘ twin.
+        bool negated{ false };
     };
 
     // The facet a line's pick lands in (Untagged is By Tag's, like the tags).
@@ -2055,8 +3130,20 @@ namespace Agentmaster
         }
     }
 
+    // The facet a LINE's pick lands in: its kind's facet, or that facet's ⊘ twin for a line of the LEAVE OUT group.
+    //   pick    - the line.
+    //   returns - the facet.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr SidePanelFacet SidePanelCardPickFacetOf(const SidePanelCardPick& pick) noexcept
+    {
+        const SidePanelFacet facet = SidePanelCardPickFacet(pick.kind);
+        return pick.negated ? SidePanelFacetTwin(facet) : facet;
+    }
+
     // The record that holds EXACTLY one pick: what a line names, normalized — the value its click adds (a tag in its
-    // normalized spelling, a folder trimmed, a branch on one line), and the test of whether it names anything at all.
+    // normalized spelling, a folder trimmed, a branch on one line), and the test of whether it names anything at all. A
+    // NEGATED line's pick sits in the ⊘ twin's member (notFolders, notStates, notTags, notUntagged, notBranches,
+    // notForkFamiliesOf).
     //   pick    - the line.
     //   returns - the normalized record; EMPTY when the pick names nothing a filter can hold (a folder that is not an
     //             absolute path, a blank tag, branch or id, a state bit no state owns) — the caller must not apply that.
@@ -2064,6 +3151,33 @@ namespace Agentmaster
     [[nodiscard]] inline SidePanelFilters SidePanelFiltersForCardPick(const SidePanelCardPick& pick)
     {
         SidePanelFilters only;
+        if (pick.negated)
+        {
+            switch (pick.kind)
+            {
+            case SidePanelCardPickKind::Folder:
+                (void)SidePanelAddNotFolderFilter(only, pick.value, pick.includeSubfolders);
+                break;
+            case SidePanelCardPickKind::State:
+                (void)SidePanelToggleNotState(only, pick.stateBit); // from no state: the bit is left out
+                break;
+            case SidePanelCardPickKind::Tag:
+                (void)SidePanelToggleNotTag(only, pick.value); // from no tag: the tag is left out
+                break;
+            case SidePanelCardPickKind::Untagged:
+                only.notUntagged = true;
+                break;
+            case SidePanelCardPickKind::Branch:
+                only.notBranches.push_back(pick.value); // normalizing drops it when it is not one line
+                break;
+            case SidePanelCardPickKind::ForkFamily:
+                only.notForkFamiliesOf.push_back(pick.value);
+                break;
+            default:
+                break;
+            }
+            return NormalizeSidePanelFilters(only);
+        }
         switch (pick.kind)
         {
         case SidePanelCardPickKind::Folder:
@@ -2141,6 +3255,31 @@ namespace Agentmaster
         return SIZE_MAX;
     }
 
+    // SidePanelCardPickFolderIndex for a NEGATED Folder line: where ⊘ By Folder holds its pick (the folder by its key AND
+    // with the line's choice).
+    //   filters - the window's record.
+    //   only    - SidePanelFiltersForCardPick of the negated line (one ⊘ folder).
+    //   returns - the index in filters.notFolders; SIZE_MAX when the record holds no such ⊘ pick.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline size_t SidePanelCardPickNotFolderIndex(const SidePanelFilters& filters, const SidePanelFilters& only)
+    {
+        if (only.notFolders.empty())
+        {
+            return SIZE_MAX;
+        }
+        const SidePanelFolderFilter& want = only.notFolders.front();
+        const std::wstring key = NormDirKey(want.path);
+        for (size_t i = 0; i < filters.notFolders.size(); ++i)
+        {
+            const auto& held = filters.notFolders[i];
+            if (held.includeSubfolders == want.includeSubfolders && NormDirKey(TrimFolderPath(held.path)) == key)
+            {
+                return i;
+            }
+        }
+        return SIZE_MAX;
+    }
+
     // Is a line's pick IN the record — picked, whether or not it applies? Judged by identity, never by spelling: a folder by
     // its key and its choice, a state by its bit, a tag by its folded name, a branch exactly (git refs are case-sensitive),
     // a fork family by any id it goes by (SidePanelCardPickFamilyIds).
@@ -2154,6 +3293,34 @@ namespace Agentmaster
         if (!SidePanelFiltersActive(only))
         {
             return false; // the line names nothing: no record can hold it
+        }
+        if (pick.negated)
+        {
+            // A LEAVE OUT line: is its value in the record's ⊘ twin? By the same identities as below.
+            switch (pick.kind)
+            {
+            case SidePanelCardPickKind::Folder:
+                return SidePanelCardPickNotFolderIndex(filters, only) != SIZE_MAX;
+            case SidePanelCardPickKind::Tag:
+            {
+                const std::wstring folded = FoldTagName(only.notTags.front());
+                return std::any_of(filters.notTags.begin(), filters.notTags.end(), [&](const std::wstring& t) { return FoldTagName(t) == folded; });
+            }
+            case SidePanelCardPickKind::Untagged:
+                return filters.notUntagged;
+            case SidePanelCardPickKind::Branch:
+                return std::find(filters.notBranches.begin(), filters.notBranches.end(), only.notBranches.front()) != filters.notBranches.end();
+            case SidePanelCardPickKind::ForkFamily:
+            {
+                const std::vector<std::wstring> ids = SidePanelCardPickFamilyIds(pick);
+                return std::any_of(filters.notForkFamiliesOf.begin(), filters.notForkFamiliesOf.end(), [&](const std::wstring& anchor) {
+                    return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end();
+                });
+            }
+            case SidePanelCardPickKind::State:
+            default:
+                return (filters.notStates & only.notStates) != 0;
+            }
         }
         switch (pick.kind)
         {
@@ -2196,10 +3363,43 @@ namespace Agentmaster
         }
         if (pick.kind == SidePanelCardPickKind::Folder)
         {
+            if (pick.negated)
+            {
+                const size_t at = SidePanelCardPickNotFolderIndex(filters, SidePanelFiltersForCardPick(pick));
+                return at != SIZE_MAX && !filters.notFolders[at].off;
+            }
             const size_t at = SidePanelCardPickFolderIndex(filters, SidePanelFiltersForCardPick(pick));
             return at != SIZE_MAX && !filters.folders[at].off;
         }
-        return (filters.offFacets & SidePanelFacetBit(SidePanelCardPickFacet(pick.kind))) == 0;
+        // The line's own facet: its kind's, or that facet's ⊘ twin for a LEAVE OUT line.
+        return (filters.offFacets & SidePanelFacetBit(SidePanelCardPickFacetOf(pick))) == 0;
+    }
+
+    // The ids a Fork family line's pick takes out of the OTHER list when it adds its family (a family is ✓ or ⊘, never both),
+    // FOLDED: the card's own id and every anchor the menu builder found naming the card's family there
+    // (SidePanelCardPick::twinFamilyAnchors). Empty ids are left out.
+    //   pick    - the line (any kind: only a ForkFamily line has names).
+    //   returns - the folded ids.
+    //   throws  - std::bad_alloc.
+    [[nodiscard]] inline std::vector<std::wstring> SidePanelCardPickTwinFamilyIds(const SidePanelCardPick& pick)
+    {
+        std::vector<std::wstring> ids;
+        if (pick.kind != SidePanelCardPickKind::ForkFamily)
+        {
+            return ids;
+        }
+        if (!pick.value.empty())
+        {
+            ids.push_back(SidePanelFoldId(pick.value));
+        }
+        for (const auto& anchor : pick.twinFamilyAnchors)
+        {
+            if (!anchor.empty())
+            {
+                ids.push_back(SidePanelFoldId(anchor));
+            }
+        }
+        return ids;
     }
 
     // What a click on a line of the card's (or the tab's) Filter menu did to the record.
@@ -2227,6 +3427,96 @@ namespace Agentmaster
         if (!SidePanelFiltersActive(only))
         {
             return SidePanelCardPickOutcome::Nothing;
+        }
+        if (pick.negated)
+        {
+            // A LEAVE OUT line (SIDE_PANEL.md §2l "NOT: leave out"): the same three states and the same rules as a ✓ line,
+            // on the record's ⊘ twin — in effect: taken out; picked but off: switched on; not picked: added, and its ✓ twin
+            // taken out (a value is ✓ or ⊘, never both). Every other pick, switch and the typed text stay.
+            if (SidePanelCardPickApplies(filters, pick))
+            {
+                switch (pick.kind)
+                {
+                case SidePanelCardPickKind::Folder:
+                {
+                    const size_t at = SidePanelCardPickNotFolderIndex(filters, only);
+                    filters.notFolders.erase(filters.notFolders.begin() + static_cast<std::ptrdiff_t>(at)); // Applies found it
+                    break;
+                }
+                case SidePanelCardPickKind::Tag:
+                    (void)SidePanelEraseTag(filters.notTags, FoldTagName(only.notTags.front()));
+                    break;
+                case SidePanelCardPickKind::Untagged:
+                    filters.notUntagged = false;
+                    break;
+                case SidePanelCardPickKind::Branch:
+                    std::erase(filters.notBranches, only.notBranches.front());
+                    break;
+                case SidePanelCardPickKind::ForkFamily:
+                {
+                    const std::vector<std::wstring> ids = SidePanelCardPickFamilyIds(pick);
+                    std::erase_if(filters.notForkFamiliesOf, [&](const std::wstring& anchor) { return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end(); });
+                    break;
+                }
+                case SidePanelCardPickKind::State:
+                default:
+                    filters.notStates &= ~only.notStates;
+                    break;
+                }
+                filters = NormalizeSidePanelFilters(filters);
+                return SidePanelCardPickOutcome::Removed;
+            }
+            const bool notPicked = SidePanelCardPickPicked(filters, pick);
+            if (!notPicked)
+            {
+                switch (pick.kind)
+                {
+                case SidePanelCardPickKind::Folder:
+                    // A ⊘ folder held with its OTHER choice takes this one in its place, and the folder's ✓ goes (by key).
+                    (void)SidePanelAddNotFolderFilter(filters, only.notFolders.front().path, only.notFolders.front().includeSubfolders);
+                    break;
+                case SidePanelCardPickKind::Tag:
+                    filters.notTags.push_back(only.notTags.front());
+                    (void)SidePanelEraseTag(filters.tags, FoldTagName(only.notTags.front()));
+                    break;
+                case SidePanelCardPickKind::Untagged:
+                    filters.notUntagged = true;
+                    filters.untagged = false;
+                    break;
+                case SidePanelCardPickKind::Branch:
+                    filters.notBranches.push_back(only.notBranches.front());
+                    std::erase(filters.branches, only.notBranches.front());
+                    break;
+                case SidePanelCardPickKind::ForkFamily:
+                {
+                    filters.notForkFamiliesOf.push_back(only.notForkFamiliesOf.front()); // the card's own id
+                    // The family's ✓ anchors go: the card's id and every ✓ anchor the builder found naming its family.
+                    const std::vector<std::wstring> ids = SidePanelCardPickTwinFamilyIds(pick);
+                    std::erase_if(filters.forkFamiliesOf, [&](const std::wstring& anchor) { return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end(); });
+                    break;
+                }
+                case SidePanelCardPickKind::State:
+                default:
+                    filters.notStates |= only.notStates;
+                    filters.states &= ~only.notStates;
+                    break;
+                }
+            }
+            // A PICK APPLIES: its own chip on — a ⊘ folder's own switch, else its facet's — and a paused row resumed.
+            if (pick.kind == SidePanelCardPickKind::Folder)
+            {
+                if (const size_t at = SidePanelCardPickNotFolderIndex(filters, only); at != SIZE_MAX)
+                {
+                    filters.notFolders[at].off = false;
+                }
+            }
+            else
+            {
+                filters.offFacets &= ~SidePanelFacetBit(SidePanelCardPickFacetOf(pick));
+            }
+            filters.paused = false;
+            filters = NormalizeSidePanelFilters(filters);
+            return notPicked ? SidePanelCardPickOutcome::SwitchedOn : SidePanelCardPickOutcome::Added;
         }
         if (SidePanelCardPickApplies(filters, pick))
         {
@@ -2271,28 +3561,39 @@ namespace Agentmaster
         if (!picked)
         {
             // ADD the pick beside what is there — in the facet's OR (a second state, folder, tag, branch or family widens it).
+            // Its ⊘ twin goes with it (SIDE_PANEL.md §2l "NOT: leave out": a value is ✓ or ⊘, never both).
             switch (pick.kind)
             {
             case SidePanelCardPickKind::Folder:
                 // A folder held with its OTHER choice takes this one in its place (one folder is one pick: the record keeps
-                // each folder once), as the funnel's folder card does; the call also switches its chip on and resumes.
+                // each folder once), as the funnel's folder card does; the call also switches its chip on and resumes, and
+                // takes the folder's ⊘ out.
                 (void)SidePanelAddFolderFilter(filters, only.folders.front().path, only.folders.front().includeSubfolders);
                 break;
             case SidePanelCardPickKind::Tag:
                 filters.tags.push_back(only.tags.front());
+                (void)SidePanelEraseTag(filters.notTags, FoldTagName(only.tags.front()));
                 break;
             case SidePanelCardPickKind::Untagged:
                 filters.untagged = true;
+                filters.notUntagged = false;
                 break;
             case SidePanelCardPickKind::Branch:
                 filters.branches.push_back(only.branches.front());
+                std::erase(filters.notBranches, only.branches.front());
                 break;
             case SidePanelCardPickKind::ForkFamily:
+            {
                 filters.forkFamiliesOf.push_back(only.forkFamiliesOf.front()); // the card's own id
+                // The family's ⊘ anchors go: the card's id and every ⊘ anchor the builder found naming its family.
+                const std::vector<std::wstring> ids = SidePanelCardPickTwinFamilyIds(pick);
+                std::erase_if(filters.notForkFamiliesOf, [&](const std::wstring& anchor) { return std::find(ids.begin(), ids.end(), SidePanelFoldId(anchor)) != ids.end(); });
                 break;
+            }
             case SidePanelCardPickKind::State:
             default:
                 filters.states |= only.states;
+                filters.notStates &= ~only.states;
                 break;
             }
         }
@@ -2307,7 +3608,7 @@ namespace Agentmaster
         }
         else
         {
-            filters.offFacets &= ~SidePanelFacetBit(SidePanelCardPickFacet(pick.kind));
+            filters.offFacets &= ~SidePanelFacetBit(SidePanelCardPickFacetOf(pick));
         }
         filters.paused = false;
         filters = NormalizeSidePanelFilters(filters);
@@ -2553,8 +3854,11 @@ namespace Agentmaster
     {
         std::wstring path; // the folder: the record's spelling while checked, else the history's
         std::wstring key; // NormDirKey(path): what the record, the history and the sessions are matched by
-        bool includeSubfolders{ true }; // the choice the line shows and a click on it adds: the window's own while checked, else the last pick's
+        bool includeSubfolders{ true }; // the choice the line shows and a click on it adds: the window's own while checked (or ⊘), else the last pick's
         bool checked{ false }; // the window's record filters by this folder now (the line's ✓)
+        // The window's record LEAVES THIS FOLDER OUT now (⊘ By Folder — SIDE_PANEL.md §2l "NOT: leave out"): the line's check
+        // column shows ⊘ and its ⊘ button is lit. Never together with `checked` (a folder is ✓ or ⊘, never both).
+        bool negated{ false };
         bool operator==(const SidePanelFolderMenuLine&) const = default;
     };
 
@@ -2578,11 +3882,29 @@ namespace Agentmaster
             }
             const bool wordsMoved = path != line.path || folder.includeSubfolders != line.includeSubfolders;
             line.checked = true;
+            line.negated = false;
+            line.path = std::move(path);
+            line.includeSubfolders = folder.includeSubfolders;
+            return wordsMoved;
+        }
+        // ⊘ By Folder (SIDE_PANEL.md §2l "NOT: leave out"): a folder the record leaves out shows ⊘, in the ⊘ pick's spelling
+        // and choice — so its ⊘ click takes out exactly that pick, and a ✓ click picks the folder as it was left out.
+        for (const auto& folder : filters.notFolders)
+        {
+            std::wstring path = TrimFolderPath(folder.path);
+            if (path.empty() || NormDirKey(path) != line.key)
+            {
+                continue;
+            }
+            const bool wordsMoved = path != line.path || folder.includeSubfolders != line.includeSubfolders;
+            line.checked = false;
+            line.negated = true;
             line.path = std::move(path);
             line.includeSubfolders = folder.includeSubfolders;
             return wordsMoved;
         }
         line.checked = false;
+        line.negated = false;
         return false;
     }
 
@@ -2619,6 +3941,25 @@ namespace Agentmaster
             }
             shownKeys.push_back(key);
             lines.push_back(SidePanelFolderMenuLine{ std::move(path), std::move(key), folder.includeSubfolders, true });
+        }
+        // Then every folder the record LEAVES OUT that the history does not list (a ⊘ made from a card's menu — "Not in
+        // <folder>" — is no pick of the history): it narrows the list now, so it is listed too, ⊘, under the checked ones.
+        for (const auto& folder : filters.notFolders)
+        {
+            std::wstring path = TrimFolderPath(folder.path);
+            if (path.empty() || !IsAbsoluteFolderPath(path))
+            {
+                continue;
+            }
+            std::wstring key = NormDirKey(path);
+            if (std::find(listedKeys.begin(), listedKeys.end(), key) != listedKeys.end() || std::find(shownKeys.begin(), shownKeys.end(), key) != shownKeys.end())
+            {
+                continue; // the history's line stands for it (marked ⊘ below), or a duplicate of the record
+            }
+            shownKeys.push_back(key);
+            SidePanelFolderMenuLine line{ std::move(path), std::move(key), folder.includeSubfolders, false };
+            line.negated = true;
+            lines.push_back(std::move(line));
         }
         for (size_t i = 0; i < listed.size(); ++i)
         {
@@ -2699,11 +4040,40 @@ namespace Agentmaster
         {
             return SidePanelRemoveFolderFilter(filters, line.path);
         }
+        // A folder that is ⊘ joins too: the add takes its ⊘ out (a folder is ✓ or ⊘, never both).
         if (!SidePanelAddFolderFilter(filters, line.path, line.includeSubfolders))
         {
             return false; // not an absolute folder: nothing to add
         }
         turnedOn = true;
+        return true;
+    }
+
+    // A click on a folder line's ⊘ in the submenu (SIDE_PANEL.md §2l "NOT: leave out"): judged against the record AS IT IS
+    // NOW, like the line's own click — a folder left out comes back (its ⊘ dropped), any other is left out with the line's
+    // choice (its ✓ dropped, if it had one).
+    //   filters - the record to edit.
+    //   line    - the line whose ⊘ was clicked.
+    //   leftOut - receives true when the folder was left out now; false when its ⊘ was dropped or nothing changed.
+    //   returns - true when the record changed.
+    //   throws  - std::bad_alloc.
+    inline bool SidePanelToggleNotFolderLine(SidePanelFilters& filters, const SidePanelFolderMenuLine& line, bool& leftOut)
+    {
+        leftOut = false;
+        const std::wstring key = line.key.empty() ? NormDirKey(TrimFolderPath(line.path)) : line.key;
+        if (key.empty())
+        {
+            return false;
+        }
+        if (SidePanelEraseFolderKey(filters.notFolders, key))
+        {
+            return true; // it was left out: back in the list
+        }
+        if (!SidePanelAddNotFolderFilter(filters, line.path, line.includeSubfolders))
+        {
+            return false; // not an absolute folder: nothing to leave out
+        }
+        leftOut = true;
         return true;
     }
 }

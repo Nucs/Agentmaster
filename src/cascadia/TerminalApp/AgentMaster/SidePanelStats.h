@@ -23,10 +23,16 @@
 //   - and "rename Sess button to 'Closed' as it shows closed tabs" (the header's toggle; its AutomationId stays am.side.sess).
 //
 // THE COUNTS are the funnel's By State counts (faceted): a state's circle counts the sessions in that state that EVERY filter
-// but By State keeps — the typed text included. So with no state picked the circles count exactly the cards the list shows
-// (the state circles plus the closed circle add up to the N of "N of M"), and with states picked an unpicked circle says how
-// many cards a click on it would add. Only what APPLIES counts (a paused row and a switched-off chip narrow nothing): the
-// caller judges every session with the list's own matcher (SidePanelFilterMatcher::Passed + SidePanelPassesAllBut).
+// but By State and its ⊘ twin keeps — the typed text included. So with no state picked the circles count exactly the cards
+// the list shows (the state circles plus the closed circle add up to the N of "N of M"), and with states picked an unpicked
+// circle says how many cards a click on it would add. Only what APPLIES counts (a paused row and a switched-off chip narrow
+// nothing): the caller judges every session with the list's own matcher (SidePanelFilterMatcher::Passed +
+// SidePanelPassesAllButMask(…, SidePanelFacetPairBits(State))).
+//
+// NOT (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick of 2026-12-05, "+ menu + stats circles"): a RIGHT-click on a
+// state's circle leaves that state out (⊘ By State: TerminalPage::_SidePanelToggleStatsNotState, the funnel row's ⊘), or
+// brings it back. A ⊘ state's circle wears the NOT ring (bright while it applies, faint while paused) and a ⊘ mark before its
+// number, and keeps its count — how many a left-click would bring back as the state's ✓ pick (a ✓ lifts the ⊘).
 //
 // WHAT lives here (no WinRT, no XAML, no IO): the counts one list update gathers (SidePanelStatsCounts), the circles the row
 // shows and how each looks (SidePanelStatsCircles), the count's words and tooltip, and every circle's tooltip, accessible
@@ -101,7 +107,19 @@ namespace Agentmaster
         None, // the state is not picked: no ring
         Applied, // picked, and the state filter applies now: a bright ring
         Off, // picked, but the state filter does not apply (the whole row is paused, or the state chip is switched off): a faint ring
+        // ⊘ (SIDE_PANEL.md §2l "NOT: leave out"): the state is LEFT OUT by ⊘ By State —
+        NotApplied, // ...and the ⊘ applies now: a bright NOT ring and the ⊘ mark
+        NotOff, // ...but the ⊘ does not apply (the row paused, or the "not <state>" chip switched off): a faint NOT ring and the ⊘ mark
     };
+
+    // Is a circle's pick one of the ⊘ ones (its state left out, applied or not)?
+    //   pick    - the circle's pick.
+    //   returns - true for NotApplied and NotOff.
+    //   throws  - nothing.
+    [[nodiscard]] constexpr bool SidePanelStatsPickIsNot(SidePanelStatsPick pick) noexcept
+    {
+        return pick == SidePanelStatsPick::NotApplied || pick == SidePanelStatsPick::NotOff;
+    }
 
     // ONE circle of the row, as the row shows it.
     struct SidePanelStatsCircle
@@ -113,8 +131,10 @@ namespace Agentmaster
         const wchar_t* label{ L"" }; // the words the tooltip and the accessible name use ("Waiting for you", "closed")
         const wchar_t* token{ L"" }; // the id word (am.side.stats.<token>): the By State token, or "closed"
         size_t count{ 0 }; // the number beside the dot
-        SidePanelStatsPick pick{ SidePanelStatsPick::None }; // how the state is picked in By State (always None for closed)
-        bool dimmed{ false }; // its sessions are NOT listed: the state filter applies and does not pick this state
+        SidePanelStatsPick pick{ SidePanelStatsPick::None }; // how the state is picked in By State or left out by its ⊘ (always None for closed)
+        // Its sessions are NOT listed: the state filter applies and does not pick this state. Never set on a ⊘ circle: its NOT
+        // ring and ⊘ mark say why its sessions are gone, and dimming them would fade the very marks that say it.
+        bool dimmed{ false };
     };
 
     // The row's circles, every one of them in its fixed place (the caller keeps one cell per place and only shows, hides and
@@ -131,20 +151,32 @@ namespace Agentmaster
         // Does the State facet narrow the list NOW (picked, not paused, its chip on)? Only then are unpicked states dimmed
         // and the picked ones ringed brightly; otherwise every state is listed and a pick is merely held.
         const bool stateApplies = SidePanelFacetInEffect(filters, SidePanelFacet::State);
+        // ...and does ⊘ By State leave its states out NOW? A ⊘ state's circle is marked either way; only its ring's brightness
+        // follows this.
+        const bool notApplies = SidePanelFacetInEffect(filters, SidePanelFacet::NotState);
         for (size_t i = 0; i < kSidePanelStatsStateCount; ++i)
         {
             const auto& choice = kSidePanelStateChoices[i];
             auto& circle = circles[i];
             const bool picked = (filters.states & choice.bit) != 0;
+            const bool leftOut = (filters.notStates & choice.bit) != 0; // never with `picked` (a value is ✓ or ⊘, never both)
             circle.state = choice.state;
             circle.bit = choice.bit;
             circle.label = choice.label;
             circle.token = choice.token;
             circle.count = counts.states[i];
-            circle.pick = !picked ? SidePanelStatsPick::None : (stateApplies ? SidePanelStatsPick::Applied : SidePanelStatsPick::Off);
-            circle.dimmed = stateApplies && !picked;
-            // A picked state with no session keeps its circle: dropping a pick must never need the funnel.
-            circle.shown = circle.count > 0 || picked;
+            if (leftOut)
+            {
+                circle.pick = notApplies ? SidePanelStatsPick::NotApplied : SidePanelStatsPick::NotOff;
+                circle.dimmed = false; // its NOT ring says why its sessions are gone (see SidePanelStatsCircle::dimmed)
+            }
+            else
+            {
+                circle.pick = !picked ? SidePanelStatsPick::None : (stateApplies ? SidePanelStatsPick::Applied : SidePanelStatsPick::Off);
+                circle.dimmed = stateApplies && !picked;
+            }
+            // A picked — or left-out — state with no session keeps its circle: dropping a pick must never need the funnel.
+            circle.shown = circle.count > 0 || picked || leftOut;
         }
         auto& closed = circles[kSidePanelStatsClosedIndex];
         closed.closed = true;
@@ -211,33 +243,41 @@ namespace Agentmaster
         }
         const std::wstring head = std::wstring{ circle.label } + L" \x00B7 " + SidePanelStatsSessions(circle.count);
         const std::wstring label{ circle.label };
+        // What a RIGHT-click does (SIDE_PANEL.md §2l "NOT: leave out"): it leaves the state out, or brings a left-out one back.
+        const std::wstring rightClick = L" Right-click to leave " + label + L" out of the list.";
         switch (circle.pick)
         {
         case SidePanelStatsPick::Applied:
-            return head + L", listed by the state filter. Click to drop " + label + L" from it.";
+            return head + L", listed by the state filter. Click to drop " + label + L" from it." + rightClick;
         case SidePanelStatsPick::Off:
             return head + L". " + label + (filters.paused ? L" is in the state filter, which is paused." : L" is in the state filter, whose chip is switched off.") +
-                   L" Click to drop it from the filter.";
+                   L" Click to drop it from the filter." + rightClick;
+        case SidePanelStatsPick::NotApplied:
+            return head + L", left out of the list (not " + label + L"). Right-click to bring " + (circle.count == 1 ? L"it" : L"them") +
+                   L" back; click to list only the " + label + L" sessions instead.";
+        case SidePanelStatsPick::NotOff:
+            return head + L". " + label + (filters.paused ? L" is left out by a filter that is paused." : L" is left out by the \x201Cnot\x201D chip, which is switched off.") +
+                   L" Right-click to drop that; click to list the " + label + L" sessions instead.";
         case SidePanelStatsPick::None:
         default:
             break;
         }
         if (circle.dimmed)
         {
-            return head + L", not listed now: the state filter lists other states. Click to add " + label + L" to it.";
+            return head + L", not listed now: the state filter lists other states. Click to add " + label + L" to it." + rightClick;
         }
         if (filters.states != 0)
         {
             // Picks are held but off (paused, or the state chip switched off): a click ADDS this state, which switches the state
             // filter on again with every state it held — never "only this one" — and, in a paused row, resumes the whole row.
             return head + L". Click to add " + label + L" to the state filter" +
-                   (filters.paused ? L": the paused filters apply again with it." : L", which then applies again.");
+                   (filters.paused ? L": the paused filters apply again with it." : L", which then applies again.") + rightClick;
         }
         // In a paused row the click is a pick, and a pick resumes the row (the user's "A pick resumes"): whatever the pause
         // covers — other filters, or only the typed text — applies again with the new state. (A pause with nothing left to
         // cover never stays on the record: SidePanelSettlePause drops it, so `paused` always covers something here.)
         return head + L". Click to list only the " + label + L" sessions; click more circles to add their states." +
-               (filters.paused ? L" The paused filters apply again with it." : L"");
+               (filters.paused ? L" The paused filters apply again with it." : L"") + rightClick;
     }
 
     // A circle's accessible name (its content is a dot and a number, which name nothing): "Running, 4 sessions".
@@ -250,8 +290,8 @@ namespace Agentmaster
     }
 
     // A circle's UI Automation item status — the ring and the dimming are pixels only: "checked" (picked, applied),
-    // "checked; paused" (picked, the state filter not applying), "not listed" (dimmed), "" otherwise. The funnel's pick rows
-    // say "checked" and the chips "paused" in the same sense.
+    // "checked; paused" (picked, the state filter not applying), "left out" / "left out; paused" (⊘), "not listed" (dimmed),
+    // "" otherwise. The funnel's pick rows say "checked" / "left out" and the chips "paused" in the same sense.
     //   circle  - the circle.
     //   returns - the status.
     //   throws  - nothing (a view of a literal).
@@ -263,6 +303,10 @@ namespace Agentmaster
             return L"checked";
         case SidePanelStatsPick::Off:
             return L"checked; paused";
+        case SidePanelStatsPick::NotApplied:
+            return L"left out";
+        case SidePanelStatsPick::NotOff:
+            return L"left out; paused";
         case SidePanelStatsPick::None:
         default:
             return circle.dimmed ? std::wstring_view{ L"not listed" } : std::wstring_view{};

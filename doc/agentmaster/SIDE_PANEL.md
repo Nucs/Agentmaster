@@ -1922,7 +1922,7 @@ same, in the window that hosts the card's tab.
     strip of the window they were used in.
   - No `[exc] _SidePanelLaunchNextToTab` line in hooks.log.
 
-### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet)
+### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet) — NOT: leave out, a ⊘ beside each row (2026-12-05, NOT BUILT yet)
 
 The user's request: "In sidemenu, we need to introduce ability to filter, Filter by folder and even have like the +, but a
 button for FILTER and in it have menu appear on click and then By Folder -> <the picker of +>. The row below the filter with
@@ -2771,6 +2771,112 @@ have replaced the first; both hold several values now — and the menu stays the
   - From a tab's menu: all of the above, and the cards come on screen as before.
   - Restart a window filtered by two branches: both come back; `windows/<id>.json` holds `"branch"` and `"branches"`.
   - hooks.log: the nav lines read `add` / `switch on` / `take out`; no `[exc] _SidePanelApplyCardFilterPick`.
+
+#### NOT: leave out — a ⊘ beside each row, NOT chips, the menus' Leave out, the stats circles' right-click (2026-12-05, NOT BUILT yet)
+
+The user's request of 2026-12-05: "Suggest me via questions html tool how should we filter with a NOT, so we can NOT active
+somehow". Their picks the same day, from four questions with live mockups (each page a working side panel and funnel):
+
+| Question | Their pick | The others |
+|---|---|---|
+| How a NOT is set | **⊘ beside each row** — every pick row gets a ⊘ (dim until hovered); a filter can hold ✓ and ⊘ together | three-state rows (a 2nd click = NOT); an is / not switch on each chip; an "Inactive for" section for Active within only |
+| The Active NOT's words | **"not active in 1 h"** — the ✓ chip's words with "not" in front | "inactive for 1 h+"; "last active over 1 h ago" |
+| A NOT chip's look | **"not" + a red edge** | ⊘ on a red fill; a minus sign |
+| Where else a NOT is set | **+ menu + stats circles** — a card's / tab's Filter menu gets a LEAVE OUT group, and a right-click on a stats circle leaves its state out | the funnel's panel only; + the card menu alone |
+
+```
+ funnel's panel                         chips line                                stats row
+ ⌄ 🕐 Active within        not 1 h      ● 2  ● 4  ⊘● 2   7 of 12                  right-click ● Idle → ⊘● Idle 4
+   ○ Any time                           [🕐 not active in 1 h ✕]  Pause filter  Clear
+   ○ 15 minutes        3  ⊘
+   ⊘ 1 hour            5  ⊘  ← lit      a card's right-click ▸ Filter ▸
+   ○ 24 hours          8  ⊘               Folder ▸ · State: Done · Untagged · Branch: main · Fork family
+   ○ 7 days           11  ⊘               ─ Leave out
+                                          ⊘ Not in stoploss ▸ · ⊘ Not Done · ⊘ Not untagged · ⊘ Not on branch main · ⊘ Not this fork family
+```
+
+**THE RULE** (`SidePanelFilters.h`): every kind of filter has a ⊘ TWIN — a facet of its own (`SidePanelFacet::NotFolder …
+NotForkFamily`, appended after `ForkFamily`; `SidePanelFacetTwin` pairs them) that hides EXACTLY the sessions the same ✓
+pick alone would keep. So a closed session (in no state) is never hidden by ⊘ By State, an unknown activity never by ⊘
+Active within, an unknown branch never by ⊘ By Branch — the ✓ twin keeps none of them. A ⊘ narrows together (AND) with
+everything else; several ⊘ of one kind each hide theirs ("not wip or bug" hides both). **A value is ✓ or ⊘, never both:**
+every edit that picks one takes its twin out (`SidePanelToggleState` / `SidePanelToggleNotState`, `…Tag`, `…Untagged`,
+`SidePanelToggleFlag` / `SidePanelToggleNotFlag`, `SidePanelAddFolderFilter` / `SidePanelAddNotFolderFilter`), so the newest
+pick wins; normalizing a hand-edited record that holds both keeps the ✓ (`NormalizeSidePanelFilters`).
+
+**THE RANGE** (the user's "NOT active"): ✓ Active within 24 h + ⊘ 1 h lists the sessions active today but quiet this hour.
+A ⊘ window that is not SHORTER than the ✓ window would list nothing, so the newer pick replaces the older
+(`SidePanelSetActiveWithin`, `SidePanelSetNotActiveWithin`), and normalizing drops such a ⊘.
+
+- **The funnel's panel** (`_SidePanelFillFilterPanel`): every row that stands for a value — a state, a tag, Untagged, a flag,
+  an Active within window (not "Any time") — gets a **⊘** at its right end (`SidePanelMakeNotButton`: the symbol font's
+  U+2298, a flat square Button inside the row's Button, out of the tab order). Dim at rest (`kSidePanelNotRestOpacity`),
+  bright while the pointer is over its row, **lit** (the NOT fill) while its value is left out; the row's check column then
+  reads ⊘ and its words turn the NOT color (`SidePanelPaintRowWordsForNot`). Its click — or the **− key** (main or number
+  pad) on a focused row — is `_SidePanelOnFilterRowNot`: each kind's pure ⊘ toggle through the one writer. A section's
+  summary names its NOTs: "2 on, 1 not", "24 h, not 1 h". Ids: the row's id + `.not`.
+- **The counts stay "what a ✓ click would list"**: the click picks the row's value AND lifts that value's ⊘, so a row's
+  count leaves its facet and its twin out (`SidePanelPassesAllButMask(…, SidePanelFacetPairBits(…))`) — but keeps every OTHER
+  ⊘ of its kind: a tag row skips a session carrying another ⊘ tag (`SidePanelFilterMatcher::CarriesOtherNotTag`), an Active
+  row keeps a ⊘ window shorter than its own, a folder line skips a session another ⊘ folder covers (`OtherNotFolderCovers`),
+  and the folder card offers a session a ⊘ folder hides only under the folder whose pick would bring it back. "Any time"
+  drops the ✓ window alone, so it counts with the ⊘ window applied. A ⊘ tag keeps its row even when no counted session is
+  left carrying it.
+- **The chips** (`SidePanelFilterChips`): each ⊘ chip stands RIGHT AFTER its ✓ twin's place (folders, branch, family,
+  states, tags, flags, window); its words are the twin's (`SidePanelFilterChip::text`), and the chip draws a bold "**not**"
+  in the NOT color between its glyph and them, with the NOT edge (`kSidePanelNotEdge`) — the user's pick. Its whole words
+  ("not active in 1 h", "not wip or untagged", "not Idle or Done") are `SidePanelChipWords`: the accessible names, never the
+  nav trail. Its tooltip begins "Leaves out …". A ⊘ chip is a chip: its click switches it off and on (`offFacets`, a ⊘
+  folder's own `off`), its ✕ drops its ⊘ picks alone, Pause filter pauses it, and a ⊘ added resumes a paused row
+  (`SidePanelFiltersAfterPick`). Ids: `am.side.chip.notFolder.<n>`, `.notState`, `.notTag`, `.notDraft`, `.notUnread`,
+  `.notPinned`, `.notFavorite`, `.notActive`, `.notBranch`, `.notFamily` (+ `.toggle` / `.remove`).
+- **A card's and a tab's Filter menu** (`_SidePanelFillFilterLines`, 5b): under the ✓ lines, a separator and a disabled
+  **Leave out** header, then the NOT twin of every line — **Not in `<folder>` ▸** (the card's folder and each folder above it,
+  then "exactly"; a click on the line itself leaves out the card's whole working folder with its subfolders, the Folder
+  line's own rule), **Not `<state>`**, **Not tagged `<tag>`** per tag (or **Not untagged**), **Not on branch `<branch>`**,
+  **Not this fork family** — each with the ⊘ icon in the NOT color. The same three states as every line
+  (`SidePanelApplyCardPick` on a `negated` pick): checked = in effect (its click takes the NOT out), held but off (switched
+  on), else added — taking the value's ✓ out (a Fork family line takes out every anchor naming the card's family:
+  `SidePanelCardPick::twinFamilyAnchors`). A ✓ line's add takes its ⊘ out the same way. A folder left out never joins By
+  Folder's pick history. The 11-12 picks had declined "hide sessions like this"; this request brings it in. Ids: the stem +
+  `.not`, `.not.folder`, `.not.folder.<N>`, `.not.folder.exact`, `.not.state`, `.not.tag.<folded>`, `.not.untagged`,
+  `.not.branch`, `.not.family`.
+- **The stats circles** (`SidePanelStats.h`): a **right-click** on a state's circle (`ContextRequested`: a mouse's right
+  button, a pen's barrel, a finger's press-and-hold; marked handled) is `_SidePanelToggleStatsNotState` — the state row's ⊘.
+  A left-out circle wears the NOT ring (bright while its ⊘ applies, faint while paused or its chip is off:
+  `SidePanelStatsPick::NotApplied` / `NotOff`) over the NOT fill, a ⊘ before its number, and is never dimmed; its count is
+  what a click would bring back; it keeps its place at 0. Every state circle's tooltip ends with what the right-click does;
+  status "left out" / "left out; paused".
+- **By Folder's submenu**: every folder line gets the ⊘ too (`_SidePanelOnFolderMenuNot` → `SidePanelToggleNotFolderLine`);
+  a line shows ⊘ while its folder is left out, in the ⊘ pick's spelling and choice; the ⊘ folders the history lacks (a "Not
+  in" from a card) are listed under the checked ones (`SidePanelFolderMenuLines`). A line's own click on a left-out folder
+  picks it (its ⊘ goes).
+- **The record and the window file** (`SessionModels.h`'s `SidePanelFilters`): `notFolders`, `notStates`, `notTags`,
+  `notUntagged`, `notDraft` / `notUnread` / `notPinned` / `notFavorite`, `notActiveWithinMinutes`, `notBranches`,
+  `notForkFamiliesOf` — each saved under a NEW key of the same name (lists from the start), so an older build keeps them as
+  residue and applies none; a record with no ⊘ writes none of them. The ⊘ chips' switches go to their own **`"notOff"`**
+  (`kSidePanelNotOffFacetTokens`), never into `"off"`: an older build rewrites `"off"` from the tokens it knows at every
+  save, but keeps a key it never reads.
+- **The fork families**: the ⊘ families' members are worked out like the ✓ families', into their own cache
+  (`_SidePanelNotForkFamilyIds`, `_sidePanelNotForkFamily*` stamps); the index belt runs while either applies, and the
+  closed-sessions history query carries both sets.
+- **Tests:** `TestSidePanelFilters`' NOT blocks (the twins; THE RULE over 72,576 judged facts — every kind × every edge; the
+  range; the edits; picked vs applied; the counts' helpers; normalizing; the chips; their click, ✕, Resume and pick; the
+  JSON with an older build's view; the menu's LEAVE OUT lines; the submenu's lines) and `TestSidePanelStats`' NOT block.
+- **Live checks owed** (nothing here was run on a build):
+  - The funnel: ⊘ on 1 hour → the cards keep the ones quiet over an hour; the chip "🕐 **not** active in 1 h" with a red
+    edge; the row's ⊘ lit, its check ⊘, its words red; ⊘ again brings them back. − on a focused row does the same.
+  - ● 24 hours, then ⊘ 1 hour: a range (active today, quiet this hour); the section reads "24 h, not 1 h". ⊘ 24 hours over
+    ● 1 hour: the ● goes.
+  - ⊘ a tag, then ✓ another: "wip" ⊘ and "bug" ✓ in one By Tag; the bug row's count leaves out the bug+wip sessions.
+  - The NOT chip's click dims it (and the list widens); its ✕ drops it alone; Pause filter dims it; a ⊘ added resumes.
+  - Right-click a stats circle: the red ring and ⊘, the cards of that state gone, the circle's count kept; right-click
+    again: back. No menu opens over it.
+  - A card's right-click ▸ Filter ▸ Leave out ▸ Not Done / Not tagged … / Not in … ▸ (and the Not in line's own click) /
+    Not on branch … / Not this fork family; ✓ on the line takes it out. The same from a tab's menu brings the cards on screen.
+  - By Folder ▸ hover ▸ a line's ⊘: the folder left out, its line ⊘; a "Not in" folder from a card is listed there.
+  - Restart the window: every NOT and its switch come back; `windows/<id>.json` holds the `not*` keys and `"notOff"`.
+  - hooks.log: `sidepanel filter not state -> 1 filter on`, `card menu: add not state`, `stats not state`; no `[exc]`.
 
 ### 2m. The collapsed strip hides itself — it floats in when the pointer comes within 40 DIPs (2026-11-12; in dev 0.0.1.45 and production 0.8.0.16)
 

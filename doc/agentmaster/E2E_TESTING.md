@@ -631,6 +631,15 @@ differs from the plan above, and why:
   — while a filter is picked or text typed — "N of M" (so the count's presence no longer says that a filter is on); the
   chips, `am.side.filterRow.pause` and `am.side.filterRow.clear` are its second line, shown only while a filter is picked
   or text typed. The header's `am.side.sess` keeps its id and name; its face reads "Closed".
+  NOT — leave out (SIDE_PANEL.md §2l "NOT: leave out", 2026-12-05, NOT BUILT): each pick row of the funnel's panel that
+  stands for a value (a state, a tag, Untagged, a flag, an Active within window — not "Any time") holds a ⊘ button
+  `<that row's id>.not` (named "Leave out <words>"; ItemStatus "checked" while its value is left out — the row's own
+  ItemStatus then reads "left out"), and so does each By Folder submenu line, `am.side.filter.folderMenu.folder.<N>.not`; a
+  NOT chip is `am.side.chip.<notFolder.N|notState|notTag|notDraft|notUnread|notPinned|notFavorite|notActive|notBranch|notFamily>`
+  (+ `.toggle` / `.remove`; its words element is named by its WHOLE words, "not active in 1 h" — the chip draws its "not"
+  apart); a card's / tab's Filter menu adds, under a disabled header `<stem>.not` ("Leave out"), the lines `<stem>.not.{folder,
+  folder.<N>, folder.exact, state, tag.<folded name>, untagged, branch, family}`; a stats circle's RIGHT-click
+  (ContextRequested) leaves its state out — its ItemStatus "left out" / "left out; paused".
   Home keeps its XAML id `ManagerHomeButton` (an x:Name is never overridden).
 - **Item status built:** the tab — the state word, then not started, unread, unsent draft, favorite, cache warm,
   "selected on the Agent Manager page" (the Linked-Lenses pill, MGR-05 phase 2) and "tags: …", composed by `Tab` from

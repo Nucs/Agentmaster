@@ -358,8 +358,18 @@ namespace winrt::TerminalApp::implementation
         std::wstring tag; // Tag rows: the tag's display name
         uint32_t minutes{ 0 }; // Active rows: the window (0 = any time)
         winrt::Windows::UI::Xaml::Controls::Button button{ nullptr }; // the row itself (a transparent, full-width Button)
-        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // the check column: "✓" / "" (a radio row: "●" / "○"; a section: "›" / "⌄"); null for By Folder… and Clear
+        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // the check column: "✓" / "⊘" / "" (a radio row: "●" / "⊘" / "○"; a section: "›" / "⌄"); null for By Folder… and Clear
         winrt::Windows::UI::Xaml::Controls::TextBlock count{ nullptr }; // the count column ("3"): how many sessions would be listed with this pick added; a section's: what is picked in it; null when the row has none
+        // The row's words: drawn in the NOT color while the row's value is left out (⊘), else in the row's own ink. Null for a
+        // row whose words never change color (By Folder…, a section, Clear).
+        winrt::Windows::UI::Xaml::Controls::TextBlock label{ nullptr };
+        // The row's ⊘ (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick "⊘ beside each row", 2026-12-05): leave the row's
+        // value out of the list, or bring it back (_SidePanelOnFilterRowNot). A Button inside the row's Button: its click is
+        // its own. Dim at rest, bright while the pointer is over the row, lit (the NOT fill) while the value is left out.
+        // Null for By Folder…, a section, "Any time" and Clear (none has a value to leave out).
+        winrt::Windows::UI::Xaml::Controls::Button notButton{ nullptr };
+        bool leftOutShown{ false }; // as painted: the row's NOT look (its ⊘ lit, its words and check in the NOT colors) — the refresh repaints only a change
+        bool hot{ false }; // the pointer is over the row: its ⊘ is shown bright (the row's own pointer handlers set it)
     };
 
     // Agentmaster (SIDE_PANEL.md §2l): the counts the funnel's panel shows, for the sessions of the panel's SCOPE (LOCAL / GLOBAL)
@@ -397,6 +407,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Border back{ nullptr }; // CHILDLESS, rounded: the pick's ring (bright = applied, faint = paused / chip off) and its fill; transparent while not picked
         winrt::Windows::UI::Xaml::Controls::Button body{ nullptr }; // a STATE circle's flat, square, transparent button: the click toggles the state; null for the closed circle (not clickable)
         winrt::Windows::UI::Xaml::Controls::TextBlock number{ nullptr }; // the count beside the dot (the closed circle's carries its AutomationId and name: it has no button)
+        // The ⊘ before the number while the state is LEFT OUT (SIDE_PANEL.md §2l "NOT: leave out": a right-click on the circle),
+        // in the NOT color; collapsed otherwise. Null for the closed circle (it is never left out).
+        winrt::Windows::UI::Xaml::Controls::TextBlock notMark{ nullptr };
         bool closed{ false }; // the closed sessions' circle
         uint32_t stateBit{ 0 }; // a state circle's By State bit (what its click toggles); 0 for the closed circle
         bool shown{ false }; // as written: Visible
@@ -426,10 +439,17 @@ namespace winrt::TerminalApp::implementation
         std::wstring key; // Folder rows: NormDirKey(path) — what the record, the history and the census match it by
         bool includeSubfolders{ true }; // Folder rows: the choice the line shows and a click adds (the window's own while checked)
         bool checked{ false }; // Folder rows: the window's record filters by this folder now
+        // Folder rows: the window's record LEAVES THIS FOLDER OUT now (⊘ By Folder — SIDE_PANEL.md §2l "NOT: leave out"); never
+        // together with `checked`. The check column shows ⊘ and the row's ⊘ button is lit.
+        bool negated{ false };
         winrt::Windows::UI::Xaml::Controls::Button button{ nullptr }; // the row itself (a transparent, full-width Button)
-        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // Folder rows: "✓" / ""; null for Pick…
+        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // Folder rows: "✓" / "⊘" / ""; null for Pick…
         winrt::Windows::UI::Xaml::Controls::TextBlock label{ nullptr }; // Folder rows: the leaf ("(exactly)" without subfolders) and the dim path, as two runs — rewritten only when the line's choice or spelling moves
         winrt::Windows::UI::Xaml::Controls::TextBlock count{ nullptr }; // Folder rows: how many sessions this folder alone would list, every other filter as it is; null for Pick…
+        // Folder rows: the line's ⊘ — leave this folder out of the list, or bring it back (_SidePanelOnFolderMenuNot); null for
+        // Pick…. A Button inside the row's Button: its click is its own (the row's toggle does not fire).
+        winrt::Windows::UI::Xaml::Controls::Button notButton{ nullptr };
+        bool hot{ false }; // Folder rows: the pointer is over the line (its ⊘ shown bright; the line's own pointer handlers set it)
     };
 
     struct TerminalPage : TerminalPageT<TerminalPage>
@@ -1385,6 +1405,15 @@ namespace winrt::TerminalApp::implementation
         // bring the family up to date, and a newer index consumed there would otherwise never reach the list.
         int64_t _sidePanelForkFamilyListBuiltMs{ 0 };
         size_t _sidePanelForkFamilyListSize{ 0 };
+        // The ⊘ FORK FAMILIES' members (SidePanelFilters::notForkFamiliesOf — SIDE_PANEL.md §2l "NOT: leave out"): the twin of
+        // _sidePanelForkFamilyIds, worked out by _SidePanelNotForkFamilyIds from the same index and seen links, with stamps of
+        // its own (the ⊘ anchors move independently of the ✓ ones). The list's stamps above serve both: a list update copies
+        // the stamps of whichever set it brought up to date (both are of the index published at that moment).
+        std::unordered_set<std::wstring> _sidePanelNotForkFamilyIds;
+        std::vector<std::wstring> _sidePanelNotForkFamilyAnchors; // the folded ⊘ anchors the set was worked out for
+        int64_t _sidePanelNotForkFamilyIndexBuiltMs{ 0 }; // the index the set's links came from: its build time...
+        size_t _sidePanelNotForkFamilyIndexSize{ 0 }; // ...and its size
+        size_t _sidePanelNotForkFamilyLinksSeenSize{ 0 }; // _sidePanelForkLinksSeen.size() when the set was worked out (SIZE_MAX = the map started over)
         // The fork links SEEN on the registry: child (folded) -> parent (folded), taken from every list update's snapshot
         // while a fork still carries its parent, and KEPT after the registry clears it — the bridge until the session index
         // is read again and holds the fork's own transcript. Bounded (_SidePanelNoteForkLinks). Its size is the links'
@@ -5430,6 +5459,12 @@ namespace winrt::TerminalApp::implementation
         // folder card (By Folder…) or clear every filter. Runs on a clean tick (the pointer-handler rule). Never throws.
         //   index - the row's index in _sidePanelFilterRows at the time the row was built (checked again here).
         void _SidePanelOnFilterRowClick(size_t index) noexcept;
+        // One click on the ⊘ of the panel's row `index` (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "⊘ beside each
+        // row"), or the − key on that row: leave the row's value out of the list, or bring it back — a state, a tag, Untagged,
+        // a flag, an Active within window (the user's "NOT active") — through the one writer. Its ✓ twin goes (a value is ✓ or
+        // ⊘, never both). Runs on a clean tick, like the row's click. Never throws (logged).
+        //   index - the row's index in _sidePanelFilterRows at the time the row was built (checked again here).
+        void _SidePanelOnFilterRowNot(size_t index) noexcept;
         // The counts the panel shows (AgentSidePanelFilterCensus): every session of the panel's scope that passes the typed
         // text, judged by every facet; the tags and the ★ read through their per-epoch caches. Throws what the reads throw
         // (std::bad_alloc; the callers contain it).
@@ -5526,6 +5561,11 @@ namespace winrt::TerminalApp::implementation
         // leaves both alone when it drops one). Never throws (logged).
         //   stateBit - the circle's SidePanelStateChoice bit.
         void _SidePanelToggleStatsState(uint32_t stateBit) noexcept;
+        // A state circle's RIGHT-click (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "+ menu + stats circles"): leaves that
+        // state out of the list — or brings a left-out one back — exactly like the funnel's state row's ⊘ (SidePanelToggleNotState
+        // through the one writer, which resumes a paused row when the right-click ADDS a NOT). Never throws (logged).
+        //   stateBit - the circle's SidePanelStateChoice bit.
+        void _SidePanelToggleStatsNotState(uint32_t stateBit) noexcept;
         // Show the row 1 element of the mode in effect: the AI view's count line in AI mode, else the stats + chips row (whose
         // own update shows it, and decides whether its chips line shows). Never throws (logged).
         void _SidePanelShowRowForMode() noexcept;
@@ -5656,6 +5696,14 @@ namespace winrt::TerminalApp::implementation
         //   returns   - the cached set; the reference stays valid until the next call.
         //   throws    - std::bad_alloc (the caller contains it; the old set and its stamps then stand).
         const std::unordered_set<std::wstring>& _SidePanelForkFamilyIds(const std::vector<std::wstring>& anchorIds);
+        // The members of the ⊘ fork families (SidePanelFilters::notForkFamiliesOf — SIDE_PANEL.md §2l "NOT: leave out"), the
+        // twin of _SidePanelForkFamilyIds with a cache and stamps of its own: the same walk over the same index and seen
+        // links, kept until the ⊘ anchors, the index or the links change. Called by _SidePanelSyncFactCaches alone, once per
+        // list update or count walk.
+        //   anchorIds - the sessions the ⊘ families are of, in the record's order.
+        //   returns   - the cached set; the reference stays valid until the next call.
+        //   throws    - std::bad_alloc (the caller contains it; the old set and its stamps then stand).
+        const std::unordered_set<std::wstring>& _SidePanelNotForkFamilyIds(const std::vector<std::wstring>& anchorIds);
         // Ask the process's session index to refresh, in the background, for the fork family: at a pick, at once when
         // this window never asked, then at most once in five minutes while the facet applies (a refresh copies the
         // whole index). Returns at once; starts the index's first build when no search ever did. Never throws (logged).
@@ -5698,6 +5746,11 @@ namespace winrt::TerminalApp::implementation
         // top", shown at the next open). Runs on a clean tick (the pointer-handler rule). Never throws.
         //   index - the row's index in _sidePanelFolderMenuRows when the row was built (checked again here).
         void _SidePanelOnFolderMenuClick(size_t index) noexcept;
+        // One click on the ⊘ of the submenu's folder line `index` (SIDE_PANEL.md §2l "NOT: leave out"): leave that folder out of
+        // the list (its ✓ goes), or bring a left-out one back — judged against the record as it is (SidePanelToggleNotFolderLine),
+        // through the one writer; the lines keep their place. Runs on a clean tick. Never throws (logged).
+        //   index - the line's index in _sidePanelFolderMenuRows (checked again here).
+        void _SidePanelOnFolderMenuNot(size_t index) noexcept;
         // Each folder line's count: the sessions of the panel's scope that pass the typed text and every filter but By Folder,
         // and that the line's folder alone keeps (SidePanelFolderLineCovers — the matcher's own rule), so a count is what
         // turning that line on would list. Pick… counts 0.

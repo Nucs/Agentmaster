@@ -255,12 +255,15 @@ namespace Agentmaster
     // is never unread (the census counts open tabs) and never pinned (a pin orders the open cards; a closed session keeps
     // its stamp for when it is resumed, but no pin applies below the divider), so those two flags hide it too. Its draft, ★,
     // tags, last activity, branch and folders are judged as an open card's are.
-    //   row            - the closed session. `tags` points into it: the facts are valid only while the row lives.
-    //   folderKeys     - fill the folder keys (By Folder has a pick): a NormDirKey per folder costs a little, so only then.
-    //   inForkFamily   - the caller's verdict for the Fork family facet (it gathers the links and looks the id up).
-    //   returns        - the facts.
-    //   throws         - std::bad_alloc (the folder keys).
-    [[nodiscard]] inline SidePanelFilterFacts SidePanelHistoryFactsOf(const SidePanelHistoryRow& row, bool folderKeys, bool inForkFamily)
+    //   row             - the closed session. `tags` points into it: the facts are valid only while the row lives.
+    //   folderKeys      - fill the folder keys (By Folder or its ⊘ has a pick): a NormDirKey per folder costs a little, so
+    //                     only then.
+    //   inForkFamily    - the caller's verdict for the Fork family facet (it gathers the links and looks the id up).
+    //   inNotForkFamily - the same for the ⊘ Fork family facet (SIDE_PANEL.md §2l "NOT: leave out"): the id is in one of the
+    //                     ⊘ families. false (the default) wherever no ⊘ family is picked.
+    //   returns         - the facts.
+    //   throws          - std::bad_alloc (the folder keys).
+    [[nodiscard]] inline SidePanelFilterFacts SidePanelHistoryFactsOf(const SidePanelHistoryRow& row, bool folderKeys, bool inForkFamily, bool inNotForkFamily = false)
     {
         SidePanelFilterFacts f;
         if (folderKeys)
@@ -278,6 +281,7 @@ namespace Agentmaster
         f.lastActivityMs = row.lastActivityMs;
         f.branch = row.branch;
         f.inForkFamily = inForkFamily;
+        f.inNotForkFamily = inNotForkFamily;
         return f;
     }
 
