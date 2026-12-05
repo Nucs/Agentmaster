@@ -5466,6 +5466,27 @@ namespace winrt::TerminalApp::implementation
         // turn stopped on an API error (2026-11-06), is asked the same pair about that turn instead. The question
         // is async: it returns true while it is up, and its answer restarts this pane
         // (_RestartPaneWithTurnChoice). Every other restart goes on below exactly as before.
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a managed session whose folder is gone is asked about its folder
+        // FIRST, before any question about its turn: a restart there only fails. The answer runs this restart again.
+        if (paneContent && _sessionRegistry)
+        {
+            if (const auto control{ paneContent.GetTermControl() })
+            {
+                if (const auto managedId = _ManagedSessionForConnection(control.Connection()); !managedId.empty())
+                {
+                    if (const auto info = _sessionRegistry->GetWithoutQueue(managedId);
+                        info && !_FolderGatePasses(managedId, info->workingDir, L"its restart", [weak = get_weak(), paneContent](std::wstring) {
+                            if (const auto self = weak.get())
+                            {
+                                self->_restartPaneConnection(paneContent, nullptr);
+                            }
+                        }))
+                    {
+                        return;
+                    }
+                }
+            }
+        }
         if (_AskBeforeRestartIfInterrupted(paneContent))
         {
             return;

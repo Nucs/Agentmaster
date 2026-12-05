@@ -917,6 +917,20 @@ namespace winrt::TerminalApp::implementation
         // one-shot latch it consumes in its synchronous prologue), else right now.
         // Agentmaster (TAB_TRAIL.md): read BEFORE the batch below takes the vector (a moved-from vector says nothing).
         const bool restoresShells = !shellActions.empty();
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): selecting the focused tab would start it, and a session whose
+        // folder is gone only fails its start. No dialog opens by itself at a reopen (the owner's pick): such a tab waits, and
+        // the Agent Manager page shows instead, exactly like a window that was on the page at close. A focused SHELL is made
+        // later by the batch (its index is past the tabs that exist now), so it never waits here.
+        const bool focusWaits = targetAbs >= 0 && targetAbs < static_cast<int>(_tabs.Size()) && _FolderGateRestoreFocusWaits(_tabs.GetAt(static_cast<uint32_t>(targetAbs)));
+        if (focusWaits)
+        {
+            targetAbs = -1;
+            slices->wantManager = true; // the restore's summary line says "select=manager-page"
+            // The restore wake's barrier waits until the focused tab LAUNCHED (_ReadRestoreWakeForeground): one that waits on its
+            // folder never launches, so the barrier watches the window's foreground instead (the page: nothing to wait for).
+            slices->selSessionId.clear();
+        }
+        const bool showManager = wantManager || focusWaits;
         if (!shellActions.empty())
         {
             if (targetAbs >= 0)
@@ -926,7 +940,7 @@ namespace winrt::TerminalApp::implementation
                 sel.Args(SwitchToTabArgs{ static_cast<uint32_t>(targetAbs) });
                 shellActions.push_back(std::move(sel));
             }
-            else if (wantManager)
+            else if (showManager)
             {
                 _showManagerPageAfterStartupBatch = true; // consumed by exactly the batch started on the next line
             }
@@ -948,9 +962,9 @@ namespace winrt::TerminalApp::implementation
                 }
             }
         }
-        else if (wantManager)
+        else if (showManager)
         {
-            _ShowManagerPage(L"reopened on the Manager");
+            _ShowManagerPage(focusWaits ? L"reopened on the Manager: its focused tab's folder is missing" : L"reopened on the Manager");
         }
         // Agentmaster (TAB_TRAIL.md): no shell to re-make — the trail's saved shell stops of this window find no tab (dropped).
         // With shells, the batch's end does it (_tabTrailShellsAfterStartupBatch), once they exist.
@@ -1522,6 +1536,14 @@ namespace winrt::TerminalApp::implementation
                     queue.erase(queue.begin());
                     ++_restoreWake.skippedLate;
                     ::Agentmaster::AppendStateLog(L"hooks.log", L"[conv-hold] " + ::Agentmaster::ShortId(id) + L" not woken by the restore wake: " + ::Agentmaster::ConversationHolderText(*holder, ::Agentmaster::LocalClockText(holder->startUnixMs)) + L" already runs this conversation (its tab stays dormant)\n");
+                    continue;
+                }
+                // Agentmaster (FOLDER_GATE.md): a busy tab whose folder is missing would only fail its start: dropped like the
+                // conversation hold's (no pacing slot), one [folder-gate] line; entering the tab asks.
+                if (_FolderGateSkipsAutomaticStart(id, L"the restore wake", false))
+                {
+                    queue.erase(queue.begin());
+                    ++_restoreWake.skippedLate;
                     continue;
                 }
                 if (!::Agentmaster::SharedRestoreWakePacer().TryTake(nowTickMs))

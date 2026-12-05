@@ -3258,6 +3258,120 @@ namespace winrt::TerminalApp::implementation
         /// handles it like any other launch).</exception>
         bool _OpenBackgroundSessionTab(const std::wstring& sessionId);
         bool _ActivateDormantSession(const std::wstring& sessionId); // Agentmaster (eager-init): start a DORMANT session's claude IN PLACE (no focus change) via TermControl::InitializeWithSize + SetStarted(true); returns true if it woke one (false: not hosted here / already started). UI thread.
+
+        // ===== Agentmaster (FOLDER_GATE.md): THE MISSING-FOLDER GATE — TerminalPage.AgentFolderGate.cpp ======================
+        // A start in a working folder that was moved, renamed or deleted fails ("Could not access starting directory",
+        // 0x8007010B). Every start made by hand asks first ([Choose the folder…] [Start anyway] [Cancel]); the automatic starts
+        // skip. The gate's state is TU-local (never a member here: a new data member changes the class layout, which needs a
+        // purged build). UI thread only, every one of them.
+
+        /// <summary>
+        /// The gate every start made by hand passes first. Answers true when the start may go on now: no folder recorded, the
+        /// folder is there, or "Start anyway" approved this session (or folder) within the last minute. Otherwise holds it and
+        /// answers false: a phone launch records the reason for Telegram (_NoteRemoteLaunchRefusal), an automatic restart
+        /// records it (_connectionLostRestartRefusal), and a start made at the PC asks on the next tick (_FolderGateAsk) —
+        /// never from inside the caller's event handler.
+        /// </summary>
+        /// <param name="sessionId">The session that would start ("" for a new session in <paramref name="folder"/>).</param>
+        /// <param name="folder">The folder the start runs in (the record's working folder, or the new session's).</param>
+        /// <param name="what">What the start is, for the logs ("its resume", "entering its tab").</param>
+        /// <param name="proceed">Runs the start again after the dialog: with "" for Start anyway (the approval lets it pass), with
+        /// the new folder after Choose the folder (the session's record already names it; a new session opens there).</param>
+        /// <returns>True when the caller starts now; false when the start was held (the caller does nothing more).</returns>
+        /// <remarks>Never throws: a failure is logged (Rule #18) and answers true — the gate never blocks a start it cannot
+        /// judge. ⚠ A seam that returns early on false must not have changed anything yet.</remarks>
+        bool _FolderGatePasses(const std::wstring& sessionId, const std::wstring& folder, const std::wstring& what, std::function<void(std::wstring)> proceed);
+
+        /// <summary>
+        /// The dialog of a held start: [Choose the folder…] [Start anyway] [Cancel], Cancel the default (the owner's pick).
+        /// Choose → _FolderGateChooseFolder; Start anyway → a one-minute approval, then <paramref name="proceed"/>(""); Cancel →
+        /// nothing. A folder that came back before the dialog opens just proceeds.
+        /// </summary>
+        /// <param name="sessionId">The held session ("" for a new session).</param>
+        /// <param name="folder">Its missing folder.</param>
+        /// <param name="what">What the start was (logs).</param>
+        /// <param name="proceed">_FolderGatePasses' continuation.</param>
+        /// <returns>Nothing (fire and forget); every exception is caught and logged (Rule #18), and the session's asking mark is
+        /// cleared on every way out.</returns>
+        winrt::fire_and_forget _FolderGateAsk(std::wstring sessionId, std::wstring folder, std::wstring what, std::function<void(std::wstring)> proceed);
+
+        /// <summary>
+        /// "Choose the folder…": the folder picker (opened next to where the folder was), then — for an existing session — the
+        /// plan on a worker, a confirmation that says exactly what moves, the move on a worker (SessionFolderMove.cpp: copies
+        /// verified by SHA-256, swapped in, the originals into &lt;profile&gt;\backups, a failure rolled back), the record
+        /// (_FolderGateApplyMove) and <paramref name="proceed"/>(new folder). Refused (a dialog says why, nothing changes) while a
+        /// live claude runs the conversation, or when the plan refuses. A new session only proceeds in the picked folder.
+        /// </summary>
+        /// <param name="sessionId">The session to move ("" for a new session).</param>
+        /// <param name="folder">Its missing folder.</param>
+        /// <param name="what">What the start was (logs).</param>
+        /// <param name="proceed">_FolderGatePasses' continuation.</param>
+        /// <returns>Nothing (fire and forget); every exception is caught and logged, and a session held for its move is always
+        /// released.</returns>
+        winrt::fire_and_forget _FolderGateChooseFolder(std::wstring sessionId, std::wstring folder, std::wstring what, std::function<void(std::wstring)> proceed);
+
+        /// <summary>An informational dark dialog with one OK button (a refused or failed move, Activate All's notice).</summary>
+        /// <param name="title">The dialog's title.</param>
+        /// <param name="text">Its text (selectable).</param>
+        /// <returns>An action that completes when the dialog closes (at once when this window has no dialog presenter).</returns>
+        /// <exception cref="winrt::hresult_error">If the dialog cannot be built or shown (the awaiting caller's try catches it).</exception>
+        winrt::Windows::Foundation::IAsyncAction _FolderGateTell(std::wstring title, std::wstring text);
+
+        /// <summary>
+        /// After a move that succeeded: the record's working folder (and an inferred folder under the old one) becomes the new
+        /// folder and is committed at once (PersistFleetNow); the folder's tab color and per-folder environment are copied to the
+        /// new folder when it has none; a dormant tab hosted here is rebuilt for the new folder (_FolderGateRearmDormantTab) and
+        /// repainted.
+        /// </summary>
+        /// <param name="sessionId">The moved session.</param>
+        /// <param name="oldFolder">Its folder before the move.</param>
+        /// <param name="newFolder">Its folder now.</param>
+        /// <remarks>Never throws: a failure is logged (Rule #18); the record then asks again at the next start.</remarks>
+        void _FolderGateApplyMove(const std::wstring& sessionId, const std::wstring& oldFolder, const std::wstring& newFolder);
+
+        /// <summary>
+        /// Gives a DORMANT tab of this window a new never-started connection built from the record's (new) folder — the park's
+        /// connection recipe (resume / re-fork / attach / fresh; Codex's rollout resume), its donor pane and its content swap
+        /// (_DeactivateManagedTab), WITHOUT the park's record normalization: only the host token changes, and the injector, the
+        /// badge and the started-tracking follow the new control. A started tab, a closed session or an adopted one is left
+        /// alone (false).
+        /// </summary>
+        /// <param name="sessionId">The session whose dormant tab is rebuilt.</param>
+        /// <returns>True when the tab now holds the new connection. Never throws (logged, Rule #18).</returns>
+        bool _FolderGateRearmDormantTab(const std::wstring& sessionId);
+
+        /// <summary>
+        /// The selection funnel's gate (_OnTabSelectionChanged, before the content swap): a tab whose session has not started and
+        /// whose folder is missing is not entered — the selection goes back to <paramref name="previousItem"/> (or the Agent
+        /// Manager page stays), so the un-started control is never laid out and never starts — and the dialog asks.
+        /// </summary>
+        /// <param name="tab">The tab being selected.</param>
+        /// <param name="previousItem">The tab item selected before (SelectionChanged's removed item; null when none).</param>
+        /// <returns>True when the switch was held (the caller returns without switching). Never throws (logged, Rule #18).</returns>
+        bool _FolderGateHoldsTabSelection(const winrt::TerminalApp::Tab& tab, const winrt::Windows::Foundation::IInspectable& previousItem);
+
+        /// <summary>
+        /// The automatic starts' check (the restore wake, Activate All, a window's reopen): true when the session's folder is
+        /// missing, so the caller skips it — one [folder-gate] line in hooks.log, no dialog.
+        /// </summary>
+        /// <param name="sessionId">The session about to start by itself.</param>
+        /// <param name="starter">Who would start it, for the log.</param>
+        /// <param name="collectForNotice">True for Activate All: the session is named in its ONE notice
+        /// (_FolderGateFinishBulkSkips).</param>
+        /// <returns>True to skip. Never throws (logged, Rule #18; a failure answers false: the start goes on as before).</returns>
+        bool _FolderGateSkipsAutomaticStart(const std::wstring& sessionId, std::wstring_view starter, bool collectForNotice);
+
+        /// <summary>Activate All's end: one notice naming every tab it skipped for a missing folder (none: nothing shows).</summary>
+        /// <remarks>Never throws (logged, Rule #18).</remarks>
+        void _FolderGateFinishBulkSkips();
+
+        /// <summary>
+        /// A reopened window's focused tab: true when it is a Claude or Codex tab whose folder is missing, so the reopen shows the
+        /// Agent Manager page instead of selecting (and so starting) it. Logs its [folder-gate] line.
+        /// </summary>
+        /// <param name="tab">The tab the record names as focused.</param>
+        /// <returns>True when it waits. Never throws (logged, Rule #18).</returns>
+        bool _FolderGateRestoreFocusWaits(const winrt::TerminalApp::Tab& tab);
         void _ActivateAllDormantTabsLocal(); // Agentmaster (eager-init): DRIP-FEED-wake every dormant managed tab hosted in THIS window — 500ms between wakes, 4 wakes per 10s batch — so a many-tab activate never bursts N claude.exe spawns onto one UI pass. Merges into a running drip. The receiving half of the activate-all fan-out.
         void _ActivateAllDripStep(); // Agentmaster (eager-init pacing): one drip step — pop queued ids until one actually wakes, then re-arm _activateAllTimer (500ms in-batch; the long post-batch gap after the 4th wake so batches start 10s apart); self-stops + logs the total when the queue drains
         void _SetActivateAllBusy(bool busy); // Agentmaster (eager-init pacing): tell THIS window's Manager content the drip is running (true at drip-start / false at drain) so it shows the "Activating N tabs…" busy state (disabled button + disabled cwd box)

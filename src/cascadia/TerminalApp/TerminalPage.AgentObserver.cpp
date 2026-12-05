@@ -8858,6 +8858,19 @@ namespace winrt::TerminalApp::implementation
         {
             return false; // already started (Connecting/Connected) or ended (Closed) — not dormant
         }
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a start in a folder that is gone fails; a start made by hand asks
+        // first (the automatic starters — the restore wake, Activate All — skip such a tab before they get here). Held = not
+        // started now; the dialog's answer runs this start again.
+        if (const auto gateInfo = _sessionRegistry ? _sessionRegistry->GetWithoutQueue(sessionId) : std::nullopt; gateInfo &&
+            !_FolderGatePasses(sessionId, gateInfo->workingDir, L"its start in place", [weak = get_weak(), sessionId](std::wstring) {
+                if (const auto self = weak.get())
+                {
+                    self->_ActivateDormantSession(sessionId);
+                }
+            }))
+        {
+            return false;
+        }
         // Placeholder size = the laid-out shared tab-content area (the Manager page is showing, so this is
         // the size a terminal tab gets). A non-positive size would make InitializeWithSize no-op, so fall
         // back to a sane default; the control resizes to its true size via _SwapChainSizeChanged when shown.
@@ -9032,6 +9045,12 @@ namespace winrt::TerminalApp::implementation
                     ::Agentmaster::AppendStateLog(L"hooks.log", L"[conv-hold] " + ::Agentmaster::ShortId(id) + L" not woken by Activate All: " + ::Agentmaster::ConversationHolderText(*holder, ::Agentmaster::LocalClockText(holder->startUnixMs)) + L" already runs this conversation (its tab stays dormant)\n");
                     continue;
                 }
+                // Agentmaster (FOLDER_GATE.md): a tab whose folder is missing would only fail its start: skipped without a pacing
+                // slot, named in the ONE notice the drip shows when it ends (no dialog per tab).
+                if (_FolderGateSkipsAutomaticStart(id, L"Activate All", true))
+                {
+                    continue;
+                }
             }
             if (_ActivateDormantSession(id))
             {
@@ -9052,6 +9071,7 @@ namespace winrt::TerminalApp::implementation
                 _activateAllWokenTotal = 0;
             }
             _SetActivateAllBusy(false); // drip done — restore the button's normal label + re-enable the cwd box
+            _FolderGateFinishBulkSkips(); // Agentmaster (FOLDER_GATE.md): the one notice naming the tabs skipped for a missing folder
             return;
         }
         int delayMs = kActivateAllSpacingMs;

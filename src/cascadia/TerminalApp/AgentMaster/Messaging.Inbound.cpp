@@ -23,6 +23,7 @@
 #include "ClaudeSpawn.h" // LogNav, ShortId, ResolveClaudeTranscriptPath, NewSessionId, LogSwallowedException, ClaudeConversationExists
 #include "FleetDb.h" // PersistFleetNowDurable — /sendnow's and /steer's Sent mark is on the disk before the words are typed (Rule #4)
 #include "FolderProbe.h" // §21.17.4: SharedFolderProber — the poll thread's folder checks wait a bounded time
+#include "SessionFolderMove.h" // FOLDER_GATE.md: ProbeWorkingFolder / WorkingFolderProblemText — a phone start's folder check
 #include "MessagingBtw.h" // §21.56: the /btw command words and the usage text (the session command dispatcher's belt)
 #include "MessagingHold.h" // §21.60: the conversation hold's ▶ Start anyway verb (the card-verb router below)
 #include "MessagingVoice.h" // §21.43: IsVoiceNoteMessage (a just-bound thread's voice note goes to the voice path)
@@ -448,6 +449,74 @@ namespace Agentmaster::Msg
         });
     }
 
+    std::wstring MessagingService::_folderMissingNote(const std::wstring& sessionId) const noexcept
+    {
+        try
+        {
+            const auto s = _registry ? _registry->GetWithoutQueue(sessionId) : std::nullopt;
+            if (!s || s->workingDir.empty())
+            {
+                return {};
+            }
+            // The bounded ask first (an offline share must not hold the poll thread); only its quick "not a folder" is judged
+            // again, exactly, so an access refusal (which the prober reads as "not a folder") never reads as missing.
+            if (SharedFolderProber().Probe(s->workingDir, 500) != FolderProbeAnswer::NotFolder)
+            {
+                return {};
+            }
+            const auto probe = ProbeWorkingFolder(s->workingDir);
+            if (probe.state == WorkingFolderState::Present)
+            {
+                return {};
+            }
+            return L"Its folder " + s->workingDir + L" " + WorkingFolderProblemText(probe) +
+                   L", so Agentmaster did not start it: a start in a missing folder fails. Put the folder back, or open the session at the PC to point it at the folder's new place.";
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no note — the start goes on as it did before the gate (the PC's own check still holds it).
+            LogSwallowedException(L"MessagingService::_folderMissingNote");
+            return {};
+        }
+    }
+
+    bool MessagingService::_startDormantTab(const std::wstring& sessionId, const wchar_t* where)
+    {
+        if (const std::wstring note = _folderMissingNote(sessionId); !note.empty())
+        {
+            // At most one note per session in ten minutes: each waiting message would otherwise post it again. Function-local (a
+            // MessagingService member would change its layout); its own lock, never _mtx.
+            static std::mutex s_noteMutex;
+            static std::unordered_map<std::wstring, int64_t> s_lastNoteMs;
+            const int64_t now = static_cast<int64_t>(::GetTickCount64());
+            bool due = false;
+            {
+                std::lock_guard lk{ s_noteMutex };
+                const auto it = s_lastNoteMs.find(sessionId);
+                due = it == s_lastNoteMs.end() || now - it->second >= 10 * 60 * 1000;
+                if (due)
+                {
+                    s_lastNoteMs[sessionId] = now;
+                }
+            }
+            if (due)
+            {
+                if (const int64_t thread = _threadOf(sessionId); thread != 0)
+                {
+                    _reply(thread, L"\U0001F4C2 " + TgEscapeHtml(note), false);
+                }
+            }
+            _log(L"[msg] " + ShortId(sessionId) + L" not started (" + std::wstring{ where } + L"): its folder is missing" + (due ? L" - the topic was told" : L""));
+            LogNav(L"remote telegram start " + ShortId(sessionId) + L" -> held: its folder is missing (" + std::wstring{ where } + L")");
+            return false;
+        }
+        if (_hooks.sessionAction)
+        {
+            _hooks.sessionAction(sessionId, L"start", L"", nullptr);
+        }
+        return true;
+    }
+
     std::wstring MessagingService::_reactivate(const std::wstring& sessionId)
     {
         const auto s = _registry->Get(sessionId);
@@ -458,6 +527,13 @@ namespace Agentmaster::Msg
         }
         if (!s->started && !s->external)
         {
+            // FOLDER_GATE.md: a tab whose folder is missing stays dormant — the answer says why (the button's toast, or
+            // /reactivate's reply), and nothing starts.
+            if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+            {
+                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> held: its folder is missing");
+                return missing;
+            }
             // A parked tab (restored, parked, revived, or cut off with the app): its claude starts in place and
             // resumes the conversation; with CLAUDE_CODE_RESUME_INTERRUPTED_TURN a cut-off turn goes on by itself.
             if (_hooks.sessionAction)
@@ -479,6 +555,13 @@ namespace Agentmaster::Msg
         }
         if (s->state == SessionState::Error || s->state == SessionState::Done)
         {
+            // FOLDER_GATE.md: a restart in a folder that is gone only fails — the answer says why, nothing restarts (the
+            // window's restart would otherwise ask at the PC, where nobody may be).
+            if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+            {
+                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> restart held: its folder is missing");
+                return missing;
+            }
             // Its claude is up but the turn failed (an API error, a cut-off turn it did not resume), or claude exited
             // and the tab holds a finished process: a restart resumes the same conversation id in the same tab.
             if (_hooks.restartSession)
@@ -1322,7 +1405,7 @@ namespace Agentmaster::Msg
         {
             try
             {
-                _hooks.sessionAction(sessionId, L"start", L"", nullptr);
+                _startDormantTab(sessionId, L"a queued message"); // FOLDER_GATE.md: never in a missing folder (the topic is told)
             }
             catch (...)
             {
@@ -1466,7 +1549,7 @@ namespace Agentmaster::Msg
                 // A dormant tab (restored, revived, parked) is started so the words can go, as for a plain message (§7.1).
                 try
                 {
-                    _hooks.sessionAction(sessionId, L"start", L"", nullptr);
+                    _startDormantTab(sessionId, L"/steer"); // FOLDER_GATE.md: never in a missing folder (the topic is told)
                 }
                 catch (...)
                 {
@@ -2093,6 +2176,13 @@ namespace Agentmaster::Msg
                 _reply(threadId, L"Already running.", false);
                 return;
             }
+            // FOLDER_GATE.md: a tab whose folder is missing stays dormant; the reply says why.
+            if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+            {
+                _reply(threadId, L"\U0001F4C2 " + TgEscapeHtml(missing), false);
+                done(L"ok");
+                return;
+            }
             if (_hooks.sessionAction)
             {
                 _hooks.sessionAction(sessionId, L"start", L"", nullptr);
@@ -2155,6 +2245,13 @@ namespace Agentmaster::Msg
                 }
                 else
                 {
+                    // FOLDER_GATE.md: a restart in a folder that is gone only fails — asked about nothing, refused with the reason.
+                    if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+                    {
+                        _reply(threadId, L"\U0001F4C2 " + TgEscapeHtml(missing), false);
+                        done(L"ok");
+                        return;
+                    }
                     // HOOKS.md "Interrupted turns": a turn the USER interrupted is asked about here, in the topic — ▶ Restart
                     // uninterrupted continues it after the restart (the transcript gets one rewind line first), ⏸ Restart
                     // interrupted keeps it interrupted. The buttons restart.
@@ -3363,6 +3460,17 @@ namespace Agentmaster::Msg
                 });
                 _reply(threadId, removed ? L"Removed from the queue." : L"It was already sent.", false);
             }
+            else if (std::wstring missing = (k == L"confirm-restartsession" || k == L"restart-uninterrupt" || k == L"restart-keep" || k == L"restart-interrupted" ||
+                                             k == L"restart-uninterrupted") ?
+                                                _folderMissingNote(tok.sessionId) :
+                                                std::wstring{};
+                     !missing.empty())
+            {
+                // FOLDER_GATE.md: every restart button of a session whose folder is gone — a restart there only fails, and the
+                // window's restart would ask at the PC: the answer says why, nothing restarts.
+                _reply(threadId, L"\U0001F4C2 " + TgEscapeHtml(missing), false);
+                LogNav(L"remote telegram " + k + L" " + ShortId(tok.sessionId) + L" -> held: its folder is missing");
+            }
             else if (k == L"confirm-restartsession")
             {
                 if (_hooks.restartSession)
@@ -3770,6 +3878,12 @@ namespace Agentmaster::Msg
         if (!_hooks.restartSession)
         {
             return L"Restarting is not available in this build.";
+        }
+        // FOLDER_GATE.md: a restart in a folder that is gone only fails — refused with the reason (the toast), before any question.
+        if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+        {
+            LogNav(L"remote telegram restart (card) " + ShortId(sessionId) + L" -> held: its folder is missing");
+            return missing;
         }
         // HOOKS.md "Interrupted turns": a turn the USER interrupted is asked about in the thread first (the buttons restart).
         if (_askUninterruptBeforeRestart(sessionId, *s, threadId))

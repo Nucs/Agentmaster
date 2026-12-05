@@ -46,7 +46,16 @@ namespace winrt::TerminalApp::implementation
             {
                 // A dormant tab (window-restored, revived, parked): start its claude in place, no focus change, so a
                 // queued remote prompt can be delivered (the queue resumes by itself on SetStarted).
-                _ActivateDormantSession(sessionId);
+                // Agentmaster (FOLDER_GATE.md): never in a folder that is gone — a phone start opens no dialog at the PC; the bot
+                // checks the folder itself and tells the topic (MessagingService::_startDormantTab), this is the PC's belt.
+                if (_FolderGateSkipsAutomaticStart(sessionId, L"Telegram", false))
+                {
+                    answer = L"folder-missing";
+                }
+                else
+                {
+                    _ActivateDormantSession(sessionId);
+                }
             }
             else if (action == L"screen")
             {

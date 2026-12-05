@@ -908,7 +908,7 @@ namespace Agentmaster::Msg
             {
                 try
                 {
-                    _hooks.sessionAction(sessionId, L"start", L"", nullptr);
+                    _startDormantTab(sessionId, L"a ticket's Steer"); // FOLDER_GATE.md: never in a missing folder (the topic is told)
                 }
                 catch (...)
                 {
@@ -1394,7 +1394,7 @@ namespace Agentmaster::Msg
         {
             try
             {
-                _hooks.sessionAction(sessionId, L"start", L"", nullptr); // a dormant tab starts so the queue can deliver (§7.1)
+                _startDormantTab(sessionId, L"a retry"); // a dormant tab starts so the queue can deliver (§7.1) — never in a missing folder (FOLDER_GATE.md)
             }
             catch (...)
             {

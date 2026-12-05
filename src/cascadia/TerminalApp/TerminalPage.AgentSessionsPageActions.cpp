@@ -114,6 +114,20 @@ namespace winrt::TerminalApp::implementation
             }
             return target; // open already: that tab is the answer (nothing new was opened)
         }
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the resume runs in the record's folder (or, for a session the
+        // registry never knew, the row's); one that is gone only fails. Held here, BEFORE any record is seeded: the dialog's answer
+        // resumes again — in the folder picked when the session was moved (the record names it then; an unknown session takes it
+        // from the argument).
+        if (!_FolderGatePasses(target, existing ? existing->workingDir : dir, L"its resume", [weak = get_weak(), sessionId, dir, title, insertPosition](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_ResumeSessionFromDisk(sessionId, newFolder.empty() ? dir : newFolder, title, insertPosition);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"sessions resume-done (held \x2014 its folder is missing; the folder dialog decides)"); // pairs the BEGIN
+            return {};
+        }
         // Native-exe-only policy gate (auto-recovering): everything past here LAUNCHES a claude (seed an
         // archived-shaped record, then _RestoreArchivedSession --resume), so gate + prompt here — BEFORE
         // seeding a phantom record we'd otherwise leave behind. The already-live branch above only jumps
@@ -182,6 +196,18 @@ namespace winrt::TerminalApp::implementation
         // gives the full row-clicked -> source -> new-id chain the user asked to be able to follow.
         // A launch-model pick rides the line (model=<id>).
         ::Agentmaster::LogNav(L"sessions fork-click row=" + ::Agentmaster::ShortId(parentId) + L" \"" + title.substr(0, 80) + L"\" dir=" + dir + (modelOverride.empty() ? std::wstring{} : (L" model=" + modelOverride)) + (_openClaudeTabInBackground ? L" [bg]" : L""));
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the fork starts in its source's folder; one that is gone only
+        // fails. "Choose the folder…" moves the SOURCE session there (its conversation, its record), then forks in the new folder.
+        if (!_FolderGatePasses(parentId, dir, L"a fork of it", [weak = get_weak(), parentId, dir, title, modelOverride, insertPosition, forkTurn](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_ForkSessionFromDisk(parentId, newFolder.empty() ? dir : newFolder, title, modelOverride, insertPosition, forkTurn);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"sessions fork-done (held \x2014 its folder is missing; the folder dialog decides)"); // pairs the BEGIN
+            return {};
+        }
         // Native-exe-only policy gate (auto-recovering): a fork is a claude launch (--fork-session).
         // _LaunchClaudeSession's backstop is SILENT, so gate + prompt here to surface the install notice.
         if (!::Agentmaster::EnsureClaudeAvailable())

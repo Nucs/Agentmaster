@@ -589,6 +589,12 @@ void TestTranscriptDiff();
 // bounds, a style's CSS-like resolution, the generated themes (8, Rider Dark first and the default, opaque, core scopes colored)
 // and the generated script's size and SHA-256 (tests_code_highlight.cpp)
 void TestCodeHighlight();
+// SessionFolderMove.{h,cpp} (FOLDER_GATE.md, THE MISSING-FOLDER GATE's engine half): Claude Code 2.1.322's project folder name
+// (its own vectors: dashes per UTF-16 unit, the 200-unit cut and its base-36 hash), the working-folder probe (present, missing,
+// a file, empty), the nearest existing folder, the folder comparison and re-rooting, the memory folder's key, the streaming
+// SHA-256's standard vector, the plan and its refusals, the move byte for byte with its backup and README, and a failure
+// injected at every step before the point of no return rolled back to exactly the files there were (tests_folder_move.cpp)
+void TestSessionFolderMove();
 void TestTranscriptLevelGuide(); // TranscriptLevelGuide.h (the transcript overlay's (i) panel and each level tab's cheat-sheet tooltip): every row's option is on in TurnsOptionsForLevel from exactly its first level up; rows ordered least detailed first; each of the 11 ladder features has a row; each level adds a row; no em dash in any text; the tips' shape (key, "Everything in X, plus:" / "Shows:", "Leaves out:" with "(from <level>)", Max leaves nothing out), every row placed once per tip, an out-of-range level reads as Default
 // TranscriptVirtualList.h (TRANSCRIPT_PERF.md "The design of the picks", P1: the transcript overlay's VIRTUALIZED views): item
 // heights in a Fenwick tree (offsets both ways, a zero-height hidden item stepped over, an estimate never over a measurement

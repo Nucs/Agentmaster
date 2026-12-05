@@ -355,6 +355,9 @@
     <!-- Agentmaster (PERSISTENCE.md section 21): the window record's NORMAL rectangle rules (pure, std-only), shared with the
          window host (AppHost.cpp in WindowsTerminal.exe captures and re-applies the rectangle). -->
     <ClInclude Include="AgentMaster\WindowNormalRect.h" />
+    <!-- Agentmaster (FOLDER_GATE.md): the missing-folder gate's engine half - Claude Code's project folder name, the folder probe,
+         and the move that points a session at its folder's new place (backup + swap). -->
+    <ClInclude Include="AgentMaster\SessionFolderMove.h" />
     <!-- Agentmaster (PERSISTENCE.md section 18): several windows at start - the three choices, their settings.json words and the
          startup rule (ReopenWindowsAtStart.h, pure, included by SessionModels.h) and the exe's "Reopen your N previous
          Agentmaster windows?" question with its "Remember my choice" box and settings.json read / write (ReopenWindowsPrompt.h,
@@ -526,6 +529,13 @@
       <DependentUpon>TerminalPage.xaml</DependentUpon>
       <SubType>Code</SubType>
     </ClCompile>
+    <!-- Agentmaster (FOLDER_GATE.md): THE MISSING-FOLDER GATE - the dialog before a start in a working folder that is gone
+         ([Choose the folder...] [Start anyway] [Cancel]), the move on a worker, the dormant tab rebuilt for the new folder, and the
+         automatic starts' skips (the restore, the restore wake, Activate All with its one notice). -->
+    <ClCompile Include="TerminalPage.AgentFolderGate.cpp">
+      <DependentUpon>TerminalPage.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </ClCompile>
     <!-- Agentmaster (HOOKS.md "Background work a restart stopped - the wake"): the window's half of the wake - the watch a resume,
          restart or park arms, the reads on a worker, the send of "Resume" through the agentmaster-link mod once the session rests.
          The pure reading is AgentMaster/BackgroundWorkWake.h. -->
@@ -680,6 +690,10 @@
     </ClCompile>
     <!-- Agentmaster (AGENT_MANAGER.md "Keep Awake"): the Keep Awake hub and its Windows power-request backend. -->
     <ClCompile Include="AgentMaster\KeepAwake.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (FOLDER_GATE.md): the missing-folder gate's engine half (the move's transaction; bcrypt.lib by its pragma). -->
+    <ClCompile Include="AgentMaster\SessionFolderMove.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="AgentMaster\ProcessInspect.cpp">

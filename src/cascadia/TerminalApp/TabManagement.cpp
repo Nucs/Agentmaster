@@ -2077,7 +2077,7 @@ namespace winrt::TerminalApp::implementation
     // Exceptions:
     // - whatever an Agentmaster step lets escape (_ApplyAgentTabSelection) — the same exposure those
     //   steps had when they were written inline here; the content swap itself is CATCH_LOG-wrapped.
-    void TerminalPage::_OnTabSelectionChanged(const IInspectable& sender, const WUX::Controls::SelectionChangedEventArgs& /*eventArgs*/)
+    void TerminalPage::_OnTabSelectionChanged(const IInspectable& sender, const WUX::Controls::SelectionChangedEventArgs& eventArgs)
     {
         // Agentmaster (Shift+Click background-activate): our own selection-revert (below) re-enters this
         // handler synchronously — no-op it so the revert doesn't run the switch side effects. Likewise the
@@ -2142,6 +2142,21 @@ namespace winrt::TerminalApp::implementation
             if (selectedIndex >= 0 && selectedIndex < gsl::narrow_cast<int32_t>(_tabs.Size()))
             {
                 const auto tab{ _tabs.GetAt(selectedIndex) };
+                // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a tab whose session has not started and whose working
+                // folder is gone would start the moment its content is laid out — and fail ("Could not access starting
+                // directory"). So, BEFORE the page comes down and the content swaps, the gate may hold the switch: the selection
+                // goes back to the tab you were on (the item SelectionChanged removed) and the dialog asks on the next tick.
+                {
+                    winrt::Windows::Foundation::IInspectable previousItem{ nullptr };
+                    if (eventArgs && eventArgs.RemovedItems().Size() > 0)
+                    {
+                        previousItem = eventArgs.RemovedItems().GetAt(0);
+                    }
+                    if (_FolderGateHoldsTabSelection(tab, previousItem))
+                    {
+                        return;
+                    }
+                }
                 // Agentmaster (the Agent Manager PAGE): a tab coming on screen takes the page down first —
                 // flag, lens, Home paint — before _UpdatedSelectedTab swaps the tab's content into the
                 // page's place (which is also what removes the page's root). No-op when the page is not up.

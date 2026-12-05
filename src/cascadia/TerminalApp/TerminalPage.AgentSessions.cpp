@@ -408,6 +408,18 @@ namespace winrt::TerminalApp::implementation
         // in the downstream [spawn] line. A launch-model pick rides the line (model=<id>) so "which
         // model did that session start on" reads straight off the journey.
         ::Agentmaster::LogNav(L"open-new claude dir=" + std::wstring{ workingDir } + (model.empty() ? std::wstring{} : (L" model=" + std::wstring{ model })) + (_openClaudeTabInBackground ? L" [bg]" : L""));
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a new session in a folder that is gone only fails. Nothing of it
+        // exists yet, so "Choose the folder…" moves nothing: the session opens in the folder picked.
+        if (!_FolderGatePasses({}, std::wstring{ workingDir }, L"a new session", [weak = get_weak(), workingDir, title, insertPosition, model, presetSessionId](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_SpawnClaudeSession(newFolder.empty() ? workingDir : winrt::hstring{ newFolder }, title, insertPosition, model, presetSessionId);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"open-new claude done (held \x2014 the folder is missing; the folder dialog decides)"); // pairs the BEGIN
+            return {};
+        }
         // Native-exe-only policy gate (auto-recovering). A page / tab-menu spawn that reaches here did
         // NOT pass through the Manager's rich modal, so prompt with the page dialog instead of silently
         // no-op'ing at _LaunchClaudeSession's backstop. (A Manager-tab spawn already gated upstream and
@@ -2573,6 +2585,17 @@ namespace winrt::TerminalApp::implementation
         {
             return nullptr; // unknown, or already Open
         }
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the restore runs in the record's folder; one that is gone only
+        // fails. The Sessions page's resume passed the same gate first (its approval, or the moved record, lets this one pass).
+        if (!_FolderGatePasses(info->id, info->workingDir, L"its restore", [weak = get_weak(), sessionId, insertPosition](std::wstring) {
+                if (const auto self = weak.get())
+                {
+                    self->_RestoreArchivedSession(sessionId, insertPosition);
+                }
+            }))
+        {
+            return nullptr;
+        }
         // Kind-aware restore: a Codex record resumes via `codex resume <uuid>` (gated on its rollout),
         // a Claude record via `claude --resume <id>`. Both fall back to fresh when the transcript is gone.
         // Returns the launched tab so the caller's nav-END can name the actually-opened id (a resume that
@@ -2609,6 +2632,18 @@ namespace winrt::TerminalApp::implementation
         // toggle on Codex, or an External "Open New Codex Session Here"). The minted handle id lands
         // in the downstream [codex-spawn] line; the observer fills its rollout uuid on first prompt.
         ::Agentmaster::LogNav(L"open-new codex dir=" + std::wstring{ workingDir } + (_openClaudeTabInBackground ? L" [bg]" : L""));
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): as a new Claude session — "Choose the folder…" opens it in the
+        // folder picked.
+        if (!_FolderGatePasses({}, std::wstring{ workingDir }, L"a new Codex session", [weak = get_weak(), workingDir, title, insertPosition](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_SpawnCodexSession(newFolder.empty() ? workingDir : winrt::hstring{ newFolder }, title, insertPosition);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"open-new codex done (held \x2014 the folder is missing; the folder dialog decides)");
+            return;
+        }
         const auto spawnedTab = _LaunchCodexSession(workingDir, title, std::nullopt, {}, insertPosition);
         // Nav audit END (pairs with the open-new codex BEGIN above): the minted DURABLE handle id (the
         // registry/tab key). The real rollout uuid is filled later by the observer on first prompt — so
@@ -3167,6 +3202,19 @@ namespace winrt::TerminalApp::implementation
         {
             // Known tab but no record (a teardown race). Don't replay the buggy launch commandline.
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[restart] no record for " + managedId + L" \x2014 skipped\n");
+            return true;
+        }
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the restarted claude runs in the record's folder; one that is
+        // gone only fails. A restart made by hand asks (its answer restarts this pane again, the same turn choice); the automatic
+        // restart and a Telegram restart are refused with the reason (no dialog). Held = HANDLED (true): the pane keeps its
+        // connection, and the caller must never fall through to the upstream shell replay.
+        if (!_FolderGatePasses(managedId, info->workingDir, L"its restart", [weak = get_weak(), paneContent, turnChoice](std::wstring) {
+                if (const auto self = weak.get())
+                {
+                    self->_RestartPaneWithTurnChoice(paneContent, turnChoice);
+                }
+            }))
+        {
             return true;
         }
 

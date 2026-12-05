@@ -2286,6 +2286,26 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If the outcome text or a hold cannot be allocated.</exception>
         std::wstring _reactivate(const std::wstring& sessionId);
         /// <summary>
+        /// FOLDER_GATE.md (THE MISSING-FOLDER GATE, Telegram's half): why a start of the session would fail — its working folder
+        /// was moved, renamed or deleted — in plain words for the topic; "" when the folder is there, unknown or cannot be judged.
+        /// The poll thread never blocks on an offline share: the folder is asked through SharedFolderProber (a bounded wait),
+        /// and only a quick "not a folder" is read again exactly (ProbeWorkingFolder: an access refusal is not "missing").
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <returns>The reason, plain text (whole sentences, the folder named), or "".</returns>
+        /// <remarks>Never throws: a failure is logged (Rule #18) and reads "" (the start goes on, as before the gate).</remarks>
+        std::wstring _folderMissingNote(const std::wstring& sessionId) const noexcept;
+        /// <summary>
+        /// FOLDER_GATE.md: starts a dormant tab for the phone (the "start" session action), unless its folder is missing — then the
+        /// tab stays dormant and the topic is told why, at most once per session in ten minutes (every waiting message would
+        /// otherwise repeat it). Replaces the bare "start" call of every place that starts a tab so its queue can deliver.
+        /// </summary>
+        /// <param name="sessionId">The session whose tab should start.</param>
+        /// <param name="where">The calling path, for the log line.</param>
+        /// <returns>True when the start was asked of the window; false when the folder is missing (nothing started).</returns>
+        /// <exception cref="std::bad_alloc">If a text cannot be allocated (the callers' own try blocks catch it).</exception>
+        bool _startDormantTab(const std::wstring& sessionId, const wchar_t* where);
+        /// <summary>
         /// A directory DOT's tap (§21.16.7): puts the tab's topic FIRST in Telegram's thread list — the way into a topic on
         /// Telegram Android, which opens no topic from a link. It asks the tick for a silent re-post of the topic's sticky card
         /// (`CardState::repostWanted`, the re-sort's own mechanism: the next per-topic pass deletes the card and sends it again,
