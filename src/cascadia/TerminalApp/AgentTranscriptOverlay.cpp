@@ -47,6 +47,7 @@
 #include "AgentCopyActions.h" // kTranscriptCopyMenu — the levels (order, labels, descriptions) the tabs mirror
 #include "AgentTipHelpers.h" // AgentSetTip / AgentCloseTipsIn — the islands-safe tooltip host
 #include "AgentMaster/ClaudeSpawn.h" // ResolveClaudeDisplayTranscript / ForkSourceTranscriptNote / LogNav / ShortId / AppendStateLog
+#include "AgentMaster/CodeHighlightThemes.h" // kCodeThemes / FindCodeTheme / kDefaultCodeThemeId - the code highlighting's themes (§3o)
 #include "AgentMaster/Persistence.h" // Load/SaveAppSettings — the remembered level (AppSettings::transcriptOverlayLevel)
 #include "AgentMaster/ProcessInspect.h" // ReadConversationText / ReadConversationFollowupText / the Codex rollout resolve
 #include "AgentMaster/TranscriptLevelGuide.h" // kTranscriptLevelGuide / TranscriptLevelTip — the (i) panel and the tabs' cheat-sheet tooltips
@@ -299,6 +300,46 @@ namespace
     constexpr const wchar_t* kDiffSyncOffTip = L"The outline stays where you leave it; the turn that fills most of the screen is still lit.\n"
                                                L"Click to make the list follow the page again. Remembered for every window.";
     constexpr const wchar_t* kDiffSplitterTip = L"Drag to make the outline wider or narrower. Double-click: back to its default width. Remembered for every window.";
+
+    // CODE HIGHLIGHTING (TRANSCRIPT_OVERLAY.md §3o): the header's palette button (Segoe Fluent "Color") and the shape of a job's
+    // key - its kind in the top 4 bits, then a hunk index (20 bits) and an item (or a file's index) in the low 32. Every
+    // answer names its job by this key, so a chunk can be applied however it is split.
+    constexpr const wchar_t* kCodeThemeGlyph = L"\xE790";
+    // The palette button's tip: the theme in use and what a click does (set at the build and at every theme change, so the
+    // two never word it differently). Parameters: theme - the theme in use. Throws std::bad_alloc only.
+    std::wstring CodeThemeTip(const ::Agentmaster::CodeTheme& theme)
+    {
+        return L"Code colors: " + std::wstring{ theme.name } + L".\nClick to pick another theme - remembered for every window.";
+    }
+    constexpr uint64_t kCodeKeyBlock = 1; // a code block: the item
+    constexpr uint64_t kCodeKeyCardNew = 2; // a Diff card hunk's new side: the card's item, the hunk
+    constexpr uint64_t kCodeKeyCardOld = 3; // a Diff card hunk's old side
+    constexpr uint64_t kCodeKeyFile = 4; // a file read for Expand: its index in _diffFileCodePaths
+
+    // A job's key from its parts (see above). Never throws.
+    constexpr uint64_t CodeKey(uint64_t kind, uint64_t item, uint64_t hunk) noexcept
+    {
+        return (kind << 60) | ((hunk & 0xFFFFFull) << 32) | (item & 0xFFFFFFFFull);
+    }
+    // A key's kind, item and hunk (CodeKey's inverse). Never throws.
+    constexpr uint64_t CodeKeyKind(uint64_t key) noexcept
+    {
+        return key >> 60;
+    }
+    constexpr size_t CodeKeyItem(uint64_t key) noexcept
+    {
+        return static_cast<size_t>(key & 0xFFFFFFFFull);
+    }
+    constexpr size_t CodeKeyHunk(uint64_t key) noexcept
+    {
+        return static_cast<size_t>((key >> 32) & 0xFFFFFull);
+    }
+    // The code-highlighting helpers the overlay calls unqualified like its own (AgentMaster/CodeHighlight.h, pure).
+    using ::Agentmaster::CodeFenceLanguage;
+    using ::Agentmaster::CodeGuessable;
+    using ::Agentmaster::CodeLanguageForPath;
+    using ::Agentmaster::DiffHunkSideText;
+    using ::Agentmaster::SplitCodeRunsByLine;
 
     // Show the left-right resize cursor (`resize`) or the arrow, through the thread's CoreWindow - the way the Agent
     // Manager page's splitters do it (a UWP XAML element has no cursor property of its own). Never throws: a cursor that
@@ -961,7 +1002,35 @@ namespace winrt::TerminalApp::implementation
                 winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(b, winrt::hstring{ name });
                 return b;
             };
-            // The ↵ LINE-WRAP toggle — first in the group: a view setting, before the actions. ON (the
+            // The CODE THEME button (TRANSCRIPT_OVERLAY.md §3o; the user's "JetBrains Rider Dark as default, and allow picking
+            // others") - first in the group, a view setting like ↵: the palette glyph, its Flyout a menu of every theme, filled
+            // at each open with the current one ticked (_FillCodeThemeMenu). The menu reaches the overlay weakly and its
+            // handler takes the menu as `sender` (no handler holds its own element).
+            _codeTheme = &::Agentmaster::FindCodeTheme(::Agentmaster::kDefaultCodeThemeId); // until Show reads the remembered pick
+            const std::wstring themeTip = CodeThemeTip(*_codeTheme);
+            _codeThemeButton = makeIconButton(kCodeThemeGlyph, themeTip.c_str(), L"Code colors");
+            {
+                MenuFlyout themeMenu;
+                themeMenu.Opening([weak = get_weak()](const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable&) {
+                    try
+                    {
+                        const auto self = weak.get();
+                        const auto menu = sender.try_as<MenuFlyout>();
+                        if (self && menu)
+                        {
+                            self->_FillCodeThemeMenu(menu);
+                        }
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: the menu shows what it held before (or nothing); a pick still works.
+                        ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay code theme menu");
+                    }
+                });
+                _codeThemeButton.Flyout(themeMenu);
+            }
+            buttons.Children().Append(_codeThemeButton);
+            // The ↵ LINE-WRAP toggle — after the code colors: a view setting, before the actions. ON (the
             // default): long lines wrap at the body's right edge. OFF: every line keeps its length and the
             // part past the right edge is hidden. GLOBAL — remembered in settings.json and read back on every
             // open, in any window (_ToggleWrapLines / Show). Built by hand, not by makeIconButton: its ON
@@ -1576,6 +1645,12 @@ namespace winrt::TerminalApp::implementation
                 // Rule #18. Recovery: a built Diff view keeps the width it had; the open goes on.
                 ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff outline width (open)");
             }
+            // The CODE THEME (§3o): the pick last made in any window, read fresh on every open; code a view already drew is
+            // built again in it. Never remembered from here: this only follows the pick.
+            if (const std::wstring theme = _RememberedCodeTheme(); !_codeTheme || theme != _codeTheme->id)
+            {
+                _SetCodeTheme(theme, false, L"remembered"); // noexcept
+            }
             _host.Visibility(Visibility::Visible);
             // kRememberedLevel (any negative value): the tab last picked in ANY window — a level or a box tab — read
             // fresh from settings.json now; a pick made in another window since this one last opened counts.
@@ -1986,6 +2061,8 @@ namespace winrt::TerminalApp::implementation
         }
         // The epoch FIRST: a render still running for the old boxes is dropped when it lands (_ApplyLevelRender).
         ++_viewEpochs[static_cast<size_t>(view)];
+        // The highlighter stops coloring the old view (§3o); a chunk already queued is dropped by its epoch.
+        _CancelCodeWork(stale);
         stale = LevelView{};
         stale.expandAll = expandAll;
         if (!oldFrame)
@@ -2283,6 +2360,7 @@ namespace winrt::TerminalApp::implementation
         view.scroll.HorizontalScrollMode(ScrollMode::Disabled);
         ApplyWrapMode(view.scroll, _wrapLines);
         view.wrapLines = _wrapLines;
+        view.codeTheme = _codeTheme; // nothing built yet: every item it builds is drawn in the theme of now (§3o)
         view.scroll.ZoomMode(ZoomMode::Disabled);
         view.scroll.IsTabStop(true); // focusable, so PageUp / PageDown / Home / End / arrows scroll it
         view.scroll.Padding(Thickness{ 24, 14, 24, 18 });
@@ -2845,6 +2923,9 @@ namespace winrt::TerminalApp::implementation
                 // The temporary files' items and the headings' shares of them (the temp button), read here too.
                 _ScanDiffItems(out.blocks, out.model, out.diffCards, out);
             }
+            // Every view's code to highlight (§3o: the user's "Diff cards + every code block"), collected here off the UI
+            // thread with the items; the highlighter thread gets it when the render lands (_SubmitCodeHighlights).
+            _CollectCodeJobs(out.blocks, out.model, out.diffCards, out);
             if (out.blocks.empty())
             {
                 // A failed parse already logged its exception (ParseMarkdownBlocks, Rule #18) — say so
@@ -3062,7 +3143,21 @@ namespace winrt::TerminalApp::implementation
             {
                 view.virt->Reset();
             }
+            // The code colors of an earlier render (item numbers of other items) go; nothing is built yet, so the theme of
+            // now is the one its items will be drawn in (§3o).
+            view.codeRuns.clear();
+            view.codeTheme = _codeTheme;
             view.state = LevelState::Done;
+            // The view's code goes to the highlighter thread now (§3o): it shows plain at once, its colors arrive behind it.
+            try
+            {
+                _SubmitCodeHighlights(level, std::move(render.codeJobs));
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: this view's code stays plain; the next render (a Refresh) asks again.
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay code highlight submit");
+            }
             ::Agentmaster::AppendStateLog(L"hooks.log", head + L"chars=" + std::to_wstring(view.markdown.size()) + L" blocks=" +
                                                             std::to_wstring(view.blocks.size()) + L" items=" + std::to_wstring(view.model.items.size()) +
                                                             (view.truncated ? L" (capped)" : L"") + (view.failed ? L" (parse failed part-way)" : L"") +
@@ -3133,6 +3228,9 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
+        // Its code drawn in another theme, or colored while it was hidden (§3o): built again first - here, on screen and
+        // laid out, where the reader's line can be read. A no-op otherwise (noexcept).
+        _SyncCodeTheme(view);
         bool more = false;
         try
         {
@@ -3427,7 +3525,13 @@ namespace winrt::TerminalApp::implementation
         }
         // The first block of a fold starts flush under its row (no block above it: the row took the gap), with the old fold
         // panel's air above it (kTranscriptFoldFirstGap) so an opened list does not touch its row.
-        FrameworkElement element = _BuildBlockElement(block, entry.firstInFold ? nullptr : above, _SpeakerBarBrush(entry.speaker), sessionRefs.empty() ? nullptr : &sessionRefs);
+        // A code block's colors, once the highlighter answered for it (§3o); until then it is drawn plain.
+        const auto codeRuns = view.codeRuns.find(item);
+        FrameworkElement element = _BuildBlockElement(block,
+                                                      entry.firstInFold ? nullptr : above,
+                                                      _SpeakerBarBrush(entry.speaker),
+                                                      sessionRefs.empty() ? nullptr : &sessionRefs,
+                                                      codeRuns == view.codeRuns.end() ? nullptr : &codeRuns->second);
         if (entry.firstInFold)
         {
             AddMargin(element, 0, ::Agentmaster::kTranscriptFoldFirstGap);
@@ -4355,6 +4459,627 @@ namespace winrt::TerminalApp::implementation
         });
     }
 
+    // ---- code highlighting (TRANSCRIPT_OVERLAY.md §3o) ----
+
+    void AgentTranscriptOverlay::_CollectCodeJobs(const std::vector<::Agentmaster::MdBlock>& blocks,
+                                                  const ::Agentmaster::TranscriptItemModel& model,
+                                                  const std::vector<std::shared_ptr<DiffCard>>& cards,
+                                                  LevelRender& out)
+    {
+        out.codeJobs.clear();
+        size_t nextCard = 0; // cards are in model.cards order = item order: walked side by side with the items
+        for (size_t i = 0; i < model.items.size(); ++i)
+        {
+            const auto& item = model.items[i];
+            if (item.kind == ::Agentmaster::TranscriptItemKind::DiffCard)
+            {
+                // (A null entry - never made by _PrepareDiffCards - is stepped over, so it cannot stall the walk.)
+                while (nextCard < cards.size() && (!cards[nextCard] || cards[nextCard]->item < i))
+                {
+                    ++nextCard;
+                }
+                if (nextCard >= cards.size() || cards[nextCard]->item != i)
+                {
+                    continue;
+                }
+                auto& card = *cards[nextCard];
+                // The card's language from its file on disk, else from the name it shows ("temp/x.py" keeps its extension).
+                // A file of unknown kind stays plain: a guess on a log's diff would color nonsense.
+                card.language = CodeLanguageForPath(card.filePath.empty() ? card.shown : card.filePath);
+                if (card.language.empty())
+                {
+                    continue;
+                }
+                for (size_t h = 0; h < card.hunks.size(); ++h)
+                {
+                    const auto& rows = card.hunks[h].rows;
+                    bool hasNew = false;
+                    bool hasOld = false;
+                    for (const auto& row : rows)
+                    {
+                        const wchar_t mark = row.empty() ? L' ' : row[0];
+                        hasNew = hasNew || mark == L' ' || mark == L'+';
+                        hasOld = hasOld || mark == L'-';
+                    }
+                    // Each side whole, so a string or a comment spanning rows is one; only the sides some row draws.
+                    std::vector<size_t> rowOfLine;
+                    if (hasNew)
+                    {
+                        out.codeJobs.push_back(::Agentmaster::CodeJob{ CodeKey(kCodeKeyCardNew, i, h), DiffHunkSideText(rows, true, rowOfLine), card.language, false });
+                    }
+                    if (hasOld)
+                    {
+                        out.codeJobs.push_back(::Agentmaster::CodeJob{ CodeKey(kCodeKeyCardOld, i, h), DiffHunkSideText(rows, false, rowOfLine), card.language, false });
+                    }
+                }
+                continue;
+            }
+            if (item.kind != ::Agentmaster::TranscriptItemKind::Block || item.block >= blocks.size())
+            {
+                continue;
+            }
+            const auto& block = blocks[item.block];
+            if (block.kind != ::Agentmaster::MdBlockKind::Code || block.code.empty())
+            {
+                continue;
+            }
+            // The fence's language; a fence that names none is guessed within the guess bounds, "plaintext" never.
+            std::string language = CodeFenceLanguage(block.info);
+            const bool guess = language.empty() && CodeGuessable(block.code);
+            if (language == "plaintext" || (language.empty() && !guess))
+            {
+                continue;
+            }
+            out.codeJobs.push_back(::Agentmaster::CodeJob{ CodeKey(kCodeKeyBlock, i, 0), block.code, std::move(language), guess });
+        }
+    }
+
+    void AgentTranscriptOverlay::_SubmitCodeHighlights(int level, std::vector<::Agentmaster::CodeJob>&& jobs)
+    {
+        auto& view = _levels[static_cast<size_t>(level)];
+        _CancelCodeWork(view); // an older batch of this view (a box click re-rendered it) has nothing left to color
+        if (jobs.empty() || !_dispatcher)
+        {
+            return;
+        }
+        // The code the reader sees first goes first (the thread works the batch in order): a view opens at its top, which
+        // document order already serves - except one a box click re-rendered, which opens at the reader's turn: its jobs are
+        // rotated to start there, the code above it last.
+        if (view.pendingTurnJump > 0)
+        {
+            if (const size_t start = _TurnItem(view, view.pendingTurnJump, true); start != AgentVirtualItems::kNone)
+            {
+                const auto first = std::find_if(jobs.begin(), jobs.end(), [start](const ::Agentmaster::CodeJob& job) { return CodeKeyItem(job.key) >= start; });
+                std::rotate(jobs.begin(), first, jobs.end());
+            }
+        }
+        view.codeCancel = std::make_shared<std::atomic<bool>>(false);
+        auto batch = std::make_shared<::Agentmaster::CodeBatch>();
+        batch->jobs = std::move(jobs);
+        batch->cancelled = view.codeCancel;
+        batch->label = L"transcript " + ::Agentmaster::ShortId(_source.sessionId) + L" " + std::wstring{ ::Agentmaster::TranscriptViewName(level) };
+        // Called on the HIGHLIGHTER thread: it only queues a dispatcher item - the chunk is applied on the UI thread, checked
+        // there against the stamps it was submitted under (the overlay may have moved on). Holds the overlay weakly.
+        batch->deliver = [weak = get_weak(), dispatcher = _dispatcher, level, generation = _generation, epoch = _viewEpochs[static_cast<size_t>(level)]](
+                             std::vector<::Agentmaster::CodeJobResult>&& results, bool) {
+            if (results.empty())
+            {
+                return;
+            }
+            auto chunk = std::make_shared<std::vector<::Agentmaster::CodeJobResult>>(std::move(results));
+            dispatcher.TryEnqueue(DispatcherQueuePriority::Low, [weak, level, generation, epoch, chunk]() {
+                if (const auto self = weak.get())
+                {
+                    self->_ApplyCodeHighlights(level, generation, epoch, std::move(*chunk)); // noexcept
+                }
+            });
+        };
+        ::Agentmaster::SubmitCodeBatch(std::move(batch)); // noexcept: returns at once
+    }
+
+    void AgentTranscriptOverlay::_ApplyCodeHighlights(int level, uint64_t generation, uint64_t epoch, std::vector<::Agentmaster::CodeJobResult>&& results) noexcept
+    {
+        try
+        {
+            if (generation != _generation || level < 0 || level >= static_cast<int>(_levels.size()) || epoch != _viewEpochs[static_cast<size_t>(level)])
+            {
+                return; // retargeted, refreshed, closed or re-rendered since: these colors describe nothing on screen
+            }
+            auto& view = _levels[static_cast<size_t>(level)];
+            if (view.state != LevelState::Done)
+            {
+                return;
+            }
+            std::vector<size_t> touched;
+            for (auto& result : results)
+            {
+                if (!result.highlighted)
+                {
+                    continue;
+                }
+                const uint64_t kind = CodeKeyKind(result.key);
+                const size_t item = CodeKeyItem(result.key);
+                if (kind == kCodeKeyBlock)
+                {
+                    view.codeRuns[item] = std::move(result.runs);
+                    touched.push_back(item);
+                    continue;
+                }
+                if (kind != kCodeKeyCardNew && kind != kCodeKeyCardOld)
+                {
+                    continue;
+                }
+                const auto card = _CardOfItem(view, item);
+                const size_t h = CodeKeyHunk(result.key);
+                if (!card || h >= card->hunks.size())
+                {
+                    continue;
+                }
+                const auto& rows = card->hunks[h].rows;
+                if (card->rowRuns.size() != card->hunks.size())
+                {
+                    card->rowRuns.assign(card->hunks.size(), {});
+                }
+                auto& hunkRuns = card->rowRuns[h];
+                if (hunkRuns.size() != rows.size())
+                {
+                    hunkRuns.assign(rows.size(), {});
+                }
+                // The side's text again (the same rows give the same text), its runs cut per line, each line's runs to its
+                // row: a context row takes the new side's (it is in both), a removed row the old side's.
+                const bool newSide = kind == kCodeKeyCardNew;
+                std::vector<size_t> rowOfLine;
+                const std::wstring text = DiffHunkSideText(rows, newSide, rowOfLine);
+                auto lines = SplitCodeRunsByLine(text, result.runs);
+                for (size_t line = 0; line < lines.size() && line < rowOfLine.size(); ++line)
+                {
+                    const size_t row = rowOfLine[line];
+                    const wchar_t mark = rows[row].empty() ? L' ' : rows[row][0];
+                    if (newSide ? (mark == L' ' || mark == L'+') : mark == L'-')
+                    {
+                        hunkRuns[row] = std::move(lines[line]);
+                    }
+                }
+                touched.push_back(item);
+            }
+            if (touched.empty() || !view.virt)
+            {
+                return;
+            }
+            // Build again only what is on screen (a released item takes its colors at its next build): in place, the
+            // reader's line kept (the text is the same; only a bold or italic theme style can move a wrap).
+            std::sort(touched.begin(), touched.end());
+            touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+            const auto realized = view.virt->RealizedRange();
+            std::vector<size_t> onScreen;
+            for (const size_t item : touched)
+            {
+                if (realized.Contains(item))
+                {
+                    onScreen.push_back(item);
+                }
+            }
+            if (onScreen.empty())
+            {
+                return;
+            }
+            if (level != _current)
+            {
+                // Hidden (the reader switched tabs while the thread worked): never rebuilt in place - its scroll view is
+                // collapsed, and KeepTopThrough reads the reader's line from the layout. Marked stale instead: its first pump
+                // on screen builds its code again (_SyncCodeTheme).
+                view.codeTheme = nullptr;
+                return;
+            }
+            view.virt->KeepTopThrough([&]() {
+                for (const size_t item : onScreen)
+                {
+                    view.virt->Invalidate(item);
+                }
+            });
+            _PumpNow(); // noexcept: the recolored screen is built before the next frame
+        }
+        catch (...)
+        {
+            // Rule #18 (throttled). Recovery: the code keeps the look it has; a later chunk or a rebuild colors it.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay code highlight apply");
+        }
+    }
+
+    void AgentTranscriptOverlay::_SubmitFileHighlight(const std::wstring& path, const std::shared_ptr<const std::vector<std::wstring>>& lines) noexcept
+    {
+        try
+        {
+            if (!lines || lines->empty() || !_dispatcher || _diffFileRuns.find(path) != _diffFileRuns.end())
+            {
+                return; // nothing read, or this file was asked for already
+            }
+            const std::string language = CodeLanguageForPath(path);
+            if (language.empty())
+            {
+                return; // a file of unknown kind: its revealed lines stay plain
+            }
+            // The whole file as one text (its lines were split at '\n' with their CR dropped), within the highlight bound.
+            size_t total = 0;
+            for (const auto& line : *lines)
+            {
+                total += line.size() + 1;
+                if (total > ::Agentmaster::kCodeHighlightMaxChars)
+                {
+                    return; // too big to color: its revealed lines stay plain
+                }
+            }
+            std::wstring text;
+            text.reserve(total);
+            for (size_t i = 0; i < lines->size(); ++i)
+            {
+                if (i > 0)
+                {
+                    text += L'\n';
+                }
+                text += (*lines)[i];
+            }
+            if (!_diffFileCodeCancel)
+            {
+                _diffFileCodeCancel = std::make_shared<std::atomic<bool>>(false);
+            }
+            const size_t index = _diffFileCodePaths.size();
+            _diffFileCodePaths.push_back(path);
+            _diffFileRuns[path] = nullptr; // asked: no second job for it while this one runs
+            auto batch = std::make_shared<::Agentmaster::CodeBatch>();
+            batch->jobs.push_back(::Agentmaster::CodeJob{ CodeKey(kCodeKeyFile, index, 0), std::move(text), language, false });
+            batch->cancelled = _diffFileCodeCancel;
+            batch->label = L"transcript " + ::Agentmaster::ShortId(_source.sessionId) + L" expand file";
+            batch->deliver = [weak = get_weak(), dispatcher = _dispatcher, generation = _generation](std::vector<::Agentmaster::CodeJobResult>&& results, bool) {
+                if (results.empty())
+                {
+                    return;
+                }
+                auto chunk = std::make_shared<std::vector<::Agentmaster::CodeJobResult>>(std::move(results));
+                dispatcher.TryEnqueue(DispatcherQueuePriority::Low, [weak, generation, chunk]() {
+                    if (const auto self = weak.get())
+                    {
+                        self->_ApplyFileHighlight(generation, std::move(*chunk)); // noexcept
+                    }
+                });
+            };
+            ::Agentmaster::SubmitCodeBatch(std::move(batch)); // noexcept
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: this file's revealed lines stay plain.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay file highlight submit");
+        }
+    }
+
+    void AgentTranscriptOverlay::_ApplyFileHighlight(uint64_t generation, std::vector<::Agentmaster::CodeJobResult>&& results) noexcept
+    {
+        try
+        {
+            if (generation != _generation || !_open)
+            {
+                return;
+            }
+            for (auto& result : results)
+            {
+                if (!result.highlighted || CodeKeyKind(result.key) != kCodeKeyFile)
+                {
+                    continue;
+                }
+                const size_t index = CodeKeyItem(result.key);
+                if (index >= _diffFileCodePaths.size())
+                {
+                    continue;
+                }
+                const std::wstring path = _diffFileCodePaths[index];
+                const auto known = _diffFiles.find(path);
+                if (known == _diffFiles.end() || !known->second)
+                {
+                    continue;
+                }
+                // The text the job had (the same lines, joined the same way), its runs cut per line.
+                std::wstring text;
+                for (size_t i = 0; i < known->second->size(); ++i)
+                {
+                    if (i > 0)
+                    {
+                        text += L'\n';
+                    }
+                    text += (*known->second)[i];
+                }
+                _diffFileRuns[path] = std::make_shared<const std::vector<std::vector<::Agentmaster::CodeRun>>>(SplitCodeRunsByLine(text, result.runs));
+                // Every card of this file on screen that shows revealed lines is built again with their colors.
+                auto& view = _levels[static_cast<size_t>(::Agentmaster::TranscriptView::Diff)];
+                if (view.state != LevelState::Done || !view.virt)
+                {
+                    continue;
+                }
+                const auto realized = view.virt->RealizedRange();
+                std::vector<size_t> onScreen;
+                for (const auto& card : view.diffCards)
+                {
+                    if (!card || card->filePath != path || !realized.Contains(card->item))
+                    {
+                        continue;
+                    }
+                    const bool revealed = std::any_of(card->revealedAbove.begin(), card->revealedAbove.end(), [](int n) { return n > 0; }) ||
+                                          std::any_of(card->revealedBelow.begin(), card->revealedBelow.end(), [](int n) { return n > 0; });
+                    if (revealed)
+                    {
+                        onScreen.push_back(card->item);
+                    }
+                }
+                if (onScreen.empty())
+                {
+                    continue;
+                }
+                if (_current != static_cast<int>(::Agentmaster::TranscriptView::Diff))
+                {
+                    view.codeTheme = nullptr; // hidden: built again at its first pump on screen (see _ApplyCodeHighlights)
+                    continue;
+                }
+                view.virt->KeepTopThrough([&]() {
+                    for (const size_t item : onScreen)
+                    {
+                        view.virt->Invalidate(item);
+                    }
+                });
+                _PumpNow(); // noexcept
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the revealed lines stay plain.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay file highlight apply");
+        }
+    }
+
+    std::vector<std::vector<::Agentmaster::CodeRun>> AgentTranscriptOverlay::_FileLineRuns(const std::wstring& path, int first, int last) const
+    {
+        std::vector<std::vector<::Agentmaster::CodeRun>> out;
+        const auto known = _diffFileRuns.find(path);
+        if (known == _diffFileRuns.end() || !known->second)
+        {
+            return out;
+        }
+        const auto& lines = *known->second;
+        // The same clamp as DiffRevealRows: the rows and their runs stay parallel.
+        for (int j = (std::max)(first, 0); j < last && j < static_cast<int>(lines.size()); ++j)
+        {
+            out.push_back(lines[static_cast<size_t>(j)]);
+        }
+        return out;
+    }
+
+    SolidColorBrush AgentTranscriptOverlay::_CodeTextBrush() const
+    {
+        if (!_codeThemeTextBrush)
+        {
+            const auto& theme = _codeTheme ? *_codeTheme : ::Agentmaster::FindCodeTheme(::Agentmaster::kDefaultCodeThemeId);
+            _codeThemeTextBrush = SolidColorBrush{ ColorHelper::FromArgb(static_cast<uint8_t>(theme.text >> 24), static_cast<uint8_t>(theme.text >> 16),
+                                                                         static_cast<uint8_t>(theme.text >> 8), static_cast<uint8_t>(theme.text)) };
+        }
+        return _codeThemeTextBrush;
+    }
+
+    void AgentTranscriptOverlay::_SetCodeText(const TextBlock& text, std::wstring_view code, const std::vector<::Agentmaster::CodeRun>* runs) const
+    {
+        text.Foreground(_CodeTextBrush());
+        if (!runs || runs->empty())
+        {
+            text.Text(winrt::hstring{ code });
+            return;
+        }
+        const auto& theme = _codeTheme ? *_codeTheme : ::Agentmaster::FindCodeTheme(::Agentmaster::kDefaultCodeThemeId);
+        constexpr size_t scopes = ::Agentmaster::kCodeScopeCount;
+        if (_codeLooks.size() != scopes * scopes)
+        {
+            _codeLooks.assign(scopes * scopes, CodeLook{});
+        }
+        auto inlines = text.Inlines();
+        const auto appendPlain = [&inlines, code](size_t from, size_t to) {
+            if (to > from)
+            {
+                Run run;
+                run.Text(winrt::hstring{ code.substr(from, to - from) });
+                inlines.Append(run); // the block's Foreground: the theme's text
+            }
+        };
+        size_t at = 0;
+        for (const auto& coded : *runs)
+        {
+            const size_t start = (std::max)(at, (std::min)(static_cast<size_t>(coded.start), code.size()));
+            const size_t end = (std::min)(static_cast<size_t>(coded.start) + coded.length, code.size());
+            if (end <= start)
+            {
+                continue; // clipped away (a cut line), or overlapping the run before (never from ParseHighlightHtml)
+            }
+            appendPlain(at, start);
+            const auto scope = static_cast<size_t>(coded.scope);
+            const auto outer = static_cast<size_t>(coded.outer);
+            if (scope >= scopes || outer >= scopes)
+            {
+                appendPlain(start, end);
+                at = end;
+                continue;
+            }
+            // One brush per (scope, outer) look of the theme, made on first use and shared by every run of it.
+            auto& look = _codeLooks[scope * scopes + outer];
+            if (!look.brush)
+            {
+                const auto style = ::Agentmaster::ResolveCodeStyle(theme, coded.scope, coded.outer);
+                look.brush = SolidColorBrush{ ColorHelper::FromArgb(static_cast<uint8_t>(style.argb >> 24), static_cast<uint8_t>(style.argb >> 16),
+                                                                    static_cast<uint8_t>(style.argb >> 8), static_cast<uint8_t>(style.argb)) };
+                look.flags = style.flags;
+            }
+            Run run;
+            run.Text(winrt::hstring{ code.substr(start, end - start) });
+            run.Foreground(look.brush);
+            if ((look.flags & ::Agentmaster::kCodeBold) != 0)
+            {
+                run.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+            }
+            if ((look.flags & ::Agentmaster::kCodeItalic) != 0)
+            {
+                run.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
+            }
+            if ((look.flags & ::Agentmaster::kCodeUnderline) != 0)
+            {
+                run.TextDecorations(winrt::Windows::UI::Text::TextDecorations::Underline);
+            }
+            inlines.Append(run);
+            at = end;
+        }
+        appendPlain(at, code.size());
+    }
+
+    void AgentTranscriptOverlay::_SetCodeTheme(std::wstring_view id, bool remember, std::wstring_view why) noexcept
+    {
+        try
+        {
+            const auto& theme = ::Agentmaster::FindCodeTheme(id);
+            const bool changed = _codeTheme != &theme;
+            _codeTheme = &theme; // FIRST: whatever fails below, the next build draws in it
+            if (remember)
+            {
+                _RememberCodeTheme(theme.id); // noexcept
+            }
+            if (!changed)
+            {
+                return;
+            }
+            _codeLooks.clear();
+            _codeThemeTextBrush = nullptr;
+            if (_codeThemeButton)
+            {
+                AgentSetTip(_codeThemeButton, winrt::hstring{ CodeThemeTip(theme) });
+            }
+            ::Agentmaster::LogNav(L"transcript-code-theme " + ::Agentmaster::ShortId(_source.sessionId) + L" " + std::wstring{ theme.id } + L" (" +
+                                  std::wstring{ why } + (remember ? L", remembered)" : L")"));
+            // The view on screen is drawn again now (each view's codeTheme still names the old theme, so this one differs);
+            // every hidden one catches up at its first pump on screen.
+            if (_open && _current >= 0 && _current < static_cast<int>(_levels.size()))
+            {
+                _SyncCodeTheme(_levels[static_cast<size_t>(_current)]); // noexcept
+                _PumpNow(); // noexcept: the recolored screen is built before the next frame
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the theme already moved; the code on screen catches up at its next build.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay code theme");
+        }
+    }
+
+    void AgentTranscriptOverlay::_SyncCodeTheme(LevelView& view) noexcept
+    {
+        try
+        {
+            if (view.codeTheme == _codeTheme || view.state != LevelState::Done || !view.virt)
+            {
+                return;
+            }
+            _RebuildRealizedCode(view);
+            view.codeTheme = _codeTheme; // after the rebuild: a throw above leaves the mark, so the next pump retries
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the view keeps the colors it has; it stays marked, so its next pump tries again.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay sync code theme");
+        }
+    }
+
+    void AgentTranscriptOverlay::_RebuildRealizedCode(LevelView& view)
+    {
+        if (!view.virt || view.state != LevelState::Done)
+        {
+            return;
+        }
+        const auto realized = view.virt->RealizedRange();
+        std::vector<size_t> code;
+        for (size_t i = realized.first; i < realized.last && i < view.model.items.size(); ++i)
+        {
+            const auto& item = view.model.items[i];
+            const bool isCode = item.kind == ::Agentmaster::TranscriptItemKind::DiffCard ||
+                                (item.kind == ::Agentmaster::TranscriptItemKind::Block && item.block < view.blocks.size() &&
+                                 view.blocks[item.block].kind == ::Agentmaster::MdBlockKind::Code);
+            if (isCode)
+            {
+                code.push_back(i);
+            }
+        }
+        if (code.empty())
+        {
+            return;
+        }
+        view.virt->KeepTopThrough([&]() {
+            for (const size_t i : code)
+            {
+                view.virt->Invalidate(i);
+            }
+        });
+    }
+
+    void AgentTranscriptOverlay::_FillCodeThemeMenu(const MenuFlyout& menu)
+    {
+        menu.Items().Clear();
+        for (const auto& theme : ::Agentmaster::kCodeThemes)
+        {
+            ToggleMenuFlyoutItem entry;
+            entry.Text(winrt::hstring{ theme.name });
+            entry.IsChecked(_codeTheme == &theme);
+            entry.Click([weak = get_weak(), id = std::wstring{ theme.id }](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+                if (const auto self = weak.get())
+                {
+                    self->_SetCodeTheme(id, true, L"menu"); // noexcept
+                }
+            });
+            menu.Items().Append(entry);
+        }
+    }
+
+    std::wstring AgentTranscriptOverlay::_RememberedCodeTheme() noexcept
+    {
+        try
+        {
+            return ::Agentmaster::LoadAppSettings().transcriptOverlayCodeTheme;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the default theme.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remembered code theme");
+        }
+        return std::wstring{ ::Agentmaster::kDefaultCodeThemeId };
+    }
+
+    void AgentTranscriptOverlay::_RememberCodeTheme(std::wstring_view id) noexcept
+    {
+        try
+        {
+            // FRESHEST disk, one field (the _RememberWrapLines recipe).
+            auto settings = ::Agentmaster::LoadAppSettings();
+            if (settings.transcriptOverlayCodeTheme != id)
+            {
+                settings.transcriptOverlayCodeTheme = std::wstring{ id };
+                ::Agentmaster::SaveAppSettings(settings);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: nothing - the code already switched; only the remembered pick is lost.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remember code theme");
+        }
+    }
+
+    void AgentTranscriptOverlay::_CancelCodeWork(LevelView& view) noexcept
+    {
+        if (view.codeCancel)
+        {
+            view.codeCancel->store(true, std::memory_order_relaxed);
+            view.codeCancel.reset();
+        }
+    }
+
     TextBlock AgentTranscriptOverlay::_MakeTextBlock(double fontSize) const
     {
         TextBlock text;
@@ -4542,7 +5267,9 @@ namespace winrt::TerminalApp::implementation
         return frame;
     }
 
-    FrameworkElement AgentTranscriptOverlay::_BuildBlockContent(const ::Agentmaster::MdBlock& block, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs)
+    FrameworkElement AgentTranscriptOverlay::_BuildBlockContent(const ::Agentmaster::MdBlock& block,
+                                                                const std::vector<::Agentmaster::MdSessionRef>* sessionRefs,
+                                                                const std::vector<::Agentmaster::CodeRun>* codeRuns)
     {
         switch (block.kind)
         {
@@ -4564,8 +5291,23 @@ namespace winrt::TerminalApp::implementation
             box.Padding(Thickness{ 10, 7, 10, 7 });
             auto text = _MakeTextBlock(kCodeFontSize);
             text.FontFamily(_monoFont);
-            text.Foreground(_codeTextBrush);
-            text.Text(block.truncated ? winrt::hstring{ block.code + kCutNote } : winrt::hstring{ block.code });
+            // In the code theme (§3o): its runs' colors once the highlighter answered, the theme's text color until then
+            // (or for good: a block of no language).
+            if (codeRuns && !codeRuns->empty())
+            {
+                _SetCodeText(text, block.code, codeRuns);
+                if (block.truncated)
+                {
+                    Run cut;
+                    cut.Text(winrt::hstring{ kCutNote });
+                    text.Inlines().Append(cut);
+                }
+            }
+            else
+            {
+                text.Foreground(_CodeTextBrush());
+                text.Text(block.truncated ? winrt::hstring{ block.code + kCutNote } : winrt::hstring{ block.code });
+            }
             box.Child(text);
             return box;
         }
@@ -4708,9 +5450,10 @@ namespace winrt::TerminalApp::implementation
     FrameworkElement AgentTranscriptOverlay::_BuildBlockElement(const ::Agentmaster::MdBlock& block,
                                                                 const ::Agentmaster::MdBlock* prev,
                                                                 const Brush& speakerBar,
-                                                                const std::vector<::Agentmaster::MdSessionRef>* sessionRefs)
+                                                                const std::vector<::Agentmaster::MdSessionRef>* sessionRefs,
+                                                                const std::vector<::Agentmaster::CodeRun>* codeRuns)
     {
-        FrameworkElement element = _BuildBlockContent(block, sessionRefs);
+        FrameworkElement element = _BuildBlockContent(block, sessionRefs, codeRuns);
         const double gap = ::Agentmaster::MdGapAbove(prev, block);
         // The gap goes INSIDE the containers this block shares with the one above it: a quote bar they
         // share then runs unbroken through the gap, while a quote that STARTS here begins below it.
@@ -5143,12 +5886,22 @@ namespace winrt::TerminalApp::implementation
         }
         for (auto& view : _levels)
         {
+            // The highlighter stops working for a view nobody will see (§3o) - before the view and its flag go.
+            _CancelCodeWork(view);
             view = LevelView{};
         }
         // The Diff tab's file reads go with the views: the next render may be minutes later and the files changed since (a
         // Refresh exists for exactly that). A read still in flight lands under an older generation and is dropped.
         _diffFiles.clear();
         _diffExpandWaiting.clear();
+        // And their colors (§3o): the files' highlights stop and go with the files.
+        if (_diffFileCodeCancel)
+        {
+            _diffFileCodeCancel->store(true);
+            _diffFileCodeCancel.reset();
+        }
+        _diffFileRuns.clear();
+        _diffFileCodePaths.clear();
     }
 
     void AgentTranscriptOverlay::_FocusBodyDeferred()
@@ -5927,11 +6680,12 @@ namespace winrt::TerminalApp::implementation
             if (item.kind == ::Agentmaster::TranscriptItemKind::DiffCard)
             {
                 // Its model: the card made for this item (the two lists are in the same order; a mismatch skips it).
-                while (nextCard < cards.size() && cards[nextCard] && cards[nextCard]->item < i)
+                // (A null entry - never made by _PrepareDiffCards - is stepped over, so it cannot stall the walk.)
+                while (nextCard < cards.size() && (!cards[nextCard] || cards[nextCard]->item < i))
                 {
                     ++nextCard;
                 }
-                if (nextCard >= cards.size() || !cards[nextCard] || cards[nextCard]->item != i)
+                if (nextCard >= cards.size() || cards[nextCard]->item != i)
                 {
                     continue;
                 }
@@ -6255,7 +7009,9 @@ namespace winrt::TerminalApp::implementation
                 header.Children().Append(words);
                 hunkPanel.Children().Append(header);
             }
-            hunkPanel.Children().Append(_MakeDiffLines(::Agentmaster::NumberHunkRows(hunk), card->numberDigits, false));
+            // The hunk's rows in the code theme's colors once the highlighter answered (§3o; DiffCard::rowRuns, a row per hunk row).
+            const auto* rowRuns = card->rowRuns.size() == count && card->rowRuns[h].size() == hunk.rows.size() ? &card->rowRuns[h] : nullptr;
+            hunkPanel.Children().Append(_MakeDiffLines(::Agentmaster::NumberHunkRows(hunk), card->numberDigits, false, rowRuns));
             card->body.Children().Append(hunkPanel);
             card->hunkPanels[h] = hunkPanel;
         }
@@ -6325,15 +7081,18 @@ namespace winrt::TerminalApp::implementation
             const bool oldSide = DiffSideCount(hunk, L'-') > 0;
             if (const int above = card.revealedAbove[h]; above > 0)
             {
-                // Under the hunk's "@@" row: the lines [at - above, at), read upwards by the clicks, drawn as one run.
+                // Under the hunk's "@@" row: the lines [at - above, at), read upwards by the clicks, drawn as one run - in the
+                // file's own colors when it was highlighted (§3o).
                 const auto rows = DiffRevealRows(hunk, lines, at, at - above, at, oldSide, true);
-                card.hunkPanels[h].Children().InsertAt(card.numbered ? 1u : 0u, _MakeDiffLines(rows, card.numberDigits, true));
+                const auto runs = _FileLineRuns(card.filePath, at - above, at);
+                card.hunkPanels[h].Children().InsertAt(card.numbered ? 1u : 0u, _MakeDiffLines(rows, card.numberDigits, true, runs.empty() ? nullptr : &runs));
             }
             if (const int below = card.revealedBelow[h]; below > 0)
             {
                 const int end = at + DiffSideCount(hunk, L'+'); // the file line right after the hunk
                 const auto rows = DiffRevealRows(hunk, lines, at, end, end + below, oldSide, false);
-                card.hunkPanels[h].Children().Append(_MakeDiffLines(rows, card.numberDigits, true));
+                const auto runs = _FileLineRuns(card.filePath, end, end + below);
+                card.hunkPanels[h].Children().Append(_MakeDiffLines(rows, card.numberDigits, true, runs.empty() ? nullptr : &runs));
             }
         }
         if (!card.note && card.body)
@@ -6349,7 +7108,10 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    FrameworkElement AgentTranscriptOverlay::_MakeDiffLines(const std::vector<::Agentmaster::DiffRow>& rows, int digits, bool fromFileNow) const
+    FrameworkElement AgentTranscriptOverlay::_MakeDiffLines(const std::vector<::Agentmaster::DiffRow>& rows,
+                                                            int digits,
+                                                            bool fromFileNow,
+                                                            const std::vector<std::vector<::Agentmaster::CodeRun>>* rowRuns) const
     {
         // [numbers | code]: the numbers cell a fixed width (its text is monospace and padded, DiffNumbersText), the code a
         // star - so it takes the rest of the card's width, WRAPS inside it, and the bands below reach the card's right edge.
@@ -6433,9 +7195,20 @@ namespace winrt::TerminalApp::implementation
             // at the card's edge (the text block's own Wrap: word boundaries first, a long token broken when it must). At
             // least a line high, so an empty line keeps its row.
             auto code = _MakeTextBlock(kDiffFontSize);
-            code.Text(winrt::hstring{ row.kind == L'\\' ? L"\\" + DiffDisplayLine(row.text) : DiffDisplayLine(row.text) });
+            if (row.kind == L'\\')
+            {
+                // "\ No newline at end of file": the diff's own note, never code.
+                code.Text(winrt::hstring{ L"\\" + DiffDisplayLine(row.text) });
+                code.Foreground(_diff.meta);
+            }
+            else
+            {
+                // The code in the code theme (§3o): its runs' colors once highlighted (offsets match the displayed line, which
+                // DiffDisplayLine changes only character for character - a cut line's runs are clipped), else the theme's text.
+                const auto* runs = rowRuns && static_cast<size_t>(line) < rowRuns->size() ? &(*rowRuns)[static_cast<size_t>(line)] : nullptr;
+                _SetCodeText(code, DiffDisplayLine(row.text), runs);
+            }
             code.FontFamily(_monoFont);
-            code.Foreground(row.kind == L'\\' ? _diff.meta : _diff.code);
             code.LineHeight(kDiffLineHeight);
             code.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
             code.MinHeight(kDiffLineHeight);
@@ -6640,9 +7413,11 @@ namespace winrt::TerminalApp::implementation
                     const int end = at - card.revealedAbove[h]; // one past the last line this step shows
                     if (built && card.hunkPanels[h])
                     {
-                        // Under the hunk's "@@" row, above the lines shown before: the file is read upwards.
+                        // Under the hunk's "@@" row, above the lines shown before: the file is read upwards (in its own colors
+                        // when it was highlighted, §3o).
                         const auto rows = DiffRevealRows(hunk, lines, at, end - take, end, oldSide, true);
-                        card.hunkPanels[h].Children().InsertAt(card.numbered ? 1u : 0u, _MakeDiffLines(rows, card.numberDigits, true));
+                        const auto runs = _FileLineRuns(card.filePath, end - take, end);
+                        card.hunkPanels[h].Children().InsertAt(card.numbered ? 1u : 0u, _MakeDiffLines(rows, card.numberDigits, true, runs.empty() ? nullptr : &runs));
                     }
                     card.revealedAbove[h] += take;
                     revealed = true;
@@ -6659,7 +7434,8 @@ namespace winrt::TerminalApp::implementation
                     if (built && card.hunkPanels[h])
                     {
                         const auto rows = DiffRevealRows(hunk, lines, at, first, first + take, oldSide, false);
-                        card.hunkPanels[h].Children().Append(_MakeDiffLines(rows, card.numberDigits, true));
+                        const auto runs = _FileLineRuns(card.filePath, first, first + take);
+                        card.hunkPanels[h].Children().Append(_MakeDiffLines(rows, card.numberDigits, true, runs.empty() ? nullptr : &runs));
                     }
                     card.revealedBelow[h] += take;
                     revealed = true;
@@ -6804,6 +7580,9 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[transcript] " + ::Agentmaster::ShortId(_source.sessionId) + L" diff expand read " +
                                                             (lines ? std::to_wstring(lines->size()) + L" lines" : std::wstring{ L"nothing (the file cannot be read)" }) +
                                                             L" path=" + path + L"\n");
+            // Its lines get colors too (§3o): the whole file goes to the highlighter; the lines revealed meanwhile are drawn
+            // plain and built again when the answer arrives (noexcept).
+            _SubmitFileHighlight(path, lines);
             // The expansions that waited for this file, in click order; the others keep waiting for theirs.
             std::vector<std::tuple<std::wstring, std::weak_ptr<DiffCard>, size_t>> ready;
             for (auto it = _diffExpandWaiting.begin(); it != _diffExpandWaiting.end();)

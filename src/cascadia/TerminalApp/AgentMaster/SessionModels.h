@@ -3369,6 +3369,14 @@ namespace Agentmaster
         // 150 DIPs at least, 60% of the overlay's body at most), so a hand edit cannot break the view. GLOBAL + persisted like
         // the toggles above: written by the splitter's release and double-click (the overlay's own RMW), read at every open.
         double transcriptOverlayDiffOutlineWidth{ 0.0 };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3o "Code highlighting"): the THEME the transcript overlay's code is highlighted
+        // in - an id of CodeHighlightThemes.h's kCodeThemes ("rider-dark", "github-dark", "vscode-dark-plus", "one-dark",
+        // "monokai", "dracula", "nord", "tokyo-night"), a word, never an index, so a reorder or a new theme never remaps it.
+        // The user's "JetBrains Rider Dark as default, and allow picking others": default "rider-dark"; an id this build
+        // does not know (a newer build's theme, a hand edit) is drawn in the default and kept on disk until a pick replaces
+        // it. GLOBAL + persisted like the toggles above: the header palette menu's pick is the overlay's own freshest-disk
+        // RMW (never the cog form - both cog-Save preserve blocks restore it), and every open re-reads it.
+        std::wstring transcriptOverlayCodeTheme{ L"rider-dark" };
         // Agentmaster (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e): the KIND the launcher card OPENS on — the
         // last kind the user picked on its kind chip, in any window: "claude", "codex", or "profile:{guid}" (a Windows Terminal
         // profile; LauncherRules.h FormatLaunchKindToken / ParseLaunchKindToken — a word, never an enum number, so a reorder

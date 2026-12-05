@@ -199,6 +199,33 @@ transcript, including the sessions it continues and the subagents it spawned.
 
 ---
 
+### TRN-08 · Code is highlighted, off the UI thread, in the theme picked
+
+> **Since** not built · **P1** · **Needs** mock · **Spec** TRANSCRIPT_OVERLAY.md §3o
+
+**Preconditions.** F-S whose turns write `C:\e2e\w\t1\app.py` (a function, a string, a comment) and `notes.txt`, then
+reply with a ```` ```cpp ```` block, a ```` ```text ```` block and an unnamed 6-line SQL block
+(`[[mock write …; reply "…"]]`).
+
+**Phases**
+1. **Blocks.** *Do:* Show Transcript (Default). *Expect:* the ```` ```cpp ```` block colored (Rider: blue keywords, amber
+   strings, green comments); the ```` ```text ```` block plain; the unnamed SQL block colored (a guess). *Check:* [LOG]
+   `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms`; [UIA] the block's text unchanged (runs only).
+2. **Diff cards.** *Do:* key 9 (Diff). *Expect:* `app.py`'s card colored over its green / red bands; `notes.txt`'s card
+   plain; Expand on `app.py` → the revealed lines colored a moment later.
+3. **Theme.** *Do:* the palette button left of ↵ → Monokai. *Expect:* the code on screen recolors in place (the reader's
+   line kept); switch to Default → Monokai there too. *Check:* [LOG] `[nav] transcript-code-theme <sid8> monokai (menu,
+   remembered)`; [OS] settings.json `transcriptOverlayCodeTheme: "monokai"`; reopen in another window → Monokai.
+
+**Edge cases**
+- **E1 The UI thread stays free** → open F-CORP's largest session at Max: typing in another tab answers at once while its
+  code colors (MGR-06's probe: within 250 ms).
+- **E2 A switch mid-coloring** → switch tabs while a big view still colors: the new tab colors first; the old one is
+  finished when shown again.
+- **E3 An unknown theme id** in settings.json → Rider Dark, the id kept on disk.
+
+---
+
 ## Known defects (expected failures until fixed)
 
 ### TRN-K1 · A board or tree sort click reverts the summary panel's dragged size

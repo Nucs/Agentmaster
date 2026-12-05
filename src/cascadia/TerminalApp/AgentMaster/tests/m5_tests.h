@@ -582,6 +582,13 @@ void TestTranscriptViews();
 // fence info, a row's count, the five squares, an outline title; the document of a synthetic session (rows, a net diff, a new file, a
 // file changed back, misfit edits one by one, a tilde fence, the headings' counts) and of the editDiffs one (tests_turns.cpp)
 void TestTranscriptDiff();
+// CodeHighlight.h + CodeHighlightThemes.h + CodeHighlightBundle.h (TRANSCRIPT_OVERLAY.md §3o, the overlay's code highlighting; the
+// pure half - the QuickJS-ng thread is not linked here): the scopes and their bases, a span's class -> its scope (compounds, a
+// meta's keyword / string, transparent wrappers), highlight.js's HTML -> text + runs (nesting, merging, escapes, UTF-8 to UTF-16,
+// every malformed input refused), runs cut per line, a Diff hunk's sides, the language for a file and for a fence, the guess
+// bounds, a style's CSS-like resolution, the generated themes (8, Rider Dark first and the default, opaque, core scopes colored)
+// and the generated script's size and SHA-256 (tests_code_highlight.cpp)
+void TestCodeHighlight();
 void TestTranscriptLevelGuide(); // TranscriptLevelGuide.h (the transcript overlay's (i) panel and each level tab's cheat-sheet tooltip): every row's option is on in TurnsOptionsForLevel from exactly its first level up; rows ordered least detailed first; each of the 11 ladder features has a row; each level adds a row; no em dash in any text; the tips' shape (key, "Everything in X, plus:" / "Shows:", "Leaves out:" with "(from <level>)", Max leaves nothing out), every row placed once per tip, an out-of-range level reads as Default
 // TranscriptVirtualList.h (TRANSCRIPT_PERF.md "The design of the picks", P1: the transcript overlay's VIRTUALIZED views): item
 // heights in a Fenwick tree (offsets both ways, a zero-height hidden item stepped over, an estimate never over a measurement

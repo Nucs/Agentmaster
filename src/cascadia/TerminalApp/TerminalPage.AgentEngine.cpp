@@ -2996,6 +2996,8 @@ namespace winrt::TerminalApp::implementation
                     // Its sync button and the outline's dragged width (§3l "Scroll sync"): the same overlay-owned RMWs.
                     s.transcriptOverlayDiffSyncOutline = disk.transcriptOverlayDiffSyncOutline;
                     s.transcriptOverlayDiffOutlineWidth = disk.transcriptOverlayDiffOutlineWidth;
+                    // Its code highlighting theme (§3o): picked in the overlay's own palette menu (its RMW), never this form.
+                    s.transcriptOverlayCodeTheme = disk.transcriptOverlayCodeTheme;
                     // The overlay's three box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked boxes, written by the
                     // overlay itself on every click (freshest-disk RMW), never by this form - a Save must not clear them.
                     s.transcriptOverlayCustomBoxes = disk.transcriptOverlayCustomBoxes;

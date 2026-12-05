@@ -939,6 +939,9 @@ void TestAppSettings()
         in.transcriptOverlayDiffShowTemp = false; // non-default (default true = every file shows) — the Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files")
         in.transcriptOverlayDiffSyncOutline = false; // non-default (default true = the outline follows the page) — the Diff tab's sync button (§3l "Scroll sync")
         in.transcriptOverlayDiffOutlineWidth = 312.0; // non-default (default 0 = the 240 DIP default) — the Diff outline's dragged width
+        // Non-default (default "rider-dark") — the code highlighting theme (TRANSCRIPT_OVERLAY.md §3o); an id no build knows,
+        // so the round trip also proves an unknown theme is kept verbatim (a newer build's theme survives an older build's save).
+        in.transcriptOverlayCodeTheme = L"future-theme";
         // Non-default (default: every list empty = every box clear) — the transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j),
         // each its own list; "futureBox" stands for a newer build's box this one does not know, which must survive verbatim.
         in.transcriptOverlayCustomBoxes = { L"ops", L"narration" };
@@ -1070,6 +1073,7 @@ void TestAppSettings()
         CHECK(out.transcriptOverlayDiffShowTemp == false, "settings transcriptOverlayDiffShowTemp round-trip (the Diff tab's temp button)");
         CHECK(out.transcriptOverlayDiffSyncOutline == false, "settings transcriptOverlayDiffSyncOutline round-trip (the Diff tab's sync button)");
         CHECK(out.transcriptOverlayDiffOutlineWidth == 312.0, "settings transcriptOverlayDiffOutlineWidth round-trip (the Diff outline's dragged width)");
+        CHECK(out.transcriptOverlayCodeTheme == L"future-theme", "settings transcriptOverlayCodeTheme round-trip, an unknown id kept verbatim (the code highlighting theme)");
         // Named first: a braced list's commas would split CHECK's macro arguments (braces do not shield commas from the preprocessor).
         const std::vector<std::wstring> wantCustomBoxes{ L"ops", L"narration" };
         const std::vector<std::wstring> wantUserOnlyBoxes{ L"answers", L"futureBox" };
@@ -1247,6 +1251,7 @@ void TestAppSettings()
         CHECK(out.transcriptOverlayDiffShowTemp == true, "settings transcriptOverlayDiffShowTemp default true (every file shows) on empty");
         CHECK(out.transcriptOverlayDiffSyncOutline == true, "settings transcriptOverlayDiffSyncOutline default true (the outline follows the page) on empty");
         CHECK(out.transcriptOverlayDiffOutlineWidth == 0.0, "settings transcriptOverlayDiffOutlineWidth default 0 (the default width) on empty");
+        CHECK(out.transcriptOverlayCodeTheme == L"rider-dark", "settings transcriptOverlayCodeTheme default \"rider-dark\" (JetBrains Rider Dark, the user's pick) on empty");
         CHECK(out.transcriptOverlayCustomBoxes.empty() && out.transcriptOverlayUserOnlyBoxes.empty() && out.transcriptOverlayAssistantOnlyBoxes.empty(),
               "settings transcriptOverlay<Tab>Boxes default empty (every box clear: each box tab starts at its side of Minimal) on empty");
         CHECK(out.launcherKind == L"claude", "settings launcherKind default \"claude\" (every launcher opened on Claude before the kind chip) on empty");

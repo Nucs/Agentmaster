@@ -16,7 +16,9 @@ Assistant Only after a separator, with their row of twelve boxes (§3j, the elev
 fifteenth ask) — not built. 2026-12-05: the Diff tab names temporary files `temp/…` and its outline's **temp** button
 shows or hides them (§3l *Temp files*, the first of the sixteenth ask's four) — not built; then the outline follows the
 page — the dominant turn lit, its entry gliding to the top third, a sync button, a draggable splitter (§3l *Scroll
-sync*, the second) — not built; then the card grows to 94% × 84% (§3, the third) — not built.
+sync*, the second) — not built; then the card grows to 94% × 84% (§3, the third) — not built; then every code block and
+every Diff card's code is highlighted — highlight.js's 192 languages in QuickJS-ng on a thread of its own, JetBrains Rider
+Dark by default, seven other themes in the header's palette menu (§3o, the fourth) — not built.
 
 ## 1. The ask (verbatim)
 
@@ -153,6 +155,18 @@ The user's pick for the third, from one question (each option the card drawn ove
 (+10% area)" — over "99% x 88%" (+10% of each side) and "100% x 90%" (+10 points): the card's area grows by 10%,
 centered, with the backdrop still visible all around.
 
+The user's picks for the fourth, from three questions (each option a drawn page: the engines' languages, speed, size and
+cost; each theme's colours; each scope on the overlay):
+
+- **Engine:** "highlight.js + QuickJS-ng (Recommended)" — ~190 languages, the language from the file's extension or the
+  fence, a guess for an unnamed block — over Prism + QuickJS-ng (~300 languages, no guessing, version 1 frozen), VS Code's
+  TextMate grammars (a TextMate engine to write, ~10 MB of grammars) and Lexilla (~130 native lexers, about 25 colored
+  well). With it: *"run in a separate thread, dont get the ui thread stuck"*.
+- **Theme:** "JetBrains Rider Dark" — over GitHub Dark (the recommendation) and VS Code Dark+. With it: *"as default, and
+  allow picking others"*.
+- **Scope:** "Diff cards + every code block" — over the Diff cards alone (the recommendation): every fenced code block in
+  every tab too, its language from the fence, else guessed, else plain.
+
 ## 2. Where it opens
 
 Every entry opens the overlay over **whatever is on screen** (a terminal tab, the Agent Manager page, the
@@ -181,7 +195,8 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
   current rounded to all directions", the user's pick "94% x 84% (+10% area)": the AREA grows 10%, each side
   ×1.049 rounded, centered so it grows the same in every direction.) Full screen (§3n) is unchanged.
 - **Header**: reading-mode icon · "Transcript" · the session line (title · short id · "Codex") · then, at
-  the top-right, **↵ Wrap** (§3c) · Copy · Refresh · **⛶ Full screen** (§3n) · Close (✕).
+  the top-right, **🎨 Code colors** (the palette menu of code themes, §3o) · **↵ Wrap** (§3c) · Copy · Refresh ·
+  **⛶ Full screen** (§3n) · Close (✕).
 - **Tabs**, one per level in the Copy menu's order — **Default · Max · Full · Compact · Minimal** — then a
   hairline separator and the three **box tabs — Custom · User Only · Assistant Only** (§3j), then a second separator
   and the **Diff** tab (§3l) — the current one
@@ -868,6 +883,77 @@ is on, "like fullscreen does".
   (`AgentTranscriptOverlay full screen layout` / `… full screen handler` / `… full screen button` / `… remembered full
   screen` / `… remember full screen`, `_SetTranscriptWindowFullscreen`, `_ApplyTranscriptWindowFullscreen[ geometry]`).
 
+### 3o. Code highlighting
+
+The sixteenth ask's fourth change (§1, with the user's three picks): "I want the code styled and highlighted, get one that
+supports many many languages" — highlight.js (192 languages) run by QuickJS-ng on a thread of its own, JetBrains Rider
+Dark by default with other themes to pick, on the Diff cards and every code block.
+
+- **What is colored.** Every fenced CODE BLOCK in every tab — its language from the fence's first word
+  (`CodeFenceLanguage`: lower case, `{.python}` braces dropped, `c++` / `c#` spelled as highlight.js knows them; "text",
+  "plain", "plaintext", "txt", "output", "console" and "log" ask for plain text and are never colored). A fence that names
+  no language is GUESSED (highlight.js's `highlightAuto` over 25 common languages, the glue's `GUESS_SUBSET`) only between
+  40 and 6,000 characters and up to 120 lines (`CodeGuessable`), and a guess counts only at a relevance of 5 or more — a
+  two-word block guesses wrong and a 10-line guess costs ~150 ms. Every DIFF CARD's rows — the language of its file
+  (`CodeLanguageForPath`: the file on disk, else the name the card shows; mapped where highlight.js knows the language by
+  another name — `.h` C++, `.xaml` and every MSBuild / manifest file XML, `.ps1` PowerShell, `.bat` batch, `.toml` INI —,
+  special names: Dockerfile, makefiles, CMakeLists.txt). A file of unknown kind or plain text (`.txt`, `.log`, `.csv`,
+  `.lock`, …) stays plain and is never guessed. Past 120,000 characters a text is drawn plain (`kCodeHighlightMaxChars`).
+- **A hunk is highlighted by SIDE, whole** (`DiffHunkSideText`): its context and added rows as the new side, its context and
+  removed rows as the old side, so a string or a comment spanning rows is colored as one; a context or added row then
+  wears the new side's colors, a removed row the old side's (`SplitCodeRunsByLine` maps each side's lines back to their
+  rows). Lines revealed by **Expand** (§3l) come from the file as it is now: the whole file is highlighted once per read
+  (`_SubmitFileHighlight`), and every card of that file on screen with revealed lines is built again in its colors.
+- **The thread** (`AgentMaster/CodeHighlighter.{h,cpp}`; the user's *"run in a separate thread, dont get the ui thread
+  stuck"*): ONE thread of its own, started by the first batch — an 8 MB stack reservation (QuickJS's JS stack limit is
+  half of it), below-normal priority, "Agentmaster code highlighter" in a debugger. It loads the script once
+  (`CodeHighlightBundle.h`: ~0.13–0.21 s measured), takes the NEWEST batch first (the view the reader just opened), and
+  answers in CHUNKS (24 results, or 60 ms after the last chunk) that the overlay posts to its UI thread at low priority;
+  after 5 idle minutes it ends, freeing the engine (~11 MB). One job is stopped after 4 s (QuickJS's interrupt handler: a
+  pathological regular expression), the engine's heap is capped at 256 MB, and a batch whose view went (a box click's
+  reset, a Refresh, a close, another conversation) is cancelled through its flag — between jobs and inside one. Nothing
+  waits for it: a failure (a script that does not load, a job stopped) leaves that code plain.
+- **On the UI thread** (`AgentTranscriptOverlay`): a view's jobs are collected off the UI thread with its items
+  (`_CollectCodeJobs`, the render's pool thread) and submitted when its render lands (`_SubmitCodeHighlights`) — in
+  document order, since a view opens at its top, rotated to start at the reader's turn when a box click re-rendered it.
+  The page shows its code plain at once, in the theme's text color; each chunk's runs go into the model
+  (`DiffCard::rowRuns`, `LevelView::codeRuns`, kept across the virtualized list's releases) and the items ON SCREEN that got
+  colors are built again in place (`KeepTopThrough` + `Invalidate`, the reader's line kept); an item off screen takes its
+  colors at its next build. A HIDDEN tab's built items are only marked stale (`LevelView::codeTheme`) and built again at
+  its first pump on screen (`_SyncCodeTheme`), like the ↵ wrap mode: a hidden view is never rebuilt in place.
+- **The runs**: highlight.js answers with its HTML (`<span class="hljs-keyword">def</span> …`); `ParseHighlightHtml`
+  (pure, `AgentMaster/CodeHighlight.h`) turns it into the text and its runs — UTF-16 offsets, each run's scope and the
+  scope of the span around it — and refuses anything else (the code is then plain). A run's look is resolved as CSS would
+  (`ResolveCodeStyle`): its scope, else its base ("hljs-title function_" is also `.hljs-title`), else the enclosing span's
+  scope and its base, else the theme's text. The code's TextBlock gets one XAML `Run` per run; a brush per look (scope ×
+  enclosing scope) is made once and shared (`_codeLooks`), with bold, italic or underline where the theme says.
+- **Themes** (`AgentMaster/CodeHighlightThemes.h`, generated): **JetBrains Rider Dark** (the default, the user's pick;
+  hand-made from Rider's dark scheme), GitHub Dark, VS Code Dark+ (hand-made), One Dark, Monokai, Dracula, Nord and Tokyo
+  Night (parsed from highlight.js's own CSS). The header's **palette button** (Segoe Fluent's Color, `\xE790`, before ↵)
+  opens a menu of them, the current one ticked (`_FillCodeThemeMenu`, filled at each open); a pick redraws the code on
+  screen at once and every hidden tab at its next showing (`_SetCodeTheme`). **Remembered for every window**:
+  `AppSettings::transcriptOverlayCodeTheme` (an id, default `rider-dark`), a freshest-disk RMW by the overlay
+  (`_RememberCodeTheme`; both cog-Save preserve blocks keep it), read on every open; an id this build does not know (a
+  newer build's theme, a hand edit) draws in the default and stays on disk.
+- **The script** (`AgentMaster/CodeHighlightBundle.h`, generated, 1.2 MB): a console stub, highlight.js 11.11.1's core,
+  all 192 of its languages and Agentmaster's glue `__amHighlight(code, language, guess)` → `"<language>\n<HTML>"` or null,
+  as string pieces under MSVC's literal limits. `python tools/code-highlight/code_highlight.py gen` writes both generated
+  headers from the pinned release (its tarball's SHA-256 checked; the cache is `obj/code-highlight`), `check` regenerates
+  in memory and fails on a difference, and the m5 harness checks the script's size and SHA-256 (`TestCodeHighlight`).
+  ⚠ Change the generator, never the headers; a new scope goes LAST in `CodeScope` and in the generator's `SCOPES`.
+- **The engine**: QuickJS-ng 0.11.0 from vcpkg (`quickjs-ng`, the manifest's "terminal" feature, a static library like
+  cmark and SQLite, auto-linked into TerminalApp.dll). Licenses: highlight.js BSD-3-Clause and QuickJS-ng MIT, in
+  `NOTICE.md` and `THIRD-PARTY-NOTICES.txt`.
+- **Measured** (a scratch probe over the real bundle, before the overlay's code): a 300-line Python file 75 ms, C++ 67 ms,
+  C# 58 ms, TypeScript 237 ms; a 10-line guess ~146 ms; the engine ~10.6 MB.
+- **Logs** (hooks.log): `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms` once per thread start, or
+  `… could not be loaded: <why> - code stays plain until the highlighter restarts`; a line per big or slow batch
+  (`[code-highlight] transcript <sid8> <view>: N texts, M highlighted[, K stopped (deadline / memory)] in X ms`: 50 texts
+  or more, 2 s or more, or any stopped job); `[nav] transcript-code-theme <sid8> <id> (menu, remembered)` / `(remembered)`.
+  Failures are `[exc]` lines (`AgentTranscriptOverlay code highlight submit` / `… apply`, `… file highlight submit` /
+  `… apply`, `… code theme` / `… sync code theme` / `… code theme menu`, `… remembered code theme` / `… remember code
+  theme`; the thread's `code highlight deliver` / `… batch` / `… thread`, `SubmitCodeBatch`).
+
 ## 4. Rendering
 
 1. **Off the UI thread** (`AgentTranscriptOverlay::_LoadLevelAsync`, holding only a weak reference): the
@@ -1056,6 +1142,18 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   geometry in `TerminalPage.AgentWindowRecord.cpp`; the setting `AppSettings::transcriptOverlayFullScreen`
   (`SessionModels.h`, `Persistence.cpp`, the two cog-Save preserve blocks, `tests/tests_persistence.cpp`'s round trip and
   default).
+- Code highlighting (§3o): `src/cascadia/TerminalApp/AgentMaster/CodeHighlight.h` — the pure half (the scopes,
+  `CodeScopeOfClass`, `ParseHighlightHtml`, `SplitCodeRunsByLine`, `DiffHunkSideText`, `CodeLanguageForPath`,
+  `CodeFenceLanguage`, `CodeGuessable`, `CodeTheme` / `ResolveCodeStyle`); `CodeHighlightThemes.h` and
+  `CodeHighlightBundle.h` — GENERATED by `tools/code-highlight/code_highlight.py` (`gen` / `check`); `CodeHighlighter.{h,cpp}`
+  — the thread (QuickJS-ng from vcpkg: `vcpkg.json`'s `quickjs-ng`, `TerminalAppLib.vcxproj`'s entries). The overlay's half
+  in `AgentTranscriptOverlay.{h,cpp}` (`_CollectCodeJobs`, `_SubmitCodeHighlights`, `_ApplyCodeHighlights`,
+  `_SubmitFileHighlight`, `_ApplyFileHighlight`, `_FileLineRuns`, `_SetCodeText`, `_SetCodeTheme`, `_SyncCodeTheme`,
+  `_RebuildRealizedCode`, `_FillCodeThemeMenu`, `_RememberedCodeTheme` / `_RememberCodeTheme`, `_CancelCodeWork`) +
+  `AgentVirtualItems.h` (`RealizedRange`); the setting `AppSettings::transcriptOverlayCodeTheme` (`SessionModels.h`,
+  `Persistence.cpp`, the two cog-Save preserve blocks). Harness: `tests/tests_code_highlight.cpp` (`TestCodeHighlight`:
+  the pure half case by case, the themes, the script's size and SHA-256) and `tests/tests_persistence.cpp` (the theme's
+  round trip with an unknown id kept, and its default). Licenses: `NOTICE.md`, `THIRD-PARTY-NOTICES.txt`.
 - `src/cascadia/TerminalApp/AgentMaster/ClaudeSpawn.{h,cpp}` — `ResolveClaudeDisplayTranscript` +
   `ForkSourceTranscriptNote` (§3e), shared with the copy actions (`AgentTabOverlay.Actions.cpp`,
   `AgentTabOverlay.Internal.h`), the Manager's Summary pane (`AgentManagerContent.AutoTesting.cpp`) and the
@@ -1375,3 +1473,25 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       shrinks to 60 % of the body.
     - hooks.log: `[nav] transcript-diff-sync …` per click, `[nav] transcript-diff-outline-width <sid8> <N> (dragged,
       remembered)` per drag.
+23. Code highlighting (§3o) — the first build after it is a PURGED one (`SessionModels.h`) and installs a new vcpkg port
+    (`quickjs-ng`: the build's vcpkg restore runs; the arm64 release build is its first arm64 build here — QuickJS-ng's
+    own CI builds Windows arm64 with MSVC). No e2e flow yet.
+    - Open the transcript of a session whose replies hold ```` ```python ```` / ```` ```cpp ```` blocks → each block shows
+      plain for a moment, then in Rider's colors (blue keywords, amber strings, green comments, purple types); hooks.log
+      has `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms` once. The window stays responsive while a
+      huge session colors (type in another tab during it; `[ui-latency]` shows nothing new).
+    - A block with no language (a pasted log, a short snippet) stays plain unless it clearly reads as code; a ```` ```text
+      ```` / ```` ```console ```` block stays plain.
+    - The Diff tab: a `.cs` / `.py` / `.ts` card is colored on top of its green / red bands, a removed row in the old
+      side's colors, a string spanning several rows colored as one; a `.txt` / `.log` / `.csv` card stays plain; Expand on a
+      colored card → the revealed lines (yellow edge) color a moment later.
+    - The palette button left of ↵: its menu lists eight themes, Rider ticked; pick Monokai → the code on screen recolors at
+      once, the reader's line kept; switch to another tab → its code is in Monokai too. Close, reopen (another window too)
+      → Monokai; a cog Save keeps it (`transcriptOverlayCodeTheme` in settings.json). A hand-written unknown id → Rider,
+      and the id stays in the file.
+    - Switch tabs while a big session is still coloring → the new tab colors first (the newest batch first); come back →
+      the first tab finished meanwhile, its code colored.
+    - Leave the transcript closed 5 minutes → the highlighter's thread is gone (no "Agentmaster code highlighter" thread in
+      `tools/threadcensus.cs`); the next open loads it again (one more `loaded` line).
+    - hooks.log: `[nav] transcript-code-theme <sid8> monokai (menu, remembered)` per pick; a big session's
+      `[code-highlight] transcript <sid8> <view>: N texts, M highlighted in X ms`.

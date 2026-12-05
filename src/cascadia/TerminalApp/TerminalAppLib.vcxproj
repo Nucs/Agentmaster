@@ -330,6 +330,14 @@
     <ClInclude Include="AgentMaster\NotificationSummarizer.h" />
     <ClInclude Include="AgentMaster\StatusIconAnimation.h" />
     <ClInclude Include="AgentMaster\StatusIconPicture.h" />
+    <!-- Agentmaster (TRANSCRIPT_OVERLAY.md section 3o): the transcript overlay's code highlighting - the pure half (CodeHighlight.h:
+         highlight.js's HTML to runs, languages, a style's resolution), the generated theme table and script (tools/code-highlight:
+         CodeHighlightThemes.h, CodeHighlightBundle.h - highlight.js 11.11.1 with its 192 languages) and the highlighter thread
+         (CodeHighlighter.h: QuickJS-ng from vcpkg, one dedicated thread). -->
+    <ClInclude Include="AgentMaster\CodeHighlight.h" />
+    <ClInclude Include="AgentMaster\CodeHighlightThemes.h" />
+    <ClInclude Include="AgentMaster\CodeHighlightBundle.h" />
+    <ClInclude Include="AgentMaster\CodeHighlighter.h" />
     <!-- Agentmaster (MESSAGING.md section 21.39): the card's All Screen - the whole conversation laid out like Claude Code
          draws it, from the transcript's turns view, and drawn as tall PNG parts. -->
     <ClInclude Include="AgentMaster\ConversationImage.h" />
@@ -869,6 +877,13 @@
     <!-- Agentmaster (NOTIFICATIONS.md section 11.3): the status icon as a looping GIF for a Windows notification's picture -
          Direct2D frames into WIC bitmaps, WIC's GIF encoder. Plain C++ + COM, no PCH; it links its libraries by #pragma. -->
     <ClCompile Include="AgentMaster\StatusIconPicture.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (TRANSCRIPT_OVERLAY.md section 3o): the code highlighter - highlight.js run by QuickJS-ng on ONE thread of its
+         own (8 MB stack, idle exit after 5 minutes), never the UI thread. QuickJS-ng comes from vcpkg (the manifest's "terminal"
+         feature, static like SQLite): common.build.pre.props puts its include folder on the path and vcpkg's targets auto-link
+         its library. The only unit that includes CodeHighlightBundle.h (1.2 MB of script). Plain C++ + Win32, no PCH. -->
+    <ClCompile Include="AgentMaster\CodeHighlighter.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <!-- Agentmaster (MESSAGING.md section 21.39): the All Screen pipeline - the turns view (TranscriptTurns), its Markdown

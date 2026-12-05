@@ -1031,6 +1031,7 @@ namespace Agentmaster
         o.Set(L"transcriptOverlayDiffShowTemp", json::Value::MkBool(s.transcriptOverlayDiffShowTemp)); // the Diff tab's temp button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Temp files")
         o.Set(L"transcriptOverlayDiffSyncOutline", json::Value::MkBool(s.transcriptOverlayDiffSyncOutline)); // the Diff tab's sync button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Scroll sync")
         o.Set(L"transcriptOverlayDiffOutlineWidth", json::Value::MkNum(s.transcriptOverlayDiffOutlineWidth)); // the Diff outline's dragged width, 0 = default (the overlay's own RMW)
+        o.Set(L"transcriptOverlayCodeTheme", json::Value::MkStr(s.transcriptOverlayCodeTheme)); // the code highlighting theme's id (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3o)
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, written verbatim (a name
         // this build does not know stays: a newer build's box keeps its tick). The overlay's own RMW, per click.
         const auto boxNames = [](const std::vector<std::wstring>& names) {
@@ -1355,6 +1356,9 @@ namespace Agentmaster
             const double width = v.NumAt(L"transcriptOverlayDiffOutlineWidth", 0.0);
             s.transcriptOverlayDiffOutlineWidth = width > 0.0 ? width : 0.0;
         }
+        // The code highlighting theme (TRANSCRIPT_OVERLAY.md §3o; absent => "rider-dark", the user's default). Kept verbatim:
+        // an id this build does not know draws in the default (FindCodeTheme) and stays on disk for the build that knows it.
+        s.transcriptOverlayCodeTheme = v.StrAt(L"transcriptOverlayCodeTheme", L"rider-dark");
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, kept verbatim - the
         // overlay maps the names it knows and ignores the rest, so a newer build's box (or a hand edit) never breaks an open.
         // Absent (every settings.json from before the tabs) => empty => every box clear, the tab's side of Minimal. An entry

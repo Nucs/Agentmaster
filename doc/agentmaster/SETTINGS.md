@@ -412,7 +412,10 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
   temporary file — a session's scratchpad and %TEMP% files, named `temp/…`; TRANSCRIPT_OVERLAY.md §3l *Temp files* — read
   at every open), `transcriptOverlayDiffSyncOutline` (true: the Diff tab's sync button — the outline lights the turn that
   dominates the page and glides it to its top third; §3l *Scroll sync*), `transcriptOverlayDiffOutlineWidth` (0 = 240 DIPs:
-  the Diff outline's width as its splitter was last dragged, clamped to 150 DIPs … 60 % of the body where used), and the
+  the Diff outline's width as its splitter was last dragged, clamped to 150 DIPs … 60 % of the body where used),
+  `transcriptOverlayCodeTheme` (`rider-dark`: the theme code is highlighted in, picked in the header's palette menu —
+  `rider-dark`, `github-dark`, `vscode-dark-plus`, `one-dark`, `monokai`, `dracula`, `nord`, `tokyo-night`; an id this
+  build does not know draws in the default and is kept; TRANSCRIPT_OVERLAY.md §3o), and the
   box tabs' ticked boxes `transcriptOverlayCustomBoxes`,
   `transcriptOverlayUserOnlyBoxes`, `transcriptOverlayAssistantOnlyBoxes` (each an empty list: every box clear), each a list
   of box names (`ops`, `narration`, …) kept verbatim. All written by the overlay itself (freshest-disk RMWs; both cog-Save

@@ -5568,6 +5568,7 @@ namespace winrt::TerminalApp::implementation
             _appSettings.transcriptOverlayDiffShowTemp = disk.transcriptOverlayDiffShowTemp; // the Diff tab's temp button, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3l "Temp files")
             _appSettings.transcriptOverlayDiffSyncOutline = disk.transcriptOverlayDiffSyncOutline; // the Diff tab's sync button, the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3l "Scroll sync")
             _appSettings.transcriptOverlayDiffOutlineWidth = disk.transcriptOverlayDiffOutlineWidth; // the Diff outline's dragged width, the overlay's own RMW
+            _appSettings.transcriptOverlayCodeTheme = disk.transcriptOverlayCodeTheme; // the code highlighting theme, the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3o)
             // The transcript overlay's three box tabs' ticked boxes (TRANSCRIPT_OVERLAY.md §3j), written by the overlay's own RMW on every click.
             _appSettings.transcriptOverlayCustomBoxes = disk.transcriptOverlayCustomBoxes;
             _appSettings.transcriptOverlayUserOnlyBoxes = disk.transcriptOverlayUserOnlyBoxes;

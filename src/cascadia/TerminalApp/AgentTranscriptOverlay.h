@@ -141,6 +141,8 @@
 #include <winrt/Windows.System.h>
 #include <winrt/Microsoft.Terminal.UI.h> // TextMenuFlyout — the multi-window-safe text context menu
 
+#include "AgentMaster/CodeHighlight.h" // CodeRun / CodeTheme — the code highlighting's runs and themes (TRANSCRIPT_OVERLAY.md §3o)
+#include "AgentMaster/CodeHighlighter.h" // CodeJob / CodeJobResult — what a view asks the highlighter thread and gets back
 #include "AgentMaster/MarkdownBlocks.h" // MdBlock — the render blocks a level is built from
 #include "AgentMaster/TranscriptDiff.h" // DiffHunk — the Diff tab's cards (TRANSCRIPT_OVERLAY.md §3l)
 #include "AgentMaster/TranscriptItems.h" // TranscriptItemModel — a view's items, each buildable alone (TRANSCRIPT_PERF.md P1)
@@ -149,6 +151,7 @@
 #include "AgentVirtualItems.h" // AgentVirtualItems — the virtualized list every view is (TRANSCRIPT_PERF.md P1)
 
 #include <array>
+#include <atomic> // LevelView::codeCancel - the highlighter's batches are cancelled through a shared flag
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -376,6 +379,14 @@ namespace winrt::TerminalApp::implementation
             // The card's legend under the hunks ("yellow edge: from the file now", "the file cannot be read"), made on the
             // first expansion that needs it.
             winrt::Windows::UI::Xaml::Controls::TextBlock note{ nullptr };
+            // --- code highlighting (TRANSCRIPT_OVERLAY.md §3o): part of the MODEL, kept across the XAML's releases ---
+            // The highlight.js language of the card's file (CodeLanguageForPath; "" = drawn plain, never guessed), set on the
+            // render's pool thread.
+            std::string language;
+            // Per hunk, per row (hunks[h].rows' order), the row's code runs: the new side's for context and added rows, the old
+            // side's for removed rows - each side highlighted whole (DiffHunkSideText), so a comment or a string spanning
+            // rows is colored as one. Empty until the highlighter's answer arrives (_ApplyCodeHighlights).
+            std::vector<std::vector<std::vector<::Agentmaster::CodeRun>>> rowRuns;
         };
 
         // One tab's state + view: a detail level's, or a box tab's. Indexed by VIEW (TranscriptViews.h TranscriptView: the
@@ -515,6 +526,17 @@ namespace winrt::TerminalApp::implementation
             bool outlineDragging = false;
             double outlineDragStartX = 0.0;
             double outlineDragStartWidth = 0.0;
+            // --- code highlighting (TRANSCRIPT_OVERLAY.md §3o; the sixteenth ask's fourth change) ---
+            // The cancel flag of the batch the highlighter is working on for this view: set when the view goes (a reset, a
+            // Refresh, a close, another conversation), so the thread stops spending time on code nobody will see.
+            std::shared_ptr<std::atomic<bool>> codeCancel;
+            // Each highlighted code block's runs, by its item (cards keep theirs in DiffCard::rowRuns).
+            std::unordered_map<size_t, std::vector<::Agentmaster::CodeRun>> codeRuns;
+            // The code theme this view's BUILT items are drawn in (the overlay's _codeTheme when they were built); null =
+            // stale (colors arrived for its built items while it was hidden). A view hidden through a theme change or such an
+            // answer catches up at its next pump on screen (_SyncCodeTheme), like the wrap mode: a hidden view is never rebuilt
+            // in place (its scroll view is collapsed, and the reader's line is read from its layout).
+            const ::Agentmaster::CodeTheme* codeTheme = nullptr;
         };
 
         // What the background render hands the UI thread for one level.
@@ -538,6 +560,7 @@ namespace winrt::TerminalApp::implementation
             std::vector<size_t> diffTempItems; // the Diff tab: the items temporary files make, rising (_ScanDiffItems)
             std::vector<DiffTempTally> diffTempHeadings; // the Diff tab: the headings' temporary shares, rising (_ScanDiffItems)
             std::vector<size_t> diffTurnItems; // the Diff tab: every turn heading's item, rising - the scroll sync's turns (_ScanDiffItems)
+            std::vector<::Agentmaster::CodeJob> codeJobs; // every view: its code to highlight, in document order (_CollectCodeJobs)
             ::Agentmaster::TranscriptItemModel model; // the items (BuildTranscriptItems over blocks, areas, chain)
             std::vector<std::shared_ptr<DiffCard>> diffCards; // the Diff tab: every card's model, in model.cards order (_PrepareDiffCards)
             // For the log line: how this render came by its parsed transcript (P5) - " loaded in 12345ms", " (the open's load
@@ -776,6 +799,94 @@ namespace winrt::TerminalApp::implementation
         // remembered width.
         // Parameters: width — the width just dragged to (DIPs; the default after a double-click).
         static void _RememberDiffOutlineWidth(double width) noexcept;
+        // ---- code highlighting (TRANSCRIPT_OVERLAY.md §3o; the sixteenth ask's fourth change) ----
+
+        // Collect a rendered view's code to highlight, on the render's pool thread, in document order: every Diff card's hunks
+        // (each side whole, DiffHunkSideText; the card's language from its file, CodeLanguageForPath - a file of unknown kind
+        // stays plain) and every other code block (its fence's language, CodeFenceLanguage; a fence that names none is
+        // guessed only within CodeGuessable's bounds; "plaintext" never). Static: no member, no XAML.
+        // Parameters: blocks — the parsed view; model — its items; cards — its card models (their `language` is set here);
+        //             out — receives codeJobs.
+        // Throws std::bad_alloc only (_RenderLevel's net contains it).
+        static void _CollectCodeJobs(const std::vector<::Agentmaster::MdBlock>& blocks,
+                                     const ::Agentmaster::TranscriptItemModel& model,
+                                     const std::vector<std::shared_ptr<DiffCard>>& cards,
+                                     LevelRender& out);
+        // Hand view `level`'s jobs to the highlighter thread (SubmitCodeBatch) with a fresh cancel flag (an older batch of the
+        // view is cancelled first); its answers come back, chunk by chunk, through the dispatcher to _ApplyCodeHighlights.
+        // The batch is done in order, so the code the reader sees first goes first: document order for a view that opens at
+        // its top, rotated to start at the reader's turn for one a box click re-rendered (LevelView::pendingTurnJump).
+        // Parameters: level — the view (its render just landed); jobs — its code (moved from).
+        // Throws std::bad_alloc only (_ApplyLevelRender contains it).
+        void _SubmitCodeHighlights(int level, std::vector<::Agentmaster::CodeJob>&& jobs);
+        // A chunk of highlighter answers for view `level` (UI thread): unless the overlay was retargeted, refreshed or closed
+        // since (`generation`) or the view reset (`epoch`), each answer's runs go into the model - a card's rows
+        // (DiffCard::rowRuns, a side's lines mapped back to their rows) or a block's (LevelView::codeRuns) - and the items on
+        // screen that got colors are built again in place (KeepTopThrough + Invalidate: the reader's line stays put). A
+        // hidden view's built items are only marked stale (LevelView::codeTheme), built again when it is shown.
+        // Parameters: level, generation, epoch — the batch's view and the stamps it was submitted under; results — the chunk.
+        // Never throws: a failure is logged (Rule #18) and the code stays as it is drawn.
+        void _ApplyCodeHighlights(int level, uint64_t generation, uint64_t epoch, std::vector<::Agentmaster::CodeJobResult>&& results) noexcept;
+        // Expand's lines read from the file NOW (§3l) get colors too: when a file is read for Expand, its whole text (within
+        // kCodeHighlightMaxChars) goes to the highlighter as a one-job batch; the answer becomes per-line runs
+        // (_diffFileRuns) and every card of that file on screen is built again with them.
+        // Parameters: path — the file as the cards name it; lines — its lines as read.
+        // Never throws (contained + logged): the revealed lines then stay plain.
+        void _SubmitFileHighlight(const std::wstring& path, const std::shared_ptr<const std::vector<std::wstring>>& lines) noexcept;
+        // A file's highlight answer (UI thread): unless the overlay moved on since (`generation`), its runs are split per line
+        // into _diffFileRuns, and every Diff card of that file on screen with revealed lines is built again in color.
+        // Parameters: generation — the stamp the job was submitted under; results — the answer (one job).
+        // Never throws: a failure is logged (Rule #18) and the revealed lines stay plain.
+        void _ApplyFileHighlight(uint64_t generation, std::vector<::Agentmaster::CodeJobResult>&& results) noexcept;
+        // Bring the view ON SCREEN up to the overlay's code theme: when its built items were drawn in another theme, or colors
+        // arrived for them while it was hidden (LevelView::codeTheme), its realized code items are built again, the reader's
+        // line kept (_RebuildRealizedCode). Called by the pump (after layout, so the line is read from a laid-out view) and
+        // by a theme pick. A no-op for a view in the theme, and for one not Done.
+        // Parameters: view - the view (the one on screen).
+        // Never throws: a failure is logged (Rule #18) and the view stays marked, so its next pump tries again.
+        void _SyncCodeTheme(LevelView& view) noexcept;
+        // The per-line runs of file lines [first, last) of `path` (clamped), for revealed rows; empty when the file has none
+        // (not highlighted, not yet, or of unknown kind).
+        // Parameters: path — the file; first, last — the lines (0-based).
+        // Returns one vector per line, or none. Throws std::bad_alloc only.
+        std::vector<std::vector<::Agentmaster::CodeRun>> _FileLineRuns(const std::wstring& path, int first, int last) const;
+        // Fill a text block with `code` in the code theme: each run in its resolved look (ResolveCodeStyle: color, weight,
+        // slant, underline), the text between runs in the theme's text color; no runs = one plain string (the fast path).
+        // Run offsets past the text (a line DiffDisplayLine cut) are clipped.
+        // Parameters: text — the block (its Text / Inlines are replaced); code — the text to show; runs — its runs or null.
+        // Throws winrt::hresult_error / std::bad_alloc (every caller's build contains them).
+        void _SetCodeText(const winrt::Windows::UI::Xaml::Controls::TextBlock& text,
+                          std::wstring_view code,
+                          const std::vector<::Agentmaster::CodeRun>* runs) const;
+        // The code theme's plain text brush (made on first use; replaced when the theme changes).
+        // Returns the brush. Throws winrt::hresult_error on a XAML failure.
+        winrt::Windows::UI::Xaml::Media::SolidColorBrush _CodeTextBrush() const;
+        // Switch the code theme (the header's palette menu, or an open following another window's pick): the looks are
+        // made again, the code of the view on screen is built again in the new colors (a hidden view catches up when it is
+        // shown: _SyncCodeTheme), and the pick is remembered for every window when asked. An unknown id is the default theme
+        // (FindCodeTheme).
+        // Parameters: id — the theme's id; remember — write it to settings.json (a pick) or not (an open); why — the [nav] line's.
+        // Never throws: every step is contained and logged; the theme moves first.
+        void _SetCodeTheme(std::wstring_view id, bool remember, std::wstring_view why) noexcept;
+        // Build again every BUILT item of `view` that draws code (Diff cards, code blocks), keeping the reader's line
+        // (KeepTopThrough: it reads the line from the view's layout - only ever the view on screen, _SyncCodeTheme).
+        // Parameters: view — the view (not rendered, or nothing built: nothing to do).
+        // Throws winrt::hresult_error (callers contain it).
+        void _RebuildRealizedCode(LevelView& view);
+        // Fill the palette button's menu at each open: a checked item per theme (kCodeThemes order, the current one ticked).
+        // Parameters: menu — the menu (its items are replaced).
+        // Throws winrt::hresult_error / std::bad_alloc (the menu's Opening handler contains them).
+        void _FillCodeThemeMenu(const winrt::Windows::UI::Xaml::Controls::MenuFlyout& menu);
+        // The code theme last picked in ANY window (AppSettings::transcriptOverlayCodeTheme, read fresh - the
+        // _RememberedWrapLines recipe). Returns the default's id also when the read fails (logged).
+        static std::wstring _RememberedCodeTheme() noexcept;
+        // Store `id` for every window's next open: the freshest-disk RMW of just that field, skipped when the file holds it.
+        // Best-effort: a failed write (logged) costs only the remembered pick.
+        // Parameters: id — the theme just picked.
+        static void _RememberCodeTheme(std::wstring_view id) noexcept;
+        // Stop the highlighter's work for `view` (its batch's cancel flag) - before the view is reset or released.
+        // Parameters: view — the view. Never throws.
+        static void _CancelCodeWork(LevelView& view) noexcept;
         // The splitter between the outline and the page (the user's "The vertical line splitting between left and right
         // size should be resizable with drag and drop"): a press captures the pointer and pins the start (x, width); each
         // move sets the width from those (1:1 with the pointer, clamped); the release or a lost capture ends it and
@@ -858,11 +969,16 @@ namespace winrt::TerminalApp::implementation
         // under added lines, red under removed ones, a stronger tint under their numbers). Two text blocks per line and a
         // row definition - never a grid per line. The code cells are selectable with the shared text menu (a line copies as
         // code, without its numbers or mark); a selection stays inside one line. Lines read from the file as it is now
-        // (`fromFileNow`) carry a yellow left edge.
+        // (`fromFileNow`) carry a yellow left edge. A line with its code RUNS (§3o) is drawn in the code theme's colors
+        // (_SetCodeText); one without them - not highlighted yet, or never - in the theme's plain text color.
         // Parameters: rows — the lines (NumberHunkRows' numbering: 0 = no number on that side); digits — the card's
-        //             numberDigits; fromFileNow — see above.
+        //             numberDigits; fromFileNow — see above; rowRuns — each line's runs, parallel to `rows` (null, or a
+        //             shorter vector: the rest plain).
         // Returns the grid. Throws winrt::hresult_error / std::bad_alloc.
-        winrt::Windows::UI::Xaml::FrameworkElement _MakeDiffLines(const std::vector<::Agentmaster::DiffRow>& rows, int digits, bool fromFileNow) const;
+        winrt::Windows::UI::Xaml::FrameworkElement _MakeDiffLines(const std::vector<::Agentmaster::DiffRow>& rows,
+                                                                  int digits,
+                                                                  bool fromFileNow,
+                                                                  const std::vector<std::vector<::Agentmaster::CodeRun>>* rowRuns = nullptr) const;
         // Build expand row `row` of `card` (a full-width button: an arrow and its label) and record it in card.expandRows /
         // card.expandLabels; its click runs _ExpandDiffCard. Its label says what a click shows - before the file is read, as
         // much as the hunks' own numbers tell (_SyncDiffExpandRows refines it once the file is known).
@@ -1104,14 +1220,19 @@ namespace winrt::TerminalApp::implementation
         // with the gap above it from MdGapAbove placed so shared quote bars run through it.
         // Parameters: block / prev — the block, the block drawn above it (nullptr for none: a fold's first block);
         //   speakerBar — the outermost quote bar's brush (the item's speaker; null: the neutral bar);
-        //   sessionRefs — the block's "session N" mentions to draw as links (a Session chain row), or nullptr.
+        //   sessionRefs — the block's "session N" mentions to draw as links (a Session chain row), or nullptr;
+        //   codeRuns — a code block's highlight runs (§3o; LevelView::codeRuns), or nullptr (plain).
         winrt::Windows::UI::Xaml::FrameworkElement _BuildBlockElement(const ::Agentmaster::MdBlock& block,
                                                                       const ::Agentmaster::MdBlock* prev,
                                                                       const winrt::Windows::UI::Xaml::Media::Brush& speakerBar,
-                                                                      const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr);
-        // Build the bare content of a block (TextBlock / code panel / rule / table), without containers.
-        // Parameters: block — the block; sessionRefs — as for _BuildBlockElement.
-        winrt::Windows::UI::Xaml::FrameworkElement _BuildBlockContent(const ::Agentmaster::MdBlock& block, const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr);
+                                                                      const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr,
+                                                                      const std::vector<::Agentmaster::CodeRun>* codeRuns = nullptr);
+        // Build the bare content of a block (TextBlock / code panel / rule / table), without containers. A code block is drawn
+        // in the code theme (§3o): its runs' colors when it has them, the theme's text color when not.
+        // Parameters: block — the block; sessionRefs, codeRuns — as for _BuildBlockElement.
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildBlockContent(const ::Agentmaster::MdBlock& block,
+                                                                      const std::vector<::Agentmaster::MdSessionRef>* sessionRefs = nullptr,
+                                                                      const std::vector<::Agentmaster::CodeRun>* codeRuns = nullptr);
         // The brush of a speaker's quote bar (TranscriptItem::speaker): the user's, Claude's, a teammate's, or null for the
         // neutral bar. Never throws.
         winrt::Windows::UI::Xaml::Media::Brush _SpeakerBarBrush(::Agentmaster::TranscriptSpeaker speaker) const noexcept;
@@ -1238,6 +1359,25 @@ namespace winrt::TerminalApp::implementation
         // read still in flight (the path, the card, the expand row).
         std::unordered_map<std::wstring, std::shared_ptr<const std::vector<std::wstring>>> _diffFiles;
         std::vector<std::tuple<std::wstring, std::weak_ptr<DiffCard>, size_t>> _diffExpandWaiting;
+        // Code highlighting (TRANSCRIPT_OVERLAY.md §3o): the files read for Expand, highlighted whole - each one's per-line runs
+        // by its path (_SubmitFileHighlight), the paths asked for (a file job's key is its index here), and the cancel flag
+        // those jobs share (set when the open's files are dropped: a Refresh, a close, another conversation).
+        std::unordered_map<std::wstring, std::shared_ptr<const std::vector<std::vector<::Agentmaster::CodeRun>>>> _diffFileRuns;
+        std::vector<std::wstring> _diffFileCodePaths;
+        std::shared_ptr<std::atomic<bool>> _diffFileCodeCancel;
+        // The code theme (the user's pick: JetBrains Rider Dark by default, others from the header's palette menu), read on
+        // every open (AppSettings::transcriptOverlayCodeTheme), and the looks made from it: per (scope, outer) pair a brush and
+        // the flags, made on first use (mutable: drawing code is a const build step), dropped when the theme changes.
+        const ::Agentmaster::CodeTheme* _codeTheme = nullptr;
+        struct CodeLook
+        {
+            winrt::Windows::UI::Xaml::Media::SolidColorBrush brush{ nullptr };
+            uint8_t flags = 0;
+        };
+        mutable std::vector<CodeLook> _codeLooks;
+        mutable winrt::Windows::UI::Xaml::Media::SolidColorBrush _codeThemeTextBrush{ nullptr };
+        // The header's palette button (its MenuFlyout lists the themes, filled at each open: _FillCodeThemeMenu).
+        winrt::Windows::UI::Xaml::Controls::Button _codeThemeButton{ nullptr };
         // The level guide: the (i) button right after the last level tab, and the Flyout it opens (its
         // Button::Flyout, so a click or Enter / Space opens it with no handler of ours). The Flyout is built
         // once with the overlay and refills its content on every Opening (_BuildLevelGuidePanel).
