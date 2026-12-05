@@ -38,7 +38,8 @@ The user picked from live mockups (AskUserHtmlQuestion) the same day:
 in the real TUI). Take a conversation filed under folder A, delete A, and start `claude --resume <id>` in folder B. Claude
 Code loads the history (the API received the first message), adds "Environment update: Primary working directory: B", and
 keeps appending to the file under A's project folder. Moving the files is therefore not needed for the resume itself. What
-the move adds: Claude Code's own `/resume` list in the new folder shows the session, and its project memory follows.
+the move adds, proven on the real httpasm in §7: Claude Code's own `/resume` list in the new folder shows the session, and its
+project memory follows.
 
 ## 2. What each start does when the folder is missing
 
@@ -157,3 +158,42 @@ A Codex session moves nothing on disk (its rollouts are filed by date, not by fo
 - The inferred working folder is re-derived from the transcript's tool paths, which still name the old folder. In the
   "inferred" tab-color mode the color and grouping can follow the old folder until new work dominates.
 - An Activate All of tabs in several windows shows one notice per window.
+- The move shows no progress while it runs: about 2.5 s for httpasm's 516 MB on the Q: NVMe (§7), more on a slower drive.
+  Meanwhile the session's starts are held (a click on its tab logs "held: its move … runs now").
+
+## 7. Verified on this PC's real data (2026-12-05, before any build)
+
+Every real file was only read. The moves ran on byte copies in isolated scratch worlds on Q:, and the real `claude.exe`
+(2.1.322) ran only against scratch `CLAUDE_CONFIG_DIR`s with a scripted fake API. The driver `fgverify.exe` linked the real
+`SessionFolderMove.cpp`; the scripts are `fg_*.py` (the session's scratchpad).
+
+- **Claude Code's project names:** `ClaudeProjectFolderName` gives exactly the folder Claude Code filed each of the 4,986
+  real transcripts in. Six sessions entered a Claude worktree right after starting: each is filed under its worktree's
+  name, which the rule also gives.
+- **Its memory key:** all 71 real `memory` folders that can still be judged are named by the canonical git root of their
+  sessions' folders. None of the 16 sessions started in a repo subfolder or a worktree has a `memory` under its own name.
+  The reserved names found in real project folders: `memory` (115) and `.session-aliases` (26). The latter is per project
+  folder, so the move leaves it in place.
+- **What the gate holds in production today** (a byte copy of `sessions.db`):
+  - 48 of 2,418 sessions have a missing folder;
+  - **31 are open tabs**, all in one window: 29 of KvNode (now `K:\source\AsmFoundation\KvAsm`, spelled `KvNode` and
+    `kvnode`), one of AsmSdk, one of a removed worktree.
+  - Their plans, read-only against the real projects folder: 42 would move (1.21 GB), 6 have no transcript (only the
+    record changes), and none is refused. For KvAsm the memory is not copied: it already has 47 memory files.
+  - No real session is filed in two project folders (0 of 5,245).
+- **httpasm's move, in a copy:** the plan names the real target project, 516,451,984 bytes and 37 tool results. A failure
+  injected at step 9 put all 158 files back byte for byte. The move took 2.5 s, the result was byte-identical to the real
+  original, and only that session moved.
+- **The real Claude Code on the moved session:** `--resume` in the new folder sent the whole conversation since its last
+  compaction (585 messages, 2.0 MB), with its last real reply and the COPIED memory. It noted "Primary working directory:
+  … (was K:\source\KvNode)", appended the turn to the MOVED file, and created nothing under the old project.
+- **Claude Code's own `/resume` in the new folder** lists the moved httpasm ("Running takes lots of time, … · 492.5MB").
+  A session left in the old project is not listed ("No conversations found in this project").
+- **Claude Code behaviors seen on the way:**
+  - The picker hides sessions whose latest turn ran in print mode (`-p`). Agentmaster's resumes are interactive, so this
+    does not concern them.
+  - Any start in a folder creates an EMPTY `memory` folder in that folder's project. This is why the plan counts an empty
+    memory folder as none.
+  - A resume from another folder in `-p` mode writes no `.session-aliases`.
+- **No harm:** after the whole run the 158 real files it read were byte-identical, no project folder for a scratch path
+  appeared, and the real `~/.claude.json` never named the scratch worlds. The worlds (4.2 GB of copies) were deleted.
