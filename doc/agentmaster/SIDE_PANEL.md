@@ -576,7 +576,12 @@ session never share a scroll position or a signature, while they DO share the on
    turning **Sum** back on just gives the texts back (from the card's current model).
 5. **The tag strip suspends it** (§2b): a ribbon or `+N` entry detaches the rich card.
 6. **No default tooltip to fall back to**: a session that is gone or archived at hover time clears
-   the host; the next list update removes the card anyway.
+   the host; the next list update removes the card anyway. ⚠ That clear runs inside the card's own
+   `PointerEntered` (the card of a session just closed from its menu is still listed for a moment), so
+   it is safe only because the host takes the `ToolTip` off one dispatcher tick later
+   (`AgentSessionToolTipHost::Detach`): taken off at once, it crashed production (2026-12-05,
+   HANDOVER_tab-tooltip.md §9 crash #8 — XAML's ToolTipService handler for the same raise still ran,
+   found no tooltip and fail-fasted the app).
 
 **Cost.** When a card is created in this mode, or the mode turns on, `_SidePanelArmCardToolTip`
 hosts a HEADER-ONLY card (no transcript read): enough for `ToolTipService` to have a tooltip

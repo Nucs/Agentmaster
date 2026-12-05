@@ -8802,6 +8802,11 @@ namespace winrt::TerminalApp::implementation
         {
             // Gone / archived between the list update and this hover: drop the card (the next update removes the
             // card itself) and its surface state — the tab path's !live branch, minus a default tooltip to revert to.
+            // ⚠ This runs INSIDE the card's own PointerEntered when the hover build finds the session closed (a
+            // session closed from this card's menu, the card still listed: crash #8, 2026-12-05). It is safe only
+            // because the host takes the ToolTip off one dispatcher tick later (AgentSessionToolTipHost::Detach): a
+            // synchronous detach here left the card without a tooltip while XAML still ran ToolTipService's handler
+            // for this raise, and XAML fail-fasted the app (0xC000027B). Never detach the card's tooltip directly.
             host->Clear();
             _tabTooltipSig.erase(key);
             _tabTooltipScroll.erase(key);

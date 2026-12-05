@@ -29,7 +29,7 @@ fire_and_forget terminates) diagnosed entirely from dumps.
 
 - **VS 2022** with the C++ workload (any edition) — provides `cl.exe`, `dbghelp.lib`, and the **DIA SDK**
   (`<VS>\DIA SDK\include\dia2.h`) + `msdia140.dll`. No cdb/WinDbg needed.
-- Build the tools once: `cmd /c .claude\skills\debug-dumps\scripts\build.bat` → the 7 analysis `.exe` + the
+- Build the tools once: `cmd /c .claude\skills\debug-dumps\scripts\build.bat` → the 8 analysis `.exe` + the
   `makedump` fixture generator land in `scripts\`. `build.bat` auto-detects VS via `vswhere` (falls back to
   Community) and finds the DIA SDK beside it. Re-run any time.
 - **Git Bash note:** when passing Windows paths to these `.exe`, prefix the command with `MSYS_NO_PATHCONV=1`
@@ -125,6 +125,29 @@ MSYS_NO_PATHCONV=1 ./scripts/hangwalk.exe "<dmp>" "<imageDir>" "<pdbDir>" ALL SC
 MSYS_NO_PATHCONV=1 ./scripts/diasym.exe "<bindir>\TerminalApp.pdb" 0x1234AB
 ```
 
+## 4b. A `0xC000027B` (stowed exception) — decode its RECORDS first: `dumpstowed`
+
+A XAML / WinRT fail-fast's own stack is a later pass (its `ProcessUnhandledError`); the cause is in the exception's
+parameters: `ExceptionInformation[0]` = an array of pointers to `STOWED_EXCEPTION_INFORMATION_V2` records, `[1]` = how
+many. Each record holds the HRESULT and **the stack captured when the error was raised**. Read them before anything else:
+
+```bash
+MSYS_NO_PATHCONV=1 ./scripts/dumpstowed.exe "<dmp>" "<the crashed build's PDB folder>" "Q:\\symcache"
+```
+
+- **One record per error XAML kept**: it also reports errors it recovered from EARLIER in the run. Each record's nested
+  XAML block carries the time it was stowed (printed in local time): the fatal one is stowed seconds before the crash,
+  the rest are residue (2026-12-05: four `E_FAIL` image failures from five hours earlier, then the fatal `E_UNEXPECTED`
+  44 ms after the user's action).
+- **System frames get names too**: Microsoft's public PDBs (Windows.UI.Xaml.pdb even has line numbers, types and
+  parameter locations) are read from a symstore-layout cache. The tool ends with the symbol server URL and the cache
+  path of every PDB a stack lacks: `curl -L -f -o "<cache path>" "<url>"`, then run it again. ⚠ The PDB's name can be
+  lower case (`windows.ui.xaml.pdb`): the cache folder doesn't care on Windows, a case-sensitive grep of the URL does.
+- The record's signature is the multi-character constant `'SE02'` = 0x53453032, so its bytes read "20ES"; the thread
+  field is the thread id itself with the form in its low two bits (`& ~3`).
+- Older tools: `tools/dumpstowed2.cpp` (crash #7's decoder, DbgHelp + a copied `symsrv.dll`; it also prints the dump's
+  ProcessCreateTime and module timestamps). Not `tools/dumpstowed.cpp`: its signature check never matches.
+
 ## 5. The #1 interpretation rule — "zero of our frames"
 
 If `dumpourscan` reports **0 OUR-module return addresses** on the faulting thread (histogram is all
@@ -171,6 +194,38 @@ MSYS_NO_PATHCONV=1 ./scripts/dumpmem.exe "<dmp>" <this+0x480 hex> 0x100
 - An `event_revoker` is a weak ref (8 bytes) + a token (8 bytes): all zero means "never subscribed / revoked".
 - A C++/WinRT projection (`winrt::Foo` member) is one pointer to the ABI object; `nullptr` = empty.
 - Optimized (Release) code keeps `this` in registers more often: read the Debug dump when you have both.
+
+## 5b. WHICH XAML element? — name it from the dump (`diatype`, `diasym`, `xamlwalk.py`)
+
+A stowed stack names XAML's handler (`ToolTipService::OnOwnerPointerEntered`), never the element it ran for. With a full
+dump and XAML's public PDB (§4b fetches it), the element can be read out (verified 2026-12-05, crash #8 of
+`doc/agentmaster/HANDOVER_tab-tooltip.md` §11):
+
+```bash
+P="Q:\\symcache\\Windows.UI.Xaml.pdb\\<key>\\Windows.UI.Xaml.pdb"   # dumpstowed printed <key>
+# 1. The failing branch: disassemble the stowed frame's function (dumpbin from vcvars64; base 0x180000000 + RVA), and
+#    name its callees with diasym (--find lists functions by wildcard: 'DirectUI::ToolTipService::*').
+dumpbin /nologo /disasm:nobytes /range:0x180305400,0x1803056A0 C:\Windows\System32\Windows.UI.Xaml.dll
+MSYS_NO_PATHCONV=1 ./scripts/diasym.exe "$P" --find 'DirectUI::ToolTipService::*'
+# 2. The element: a raise goes through CommonBrowserHost::CLR_FireEvent(this, pListener, hEvent, pSender, pArgs, ...).
+#    diatype gives each parameter's slot (RSP + off). The frame's RSP = the stack slot dumpourscan shows for the return
+#    address INTO its caller ("@0x..  +0x11BD9B CControlBase::ScriptCallback") - so its parameters' home slots start 8
+#    bytes above that slot. Home slots can be reused: trust a slot whose object names a sensible class (step 3).
+MSYS_NO_PATHCONV=1 ./scripts/diatype.exe "$P" func 0x3EB30          # any RVA inside CLR_FireEvent
+MSYS_NO_PATHCONV=1 ./scripts/dumpmem.exe "<dmp>" <slot of the return address + 8> 0x38
+# 3. Its class: the first 8 bytes of a native core object are its vtable; diasym names a vtable RVA
+#    ("CGrid::`vftable'"). 4. Where it is, and what it shows:
+python -I scripts/xamlwalk.py "<dmp>" "$P" parents <element>   # the m_pParent chain, x:Names, peers
+python -I scripts/xamlwalk.py "<dmp>" "$P" subtree <element>   # children, TextBlock texts (a card's title)
+```
+
+- XAML's own core objects are `C*` classes (`CGrid`, `CTextBlock`); each has a DXaml peer (`ctl::ComObject<DirectUI::Grid>`)
+  — `xamlwalk.py` prints both. A named element (`x:Name`, e.g. TerminalPage's `ContentArea`) anchors the chain.
+- `xamlwalk.py`'s member offsets were read with `diatype udt CDependencyObject` / `CUIElement` / `CDOCollection` /
+  `CTextBlock` for one XAML build; check them with diatype when a walk reads garbage on another.
+- Then PROVE the mechanism outside the app: a small island probe under a real mouse in a claude-desktops Windows
+  desktop (`tools/xaml-tooltip-detach-probe` is the template: one case per process, the exit code is the verdict,
+  WER LocalDumps in the guest, `dumpstowed` on the guest's dump with the guest's own XAML PDB).
 
 ## 6. Reading the evidence — exception codes & register signatures
 
@@ -231,6 +286,16 @@ Quick reference (full table in `reference/exception-codes.md`):
   `Loaded` yet. Anything that must be ready before input (a terminal's start) belongs in the element's
   first `SizeChanged` / layout, never in `Loaded` alone. Fixed in a790584c9.
 
+- **Our handler makes the framework's NEXT handler fail** (2026-12-05, crash #8 of HANDOVER_tab-tooltip.md):
+  `0xC000027B`, the fatal stow `E_UNEXPECTED` in `DirectUI::ToolTipService::OnOwnerPointerEntered`
+  (`tooltipservice_partial.cpp:1477`; `OnOwnerGotFocus` line 1773 for a focus raise), zero of our frames. XAML calls a
+  raise's handlers from the list it captured when the raise began: our handler on the element, added before the
+  tooltip was attached, took the element's tooltip off, and ToolTipService's handler (added at the attach, so after
+  ours) still ran and found none. Fix shape: never null an element's tooltip from inside that element's own
+  `PointerEntered` / `GotFocus` — defer it one dispatcher tick, guarded so it removes only that ToolTip
+  (`AgentSessionToolTipHost::Detach`). Replacing a tooltip, or nulling it on a pointer EXIT or from a child's
+  handler, is safe (`tools/xaml-tooltip-detach-probe`).
+
 ## 8. Confidence & honesty
 
 State confidence explicitly. A register-level proof (`0xDDDD` freed-fill, a decoded fastfail subcode) is
@@ -260,8 +325,10 @@ MSYS_NO_PATHCONV=1 ./scripts/dumpourscan.exe "<abs>\test\sample-crash.dmp" "<abs
 - `scripts/dumpstack.cpp` — naive inline-stack scan + DIA symbolize (fallback for small/odd dumps).
 - `scripts/dumpmem.cpp` — hexdump arbitrary virtual memory FROM a full dump (`dumpmem <dmp> <hexAddr> <bytes>`; hex + wchar + ascii columns) — the `0xC0000374` heap-forensics companion (read the `HEAP_FAILURE_INFORMATION`, then the corrupt block). Build: `cl /nologo /std:c++20 /EHsc /W3 dumpmem.cpp` in `scripts\` (no DIA needed).
 - `scripts/hangwalk.cpp` — per-thread walk/scan for HANG dumps (no exception stream; procdump `-h`).
-- `scripts/diasym.cpp` — symbolize a single `<pdb> <rva>` (e.g. a WER fault offset).
-- `scripts/diatype.cpp` — a type's member layout (`udt <name>`, base classes included) or a function's `this`/locals locations (`func <rva>`), for reading a crashed object's fields with `dumpmem` (§5a).
+- `scripts/diasym.cpp` — symbolize a single `<pdb> <rva>` (e.g. a WER fault offset); an RVA no function covers is named as its public or data symbol (a vtable names an object's class, §5b); `--find <pattern>` lists the functions matching a `*`/`?` wildcard with their RVAs (what to disassemble).
+- `scripts/diatype.cpp` — a type's member layout (`udt <name>`, base classes included) or a function's `this`/locals locations (`func <rva>`), for reading a crashed object's fields with `dumpmem` (§5a); Microsoft's public Windows.UI.Xaml.pdb answers both (§5b).
+- `scripts/dumpstowed.cpp` — decode a `0xC000027B` dump's stowed-exception records: each HRESULT, when it was stowed, and the stack captured then, our frames from the build's PDBs and system frames from a symstore cache, plus the symbol server URL of every PDB missing (§4b).
+- `scripts/xamlwalk.py` — name a XAML element in a full dump: its class (vtable), x:Name, DXaml peer, and its parent chain or subtree with the TextBlocks' texts (§5b). Python 3, standard library only; calls `diasym.exe`.
 - `scripts/makedump.cpp` — the fixture generator (a safe, tiny crash dump reproducing the UAF signature).
 - `scripts/build.bat` — build them all (VS + DIA auto-detect).
 - `reference/exception-codes.md` — the full code / register-signature reference.

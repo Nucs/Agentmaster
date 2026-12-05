@@ -13,6 +13,9 @@
 // ToolTip is HIT-TESTABLE and reads the wheel on the CARD too (_WireCardInput), not only on the owner — Windows
 // keeps an open tooltip up while the pointer rests on it, and a click-through card handed that notch to the
 // terminal beneath it.
+// And (2026-12-05, crash #8: production died when the pointer entered the side-panel card of a session closed 44 ms
+// earlier) Detach takes the ToolTip off the owner one dispatcher tick later (_DetachIfStillAttached): a synchronous
+// detach from inside the owner's own PointerEntered / GotFocus is XAML's 0xC000027B fail-fast.
 
 #include "pch.h"
 #include "AgentSessionToolTip.h"
@@ -565,7 +568,7 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // Was Tab::_DetachAgentToolTip: detach the framework-managed tooltip from its owner and drop our strong ref.
+    // Was Tab::_DetachAgentToolTip: take the framework-managed tooltip off its owner and drop our strong ref.
     // Run on an owner recycle/unload (_WireOwnerLifetime), on Clear (session gone), on Shutdown, and by the side
     // panel's tag-ribbon suspend. Idempotent + safe when no tooltip was ever created (the guard leaves an owner's
     // OTHER tooltip — a tab's default title+keychord tooltip — untouched). We do NOT touch IsOpen — the framework
@@ -573,27 +576,83 @@ namespace winrt::TerminalApp::implementation
     // OnOwnerLeaveInternal -> CancelAutomaticToolTip); NOT driving IsOpen is precisely what removes the
     // fail-fast/UAF class the manual path suffered. Nulling the ref means the next Update rebuilds a FRESH tooltip
     // bound to the live owner. UI thread only.
+    //
+    // THE DETACH IS DEFERRED (crash #8, 2026-12-05 — HANDOVER_tab-tooltip.md §9): the host forgets its ToolTip at
+    // once, and the owner keeps it until the next dispatcher tick. A detach can be asked for from INSIDE one of the
+    // owner's own raises — the side-panel card's hover build clears the card of a session closed a moment earlier,
+    // from the card's PointerEntered — and XAML calls a raise's handlers from the list it captured when the raise
+    // began: ToolTipService's own PointerEntered (or GotFocus) handler, added when the tooltip was attached and so
+    // AFTER ours, still runs, finds the owner without a tooltip and returns E_UNEXPECTED, which XAML treats as an
+    // unhandled error: the whole app fail-fasts with 0xC000027B. tools/xaml-tooltip-detach-probe reproduces both
+    // raises in a real island and shows the deferred detach surviving (detached, never opened). The deferred half
+    // takes the ToolTip off only while the owner still carries THAT ToolTip (_DetachIfStillAttached), so a tooltip
+    // attached since — the tab's default (ClearAgentToolTip), a fresh one from Update — is never removed. Nothing can
+    // open in between: the framework's automatic open waits the system hover delay, and the detach cancels it.
     void AgentSessionToolTipHost::Detach() noexcept
     {
         if (!_toolTip)
         {
             return; // nothing of ours attached — leave the owner's default tooltip (if any) alone
         }
+        // Forget it NOW: Attached() reads false from here on (a push re-hosts on a fresh ToolTip), and the card's own
+        // handlers stop treating it as the current one (_WireCardInput compares against _toolTip). A zombie must never
+        // be reused — crash #4. Moving a projected reference is a pointer swap: it cannot throw.
+        const auto tip = std::exchange(_toolTip, nullptr);
         try
         {
-            if (const auto owner = _owner.get())
+            const auto owner = _owner.get();
+            if (!owner)
             {
-                WUX::Controls::ToolTipService::SetToolTip(owner, nullptr);
+                return; // the owner is gone, and the tooltip went with it
+            }
+            // Normal priority: the work item runs once the input dispatch that may be raising on the owner right now
+            // has returned to the message loop — the probe's deferred cases, which survived, used exactly this.
+            owner.Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                                        [weakOwner = winrt::make_weak(owner), tip, weakSelf = weak_from_this()]() {
+                                            _DetachIfStillAttached(weakOwner, tip, weakSelf);
+                                        });
+            return;
+        }
+        catch (...)
+        {
+            // The dispatcher refused the work item (its window is closing) or an allocation failed. Report it (Rule #18;
+            // the context string was built at construction, so this handler allocates nothing), then detach right here,
+            // as before 2026-12-05: a dispatcher that takes no work is shutting down, so no raise of the owner is in
+            // progress, and a ToolTip left on an element that is about to be dropped is the islands leak class
+            // (AgentTipHelpers.h).
+            ::Agentmaster::AgentLogCaughtException(_ctxDetach.c_str());
+        }
+        _DetachIfStillAttached(_owner, tip, weak_from_this());
+    }
+
+    // The deferred half of Detach (and its fallback): take `tip` off the owner, but only while the owner still carries
+    // THAT ToolTip — between the Detach and this call the owner may have got another one, which must stay: the tab's
+    // default tooltip (ClearAgentToolTip re-attaches it right after the Clear), or a fresh card ToolTip a push attached
+    // (Update). Static, because it runs a dispatcher tick after the Detach, when the host may be gone.
+    void AgentSessionToolTipHost::_DetachIfStillAttached(const winrt::weak_ref<FrameworkElement>& owner,
+                                                         const WUX::Controls::ToolTip& tip,
+                                                         const std::weak_ptr<AgentSessionToolTipHost>& host) noexcept
+    {
+        try
+        {
+            const auto element = owner.get();
+            // COM identity, not the interface pointer: IUnknown's operator== compares the objects.
+            if (element && tip && WUX::Controls::ToolTipService::GetToolTip(element) == tip)
+            {
+                WUX::Controls::ToolTipService::SetToolTip(element, nullptr);
             }
         }
         catch (...)
         {
-            // A torn-down owner can refuse the detach. The ref is dropped below regardless (a zombie must never be
-            // reused — crash #4), and the failure is reported instead of vanishing (Rule #18; the Tab-era code
-            // swallowed it bare). The context string was built at construction, so this handler allocates nothing.
-            ::Agentmaster::AgentLogCaughtException(_ctxDetach.c_str());
+            // A torn-down owner can refuse the detach (the reason the Tab-era code swallowed it, bare). Report it (Rule
+            // #18) under the host's own detach context when the host still exists (the exception's own details tell
+            // this from a refused work item), else under a fixed name — this runs a tick after the Detach, and a dropped
+            // card or a closed tab may have released its host by then. Deliberately no context member of its own: a new
+            // data member would change the class layout every unit that includes this header compiles against, which
+            // this repository rebuilds only with a forced purge (CLAUDE.md, Building FAST #5).
+            const auto self = host.lock();
+            ::Agentmaster::AgentLogCaughtException(self ? self->_ctxDetach.c_str() : L"agent tooltip deferred detach");
         }
-        _toolTip = nullptr;
     }
 
     void AgentSessionToolTipHost::Shutdown() noexcept

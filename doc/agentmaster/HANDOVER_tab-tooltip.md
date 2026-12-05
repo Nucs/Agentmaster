@@ -2,11 +2,12 @@
 
 > Everything about the **tab tooltip** mechanism: what it is, where the code lives, the full
 > open/close/refresh lifecycle, the content builders, the off-thread summary loader, the XAML-Islands
-> gotchas, and — most importantly — the **crash history** (6 distinct crashes, all in this one
+> gotchas, and — most importantly — the **crash history** (8 distinct crashes, all in this one
 > feature) with each root cause and the fix that shipped for it. If you touch the tab tooltip, read
 > the **Crash history** and **Invariants** sections FIRST.
 
-Author's note: this WAS the single most crash-prone surface in the fork — seven distinct crashes. The
+Author's note: this WAS the single most crash-prone surface in the fork — seven distinct crashes by July, an eighth
+(the detach itself, 2026-12-05) after the side-panel card became the host's second owner. The
 resolution came in TWO parts (§9): **(1)** 2026-07-01 — the hand-rolled **manual-open** path (fast-open/
 dismiss timers + driving `IsOpen` + a cross-tab cooldown) was removed; the rich tooltip is now
 **framework-managed** (§4), the SAME lifetime model as the plain default tab tooltip. That killed the
@@ -16,6 +17,17 @@ first PROVEN stow stack) showed the `0xC000027B` fail-fasts originate in the **c
 the ScrollViewer was removed too (line truncation + a clipping Grid). The history (§9) is kept because it
 explains WHY the design is what it is and what NOT to reintroduce; the comments in the code remain
 load-bearing.
+
+> **2026-12-05 — crash #8, the DETACH itself (§9): every detach is now deferred one dispatcher tick.** Production
+> fail-fasted (`0xC000027B`) 44 ms after the user closed a session from its side-panel card: the pointer entered
+> that card, still listed, and the card's hover build found the session closed and `Clear()`ed the host, which took
+> the card's tooltip off **inside the card's own `PointerEntered`**. XAML calls a raise's handlers from the list it
+> captured when the raise began, so ToolTipService's own handler (added when the tooltip was attached, after ours)
+> still ran, found no tooltip (`GetActualToolTipObjectStatic` → null) and returned `E_UNEXPECTED`
+> (`tooltipservice_partial.cpp:1477`), which XAML treats as an unhandled error. `tools/xaml-tooltip-detach-probe`
+> reproduces it in a real island, shows `GotFocus` fails the same way (line 1773), and shows a detach deferred one
+> tick surviving. `AgentSessionToolTipHost::Detach` now forgets the ToolTip at once and takes it off the owner a
+> tick later, only while the owner still carries it (§4d, invariant 5c).
 
 > **2026-10-05 — the lifecycle is no longer inside `Tab`.** It moved, verbatim, into
 > **`AgentSessionToolTipHost`** (`src/cascadia/TerminalApp/AgentSessionToolTip.{h,cpp}`), so a second
@@ -457,17 +469,32 @@ We only ever *read* `IsOpen()` (to gate the content swap); we never *set* it. Th
 removes the entire crash class (§9) — there is no manually-opened popup, and no reused object we drive
 across an open/close cycle.
 
-### 4d. Detach = drop (`Detach`, formerly `_DetachAgentToolTip`)
+### 4d. Detach = drop now, take off next tick (`Detach`, formerly `_DetachAgentToolTip`)
 Runs from the owner `Unloaded` handler (§4e), `Clear` (session gone), `Shutdown` (a tab's `Shutdown`; a
 side-panel card leaving its list), and — side-panel cards only — a tag ribbon's hover
 (`_SidePanelSuspendCardToolTip`, SIDE_PANEL.md §2b). It:
 1. Returns early if `!_toolTip` (nothing of ours attached — leaves any default tooltip alone).
-2. `ToolTipService::SetToolTip(owner, nullptr)` (**detach** from the owner; try/catch that LOGS — Rule #18).
-3. `_toolTip = nullptr` (**drop** our strong ref).
+2. `_toolTip = nullptr` at once (**drop** our strong ref: `Attached()` reads false, a push re-hosts on a fresh
+   ToolTip, and the card's own handlers stop treating the old one as current).
+3. Posts the **detach** to the owner's dispatcher (`RunAsync`, Normal priority): `_DetachIfStillAttached` then runs
+   `ToolTipService::SetToolTip(owner, nullptr)` — only while the owner still carries THAT ToolTip, so one attached in
+   between stays (the tab's default title tooltip, which `ClearAgentToolTip` re-attaches right after the `Clear`; a
+   fresh card ToolTip a push attached). Its catch LOGS (Rule #18). When the dispatcher takes no work (its window is
+   closing), the detach runs at once instead, as it always did before.
+
+**Why deferred (crash #8, 2026-12-05):** a detach can be asked for from inside one of the owner's own raises — the
+side-panel card's hover build `Clear()`s the card of a session closed a moment earlier, inside the card's
+`PointerEntered`. XAML calls the handlers of a raise from the list it captured when the raise began, so
+ToolTipService's own `PointerEntered` handler — added when the tooltip was attached, so after ours — still runs,
+finds the owner without a tooltip and returns `E_UNEXPECTED`: an unhandled XAML error, the whole app fail-fasts with
+`0xC000027B`. `GotFocus` has the same check (`OnOwnerGotFocus`); a pointer EXIT does not
+(`OnOwnerPointerExitedOrLostOrCanceled` reads no tooltip). `tools/xaml-tooltip-detach-probe` proves each of these in
+a real island under a real mouse, and proves the deferred detach: the process survives, the tooltip is off a tick
+later, and it never opens (the framework's automatic open waits the hover delay; the detach cancels it).
 
 It drives **no `IsOpen`** — the framework closes any open popup itself on exit/recycle
-(`UnregisterToolTip`) — so this path can't fail-fast. Dropping the ref means the next `Update` rebuilds a
-FRESH tooltip bound to the live (reloaded) owner (the crash #4 lesson, kept without the manual machinery).
+(`UnregisterToolTip`). Dropping the ref means the next `Update` rebuilds a FRESH tooltip bound to the live
+(reloaded) owner (the crash #4 lesson, kept without the manual machinery).
 
 ### 4d-bis. The ATTACH-TIMING root cause (2026-07-27) — why the card "only showed sometimes"
 
@@ -748,7 +775,7 @@ Under **XAML Islands**, a `ToolTip`:
 
 ## 9. CRASH HISTORY (read this before changing anything)
 
-All six were the rich tab tooltip. Diagnosed from WER Event 1000 + full crash dumps in
+All eight were the rich session tooltip (#1–#7 the tab's, #8 the same host on a side-panel card). Diagnosed from WER Event 1000 + full crash dumps in
 `%LOCALAPPDATA%\CrashDumps\`, walked with the repo's dump tools (§11) — there is no cdb/WinDbg on the
 build box.
 
@@ -760,7 +787,8 @@ build box.
 | 4 | `6601c7532` | `0xC0000005` **READ freed** (`Rcx=0xDDDD…`) in put_Content, from the sweep · AND `0xC0000409` CFG (`subcode 0xA`) in put_IsOpen, from the open-tick | owner recycled, then the tab **reloaded** | the reused `_agentToolTip` was kept after the peer was torn down → **zombie** reuse (owner-guard didn't help: the owner had recovered) | on close-for-unload, **detach + null** `_agentToolTip` (don't keep the zombie) |
 | 5 | `1d1edbe18` | `0xC0000005` **READ freed** (`Rax=0xDDDD…`) in put_IsOpen, from the open-tick | **rapid tab↔tab tooltip swapping** (no unload) | reusing ONE object across an open/close cycle: `IsOpen(false)` starts async teardown, a rapid re-hover's `IsOpen(true)` races it | **create-fresh-on-open + drop-on-close** — never reuse across a close (all close paths → `_ForceCloseAgentToolTip`; the open-tick recreates) |
 | 6 | `9c026822d` | `0xC000027B` stowed fail-fast in a **render/composition pass** (GPU driver on the stack), deferred/off-stack, **zero of our frames** | jumping the cursor between the focused tab and a just-activated (dormant) tab | **cross-tab** race: opening B's fresh tooltip while A's popup is still in async teardown → two agent popups collide in one render pass — *attribution now SUPERSEDED: see #7* | **cross-tab reopen cooldown** (`g_lastAgentToolTipCloseTick`, 150ms) — defer B's open until A's teardown drains — *insufficient (a 20:00 build with it crashed at 20:02)* |
-| 7 | this change | `0xC000027B`, **PROVEN via a full-memory dump's decoded `STOWED_EXCEPTION` backtrace** (the first crash with the actual stow stack) | hovering a tab ~14s after stepping through restored tabs — on the **framework-managed rewrite binary** | `DirectUI::ToolTipService::OpenAutomaticToolTip` → `ToolTip::OpenPopup` → the card's content tree **Enter** walk → **the Summary body's `ScrollViewer`** → `ScrollViewer::OnManipulatabilityAffectingPropertyChanged` → `CDirectManipulationService::ActivateDirectManipulationManager` = **E_INVALIDARG** → stowed → fail-fast. NOT an open/close race at all — the CARD CONTENT was the poison | **remove the `ScrollViewer` from `TtBuildTooltipCard`** (a hit-test-invisible tooltip could never scroll — it was dead weight): line-truncate the body (`kTtBodyMaxLines` 32 + a dim "+K more" marker) inside a plain `MaxHeight(360)` `Grid` (UWP layout-clips overflow; a Grid has no manipulation machinery) |
+| 7 | 2026-07-02 | `0xC000027B`, **PROVEN via a full-memory dump's decoded `STOWED_EXCEPTION` backtrace** (the first crash with the actual stow stack) | hovering a tab ~14s after stepping through restored tabs — on the **framework-managed rewrite binary** | `DirectUI::ToolTipService::OpenAutomaticToolTip` → `ToolTip::OpenPopup` → the card's content tree **Enter** walk → **the Summary body's `ScrollViewer`** → `ScrollViewer::OnManipulatabilityAffectingPropertyChanged` → `CDirectManipulationService::ActivateDirectManipulationManager` = **E_INVALIDARG** → stowed → fail-fast. NOT an open/close race at all — the CARD CONTENT was the poison | **remove the `ScrollViewer` from `TtBuildTooltipCard`** (a hit-test-invisible tooltip could never scroll — it was dead weight): line-truncate the body (`kTtBodyMaxLines` 32 + a dim "+K more" marker) inside a plain `MaxHeight(360)` `Grid` (UWP layout-clips overflow; a Grid has no manipulation machinery) |
+| 8 | 2026-12-05 (this doc's deferred-detach change) | `0xC000027B`, PROVEN twice: production's full dump (WER LocalDumps, decoded with the debug-dumps skill's `dumpstowed`) AND a reproduction in `tools/xaml-tooltip-detach-probe`, both `DirectUI::ToolTipService::OnOwnerPointerEntered` → `E_UNEXPECTED` at `tooltipservice_partial.cpp:1477` | closing a session from its **side-panel card** (Sum off), then the pointer entering that card, still listed, 44 ms later | the card's hover build (`_OnSidePanelCardToolTipHover` → `_UpdateSidePanelCardToolTip`, session not live → `host->Clear()` → `Detach`) took the card's tooltip off **inside the card's own `PointerEntered`**; XAML still ran ToolTipService's handler from the list it captured when the raise began (ours was added first), and it found no tooltip. `GotFocus` fails the same way (`OnOwnerGotFocus`, line 1773; probe) | **every `Detach` is deferred one dispatcher tick** (`AgentSessionToolTipHost::Detach` → `_DetachIfStillAttached`, only while the owner still carries THAT ToolTip) — §4d, invariant 5c |
 
 **Patterns to internalize (REVISED after #7's full-dump proof):**
 - The saga had **TWO distinct crash classes**, not one:
@@ -779,6 +807,11 @@ build box.
   tooltip content INERT: text, shapes, panels — no ScrollViewer, no manipulation-capable element.
 - **`try/catch` is not a fix here.** Fail-fasts and AVs aren't caught by `catch(...)` under `/EHsc`, and
   several fire in a deferred pass off our stack. The real fixes are all *structural*.
+- **(#8) Our handler can make the framework's NEXT handler fail.** XAML calls a raise's handlers from the list it
+  captured when the raise began, so a change an earlier handler makes to the element (its tooltip taken off) is met
+  by a framework handler that was already on the list. The stowed stack then names only the framework's handler; the
+  culprit is whatever of ours ran before it in the same raise — identify the element from the dump (§11) and list
+  what is registered on it.
 - **Chronic tolerated stows are noise, not the killer.** Both Debug and Release layouts have 34 missing
   PRI `Path` assets (ProfileIcons etc. — `0x80070003` stows on tab-header render); they appear in the
   stowed-history array of any fail-fast dump. Check each stow's **nested-blob FILETIME** to find the one
@@ -829,9 +862,17 @@ escape hatch is the §12 **off-switch**.
    `Loaded → Update` re-host (`_WireOwnerLifetime`), and keep `host.Attached()` in the push conditions —
    a signature-only gate will silently leave recycled tabs (and suspended side-panel cards) tooltip-less.
 5. **Detach + drop on owner recycle.** Keep the owner `Unloaded → Detach` handler
-   (`SetToolTip(owner, nullptr)` + null the ref). Without it, a recycle→reload reuses a zombie ref on the
-   next `.Content()` swap — exactly crash #4. `Detach` drives NO `IsOpen` (the framework closes any open
-   popup itself), so it can't fail-fast.
+   (null the ref at once, `SetToolTip(owner, nullptr)` a tick later — 5c). Without it, a recycle→reload reuses a
+   zombie ref on the next `.Content()` swap — exactly crash #4. `Detach` drives NO `IsOpen` (the framework closes
+   any open popup itself).
+5c. **Never take a tooltip off its owner synchronously — `Detach` defers it one dispatcher tick** (crash #8). A
+   detach can run inside one of the owner's own raises (the hover build runs in the owner's `PointerEntered`), and
+   XAML calls a raise's handlers from the list it captured when the raise began: ToolTipService's own
+   `PointerEntered` / `GotFocus` handler, added after ours, then finds no tooltip and the app fail-fasts
+   (`0xC000027B`). Keep the deferral AND its identity check (`_DetachIfStillAttached` removes only the ToolTip the
+   `Detach` dropped — the tab's default re-attached right after a `Clear` must stay). Anything new that takes a
+   tooltip off an element goes through `Detach`, or defers the same way. Replacing a tooltip in place is safe (the
+   stale handler finds the new one), and so is nulling it from a pointer EXIT or from a CHILD's handler (probe).
 5a. **An owner that can be DROPPED shuts its host down first.** `Unloaded` is deferred and may run after
    the owner's view is gone, and a `ToolTip` attached to a dropped element is the islands leak class — so
    the side panel calls `Shutdown()` (`_SidePanelDropCardToolTip`) before a card leaves its list or the list
@@ -923,6 +964,24 @@ chain the six earlier crashes never revealed. Requirements + gotchas:
 - When `StackWalkEx` dies at `RaiseFailFastException` (partial dumps), the scratchpad `scanstack.cpp`
   (unwind-free symbolized stack scan, dbghelp+symsrv) still recovers the shape — e.g. it showed the old
   crashes' `ProcessUnhandledError` envelopes.
+
+**Crash #8 (2026-12-05) — which ELEMENT failed, read straight out of the dump.** WER's LocalDumps had written a full
+dump (1.8 GB) by itself, so no watcher was needed. The steps, each with the debug-dumps skill's tools (its SKILL.md
+§4b and §5b have the commands):
+- `dumpstowed <dmp> <our PDBs> Q:\symcache` (the skill's DIA decoder: no symsrv.dll; it prints the Microsoft symbol
+  server URL of every PDB a stack lacks, fetched with curl into the cache) gave 5 stows: 4 `E_FAIL` image failures from
+  12:37 (residue) and the fatal `E_UNEXPECTED` stowed at 17:44:51.568 — 44 ms after hooks.log's `[nav] close-done` —
+  in `ToolTipService::OnOwnerPointerEntered`, `tooltipservice_partial.cpp:1477`.
+- Windows.UI.Xaml.pdb from the symbol server carries **types, parameter locations and line numbers**:
+  `dumpbin /disasm` of that function + `diasym` showed the failing branch (`GetActualToolTipObjectStatic` gave
+  null → `IFCEXPECT`), `diatype func` gave `CLR_FireEvent`'s parameter slots, and the fail-fast stack (still holding
+  that frame) gave `pListener` — the element.
+- Its vtable (`diasym` names a vtable RVA: `CGrid::vftable`) and its parent chain (`xamlwalk.py`, the skill's
+  `m_pParent` walker: `CGrid > CStackPanel > ScrollViewer > … > ContentArea > TerminalPage`) placed it in the side
+  panel's card list; its subtree's TextBlocks ("BetterClipboard", "idle", "BetterClipboard / main") named the closed
+  session's own card.
+- The mechanism was then proven in `tools/xaml-tooltip-detach-probe` (a real island, a real mouse, in a claude-desktops
+  Windows desktop): 11 cases, the fatal ones crashing at the same function and line, the deferred detach surviving.
 
 ---
 
