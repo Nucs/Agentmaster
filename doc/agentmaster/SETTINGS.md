@@ -410,7 +410,10 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
   `transcriptOverlayFullScreen` (false: the ⛶ full-screen toggle, TRANSCRIPT_OVERLAY.md §3n — written only by the toggle
   and F11, read at every fresh open), `transcriptOverlayDiffShowTemp` (true: the Diff tab's temp button shows every
   temporary file — a session's scratchpad and %TEMP% files, named `temp/…`; TRANSCRIPT_OVERLAY.md §3l *Temp files* — read
-  at every open), and the box tabs' ticked boxes `transcriptOverlayCustomBoxes`,
+  at every open), `transcriptOverlayDiffSyncOutline` (true: the Diff tab's sync button — the outline lights the turn that
+  dominates the page and glides it to its top third; §3l *Scroll sync*), `transcriptOverlayDiffOutlineWidth` (0 = 240 DIPs:
+  the Diff outline's width as its splitter was last dragged, clamped to 150 DIPs … 60 % of the body where used), and the
+  box tabs' ticked boxes `transcriptOverlayCustomBoxes`,
   `transcriptOverlayUserOnlyBoxes`, `transcriptOverlayAssistantOnlyBoxes` (each an empty list: every box clear), each a list
   of box names (`ops`, `narration`, …) kept verbatim. All written by the overlay itself (freshest-disk RMWs; both cog-Save
   preserve blocks keep them) and read at every open (TRANSCRIPT_OVERLAY.md §3j).

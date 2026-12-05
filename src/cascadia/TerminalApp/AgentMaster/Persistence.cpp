@@ -1029,6 +1029,8 @@ namespace Agentmaster
         o.Set(L"transcriptOverlayWrapLines", json::Value::MkBool(s.transcriptOverlayWrapLines)); // the transcript overlay's ↵ line-wrap toggle (the overlay's own RMW)
         o.Set(L"transcriptOverlayFullScreen", json::Value::MkBool(s.transcriptOverlayFullScreen)); // the transcript overlay's ⛶ full-screen toggle (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3n)
         o.Set(L"transcriptOverlayDiffShowTemp", json::Value::MkBool(s.transcriptOverlayDiffShowTemp)); // the Diff tab's temp button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Temp files")
+        o.Set(L"transcriptOverlayDiffSyncOutline", json::Value::MkBool(s.transcriptOverlayDiffSyncOutline)); // the Diff tab's sync button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Scroll sync")
+        o.Set(L"transcriptOverlayDiffOutlineWidth", json::Value::MkNum(s.transcriptOverlayDiffOutlineWidth)); // the Diff outline's dragged width, 0 = default (the overlay's own RMW)
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, written verbatim (a name
         // this build does not know stays: a newer build's box keeps its tick). The overlay's own RMW, per click.
         const auto boxNames = [](const std::vector<std::wstring>& names) {
@@ -1345,6 +1347,14 @@ namespace Agentmaster
         // The Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files"; absent => ON: every file shows, the tab as it
         // was before the button existed).
         s.transcriptOverlayDiffShowTemp = v.BoolAt(L"transcriptOverlayDiffShowTemp", true);
+        // The Diff tab's sync button (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"; absent => ON, the user's "checked by default")
+        // and its outline's dragged width (absent, negative or not a number => 0 = the default width; the overlay clamps
+        // every value it uses, so a huge hand edit only makes the outline as wide as allowed).
+        s.transcriptOverlayDiffSyncOutline = v.BoolAt(L"transcriptOverlayDiffSyncOutline", true);
+        {
+            const double width = v.NumAt(L"transcriptOverlayDiffOutlineWidth", 0.0);
+            s.transcriptOverlayDiffOutlineWidth = width > 0.0 ? width : 0.0;
+        }
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, kept verbatim - the
         // overlay maps the names it knows and ignores the rest, so a newer build's box (or a hand edit) never breaks an open.
         // Absent (every settings.json from before the tabs) => empty => every box clear, the tab's side of Minimal. An entry

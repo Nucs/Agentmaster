@@ -3357,6 +3357,18 @@ namespace Agentmaster
         // written by the overlay itself (never the cog form - so both cog-Save preserve blocks restore it), and every open
         // re-reads it. Default true.
         bool transcriptOverlayDiffShowTemp{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"): whether the Diff tab's outline FOLLOWS the page - its sync
+        // button, right of temp. ON (the default; the user's "checked by default"): the outline lights the turn that fills
+        // most of the screen and glides its entry to the outline's top third. OFF: the entry is still lit, but the outline
+        // stays where the reader leaves it. GLOBAL + persisted like transcriptOverlayDiffShowTemp (the overlay's own RMW at
+        // each click, both cog-Save preserve blocks restore it, every open re-reads it). Default true.
+        bool transcriptOverlayDiffSyncOutline{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"): the Diff tab's outline column width in DIPs, as last dragged
+        // by its splitter (the user's "The vertical line splitting between left and right size should be resizable with drag
+        // and drop"); 0 = never dragged = the default 240. Clamped where it is used (TranscriptDiff.h ClampDiffOutlineWidth:
+        // 150 DIPs at least, 60% of the overlay's body at most), so a hand edit cannot break the view. GLOBAL + persisted like
+        // the toggles above: written by the splitter's release and double-click (the overlay's own RMW), read at every open.
+        double transcriptOverlayDiffOutlineWidth{ 0.0 };
         // Agentmaster (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e): the KIND the launcher card OPENS on — the
         // last kind the user picked on its kind chip, in any window: "claude", "codex", or "profile:{guid}" (a Windows Terminal
         // profile; LauncherRules.h FormatLaunchKindToken / ParseLaunchKindToken — a word, never an enum number, so a reorder

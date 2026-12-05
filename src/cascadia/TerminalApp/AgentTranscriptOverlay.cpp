@@ -54,6 +54,7 @@
 #include "AgentMaster/TranscriptViews.h" // the box tabs: kTranscriptViewBoxes, TranscriptViewOptions / Name / Tip, the box rules
 
 #include <winrt/Windows.UI.Xaml.Automation.h> // AutomationProperties (button names for screen readers)
+#include <winrt/Windows.UI.Core.h> // CoreWindow / CoreCursor - the Diff outline splitter's resize cursor
 
 #include <mmsystem.h> // PlaySoundW — the copy chime every Agentmaster copy plays
 #pragma comment(lib, "winmm.lib")
@@ -235,7 +236,9 @@ namespace
     // numbers cell never cuts its mark) and the numbers cell's padding; the pitch of every visual line (wrapped code
     // included); the code's text size. (The Expand step, the gap opened whole and the longest line drawn are
     // TranscriptDiff.h's: kDiffExpandStep, ....)
-    constexpr double kDiffOutlineWidth = 240.0;
+    // (The outline's DEFAULT width: the reader drags it wider or narrower - the scroll sync's splitter - within
+    // TranscriptDiff.h's limits, ClampDiffOutlineWidth; one constant for both.)
+    constexpr double kDiffOutlineWidth = ::Agentmaster::kDiffOutlineDefaultWidth;
     constexpr size_t kDiffOutlineMaxEntries = 3000;
     constexpr size_t kDiffCardOpenRows = 300;
     constexpr uint64_t kDiffFileMaxBytes = 32ull * 1024 * 1024;
@@ -282,6 +285,41 @@ namespace
     constexpr const wchar_t* kDiffTempHiddenTip = L"Temp files are hidden: files in a session's scratchpad or in %TEMP%, named temp/\x2026";
     constexpr const wchar_t* kDiffTempClickHideTip = L"Click to hide them - their cards, notes and outline entries. Remembered for every window.";
     constexpr const wchar_t* kDiffTempClickShowTip = L"Click to show them again. Remembered for every window.";
+    // The scroll sync (TRANSCRIPT_OVERLAY.md 3l "Scroll sync"): which turn dominates the screen, where the outline glides to,
+    // how wide the outline may be dragged.
+    using ::Agentmaster::ClampDiffOutlineWidth;
+    using ::Agentmaster::DiffDominantTurn;
+    using ::Agentmaster::DiffOutlineTopThirdOffset;
+    using ::Agentmaster::DiffSpanShare;
+    using ::Agentmaster::DiffTurnOnScreen;
+    // The sync button's glyph (Segoe Fluent "Sync": two arrows chasing each other) and its tips; the splitter's tip.
+    constexpr const wchar_t* kDiffSyncGlyph = L"\xE895";
+    constexpr const wchar_t* kDiffSyncOnTip = L"The outline follows the page: the turn that fills most of the screen is lit, and its entry glides to the top third of this list.\n"
+                                              L"Click to keep the list where you leave it (the turn stays lit). Remembered for every window.";
+    constexpr const wchar_t* kDiffSyncOffTip = L"The outline stays where you leave it; the turn that fills most of the screen is still lit.\n"
+                                               L"Click to make the list follow the page again. Remembered for every window.";
+    constexpr const wchar_t* kDiffSplitterTip = L"Drag to make the outline wider or narrower. Double-click: back to its default width. Remembered for every window.";
+
+    // Show the left-right resize cursor (`resize`) or the arrow, through the thread's CoreWindow - the way the Agent
+    // Manager page's splitters do it (a UWP XAML element has no cursor property of its own). Never throws: a cursor that
+    // cannot be set is only a missing hint.
+    void SetDiffSplitterCursor(bool resize) noexcept
+    {
+        try
+        {
+            if (const auto window = winrt::Windows::UI::Core::CoreWindow::GetForCurrentThread())
+            {
+                window.PointerCursor(winrt::Windows::UI::Core::CoreCursor{ resize ? winrt::Windows::UI::Core::CoreCursorType::SizeWestEast :
+                                                                                    winrt::Windows::UI::Core::CoreCursorType::Arrow,
+                                                                           0 });
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the cursor stays as it was; the drag still works.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff splitter cursor");
+        }
+    }
     // The block helpers the overlay shares with its item model (AgentMaster/TranscriptItems.h: a label's speaker glyph, a
     // turn heading's number, the Diff tab's Bash rows, the heading sizes, a list marker's column).
     using ::Agentmaster::IsTranscriptDiffBashRow;
@@ -1520,6 +1558,22 @@ namespace winrt::TerminalApp::implementation
             {
                 _SetDiffShowTemp(showTemp, false, L"remembered"); // noexcept
             }
+            // Its SYNC button and its outline's dragged width (§3l "Scroll sync"): the same - the choices last made in any
+            // window, read fresh on every open; a Diff view already built takes them in place.
+            if (const bool sync = _RememberedDiffSyncOutline(); sync != _diffSyncOutline)
+            {
+                _SetDiffSyncOutline(sync, false, L"remembered"); // noexcept
+            }
+            _diffOutlineWidth = _RememberedDiffOutlineWidth(); // noexcept
+            try
+            {
+                _ApplyDiffOutlineWidth(_levels[static_cast<size_t>(::Agentmaster::TranscriptView::Diff)]);
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: a built Diff view keeps the width it had; the open goes on.
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff outline width (open)");
+            }
             _host.Visibility(Visibility::Visible);
             // kRememberedLevel (any negative value): the tab last picked in ANY window — a level or a box tab — read
             // fresh from settings.json now; a pick made in another window since this one last opened counts.
@@ -2370,6 +2424,8 @@ namespace winrt::TerminalApp::implementation
             column.Width(width);
             frame.ColumnDefinitions().Append(column);
         }
+        // The outline's column is the one the splitter drags (its width: the remembered one, applied once the frame is built).
+        view.outlineColumn = frame.ColumnDefinitions().GetAt(0);
         // The outline column: a FIXED header - the list's words and, at its right end, the TEMP button (the sixteenth ask:
         // "Add a toggle for showing/hiding temp files, through temp button") - over the list's own scroll view, so the button
         // never scrolls away with the entries.
@@ -2386,12 +2442,16 @@ namespace winrt::TerminalApp::implementation
         // Where the words sat when they were the list's first line (its 8 DIP padding + their 6 DIP margin; 10 from the top).
         header.Margin(Thickness{ 14, 10, 8, 6 });
         {
+            // [the words | temp | sync]: the two buttons keep their size, the words wrap into what is left.
             ColumnDefinition wordsColumn;
             wordsColumn.Width(GridLength{ 1, GridUnitType::Star });
             ColumnDefinition buttonColumn;
             buttonColumn.Width(GridLength{ 0, GridUnitType::Auto });
+            ColumnDefinition syncColumn;
+            syncColumn.Width(GridLength{ 0, GridUnitType::Auto });
             header.ColumnDefinitions().Append(wordsColumn);
             header.ColumnDefinitions().Append(buttonColumn);
+            header.ColumnDefinitions().Append(syncColumn);
         }
         view.outlineTitle = TextBlock{};
         view.outlineTitle.Text(L"CHANGED FILES BY TURN");
@@ -2439,6 +2499,41 @@ namespace winrt::TerminalApp::implementation
         });
         Grid::SetColumn(view.diffTempButton, 1);
         header.Children().Append(view.diffTempButton);
+        // The SYNC button (the sixteenth ask's second change: "have a button on top right that is checked by default"; the
+        // user's pick "Outline header, right"): the Segoe Fluent Sync glyph on the same kind of childless rounded face as
+        // temp, tinted while the outline follows the page. Always shown on the Diff tab (every view has an outline to move).
+        view.diffSyncGlyph = FontIcon{};
+        view.diffSyncGlyph.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily{ L"Segoe Fluent Icons, Segoe MDL2 Assets" });
+        view.diffSyncGlyph.Glyph(kDiffSyncGlyph);
+        view.diffSyncGlyph.FontSize(12);
+        view.diffSyncGlyph.Margin(Thickness{ 6, 3, 6, 3 });
+        view.diffSyncGlyph.VerticalAlignment(VerticalAlignment::Center);
+        view.diffSyncGlyph.IsHitTestVisible(false);
+        view.diffSyncFace = Border{};
+        view.diffSyncFace.BorderThickness(Thickness{ 1, 1, 1, 1 }); // always 1 px: a flip only recolors it
+        view.diffSyncFace.CornerRadius(CornerRadius{ 4, 4, 4, 4 });
+        view.diffSyncFace.IsHitTestVisible(false);
+        Grid syncFaceCell;
+        syncFaceCell.Children().Append(view.diffSyncFace);
+        syncFaceCell.Children().Append(view.diffSyncGlyph);
+        view.diffSyncButton = Button{};
+        view.diffSyncButton.Background(_transparentBrush); // transparent (not null): hit-testable, the template still shows hover
+        view.diffSyncButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
+        view.diffSyncButton.Padding(Thickness{ 0, 0, 0, 0 });
+        view.diffSyncButton.MinWidth(0);
+        view.diffSyncButton.MinHeight(0);
+        view.diffSyncButton.Margin(Thickness{ 4, 0, 0, 0 });
+        view.diffSyncButton.VerticalAlignment(VerticalAlignment::Center);
+        view.diffSyncButton.Content(syncFaceCell);
+        view.diffSyncButton.Click([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weak.get())
+            {
+                // noexcept: every step is contained and logged inside; a Click handler must never let a throw escape.
+                self->_SetDiffSyncOutline(!self->_diffSyncOutline, true, L"button");
+            }
+        });
+        Grid::SetColumn(view.diffSyncButton, 2);
+        header.Children().Append(view.diffSyncButton);
         Grid::SetRow(header, 0);
         side.Children().Append(header);
         view.outline = StackPanel{};
@@ -2461,10 +2556,60 @@ namespace winrt::TerminalApp::implementation
         rule.Background(_diff.outlineRule);
         Grid::SetColumn(rule, 1);
         frame.Children().Append(rule);
+        view.outlineRule = rule; // lit while the splitter over it is hovered or dragged
         Grid::SetColumn(view.scroll, 2);
         frame.Children().Append(view.scroll);
+        // The SPLITTER (the user's "The vertical line splitting between left and right size should be resizable with drag and
+        // drop"): a near-invisible, hit-testable strip over the 1 px hairline, 9 DIPs wide - its negative margins widen its
+        // slot past the hairline's column, mostly over the page's left padding (24 DIPs of nothing), so it never covers the
+        // outline's scroll bar. Childless (no composition node), and LAST, so it is above both neighbors for hit testing.
+        view.outlineSplitter = Border{};
+        view.outlineSplitter.Background(SolidColorBrush{ ColorHelper::FromArgb(0x01, 0x80, 0x80, 0x80) }); // ~invisible, yet hit-testable
+        view.outlineSplitter.Margin(Thickness{ -1, 0, -7, 0 }); // [-1, 8) around the hairline at [0, 1): one DIP over the outline
+        view.outlineSplitter.Width(9);
+        view.outlineSplitter.HorizontalAlignment(HorizontalAlignment::Left);
+        view.outlineSplitter.VerticalAlignment(VerticalAlignment::Stretch);
+        AgentSetTip(view.outlineSplitter, winrt::hstring{ kDiffSplitterTip });
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(view.outlineSplitter, winrt::hstring{ L"Resize the outline" });
+        Grid::SetColumn(view.outlineSplitter, 1);
+        frame.Children().Append(view.outlineSplitter);
+        _WireDiffOutlineSplitter(view);
+        // A narrower window may leave a dragged outline wider than the body allows (kDiffOutlineMaxShare): the width is
+        // clamped again after each size change of the frame - one tick LATER (a layout-driven handler must not change the
+        // layout it is reporting: CLAUDE.md "mutating synchronously inside a layout-driven handler").
+        frame.SizeChanged([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const SizeChangedEventArgs&) {
+            try
+            {
+                const auto self = weak.get();
+                if (!self || !self->_dispatcher)
+                {
+                    return;
+                }
+                self->_dispatcher.TryEnqueue(DispatcherQueuePriority::Low, [weak = self->get_weak()]() {
+                    try
+                    {
+                        if (const auto later = weak.get())
+                        {
+                            later->_ApplyDiffOutlineWidth(later->_levels[static_cast<size_t>(::Agentmaster::TranscriptView::Diff)]);
+                        }
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: the outline keeps its width until the next resize or drag.
+                        ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff outline width (resize)");
+                    }
+                });
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the outline keeps its width until the next resize or drag.
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff frame resized");
+            }
+        });
         view.frame = frame;
         _bodyHost.Children().Append(frame);
+        _ApplyDiffOutlineWidth(view); // the width last dragged in any window (the frame's own width is not known yet: capped)
+        _UpdateDiffSyncButton(view);
     }
 
     void AgentTranscriptOverlay::_SetLevelMessage(int level, const std::wstring& text)
@@ -2696,7 +2841,7 @@ namespace winrt::TerminalApp::implementation
             {
                 _PrepareDiffCards(out.blocks, out.model, out.diffCards);
                 // The temporary files' items and the headings' shares of them (the temp button), read here too.
-                _ScanDiffTempItems(out.blocks, out.model, out.diffCards, out);
+                _ScanDiffItems(out.blocks, out.model, out.diffCards, out);
             }
             if (out.blocks.empty())
             {
@@ -2874,6 +3019,10 @@ namespace winrt::TerminalApp::implementation
             view.diffCards = std::move(render.diffCards);
             view.diffTempItems = std::move(render.diffTempItems);
             view.diffTempHeadings = std::move(render.diffTempHeadings);
+            // The scroll sync's turns (before the outline is built: its entries find their headings' items in them), and no
+            // turn dominating yet (the first highlight pass judges from nothing).
+            view.diffTurnItems = std::move(render.diffTurnItems);
+            view.diffDominant = static_cast<size_t>(-1);
             // Every fold starts as "Expand all" says (a Refresh and a box click keep the switch, so a view rendered again
             // opens its folds as the reader left them all).
             view.foldOpen.assign(view.model.folds.size(), static_cast<uint8_t>(view.expandAll ? 1 : 0));
@@ -3791,6 +3940,419 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // ---- the Diff tab's scroll sync and its splitter (TRANSCRIPT_OVERLAY.md §3l "Scroll sync") ----
+
+    size_t AgentTranscriptOverlay::_DominantDiffTurn(LevelView& view) noexcept
+    {
+        constexpr size_t none = static_cast<size_t>(-1);
+        try
+        {
+            const auto& turns = view.diffTurnItems;
+            if (turns.empty() || !view.virt || !view.scroll)
+            {
+                view.diffDominant = none;
+                return none;
+            }
+            // The list's own coordinates (the ones ItemAtTop and its jumps speak): the turns' tops from its tree - measured
+            // where built, estimated elsewhere - against the scroll view's offset and viewport.
+            const double viewTop = view.scroll.VerticalOffset();
+            const double viewHeight = view.scroll.ViewportHeight();
+            const double end = view.virt->TotalHeight();
+            const auto topOf = [&](size_t k) { return view.virt->ItemOffset(turns[k]); };
+            const auto bottomOf = [&](size_t k) { return k + 1 < turns.size() ? topOf(k + 1) : end; };
+            // The first turn that ends below the viewport's top (the tops rise with the items): a binary search, so a
+            // thousand-turn session costs a few tree reads per frame of a scroll, never a walk of every turn.
+            size_t lo = 0;
+            size_t hi = turns.size();
+            while (lo < hi)
+            {
+                const size_t mid = lo + (hi - lo) / 2;
+                if (bottomOf(mid) <= viewTop)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+            std::vector<DiffTurnOnScreen> onScreen;
+            onScreen.reserve(4);
+            // What comes BEFORE the first turn (the Session chain list, a fork's note) competes too, as the pseudo-turn
+            // turns.size(): while it fills most of the screen no turn is lit, as before the first heading reached the top.
+            if (const double firstTop = topOf(0); firstTop > viewTop)
+            {
+                onScreen.push_back(DiffTurnOnScreen{ turns.size(), DiffSpanShare(0.0, firstTop, viewTop, viewHeight) });
+            }
+            for (size_t k = lo; k < turns.size(); ++k)
+            {
+                const double top = topOf(k);
+                if (top >= viewTop + viewHeight)
+                {
+                    break; // below the screen: so is every later turn
+                }
+                onScreen.push_back(DiffTurnOnScreen{ k, DiffSpanShare(top, bottomOf(k), viewTop, viewHeight) });
+            }
+            view.diffDominant = DiffDominantTurn(onScreen, view.diffDominant);
+            return view.diffDominant;
+        }
+        catch (...)
+        {
+            // Rule #18 (throttled). Recovery: the turn lit before keeps the light until the next scroll.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff dominant turn");
+            return view.diffDominant;
+        }
+    }
+
+    void AgentTranscriptOverlay::_GlideDiffOutlineTo(LevelView& view, const Button& entry) noexcept
+    {
+        try
+        {
+            if (!_diffSyncOutline || !view.outlineScroll || !view.outline || !entry || entry.ActualHeight() <= 0.0)
+            {
+                return; // following is off, or the entry has no place yet (not laid out, or hidden)
+            }
+            const double y = entry.TransformToVisual(view.outline).TransformPoint(winrt::Windows::Foundation::Point{ 0.0f, 0.0f }).Y;
+            const double target = DiffOutlineTopThirdOffset(y, view.outlineScroll.ViewportHeight(), view.outlineScroll.ScrollableHeight());
+            if (std::fabs(target - view.outlineScroll.VerticalOffset()) < 1.0)
+            {
+                return; // already there: no animation started for nothing
+            }
+            // WITH the scroll view's own animation (disableAnimation false): the outline glides - the "gently" of the ask -
+            // where the page itself never animates (its jumps must land at once to be corrected).
+            view.outlineScroll.ChangeView(nullptr, target, nullptr, false);
+        }
+        catch (...)
+        {
+            // Rule #18 (throttled). Recovery: the outline stays where it is; the next change of the lit turn glides again.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff outline glide");
+        }
+    }
+
+    void AgentTranscriptOverlay::_SetDiffSyncOutline(bool on, bool remember, std::wstring_view why) noexcept
+    {
+        const bool changed = on != _diffSyncOutline;
+        _diffSyncOutline = on; // FIRST: the next highlight pass follows it, whatever fails below
+        if (remember)
+        {
+            _RememberDiffSyncOutline(on); // noexcept: a failed write is logged and costs only the remembered state
+        }
+        try
+        {
+            auto& view = _levels[static_cast<size_t>(::Agentmaster::TranscriptView::Diff)];
+            _UpdateDiffSyncButton(view);
+            // Turned on: catch up at once - the lit entry glides to the top third now, not at the next change of turn.
+            if (on && changed && view.outlineLit >= 0 && view.outlineLit < static_cast<int>(view.outlineTurns.size()))
+            {
+                _GlideDiffOutlineTo(view, view.outlineTurns[static_cast<size_t>(view.outlineLit)].second); // noexcept
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the button keeps its old look until the next flip or open; the flag already moved.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff sync");
+        }
+        if (changed)
+        {
+            try
+            {
+                ::Agentmaster::LogNav(L"transcript-diff-sync " + ::Agentmaster::ShortId(_source.sessionId) + (on ? L" on (" : L" off (") +
+                                      std::wstring{ why } + (remember ? L", remembered)" : L")"));
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: none needed - only the trail line is missing.
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff sync log");
+            }
+        }
+    }
+
+    void AgentTranscriptOverlay::_UpdateDiffSyncButton(LevelView& view)
+    {
+        if (!view.diffSyncButton || !view.diffSyncFace || !view.diffSyncGlyph)
+        {
+            return;
+        }
+        // ON: the ↵ toggle's tinted face (and the temp button's). OFF: a hairline frame and a dim glyph.
+        view.diffSyncFace.Background(_diffSyncOutline ? _toggleOnBrush : _transparentBrush);
+        view.diffSyncFace.BorderBrush(_diffSyncOutline ? _toggleOnBorderBrush : _diff.border);
+        view.diffSyncGlyph.Foreground(_diffSyncOutline ? _bodyBrush : _dimBrush);
+        AgentSetTip(view.diffSyncButton, winrt::hstring{ _diffSyncOutline ? kDiffSyncOnTip : kDiffSyncOffTip });
+        // The screen reader's name states the state (a click flips it), like the ↵ and temp toggles'.
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(view.diffSyncButton,
+                                                                            winrt::hstring{ _diffSyncOutline ? L"Outline follows the page: on" :
+                                                                                                               L"Outline follows the page: off" });
+    }
+
+    bool AgentTranscriptOverlay::_RememberedDiffSyncOutline() noexcept
+    {
+        try
+        {
+            return ::Agentmaster::LoadAppSettings().transcriptOverlayDiffSyncOutline;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: following (the default) - "checked by default".
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remembered diff sync");
+        }
+        return true;
+    }
+
+    void AgentTranscriptOverlay::_RememberDiffSyncOutline(bool on) noexcept
+    {
+        try
+        {
+            // FRESHEST disk, one field (the _RememberWrapLines recipe).
+            auto settings = ::Agentmaster::LoadAppSettings();
+            if (settings.transcriptOverlayDiffSyncOutline != on)
+            {
+                settings.transcriptOverlayDiffSyncOutline = on;
+                ::Agentmaster::SaveAppSettings(settings);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: nothing - the outline already switched; only the remembered state is lost.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remember diff sync");
+        }
+    }
+
+    void AgentTranscriptOverlay::_ApplyDiffOutlineWidth(LevelView& view)
+    {
+        if (!view.outlineColumn)
+        {
+            return;
+        }
+        // The body's width when it is known (the frame laid out), else 0: ClampDiffOutlineWidth then caps at its absolute
+        // limit, and the frame's first SizeChanged clamps it to the body.
+        const double body = view.frame ? view.frame.ActualWidth() : 0.0;
+        const double width = ClampDiffOutlineWidth(_diffOutlineWidth, body);
+        const auto current = view.outlineColumn.Width();
+        if (current.GridUnitType == GridUnitType::Pixel && std::fabs(current.Value - width) < 0.5)
+        {
+            return; // unchanged: no re-layout (a resize asks this at every step)
+        }
+        view.outlineColumn.Width(GridLength{ width, GridUnitType::Pixel });
+    }
+
+    double AgentTranscriptOverlay::_RememberedDiffOutlineWidth() noexcept
+    {
+        try
+        {
+            return ClampDiffOutlineWidth(::Agentmaster::LoadAppSettings().transcriptOverlayDiffOutlineWidth, 0.0);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the default width.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remembered diff outline width");
+        }
+        return kDiffOutlineWidth;
+    }
+
+    void AgentTranscriptOverlay::_RememberDiffOutlineWidth(double width) noexcept
+    {
+        try
+        {
+            // FRESHEST disk, one field (the _RememberWrapLines recipe); the default is stored as itself (a double-click
+            // back to it is a choice too), rounded to a whole DIP so a sub-pixel jiggle writes nothing.
+            const double rounded = std::round(width);
+            auto settings = ::Agentmaster::LoadAppSettings();
+            if (std::fabs(settings.transcriptOverlayDiffOutlineWidth - rounded) >= 0.5)
+            {
+                settings.transcriptOverlayDiffOutlineWidth = rounded;
+                ::Agentmaster::SaveAppSettings(settings);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: nothing - the outline already has its width; only the remembered width is lost.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remember diff outline width");
+        }
+    }
+
+    void AgentTranscriptOverlay::_WireDiffOutlineSplitter(LevelView& view)
+    {
+        if (!view.outlineSplitter)
+        {
+            return;
+        }
+        // Every handler reaches the overlay weakly and the Diff view by its slot (_levels[Diff]: a view reset by ↻ is a new
+        // LevelView in the same slot, with a new splitter - an old one out of the tree raises nothing), and none captures its
+        // own element (CLAUDE.md "A handler that captures its own element"): the splitter comes as `sender`.
+        const auto diffView = [](AgentTranscriptOverlay& self) -> LevelView& { return self._levels[static_cast<size_t>(::Agentmaster::TranscriptView::Diff)]; };
+        // Hover: the resize cursor and the hairline lit, so the line reads as something to grab.
+        view.outlineSplitter.PointerEntered([weak = get_weak(), diffView](const winrt::Windows::Foundation::IInspectable&, const PointerRoutedEventArgs&) {
+            try
+            {
+                if (const auto self = weak.get())
+                {
+                    SetDiffSplitterCursor(true);
+                    if (auto& v = diffView(*self); v.outlineRule)
+                    {
+                        v.outlineRule.Background(self->_toggleOnBorderBrush);
+                    }
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff splitter enter"); // only the hover look is missing
+            }
+        });
+        view.outlineSplitter.PointerExited([weak = get_weak(), diffView](const winrt::Windows::Foundation::IInspectable&, const PointerRoutedEventArgs&) {
+            try
+            {
+                if (const auto self = weak.get())
+                {
+                    auto& v = diffView(*self);
+                    if (v.outlineDragging)
+                    {
+                        return; // mid-drag the pointer runs ahead of the thin strip: keep the cursor and the light
+                    }
+                    SetDiffSplitterCursor(false);
+                    if (v.outlineRule)
+                    {
+                        v.outlineRule.Background(self->_diff.outlineRule);
+                    }
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff splitter exit"); // the hover look may linger until the next exit
+            }
+        });
+        // Press: pin the start - the pointer's x in the frame and the column's width - and capture the pointer, so the drag
+        // follows it beyond the strip (over the page, over the outline) until the release. Left button (or a touch / pen).
+        view.outlineSplitter.PointerPressed([weak = get_weak(), diffView](const winrt::Windows::Foundation::IInspectable& sender, const PointerRoutedEventArgs& e) {
+            try
+            {
+                const auto self = weak.get();
+                const auto strip = sender.try_as<UIElement>();
+                if (!self || !strip)
+                {
+                    return;
+                }
+                auto& v = diffView(*self);
+                if (!v.frame || !v.outlineColumn)
+                {
+                    return;
+                }
+                const auto point = e.GetCurrentPoint(v.frame);
+                if (!point.Properties().IsLeftButtonPressed())
+                {
+                    return; // a right or middle press is no drag (a finger's or a pen's contact reads as the left button)
+                }
+                v.outlineDragging = true;
+                v.outlineDragStartX = point.Position().X;
+                v.outlineDragStartWidth = v.outlineColumn.ActualWidth();
+                strip.CapturePointer(e.Pointer());
+                SetDiffSplitterCursor(true);
+                e.Handled(true);
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff splitter press"); // no drag starts
+            }
+        });
+        // Move: the width from the pinned start (1:1 with the pointer, never from the column's own re-layout), clamped.
+        view.outlineSplitter.PointerMoved([weak = get_weak(), diffView](const winrt::Windows::Foundation::IInspectable&, const PointerRoutedEventArgs& e) {
+            try
+            {
+                const auto self = weak.get();
+                if (!self)
+                {
+                    return;
+                }
+                auto& v = diffView(*self);
+                if (!v.outlineDragging)
+                {
+                    SetDiffSplitterCursor(true); // hovering: re-assert the resize cursor (an element below may have set another)
+                    return;
+                }
+                if (!v.frame || !v.outlineColumn)
+                {
+                    return;
+                }
+                const double x = e.GetCurrentPoint(v.frame).Position().X;
+                const double width = ClampDiffOutlineWidth(v.outlineDragStartWidth + (x - v.outlineDragStartX), v.frame.ActualWidth());
+                if (std::fabs(width - self->_diffOutlineWidth) >= 0.5)
+                {
+                    self->_diffOutlineWidth = width;
+                    v.outlineColumn.Width(GridLength{ width, GridUnitType::Pixel });
+                }
+                e.Handled(true);
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff splitter move"); // the width stays where it got to
+            }
+        });
+        // The end - a release, or a lost capture (Alt+Tab, a dialog): the width is remembered for every window, the strip
+        // lets go of the pointer, and the hover look stays only while the pointer is still on the strip.
+        const auto endDrag = [weak = get_weak(), diffView](const winrt::Windows::Foundation::IInspectable& sender, const PointerRoutedEventArgs& e) {
+            try
+            {
+                const auto self = weak.get();
+                if (!self)
+                {
+                    return;
+                }
+                auto& v = diffView(*self);
+                if (!v.outlineDragging)
+                {
+                    return; // the capture-lost echo of our own release, or a stray event
+                }
+                v.outlineDragging = false; // FIRST: the re-entrant CaptureLost of the release below is then a no-op
+                if (const auto strip = sender.try_as<UIElement>())
+                {
+                    strip.ReleasePointerCaptures();
+                }
+                if (std::fabs(self->_diffOutlineWidth - v.outlineDragStartWidth) >= 0.5)
+                {
+                    _RememberDiffOutlineWidth(self->_diffOutlineWidth); // noexcept
+                    ::Agentmaster::LogNav(L"transcript-diff-outline-width " + ::Agentmaster::ShortId(self->_source.sessionId) + L" " +
+                                          std::to_wstring(std::lround(self->_diffOutlineWidth)) + L" (dragged, remembered)");
+                }
+                // Still over the strip: keep the resize cursor and the light; off it: the arrow and the plain hairline.
+                bool over = false;
+                if (const auto strip = sender.try_as<FrameworkElement>())
+                {
+                    const auto p = e.GetCurrentPoint(strip).Position();
+                    over = p.X >= 0 && p.Y >= 0 && p.X < strip.ActualWidth() && p.Y < strip.ActualHeight();
+                }
+                SetDiffSplitterCursor(over);
+                if (v.outlineRule && !over)
+                {
+                    v.outlineRule.Background(self->_diff.outlineRule);
+                }
+                e.Handled(true);
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff splitter release"); // the drag ended; the width may not be remembered
+            }
+        };
+        view.outlineSplitter.PointerReleased(endDrag);
+        view.outlineSplitter.PointerCaptureLost(endDrag);
+        // A double-click puts the default width back (and remembers it: the default is a choice too).
+        view.outlineSplitter.DoubleTapped([weak = get_weak(), diffView](const winrt::Windows::Foundation::IInspectable&, const DoubleTappedRoutedEventArgs& e) {
+            try
+            {
+                if (const auto self = weak.get())
+                {
+                    self->_diffOutlineWidth = kDiffOutlineWidth;
+                    self->_ApplyDiffOutlineWidth(diffView(*self));
+                    _RememberDiffOutlineWidth(kDiffOutlineWidth); // noexcept
+                    ::Agentmaster::LogNav(L"transcript-diff-outline-width " + ::Agentmaster::ShortId(self->_source.sessionId) + L" default (double-click, remembered)");
+                    e.Handled(true);
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff splitter double-click"); // the width stays
+            }
+        });
+    }
+
     TextBlock AgentTranscriptOverlay::_MakeTextBlock(double fontSize) const
     {
         TextBlock text;
@@ -4701,6 +5263,7 @@ namespace winrt::TerminalApp::implementation
                     inTurn = true;
                     wantTitle = false;
                     current.number = number;
+                    current.headingBlock = index; // its entry finds its heading item by it (the scroll sync)
                     if (number > 0)
                     {
                         ++turnCount;
@@ -4807,6 +5370,7 @@ namespace winrt::TerminalApp::implementation
     void AgentTranscriptOverlay::_BuildDiffOutline(LevelView& view, const std::vector<DiffOutlineTurn>& turns)
     {
         view.outlineTurns.clear();
+        view.outlineTurnItems.clear();
         view.outlineFiles.clear();
         view.outlineTempEntries.clear();
         view.outlineTempNote = nullptr;
@@ -4817,6 +5381,15 @@ namespace winrt::TerminalApp::implementation
         }
         view.outline.Children().Clear();
         const bool hideTemp = view.diffHideTemp; // the temp button's state the entries start in (_ApplyDiffTempVisibility flips them)
+        // A turn's heading ITEM from its heading's block (the scroll sync lights an entry by its turn's item): the turns'
+        // items rise with their blocks, so a binary search of view.diffTurnItems by block. npos when it has none.
+        const auto headingItemOf = [&view](size_t headingBlock) {
+            const auto& items = view.diffTurnItems;
+            const auto it = std::lower_bound(items.begin(), items.end(), headingBlock, [&view](size_t item, size_t block) {
+                return item < view.model.items.size() && view.model.items[item].block < block;
+            });
+            return it != items.end() && *it < view.model.items.size() && view.model.items[*it].block == headingBlock ? *it : static_cast<size_t>(-1);
+        };
         // An entry: a plain, square button (a stock rounded template is a composition node per instance - CLAUDE.md "A
         // rounded element WITH children"), its words trimmed to the column.
         const auto makeEntry = [this](const UIElement& content, const Thickness& padding) {
@@ -4901,6 +5474,7 @@ namespace winrt::TerminalApp::implementation
             });
             view.outline.Children().Append(entry);
             view.outlineTurns.emplace_back(turn.number, entry);
+            view.outlineTurnItems.push_back(headingItemOf(turn.headingBlock));
             ++entries;
             // A turn whose files are ALL temporary changed nothing the page shows while they are hidden: its entry goes with
             // them (and is never lit then: _UpdateDiffOutlineHighlight skips a hidden entry).
@@ -5014,15 +5588,18 @@ namespace winrt::TerminalApp::implementation
             {
                 return;
             }
-            const int top = _TopTurnNumber(view);
+            // The turn that DOMINATES the screen (the user's pick "Most of the screen"; the sixteenth ask's "do it gently when
+            // passing a threshold where another turn is not dominant on the screen"), and its entry - matched by the
+            // heading's item, so "Work before the first prompt" entries (number 0, anywhere in a chain) light too.
+            const size_t dominant = _DominantDiffTurn(view); // noexcept
             int lit = -1;
-            if (top > 0)
+            if (dominant < view.diffTurnItems.size())
             {
-                // Linear: the entries are few, and "Work before the first prompt" entries (number 0) can sit anywhere in a
-                // chain, so the numbers are not sorted for a binary search.
-                for (size_t i = 0; i < view.outlineTurns.size(); ++i)
+                const size_t headingItem = view.diffTurnItems[dominant];
+                // Linear: the entries are few (at most kDiffOutlineMaxEntries), and this runs only per frame of a scroll.
+                for (size_t i = 0; i < view.outlineTurnItems.size() && i < view.outlineTurns.size(); ++i)
                 {
-                    if (view.outlineTurns[i].first == top)
+                    if (view.outlineTurnItems[i] == headingItem)
                     {
                         lit = static_cast<int>(i);
                         break;
@@ -5065,22 +5642,10 @@ namespace winrt::TerminalApp::implementation
             }
             const auto& entry = view.outlineTurns[static_cast<size_t>(lit)].second;
             paint(entry, true);
-            // Keep the lit entry in sight: scroll the outline only when it lies outside the outline's viewport.
-            if (view.outlineScroll && view.outline && entry)
-            {
-                const double y = entry.TransformToVisual(view.outline).TransformPoint(winrt::Windows::Foundation::Point{ 0.0f, 0.0f }).Y;
-                const double height = entry.ActualHeight();
-                const double offset = view.outlineScroll.VerticalOffset();
-                const double viewport = view.outlineScroll.ViewportHeight();
-                if (y < offset)
-                {
-                    view.outlineScroll.ChangeView(nullptr, std::max(0.0, y - 8.0), nullptr, true);
-                }
-                else if (y + height > offset + viewport)
-                {
-                    view.outlineScroll.ChangeView(nullptr, y + height - viewport + 8.0, nullptr, true);
-                }
-            }
+            // The outline follows (the user's pick "Glide to the top third"): the lit entry glides to the outline's top
+            // third - a smooth scroll, only on a change of the lit entry (we got here), and only while the sync button is on
+            // (off: the list stays where the reader left it; the entry is still lit).
+            _GlideDiffOutlineTo(view, entry); // noexcept
         }
         catch (...)
         {
@@ -5336,11 +5901,12 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void AgentTranscriptOverlay::_ScanDiffTempItems(const std::vector<::Agentmaster::MdBlock>& blocks,
-                                                    const ::Agentmaster::TranscriptItemModel& model,
-                                                    const std::vector<std::shared_ptr<DiffCard>>& cards,
-                                                    LevelRender& out)
+    void AgentTranscriptOverlay::_ScanDiffItems(const std::vector<::Agentmaster::MdBlock>& blocks,
+                                                const ::Agentmaster::TranscriptItemModel& model,
+                                                const std::vector<std::shared_ptr<DiffCard>>& cards,
+                                                LevelRender& out)
     {
+        out.diffTurnItems.clear();
         out.diffTempItems.clear();
         out.diffTempHeadings.clear();
         DiffTempTally tally; // the turn being walked (its heading's item, its temporary share so far)
@@ -5396,6 +5962,8 @@ namespace winrt::TerminalApp::implementation
                 (item.kind == ::Agentmaster::TranscriptItemKind::Block && item.fold < 0 && IsDiffWorkBeforeHeading(block)))
             {
                 flush();
+                // A turn of the scroll sync: it spans from this heading to the next one's.
+                out.diffTurnItems.push_back(i);
                 tally = DiffTempTally{};
                 tally.item = i;
                 inTurn = true;

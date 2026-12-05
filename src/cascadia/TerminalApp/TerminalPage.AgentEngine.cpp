@@ -2993,6 +2993,9 @@ namespace winrt::TerminalApp::implementation
                     s.transcriptOverlayFullScreen = disk.transcriptOverlayFullScreen;
                     // And its Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files"): the same overlay-owned RMW.
                     s.transcriptOverlayDiffShowTemp = disk.transcriptOverlayDiffShowTemp;
+                    // Its sync button and the outline's dragged width (§3l "Scroll sync"): the same overlay-owned RMWs.
+                    s.transcriptOverlayDiffSyncOutline = disk.transcriptOverlayDiffSyncOutline;
+                    s.transcriptOverlayDiffOutlineWidth = disk.transcriptOverlayDiffOutlineWidth;
                     // The overlay's three box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked boxes, written by the
                     // overlay itself on every click (freshest-disk RMW), never by this form - a Save must not clear them.
                     s.transcriptOverlayCustomBoxes = disk.transcriptOverlayCustomBoxes;

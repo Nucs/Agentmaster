@@ -313,7 +313,7 @@ namespace winrt::TerminalApp::implementation
         };
         // The part of a Diff turn heading's counts ("· 3 files · +60 -2") that TEMPORARY files make (TRANSCRIPT_OVERLAY.md §3l
         // "Temp files"): with the temp button off, the heading is drawn with these taken off (_BuildDiffHeading), so it counts
-        // what the page shows. Made on the render's pool thread (_ScanDiffTempItems), one per heading whose turn changed a
+        // what the page shows. Made on the render's pool thread (_ScanDiffItems), one per heading whose turn changed a
         // temporary file.
         struct DiffTempTally
         {
@@ -327,6 +327,9 @@ namespace winrt::TerminalApp::implementation
             int number = 0; // the turn's number in the whole conversation (0 = the work before the first prompt)
             std::wstring title; // the first line of the user's message that started it, cut to fit
             std::vector<DiffOutlineFile> files;
+            // Its heading's block index: the entry finds its heading ITEM by it (LevelView::outlineTurnItems), which the
+            // scroll sync's dominant-turn rule speaks in. npos when unknown.
+            size_t headingBlock = static_cast<size_t>(-1);
         };
 
         // One GitHub-style DIFF CARD of the Diff tab (_BuildDiffCard): what it shows, what the reader did to it, and - while it
@@ -487,6 +490,31 @@ namespace winrt::TerminalApp::implementation
             // The outline entries the temp button hides: every temporary file's entry and every turn entry whose files are
             // all temporary (its turn changed nothing else the page shows).
             std::vector<winrt::Windows::UI::Xaml::Controls::Button> outlineTempEntries;
+            // --- the Diff tab's SCROLL SYNC (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"; the sixteenth ask's second change) ---
+            // Every turn heading's item, rising (a DiffHeading, or the "Work before the first prompt" heading's Block): turn k
+            // spans from its heading to the next one's (the last to the page's end). Found off the UI thread (_ScanDiffItems).
+            std::vector<size_t> diffTurnItems;
+            // Per outline turn entry (outlineTurns' order), its heading's item - npos when the render gave none.
+            std::vector<size_t> outlineTurnItems;
+            // The turn that dominates the page now (an index into diffTurnItems; npos = none on screen): the dominant-turn
+            // rule's memory, so the lit turn keeps the light until another clearly dominates (DiffDominantTurn).
+            size_t diffDominant = static_cast<size_t>(-1);
+            // The SYNC button at the outline header's right end (after temp): a glyph toggle on a childless rounded face,
+            // tinted while the outline follows the page (_UpdateDiffSyncButton).
+            winrt::Windows::UI::Xaml::Controls::Button diffSyncButton{ nullptr };
+            winrt::Windows::UI::Xaml::Controls::Border diffSyncFace{ nullptr };
+            winrt::Windows::UI::Xaml::Controls::FontIcon diffSyncGlyph{ nullptr };
+            // The outline column (its width is dragged and remembered: _ApplyDiffOutlineWidth), the hairline right of it
+            // (lit while the splitter is hovered or dragged), and the splitter: a near-invisible hit strip over the
+            // hairline, wider than it, the resize cursor and the drag on it.
+            winrt::Windows::UI::Xaml::Controls::ColumnDefinition outlineColumn{ nullptr };
+            winrt::Windows::UI::Xaml::Controls::Border outlineRule{ nullptr };
+            winrt::Windows::UI::Xaml::Controls::Border outlineSplitter{ nullptr };
+            // A drag of the splitter in progress: where it started (the pointer's x in the frame) and the width it started
+            // from (every move sets the width from these, so the column tracks the pointer 1:1, never its own re-layout).
+            bool outlineDragging = false;
+            double outlineDragStartX = 0.0;
+            double outlineDragStartWidth = 0.0;
         };
 
         // What the background render hands the UI thread for one level.
@@ -507,8 +535,9 @@ namespace winrt::TerminalApp::implementation
             std::wstring diffSummary; // the Diff tab: its status line's words
             std::wstring diffSummaryNoTemp; // the Diff tab: the words with its temporary files left out (_ScanDiffOutline)
             size_t diffTempFiles = 0; // the Diff tab: how many different temporary files its cards change (_ScanDiffOutline)
-            std::vector<size_t> diffTempItems; // the Diff tab: the items temporary files make, rising (_ScanDiffTempItems)
-            std::vector<DiffTempTally> diffTempHeadings; // the Diff tab: the headings' temporary shares, rising (_ScanDiffTempItems)
+            std::vector<size_t> diffTempItems; // the Diff tab: the items temporary files make, rising (_ScanDiffItems)
+            std::vector<DiffTempTally> diffTempHeadings; // the Diff tab: the headings' temporary shares, rising (_ScanDiffItems)
+            std::vector<size_t> diffTurnItems; // the Diff tab: every turn heading's item, rising - the scroll sync's turns (_ScanDiffItems)
             ::Agentmaster::TranscriptItemModel model; // the items (BuildTranscriptItems over blocks, areas, chain)
             std::vector<std::shared_ptr<DiffCard>> diffCards; // the Diff tab: every card's model, in model.cards order (_PrepareDiffCards)
             // For the log line: how this render came by its parsed transcript (P5) - " loaded in 12345ms", " (the open's load
@@ -658,10 +687,12 @@ namespace winrt::TerminalApp::implementation
         // Parameters: view — the Diff view; turns — its outline (LevelRender::outline).
         // Throws winrt::hresult_error / std::bad_alloc (_ApplyLevelRender's callers contain them).
         void _BuildDiffOutline(LevelView& view, const std::vector<DiffOutlineTurn>& turns);
-        // Light the outline entry of the turn at the top of the Diff page (the last turn heading at or above the edge,
-        // _TopTurnNumber - only an exact match: a turn without changes has no entry, and lighting a neighbour would say the
-        // reader is somewhere they are not), and scroll the outline to keep it in sight. Runs on the page's ViewChanged and
-        // after a jump; sets only on a change.
+        // Light the outline entry of the turn that DOMINATES the Diff page's screen (_DominantDiffTurn: the turn covering the
+        // most of the viewport, the lit one keeping the light until another clearly dominates - the user's pick "Most of the
+        // screen") - only its own entry: a turn without changes has no entry (and a turn of only hidden temporary files a
+        // hidden one), and lighting a neighbour would say the reader is somewhere they are not - and, while the sync button
+        // is on, glide that entry to the outline's top third (_GlideDiffOutlineTo). Runs on the page's ViewChanged and
+        // after every build tick; sets and glides only on a change.
         // Never throws: a failure is logged (Rule #18) and the highlight stays as it was.
         void _UpdateDiffOutlineHighlight() noexcept;
         // An outline turn entry's click: jump the Diff page to turn `number`'s heading item (_JumpToItem). "Work before the
@@ -682,17 +713,77 @@ namespace winrt::TerminalApp::implementation
         // Parameters: block — the heading; hidden — the share to take off, or null (temp files shown, or none in the turn).
         // Returns the heading's text block. Throws winrt::hresult_error / std::bad_alloc (the item build contains them).
         winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffHeading(const ::Agentmaster::MdBlock& block, const DiffTempTally* hidden);
-        // Find the TEMPORARY files' part of a Diff document, on the render's pool thread, once its items and card models
-        // exist: every card whose file is temporary (IsDiffTempPath of its shown name) and every temporary file's "changed
-        // and changed back" note (DiffNoNetChangeNotePath) go into `diffTempItems`; each turn heading whose turn has such
-        // cards gets its share of the counts (`diffTempHeadings`: the files once each, their +/-). Static: no member, no XAML.
+        // Read a Diff document's per-item facts, on the render's pool thread, once its items and card models exist - one walk:
+        //   * its TURNS: every turn heading's item (a DiffHeading, or the "Work before the first prompt" heading's Block) goes
+        //     into `diffTurnItems` - the scroll sync's turns, each spanning to the next heading;
+        //   * its TEMPORARY files: every card whose file is temporary (IsDiffTempPath of its shown name) and every temporary
+        //     file's "changed and changed back" note (DiffNoNetChangeNotePath) go into `diffTempItems`; each turn heading whose
+        //     turn has such cards gets its share of the counts (`diffTempHeadings`: the files once each, their +/-).
+        // Static: no member, no XAML.
         // Parameters: blocks — the parsed document; model — its items; cards — its card models (model.cards order:
-        //             _PrepareDiffCards' output); out — receives diffTempItems and diffTempHeadings.
+        //             _PrepareDiffCards' output); out — receives diffTurnItems, diffTempItems and diffTempHeadings.
         // Throws std::bad_alloc only (_RenderLevel's net contains it).
-        static void _ScanDiffTempItems(const std::vector<::Agentmaster::MdBlock>& blocks,
-                                       const ::Agentmaster::TranscriptItemModel& model,
-                                       const std::vector<std::shared_ptr<DiffCard>>& cards,
-                                       LevelRender& out);
+        static void _ScanDiffItems(const std::vector<::Agentmaster::MdBlock>& blocks,
+                                   const ::Agentmaster::TranscriptItemModel& model,
+                                   const std::vector<std::shared_ptr<DiffCard>>& cards,
+                                   LevelRender& out);
+        // The turn that dominates the current Diff page's screen now (the user's pick "Most of the screen"): each turn on
+        // screen - found by a binary search of the turns' tops in the list's tree (measured heights where built, estimates
+        // elsewhere) and a walk down to the viewport's bottom - with the share of the viewport it covers, judged by
+        // DiffDominantTurn against the turn lit before (LevelView::diffDominant), which it updates.
+        // Parameters: view — the current Diff view (its list and scroll view exist).
+        // Returns an index into view.diffTurnItems, or npos when no turn is on screen. Never throws (a failure answers the
+        // turn lit before, logged).
+        size_t _DominantDiffTurn(LevelView& view) noexcept;
+        // Glide the outline so `entry` sits a third of the way down its viewport (DiffOutlineTopThirdOffset; the user's
+        // "Glide to the top third"): ScrollViewer::ChangeView with its own animation, so the move is a short smooth scroll.
+        // A no-op while the sync button is off, or for an entry not laid out yet.
+        // Parameters: view — the Diff view; entry — the lit turn entry.
+        // Never throws (a failure leaves the outline where it is, logged).
+        void _GlideDiffOutlineTo(LevelView& view, const winrt::Windows::UI::Xaml::Controls::Button& entry) noexcept;
+        // The SYNC button's click: the outline follows the page (`on` true: the dominant turn's entry glides to the top
+        // third of the outline on every change) or stays where the reader leaves it (the entry is still lit). Remembered for
+        // every window when asked; turning it on glides at once.
+        // Parameters: on — the state wanted; remember — write it to settings.json (the button) or not (an open following
+        //             the remembered state); why — for the [nav] transcript-diff-sync line.
+        // Never throws: every step is contained and logged (Rule #18); the flag moves first.
+        void _SetDiffSyncOutline(bool on, bool remember, std::wstring_view why) noexcept;
+        // Paint the Diff view's SYNC button for _diffSyncOutline: the tinted face (the ↵ toggle's ON look) while the outline
+        // follows the page, a hairline frame and a dim glyph while it does not; its tip says which and what a click does.
+        // No-op before the view's frame exists.
+        // Parameters: view — the Diff view.
+        // Throws winrt::hresult_error on a XAML failure (every caller contains it).
+        void _UpdateDiffSyncButton(LevelView& view);
+        // The sync button's state last chosen in ANY window (AppSettings::transcriptOverlayDiffSyncOutline, read fresh -
+        // the _RememberedWrapLines recipe). Returns true (following, the default) also when the read fails (logged).
+        static bool _RememberedDiffSyncOutline() noexcept;
+        // Store `on` for every window's next open: the freshest-disk RMW of just that field, skipped when the file holds it.
+        // Best-effort: a failed write (logged) costs only the remembered state.
+        // Parameters: on — the state just chosen.
+        static void _RememberDiffSyncOutline(bool on) noexcept;
+        // Give the Diff view's outline column the width _diffOutlineWidth asks for, clamped to the body
+        // (ClampDiffOutlineWidth: at least kDiffOutlineMinWidth, at most kDiffOutlineMaxShare of the body). No-op before
+        // the view's frame exists.
+        // Parameters: view — the Diff view.
+        // Throws winrt::hresult_error on a XAML failure (every caller contains it).
+        void _ApplyDiffOutlineWidth(LevelView& view);
+        // The outline width last dragged in ANY window (AppSettings::transcriptOverlayDiffOutlineWidth, read fresh; 0 =
+        // never dragged = the default), already clamped as a width (the body unknown). Returns the default also when the
+        // read fails (logged).
+        static double _RememberedDiffOutlineWidth() noexcept;
+        // Store `width` for every window's next open: the freshest-disk RMW of just that field, skipped when the file
+        // holds it (a drag that ended where it began writes nothing). Best-effort: a failed write (logged) costs only the
+        // remembered width.
+        // Parameters: width — the width just dragged to (DIPs; the default after a double-click).
+        static void _RememberDiffOutlineWidth(double width) noexcept;
+        // The splitter between the outline and the page (the user's "The vertical line splitting between left and right
+        // size should be resizable with drag and drop"): a press captures the pointer and pins the start (x, width); each
+        // move sets the width from those (1:1 with the pointer, clamped); the release or a lost capture ends it and
+        // remembers the width for every window; a double-click puts the default back. The resize cursor shows while the
+        // pointer is over it or dragging, and the hairline lights up.
+        // Parameters: view — the Diff view (its frame and splitter exist).
+        // Throws winrt::hresult_error on a XAML failure (the view's build contains it).
+        void _WireDiffOutlineSplitter(LevelView& view);
         // The TEMP button's click (and a fresh open reading another window's choice): show (`show` true) or hide every
         // temporary file of the Diff tab - its cards, its changed-back notes, its outline entries - and remember the choice
         // for every window when asked (the user's "Add a toggle for showing/hiding temp files, through temp button").
@@ -1234,6 +1325,14 @@ namespace winrt::TerminalApp::implementation
         // (AppSettings::transcriptOverlayDiffShowTemp), written by the button - and followed by the Diff view through
         // LevelView::diffHideTemp (_ApplyDiffTempVisibility). Default true: every file shows.
         bool _diffShowTemp = true;
+        // Whether the Diff tab's outline FOLLOWS the page (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"): its sync button. On, every
+        // change of the dominant turn glides that turn's entry to the outline's top third; off, the outline stays where the
+        // reader leaves it (the entry is still lit). GLOBAL like _diffShowTemp (AppSettings::transcriptOverlayDiffSyncOutline,
+        // read on every open, written by the button). Default true ("checked by default").
+        bool _diffSyncOutline = true;
+        // The Diff tab's outline column width (DIPs), as last dragged in any window (AppSettings::transcriptOverlayDiffOutlineWidth,
+        // read on every open; the default kDiffOutlineDefaultWidth). Clamped to the body when applied (_ApplyDiffOutlineWidth).
+        double _diffOutlineWidth = 240.0;
         bool _open = false; // shown
         bool _pumpQueued = false; // a build slice is already queued (one at a time)
         // Bumped by every Show-for-a-new-conversation, Refresh and Close: a background render or a

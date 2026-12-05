@@ -40,6 +40,7 @@
 #include <cwchar> // std::swprintf
 #include <fstream>
 #include <iterator> // std::size
+#include <limits> // std::numeric_limits - TestTranscriptDiff's NaN cases (the scroll sync's shares, widths and offsets)
 #include <map>
 #include <stdexcept> // std::runtime_error (a throwing recorded-predecessor lookup)
 #include <string_view> // the level guide's em-dash scan
@@ -3396,6 +3397,38 @@ void TestTranscriptDiff()
         CHECK(DiffNoNetChangeNotePath(L"temp/x.txt: changed and changed back in this turn - no net change.") == L"temp/x.txt" &&
                   DiffNoNetChangeNotePath(L"Some paragraph.").empty() && DiffNoNetChangeNotePath(kDiffNoNetChangeTail).empty(),
               "Diff: a changed-back note names its file; any other paragraph names none");
+
+        // ---- the scroll sync (TRANSCRIPT_OVERLAY.md 3l "Scroll sync", the user's picks "Most of the screen" + "Glide to the top third") ----
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        CHECK(DiffSpanShare(0, 500, 0, 1000) == 0.5 && DiffSpanShare(-300, 300, 0, 1000) == 0.3 && DiffSpanShare(900, 5000, 0, 1000) == 0.1 &&
+                  DiffSpanShare(0, 5000, 100, 1000) == 1.0 && DiffSpanShare(1000, 2000, 0, 1000) == 0.0 && DiffSpanShare(0, 100, 0, 0) == 0.0 &&
+                  DiffSpanShare(200, 100, 0, 1000) == 0.0 && DiffSpanShare(0, 100, 0, nan) == 0.0,
+              "Diff: a turn's share is the part of the viewport's height it covers (none off screen, none for an empty viewport)");
+        constexpr size_t none = static_cast<size_t>(-1);
+        // The cases are named vectors: CHECK is a macro, and a braced list inside it would split its arguments.
+        const std::vector<DiffTurnOnScreen> longAndShort{ DiffTurnOnScreen{ 4, 0.7 }, DiffTurnOnScreen{ 5, 0.3 } };
+        const std::vector<DiffTurnOnScreen> closeRace{ DiffTurnOnScreen{ 4, 0.45 }, DiffTurnOnScreen{ 5, 0.55 } };
+        const std::vector<DiffTurnOnScreen> clearWin{ DiffTurnOnScreen{ 4, 0.40 }, DiffTurnOnScreen{ 5, 0.60 } };
+        const std::vector<DiffTurnOnScreen> threeWay{ DiffTurnOnScreen{ 3, 0.2 }, DiffTurnOnScreen{ 4, 0.4 }, DiffTurnOnScreen{ 5, 0.4 } };
+        const std::vector<DiffTurnOnScreen> nothing;
+        CHECK(DiffDominantTurn(longAndShort, none) == 4 && DiffDominantTurn(longAndShort, 5) == 4,
+              "Diff: the turn covering most of the screen is lit - from nothing, and over a lit one it beats by more than the margin");
+        CHECK(DiffDominantTurn(closeRace, 4) == 4 && DiffDominantTurn(closeRace, none) == 5,
+              "Diff: a lit turn keeps the light while the best covers less than 15% more of the screen (the gentle threshold)");
+        CHECK(DiffDominantTurn(clearWin, 4) == 5, "Diff: a turn covering 15% more of the screen than the lit one takes the light");
+        CHECK(DiffDominantTurn(longAndShort, 9) == 4 && DiffDominantTurn(nothing, 4) == none,
+              "Diff: a lit turn that left the screen hands over at once; nothing on screen lights nothing");
+        CHECK(DiffDominantTurn(threeWay, none) == 4 && DiffDominantTurn(threeWay, 5) == 5 && DiffDominantTurn(threeWay, 3) == 4,
+              "Diff: a tie goes to the upper turn; a lit turn tied with the best keeps it; one 20% of the screen behind loses it");
+        CHECK(ClampDiffOutlineWidth(0, 1000) == kDiffOutlineDefaultWidth && ClampDiffOutlineWidth(nan, 1000) == kDiffOutlineDefaultWidth &&
+                  ClampDiffOutlineWidth(-5, 1000) == kDiffOutlineDefaultWidth && ClampDiffOutlineWidth(90, 1000) == kDiffOutlineMinWidth &&
+                  ClampDiffOutlineWidth(400, 1000) == 400 && ClampDiffOutlineWidth(800, 1000) == 600 && ClampDiffOutlineWidth(5000, 0) == kDiffOutlineMaxWidth &&
+                  ClampDiffOutlineWidth(300, 200) == kDiffOutlineMinWidth,
+              "Diff: the outline's width - the default for none, at least the minimum, at most 60% of the body (or the cap while it is unknown)");
+        CHECK(DiffOutlineTopThirdOffset(900, 600, 2000) == 700 && DiffOutlineTopThirdOffset(100, 600, 2000) == 0 &&
+                  DiffOutlineTopThirdOffset(3000, 600, 2000) == 2000 && DiffOutlineTopThirdOffset(nan, 600, 2000) == 0 &&
+                  DiffOutlineTopThirdOffset(900, 600, -5) == 0,
+              "Diff: the glide puts the lit entry a third of the way down the outline, within what the outline can scroll");
     }
 
     // ---- the document: a synthetic session, every kind of change ----

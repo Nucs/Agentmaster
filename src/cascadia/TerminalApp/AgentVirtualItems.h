@@ -376,6 +376,15 @@ namespace winrt::TerminalApp::implementation
             }
         }
 
+        // Item `item`'s top in the list's own coordinates - the tree's answer (measured heights where built, estimates
+        // elsewhere, nothing for a hidden item): the coordinates ItemAtTop and the scroll view's offset speak (the Diff
+        // outline's dominant-turn rule measures each turn's span with it). Past the end: the list's whole height.
+        // Never throws.
+        double ItemOffset(size_t item) const noexcept
+        {
+            return _state->heights.OffsetOf(item);
+        }
+
         // Item `item`'s element while it is realized, else null. Never throws.
         winrt::Windows::UI::Xaml::FrameworkElement ElementOf(size_t item) const noexcept
         {

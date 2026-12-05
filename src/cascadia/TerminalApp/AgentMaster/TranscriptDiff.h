@@ -28,7 +28,11 @@
 //   * how the tab NAMES a file (DiffShownPath): relative to the session's folder, or - for a TEMPORARY file, one in a
 //     Claude Code session's scratchpad or in a temp folder - "temp/..." (the sixteenth ask, the user's pick "Scratchpad =
 //     temp/"), the mark the overlay's temp button hides by (IsDiffTempPath, kDiffTempPrefix), with the outline's short form
-//     of a name (DiffOutlineFileName) and the changed-back note's file (DiffNoNetChangeNotePath, kDiffNoNetChangeTail).
+//     of a name (DiffOutlineFileName) and the changed-back note's file (DiffNoNetChangeNotePath, kDiffNoNetChangeTail);
+//   * how the outline follows the page (the sixteenth ask's second change, the user's picks "Most of the screen" and
+//     "Glide to the top third"): which turn dominates the screen (DiffSpanShare, DiffDominantTurn with its hysteresis
+//     kDiffDominanceMargin), where the outline glides to (DiffOutlineTopThirdOffset), and the outline's dragged width
+//     (ClampDiffOutlineWidth and its limits).
 //
 // Every literal is ASCII with \x escapes (the repository's convention for wide literals). Never throws except
 // std::bad_alloc, which the callers' nets contain.
@@ -1418,5 +1422,109 @@ namespace Agentmaster
             return {};
         }
         return std::wstring{ text.substr(0, text.size() - kDiffNoNetChangeTail.size()) };
+    }
+
+    // ---- the outline follows the page (TRANSCRIPT_OVERLAY.md §3l "Scroll sync", the sixteenth ask's second change) ----
+
+    // One turn on the Diff page's screen: its index in the view's turn list and the share of the viewport's HEIGHT it
+    // covers (0..1).
+    struct DiffTurnOnScreen
+    {
+        size_t turn = 0;
+        double share = 0.0;
+    };
+
+    // How much more of the screen another turn must cover than the lit one before it takes the light: 15% of the
+    // viewport's height, the margin of the mockup the user picked from ("Most of the screen"). Without it two turns of
+    // about equal share would flip the light at every pixel of a scroll; with it a short turn passing through never steals
+    // the light and a long turn keeps it while it is read.
+    inline constexpr double kDiffDominanceMargin = 0.15;
+
+    // The share of the viewport [viewTop, viewTop + viewHeight) that the span [top, bottom) covers - 0 when they do not
+    // overlap or the viewport has no height (all four in the page's DIPs).
+    // Returns 0..1. Never throws.
+    inline double DiffSpanShare(double top, double bottom, double viewTop, double viewHeight) noexcept
+    {
+        if (!(viewHeight > 0.0) || !(bottom > top))
+        {
+            return 0.0; // also NaN: every comparison with it is false
+        }
+        const double overlap = (std::min)(bottom, viewTop + viewHeight) - (std::max)(top, viewTop);
+        return overlap > 0.0 ? (std::min)(1.0, overlap / viewHeight) : 0.0;
+    }
+
+    // The turn that DOMINATES the Diff page's screen - the one the outline lights (the user's pick "Most of the screen"):
+    // the turn covering the most of the viewport, except that the turn lit now keeps the light while it is still on screen
+    // and the best one covers less than `margin` more than it (the hysteresis that makes the change gentle). A turn left
+    // the screen, or none is lit: the best one, at once. Ties go to the upper turn (the first in `onScreen`).
+    // Parameters: onScreen - the turns with any part on screen, top to bottom (their shares; a 0 share counts as off
+    //             screen); current - the turn lit now (an index like DiffTurnOnScreen::turn), or npos; margin - the
+    //             hysteresis (kDiffDominanceMargin).
+    // Returns the turn to light (a DiffTurnOnScreen::turn), or npos when nothing is on screen. Never throws.
+    inline size_t DiffDominantTurn(const std::vector<DiffTurnOnScreen>& onScreen, size_t current, double margin = kDiffDominanceMargin) noexcept
+    {
+        constexpr size_t none = static_cast<size_t>(-1);
+        size_t best = none;
+        double bestShare = 0.0;
+        double currentShare = 0.0;
+        for (const auto& turn : onScreen)
+        {
+            if (turn.share > bestShare)
+            {
+                best = turn.turn;
+                bestShare = turn.share;
+            }
+            if (turn.turn == current)
+            {
+                currentShare = turn.share;
+            }
+        }
+        if (best == none)
+        {
+            return none;
+        }
+        if (current != none && currentShare > 0.0 && best != current && bestShare < currentShare + margin)
+        {
+            return current; // not dominant enough yet: the lit turn keeps it
+        }
+        return best;
+    }
+
+    // The outline column's width (DIPs): its default, the narrowest it may be dragged to (its header's words, the temp and
+    // sync buttons and a file's name still fit), and the most of the overlay's body it may take (the page keeps the rest).
+    inline constexpr double kDiffOutlineDefaultWidth = 240.0;
+    inline constexpr double kDiffOutlineMinWidth = 150.0;
+    inline constexpr double kDiffOutlineMaxShare = 0.6;
+    // The widest a remembered width is taken while the body's width is not known yet (before its first layout).
+    inline constexpr double kDiffOutlineMaxWidth = 1200.0;
+
+    // The outline's width for a wanted one (a drag, a remembered value): at least kDiffOutlineMinWidth, at most
+    // kDiffOutlineMaxShare of the body (`bodyWidth`; unknown - 0 or less - caps at kDiffOutlineMaxWidth); a width that is
+    // not a number, or 0 (the setting's "never dragged"), is the default.
+    // Parameters: wanted - the width asked for (DIPs); bodyWidth - the overlay body's width (DIPs), or 0 when unknown.
+    // Returns the width to use. Never throws.
+    inline double ClampDiffOutlineWidth(double wanted, double bodyWidth) noexcept
+    {
+        if (!(wanted > 0.0) || wanted > 1.0e6)
+        {
+            wanted = kDiffOutlineDefaultWidth; // 0 = never dragged; NaN, negative or absurd = a hand edit: the default
+        }
+        const double most = bodyWidth > 0.0 ? (std::max)(kDiffOutlineMinWidth, bodyWidth * kDiffOutlineMaxShare) : kDiffOutlineMaxWidth;
+        return std::clamp(wanted, kDiffOutlineMinWidth, most);
+    }
+
+    // Where the outline scrolls to put an entry a THIRD of the way down its viewport (the user's pick "Glide to the top
+    // third": the entries before the lit one stay in sight, and the ones after it too).
+    // Parameters: entryTop - the entry's top in the outline's content (DIPs); viewport - the outline's viewport height;
+    //             extent - how far the outline can scroll at most (its ScrollableHeight; less than 0 reads as 0).
+    // Returns the offset, within [0, extent]. Never throws.
+    inline double DiffOutlineTopThirdOffset(double entryTop, double viewport, double extent) noexcept
+    {
+        const double wanted = entryTop - (std::max)(0.0, viewport) / 3.0;
+        if (!(wanted > 0.0))
+        {
+            return 0.0; // above the top third already, or a NaN read (a clamp would pass NaN through)
+        }
+        return (std::min)(wanted, (std::max)(0.0, extent));
     }
 }

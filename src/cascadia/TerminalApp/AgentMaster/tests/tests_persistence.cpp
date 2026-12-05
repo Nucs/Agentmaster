@@ -937,6 +937,8 @@ void TestAppSettings()
         in.transcriptOverlayWrapLines = false; // non-default (default true = long lines wrap) — the transcript overlay's line-wrap toggle
         in.transcriptOverlayFullScreen = true; // non-default (default false = the 90% x 80% card) — the transcript overlay's full-screen toggle (TRANSCRIPT_OVERLAY.md §3n)
         in.transcriptOverlayDiffShowTemp = false; // non-default (default true = every file shows) — the Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files")
+        in.transcriptOverlayDiffSyncOutline = false; // non-default (default true = the outline follows the page) — the Diff tab's sync button (§3l "Scroll sync")
+        in.transcriptOverlayDiffOutlineWidth = 312.0; // non-default (default 0 = the 240 DIP default) — the Diff outline's dragged width
         // Non-default (default: every list empty = every box clear) — the transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j),
         // each its own list; "futureBox" stands for a newer build's box this one does not know, which must survive verbatim.
         in.transcriptOverlayCustomBoxes = { L"ops", L"narration" };
@@ -1066,6 +1068,8 @@ void TestAppSettings()
         CHECK(out.transcriptOverlayWrapLines == false, "settings transcriptOverlayWrapLines round-trip (the transcript overlay's line-wrap toggle)");
         CHECK(out.transcriptOverlayFullScreen == true, "settings transcriptOverlayFullScreen round-trip (the transcript overlay's full-screen toggle)");
         CHECK(out.transcriptOverlayDiffShowTemp == false, "settings transcriptOverlayDiffShowTemp round-trip (the Diff tab's temp button)");
+        CHECK(out.transcriptOverlayDiffSyncOutline == false, "settings transcriptOverlayDiffSyncOutline round-trip (the Diff tab's sync button)");
+        CHECK(out.transcriptOverlayDiffOutlineWidth == 312.0, "settings transcriptOverlayDiffOutlineWidth round-trip (the Diff outline's dragged width)");
         // Named first: a braced list's commas would split CHECK's macro arguments (braces do not shield commas from the preprocessor).
         const std::vector<std::wstring> wantCustomBoxes{ L"ops", L"narration" };
         const std::vector<std::wstring> wantUserOnlyBoxes{ L"answers", L"futureBox" };
@@ -1241,6 +1245,8 @@ void TestAppSettings()
         CHECK(out.transcriptOverlayWrapLines == true, "settings transcriptOverlayWrapLines default true (long lines wrap) on empty");
         CHECK(out.transcriptOverlayFullScreen == false, "settings transcriptOverlayFullScreen default false (the 90% x 80% card) on empty");
         CHECK(out.transcriptOverlayDiffShowTemp == true, "settings transcriptOverlayDiffShowTemp default true (every file shows) on empty");
+        CHECK(out.transcriptOverlayDiffSyncOutline == true, "settings transcriptOverlayDiffSyncOutline default true (the outline follows the page) on empty");
+        CHECK(out.transcriptOverlayDiffOutlineWidth == 0.0, "settings transcriptOverlayDiffOutlineWidth default 0 (the default width) on empty");
         CHECK(out.transcriptOverlayCustomBoxes.empty() && out.transcriptOverlayUserOnlyBoxes.empty() && out.transcriptOverlayAssistantOnlyBoxes.empty(),
               "settings transcriptOverlay<Tab>Boxes default empty (every box clear: each box tab starts at its side of Minimal) on empty");
         CHECK(out.launcherKind == L"claude", "settings launcherKind default \"claude\" (every launcher opened on Claude before the kind chip) on empty");

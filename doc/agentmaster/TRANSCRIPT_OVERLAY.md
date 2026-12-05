@@ -14,7 +14,9 @@ Assistant Only after a separator, with their row of twelve boxes (§3j, the elev
 2026-11-26: F4 shows the focused tab's transcript and F4 again closes it; the tab menu's item reads "Show Transcript
 (F4)" (§3m, the fourteenth ask) — not built. Same day: the ⛶ full-screen button, the whole monitor like F11 (§3n, the
 fifteenth ask) — not built. 2026-12-05: the Diff tab names temporary files `temp/…` and its outline's **temp** button
-shows or hides them (§3l *Temp files*, the first of the sixteenth ask's four) — not built.
+shows or hides them (§3l *Temp files*, the first of the sixteenth ask's four) — not built; then the outline follows the
+page — the dominant turn lit, its entry gliding to the top third, a sync button, a draggable splitter (§3l *Scroll
+sync*, the second) — not built.
 
 ## 1. The ask (verbatim)
 
@@ -137,6 +139,15 @@ The user's pick for the first, from one question (each option a drawn page):
 - **Names:** "Scratchpad = temp/" — a scratchpad file is `temp/` + its path inside the scratchpad, any other file under
   %TEMP% `temp/` + its path inside %TEMP% (a session's `tasks\…` outputs keep the long `claude/<project>/<session>/`
   middle). With it: *"But also on sidemenu."* and *"Add a toggle for showing/hiding temp files, through temp button"*.
+
+The user's picks for the second, from four questions (each option a live mockup: a fake Diff page to scroll or play):
+
+- **Threshold:** "Most of the screen" — the lit turn is the one covering the most of the page on screen; another takes
+  over only when it clearly dominates (15 % more of the screen than the lit one) or the lit one leaves the screen.
+- **Follow:** "Glide to the top third" — every change glides the outline so the lit entry sits a third of the way down.
+- **Button:** "Outline header, right" — `CHANGED FILES BY TURN [temp] [sync]`, on by default, remembered.
+- **Direction:** "Page drives the outline" — scrolling the outline moves only the outline.
+- With them: *"The vertical line splitting between left and right size should be resizable with drag and drop"*.
 
 ## 2. Where it opens
 
@@ -723,14 +734,43 @@ conversation with the code it changed.
   after this turn"; a file that cannot be read (moved, deleted, locked, too big) says so. An unnumbered card has no
   expand rows and says why. The arithmetic is `TranscriptDiff.h`'s (`DiffRemainingAbove`, `DiffRemainingBelow`,
   `DiffExpandTake`, `DiffExpandLabel`), harness-tested.
-- **The outline** (the pick "Outline + long page"): a 240 DIP column left of the page under a fixed header ("CHANGED
-  FILES BY TURN" and the temp button, *Temp files* above) — per turn that changed files "Turn 4 · <its message's first
-  line>" and under it each file's NAME with its "+a −d" (the shown name and the real path in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its card — at once, built or
-  not: the virtualized page jumps to the item (known from the render, `TranscriptItemModel::turns` / `cards`), builds it
-  there and corrects to its measured place. The entry of the turn whose heading is at the top
-  of the page is lit (the accent at ~18 %) as the page scrolls, and the outline scrolls to keep it in sight; a turn with no
-  change has no entry, so nothing is lit while the reader is in one. Computed off the UI thread with the parse
-  (`_ScanDiffOutline`); at most 3,000 entries.
+- **The outline** (the pick "Outline + long page"): a column left of the page (240 DIPs until dragged: *Scroll sync*
+  below) under a fixed header ("CHANGED FILES BY TURN", the temp button, *Temp files* above, and the sync button) — per
+  turn that changed files "Turn 4 · <its message's first line>" and under it each file's NAME with its "+a −d" (the shown
+  name and the real path in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its
+  card — at once, built or not: the virtualized page jumps to the item (known from the render, `TranscriptItemModel::turns`
+  / `cards`), builds it there and corrects to its measured place. The entry of the turn that DOMINATES the screen is lit
+  (the accent at ~18 %) as the page scrolls, and the outline glides to keep it a third of the way down (*Scroll sync*); a
+  turn with no change has no entry, so nothing is lit while the reader is in one. Computed off the UI thread with the
+  parse (`_ScanDiffOutline`); at most 3,000 entries.
+- **Scroll sync** (the sixteenth ask's second change; the user's picks "Most of the screen", "Glide to the top third",
+  "Outline header, right", "Page drives the outline", with the note *"The vertical line splitting between left and right
+  size should be resizable with drag and drop"*):
+  - **Which turn is lit:** the one that covers the MOST of the page's viewport (`_DominantDiffTurn` → `TranscriptDiff.h`
+    `DiffDominantTurn`, harness-tested). Each turn spans from its heading to the next one's (the "Work before the first
+    prompt" heading counts as a turn: its entry lights too); the spans come from the virtualized list's tree
+    (`AgentVirtualItems::ItemOffset`: measured where built, estimated elsewhere), the ones on screen found by a binary
+    search of the turns' tops, so a long session costs a few tree reads per frame. The gentle threshold: the lit turn keeps
+    the light while it is on screen and the best one covers less than 15 % of the viewport more than it
+    (`kDiffDominanceMargin`); a turn that left the screen hands over at once. A short turn passing through never steals the
+    light; a long turn keeps it while it is read. What comes before the first turn (the Session chain list) competes as a
+    turn without an entry, so nothing is lit while it fills the screen.
+  - **How the outline follows:** each change of the lit entry glides it to the outline's top third
+    (`DiffOutlineTopThirdOffset`, the ScrollViewer's own animated `ChangeView`: a short smooth scroll; `_GlideDiffOutlineTo`).
+    Only the page drives: scrolling the outline moves only the outline (browse the list without losing your place), and a
+    click on an entry still jumps the page.
+  - **The sync button**, right of temp in the outline's header: the Segoe Fluent Sync glyph on a childless rounded face,
+    tinted while ON (the default: "checked by default"). OFF: the entry is still lit, but the outline stays where the
+    reader leaves it; turning it ON glides at once. Remembered for every window: `transcriptOverlayDiffSyncOutline`.
+  - **The splitter:** the hairline between the outline and the page is draggable — a near-invisible 9 DIP strip over it
+    (one DIP over the outline, the rest over the page's empty left padding, so it never covers the outline's scroll bar),
+    the resize cursor while hovered or dragged (through the thread's CoreWindow, as the Agent Manager page's splitters do)
+    and the hairline lit in the accent. A drag sets the outline's width 1:1 with the pointer (`ClampDiffOutlineWidth`: at
+    least 150 DIPs, at most 60 % of the body; a narrower window re-clamps it one tick after the frame's resize); the
+    release remembers it for every window (`transcriptOverlayDiffOutlineWidth`, 0 = never dragged = 240); a double-click
+    puts 240 back.
+  - Logs: `[nav] transcript-diff-sync <sid8> on|off (button, remembered)`, `[nav] transcript-diff-outline-width <sid8> <N>
+    (dragged, remembered)` / `default (double-click, remembered)`.
 - **Status**: "23 turns · 9 with changes · 14 files · +412 −87 · rendered in X" (files counted once each by path); with
   temporary files hidden, the same counts without them, then "· 2 temp files hidden".
 - **Not on Diff**: the box row, Expand all (nothing folds). A Codex session has no Claude Code edit record: the tab says so.
@@ -1308,3 +1348,23 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       Diff view was built before → B follows at its open.
     - hooks.log: `[nav] transcript-diff-temp <sid8> hidden (button, remembered)` per click; `… (remembered)` when an open
       followed another window's choice.
+22. Scroll sync on the Diff tab (§3l *Scroll sync*) — the first build after it is a PURGED one (`SessionModels.h`). No e2e
+    flow yet. Open the Diff tab of a session with long and short turns:
+    - The outline's header reads `CHANGED FILES BY TURN [temp] [sync]`, sync tinted (on).
+    - Scroll the page slowly down through a LONG turn: its entry stays lit the whole time, even when the next turn's
+      heading reaches the top; the next entry lights only once that turn covers clearly more of the screen. A short turn
+      that only passes through never lights. Each change glides the outline (a short smooth scroll) so the lit entry sits
+      a third of the way down. A turn without changes (no entry) lights nothing while it fills the screen; neither does
+      the Session chain list at the top of a forked session's page.
+    - Scroll the OUTLINE with the wheel → the page does not move; scroll the page again → the outline glides back to the
+      lit entry at the next change. Click an entry → the page jumps there and the entry glides to the top third.
+    - Click sync → off (a hairline frame): the entry still lights as the page scrolls, the outline stays put. Click → on:
+      the lit entry glides into place at once. Close, reopen (another window too) → as left; a cog Save keeps it
+      (`transcriptOverlayDiffSyncOutline`).
+    - Hover the hairline between the outline and the page → the resize cursor, the line lit blue; drag right → the outline
+      widens with the pointer (long file names show whole), the page re-wraps; drag far → it stops at 60 % of the body;
+      drag left → it stops at 150 DIPs. Release over the page → the arrow cursor, the line plain again. Double-click the
+      line → 240 again. Reopen → the dragged width (`transcriptOverlayDiffOutlineWidth`); narrow the window → a wide outline
+      shrinks to 60 % of the body.
+    - hooks.log: `[nav] transcript-diff-sync …` per click, `[nav] transcript-diff-outline-width <sid8> <N> (dragged,
+      remembered)` per drag.
