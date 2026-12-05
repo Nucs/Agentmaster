@@ -385,13 +385,6 @@ namespace winrt::TerminalApp::implementation
             return _state->heights.OffsetOf(item);
         }
 
-        // The items that have their slots realized now, [first, last) (empty when none; a hidden item in it has no element):
-        // what a change of look must build again (the code theme's switch rebuilds the code among them). Never throws.
-        ::Agentmaster::RowRange RealizedRange() const noexcept
-        {
-            return _state->realized;
-        }
-
         // Item `item`'s element while it is realized, else null. Never throws.
         winrt::Windows::UI::Xaml::FrameworkElement ElementOf(size_t item) const noexcept
         {

@@ -18,7 +18,8 @@ shows or hides them (§3l *Temp files*, the first of the sixteenth ask's four) �
 page — the dominant turn lit, its entry gliding to the top third, a sync button, a draggable splitter (§3l *Scroll
 sync*, the second) — not built; then the card grows to 94% × 84% (§3, the third) — not built; then every code block and
 every Diff card's code is highlighted — highlight.js's 192 languages in QuickJS-ng on a thread of its own, JetBrains Rider
-Dark by default, seven other themes in the header's palette menu (§3o, the fourth) — not built.
+Dark by default, seven other themes in the header's palette menu (§3o, the fourth) — not built; then its colors land in
+place on the built code, with nothing rebuilt (§3o *On the UI thread*, the user's follow-up) — not built.
 
 ## 1. The ask (verbatim)
 
@@ -166,6 +167,14 @@ cost; each theme's colours; each scope on the overlay):
   allow picking others"*.
 - **Scope:** "Diff cards + every code block" — over the Diff cards alone (the recommendation): every fenced code block in
   every tab too, its language from the fence, else guessed, else plain.
+
+Then, after the first version was committed, the user asked:
+
+> In your changes, Hows the load on UI thread, low?
+
+The answer: the highlighting itself never ran there, but the colors were applied by REBUILDING the visible items, 2–4
+times right after an open. Asked how to apply them (each option drawn as the first second's timeline), the user picked
+**"Recolor in place (Recommended)"** — over "One rebuild per screen" and leaving it as it was (§3o *On the UI thread*).
 
 ## 2. Where it opens
 
@@ -901,9 +910,11 @@ Dark by default with other themes to pick, on the Diff cards and every code bloc
   `.lock`, …) stays plain and is never guessed. Past 120,000 characters a text is drawn plain (`kCodeHighlightMaxChars`).
 - **A hunk is highlighted by SIDE, whole** (`DiffHunkSideText`): its context and added rows as the new side, its context and
   removed rows as the old side, so a string or a comment spanning rows is colored as one; a context or added row then
-  wears the new side's colors, a removed row the old side's (`SplitCodeRunsByLine` maps each side's lines back to their
-  rows). Lines revealed by **Expand** (§3l) come from the file as it is now: the whole file is highlighted once per read
-  (`_SubmitFileHighlight`), and every card of that file on screen with revealed lines is built again in its colors.
+  wears the new side's colors, a removed row the old side's. The side is answered PER LINE (`CodeJob::splitLines`: the
+  highlighter thread cuts it, `SplitCodeRunsByLine`) and which row each line is was recorded with the job
+  (`DiffCard::sideRows`, the render's pool thread), so the UI thread only moves vectors. Lines revealed by **Expand**
+  (§3l) come from the file as it is now: the whole file is highlighted once per read, answered per line
+  (`_SubmitFileHighlight`), and the revealed lines of every built card of that file are recolored in place.
 - **The thread** (`AgentMaster/CodeHighlighter.{h,cpp}`; the user's *"run in a separate thread, dont get the ui thread
   stuck"*): ONE thread of its own, started by the first batch — an 8 MB stack reservation (QuickJS's JS stack limit is
   half of it), below-normal priority, "Agentmaster code highlighter" in a debugger. It loads the script once
@@ -917,10 +928,16 @@ Dark by default with other themes to pick, on the Diff cards and every code bloc
   (`_CollectCodeJobs`, the render's pool thread) and submitted when its render lands (`_SubmitCodeHighlights`) — in
   document order, since a view opens at its top, rotated to start at the reader's turn when a box click re-rendered it.
   The page shows its code plain at once, in the theme's text color; each chunk's runs go into the model
-  (`DiffCard::rowRuns`, `LevelView::codeRuns`, kept across the virtualized list's releases) and the items ON SCREEN that got
-  colors are built again in place (`KeepTopThrough` + `Invalidate`, the reader's line kept); an item off screen takes its
-  colors at its next build. A HIDDEN tab's built items are only marked stale (`LevelView::codeTheme`) and built again at
-  its first pump on screen (`_SyncCodeTheme`), like the ↵ wrap mode: a hidden view is never rebuilt in place.
+  (`DiffCard::rowRuns`, `LevelView::codeRuns`, kept across the virtualized list's releases) and land IN PLACE on the code
+  text blocks that are built (`LevelView::codeTexts`, `DiffCard::rowCode` / `revealedCode`, kept while their item is
+  built): the same characters, swapped for colored runs (`_SetCodeBlockText`, `_RecolorCardRows`,
+  `_RecolorRevealedCode`). Nothing is released, rebuilt or re-anchored, and no height changes (the code is monospace: a
+  bold or italic style keeps the widths), so the reader's line never moves — on a hidden tab too (no layout is read); an
+  item not built takes its colors at its build. The user's pick when asked how loaded the UI thread was ("Recolor in
+  place", over "One rebuild per screen" and leaving the first version's 2–4 rebuilds of the visible items after an open;
+  each option drawn as the first second's timeline): the UI thread's share of a screen's colors is estimated at 5–20 ms
+  once, against 2–4 rebuilds of 20–70 ms (estimates from the comptree probe's cost per text block, TRANSCRIPT_PERF.md,
+  not measurements).
 - **The runs**: highlight.js answers with its HTML (`<span class="hljs-keyword">def</span> …`); `ParseHighlightHtml`
   (pure, `AgentMaster/CodeHighlight.h`) turns it into the text and its runs — UTF-16 offsets, each run's scope and the
   scope of the span around it — and refuses anything else (the code is then plain). A run's look is resolved as CSS would
@@ -930,8 +947,9 @@ Dark by default with other themes to pick, on the Diff cards and every code bloc
 - **Themes** (`AgentMaster/CodeHighlightThemes.h`, generated): **JetBrains Rider Dark** (the default, the user's pick;
   hand-made from Rider's dark scheme), GitHub Dark, VS Code Dark+ (hand-made), One Dark, Monokai, Dracula, Nord and Tokyo
   Night (parsed from highlight.js's own CSS). The header's **palette button** (Segoe Fluent's Color, `\xE790`, before ↵)
-  opens a menu of them, the current one ticked (`_FillCodeThemeMenu`, filled at each open); a pick redraws the code on
-  screen at once and every hidden tab at its next showing (`_SetCodeTheme`). **Remembered for every window**:
+  opens a menu of them, the current one ticked (`_FillCodeThemeMenu`, filled at each open); a pick recolors the built code
+  of the tab on screen in place at once, and every hidden tab's at its next showing (`_SetCodeTheme`, `_SyncCodeTheme`,
+  `_RecolorRealizedCode`; `LevelView::codeTheme` says which theme a view's built code wears). **Remembered for every window**:
   `AppSettings::transcriptOverlayCodeTheme` (an id, default `rider-dark`), a freshest-disk RMW by the overlay
   (`_RememberCodeTheme`; both cog-Save preserve blocks keep it), read on every open; an id this build does not know (a
   newer build's theme, a hand edit) draws in the default and stays on disk.
@@ -1148,9 +1166,11 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   `CodeHighlightBundle.h` — GENERATED by `tools/code-highlight/code_highlight.py` (`gen` / `check`); `CodeHighlighter.{h,cpp}`
   — the thread (QuickJS-ng from vcpkg: `vcpkg.json`'s `quickjs-ng`, `TerminalAppLib.vcxproj`'s entries). The overlay's half
   in `AgentTranscriptOverlay.{h,cpp}` (`_CollectCodeJobs`, `_SubmitCodeHighlights`, `_ApplyCodeHighlights`,
-  `_SubmitFileHighlight`, `_ApplyFileHighlight`, `_FileLineRuns`, `_SetCodeText`, `_SetCodeTheme`, `_SyncCodeTheme`,
-  `_RebuildRealizedCode`, `_FillCodeThemeMenu`, `_RememberedCodeTheme` / `_RememberCodeTheme`, `_CancelCodeWork`) +
-  `AgentVirtualItems.h` (`RealizedRange`); the setting `AppSettings::transcriptOverlayCodeTheme` (`SessionModels.h`,
+  `_SubmitFileHighlight`, `_ApplyFileHighlight`, `_FileLineRuns`, `_SetCodeText`, `_SetCodeBlockText`, `_RecolorCardRows`,
+  `_RecolorRevealedCode`, `_NoteRevealedCode`, `_SetCodeTheme`, `_SyncCodeTheme`, `_RecolorRealizedCode`,
+  `_FillCodeThemeMenu`, `_RememberedCodeTheme` / `_RememberCodeTheme`, `_CancelCodeWork`; the text blocks kept in
+  `LevelView::codeTexts`, `DiffCard::rowCode` / `revealedCode`, the side-to-row maps in `DiffCard::sideRows`); the setting
+  `AppSettings::transcriptOverlayCodeTheme` (`SessionModels.h`,
   `Persistence.cpp`, the two cog-Save preserve blocks). Harness: `tests/tests_code_highlight.cpp` (`TestCodeHighlight`:
   the pure half case by case, the themes, the script's size and SHA-256) and `tests/tests_persistence.cpp` (the theme's
   round trip with an unknown id kept, and its default). Licenses: `NOTICE.md`, `THIRD-PARTY-NOTICES.txt`.
@@ -1478,15 +1498,17 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
     own CI builds Windows arm64 with MSVC). No e2e flow yet.
     - Open the transcript of a session whose replies hold ```` ```python ```` / ```` ```cpp ```` blocks → each block shows
       plain for a moment, then in Rider's colors (blue keywords, amber strings, green comments, purple types); hooks.log
-      has `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms` once. The window stays responsive while a
-      huge session colors (type in another tab during it; `[ui-latency]` shows nothing new).
+      has `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms` once. The colors land IN PLACE: nothing on
+      the page jumps, blinks or scrolls when they arrive (read a line in the middle of the screen while they do). The
+      window stays responsive while a huge session colors (type in another tab during it; `[ui-latency]` shows nothing
+      new).
     - A block with no language (a pasted log, a short snippet) stays plain unless it clearly reads as code; a ```` ```text
       ```` / ```` ```console ```` block stays plain.
     - The Diff tab: a `.cs` / `.py` / `.ts` card is colored on top of its green / red bands, a removed row in the old
       side's colors, a string spanning several rows colored as one; a `.txt` / `.log` / `.csv` card stays plain; Expand on a
       colored card → the revealed lines (yellow edge) color a moment later.
     - The palette button left of ↵: its menu lists eight themes, Rider ticked; pick Monokai → the code on screen recolors at
-      once, the reader's line kept; switch to another tab → its code is in Monokai too. Close, reopen (another window too)
+      once, in place (nothing moves); switch to another tab → its code is in Monokai too. Close, reopen (another window too)
       → Monokai; a cog Save keeps it (`transcriptOverlayCodeTheme` in settings.json). A hand-written unknown id → Rider,
       and the id stays in the file.
     - Switch tabs while a big session is still coloring → the new tab colors first (the newest batch first); come back →

@@ -33,6 +33,10 @@ namespace Agentmaster
         std::wstring code; // the text, as the overlay draws it (UTF-16)
         std::string language; // a highlight.js language or alias (CodeLanguageForPath / CodeFenceLanguage); "" = none named
         bool guess = false; // with no (known) language, let highlight.js guess among the common ones (CodeGuessable)
+        // Answer per LINE (CodeJobResult::lines) instead of over the whole text: the cut (SplitCodeRunsByLine) is made on
+        // the highlighter thread, so the owner's UI thread only moves vectors - for a text drawn a line per element (a Diff
+        // hunk's side, a file's revealed lines).
+        bool splitLines = false;
     };
 
     // What one job came back as. Not highlighted (no runs): no language known and no guess, a weak guess, a text past
@@ -41,7 +45,9 @@ namespace Agentmaster
     {
         uint64_t key = 0;
         std::string language; // the language used (a guess names what it guessed); "" when not highlighted
-        std::vector<CodeRun> runs; // over the job's code (UTF-16 offsets), in order
+        std::vector<CodeRun> runs; // over the job's code (UTF-16 offsets), in order; empty for a splitLines job
+        // A splitLines job's runs, one vector per line of its code (the '\n' count + 1), each relative to its line's start.
+        std::vector<std::vector<CodeRun>> lines;
         bool highlighted = false;
     };
 

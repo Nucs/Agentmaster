@@ -162,7 +162,15 @@ namespace Agentmaster
                             if (ParseHighlightHtml(whole.substr(newline + 1), text, runs) && text.size() == job.code.size())
                             {
                                 result.language.assign(whole.substr(0, newline));
-                                result.runs = std::move(runs);
+                                if (job.splitLines)
+                                {
+                                    // Cut per line HERE, off the owner's UI thread (CodeJob::splitLines).
+                                    result.lines = SplitCodeRunsByLine(job.code, runs);
+                                }
+                                else
+                                {
+                                    result.runs = std::move(runs);
+                                }
                                 result.highlighted = true;
                             }
                         }

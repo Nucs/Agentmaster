@@ -209,7 +209,8 @@ reply with a ```` ```cpp ```` block, a ```` ```text ```` block and an unnamed 6-
 
 **Phases**
 1. **Blocks.** *Do:* Show Transcript (Default). *Expect:* the ```` ```cpp ```` block colored (Rider: blue keywords, amber
-   strings, green comments); the ```` ```text ```` block plain; the unnamed SQL block colored (a guess). *Check:* [LOG]
+   strings, green comments) in place - nothing on the page moves when the colors arrive; the ```` ```text ```` block
+   plain; the unnamed SQL block colored (a guess). *Check:* [LOG]
    `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms`; [UIA] the block's text unchanged (runs only).
 2. **Diff cards.** *Do:* key 9 (Diff). *Expect:* `app.py`'s card colored over its green / red bands; `notes.txt`'s card
    plain; Expand on `app.py` → the revealed lines colored a moment later.
