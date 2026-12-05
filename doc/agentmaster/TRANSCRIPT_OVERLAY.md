@@ -16,7 +16,7 @@ Assistant Only after a separator, with their row of twelve boxes (§3j, the elev
 fifteenth ask) — not built. 2026-12-05: the Diff tab names temporary files `temp/…` and its outline's **temp** button
 shows or hides them (§3l *Temp files*, the first of the sixteenth ask's four) — not built; then the outline follows the
 page — the dominant turn lit, its entry gliding to the top third, a sync button, a draggable splitter (§3l *Scroll
-sync*, the second) — not built.
+sync*, the second) — not built; then the card grows to 94% × 84% (§3, the third) — not built.
 
 ## 1. The ask (verbatim)
 
@@ -149,6 +149,10 @@ The user's picks for the second, from four questions (each option a live mockup:
 - **Direction:** "Page drives the outline" — scrolling the outline moves only the outline.
 - With them: *"The vertical line splitting between left and right size should be resizable with drag and drop"*.
 
+The user's pick for the third, from one question (each option the card drawn over a window, today's dashed): "94% x 84%
+(+10% area)" — over "99% x 88%" (+10% of each side) and "100% x 90%" (+10 points): the card's area grows by 10%,
+centered, with the backdrop still visible all around.
+
 ## 2. Where it opens
 
 Every entry opens the overlay over **whatever is on screen** (a terminal tab, the Agent Manager page, the
@@ -170,9 +174,12 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
 
 ## 3. What it looks like
 
-- A card **90% of the window wide and 80% tall**, centered, over a 40%-black backdrop that covers the whole
-  page (all of Root's rows). The size comes from a 3×3 star grid (1:8:1 rows, 5:90:5 columns) — no size
-  code, it follows every resize through layout. (60% wide at first, then 85%, then 90% — the follow-ups.)
+- A card **94% of the window wide and 84% tall**, centered, over a 40%-black backdrop that covers the whole
+  page (all of Root's rows). The size comes from a 3×3 star grid (8:84:8 rows, 3:94:3 columns) — no size
+  code, it follows every resize through layout. (60% wide at first, then 85%, then 90% × 80%, then 94% × 84% —
+  the follow-ups; the last one the sixteenth ask's third change, "increase the window default size by 10% of
+  current rounded to all directions", the user's pick "94% x 84% (+10% area)": the AREA grows 10%, each side
+  ×1.049 rounded, centered so it grows the same in every direction.) Full screen (§3n) is unchanged.
 - **Header**: reading-mode icon · "Transcript" · the session line (title · short id · "Codex") · then, at
   the top-right, **↵ Wrap** (§3c) · Copy · Refresh · **⛶ Full screen** (§3n) · Close (✕).
 - **Tabs**, one per level in the Copy menu's order — **Default · Max · Full · Compact · Minimal** — then a
@@ -845,14 +852,14 @@ is on, "like fullscreen does".
 - **Remembered, like ↵ Wrap**: `AppSettings::transcriptOverlayFullScreen` (default false), a freshest-disk RMW by the
   overlay (`_RememberFullScreen`; both cog-Save preserve blocks keep it), read on every FRESH open (`Show` with the
   overlay closed — a retarget or a level switch keeps the view it has), before the host shows, so the card never flashes
-  at 90% × 80% first. **Only the ⛶ button and F11 write it**: Esc's step back, a close (✕, F4, a tab switch, the Agent
+  at 94% × 84% first. **Only the ⛶ button and F11 write it**: Esc's step back, a close (✕, F4, a tab switch, the Agent
   Manager page) and a failed open leave the choice as it was — with it on, every open (F4, a menu, any window) takes the
   monitor until the button or F11 turns it off.
 - **Keys** (both Esc paths — the card's `KeyDown` and the page's tunneling `_ManagerPaneNavPreviewKeyDown` — keep one
   order): an open (i) guide closes first; then, in full screen, Esc steps back to the card (`LeaveFullScreen`; the window
   is given back); then Esc closes. **F11** — Windows Terminal's `toggleFullscreen`, F11 and alt+enter by default — flips
   the transcript's full screen while it is open (`_ToggleTranscriptFullScreen`), taken in the tunneling handler and never
-  dispatched (the action's own handler would make the window full screen behind a 90% × 80% card); a held key's repeats
+  dispatched (the action's own handler would make the window full screen behind a 94% × 84% card); a held key's repeats
   are swallowed. With the transcript closed the key keeps its own meaning. **F4** closes from either view (§3m), and
   every close gives the window back.
 - **Logs**: `[nav] transcript-fullscreen <sid8> on (button, remembered)` / `on (remembered)` (a fresh open) / `off (esc)`
@@ -1181,7 +1188,7 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 1. `tests\run-m5-tests.bat` → `[MarkdownBlocks]` passes (or `[info] skipped` without the vcpkg tree).
 2. Lib compile-check, then a dev deploy (user's permission first — CLAUDE.md *Development Rules*).
 3. Open from each entry in §2: a Claude tab, a forked tab, a team lead (agents), a Codex tab, an external
-   row. Check: the remembered level selected (Default on a first run), the 90% × 80% size, the five tabs,
+   row. Check: the remembered level selected (Default on a first run), the 94% × 84% size, the five tabs,
    scrolling, the status line.
 4. Close with Esc, a click outside, ✕, Ctrl+Tab, a click on another tab, a tab drag, Move to start.
    Each time keyboard focus must land back in the terminal (type a key) — or on the Manager page.

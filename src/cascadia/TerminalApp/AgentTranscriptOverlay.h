@@ -1190,7 +1190,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Grid _pageRoot{ nullptr }; // the page's Root (the focus guard's boundary)
         winrt::Windows::UI::Xaml::Controls::Grid _host{ nullptr }; // the full-page layer (backdrop + card), Collapsed while closed
         winrt::Windows::UI::Xaml::Controls::Border _backdrop{ nullptr }; // the dim surface outside the card — a press here closes
-        winrt::Windows::UI::Xaml::Controls::Border _card{ nullptr }; // the reading card (90% x 80% via the host's star grid; every cell of it while full screen, _ApplyFullScreenLayout)
+        winrt::Windows::UI::Xaml::Controls::Border _card{ nullptr }; // the reading card (94% x 84% via the host's star grid; every cell of it while full screen, _ApplyFullScreenLayout)
         winrt::Windows::UI::Xaml::Controls::Grid _headerRow{ nullptr }; // icon · title · session line · Wrap / Copy / Refresh / Full screen / Close
         winrt::Windows::UI::Xaml::Controls::TextBlock _subtitleText{ nullptr }; // the session line
         winrt::Windows::UI::Xaml::Controls::Button _wrapButton{ nullptr }; // the header's ↵ line-wrap toggle, first of its buttons (_ToggleWrapLines)

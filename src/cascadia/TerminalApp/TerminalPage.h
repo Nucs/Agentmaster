@@ -4630,7 +4630,7 @@ namespace winrt::TerminalApp::implementation
 
         // --- Agentmaster TRANSCRIPT OVERLAY (TerminalPage.AgentTranscript.cpp; AgentTranscriptOverlay.h) ---
         // A session's conversation, rendered as Markdown at a detail level, in a reading card laid over
-        // the WHOLE page (90% x 80% of the window). One per window, built on first use. Opened by every
+        // the WHOLE page (94% x 84% of the window). One per window, built on first use. Opened by every
         // "Show Transcript" / "Copy ▸ Transcript ▸ Show" item and by F4 (the agentShowSessionTranscript
         // action, _HandleAgentShowSessionTranscript — declared by the action X-macro at the end of this
         // class); closed by Esc / a click outside / its ✕ / F4 again, and by the page on any tab switch

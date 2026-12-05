@@ -2475,7 +2475,7 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): Windows Terminal's full-screen key (F11 and alt+enter by default) flips
         // the TRANSCRIPT's full screen while it is open — its ⛶ button, remembered like it — instead of the window's alone:
         // the transcript's view and the window's full screen go together. Taken here and never dispatched, because the
-        // action's own handler would make the window full screen behind a card that stays 90% × 80%. With the transcript
+        // action's own handler would make the window full screen behind a card that stays 94% × 84%. With the transcript
         // closed (here: the Agent Manager page) the key keeps its own meaning — the page's KeyDown runs the action as ever.
         // A held key's repeats are swallowed (each would flip it again), and the key never reaches the card.
         case ShortcutAction::ToggleFullscreen:

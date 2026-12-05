@@ -754,7 +754,7 @@ namespace winrt::TerminalApp::implementation
         _pageRoot = pageRoot;
         _BuildUi();
         // Span EVERY row of the page (tab row when it isn't in the titlebar, infobars, content) so the
-        // card's 90% x 80% is of the window, and the backdrop catches every click outside it.
+        // card's 94% x 84% is of the window, and the backdrop catches every click outside it.
         const auto rows = pageRoot.RowDefinitions().Size();
         Grid::SetRow(_host, 0);
         Grid::SetRowSpan(_host, static_cast<int32_t>(std::max<uint32_t>(rows, 1)));
@@ -826,18 +826,20 @@ namespace winrt::TerminalApp::implementation
         _diff.outlineFile = MakeBrush(0xFF, 0xA8, 0xA8, 0xA8);
         _diff.outlineLit = SolidColorBrush{ ColorHelper::FromArgb(0x2E, accent.R, accent.G, accent.B) };
 
-        // --- the host: a 3x3 star grid whose middle cell IS the card's 90% x 80% (no size math, no
-        // SizeChanged handler — it follows every window resize through layout alone) ---
+        // --- the host: a 3x3 star grid whose middle cell IS the card's 94% x 84% (no size math, no
+        // SizeChanged handler — it follows every window resize through layout alone). The card grew from 90% x 80% by 10%
+        // of its AREA, centered (each side x1.049, rounded; the sixteenth ask's third change, the user's pick "94% x 84%
+        // (+10% area)" - TRANSCRIPT_OVERLAY.md §3) ---
         _host = Grid{};
         _host.RequestedTheme(ElementTheme::Dark); // Agentmaster surfaces are always dark (CLAUDE.md conventions)
         _host.Visibility(Visibility::Collapsed);
-        for (const double weight : { 1.0, 8.0, 1.0 }) // 10% · 80% · 10% of the height
+        for (const double weight : { 8.0, 84.0, 8.0 }) // 8% · 84% · 8% of the height
         {
             RowDefinition row;
             row.Height(GridLength{ weight, GridUnitType::Star });
             _host.RowDefinitions().Append(row);
         }
-        for (const double weight : { 5.0, 90.0, 5.0 }) // 5% · 90% · 5% of the width
+        for (const double weight : { 3.0, 94.0, 3.0 }) // 3% · 94% · 3% of the width
         {
             ColumnDefinition column;
             column.Width(GridLength{ weight, GridUnitType::Star });
@@ -1544,7 +1546,7 @@ namespace winrt::TerminalApp::implementation
             _wrapLines = _RememberedWrapLines();
             _UpdateWrapButton();
             // FULL SCREEN (TRANSCRIPT_OVERLAY.md §3n; the user's "Remembered, like ↵ Wrap"): the choice last made in ANY
-            // window, read fresh on a fresh open and applied BEFORE the host shows, so the card never flashes at 90% × 80%
+            // window, read fresh on a fresh open and applied BEFORE the host shows, so the card never flashes at 94% × 84%
             // first. On, it also asks the page for the window's full screen (one tick later, the page's own pace). Never
             // remembered from here: this only follows the choice.
             if (opening)

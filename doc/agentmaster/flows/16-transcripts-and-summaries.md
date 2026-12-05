@@ -17,7 +17,7 @@ everywhere. 0.7.10: a fork's separator reads `fork <id8>`.
 
 ```text
  Show Transcript (any session menu, the badge, the summary panel)
-     ─► the card (90% × 80%) at the level LAST PICKED in any window ─► tabs Default · Max · Full · Compact · Minimal (1–5)
+     ─► the card (94% × 84%) at the level LAST PICKED in any window ─► tabs Default · Max · Full · Compact · Minimal (1–5)
      ─► rendered off-thread, built in time slices (the top first) ─► folds · Expand all · ↵ wrap · chain links · Copy · ↻
      ─► closed by Esc · a click outside · ✕ · any tab switch / move / drag / the Manager page ─► focus back to the terminal
  the summary (per-tab panel, side panel, the Manager's Summary pane, the hover card, Copy ▸ Summary)

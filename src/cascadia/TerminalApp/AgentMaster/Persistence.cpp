@@ -1341,7 +1341,7 @@ namespace Agentmaster
         // The transcript overlay's ↵ line-wrap toggle (absent => ON: long lines wrap, the view as it was
         // before the toggle existed).
         s.transcriptOverlayWrapLines = v.BoolAt(L"transcriptOverlayWrapLines", true);
-        // The transcript overlay's ⛶ full-screen toggle (TRANSCRIPT_OVERLAY.md §3n; absent => OFF: the 90% × 80% card, the
+        // The transcript overlay's ⛶ full-screen toggle (TRANSCRIPT_OVERLAY.md §3n; absent => OFF: the 94% × 84% card, the
         // view as it was before the toggle existed).
         s.transcriptOverlayFullScreen = v.BoolAt(L"transcriptOverlayFullScreen", false);
         // The Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files"; absent => ON: every file shows, the tab as it

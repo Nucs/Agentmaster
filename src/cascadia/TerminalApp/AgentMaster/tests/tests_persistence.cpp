@@ -935,7 +935,7 @@ void TestAppSettings()
         in.tabColorPickerAdvancedOpen = false; // non-default (default true = ... and its More/Less "advanced" inputs expanded)
         in.transcriptOverlayLevel = L"compact"; // non-default (default "default") — the transcript overlay's last-picked level tab
         in.transcriptOverlayWrapLines = false; // non-default (default true = long lines wrap) — the transcript overlay's line-wrap toggle
-        in.transcriptOverlayFullScreen = true; // non-default (default false = the 90% x 80% card) — the transcript overlay's full-screen toggle (TRANSCRIPT_OVERLAY.md §3n)
+        in.transcriptOverlayFullScreen = true; // non-default (default false = the 94% x 84% card) — the transcript overlay's full-screen toggle (TRANSCRIPT_OVERLAY.md §3n)
         in.transcriptOverlayDiffShowTemp = false; // non-default (default true = every file shows) — the Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files")
         in.transcriptOverlayDiffSyncOutline = false; // non-default (default true = the outline follows the page) — the Diff tab's sync button (§3l "Scroll sync")
         in.transcriptOverlayDiffOutlineWidth = 312.0; // non-default (default 0 = the 240 DIP default) — the Diff outline's dragged width
@@ -1243,7 +1243,7 @@ void TestAppSettings()
         CHECK(out.tabColorPickerCustomOpen == true && out.tabColorPickerAdvancedOpen == true, "settings tab color picker opens with Custom + advanced expanded by default on empty");
         CHECK(out.transcriptOverlayLevel == L"default", "settings transcriptOverlayLevel default \"default\" (the overlay opens at Default) on empty");
         CHECK(out.transcriptOverlayWrapLines == true, "settings transcriptOverlayWrapLines default true (long lines wrap) on empty");
-        CHECK(out.transcriptOverlayFullScreen == false, "settings transcriptOverlayFullScreen default false (the 90% x 80% card) on empty");
+        CHECK(out.transcriptOverlayFullScreen == false, "settings transcriptOverlayFullScreen default false (the 94% x 84% card) on empty");
         CHECK(out.transcriptOverlayDiffShowTemp == true, "settings transcriptOverlayDiffShowTemp default true (every file shows) on empty");
         CHECK(out.transcriptOverlayDiffSyncOutline == true, "settings transcriptOverlayDiffSyncOutline default true (the outline follows the page) on empty");
         CHECK(out.transcriptOverlayDiffOutlineWidth == 0.0, "settings transcriptOverlayDiffOutlineWidth default 0 (the default width) on empty");

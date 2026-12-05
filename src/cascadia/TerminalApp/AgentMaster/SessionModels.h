@@ -3343,7 +3343,7 @@ namespace Agentmaster
         // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): whether the transcript overlay opens FULL SCREEN — its header's ⛶ toggle
         // (and F11 while it is open). ON: the transcript fills the whole monitor its window is on, the window entering
         // Windows Terminal's own full screen for as long as the transcript shows it (restored when it leaves or closes).
-        // OFF (the default): the 90% × 80% card. GLOBAL + persisted exactly like transcriptOverlayWrapLines (the user's pick
+        // OFF (the default): the 94% × 84% card. GLOBAL + persisted exactly like transcriptOverlayWrapLines (the user's pick
         // of 2026-11-26, "Remembered, like ↵ Wrap"): each flip of the toggle is a freshest-disk RMW written by the overlay
         // itself (never the cog form — so both cog-Save preserve blocks restore it), and every FRESH open re-reads it, so a
         // flip in one window decides the next open in every window. ⚠ Only the toggle writes it: Esc's step back to the
