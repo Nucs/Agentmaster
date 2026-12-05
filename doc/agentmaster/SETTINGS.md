@@ -408,7 +408,9 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
 - The transcript view: `transcriptOverlayLevel` (`default`; a level's name or a box tab's: `custom`, `user-only`,
   `assistant-only`; or `diff`, the Diff tab, TRANSCRIPT_OVERLAY.md §3l), `transcriptOverlayWrapLines` (true),
   `transcriptOverlayFullScreen` (false: the ⛶ full-screen toggle, TRANSCRIPT_OVERLAY.md §3n — written only by the toggle
-  and F11, read at every fresh open), and the box tabs' ticked boxes `transcriptOverlayCustomBoxes`,
+  and F11, read at every fresh open), `transcriptOverlayDiffShowTemp` (true: the Diff tab's temp button shows every
+  temporary file — a session's scratchpad and %TEMP% files, named `temp/…`; TRANSCRIPT_OVERLAY.md §3l *Temp files* — read
+  at every open), and the box tabs' ticked boxes `transcriptOverlayCustomBoxes`,
   `transcriptOverlayUserOnlyBoxes`, `transcriptOverlayAssistantOnlyBoxes` (each an empty list: every box clear), each a list
   of box names (`ops`, `narration`, …) kept verbatim. All written by the overlay itself (freshest-disk RMWs; both cog-Save
   preserve blocks keep them) and read at every open (TRANSCRIPT_OVERLAY.md §3j).

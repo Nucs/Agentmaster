@@ -3349,6 +3349,14 @@ namespace Agentmaster
         // flip in one window decides the next open in every window. ⚠ Only the toggle writes it: Esc's step back to the
         // card, a close and a tab switch leave the choice as it was. Default false.
         bool transcriptOverlayFullScreen{ false };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3l "Temp files"): whether the transcript overlay's Diff tab SHOWS its temporary
+        // files - the ones it names "temp/..." (a Claude Code session's scratchpad, %TEMP%) - its outline's temp button. ON
+        // (the default): every file shows. OFF: their cards, their changed-back notes and their outline entries are hidden,
+        // and the turn headings and the status count what is left. GLOBAL + persisted exactly like transcriptOverlayWrapLines
+        // (the user's "Add a toggle for showing/hiding temp files, through temp button"): each click is a freshest-disk RMW
+        // written by the overlay itself (never the cog form - so both cog-Save preserve blocks restore it), and every open
+        // re-reads it. Default true.
+        bool transcriptOverlayDiffShowTemp{ true };
         // Agentmaster (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e): the KIND the launcher card OPENS on — the
         // last kind the user picked on its kind chip, in any window: "claude", "codex", or "profile:{guid}" (a Windows Terminal
         // profile; LauncherRules.h FormatLaunchKindToken / ParseLaunchKindToken — a word, never an enum number, so a reorder

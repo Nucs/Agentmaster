@@ -305,9 +305,22 @@ namespace winrt::TerminalApp::implementation
         struct DiffOutlineFile
         {
             std::wstring path; // as the card names it
+            std::wstring fullPath; // the file on disk (the diff's "+++" side; "" for none): the entry's tooltip adds it when it differs
             int added = 0;
             int removed = 0;
             size_t block = 0; // the card's block index (the jump target, LevelView::diffCards)
+            bool temp = false; // a TEMPORARY file ("temp/...", TranscriptDiff.h IsDiffTempPath): the temp button hides its entry
+        };
+        // The part of a Diff turn heading's counts ("· 3 files · +60 -2") that TEMPORARY files make (TRANSCRIPT_OVERLAY.md §3l
+        // "Temp files"): with the temp button off, the heading is drawn with these taken off (_BuildDiffHeading), so it counts
+        // what the page shows. Made on the render's pool thread (_ScanDiffTempItems), one per heading whose turn changed a
+        // temporary file.
+        struct DiffTempTally
+        {
+            size_t item = 0; // the heading's item (a DiffHeading, or the "Work before the first prompt" heading's Block)
+            int files = 0; // its temporary files with a card, each once (a file shown edit by edit counts once, as the heading does)
+            int added = 0; // their +a
+            int removed = 0; // their -d
         };
         struct DiffOutlineTurn
         {
@@ -448,6 +461,32 @@ namespace winrt::TerminalApp::implementation
             std::vector<std::shared_ptr<DiffCard>> diffCards;
             // The status line's words for a Diff view that is done ("23 turns · 9 with changes · 14 files · +412 -87").
             std::wstring diffSummary;
+            // --- the Diff tab's TEMPORARY files (TRANSCRIPT_OVERLAY.md §3l "Temp files"; the sixteenth ask) ---
+            // The view's items are laid out for the temp button OFF (true: temporary files hidden) - the state its list was
+            // last brought to (_ApplyDiffTempVisibility), lagging the overlay's _diffShowTemp only inside that call; read by
+            // _ItemShown, so the list's estimates and builds follow it.
+            bool diffHideTemp = false;
+            // The items a temporary file makes, in rising order (a binary search in _ItemShown): its cards and its
+            // "changed and changed back" notes. Hidden together while the temp button is off.
+            std::vector<size_t> diffTempItems;
+            // Per turn heading whose turn changed temporary files, their share of its counts (rising by item).
+            std::vector<DiffTempTally> diffTempHeadings;
+            // The status line's words with the temporary files left out (and how many are hidden), shown while they are.
+            std::wstring diffSummaryNoTemp;
+            // How many different temporary files the view's cards change (the temp button's tip).
+            size_t diffTempFiles = 0;
+            // The outline column's fixed header: its words ("CHANGED FILES BY TURN", or why nothing is listed) and, at its
+            // right end, the TEMP button - a text toggle on a childless rounded face, shown only while the view has
+            // temporary files (_UpdateDiffTempButton).
+            winrt::Windows::UI::Xaml::Controls::TextBlock outlineTitle{ nullptr };
+            winrt::Windows::UI::Xaml::Controls::Button diffTempButton{ nullptr };
+            winrt::Windows::UI::Xaml::Controls::Border diffTempFace{ nullptr };
+            winrt::Windows::UI::Xaml::Controls::TextBlock diffTempLabel{ nullptr };
+            // The outline's first line while temporary files are hidden: "2 temp files hidden - the temp button shows them".
+            winrt::Windows::UI::Xaml::Controls::TextBlock outlineTempNote{ nullptr };
+            // The outline entries the temp button hides: every temporary file's entry and every turn entry whose files are
+            // all temporary (its turn changed nothing else the page shows).
+            std::vector<winrt::Windows::UI::Xaml::Controls::Button> outlineTempEntries;
         };
 
         // What the background render hands the UI thread for one level.
@@ -466,6 +505,10 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::MdSessionChain chain; // the Session chain list + the session headings among `blocks` (MdFindSessionChain)
             std::vector<DiffOutlineTurn> outline; // the Diff tab: its turns that changed files, with their files (BuildDiffOutline)
             std::wstring diffSummary; // the Diff tab: its status line's words
+            std::wstring diffSummaryNoTemp; // the Diff tab: the words with its temporary files left out (_ScanDiffOutline)
+            size_t diffTempFiles = 0; // the Diff tab: how many different temporary files its cards change (_ScanDiffOutline)
+            std::vector<size_t> diffTempItems; // the Diff tab: the items temporary files make, rising (_ScanDiffTempItems)
+            std::vector<DiffTempTally> diffTempHeadings; // the Diff tab: the headings' temporary shares, rising (_ScanDiffTempItems)
             ::Agentmaster::TranscriptItemModel model; // the items (BuildTranscriptItems over blocks, areas, chain)
             std::vector<std::shared_ptr<DiffCard>> diffCards; // the Diff tab: every card's model, in model.cards order (_PrepareDiffCards)
             // For the log line: how this render came by its parsed transcript (P5) - " loaded in 12345ms", " (the open's load
@@ -608,7 +651,10 @@ namespace winrt::TerminalApp::implementation
         // words>", the files' total +/-) and under it a button per file (its path, +a -d). A click scrolls the page to that
         // turn's heading or that file's card (the virtualized list jumps there and builds it). Built once per render (the
         // outline is short: one entry per changed file); a turn without changes is not listed - it stays in the page as its
-        // messages.
+        // messages. The column's fixed header gets its words (the list's title, or why it is empty). A temporary file's
+        // entry reads "temp/<name>" ("temp/…/<name>" when deeper: DiffOutlineFileName) with "temp/" in the accent, and it -
+        // with every turn entry whose files are all temporary - is collected for the temp button (outlineTempEntries) and
+        // starts hidden when the view hides temporary files; the list opens with the "N temp files hidden" line then.
         // Parameters: view — the Diff view; turns — its outline (LevelRender::outline).
         // Throws winrt::hresult_error / std::bad_alloc (_ApplyLevelRender's callers contain them).
         void _BuildDiffOutline(LevelView& view, const std::vector<DiffOutlineTurn>& turns);
@@ -631,9 +677,52 @@ namespace winrt::TerminalApp::implementation
         // A turn heading of the Diff page ("### Turn 4 · <times> · 2 files · +9 -1"): the heading as every view draws it, with
         // its trailing counts drawn the GitHub way - the "2 files" dim, "+9" green, "-1" red. A heading without counts (a turn
         // that changed nothing, a session heading) is drawn as usual. (The speaker reset a heading makes is the item model's.)
-        // Parameters: block — the heading.
+        // With temporary files hidden, `hidden` (the turn's temporary share) is taken off the counts, so the heading counts
+        // what the page shows; a turn that changed ONLY temporary files then reads like a turn that changed nothing.
+        // Parameters: block — the heading; hidden — the share to take off, or null (temp files shown, or none in the turn).
         // Returns the heading's text block. Throws winrt::hresult_error / std::bad_alloc (the item build contains them).
-        winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffHeading(const ::Agentmaster::MdBlock& block);
+        winrt::Windows::UI::Xaml::FrameworkElement _BuildDiffHeading(const ::Agentmaster::MdBlock& block, const DiffTempTally* hidden);
+        // Find the TEMPORARY files' part of a Diff document, on the render's pool thread, once its items and card models
+        // exist: every card whose file is temporary (IsDiffTempPath of its shown name) and every temporary file's "changed
+        // and changed back" note (DiffNoNetChangeNotePath) go into `diffTempItems`; each turn heading whose turn has such
+        // cards gets its share of the counts (`diffTempHeadings`: the files once each, their +/-). Static: no member, no XAML.
+        // Parameters: blocks — the parsed document; model — its items; cards — its card models (model.cards order:
+        //             _PrepareDiffCards' output); out — receives diffTempItems and diffTempHeadings.
+        // Throws std::bad_alloc only (_RenderLevel's net contains it).
+        static void _ScanDiffTempItems(const std::vector<::Agentmaster::MdBlock>& blocks,
+                                       const ::Agentmaster::TranscriptItemModel& model,
+                                       const std::vector<std::shared_ptr<DiffCard>>& cards,
+                                       LevelRender& out);
+        // The TEMP button's click (and a fresh open reading another window's choice): show (`show` true) or hide every
+        // temporary file of the Diff tab - its cards, its changed-back notes, its outline entries - and remember the choice
+        // for every window when asked (the user's "Add a toggle for showing/hiding temp files, through temp button").
+        // Parameters: show — the state wanted; remember — write it to settings.json (the button) or not (an open following
+        //             the remembered state); why — for the [nav] transcript-diff-temp line.
+        // Never throws: every step is contained and logged (Rule #18); the flag moves first, so the next build of the page
+        // follows it even when a repaint failed.
+        void _SetDiffShowTemp(bool show, bool remember, std::wstring_view why) noexcept;
+        // Bring the Diff view `view` up to _diffShowTemp: its temporary items take room again or none (the reader's top line
+        // kept where it is, AgentVirtualItems::KeepTopThrough), the headings whose counts change are built again, the
+        // outline's temporary entries and its "N temp files hidden" line show or go, the button and (for the current view)
+        // the status follow. A no-op for the items when the view already is in that state.
+        // Parameters: view — the Diff view (a view never rendered only records the state).
+        // Throws winrt::hresult_error / std::bad_alloc (_SetDiffShowTemp and _ApplyLevelRender contain them).
+        void _ApplyDiffTempVisibility(LevelView& view);
+        // Paint the Diff view's TEMP button for _diffShowTemp: a tinted face (the ↵ toggle's ON look) while temporary files
+        // show, a hairline frame and dim words while they are hidden; its tip says which, how many files, and that a click
+        // flips it for every window. Collapsed while the view has no temporary file. No-op before the view's frame exists.
+        // Parameters: view — the Diff view.
+        // Throws winrt::hresult_error on a XAML failure (every caller contains it).
+        void _UpdateDiffTempButton(LevelView& view);
+        // The temp button's state last chosen in ANY window (AppSettings::transcriptOverlayDiffShowTemp, read fresh from
+        // settings.json - the _RememberedWrapLines recipe). Returns true (temporary files shown, the default) also when the
+        // read fails (logged).
+        static bool _RememberedDiffShowTemp() noexcept;
+        // Store `show` as the state every window's next open uses: the freshest-disk read-modify-write of just that field,
+        // skipped when the file already holds it (the _RememberWrapLines recipe). Best-effort: a failed write (logged)
+        // costs only the remembered state.
+        // Parameters: show — the state just chosen (true = temporary files shown).
+        static void _RememberDiffShowTemp(bool show) noexcept;
         // A Bash row of the Diff page ("- `$` <reason> ×N", IsTranscriptDiffBashRow): a "$" chip, the reason (its own styled
         // runs: a command shown as code stays code), and - for a reason repeated in the turn - a "×N" pill. No list marker:
         // the chip is the row's mark.
@@ -787,7 +876,11 @@ namespace winrt::TerminalApp::implementation
         // message quoted under a "❯" or "✉" label is its title; every top-level ```diff block is one of its files - its shown
         // path from the fence's info, its +/- from its rows (ParseUnifiedDiff). A turn with no diff block is counted but left
         // out of the outline. The words: "23 turns · 9 with changes · 14 files · +412 −87" (files counted once each, by path).
-        // Parameters: blocks — the parsed Diff document; out — receives `outline` and `diffSummary`.
+        // A file whose shown name is temporary ("temp/...", IsDiffTempPath) is marked so on its entry, and the words are made a
+        // second time with the temporary files left out ("… · 12 files · +400 −80 · 2 temp files hidden"), for while the
+        // temp button hides them.
+        // Parameters: blocks — the parsed Diff document; out — receives `outline`, `diffSummary`, `diffSummaryNoTemp` and
+        //             `diffTempFiles`.
         // Throws std::bad_alloc only (_RenderLevel's net contains it).
         static void _ScanDiffOutline(const std::vector<::Agentmaster::MdBlock>& blocks, LevelRender& out);
         // UI thread: adopt a finished render — unless the overlay was retargeted, refreshed or closed
@@ -820,7 +913,8 @@ namespace winrt::TerminalApp::implementation
         // changed, every item not built is estimated again for it (AgentVirtualItems::Reestimate); either way a build tick
         // is asked for (a taller viewport needs more items). Never throws (contained + logged).
         void _OnViewResized(int level) noexcept;
-        // Whether item `item` of `view` takes room: not a block of a closed fold. Never throws.
+        // Whether item `item` of `view` takes room: not a block of a closed fold, nor - while the Diff view hides them
+        // (LevelView::diffHideTemp) - a temporary file's card or changed-back note (LevelView::diffTempItems). Never throws.
         static bool _ItemShown(const LevelView& view, size_t item) noexcept;
         // Item `item`'s work units for a build tick's budget (P3): an open diff card counts its lines, everything else 1.
         // Never throws.
@@ -1135,6 +1229,11 @@ namespace winrt::TerminalApp::implementation
         // Esc's step back (which does not) and by every close. _onFullScreenChanged is called on every change of it, so the
         // page's window state always follows it.
         bool _fullScreen = false;
+        // Whether the Diff tab SHOWS its temporary files (TRANSCRIPT_OVERLAY.md §3l "Temp files": a session's scratchpad and
+        // %TEMP% files, named "temp/..."): the outline's temp button. GLOBAL like _wrapLines - read on every open
+        // (AppSettings::transcriptOverlayDiffShowTemp), written by the button - and followed by the Diff view through
+        // LevelView::diffHideTemp (_ApplyDiffTempVisibility). Default true: every file shows.
+        bool _diffShowTemp = true;
         bool _open = false; // shown
         bool _pumpQueued = false; // a build slice is already queued (one at a time)
         // Bumped by every Show-for-a-new-conversation, Refresh and Close: a background render or a

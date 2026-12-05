@@ -4746,26 +4746,69 @@ namespace Agentmaster
                     return key;
                 }
 
-                // How the tab names a file: relative to the session's folder when it lies inside it, else whole - with '/'
-                // separators either way (the way a diff names files).
+                // This process's temp folders, for the Diff tab's "temp/" names (DiffShownPath): %TEMP% and %TMP% as the
+                // process has them - Claude Code, started with this environment, puts its own temporary files there - each
+                // also in its LONG form, since a TEMP spelled with 8.3 short names ("C:\Users\ELIBEL~1\…") and the long path
+                // a session recorded must both match. Read once per process (a magic static: thread-safe; a throw leaves it
+                // unset and the next call reads again). ⚠ Never GetTempPathW: with neither variable set it answers
+                // %USERPROFILE% (or the Windows folder), and every file in the user's home would read as temporary.
+                // Returns the folders, each once (none when neither variable is set). Throws std::bad_alloc only.
+                static const std::vector<std::wstring>& DiffTempRoots()
+                {
+                    static const std::vector<std::wstring> roots = [] {
+                        std::vector<std::wstring> out;
+                        const auto add = [&out](std::wstring folder) {
+                            while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/'))
+                            {
+                                folder.pop_back();
+                            }
+                            if (!folder.empty() && std::find(out.begin(), out.end(), folder) == out.end())
+                            {
+                                out.push_back(std::move(folder));
+                            }
+                        };
+                        for (const wchar_t* name : { L"TEMP", L"TMP" })
+                        {
+                            const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+                            if (needed <= 1)
+                            {
+                                continue; // not set (0), or set to nothing
+                            }
+                            std::wstring value(needed, L'\0');
+                            const DWORD got = GetEnvironmentVariableW(name, value.data(), needed);
+                            if (got == 0 || got >= needed)
+                            {
+                                continue; // changed between the two reads: the next process reads it right
+                            }
+                            value.resize(got);
+                            add(value);
+                            // The long form, when the folder exists and differs (GetLongPathNameW needs the folder on disk).
+                            const DWORD longNeeded = GetLongPathNameW(value.c_str(), nullptr, 0);
+                            if (longNeeded > 1)
+                            {
+                                std::wstring longForm(longNeeded, L'\0');
+                                const DWORD longGot = GetLongPathNameW(value.c_str(), longForm.data(), longNeeded);
+                                if (longGot > 0 && longGot < longNeeded)
+                                {
+                                    longForm.resize(longGot);
+                                    add(std::move(longForm));
+                                }
+                            }
+                        }
+                        return out;
+                    }();
+                    return roots;
+                }
+
+                // How the tab names a file (TranscriptDiff.h DiffShownPath): relative to the session's folder when it lies
+                // inside it, "temp/..." for a temporary file - one in a Claude Code session's scratchpad or in a temp folder
+                // (the sixteenth ask; the user's pick "Scratchpad = temp/") - else whole; with '/' separators either way (the
+                // way a diff names files). The card's "+++" line keeps the real path (Expand reads it).
+                //   path - the file as the call named it; cwd - the session's folder ("" when unknown).
+                // Returns the shown name. Throws std::bad_alloc only.
                 static std::wstring DiffDisplayPath(std::wstring_view path, const std::wstring& cwd)
                 {
-                    std::wstring shown{ path };
-                    std::replace(shown.begin(), shown.end(), L'\\', L'/');
-                    if (!cwd.empty())
-                    {
-                        std::wstring root = DiffPathKey(cwd);
-                        while (!root.empty() && root.back() == L'/')
-                        {
-                            root.pop_back();
-                        }
-                        const std::wstring key = DiffPathKey(path);
-                        if (!root.empty() && key.size() > root.size() + 1 && key.compare(0, root.size(), root) == 0 && key[root.size()] == L'/')
-                        {
-                            shown.erase(0, root.size() + 1);
-                        }
-                    }
-                    return shown;
+                    return DiffShownPath(path, cwd, DiffTempRoots());
                 }
 
                 // A fenced block holding `content` verbatim with the info string `info` - its fence one mark longer than the
@@ -5029,7 +5072,9 @@ namespace Agentmaster
                     {
                         if (file.noNetChange)
                         {
-                            out.push_back(L"_" + file.display + L": changed and changed back in this turn - no net change._\n");
+                            // The words are TranscriptDiff.h's kDiffNoNetChangeTail: the overlay finds a temp file's note by
+                            // them (its temp button hides the note with the file's cards).
+                            out.push_back(L"_" + file.display + std::wstring{ kDiffNoNetChangeTail } + L"_\n");
                             continue;
                         }
                         for (const auto& block : file.blocks)

@@ -13,7 +13,8 @@ Assistant Only after a separator, with their row of twelve boxes (§3j, the elev
 2026-11-19: the Diff tab's code wraps, no horizontal scroll bar (§3l, the thirteenth ask) — not built.
 2026-11-26: F4 shows the focused tab's transcript and F4 again closes it; the tab menu's item reads "Show Transcript
 (F4)" (§3m, the fourteenth ask) — not built. Same day: the ⛶ full-screen button, the whole monitor like F11 (§3n, the
-fifteenth ask) — not built.
+fifteenth ask) — not built. 2026-12-05: the Diff tab names temporary files `temp/…` and its outline's **temp** button
+shows or hides them (§3l *Temp files*, the first of the sixteenth ask's four) — not built.
 
 ## 1. The ask (verbatim)
 
@@ -121,6 +122,21 @@ The user's picks, from one round of mockups (four questions, each option a drawn
 - **Esc:** "Esc steps back" — the first Esc returns to the card, the next one closes; F11 toggles full screen while the
   transcript is open; F4 closes from either.
 - **The button:** "Right before ✕" — ↵ Wrap · Copy · Refresh · ⛶ · ✕, where a window keeps its maximize button.
+
+And the sixteenth (2026-12-05), four changes to the Diff tab, to be done one by one, each designed with the user first:
+
+> I have a bunch of requirement changes, go one by one completing each, asking me how you will do it using ask html questions tool
+> The transcript Diff:
+> 1. any files in scratchpad folder should be prefixed temp/, same about %TEMP%
+> 2. syncronize between scrolling on right side and sidemenu left side, have a button on top right that is checked by default - but do it gently when passing a threshold where another turn is not dominant on the screen
+> 3. increase the window default size by 10% of current rounded to all directions.
+> 4. I want the code styled and highlighted, get one that supports many many languages.
+
+The user's pick for the first, from one question (each option a drawn page):
+
+- **Names:** "Scratchpad = temp/" — a scratchpad file is `temp/` + its path inside the scratchpad, any other file under
+  %TEMP% `temp/` + its path inside %TEMP% (a session's `tasks\…` outputs keep the long `claude/<project>/<session>/`
+  middle). With it: *"But also on sidemenu."* and *"Add a toggle for showing/hiding temp files, through temp button"*.
 
 ## 2. Where it opens
 
@@ -627,11 +643,53 @@ conversation with the code it changed.
     by one**, each as Claude Code recorded it ("edit 2 of 3").
   - A `Write` over an existing file with no hunks changed nothing (Claude Code's own verdict) and is left out; a refused
     or unanswered call changed nothing.
-  - The fence's info after `diff` is the file (relative to the session's folder when inside it) and what the block is:
-    `new file`, `N edits`, `by <agent>`, `edit k of N`. A file name holding a backtick gets a tilde fence (CommonMark
-    refuses a backtick fence whose info holds one); MarkdownBlocks keeps the info after its first word (`MdBlock::infoRest`).
+  - The fence's info after `diff` is the file's SHOWN name (`DiffShownPath`: relative to the session's folder when inside
+    it, `temp/…` for a temporary file — *Temp files* below — else whole) and what the block is: `new file`, `N edits`,
+    `by <agent>`, `edit k of N`. The `+++` line keeps the real path (Expand reads it). A file name holding a backtick gets
+    a tilde fence (CommonMark refuses a backtick fence whose info holds one); MarkdownBlocks keeps the info after its
+    first word (`MdBlock::infoRest`).
 - **The turn headings** end with their files and net counts: "### Turn 4 · … · 2 files · +9 -1" — drawn with the files
-  dim, "+9" green and "−1" red.
+  dim, "+9" green and "−1" red. "### Work before the first prompt" (a transcript that opens mid-turn) is drawn the same
+  way: the item model keeps it a plain block (it has no number to jump by), and the build draws it as a turn heading
+  (`IsDiffWorkBeforeHeading` → `_BuildDiffHeading`).
+- **Temp files** (the sixteenth ask's first change; the user's pick "Scratchpad = temp/"): a TEMPORARY file is named
+  `temp/…` — on its card, its outline entry and its changed-back note — and the outline's **temp** button shows or hides
+  every one of them.
+  - **The names** (`TranscriptDiff.h` `DiffShownPath`, harness-tested): a file in a Claude Code session's SCRATCHPAD —
+    `…/claude/<project>/<session id>/scratchpad/` (the project a hash or the folder spelled with dashes, the session id a
+    GUID: `DiffScratchpadRestStart`, known by that shape, never by the name alone) — is `temp/` + its path inside the
+    scratchpad, wherever the scratchpad lies and wherever the session works. Any other file is named by the MOST SPECIFIC
+    folder that holds it: the session's folder (relative, as before) or a temp folder — %TEMP% and %TMP% as the process
+    has them, each also in its long form (`TranscriptTurns.cpp` `DiffTempRoots`, read once; ⚠ never `GetTempPathW`, which
+    answers %USERPROFILE% when neither is set), or any account's default `<drive>:\Users\<someone>\AppData\Local\Temp`
+    (`DiffUserTempRootLength`: a session run under another account, a TEMP recorded in its 8.3 short form) — giving
+    `temp/` + the path inside it. So a session working in its home folder still shows its %TEMP% files as `temp/…`, while
+    a session working INSIDE %TEMP% (a probe, a test fixture) keeps its own files relative; a tie (it works in %TEMP%
+    itself) is temporary. A session's other temp folders (`tasks`, where a background command's output goes) are plain
+    %TEMP% files: `temp/claude/<project>/<session>/tasks/…`. A file of the session's own folder whose name would start
+    with `temp/` (a project's own `temp` or `Temp` folder) is shown as `./temp/…`, so `temp/` marks a temporary file and
+    nothing else (`IsDiffTempPath`, `kDiffTempPrefix`).
+  - **Drawn:** the card's header shows "temp/" semibold in the accent blue (#9ecbff), then the rest of the name; the
+    outline entry reads `temp/<name>`, or `temp/…/<name>` when it lies deeper (`DiffOutlineFileName`), "temp/" in the
+    accent. Every outline file entry's tooltip adds the file's real path on its own line when the shown name is not the
+    whole path; the card's tooltip already names it.
+  - **The temp button**: the outline column's header is FIXED above its list — the words ("CHANGED FILES BY TURN", or
+    why nothing is listed) and, at its right end, a "temp" toggle in the code font on a childless rounded face (the ↵
+    toggle's tinted face while temporary files show; a hairline frame and dim words while hidden). Shown only while the
+    view has a temporary file (a card or a changed-back note); its tip names the count and says a click flips it for
+    every window. OFF hides every temporary file's card and changed-back note (`_ItemShown`: they take no room and are
+    never built; `LevelView::diffTempItems`, found off the UI thread by `_ScanDiffTempItems` — a note by its words,
+    `DiffNoNetChangeNotePath` / `kDiffNoNetChangeTail`, one constant for the document and the overlay), every temporary
+    file's outline entry and every turn entry whose files are all temporary (never lit then). The headings count what the
+    page shows: each turn's temporary share (`DiffTempTally`: its temporary files once each and their lines) is taken off
+    its "N files · +A −D", and a turn left with none reads like a turn that changed nothing. The outline opens with "N
+    temp files hidden - the temp button shows them", and the status counts without them, then "· N temp files hidden".
+    The flip keeps the reader's line in place (the fold toggles' `KeepTopThrough`); a reader INSIDE a temporary card
+    that just went lands at what followed it.
+  - **Remembered** like ↵ Wrap: `transcriptOverlayDiffShowTemp` (default ON) in settings.json, a freshest-disk RMW at each
+    click, read at every open (a Diff view already built is brought up to it in place); both cog-Save preserve blocks keep
+    it. Logs `[nav] transcript-diff-temp <sid8> shown|hidden (button, remembered)` (or `(remembered)` when an open
+    followed another window's choice).
 - **Each block is a GitHub-style card** (`_BuildDiffCard`, GitHub's dark palette): a header bar — a chevron, "+a −d",
   five diffstat squares (one per line up to five, else in proportion), the file, what the block is, and a **Viewed** box
   (GitHub's: ticked closes the card and dims its outline entry; for this open of the transcript only) — over the hunks:
@@ -665,19 +723,21 @@ conversation with the code it changed.
   after this turn"; a file that cannot be read (moved, deleted, locked, too big) says so. An unnumbered card has no
   expand rows and says why. The arithmetic is `TranscriptDiff.h`'s (`DiffRemainingAbove`, `DiffRemainingBelow`,
   `DiffExpandTake`, `DiffExpandLabel`), harness-tested.
-- **The outline** (the pick "Outline + long page"): a 240 DIP column left of the page, "CHANGED FILES BY TURN" — per turn
-  that changed files "Turn 4 · <its message's first line>" and under it each file's NAME with its "+a −d" (the full path
-  in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its card — at once, built or
+- **The outline** (the pick "Outline + long page"): a 240 DIP column left of the page under a fixed header ("CHANGED
+  FILES BY TURN" and the temp button, *Temp files* above) — per turn that changed files "Turn 4 · <its message's first
+  line>" and under it each file's NAME with its "+a −d" (the shown name and the real path in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its card — at once, built or
   not: the virtualized page jumps to the item (known from the render, `TranscriptItemModel::turns` / `cards`), builds it
   there and corrects to its measured place. The entry of the turn whose heading is at the top
   of the page is lit (the accent at ~18 %) as the page scrolls, and the outline scrolls to keep it in sight; a turn with no
   change has no entry, so nothing is lit while the reader is in one. Computed off the UI thread with the parse
   (`_ScanDiffOutline`); at most 3,000 entries.
-- **Status**: "23 turns · 9 with changes · 14 files · +412 −87 · rendered in X" (files counted once each by path).
+- **Status**: "23 turns · 9 with changes · 14 files · +412 −87 · rendered in X" (files counted once each by path); with
+  temporary files hidden, the same counts without them, then "· 2 temp files hidden".
 - **Not on Diff**: the box row, Expand all (nothing folds). A Codex session has no Claude Code edit record: the tab says so.
 - Logs: the render's `[transcript] <sid8> show diff: chars=… blocks=… (23 turns · …) rendered in …` and each file read
-  `[transcript] <sid8> diff expand read N lines path=…` (or `nothing (the file cannot be read)`). Card clicks, Viewed and
-  the outline are unlogged view actions; their failures are `[exc]` lines (`AgentTranscriptOverlay diff …`).
+  `[transcript] <sid8> diff expand read N lines path=…` (or `nothing (the file cannot be read)`), and each flip of the temp
+  button `[nav] transcript-diff-temp …`. Card clicks, Viewed and the outline are unlogged view actions; their failures are
+  `[exc]` lines (`AgentTranscriptOverlay diff …`).
 
 ### 3m. F4 — the focused tab's transcript
 
@@ -1229,3 +1289,22 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       at its old size.
     - The (i) guide open in full screen: Esc → the guide closes; Esc → the card; Esc → closed.
     - hooks.log: the `[nav] transcript-fullscreen …` lines of §6.
+21. Temp files on the Diff tab (§3l *Temp files*) — the first build after it is a PURGED one (`SessionModels.h`). No e2e
+    flow yet. Open the Diff tab of a session that wrote files in its scratchpad and elsewhere in %TEMP% (most long
+    sessions here do):
+    - A scratchpad file's card reads `temp/<its path inside the scratchpad>`, "temp/" bold and blue; a %TEMP% file's
+      `temp/<its path inside %TEMP%>` (a background task's output `temp/claude/<project>/<session>/tasks/…`); a file of a
+      project's own `temp` folder `./temp/…`; the card's tooltip shows the real path, and Expand still reads the file.
+    - The outline: "CHANGED FILES BY TURN" stays put while the list scrolls; a temp file's entry reads `temp/<name>` or
+      `temp/…/<name>`, its tooltip the shown name and the real path; the "temp" button at the header's right end is tinted
+      (on); a session that changed no temp file shows no button.
+    - Click temp → every temp card and changed-back note leaves the page, the reader's line stays where it was (inside a
+      temp card: the page starts at what followed it); the temp entries leave the outline, with every turn entry whose files
+      were all temp; the list opens with "N temp files hidden - the temp button shows them"; a heading that counted temp
+      files counts the rest ("3 files · +60 −2" → "1 file · +8 −2"), one with only temp files has no counts; the status
+      ends "… · N temp files hidden · rendered in …". Scroll through a hidden turn → no entry lit. Click again → all back.
+    - Close, reopen (another window too) → the button is as left; a cog Save in between keeps it
+      (`transcriptOverlayDiffShowTemp` in settings.json). Turn it off in window A, open the transcript in window B whose
+      Diff view was built before → B follows at its open.
+    - hooks.log: `[nav] transcript-diff-temp <sid8> hidden (button, remembered)` per click; `… (remembered)` when an open
+      followed another window's choice.

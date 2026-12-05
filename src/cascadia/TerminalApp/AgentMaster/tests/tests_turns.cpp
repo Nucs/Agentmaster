@@ -3069,6 +3069,40 @@ namespace
                "\n";
     }
 
+    // TEMPORARY files on the Diff tab (TRANSCRIPT_OVERLAY.md 3l "Temp files"): one turn in C:/w that creates a file in a
+    // Claude Code session's scratchpad (the hash-named layout's shape, a GUID session folder), one in another account's
+    // default %TEMP% (fixed, so the document reads the same on every machine whatever this process's TEMP is), one in the
+    // project's own "temp" folder (C:/w/temp: never a temp file), and edits a %TEMP% file there and back (its note is a temp
+    // file's too). Raw strings with the delimiter J, as DiffTabTranscript.
+    // Returns the transcript's bytes (12 lines).
+    std::string DiffTempTranscript()
+    {
+        return R"J({"type":"user","uuid":"p01","parentUuid":null,"isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:00.000Z","message":{"role":"user","content":"Probe the temp files"}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p02","parentUuid":"p01","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:01.000Z","message":{"id":"n1","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"C:/Users/someone/AppData/Local/Temp/claude/C--w/aaaaaaaa-0000-4000-8000-000000000001/scratchpad/qa/probe.py","content":"x = 1\n"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p03","parentUuid":"p02","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:02.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w1","content":"File created successfully"}]},"toolUseResult":{"type":"create","filePath":"C:/Users/someone/AppData/Local/Temp/claude/C--w/aaaaaaaa-0000-4000-8000-000000000001/scratchpad/qa/probe.py","content":"x = 1\n","structuredPatch":[]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p04","parentUuid":"p03","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:03.000Z","message":{"id":"n2","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"w2","name":"Write","input":{"file_path":"C:\\Users\\someone\\AppData\\Local\\Temp\\run\\out.log","content":"ok\n"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p05","parentUuid":"p04","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:04.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w2","content":"File created successfully"}]},"toolUseResult":{"type":"create","filePath":"C:\\Users\\someone\\AppData\\Local\\Temp\\run\\out.log","content":"ok\n","structuredPatch":[]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p06","parentUuid":"p05","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:05.000Z","message":{"id":"n3","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"w3","name":"Write","input":{"file_path":"C:/w/temp/notes.md","content":"# n\n"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p07","parentUuid":"p06","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:06.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w3","content":"File created successfully"}]},"toolUseResult":{"type":"create","filePath":"C:/w/temp/notes.md","content":"# n\n","structuredPatch":[]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p08","parentUuid":"p07","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:07.000Z","message":{"id":"n4","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","old_string":"a\nb","new_string":"a\ntmp\nb"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p09","parentUuid":"p08","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:08.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"e1","content":"The file has been updated."}]},"toolUseResult":{"filePath":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","structuredPatch":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":3,"lines":[" a","+tmp"," b"]}]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p10","parentUuid":"p09","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:09.000Z","message":{"id":"n5","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"e2","name":"Edit","input":{"file_path":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","old_string":"a\ntmp\nb","new_string":"a\nb"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p11","parentUuid":"p10","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:10.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"e2","content":"The file has been updated."}]},"toolUseResult":{"filePath":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","structuredPatch":[{"oldStart":1,"oldLines":3,"newStart":1,"newLines":2,"lines":[" a","-tmp"," b"]}]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p12","parentUuid":"p11","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:11.000Z","message":{"id":"n6","role":"assistant","model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":"Probed."}]}})J"
+               "\n";
+    }
+
     // The line of `text` that starts with `prefix` ("" when none): a turn heading's whole line, wherever its times put its end.
     std::wstring DiffLineStartingWith(const std::wstring& text, std::wstring_view prefix)
     {
@@ -3315,6 +3349,53 @@ void TestTranscriptDiff()
         const std::wstring longTitle = DiffOutlineTitle(std::wstring(300, L'w'));
         CHECK(title == L"Fix the greeting" && longTitle.size() == 121 && longTitle.back() == L'\x2026' && DiffOutlineTitle(L"   ").empty(),
               "Diff: an outline title is the message's first line, its blanks collapsed, cut at 120 characters");
+
+        // ---- temporary files: their "temp/" names (TRANSCRIPT_OVERLAY.md 3l "Temp files", the user's pick "Scratchpad = temp/") ----
+        const std::vector<std::wstring> noRoots;
+        const std::vector<std::wstring> roots{ L"D:\\Tmp\\", L"C:/Users/Me/AppData/Local/Temp" };
+        const std::wstring pad = L"C:\\Users\\Me\\AppData\\Local\\Temp\\claude\\0ff9b25fc6ae1c04\\be399ea4-1047-461b-a54a-074f67dec9e1\\scratchpad\\";
+        CHECK(DiffShownPath(pad + L"qa\\Probe.py", L"K:\\proj", noRoots) == L"temp/qa/Probe.py" &&
+                  DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/claude/K--source-Agentmaster/3a0496ac-fc6e-4719-be21-7e200cd7a639/scratchpad/tg-log.txt", L"", noRoots) ==
+                      L"temp/tg-log.txt",
+              "Diff: a scratchpad file is temp/ + its path inside the scratchpad (both folder layouts; the name keeps its case)");
+        CHECK(DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/claude/K--source-Agentmaster/3a0496ac-fc6e-4719-be21-7e200cd7a639/tasks/br2.output", L"K:/proj", noRoots) ==
+                  L"temp/claude/K--source-Agentmaster/3a0496ac-fc6e-4719-be21-7e200cd7a639/tasks/br2.output",
+              "Diff: a session's other temp folders are plain %TEMP% files (only the scratchpad is flattened)");
+        CHECK(DiffShownPath(L"D:\\Tmp\\probe\\run.log", L"K:\\proj", roots) == L"temp/probe/run.log" && DiffShownPath(L"d:/tmp/x.txt", L"", roots) == L"temp/x.txt",
+              "Diff: a file under a temp root is temp/ + its path inside it (any case, either separator, a trailing one on the root)");
+        CHECK(DiffShownPath(L"C:\\Users\\Someone\\AppData\\Local\\Temp\\probe\\x.txt", L"K:/proj", noRoots) == L"temp/probe/x.txt" &&
+                  DiffShownPath(L"C:/Users/Someone/AppData/Local/Temporary/x.txt", L"", noRoots) == L"C:/Users/Someone/AppData/Local/Temporary/x.txt",
+              "Diff: any account's default temp folder is temp/ too - and only that folder (Temporary is another)");
+        CHECK(DiffShownPath(L"K:\\proj\\src\\a.cpp", L"K:\\proj\\", roots) == L"src/a.cpp" && DiffShownPath(L"E:/other/a.cpp", L"K:/proj", roots) == L"E:/other/a.cpp",
+              "Diff: a file of the session's folder is relative to it; any other file is named whole");
+        CHECK(DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/probe/run.log", L"C:/Users/Me/AppData/Local/Temp/probe", noRoots) == L"run.log" &&
+                  DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/x.txt", L"C:/Users/Me", noRoots) == L"temp/x.txt" &&
+                  DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/x.txt", L"C:/Users/Me/AppData/Local/Temp", noRoots) == L"temp/x.txt",
+              "Diff: the most specific folder names a file - a session working inside %TEMP% keeps its files, one in its home gets temp/, a tie is temp");
+        CHECK(DiffShownPath(L"K:/proj/temp/notes.md", L"K:/proj", noRoots) == L"./temp/notes.md" && DiffShownPath(L"K:/proj/Temp/a", L"K:/proj", noRoots) == L"./Temp/a" &&
+                  DiffShownPath(L"K:/proj/temporal/a", L"K:/proj", noRoots) == L"temporal/a",
+              "Diff: a project's own temp folder is ./temp/ - temp/ only ever marks a temporary file");
+        CHECK(DiffShownPath(L"C:/x/claude/proj/not-a-guid/scratchpad/a.txt", L"", noRoots) == L"C:/x/claude/proj/not-a-guid/scratchpad/a.txt" &&
+                  DiffShownPath(L"C:/x/claude/proj/be399ea4-1047-461b-a54a-074f67dec9e1/scratchpad/a.txt", L"", noRoots) == L"temp/a.txt" &&
+                  DiffShownPath(L"C:/x/notclaude/proj/be399ea4-1047-461b-a54a-074f67dec9e1/scratchpad/a.txt", L"", noRoots) ==
+                      L"C:/x/notclaude/proj/be399ea4-1047-461b-a54a-074f67dec9e1/scratchpad/a.txt",
+              "Diff: a scratchpad is known by its shape (claude/<project>/<session id>/scratchpad), never by its name alone");
+        CHECK(DiffIsGuidSegment(L"BE399EA4-1047-461B-A54A-074F67DEC9E1") && !DiffIsGuidSegment(L"be399ea4-1047-461b-a54a-074f67dec9e") &&
+                  !DiffIsGuidSegment(L"be399ea4x1047-461b-a54a-074f67dec9e1") && !DiffIsGuidSegment(L"ge399ea4-1047-461b-a54a-074f67dec9e1"),
+              "Diff: a session folder is a GUID - 36 characters, hyphens at 8/13/18/23, hex digits of either case");
+        CHECK(DiffUserTempRootLength(L"c:/users/me/appdata/local/temp/x") == 30 && DiffUserTempRootLength(L"c:/users/me/appdata/local/temp") == 30 &&
+                  DiffUserTempRootLength(L"c:/users//appdata/local/temp/x") == 0 && DiffUserTempRootLength(L"c:/program files/appdata/local/temp/x") == 0 &&
+                  DiffUserTempRootLength(L"/users/me/appdata/local/temp/x") == 0,
+              "Diff: the default per-user temp folder is <drive>:/users/<someone>/appdata/local/temp and nothing else");
+        CHECK(IsDiffTempPath(L"temp/x") && !IsDiffTempPath(L"temp/") && !IsDiffTempPath(L"./temp/x") && !IsDiffTempPath(L"Temp/x"),
+              "Diff: a temp name is \"temp/\" and something after it, exactly");
+        CHECK(DiffOutlineFileName(L"temp/run.log") == L"temp/run.log" && DiffOutlineFileName(L"temp/qa/probe.py") == L"temp/\x2026/probe.py" &&
+                  DiffOutlineFileName(L"src/app.py") == L"app.py" && DiffOutlineFileName(L"./temp/notes.md") == L"notes.md" &&
+                  DiffOutlineFileName(L"C:\\x\\y.txt") == L"y.txt",
+              "Diff: an outline entry is the file's name - temp/ first for a temp file, temp/.../ when it lies deeper");
+        CHECK(DiffNoNetChangeNotePath(L"temp/x.txt: changed and changed back in this turn - no net change.") == L"temp/x.txt" &&
+                  DiffNoNetChangeNotePath(L"Some paragraph.").empty() && DiffNoNetChangeNotePath(kDiffNoNetChangeTail).empty(),
+              "Diff: a changed-back note names its file; any other paragraph names none");
     }
 
     // ---- the document: a synthetic session, every kind of change ----
@@ -3358,6 +3439,23 @@ void TestTranscriptDiff()
     expect(has(older, L"```diff C:/w/nb.ipynb") && has(older, L"```diff C:/w/multi.py"), "Diff: a NotebookEdit and a MultiEdit are cards too", older);
     const std::wstring olderTurn2 = DiffLineStartingWith(older, L"### Turn 2");
     expect(!olderTurn2.empty() && !has(olderTurn2, L" file"), "Diff: an Edit that never got a result changed nothing", older);
+
+    // ---- temporary files in the document: named temp/..., the real path kept for Expand ----
+    const auto tempLines = ParseTranscriptJsonl(DiffTempTranscript());
+    CHECK(tempLines.size() == 12, "Diff: the temp-files transcript parses to its 12 lines");
+    const std::wstring temps = RenderTranscriptDiff(tempLines, /*utc*/ true);
+    expect(has(temps, L"```diff temp/qa/probe.py \x00B7 new file\n--- /dev/null\n"
+                      L"+++ C:/Users/someone/AppData/Local/Temp/claude/C--w/aaaaaaaa-0000-4000-8000-000000000001/scratchpad/qa/probe.py\n@@ -0,0 +1,1 @@\n+x = 1\n```\n"),
+           "Diff: a scratchpad file's card is named temp/ + its path inside the scratchpad, its +++ line the real path (Expand reads it)", temps);
+    expect(has(temps, L"```diff temp/run/out.log \x00B7 new file\n--- /dev/null\n+++ C:/Users/someone/AppData/Local/Temp/run/out.log\n"),
+           "Diff: a %TEMP% file's card is named temp/ + its path inside %TEMP% (its backslashes as slashes)", temps);
+    expect(has(temps, L"```diff ./temp/notes.md \x00B7 new file\n--- /dev/null\n+++ C:/w/temp/notes.md\n"),
+           "Diff: a file of the session's own temp folder is ./temp/ - never mistaken for a temp file", temps);
+    expect(has(temps, L"_temp/run/flag.txt" + std::wstring{ kDiffNoNetChangeTail } + L"_\n") &&
+               DiffNoNetChangeNotePath(std::wstring{ L"temp/run/flag.txt" } + std::wstring{ kDiffNoNetChangeTail }) == L"temp/run/flag.txt",
+           "Diff: a temp file changed back gets its note under its temp/ name, in the words the overlay finds it by", temps);
+    const std::wstring tempTurn = DiffLineStartingWith(temps, L"### Turn 1");
+    expect(tempTurn.ends_with(L" \x00B7 3 files \x00B7 +3 -0"), "Diff: the heading counts every file the turn changed, temp files too (the overlay takes them off)", temps);
 }
 
 namespace

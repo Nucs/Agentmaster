@@ -271,6 +271,17 @@ namespace
     using ::Agentmaster::kDiffExpandStep;
     using ::Agentmaster::SplitDiffInfo;
     using ::Agentmaster::TakeDiffRepeatCount;
+    // Temporary files (TRANSCRIPT_OVERLAY.md 3l "Temp files"): the "temp/" mark the document gives them, the outline's
+    // short form of a name, and the changed-back note's file.
+    using ::Agentmaster::DiffNoNetChangeNotePath;
+    using ::Agentmaster::DiffOutlineFileName;
+    using ::Agentmaster::IsDiffTempPath;
+    using ::Agentmaster::kDiffTempPrefix;
+    // The temp button's tips: what "temp" means, what a click does, and that the choice is every window's.
+    constexpr const wchar_t* kDiffTempShownTip = L"Temp files are shown: files in a session's scratchpad or in %TEMP%, named temp/\x2026";
+    constexpr const wchar_t* kDiffTempHiddenTip = L"Temp files are hidden: files in a session's scratchpad or in %TEMP%, named temp/\x2026";
+    constexpr const wchar_t* kDiffTempClickHideTip = L"Click to hide them - their cards, notes and outline entries. Remembered for every window.";
+    constexpr const wchar_t* kDiffTempClickShowTip = L"Click to show them again. Remembered for every window.";
     // The block helpers the overlay shares with its item model (AgentMaster/TranscriptItems.h: a label's speaker glyph, a
     // turn heading's number, the Diff tab's Bash rows, the heading sizes, a list marker's column).
     using ::Agentmaster::IsTranscriptDiffBashRow;
@@ -288,6 +299,18 @@ namespace
             text += run.text;
         }
         return text;
+    }
+
+    // Whether `block` is the Diff document's "### Work before the first prompt" heading (TranscriptTurns' DiffTurn heads the
+    // work a transcript opens with that way): top-level, level 3, no turn number, those words first. The item model keeps
+    // it a plain Block (it has no number to jump by), but its counts are a turn heading's - so the overlay draws it as one
+    // (_BuildDiffHeading: the counts GitHub's way, the temporary share taken off while hidden) and scans its share.
+    // Parameters: block - the block.
+    // Returns true for that heading. Throws std::bad_alloc only (the words are joined to read them).
+    bool IsDiffWorkBeforeHeading(const ::Agentmaster::MdBlock& block)
+    {
+        return block.kind == ::Agentmaster::MdBlockKind::Heading && block.headingLevel == 3 && block.containers.empty() &&
+               TranscriptTurnHeadingNumber(block) == 0 && BlockText(block).rfind(L"Work before the first prompt", 0) == 0;
     }
 
     // A file's current lines, for the Diff tab's Expand: read whole (at most kDiffFileMaxBytes), UTF-8 with a BOM dropped
@@ -1490,6 +1513,13 @@ namespace winrt::TerminalApp::implementation
             {
                 _SetFullScreen(_RememberedFullScreen(), false, L"remembered"); // noexcept; a no-op when the choice is the card
             }
+            // The Diff tab's TEMP button (TRANSCRIPT_OVERLAY.md §3l "Temp files"): the choice last made in ANY window, read
+            // fresh on every open like ↵ Wrap; a Diff view already built for this conversation is brought up to it (its
+            // temporary items shown or hidden in place). Never remembered from here: this only follows the choice.
+            if (const bool showTemp = _RememberedDiffShowTemp(); showTemp != _diffShowTemp)
+            {
+                _SetDiffShowTemp(showTemp, false, L"remembered"); // noexcept
+            }
             _host.Visibility(Visibility::Visible);
             // kRememberedLevel (any negative value): the tab last picked in ANY window — a level or a box tab — read
             // fresh from settings.json now; a pick made in another window since this one last opened counts.
@@ -2340,8 +2370,79 @@ namespace winrt::TerminalApp::implementation
             column.Width(width);
             frame.ColumnDefinitions().Append(column);
         }
+        // The outline column: a FIXED header - the list's words and, at its right end, the TEMP button (the sixteenth ask:
+        // "Add a toggle for showing/hiding temp files, through temp button") - over the list's own scroll view, so the button
+        // never scrolls away with the entries.
+        Grid side;
+        {
+            RowDefinition headRow;
+            headRow.Height(GridLength{ 0, GridUnitType::Auto });
+            RowDefinition listRow;
+            listRow.Height(GridLength{ 1, GridUnitType::Star });
+            side.RowDefinitions().Append(headRow);
+            side.RowDefinitions().Append(listRow);
+        }
+        Grid header;
+        // Where the words sat when they were the list's first line (its 8 DIP padding + their 6 DIP margin; 10 from the top).
+        header.Margin(Thickness{ 14, 10, 8, 6 });
+        {
+            ColumnDefinition wordsColumn;
+            wordsColumn.Width(GridLength{ 1, GridUnitType::Star });
+            ColumnDefinition buttonColumn;
+            buttonColumn.Width(GridLength{ 0, GridUnitType::Auto });
+            header.ColumnDefinitions().Append(wordsColumn);
+            header.ColumnDefinitions().Append(buttonColumn);
+        }
+        view.outlineTitle = TextBlock{};
+        view.outlineTitle.Text(L"CHANGED FILES BY TURN");
+        view.outlineTitle.FontSize(11);
+        view.outlineTitle.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+        view.outlineTitle.Foreground(_dimBrush);
+        view.outlineTitle.TextWrapping(TextWrapping::Wrap); // "No turn changed a file with …" takes two lines
+        view.outlineTitle.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(view.outlineTitle, 0);
+        header.Children().Append(view.outlineTitle);
+        // The TEMP button: the word "temp" on a face that is tinted while temporary files show (the ↵ toggle's ON look) and
+        // a hairline frame while they are hidden. The face is a CHILDLESS rounded Border under the word in one Grid cell (a
+        // rounded element with children is a composition node every frame walks - CLAUDE.md), and neither takes hits: the
+        // button is the only target (the badge's mkIconBtn lesson).
+        view.diffTempLabel = TextBlock{};
+        view.diffTempLabel.Text(L"temp");
+        view.diffTempLabel.FontFamily(_monoFont); // the cards name temporary files "temp/..." in the code font: the same word
+        view.diffTempLabel.FontSize(11);
+        view.diffTempLabel.Margin(Thickness{ 7, 1, 7, 2 });
+        view.diffTempLabel.VerticalAlignment(VerticalAlignment::Center);
+        view.diffTempLabel.IsHitTestVisible(false);
+        view.diffTempFace = Border{};
+        view.diffTempFace.BorderThickness(Thickness{ 1, 1, 1, 1 }); // always 1 px: a flip only recolors it, so nothing moves
+        view.diffTempFace.CornerRadius(CornerRadius{ 4, 4, 4, 4 });
+        view.diffTempFace.IsHitTestVisible(false);
+        Grid tempFaceCell;
+        tempFaceCell.Children().Append(view.diffTempFace);
+        tempFaceCell.Children().Append(view.diffTempLabel);
+        view.diffTempButton = Button{};
+        view.diffTempButton.Background(_transparentBrush); // transparent (not null): hit-testable, the template still shows hover
+        view.diffTempButton.BorderThickness(Thickness{ 0, 0, 0, 0 });
+        view.diffTempButton.Padding(Thickness{ 0, 0, 0, 0 }); // the word's margin is the padding (the face spans the cell)
+        view.diffTempButton.MinWidth(0);
+        view.diffTempButton.MinHeight(0);
+        view.diffTempButton.Margin(Thickness{ 8, 0, 0, 0 });
+        view.diffTempButton.VerticalAlignment(VerticalAlignment::Center);
+        view.diffTempButton.Content(tempFaceCell);
+        view.diffTempButton.Visibility(Visibility::Collapsed); // until a render with temporary files lands (_UpdateDiffTempButton)
+        view.diffTempButton.Click([weak = get_weak()](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weak.get())
+            {
+                // noexcept: every step is contained and logged inside; a Click handler must never let a throw escape.
+                self->_SetDiffShowTemp(!self->_diffShowTemp, true, L"button");
+            }
+        });
+        Grid::SetColumn(view.diffTempButton, 1);
+        header.Children().Append(view.diffTempButton);
+        Grid::SetRow(header, 0);
+        side.Children().Append(header);
         view.outline = StackPanel{};
-        view.outline.Padding(Thickness{ 8, 10, 8, 14 });
+        view.outline.Padding(Thickness{ 8, 0, 8, 14 }); // the header above carries the top air
         view.outlineScroll = ScrollViewer{};
         view.outlineScroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
         view.outlineScroll.HorizontalScrollMode(ScrollMode::Disabled);
@@ -2350,8 +2451,12 @@ namespace winrt::TerminalApp::implementation
         view.outlineScroll.IsTabStop(false); // its entries are the stops; the column itself is no place to rest
         view.outlineScroll.Content(view.outline);
         winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(view.outlineScroll, winrt::hstring{ L"Turns that changed files" });
-        Grid::SetColumn(view.outlineScroll, 0);
-        frame.Children().Append(view.outlineScroll);
+        Grid::SetRow(view.outlineScroll, 1);
+        side.Children().Append(view.outlineScroll);
+        Grid::SetColumn(side, 0);
+        frame.Children().Append(side);
+        view.diffHideTemp = !_diffShowTemp;
+        _UpdateDiffTempButton(view); // its look for the state now (collapsed: no render yet)
         Border rule; // childless: no composition node
         rule.Background(_diff.outlineRule);
         Grid::SetColumn(rule, 1);
@@ -2590,6 +2695,8 @@ namespace winrt::TerminalApp::implementation
             if (diffTab)
             {
                 _PrepareDiffCards(out.blocks, out.model, out.diffCards);
+                // The temporary files' items and the headings' shares of them (the temp button), read here too.
+                _ScanDiffTempItems(out.blocks, out.model, out.diffCards, out);
             }
             if (out.blocks.empty())
             {
@@ -2714,6 +2821,11 @@ namespace winrt::TerminalApp::implementation
         view.truncated = render.truncated;
         view.failed = render.failed;
         view.diffSummary = std::move(render.diffSummary); // the Diff tab's status words ("" for every other view)
+        // Its temporary files (TRANSCRIPT_OVERLAY.md §3l "Temp files"): the words without them, how many there are, and the
+        // temp button's state the new items are laid out for - set BEFORE the outline is built and the list estimated.
+        view.diffSummaryNoTemp = std::move(render.diffSummaryNoTemp);
+        view.diffTempFiles = render.diffTempFiles;
+        view.diffHideTemp = !_diffShowTemp;
         // The view's settings name ("compact", "user-only"); a box tab also names the boxes it was rendered with, so a
         // report about a box tab's text can be read back in hooks.log ("boxes=ops,narration", "boxes=none").
         std::wstring viewName{ ::Agentmaster::TranscriptViewName(level) };
@@ -2738,6 +2850,7 @@ namespace winrt::TerminalApp::implementation
                 try
                 {
                     _BuildDiffOutline(view, {});
+                    _UpdateDiffTempButton(view); // no temporary file: the button goes
                 }
                 catch (...)
                 {
@@ -2759,6 +2872,8 @@ namespace winrt::TerminalApp::implementation
             view.chain = std::move(render.chain);
             view.model = std::move(render.model);
             view.diffCards = std::move(render.diffCards);
+            view.diffTempItems = std::move(render.diffTempItems);
+            view.diffTempHeadings = std::move(render.diffTempHeadings);
             // Every fold starts as "Expand all" says (a Refresh and a box click keep the switch, so a view rendered again
             // opens its folds as the reader left them all).
             view.foldOpen.assign(view.model.folds.size(), static_cast<uint8_t>(view.expandAll ? 1 : 0));
@@ -2769,6 +2884,7 @@ namespace winrt::TerminalApp::implementation
                 try
                 {
                     _BuildDiffOutline(view, render.outline);
+                    _UpdateDiffTempButton(view); // shown when the view has temporary files, in the remembered state
                 }
                 catch (...)
                 {
@@ -3010,6 +3126,12 @@ namespace winrt::TerminalApp::implementation
             const size_t fold = static_cast<size_t>(entry.fold);
             return fold < view.foldOpen.size() && view.foldOpen[fold] != 0;
         }
+        // The Diff tab with its temp button off: a temporary file's card or changed-back note takes no room (and is never
+        // built). The list is rising, so a binary search - this runs for every item at every estimate pass.
+        if (view.diffHideTemp && std::binary_search(view.diffTempItems.begin(), view.diffTempItems.end(), item))
+        {
+            return false;
+        }
         return true;
     }
 
@@ -3081,6 +3203,18 @@ namespace winrt::TerminalApp::implementation
         const size_t index = entry.block;
         // The block drawn above this one (the gap above it): none at the top.
         const ::Agentmaster::MdBlock* above = index > 0 && index - 1 < blocks.size() ? &blocks[index - 1] : nullptr;
+        // A Diff turn heading's TEMPORARY share of its counts, while the temp button hides temporary files (null: shown, or
+        // the turn changed none) - a binary search of the view's rising tallies by this item.
+        const auto hiddenTempShare = [&view, item]() -> const DiffTempTally* {
+            if (!view.diffHideTemp)
+            {
+                return nullptr;
+            }
+            const auto it = std::lower_bound(view.diffTempHeadings.begin(), view.diffTempHeadings.end(), item, [](const DiffTempTally& tally, size_t wanted) {
+                return tally.item < wanted;
+            });
+            return it != view.diffTempHeadings.end() && it->item == item ? &*it : nullptr;
+        };
         switch (entry.kind)
         {
         case ::Agentmaster::TranscriptItemKind::FoldRow:
@@ -3109,7 +3243,7 @@ namespace winrt::TerminalApp::implementation
         }
         case ::Agentmaster::TranscriptItemKind::DiffHeading:
         {
-            FrameworkElement element = _BuildDiffHeading(blocks.at(index));
+            FrameworkElement element = _BuildDiffHeading(blocks.at(index), hiddenTempShare());
             AddMargin(element, 0, ::Agentmaster::MdGapAbove(above, blocks.at(index)));
             return element;
         }
@@ -3118,6 +3252,15 @@ namespace winrt::TerminalApp::implementation
             break;
         }
         const auto& block = blocks.at(index);
+        // The Diff tab's "Work before the first prompt" heading: a Block in the item model (no number to jump by) with a turn
+        // heading's counts - drawn as one (_BuildDiffHeading: the counts GitHub's way, the temporary share taken off while
+        // the temp button hides it), so its turn reads like every other.
+        if (view.isDiff && entry.fold < 0 && IsDiffWorkBeforeHeading(block))
+        {
+            FrameworkElement element = _BuildDiffHeading(block, hiddenTempShare());
+            AddMargin(element, 0, ::Agentmaster::MdGapAbove(above, block));
+            return element;
+        }
         // A row of the Session chain list: its "session N" mentions become links — only those whose session has a heading
         // in this level (a one-session chain has none, so nothing there links). Only the list's few rows pay for the scan.
         std::vector<::Agentmaster::MdSessionRef> sessionRefs;
@@ -3468,6 +3611,183 @@ namespace winrt::TerminalApp::implementation
         {
             // Rule #18. Recovery: nothing — the view already switched; only the remembered state is lost.
             ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remember full screen");
+        }
+    }
+
+    // ---- the Diff tab's temporary files (TRANSCRIPT_OVERLAY.md §3l "Temp files") ----
+
+    void AgentTranscriptOverlay::_SetDiffShowTemp(bool show, bool remember, std::wstring_view why) noexcept
+    {
+        const bool changed = show != _diffShowTemp;
+        // The flag FIRST: whatever fails below, the Diff view's next render (or build) follows it.
+        _diffShowTemp = show;
+        if (remember)
+        {
+            _RememberDiffShowTemp(show); // noexcept: a failed write is logged and costs only the remembered state
+        }
+        try
+        {
+            _ApplyDiffTempVisibility(_levels[static_cast<size_t>(::Agentmaster::TranscriptView::Diff)]);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the page keeps what it showed until the next render of the Diff tab (a Refresh, a reopen)
+            // lays it out for the flag; the next click tries again.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff temp");
+        }
+        if (changed)
+        {
+            try
+            {
+                ::Agentmaster::LogNav(L"transcript-diff-temp " + ::Agentmaster::ShortId(_source.sessionId) + (show ? L" shown (" : L" hidden (") +
+                                      std::wstring{ why } + (remember ? L", remembered)" : L")"));
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: none needed - only the trail line is missing.
+                ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay diff temp log");
+            }
+        }
+    }
+
+    void AgentTranscriptOverlay::_ApplyDiffTempVisibility(LevelView& view)
+    {
+        const bool hide = !_diffShowTemp;
+        if (view.diffHideTemp != hide)
+        {
+            // Items laid out for the other state: flip them where the reader is. The line at the top of the page stays put
+            // (the change may release the very element XAML's anchoring would have kept - the fold toggles' way), each
+            // temporary item takes room again (estimated until built) or none, and each heading whose counts change is
+            // built again.
+            if (view.virt && view.state == LevelState::Done && (!view.diffTempItems.empty() || !view.diffTempHeadings.empty()))
+            {
+                // The item at the top edge, read before the change (KeepTopThrough's own anchor).
+                const size_t top = hide ? view.virt->ItemAtTop(0.0) : AgentVirtualItems::kNone;
+                view.virt->KeepTopThrough([&]() {
+                    view.diffHideTemp = hide; // _ItemShown reads it: inside the change, after the top line was read
+                    for (const size_t item : view.diffTempItems)
+                    {
+                        view.virt->SetShown(item, item + 1);
+                    }
+                    for (const auto& tally : view.diffTempHeadings)
+                    {
+                        view.virt->Invalidate(tally.item);
+                    }
+                });
+                // The reader was INSIDE a temporary card (or note) that just went: its place is gone, so the page starts at
+                // what followed it - KeepTopThrough alone would keep them as far into the next item as they were into the
+                // card. The target is the next item that still SHOWS: a hidden one is never built, and the list drops a
+                // jump to it uncorrected (AgentVirtualItems' CorrectMotion), so only a shown target lands on its measured
+                // place. None after it (the card was the last thing): the end.
+                if (top != AgentVirtualItems::kNone && std::binary_search(view.diffTempItems.begin(), view.diffTempItems.end(), top))
+                {
+                    size_t next = top + 1;
+                    while (next < view.model.items.size() && !_ItemShown(view, next))
+                    {
+                        ++next;
+                    }
+                    if (next < view.model.items.size())
+                    {
+                        view.virt->JumpToItem(next, 0.0);
+                    }
+                    else
+                    {
+                        view.virt->JumpToEnd();
+                    }
+                }
+            }
+            view.diffHideTemp = hide;
+            // The outline's temporary entries (files, and turns that changed only temporary files) and its "N hidden" line.
+            for (const auto& entry : view.outlineTempEntries)
+            {
+                if (entry)
+                {
+                    entry.Visibility(hide ? Visibility::Collapsed : Visibility::Visible);
+                }
+            }
+            if (view.outlineTempNote)
+            {
+                view.outlineTempNote.Visibility(hide && view.diffTempFiles > 0 ? Visibility::Visible : Visibility::Collapsed);
+            }
+            // A lit entry may have just been hidden: the highlight is worked out again from nothing.
+            if (view.outlineLit >= 0 && view.outlineLit < static_cast<int>(view.outlineTurns.size()))
+            {
+                const auto& lit = view.outlineTurns[static_cast<size_t>(view.outlineLit)].second;
+                if (lit)
+                {
+                    lit.Background(_transparentBrush);
+                    if (const auto label = lit.Content().try_as<TextBlock>())
+                    {
+                        label.Foreground(_diff.outlineTurn);
+                    }
+                }
+            }
+            view.outlineLit = -1;
+        }
+        _UpdateDiffTempButton(view);
+        if (_open && _current == static_cast<int>(::Agentmaster::TranscriptView::Diff))
+        {
+            _UpdateStatus();
+            _UpdateDiffOutlineHighlight(); // noexcept
+            _PumpNow(); // noexcept: the screen the change opened up (or filled) is built before the next frame
+        }
+    }
+
+    void AgentTranscriptOverlay::_UpdateDiffTempButton(LevelView& view)
+    {
+        if (!view.diffTempButton || !view.diffTempFace || !view.diffTempLabel)
+        {
+            return;
+        }
+        // Only a view with temporary files has something for the button to do (a notes-only view counts: its notes hide).
+        // ⚠ The items alone decide, never the view's state: _ApplyLevelRender paints the button BEFORE it marks the view
+        // Done, and a view that has not landed has no items (a reset view is a fresh LevelView).
+        const bool any = !view.diffTempItems.empty();
+        view.diffTempButton.Visibility(any ? Visibility::Visible : Visibility::Collapsed);
+        // ON (shown): the ↵ toggle's tinted face. OFF (hidden): a hairline frame and dim words - still a button, plainly off.
+        view.diffTempFace.Background(_diffShowTemp ? _toggleOnBrush : _transparentBrush);
+        view.diffTempFace.BorderBrush(_diffShowTemp ? _toggleOnBorderBrush : _diff.border);
+        view.diffTempLabel.Foreground(_diffShowTemp ? _bodyBrush : _dimBrush);
+        const size_t count = view.diffTempFiles;
+        const std::wstring files = count == 0 ? std::wstring{} : L" (" + std::to_wstring(count) + (count == 1 ? L" file)" : L" files)");
+        AgentSetTip(view.diffTempButton, winrt::hstring{ std::wstring{ _diffShowTemp ? kDiffTempShownTip : kDiffTempHiddenTip } + files + L".\n" +
+                                                         (_diffShowTemp ? kDiffTempClickHideTip : kDiffTempClickShowTip) });
+        // The screen reader's name states the state (a click flips it), like the ↵ toggle's.
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(view.diffTempButton,
+                                                                            winrt::hstring{ _diffShowTemp ? L"Temp files: shown" : L"Temp files: hidden" });
+    }
+
+    bool AgentTranscriptOverlay::_RememberedDiffShowTemp() noexcept
+    {
+        try
+        {
+            return ::Agentmaster::LoadAppSettings().transcriptOverlayDiffShowTemp;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: shown (the default) - a failed settings read never hides a file.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remembered diff temp");
+        }
+        return true;
+    }
+
+    void AgentTranscriptOverlay::_RememberDiffShowTemp(bool show) noexcept
+    {
+        try
+        {
+            // FRESHEST disk, one field (the _RememberWrapLines recipe): never write a stale in-memory copy over a cog Save
+            // or another window's settings change.
+            auto settings = ::Agentmaster::LoadAppSettings();
+            if (settings.transcriptOverlayDiffShowTemp != show)
+            {
+                settings.transcriptOverlayDiffShowTemp = show;
+                ::Agentmaster::SaveAppSettings(settings);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: nothing - the page already switched; only the remembered state is lost.
+            ::Agentmaster::AgentLogCaughtException(L"AgentTranscriptOverlay remember diff temp");
         }
     }
 
@@ -4191,9 +4511,12 @@ namespace winrt::TerminalApp::implementation
             // (No "Laying out N of M": the view is virtualized, so it is ready once its first screen is built - the render's
             // time is the reader's wait.)
             // The Diff tab counts what it is about - turns, the ones that changed files, the files, the lines - where the
-            // other views count the text's lines.
-            status = (view.diffSummary.empty() ? WithThousands(view.lines) + L" lines" : view.diffSummary) + L" \x00B7 rendered in " +
-                     FormatDurationMs(view.renderMs);
+            // other views count the text's lines; with the temp button off it counts what the page shows, and how many
+            // temporary files it hides.
+            status = (view.diffSummary.empty()                               ? WithThousands(view.lines) + L" lines" :
+                      view.diffHideTemp && !view.diffSummaryNoTemp.empty() ? view.diffSummaryNoTemp :
+                                                                               view.diffSummary) +
+                     L" \x00B7 rendered in " + FormatDurationMs(view.renderMs);
             if (view.truncated)
             {
                 status += L" \x00B7 the view is cut short";
@@ -4347,9 +4670,19 @@ namespace winrt::TerminalApp::implementation
         int plus = 0;
         int minus = 0;
         std::vector<std::wstring> files; // every changed file once, by its lower-cased shown path (few: a linear find is fine)
+        // The same counts with the TEMPORARY files left out (the status while the temp button hides them): the turns that
+        // changed some other file, the other files' lines, and how many different temporary files there are.
+        int turnsNoTemp = 0;
+        int plusNoTemp = 0;
+        int minusNoTemp = 0;
+        size_t tempFiles = 0;
         const auto flush = [&]() {
             if (inTurn && !current.files.empty())
             {
+                if (std::any_of(current.files.begin(), current.files.end(), [](const DiffOutlineFile& file) { return !file.temp; }))
+                {
+                    ++turnsNoTemp;
+                }
                 turns.push_back(std::move(current));
             }
             current = DiffOutlineTurn{};
@@ -4407,16 +4740,31 @@ namespace winrt::TerminalApp::implementation
                 {
                     file.path = parsed.newPath; // a fence without its info: the diff's own "+++" path
                 }
+                if (parsed.newPath != L"/dev/null")
+                {
+                    file.fullPath = parsed.newPath; // the real path ("temp/x" names it; the tooltip says where it is)
+                }
                 file.added = parsed.added;
                 file.removed = parsed.removed;
                 file.block = index;
+                // A temporary file's shown name starts "temp/" (TranscriptDiff.h DiffShownPath: nothing else does).
+                file.temp = IsDiffTempPath(file.path);
                 plus += parsed.added;
                 minus += parsed.removed;
+                if (!file.temp)
+                {
+                    plusNoTemp += parsed.added;
+                    minusNoTemp += parsed.removed;
+                }
                 std::wstring key = file.path;
                 std::transform(key.begin(), key.end(), key.begin(), [](wchar_t ch) { return static_cast<wchar_t>(towlower(ch)); });
                 if (std::find(files.begin(), files.end(), key) == files.end())
                 {
                     files.push_back(std::move(key));
+                    if (file.temp)
+                    {
+                        ++tempFiles;
+                    }
                 }
                 current.files.push_back(std::move(file));
             }
@@ -4432,20 +4780,43 @@ namespace winrt::TerminalApp::implementation
             summary += L" \x00B7 " + std::to_wstring(turns.size()) + L" with changes \x00B7 " + std::to_wstring(files.size()) +
                        (files.size() == 1 ? L" file" : L" files") + L" \x00B7 +" + std::to_wstring(plus) + L" \x2212" + std::to_wstring(minus);
         }
+        // The words while the temp button hides temporary files: the same counts without them, then how many are hidden (so
+        // the status never claims fewer files changed than the session changed without saying why).
+        std::wstring summaryNoTemp = std::to_wstring(turnCount) + (turnCount == 1 ? L" turn" : L" turns");
+        const size_t otherFiles = files.size() - tempFiles;
+        if (otherFiles == 0)
+        {
+            summaryNoTemp += L" \x00B7 no file changed";
+        }
+        else
+        {
+            summaryNoTemp += L" \x00B7 " + std::to_wstring(turnsNoTemp) + L" with changes \x00B7 " + std::to_wstring(otherFiles) +
+                             (otherFiles == 1 ? L" file" : L" files") + L" \x00B7 +" + std::to_wstring(plusNoTemp) + L" \x2212" +
+                             std::to_wstring(minusNoTemp);
+        }
+        if (tempFiles > 0)
+        {
+            summaryNoTemp += L" \x00B7 " + std::to_wstring(tempFiles) + (tempFiles == 1 ? L" temp file hidden" : L" temp files hidden");
+        }
         out.outline = std::move(turns);
         out.diffSummary = std::move(summary);
+        out.diffSummaryNoTemp = std::move(summaryNoTemp);
+        out.diffTempFiles = tempFiles;
     }
 
     void AgentTranscriptOverlay::_BuildDiffOutline(LevelView& view, const std::vector<DiffOutlineTurn>& turns)
     {
         view.outlineTurns.clear();
         view.outlineFiles.clear();
+        view.outlineTempEntries.clear();
+        view.outlineTempNote = nullptr;
         view.outlineLit = -1;
         if (!view.outline)
         {
             return;
         }
         view.outline.Children().Clear();
+        const bool hideTemp = view.diffHideTemp; // the temp button's state the entries start in (_ApplyDiffTempVisibility flips them)
         // An entry: a plain, square button (a stock rounded template is a composition node per instance - CLAUDE.md "A
         // rounded element WITH children"), its words trimmed to the column.
         const auto makeEntry = [this](const UIElement& content, const Thickness& padding) {
@@ -4461,14 +4832,27 @@ namespace winrt::TerminalApp::implementation
             entry.Content(content);
             return entry;
         };
-        TextBlock head;
-        head.Text(turns.empty() ? L"No turn changed a file with Edit, MultiEdit, Write or NotebookEdit." : L"CHANGED FILES BY TURN");
-        head.FontSize(11);
-        head.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-        head.Foreground(_dimBrush);
-        head.TextWrapping(TextWrapping::Wrap);
-        head.Margin(Thickness{ 6, 0, 0, 6 });
-        view.outline.Children().Append(head);
+        // The list's words live in the column's FIXED header (made with the frame, _EnsureLevelView), beside the temp button:
+        // its title, or why nothing is listed.
+        if (view.outlineTitle)
+        {
+            view.outlineTitle.Text(turns.empty() ? L"No turn changed a file with Edit, MultiEdit, Write or NotebookEdit." : L"CHANGED FILES BY TURN");
+        }
+        // The list's first line while the temp button hides temporary files: how many, and how to get them back (the
+        // reader of a list that shrank by itself should never wonder where the files went).
+        {
+            const size_t count = view.diffTempFiles;
+            view.outlineTempNote = TextBlock{};
+            view.outlineTempNote.Text(winrt::hstring{ std::to_wstring(count) + (count == 1 ? L" temp file hidden" : L" temp files hidden") +
+                                                      L" - the temp button shows them" });
+            view.outlineTempNote.FontSize(12);
+            view.outlineTempNote.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
+            view.outlineTempNote.Foreground(_dimBrush);
+            view.outlineTempNote.TextWrapping(TextWrapping::Wrap);
+            view.outlineTempNote.Margin(Thickness{ 6, 0, 0, 6 });
+            view.outlineTempNote.Visibility(hideTemp && count > 0 ? Visibility::Visible : Visibility::Collapsed);
+            view.outline.Children().Append(view.outlineTempNote);
+        }
         size_t entries = 0;
         for (size_t t = 0; t < turns.size(); ++t)
         {
@@ -4518,13 +4902,37 @@ namespace winrt::TerminalApp::implementation
             view.outline.Children().Append(entry);
             view.outlineTurns.emplace_back(turn.number, entry);
             ++entries;
+            // A turn whose files are ALL temporary changed nothing the page shows while they are hidden: its entry goes with
+            // them (and is never lit then: _UpdateDiffOutlineHighlight skips a hidden entry).
+            if (!turn.files.empty() && std::all_of(turn.files.begin(), turn.files.end(), [](const DiffOutlineFile& file) { return file.temp; }))
+            {
+                view.outlineTempEntries.push_back(entry);
+                if (hideTemp)
+                {
+                    entry.Visibility(Visibility::Collapsed);
+                }
+            }
             for (const auto& file : turn.files)
             {
                 // The file: its NAME (the folder is in the tooltip - the column is narrow, and a trimmed path would lose the
-                // name) and its +a -d.
-                const size_t slash = file.path.find_last_of(L"/\\");
+                // name) and its +a -d. A temporary file says so first: "temp/" in the accent (the user's "But also on
+                // sidemenu"), then its name - "temp/…/<name>" when it lies deeper (DiffOutlineFileName).
+                const std::wstring words = DiffOutlineFileName(file.path);
                 TextBlock name;
-                name.Text(winrt::hstring{ slash == std::wstring::npos ? file.path : file.path.substr(slash + 1) });
+                if (file.temp && words.size() > kDiffTempPrefix.size())
+                {
+                    Run tempRun;
+                    tempRun.Text(winrt::hstring{ kDiffTempPrefix });
+                    tempRun.Foreground(_diff.expandText);
+                    name.Inlines().Append(tempRun);
+                    Run nameRun;
+                    nameRun.Text(winrt::hstring{ words.substr(kDiffTempPrefix.size()) });
+                    name.Inlines().Append(nameRun);
+                }
+                else
+                {
+                    name.Text(winrt::hstring{ words });
+                }
                 name.FontFamily(_monoFont);
                 name.FontSize(11.5);
                 name.Foreground(_diff.outlineFile);
@@ -4559,7 +4967,11 @@ namespace winrt::TerminalApp::implementation
                 line.Children().Append(name);
                 line.Children().Append(counts);
                 const auto fileEntry = makeEntry(line, Thickness{ 20, 2, 6, 2 });
-                AgentSetTip(fileEntry, winrt::hstring{ file.path + L"\nClick to scroll the page to this file's changes." });
+                // The name as the card shows it, then - when that is not the whole path (a file of the session's folder, a
+                // temporary file's "temp/..." name) - where the file is.
+                const bool showWhere = !file.fullPath.empty() && file.fullPath != file.path;
+                AgentSetTip(fileEntry, winrt::hstring{ file.path + (showWhere ? L"\n" + file.fullPath : std::wstring{}) +
+                                                       L"\nClick to scroll the page to this file's changes." });
                 winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(fileEntry, winrt::hstring{ file.path });
                 fileEntry.Click([weak = get_weak(), block = file.block](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
                     try
@@ -4576,6 +4988,14 @@ namespace winrt::TerminalApp::implementation
                 });
                 view.outline.Children().Append(fileEntry);
                 view.outlineFiles.emplace_back(file.block, fileEntry);
+                if (file.temp)
+                {
+                    view.outlineTempEntries.push_back(fileEntry);
+                    if (hideTemp)
+                    {
+                        fileEntry.Visibility(Visibility::Collapsed);
+                    }
+                }
                 ++entries;
             }
         }
@@ -4607,6 +5027,16 @@ namespace winrt::TerminalApp::implementation
                         lit = static_cast<int>(i);
                         break;
                     }
+                }
+            }
+            // A turn entry the temp button hid (its turn changed only temporary files) is no place to light: the reader is in
+            // a turn whose changes the page does not show, like a turn without changes - none is lit.
+            if (lit >= 0)
+            {
+                const auto& candidate = view.outlineTurns[static_cast<size_t>(lit)].second;
+                if (candidate && candidate.Visibility() == Visibility::Collapsed)
+                {
+                    lit = -1;
                 }
             }
             if (lit == view.outlineLit)
@@ -4704,7 +5134,7 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    FrameworkElement AgentTranscriptOverlay::_BuildDiffHeading(const ::Agentmaster::MdBlock& block)
+    FrameworkElement AgentTranscriptOverlay::_BuildDiffHeading(const ::Agentmaster::MdBlock& block, const DiffTempTally* hidden)
     {
         // (A heading starts a new turn with no speaker yet: the item model's speaker, BuildTranscriptItems.)
         auto text = _MakeTextBlock(TranscriptHeadingFontSize(block.headingLevel));
@@ -4724,9 +5154,31 @@ namespace winrt::TerminalApp::implementation
             if (space != std::wstring::npos && digits(std::wstring_view{ tail }.substr(0, space)) && digits(std::wstring_view{ tail }.substr(space + 2)) &&
                 filesAt != std::wstring::npos)
             {
-                const std::wstring files = all.substr(filesAt + 3, plusAt - (filesAt + 3)); // "N files"
+                std::wstring files = all.substr(filesAt + 3, plusAt - (filesAt + 3)); // "N files"
                 if (files.size() > 5 && (files.ends_with(L" file") || files.ends_with(L" files")))
                 {
+                    std::wstring addedCount = tail.substr(0, space);
+                    std::wstring removedCount = tail.substr(space + 2);
+                    // The temp button hides temporary files: take their share off, so the heading counts what the page shows.
+                    // A turn left with no file reads like a turn that changed nothing (the heading alone). Every number is
+                    // checked digits first; a count that does not parse leaves the heading as the document wrote it.
+                    if (hidden && hidden->files > 0)
+                    {
+                        const size_t countEnd = files.find(L' ');
+                        const std::wstring countText = countEnd == std::wstring::npos ? std::wstring{} : files.substr(0, countEnd);
+                        if (digits(countText) && countText.size() <= 9 && addedCount.size() <= 9 && removedCount.size() <= 9)
+                        {
+                            const int shownFiles = std::stoi(countText) - hidden->files;
+                            if (shownFiles <= 0)
+                            {
+                                text.Text(winrt::hstring{ all.substr(0, filesAt) });
+                                return text;
+                            }
+                            files = std::to_wstring(shownFiles) + (shownFiles == 1 ? L" file" : L" files");
+                            addedCount = std::to_wstring((std::max)(0, std::stoi(addedCount) - hidden->added));
+                            removedCount = std::to_wstring((std::max)(0, std::stoi(removedCount) - hidden->removed));
+                        }
+                    }
                     Run headRun;
                     headRun.Text(winrt::hstring{ all.substr(0, filesAt) });
                     text.Inlines().Append(headRun);
@@ -4737,12 +5189,12 @@ namespace winrt::TerminalApp::implementation
                     filesRun.FontWeight(winrt::Windows::UI::Text::FontWeights::Normal());
                     text.Inlines().Append(filesRun);
                     Run added;
-                    added.Text(winrt::hstring{ L"+" + tail.substr(0, space) });
+                    added.Text(winrt::hstring{ L"+" + addedCount });
                     added.Foreground(_diff.plus);
                     added.FontWeight(winrt::Windows::UI::Text::FontWeights::Normal());
                     text.Inlines().Append(added);
                     Run removed;
-                    removed.Text(winrt::hstring{ L" \x2212" + tail.substr(space + 2) });
+                    removed.Text(winrt::hstring{ L" \x2212" + removedCount });
                     removed.Foreground(_diff.minus);
                     removed.FontWeight(winrt::Windows::UI::Text::FontWeights::Normal());
                     text.Inlines().Append(removed);
@@ -4884,6 +5336,83 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    void AgentTranscriptOverlay::_ScanDiffTempItems(const std::vector<::Agentmaster::MdBlock>& blocks,
+                                                    const ::Agentmaster::TranscriptItemModel& model,
+                                                    const std::vector<std::shared_ptr<DiffCard>>& cards,
+                                                    LevelRender& out)
+    {
+        out.diffTempItems.clear();
+        out.diffTempHeadings.clear();
+        DiffTempTally tally; // the turn being walked (its heading's item, its temporary share so far)
+        bool inTurn = false; // a turn heading was seen: the cards below belong to it
+        std::vector<std::wstring> turnFiles; // the turn's temporary files counted so far (few: a linear find is fine)
+        const auto flush = [&]() {
+            if (inTurn && tally.files > 0)
+            {
+                out.diffTempHeadings.push_back(tally);
+            }
+        };
+        size_t nextCard = 0; // cards are in model.cards order = item order: walked side by side with the items
+        for (size_t i = 0; i < model.items.size(); ++i)
+        {
+            const auto& item = model.items[i];
+            if (item.kind == ::Agentmaster::TranscriptItemKind::DiffCard)
+            {
+                // Its model: the card made for this item (the two lists are in the same order; a mismatch skips it).
+                while (nextCard < cards.size() && cards[nextCard] && cards[nextCard]->item < i)
+                {
+                    ++nextCard;
+                }
+                if (nextCard >= cards.size() || !cards[nextCard] || cards[nextCard]->item != i)
+                {
+                    continue;
+                }
+                const auto& card = *cards[nextCard];
+                if (!IsDiffTempPath(card.shown))
+                {
+                    continue;
+                }
+                out.diffTempItems.push_back(i);
+                if (inTurn)
+                {
+                    // The heading counts a file once however many blocks show it (one per edit when they did not compose),
+                    // and every block's lines.
+                    if (std::find(turnFiles.begin(), turnFiles.end(), card.shown) == turnFiles.end())
+                    {
+                        turnFiles.push_back(card.shown);
+                        ++tally.files;
+                    }
+                    tally.added += card.added;
+                    tally.removed += card.removed;
+                }
+                continue;
+            }
+            if (item.block >= blocks.size())
+            {
+                continue; // the closing note (its "block" is the block count)
+            }
+            const auto& block = blocks[item.block];
+            if (item.kind == ::Agentmaster::TranscriptItemKind::DiffHeading ||
+                (item.kind == ::Agentmaster::TranscriptItemKind::Block && item.fold < 0 && IsDiffWorkBeforeHeading(block)))
+            {
+                flush();
+                tally = DiffTempTally{};
+                tally.item = i;
+                inTurn = true;
+                turnFiles.clear();
+                continue;
+            }
+            // A temporary file the turn changed back: its note ("_temp/x: changed and changed back in this turn - no net
+            // change._", a top-level paragraph) goes with the file's cards. The heading never counted it.
+            if (item.kind == ::Agentmaster::TranscriptItemKind::Block && item.fold < 0 && block.kind == ::Agentmaster::MdBlockKind::Paragraph &&
+                block.containers.empty() && IsDiffTempPath(DiffNoNetChangeNotePath(BlockText(block))))
+            {
+                out.diffTempItems.push_back(i);
+            }
+        }
+        flush();
+    }
+
     void AgentTranscriptOverlay::_ReleaseDiffCardXaml(DiffCard& card) noexcept
     {
         // The XAML goes with the card's item; nothing here is UI-affine (dropping references only), and the model stays.
@@ -4973,7 +5502,23 @@ namespace winrt::TerminalApp::implementation
         }
         Grid::SetColumn(bars, 2);
         TextBlock path;
-        path.Text(winrt::hstring{ card->shown });
+        if (IsDiffTempPath(card->shown))
+        {
+            // A TEMPORARY file (a session's scratchpad, %TEMP%): its "temp/" in the accent and semibold, so a card the temp
+            // button would hide reads as one at a glance; the rest of the name as every card draws it.
+            Run tempRun;
+            tempRun.Text(winrt::hstring{ kDiffTempPrefix });
+            tempRun.Foreground(_diff.expandText);
+            tempRun.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+            path.Inlines().Append(tempRun);
+            Run nameRun;
+            nameRun.Text(winrt::hstring{ std::wstring_view{ card->shown }.substr(kDiffTempPrefix.size()) });
+            path.Inlines().Append(nameRun);
+        }
+        else
+        {
+            path.Text(winrt::hstring{ card->shown });
+        }
         path.FontFamily(_monoFont);
         path.FontSize(12);
         path.Foreground(_diff.code);
