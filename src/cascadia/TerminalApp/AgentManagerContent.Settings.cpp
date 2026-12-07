@@ -5564,6 +5564,7 @@ namespace winrt::TerminalApp::implementation
             _appSettings.tabColorPickerAdvancedOpen = disk.tabColorPickerAdvancedOpen; // ditto for the picker's More/Less "advanced" inputs
             _appSettings.transcriptOverlayLevel = disk.transcriptOverlayLevel; // the transcript overlay's last-picked level, written by the overlay's own RMW
             _appSettings.transcriptOverlayWrapLines = disk.transcriptOverlayWrapLines; // the transcript overlay's ↵ line-wrap toggle, written by the overlay's own RMW
+            _appSettings.transcriptOverlayShowChain = disk.transcriptOverlayShowChain; // the transcript overlay's chain toggle, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3p)
             _appSettings.transcriptOverlayFullScreen = disk.transcriptOverlayFullScreen; // the transcript overlay's ⛶ full-screen toggle, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3n)
             _appSettings.transcriptOverlayDiffShowTemp = disk.transcriptOverlayDiffShowTemp; // the Diff tab's temp button, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3l "Temp files")
             _appSettings.transcriptOverlayDiffSyncOutline = disk.transcriptOverlayDiffSyncOutline; // the Diff tab's sync button, the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3l "Scroll sync")

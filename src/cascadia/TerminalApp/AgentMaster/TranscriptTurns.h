@@ -64,9 +64,10 @@
 // finalReplies (the transcript overlay's one-sided tabs, User Only and Assistant Only). No level and no
 // preset changes them from their defaults, so every level still renders the reference's text, byte for byte.
 // Nor is the TURN SELECTION (TurnsSelection, RenderTranscriptTurnsSelected / RenderTranscriptTurnsFileSelected:
-// the agentmaster CLI's `show <ref> --last [N]` and `--turn K`, CLI.md §5): which turns a render prints, and the
-// turn count it found (TurnsRenderFacts). Its default selects every turn, the reference's document; lastTurnOnly is
-// the selection "the newest one entry".
+// the agentmaster CLI's `show <ref> --last [N]` and `--turn K`, CLI.md §5; and TurnsSelection::currentSessionOnly, the
+// transcript overlay's chain button unchecked, TRANSCRIPT_OVERLAY.md §3p): which turns a render prints, and the turn count
+// and the session chain it found (TurnsRenderFacts). Its default selects every turn, the reference's document; lastTurnOnly
+// is the selection "the newest one entry".
 
 #pragma once
 
@@ -271,12 +272,13 @@ namespace Agentmaster
     // the struct's size, SameTurnsOptions), this says which turns are printed at all. The default selects nothing, which prints
     // every turn: the reference's document, byte for byte.
     //
-    // A SELECTED render (either member set) prints only the picked turns, each with its own number in the WHOLE conversation
+    // A SELECTED render (any member set) prints only the picked turns, each with its own number in the WHOLE conversation
     // ("Turn 31", never renumbered "Turn 1") and with what belongs to it (its "_Before this turn_" note, its agents). What
     // describes the whole conversation goes: the "Session chain" block, the per-session headings ("## Session 2 of 3 · …",
-    // which point at sessions the render does not show), the notes before the first turn unless the first entry is printed,
-    // and the notes after the last turn unless the last entry is printed. The path legend stays (it describes the paths the
-    // printed turns show). TurnsOptions::lastTurnOnly is exactly the selection { lastTurns = 1 }.
+    // which point at sessions the render does not show; currentSessionOnly alone keeps the current session's own, see there),
+    // the notes before the first turn unless the first entry is printed, and the notes after the last turn unless the last
+    // entry is printed. The path legend stays (it describes the paths the printed turns show). TurnsOptions::lastTurnOnly is
+    // exactly the selection { lastTurns = 1 }.
     // COST: a selected render still walks the chain and parses EVERY turn (the numbers need them); it saves only the rendering.
     struct TurnsSelection
     {
@@ -289,6 +291,22 @@ namespace Agentmaster
         // TurnsRenderFacts::turnCount says how many there are. 0 (or negative) = none. Wins over lastTurns when both are set (the
         // CLI refuses that combination as a usage error before it renders).
         int turnNumber = 0;
+        // Only the CURRENT session's entries (the transcript overlay's chain button unchecked, TRANSCRIPT_OVERLAY.md §3p, the
+        // user's ask of 2026-12-07): the session whose transcript the render read - the LAST link of the chain it continues (a
+        // fork, a plan restart). Its entries are the turns that BEGAN in it, plus a turn it CONTINUED: a fork made mid-turn whose
+        // claude went on with the turn its parent had started (an assistant line of that turn is the fork's own). Each keeps its
+        // number in the whole conversation ("Turn 5", never "Turn 1"). With no count and no turn number, the current session's
+        // OWN heading stays - "## Session 3 of 3 · `id8` · forked from session 2 on ... · this session", once, above its first
+        // printed entry (the user's pick "This session's heading") - while the "Session chain" block, the earlier sessions'
+        // headings and the notes before the first turn (they belong to the conversation's first entry) go; the notes after the
+        // last turn stay while the last entry is printed. With a count or a turn number too, the two pick together (an entry
+        // must pass both) and the heading goes as it does for those selections. A transcript that continues nothing - and a
+        // lone session whose plan parent's transcript is gone - is ONE session: every entry is its own, so the text is the
+        // unselected render's, byte for byte, but for that lone session's chain block.
+        // ⚠ Who began a turn is read from the merged chain's line origins (the uuid's FIRST file), so a turn a fork continued
+        // counts for the fork only through an ASSISTANT line it wrote (Turn::lastWorkOrigin in the .cpp); a fork that did not go
+        // on writes none into its parent's last turn (its first prompt opens a turn of its own).
+        bool currentSessionOnly = false;
     };
 
     // What a render FOUND, whatever it printed: the CLI's `show --turn K` exits by it (does turn K exist?), and its `--json`
@@ -304,6 +322,16 @@ namespace Agentmaster
         // An entry the selection picked but that had nothing to print (a one-sided render: TurnsOptions::userInputs ...) is not
         // listed.
         std::vector<int> shownTurns;
+        // The sessions of the conversation's CHAIN the render walked (the transcript and the sessions it was forked or
+        // plan-restarted from, TurnsOptions::chain), whatever was printed: 1 for a transcript that continues nothing (its own
+        // link) and for a lone session whose plan parent's transcript is gone, 2 or more for a fork or plan-restart chain, 0 when
+        // no chain was walked (a render of lines alone, or with the chain feature off). The transcript overlay's status counts
+        // the sessions its unchecked chain button hides by it (chainSessions - 1).
+        int chainSessions = 0;
+        // The conversation HAS a chain to describe: the "**Session chain**" block an unselected render prints (chainSessions >= 2,
+        // or a gone plan parent). The overlay's chain button is dimmed, with nothing to hide, when this is false (the user's pick
+        // "Dimmed").
+        bool chained = false;
     };
 
     // RenderTranscriptTurns, printing only the turns `select` picks (TurnsSelection) and reporting what it found.
@@ -362,9 +390,17 @@ namespace Agentmaster
     // RenderTranscriptTurnsFile's (the sessions this one was forked or restarted from, numbered as one conversation).
     // COST: the same as RenderTranscriptTurnsFile at Minimal with agents on — call it OFF the UI thread.
     //   transcript — the session's .jsonl; utc — print times in UTC; born — file creation times (empty = TranscriptFileBirth).
+    //   select     — which turns to print, by Document's rules (TurnsSelection: a count, a turn number, the current session
+    //                only - the overlay's chain button unchecked); a default one prints every turn, the text as before.
+    //   facts      — receives the turn count, the printed entries and the chain (TurnsRenderFacts); null = not wanted. Reset
+    //                first; left zeroed when the render fails.
     // Returns the Markdown, or nullopt when the transcript can't be read or the render failed (a failure other than an
     // unreadable file is logged, Rule #18). Never throws.
-    std::optional<std::wstring> RenderTranscriptDiffFile(const std::filesystem::path& transcript, bool utc, const TurnsBirthFn& born = {}) noexcept;
+    std::optional<std::wstring> RenderTranscriptDiffFile(const std::filesystem::path& transcript,
+                                                         bool utc,
+                                                         const TurnsBirthFn& born = {},
+                                                         const TurnsSelection& select = {},
+                                                         TurnsRenderFacts* facts = nullptr) noexcept;
 
     // ---- one parse, several renders (Agentmaster, TRANSCRIPT_PERF.md P5; NOT part of the port) ----
     // A transcript LOADED for rendering: what RenderTranscriptTurnsFile and RenderTranscriptDiffFile read and parse before
@@ -386,18 +422,33 @@ namespace Agentmaster
     std::shared_ptr<const LoadedTranscript> LoadTranscriptForRender(const std::filesystem::path& transcript, const TurnsBirthFn& born = {}) noexcept;
 
     // RenderTranscriptTurnsFile over a LOADED transcript: byte for byte the text RenderTranscriptTurnsFile makes of the same file
-    // with the same options (TestTranscriptTurnsLoaded holds them equal on every fixture, level and box tab). COST: the render
-    // alone - the parse, the agents (read from disk at Compact and up) and the Markdown; still OFF the UI thread. Options
-    // without the chain read the head transcript alone again (the load followed the chain).
+    // with the same options (TestTranscriptTurnsLoaded holds them equal on every fixture, level and box tab), and - with a
+    // selection - the text RenderTranscriptTurnsFileSelected makes (TestTranscriptTurnsCurrentSession). COST: the render alone -
+    // the parse, the agents (read from disk at Compact and up) and the Markdown; still OFF the UI thread. Options without the
+    // chain read the head transcript alone again (the load followed the chain).
     //   loaded — LoadTranscriptForRender's result; opts — the view's options; utc — print times in UTC.
+    //   select — which turns to print (TurnsSelection; the overlay passes currentSessionOnly while its chain button is
+    //            unchecked); a default one prints every turn, the text as before the parameter existed.
+    //   facts  — receives the turn count, the printed entries and the chain (TurnsRenderFacts: the chain button's state and the
+    //            status words); null = not wanted. Reset first; left zeroed when the render fails.
     // Returns the Markdown, or nullopt when the render failed (logged) or, chain off, the file can't be read. Never throws.
-    std::optional<std::wstring> RenderTranscriptTurnsLoaded(const LoadedTranscript& loaded, const TurnsOptions& opts, bool utc) noexcept;
+    std::optional<std::wstring> RenderTranscriptTurnsLoaded(const LoadedTranscript& loaded,
+                                                            const TurnsOptions& opts,
+                                                            bool utc,
+                                                            const TurnsSelection& select = {},
+                                                            TurnsRenderFacts* facts = nullptr) noexcept;
 
-    // RenderTranscriptDiffFile over a LOADED transcript: byte for byte the same text as RenderTranscriptDiffFile of the file.
-    // COST: the render alone (its agents included); OFF the UI thread.
+    // RenderTranscriptDiffFile over a LOADED transcript: byte for byte the same text as RenderTranscriptDiffFile of the file
+    // with the same selection. COST: the render alone (its agents included); OFF the UI thread.
     //   loaded — LoadTranscriptForRender's result; utc — print times in UTC.
+    //   select — which turns to print (TurnsSelection, Document's rules; the overlay's chain button); a default one prints every
+    //            turn, the text as before the parameter existed.
+    //   facts  — receives the turn count, the printed entries and the chain; null = not wanted. Reset first; zeroed on a failure.
     // Returns the Markdown, or nullopt when the render failed (logged). Never throws.
-    std::optional<std::wstring> RenderTranscriptDiffLoaded(const LoadedTranscript& loaded, bool utc) noexcept;
+    std::optional<std::wstring> RenderTranscriptDiffLoaded(const LoadedTranscript& loaded,
+                                                           bool utc,
+                                                           const TurnsSelection& select = {},
+                                                           TurnsRenderFacts* facts = nullptr) noexcept;
 
     // =============================================================================================
     // Agentmaster — the summary panel's conversation chain. NOT part of the transcript_turns.py port.

@@ -19,7 +19,10 @@ page — the dominant turn lit, its entry gliding to the top third, a sync butto
 sync*, the second) — not built; then the card grows to 94% × 84% (§3, the third) — not built; then every code block and
 every Diff card's code is highlighted — highlight.js's 192 languages in QuickJS-ng on a thread of its own, JetBrains Rider
 Dark by default, seven other themes in the header's palette menu (§3o, the fourth) — not built; then its colors land in
-place on the built code, with nothing rebuilt (§3o *On the UI thread*, the user's follow-up) — not built.
+place on the built code, with nothing rebuilt (§3o *On the UI thread*, the user's follow-up) — not built. 2026-12-07: the
+chain button — checked by default; unchecked, every tab shows the current session alone, its turns keeping their numbers —
+and the Diff outline's temp and sync buttons dimmed in place when they have nothing to act on (§3p, the seventeenth ask) —
+not built (the engine half passes the m5 harness; ⚠ `SessionModels.h` changed: the first build must be PURGED).
 
 ## 1. The ask (verbatim)
 
@@ -176,6 +179,25 @@ The answer: the highlighting itself never ran there, but the colors were applied
 times right after an open. Asked how to apply them (each option drawn as the first second's timeline), the user picked
 **"Recolor in place (Recommended)"** — over "One rebuild per screen" and leaving it as it was (§3o *On the UI thread*).
 
+And the seventeenth (2026-12-07):
+
+> The transcript panel, it shows sessions and their parents. I want a chain icon on top right that checked by default. If
+> unchecked then we only show the current session's transcript (although we do maintain original turn numbers and others)
+
+The user's picks, from one round of mockups (four questions, each option a drawn page of the card or its header):
+
+- **Chain off:** "This session's heading (Recommended)" — the page opens with "Session 3 of 3 · a4a4a4a4 · forked from
+  session 2 … · this session", the heading the chain-on view already shows above this session's part, then its turns
+  numbered as in the whole conversation — over "Turns only" (what the CLI's `show --last` prints), "A note line" and "Keep
+  the chain list".
+- **Placement:** "Left of ↵ Wrap (Recommended)" — palette · ⛓ · ↵ · Copy · Refresh · ⛶ · ✕, the two view toggles side by side
+  — over "Right of ↵ Wrap" and "First, left of the palette".
+- **No chain:** "Dimmed (Recommended)" — on a conversation that continues no earlier session the button stays in place,
+  dimmed, a click doing nothing, its tip saying why — over "Hidden". With it: *"also other toggle icons please"*; asked
+  which (each drawn today and dimmed), the user ticked **Diff: temp** (hidden today when the page has no temp file) and
+  **Diff: sync** (lit today even when the outline lists no turn), not Expand all / Collapse all.
+- **Remembered:** "Remembered, like ↵ Wrap (Recommended)" — over "Every open starts checked".
+
 ## 2. Where it opens
 
 Every entry opens the overlay over **whatever is on screen** (a terminal tab, the Agent Manager page, the
@@ -204,8 +226,8 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
   current rounded to all directions", the user's pick "94% x 84% (+10% area)": the AREA grows 10%, each side
   ×1.049 rounded, centered so it grows the same in every direction.) Full screen (§3n) is unchanged.
 - **Header**: reading-mode icon · "Transcript" · the session line (title · short id · "Codex") · then, at
-  the top-right, **🎨 Code colors** (the palette menu of code themes, §3o) · **↵ Wrap** (§3c) · Copy · Refresh ·
-  **⛶ Full screen** (§3n) · Close (✕).
+  the top-right, **🎨 Code colors** (the palette menu of code themes, §3o) · **⛓ Session chain** (§3p) · **↵ Wrap** (§3c) ·
+  Copy · Refresh · **⛶ Full screen** (§3n) · Close (✕).
 - **Tabs**, one per level in the Copy menu's order — **Default · Max · Full · Compact · Minimal** — then a
   hairline separator and the three **box tabs — Custom · User Only · Assistant Only** (§3j), then a second separator
   and the **Diff** tab (§3l) — the current one
@@ -379,6 +401,8 @@ A transcript that continues earlier sessions (a fork, a plan restart — `Transc
 - Each level has its own links and targets: each level's blocks are scanned on their own, so a link always
   points into the level it is drawn in. (In the goldens and the real chains above, every level heads the
   same sessions.)
+- The header's **⛓ chain button** (§3p), unchecked, leaves the list out with the earlier sessions: every tab then opens with
+  the current session's own heading, so nothing links.
 - Unlogged, like the folds and Expand all — pure view navigation (the CLAUDE.md logging convention).
 - Checked without a compile (2026-10-05): a Python port (markdown-it) of the flattener's shape, the three
   helpers and the overlay's link rule passed the inline fixture and the edge cases of `tests_markdown.cpp`,
@@ -717,9 +741,12 @@ conversation with the code it changed.
     whole path; the card's tooltip already names it.
   - **The temp button**: the outline column's header is FIXED above its list — the words ("CHANGED FILES BY TURN", or
     why nothing is listed) and, at its right end, a "temp" toggle in the code font on a childless rounded face (the ↵
-    toggle's tinted face while temporary files show; a hairline frame and dim words while hidden). Shown only while the
-    view has a temporary file (a card or a changed-back note); its tip names the count and says a click flips it for
-    every window. OFF hides every temporary file's card and changed-back note (`_ItemShown`: they take no room and are
+    toggle's tinted face while temporary files show; a hairline frame and dim words while hidden). Always in its place:
+    while the view has no temporary file (a card or a changed-back note) — and before its render lands — it is DIMMED (a
+    hairline frame, the faint inactive word, a click doing nothing, its tip saying there is none and what the remembered
+    choice does where there are some; the seventeenth ask's "also other toggle icons please", §3p — it used to collapse).
+    Lit, its tip names the count and says a click flips it for every window. OFF hides every temporary file's card and
+    changed-back note (`_ItemShown`: they take no room and are
     never built; `LevelView::diffTempItems`, found off the UI thread by `_ScanDiffTempItems` — a note by its words,
     `DiffNoNetChangeNotePath` / `kDiffNoNetChangeTail`, one constant for the document and the overlay), every temporary
     file's outline entry and every turn entry whose files are all temporary (never lit then). The headings count what the
@@ -792,7 +819,9 @@ conversation with the code it changed.
     click on an entry still jumps the page.
   - **The sync button**, right of temp in the outline's header: the Segoe Fluent Sync glyph on a childless rounded face,
     tinted while ON (the default: "checked by default"). OFF: the entry is still lit, but the outline stays where the
-    reader leaves it; turning it ON glides at once. Remembered for every window: `transcriptOverlayDiffSyncOutline`.
+    reader leaves it; turning it ON glides at once. Remembered for every window: `transcriptOverlayDiffSyncOutline`. While
+    the outline shows no turn to follow (no turn changed a file, the temp button hides every entry, or nothing has rendered
+    yet: `_DiffOutlineFollowable`) it is DIMMED in place like temp — a click does nothing, its tip says so (§3p).
   - **The splitter:** the hairline between the outline and the page is draggable — a near-invisible 9 DIP strip over it
     (one DIP over the outline, the rest over the page's empty left padding, so it never covers the outline's scroll bar),
     the resize cursor while hovered or dragged (through the thread's CoreWindow, as the Agent Manager page's splitters do)
@@ -972,6 +1001,80 @@ Dark by default with other themes to pick, on the Diff cards and every code bloc
   `… apply`, `… code theme` / `… sync code theme` / `… code theme menu`, `… remembered code theme` / `… remember code
   theme`; the thread's `code highlight deliver` / `… batch` / `… thread`, `SubmitCodeBatch`).
 
+### 3p. The chain button — the whole chain, or this session alone
+
+The seventeenth ask (§1, with the user's four picks): "a chain icon on top right that checked by default. If unchecked then
+we only show the current session's transcript (although we do maintain original turn numbers and others)".
+
+    🎨 ⛓ ↵ ⧉ ↻ ⛶ ✕                       (⛓ checked: the whole chain - today's view)
+
+    ## Session 3 of 3 · `a4a4a4a4` · forked from session 2 on Jan 10 12:00 · this session      (⛓ unchecked)
+    ### Turn 5 · Jan 10 12:05 → last reply Jan 10 12:05
+    …
+
+- **The button**: **⛓** (Segoe Fluent's Link, `\xE71B`) LEFT of ↵ Wrap — the two view toggles side by side (the pick "Left
+  of ↵ Wrap") — built exactly like ↵ (a face inside the content carrying the padding, click-through glyph and face), so the
+  two are one size: **checked** (the default, "checked by default") = ↵'s tinted face and a bright glyph; **unchecked** = no
+  face, a dim glyph. Its tip and screen-reader name say which, how many sessions an unchecked button hides, and that the
+  choice is every window's (`ChainButtonTip`, `_UpdateChainButton`).
+- **Checked**: every tab as before — the Session chain list (§3d) and each session under its own heading, numbered as one
+  conversation. Byte for byte the text it was before the button existed (the default selection).
+- **Unchecked** (the pick "This session's heading"): every tab — the five levels, the three box tabs, the Diff tab — shows the
+  CURRENT session alone: its own "## Session N of M · … · this session" heading on top (the heading the checked view already
+  draws above that part, so the view reads as everything above this heading folded away), then its turns, each keeping its
+  number in the whole conversation ("Turn 5", never "Turn 1"). The chain list goes, and so do the earlier sessions' turns and
+  headings and the notes before the first turn (they belong to the conversation's first entry); the notes after the last
+  turn stay. The status adds "· 2 earlier sessions hidden" (like the Diff tab's "· 2 temp files hidden"); the header's Copy
+  copies what the tab shows (the Copy ▸ Transcript menus keep the whole chain).
+- **Which turns are the current session's** (`TranscriptTurns.cpp` `InCurrentSession`): the turns that BEGAN in it — the
+  merged chain's line origins (`Turn::origin`, a line's session = the file its uuid first appears in), the rule the checked
+  view's headings follow — plus a turn it CONTINUED: a fork made mid-turn whose claude went on with the turn its parent had
+  started writes assistant lines into it (`Turn::lastWorkOrigin`, recorded by the parse, printed by nothing). That turn is
+  shown whole, under the current session's heading (the checked view heads it with the parent's). A fork that did not go on
+  writes no assistant line into its parent's last turn (Claude Code's resume filler is skipped as synthetic), so its view
+  starts at its own first prompt. A transcript that continues nothing — or a lone session whose plan parent's transcript is
+  gone — is one session: everything shows (that lone session loses only its chain list).
+- **Mechanics**: `TranscriptTurns.h` `TurnsSelection::currentSessionOnly` (the CLI's selection struct, CLI.md §5a — it says
+  WHICH turns print; Agentmaster's, not the port's), honored by `Renderer::Document` and by the Diff tab's `DiffDocument`
+  alike (one pick rule; with a count or a turn number too, both must pass and the heading goes); `TurnsRenderFacts` reports
+  the conversation's chain whatever was printed (`chainSessions`, `chained`). The overlay passes the selection to
+  `RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded` (new parameters; their defaults keep every other caller's text)
+  and reads the facts back (`LevelRender::chainKnown` / `chained` / `chainSessions`): `_StartLoad` takes the button's state
+  when a render starts, as it takes a box tab's ticks.
+- **A click** (`_ToggleShowChain` → `_SetShowChain` → `_RerenderForChain`) re-renders every tab that has a render — from the
+  open's one load (§4, P5), so it costs renders, never a new parse — and keeps each reader on the turn they were on: the turn
+  at the top of each view becomes its pending turn jump (the box click's mechanism, §3j), so the new render scrolls to that
+  turn, or to the first one it has after it (unchecking while reading session 1 lands on this session's first turn). The view
+  on screen renders at once, the others when they are shown; keyboard focus stays on the button.
+- **No chain: dimmed** (the pick "Dimmed"): until a render of the open lands, the button shows the remembered state; once the
+  render says the conversation continues no earlier session (and from the start for a Codex session), the button stays in
+  place DIMMED — no face, a faint glyph (`_inactiveBrush`, #555) whatever the remembered state — a click does nothing (not
+  even the remembered choice moves), and its tip says this session continues no earlier one. A Refresh may light it: a fork's
+  first message gives it a transcript of its own, chained to its source (`_chainKnown` follows the latest render).
+- **Dimmed, the other toggles too** (*"also other toggle icons please"*; the user ticked these two): the Diff outline's
+  **temp** button no longer collapses on a page without a temporary file, and its **sync** button no longer looks lit when the
+  outline lists no turn — both stay in place DIMMED, the click doing nothing, the tip saying why and what the remembered
+  choice does elsewhere (§3l). Expand all / Collapse all keeps disappearing on a tab that folds nothing (not ticked).
+- **Remembered** (the pick "Remembered, like ↵ Wrap"): `AppSettings::transcriptOverlayShowChain` (default true), a
+  freshest-disk RMW by the overlay (`_RememberShowChain`; both cog-Save preserve blocks keep it), read on every open
+  (`_RememberedShowChain`) before a render starts; an overlay already open on the same conversation renders again when the
+  choice changed in another window.
+- **An empty view**: when the current session alone prints nothing on a tab (it has no turn of its own yet, or the tab's
+  side leaves its turns empty), the tab says "Nothing to show from this session alone on this tab (N earlier sessions
+  hidden). The chain button, left of ↵, shows the whole chain."
+- **Logs**: `[nav] transcript-chain <sid8> shown|this session only (button, remembered)` (or `(remembered)` when an open
+  followed another window's choice); a render of the current session alone names it in its `[transcript] … show <view>
+  this-session-only (N earlier sessions hidden): …` line. Failures are `[exc]` lines (`AgentTranscriptOverlay chain button` /
+  `… chain button (open)` / `… chain button (render)` / `… chain re-render` / `… chain re-render view` / `… chain log` /
+  `… remembered chain` / `… remember chain` / `… diff outline followable`).
+- **Checked** (2026-12-07, no app build): the m5 harness's `TestTranscriptTurnsCurrentSession` — all 11 reference fixtures at
+  the 5 levels against their goldens (a chained golden alone = its text from its last session heading on; a lone session
+  whose plan parent is gone = its golden without the chain list; any other = the golden itself), the loaded and file renders
+  equal with their facts, the Diff document the same way, the composition with a count and a turn number, and a synthetic
+  fork made mid-turn (its continued Turn 2 under its own heading, Turn 1 out): 127 cases, 0 failed, the suite's baseline
+  otherwise. The changed app units pass a `/Zs` compile under the app's own flags, with a planted negative control failing
+  at its line.
+
 ## 4. Rendering
 
 1. **Off the UI thread** (`AgentTranscriptOverlay::_LoadLevelAsync`, holding only a weak reference): the
@@ -1075,6 +1178,9 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   `[nav] transcript-close <sid8> (<reason>)` — reasons
   `esc`, `click outside`, `close button`, `tab switch`, `agent manager page`, `tab move`, `tab drag`,
   `tab moved to another window`, `agentShowSessionTranscript` (F4 again, §3m).
+- `[nav] transcript-chain <sid8> shown|this session only (<why>[, remembered])` — `button`, `remembered` (an open that
+  followed another window's choice) — the chain button (§3p); a render of the current session alone adds
+  ` this-session-only (N earlier sessions hidden)` to its view name in the `[transcript] … show …` line below.
 - `[nav] transcript-fullscreen <sid8> on|off (<why>[, remembered])` — `button`, `toggleFullscreen` (F11), `esc`,
   `close`, `remembered` (a fresh open), `failed open`; `, remembered` when the choice was written to settings.json — and
   the page's `[nav] transcript-fullscreen window full screen` / `window restored` / `window was already full screen (left
@@ -1174,6 +1280,15 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   `Persistence.cpp`, the two cog-Save preserve blocks). Harness: `tests/tests_code_highlight.cpp` (`TestCodeHighlight`:
   the pure half case by case, the themes, the script's size and SHA-256) and `tests/tests_persistence.cpp` (the theme's
   round trip with an unknown id kept, and its default). Licenses: `NOTICE.md`, `THIRD-PARTY-NOTICES.txt`.
+- The chain button (§3p): `TranscriptTurns.h` (`TurnsSelection::currentSessionOnly`, `TurnsRenderFacts::chainSessions` /
+  `chained`, the selection and facts parameters of `RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded` /
+  `RenderTranscriptDiffFile`) and `TranscriptTurns.cpp` (`Turn::lastWorkOrigin` set by `ParseTurns`, `InCurrentSession`, the
+  pick in `Renderer::Document` and `DiffDocument`, `RenderDiffHistory`'s selection); the overlay in
+  `AgentTranscriptOverlay.{h,cpp}` (`_ToggleShowChain`, `_SetShowChain`, `_RerenderForChain`, `_UpdateChainButton`,
+  `_RememberedShowChain` / `_RememberShowChain`, `ChainButtonTip`, `EarlierSessionsWords`, `ChainKnowledge`,
+  `LevelView::chainHidden`, the `LevelRender` chain facts, `_DiffOutlineFollowable` and the dimmed temp / sync paints); the
+  setting `AppSettings::transcriptOverlayShowChain` (`SessionModels.h`, `Persistence.cpp`, the two cog-Save preserve blocks,
+  `tests/tests_persistence.cpp`'s round trip and default). Harness: `tests/tests_turns.cpp` `TestTranscriptTurnsCurrentSession`.
 - `src/cascadia/TerminalApp/AgentMaster/ClaudeSpawn.{h,cpp}` — `ResolveClaudeDisplayTranscript` +
   `ForkSourceTranscriptNote` (§3e), shared with the copy actions (`AgentTabOverlay.Actions.cpp`,
   `AgentTabOverlay.Internal.h`), the Manager's Summary pane (`AgentManagerContent.AutoTesting.cpp`) and the
@@ -1297,6 +1412,15 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   transcript leaves full screen.
 - In full screen the tab row is hidden (Windows Terminal's full screen); Ctrl+Tab and the other tab chords still switch
   tabs, and a switch closes the transcript and gives the window back.
+- The chain button (§3p) decides the session of a turn by where the turn BEGAN (and, for a turn a fork went on with, by the
+  fork's own assistant lines): a turn a fork continued is shown WHOLE with the fork alone — its prompt and the work its parent
+  did before the fork too. Which session wrote a note (a slash command between turns) is not known: the notes before the
+  first turn go with the earlier sessions, a note just before this session's first turn stays with that turn.
+- Unchecked, the header's Copy copies the current session alone (it copies what the tab shows); Copy ▸ Transcript, Telegram's
+  `/transcript` and All Screen keep the whole chain, and the CLI has no such switch (`TurnsSelection::currentSessionOnly` is
+  there for it to use).
+- The chain button learns whether a conversation has a chain from its first render: before that it shows the remembered
+  state even on a conversation without one, and a click then is remembered (the render it restarts dims it a moment later).
 - Windows Terminal's OWN window-layout save (`PersistState`, used only with `firstWindowPreference:
   persistedWindowLayout`, which Agentmaster's DefaultProfile mode does not use) still records a full screen the
   transcript held at a quit; Agentmaster's window record does not (PERSISTENCE.md).
@@ -1517,3 +1641,21 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       `tools/threadcensus.cs`); the next open loads it again (one more `loaded` line).
     - hooks.log: `[nav] transcript-code-theme <sid8> monokai (menu, remembered)` per pick; a big session's
       `[code-highlight] transcript <sid8> <view>: N texts, M highlighted in X ms`.
+24. The chain button (§3p) — the first build after it is a PURGED one (`SessionModels.h`). No e2e flow yet.
+    - Open the transcript of a fork of a fork (three sessions; the tab menu's Fork session twice, a message in each) → the
+      ⛓ button sits left of ↵, tinted (checked), its tip naming 2 earlier sessions; the page shows the Session chain list and
+      all three sessions, as before.
+    - Click ⛓ → it untints; the page opens with "Session 3 of 3 · … · this session", then that session's turns with their
+      numbers in the whole conversation (Turn 5, not Turn 1); no chain list, no Turn 1-4; the status ends "· 2 earlier sessions
+      hidden". Every tab follows (a level, User Only, Diff: its outline lists only this session's turns). Scroll to the middle
+      first and click again → the view comes back on the same turn. Copy → only this session's text.
+    - Close, reopen in another window → unchecked still; restart → still; a cog Save → still (`transcriptOverlayShowChain` in
+      settings.json). Check it again → every session back.
+    - A session that was never forked → ⛓ is dimmed (no face, a faint glyph), a click does nothing, its tip says this
+      session continues no earlier one; a Codex session → dimmed from the start.
+    - A fork made mid-turn (Fork session ▸ uninterrupted on a running session), unchecked → its first view shows the
+      continued turn (with its parent's prompt) under the fork's heading, then its own turns.
+    - The Diff tab of a session with no temp file → the outline's **temp** button stays in place, dimmed (it used to vanish),
+      a click does nothing; a session whose turns changed no file → the **sync** button dims too.
+    - hooks.log: `[nav] transcript-chain <sid8> this session only (button, remembered)` per click; the renders'
+      `[transcript] <sid8> show default this-session-only (2 earlier sessions hidden): …` lines.

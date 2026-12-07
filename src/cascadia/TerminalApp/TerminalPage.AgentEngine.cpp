@@ -2989,6 +2989,8 @@ namespace winrt::TerminalApp::implementation
                     // form — a Save must not reset them.
                     s.transcriptOverlayLevel = disk.transcriptOverlayLevel;
                     s.transcriptOverlayWrapLines = disk.transcriptOverlayWrapLines;
+                    // Its chain toggle (TRANSCRIPT_OVERLAY.md §3p): the same overlay-owned RMW, never this form.
+                    s.transcriptOverlayShowChain = disk.transcriptOverlayShowChain;
                     // Its ⛶ full-screen toggle too (TRANSCRIPT_OVERLAY.md §3n): the same overlay-owned RMW, never this form.
                     s.transcriptOverlayFullScreen = disk.transcriptOverlayFullScreen;
                     // And its Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files"): the same overlay-owned RMW.

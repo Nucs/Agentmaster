@@ -4018,3 +4018,279 @@ void TestTranscriptVirtualList()
         CHECK(EstimateLinesHeight({ 10, 120, 0 }, 10, 20, metrics) == 60.0, "estimate: without wrap, three hard lines are three lines");
     }
 }
+
+namespace
+{
+    // ---- the current session only (TurnsSelection::currentSessionOnly): what a golden says it prints ----
+
+    // Where the golden's LAST session heading ("## Session k of M ...") starts, or npos for a golden without one (no chain,
+    // or a lone session whose plan parent is gone). Only a line start counts: a quoted "## Session" never starts one.
+    size_t LastSessionHeading(const std::wstring& golden)
+    {
+        const auto starts = TurnsLineStartsWith(golden, L"## Session ");
+        return starts.empty() ? std::wstring::npos : starts.back();
+    }
+
+    // The golden without its "**Session chain**" block - the first paragraph and the blank line after it - or the golden as
+    // it is when it does not open with one.
+    std::wstring WithoutChainBlock(const std::wstring& golden)
+    {
+        if (golden.rfind(L"**Session chain**", 0) != 0)
+        {
+            return golden;
+        }
+        const size_t end = golden.find(L"\n\n");
+        return end == std::wstring::npos ? std::wstring{} : golden.substr(end + 2);
+    }
+
+    // How many sessions a golden's chain block lists ("- session k · ..." rows); 0 when it has no block.
+    int ChainBlockSessions(const std::wstring& golden)
+    {
+        if (golden.rfind(L"**Session chain**", 0) != 0)
+        {
+            return 0;
+        }
+        const std::wstring block = golden.substr(0, golden.find(L"\n\n"));
+        return static_cast<int>(TurnsLineStartsWith(block, L"- session ").size());
+    }
+}
+
+// Agentmaster (TurnsSelection::currentSessionOnly - the transcript overlay's chain button unchecked, TRANSCRIPT_OVERLAY.md
+// section 3p, the user's ask of 2026-12-07: "If unchecked then we only show the current session's transcript (although we do
+// maintain original turn numbers and others)"): NOT part of the port, so no golden covers it directly - but a chained golden's
+// part from its LAST session heading on is exactly the current session alone (its own heading kept, its turns keeping their
+// numbers), a lone session whose plan parent is gone is its golden without the chain block, and a golden with no chain is one
+// session whole. So every one of the 11 reference fixtures at each of the 5 levels pins the turns view, its loaded twin and its
+// facts; the Diff document is held to its own unselected render the same way. Then the case no fixture has: a fork made
+// MID-TURN whose claude went on with its parent's turn - that turn is the fork's too (Turn::lastWorkOrigin), under the fork's
+// heading. And the selection's composition with a count and a turn number.
+void TestTranscriptTurnsCurrentSession()
+{
+    std::wprintf(L"\n[TranscriptTurns] the current session only (TurnsSelection::currentSessionOnly: the overlay's chain button unchecked)\n");
+
+    const fs::path root = TurnsHarnessDir() / L"turns";
+    if (!fs::is_directory(root / L"expected"))
+    {
+        CHECK(false, "CurrentSession: tests\\turns\\expected is missing (the fixtures ship beside m5_tests.exe)");
+        return;
+    }
+    TurnsSelection current;
+    current.currentSessionOnly = true;
+    int checked = 0;
+    int failed = 0;
+    // One case's verdict: counted, and on a failure its first difference printed (a golden mismatch is otherwise blind).
+    const auto verdict = [&](bool ok, const std::string& label, const std::wstring& got, const std::wstring& want) {
+        ++checked;
+        CHECK(ok, label.c_str());
+        if (!ok)
+        {
+            ++failed;
+            PrintFirstTurnsDifference(got, want);
+        }
+    };
+
+    // ---- the reference fixtures: the turns view and its loaded twin, at every level ----
+    for (const wchar_t* fixture : kViewFixtures)
+    {
+        const fs::path file = root / fs::path{ fixture };
+        const fs::path birthsFile = file.parent_path() / L"births.json";
+        // As TestTranscriptTurns renders it for its golden: a fixture in a folder with births.json from its FILE (the chain and
+        // the agents found, with the pinned creation times), any other from its lines alone (no chain is walked then).
+        const bool fromFile = fs::is_regular_file(birthsFile);
+        const auto births = fromFile ? LoadTurnsBirths(birthsFile) : std::map<std::wstring, double>{};
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        const auto lines = fromFile ? std::vector<json::Value>{} : ParseTranscriptJsonl(ReadTurnsFileBytes(file));
+        const auto loaded = fromFile ? LoadTranscriptForRender(file, born) : nullptr;
+        if (fromFile && !loaded)
+        {
+            CHECK(false, ("CurrentSession: " + NarrowAsciiForCheck(fixture) + " loads for rendering").c_str());
+            continue;
+        }
+        for (const auto& [levelName, level] : kViewLevels)
+        {
+            const std::wstring golden = WidenTurnsUtf8(ReadTurnsFileBytes(root / L"expected" / TurnsGoldenName(fixture, levelName)));
+            const std::string where = NarrowAsciiForCheck(TurnsGoldenName(fixture, levelName));
+            const GoldenLayout layout = LayoutOfTurnsGolden(golden);
+            int turnCount = 0;
+            for (const auto& entry : layout.entries)
+            {
+                turnCount += entry.number > 0 ? 1 : 0;
+            }
+            const bool chained = golden.rfind(L"**Session chain**", 0) == 0;
+            const size_t heading = LastSessionHeading(golden);
+            // What the current session alone prints: from the last session heading on (a fork or plan-restart chain), the
+            // golden without its chain block (a lone session whose plan parent is gone), or the golden whole (no chain).
+            const std::wstring want = heading != std::wstring::npos ? golden.substr(heading) : WithoutChainBlock(golden);
+            // The entries that prints: the ones after the last session heading, else every one.
+            std::vector<int> wantShown;
+            for (const auto& entry : layout.entries)
+            {
+                if (heading == std::wstring::npos || entry.start > heading)
+                {
+                    wantShown.push_back(entry.number);
+                }
+            }
+            // The chain the render walked: the block's rows for a chained golden; one link for any other file render (the
+            // transcript itself); none for a render of lines alone.
+            const int wantSessions = chained ? ChainBlockSessions(golden) : (fromFile ? 1 : 0);
+            const TurnsOptions opts = TurnsOptionsForLevel(level);
+
+            TurnsRenderFacts facts;
+            std::wstring got = fromFile ? RenderTranscriptTurnsFileSelected(file, opts, current, /*utc*/ true, &facts, born).value_or(L"<the render failed>") :
+                                          RenderTranscriptTurnsSelected(lines, opts, current, /*utc*/ true, &facts);
+            const std::wstring whole = got;
+            // A path legend opens a render whose printed turns name temp paths (none of the chains does): taken off, it must be
+            // the golden's own paragraph.
+            bool headsInGolden = true;
+            if (heading != std::wstring::npos)
+            {
+                TakeHeadParagraph(got, golden, L"Paths like ", headsInGolden);
+            }
+            const bool ok = !golden.empty() && headsInGolden && got == want && facts.turnCount == turnCount && facts.shownTurns == wantShown &&
+                            facts.chainSessions == wantSessions && facts.chained == chained && got.find(L"**Session chain**") == std::wstring::npos;
+            verdict(ok, "CurrentSession: " + where + " alone is the golden from its last session heading on (no chain: the golden itself), numbers kept", got, want);
+
+            if (loaded)
+            {
+                // The overlay renders from the open's ONE load (TRANSCRIPT_PERF.md P5): the same text and the same facts.
+                TurnsRenderFacts loadedFacts;
+                const std::wstring fromLoad = RenderTranscriptTurnsLoaded(*loaded, opts, /*utc*/ true, current, &loadedFacts).value_or(L"<the render failed>");
+                verdict(fromLoad == whole && loadedFacts.turnCount == facts.turnCount && loadedFacts.shownTurns == facts.shownTurns &&
+                            loadedFacts.chainSessions == facts.chainSessions && loadedFacts.chained == facts.chained,
+                        "CurrentSession: " + where + " rendered from a load equals the file render, facts included",
+                        fromLoad,
+                        whole);
+                // The default selection through the new parameters is the golden itself, and still reports the chain.
+                TurnsRenderFacts allFacts;
+                const std::wstring all = RenderTranscriptTurnsLoaded(*loaded, opts, /*utc*/ true, TurnsSelection{}, &allFacts).value_or(L"<the render failed>");
+                verdict(all == golden && allFacts.chainSessions == wantSessions && allFacts.chained == chained && allFacts.turnCount == turnCount,
+                        "CurrentSession: " + where + " with no selection is the golden, and its facts name the chain",
+                        all,
+                        golden);
+            }
+        }
+
+        // ---- the Diff document (the overlay's Diff tab): held to its own unselected render the same way ----
+        if (loaded)
+        {
+            const std::wstring diffAll = RenderTranscriptDiffLoaded(*loaded, /*utc*/ true).value_or(L"<the render failed>");
+            TurnsRenderFacts diffFacts;
+            const std::wstring diffCurrent = RenderTranscriptDiffLoaded(*loaded, /*utc*/ true, current, &diffFacts).value_or(L"<the render failed>");
+            const size_t diffHeading = LastSessionHeading(diffAll);
+            const std::wstring diffWant = diffHeading != std::wstring::npos ? diffAll.substr(diffHeading) : WithoutChainBlock(diffAll);
+            const std::string where = NarrowAsciiForCheck(fixture);
+            verdict(diffCurrent == diffWant && diffFacts.chained == (diffAll.rfind(L"**Session chain**", 0) == 0),
+                    "CurrentSession: the Diff document of " + where + " alone is its unselected render from the last session heading on",
+                    diffCurrent,
+                    diffWant);
+            TurnsRenderFacts fileFacts;
+            const std::wstring diffFile = RenderTranscriptDiffFile(file, /*utc*/ true, born, current, &fileFacts).value_or(L"<the render failed>");
+            verdict(diffFile == diffCurrent && fileFacts.shownTurns == diffFacts.shownTurns && fileFacts.chainSessions == diffFacts.chainSessions,
+                    "CurrentSession: the Diff document of " + where + " from its file equals the loaded render, facts included",
+                    diffFile,
+                    diffCurrent);
+        }
+    }
+    std::wprintf(L"  %d current-session cases against the goldens, %d failed\n", checked, failed);
+
+    // ---- the selection composes with a count and a turn number: an entry must pass both, and the heading goes ----
+    {
+        const fs::path chain = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl";
+        const auto births = LoadTurnsBirths(root / L"chain" / L"births.json");
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        const TurnsOptions opts = TurnsOptionsForLevel(TurnsLevel::Default);
+        TurnsSelection lastTwo;
+        lastTwo.lastTurns = 2;
+        lastTwo.currentSessionOnly = true;
+        TurnsRenderFacts facts;
+        const std::wstring two = RenderTranscriptTurnsFileSelected(chain, opts, lastTwo, /*utc*/ true, &facts, born).value_or(L"");
+        CHECK(two.rfind(L"### Turn 5 ", 0) == 0 && two.find(L"### Turn 4") == std::wstring::npos && two.find(L"## Session") == std::wstring::npos &&
+                  facts.shownTurns == std::vector<int>{ 5 } && facts.turnCount == 5,
+              "CurrentSession: --last 2 of a three-session chain, this session only = Turn 5 alone, no heading (a count drops the headings)");
+        TurnsSelection turnTwo;
+        turnTwo.turnNumber = 2;
+        turnTwo.currentSessionOnly = true;
+        const std::wstring none = RenderTranscriptTurnsFileSelected(chain, opts, turnTwo, /*utc*/ true, &facts, born).value_or(L"");
+        CHECK(none.find(L"### ") == std::wstring::npos && facts.shownTurns.empty() && facts.turnCount == 5 && facts.chainSessions == 3,
+              "CurrentSession: --turn 2 (session 1's) with this session only prints no turn, and still counts 5 turns in a 3-session chain");
+    }
+
+    // ---- a fork made MID-TURN whose claude went on with its parent's turn: that turn is the fork's too ----
+    {
+        wchar_t tmp[MAX_PATH]{};
+        ::GetTempPathW(MAX_PATH, tmp);
+        const fs::path scratch = fs::path{ tmp } / (L"am_cursession_" + std::to_wstring(::GetCurrentProcessId()));
+        const fs::path folder = scratch / L"projects" / L"K--am-cursession";
+        {
+            std::error_code ec;
+            fs::remove_all(scratch, ec);
+        }
+        const std::wstring idP = L"66666666-0000-4000-8000-000000000001"; // the parent: turn 2 still running when it was forked
+        const std::wstring idF = L"77777777-0000-4000-8000-000000000002"; // the fork: goes on with turn 2, then a turn of its own
+        const auto at = [](const wchar_t* iso) { return static_cast<double>(TranscriptTimestampToUnixMicros(iso).value_or(0)) / 1e6; };
+        std::map<std::wstring, double> births;
+        births[idP] = at(L"2026-01-20T08:00:00Z");
+        births[idF] = at(L"2026-01-20T09:00:00Z");
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        // The parent: a finished turn, then a turn whose assistant line ended on a tool call (stop_reason tool_use) - the
+        // turn was still running when the fork copied it.
+        const std::string running = "{\"type\":\"assistant\",\"uuid\":\"p-a2\",\"parentUuid\":\"p-u2\",\"timestamp\":\"2026-01-20T08:30:05.000Z\","
+                                    "\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Starting the refactor.\"}],"
+                                    "\"stop_reason\":\"tool_use\"}}\n";
+        const std::string parentLines = UpUserLine("p-u1", "", "2026-01-20T08:00:00.000Z", "plan the refactor") +
+                                        UpAssistantLine("p-a1", "p-u1", "2026-01-20T08:00:10.000Z", "Planned.") +
+                                        UpUserLine("p-u2", "p-a1", "2026-01-20T08:30:00.000Z", "do the refactor") + running;
+        // The fork: the parent's lines copied with the SAME uuids and times, then its OWN assistant line going on with turn 2
+        // (no prompt of its own opens it), then its own prompt (turn 3).
+        const std::string forkLines = parentLines + UpAssistantLine("f-a2", "p-a2", "2026-01-20T09:00:10.000Z", "Refactor finished in the fork.") +
+                                      UpUserLine("f-u3", "f-a2", "2026-01-20T09:10:00.000Z", "now add tests") +
+                                      UpAssistantLine("f-a3", "f-u3", "2026-01-20T09:10:05.000Z", "Tests added.");
+        const fs::path parentPath = folder / (idP + L".jsonl");
+        const fs::path forkPath = folder / (idF + L".jsonl");
+        const bool written = WriteUpstreamTranscript(parentPath, parentLines) && WriteUpstreamTranscript(forkPath, forkLines);
+        CHECK(written, "CurrentSession: the mid-turn fork's two synthetic transcripts were written");
+        const TurnsOptions opts = TurnsOptionsForLevel(TurnsLevel::Minimal);
+        TurnsRenderFacts allFacts;
+        const std::wstring full = RenderTranscriptTurnsFileSelected(forkPath, opts, TurnsSelection{}, /*utc*/ true, &allFacts, born).value_or(L"");
+        // The reference heads the continued turn with the PARENT's heading (it began there): Turn 2 sits above "Session 2 of 2".
+        const size_t turn2 = full.find(L"### Turn 2 ");
+        const size_t forkHeading = full.find(L"## Session 2 of 2 ");
+        CHECK(full.find(L"**Session chain**") == 0 && turn2 != std::wstring::npos && forkHeading != std::wstring::npos && turn2 < forkHeading &&
+                  full.find(L"Refactor finished in the fork.") != std::wstring::npos && allFacts.chainSessions == 2 && allFacts.chained,
+              "CurrentSession: the mid-turn fork's whole chain - the continued Turn 2 under session 1's heading, the fork's work in it");
+        TurnsRenderFacts facts;
+        const std::wstring alone = RenderTranscriptTurnsFileSelected(forkPath, opts, current, /*utc*/ true, &facts, born).value_or(L"");
+        // Want: the fork's own heading, then Turn 2 (continued) and Turn 3, each as the whole render prints it.
+        const GoldenLayout layout = LayoutOfTurnsGolden(full);
+        const std::wstring headingLine = forkHeading == std::wstring::npos ? std::wstring{} : full.substr(forkHeading, full.find(L'\n', forkHeading) + 1 - forkHeading);
+        const std::wstring want = headingLine + L"\n" + GoldenEntriesText(full, layout, 1, layout.entries.size(), /*withAfter*/ true);
+        const bool ok = alone == want && facts.shownTurns == std::vector<int>({ 2, 3 }) && facts.turnCount == 3 && facts.chainSessions == 2 && facts.chained;
+        CHECK(ok, "CurrentSession: the mid-turn fork alone = its heading, then the Turn 2 it continued and its own Turn 3 (Turn 1 left out)");
+        if (!ok)
+        {
+            PrintFirstTurnsDifference(alone, want);
+        }
+        // The Diff document follows the same rule (its options are its own: Minimal + agents).
+        TurnsRenderFacts diffFacts;
+        const std::wstring diffAlone = RenderTranscriptDiffFile(forkPath, /*utc*/ true, born, current, &diffFacts).value_or(L"");
+        CHECK(diffAlone.rfind(L"## Session 2 of 2 ", 0) == 0 && diffFacts.shownTurns == std::vector<int>({ 2, 3 }) && diffFacts.turnCount == 3,
+              "CurrentSession: the mid-turn fork's Diff document alone = its heading, Turn 2 and Turn 3");
+        // The PARENT alone is one session (it continues nothing): its whole render, its running turn included.
+        TurnsRenderFacts parentFacts;
+        const std::wstring parentAll = RenderTranscriptTurnsFileSelected(parentPath, opts, TurnsSelection{}, /*utc*/ true, nullptr, born).value_or(L"<all>");
+        const std::wstring parentAlone = RenderTranscriptTurnsFileSelected(parentPath, opts, current, /*utc*/ true, &parentFacts, born).value_or(L"<alone>");
+        CHECK(parentAlone == parentAll && parentFacts.chainSessions == 1 && !parentFacts.chained && parentFacts.shownTurns == std::vector<int>({ 1, 2 }),
+              "CurrentSession: a transcript that continues nothing alone is its whole render (one session, one link, no chain)");
+        std::error_code ec;
+        fs::remove_all(scratch, ec);
+    }
+}

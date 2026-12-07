@@ -10,7 +10,7 @@
 //
 // Shape: a card 90% of the window wide and 80% tall, centered over a dimmed backdrop that covers the
 // page (the terminal, the Agent Manager page, or the Sessions page — "wherever you are"). The card has a
-// header (title · Wrap · Copy · Refresh · Close), one TAB per transcript detail level in the Copy menu's
+// header (title · Code colors · Chain · Wrap · Copy · Refresh · Full screen · Close), one TAB per transcript detail level in the Copy menu's
 // order (Default · Max · Full · Compact · Minimal), a separator, the three BOX TABS (Custom · User Only ·
 // Assistant Only — below), a second separator, the DIFF tab (below), the (i) level guide, an "Expand all" switch for
 // the level's folded tool calls,
@@ -86,6 +86,18 @@
 // measured place once it is built there. Only a session with a heading gets a link (a one-session chain has none).
 // The list, the headings and the mentions come from AgentMaster/MarkdownBlocks.h (MdFindSessionChain /
 // MdFindSessionRefs / MdSessionHeadingNumber), found off the UI thread with the parse.
+//
+// THE CHAIN BUTTON (TRANSCRIPT_OVERLAY.md §3p; the user's ask of 2026-12-07 and picks): the header's chain toggle, left of
+// ↵ Wrap, CHECKED by default - every session of the chain shows, as above. Unchecked, every tab shows the CURRENT session
+// alone (TranscriptTurns.h TurnsSelection::currentSessionOnly): its own "Session N of M" heading on top, its turns keeping
+// their numbers in the whole conversation, the chain list and the earlier sessions' turns gone - "everything above this
+// session's heading folded away"; the status counts the sessions hidden. A click re-renders every tab from the open's one
+// load (no new parse) and keeps each reader on the turn they were on (or the first one the new view has). GLOBAL like ↵
+// Wrap: remembered in settings.json (AppSettings::transcriptOverlayShowChain) and read back on every open. A conversation
+// that continues no earlier session - most of them, and every Codex session - DIMS the button in place: a click does
+// nothing, its tip says why (the user's pick "Dimmed"). The Diff outline's temp and sync buttons follow the same rule (the
+// user's "also other toggle icons please"): with nothing to act on - no temporary file on the page, no turn in the outline -
+// they stay in place, dimmed, instead of hiding or looking lit.
 //
 // THE LEVEL GUIDE: an (i) button right after the level tabs opens a panel (a Flyout) comparing every level
 // side by side - a row per thing a transcript can show, a check mark under each level that shows it, the
@@ -463,8 +475,13 @@ namespace winrt::TerminalApp::implementation
             // A box click re-rendered this view while the reader was on turn N: the moment the render lands, the first turn
             // heading numbered N or later goes to the top (later, because the new view may skip turn N - User Only skips a
             // turn with nothing of the user's; none later: the last turn the view has). 0 == none. Dropped by a switch to
-            // another tab and by a jump button (an explicit move outranks it).
+            // another tab and by a jump button (an explicit move outranks it). A click on the chain button sets it too, on every
+            // view it re-renders (the current session alone starts at a later turn when the reader was in an earlier session).
             int pendingTurnJump = 0;
+            // How many EARLIER sessions of the chain this view's render left out (TRANSCRIPT_OVERLAY.md §3p: the chain button was
+            // unchecked when it rendered, and its conversation continues that many sessions): the status says "· N earlier
+            // sessions hidden". 0 for a view rendered with the chain shown, or one whose conversation continues nothing.
+            int chainHidden = 0;
             // --- the Diff tab only (TRANSCRIPT_OVERLAY.md §3l) ---
             // This view is the Diff tab: its frame holds the outline beside the page, its code blocks of language "diff"
             // become diff cards, its Bash rows become chips.
@@ -580,6 +597,17 @@ namespace winrt::TerminalApp::implementation
             // For the log line: how this render came by its parsed transcript (P5) - " loaded in 12345ms", " (the open's load
             // reused)", " (loaded again: the file changed)"; empty for a Codex rollout (no load).
             std::wstring loadNote;
+            // --- the session chain (TRANSCRIPT_OVERLAY.md §3p: the chain button) ---
+            // The render was asked for the CURRENT session alone (the chain button unchecked when it started).
+            bool currentSessionOnly = false;
+            // The render read the conversation's chain (a Claude turns view or Diff document that rendered: its
+            // TurnsRenderFacts) - only then do `chained` / `chainSessions` say anything; a Codex rollout, a box tab of Codex,
+            // an unreadable transcript leave it false and the overlay's knowledge as it was (Codex has none: Show says so).
+            bool chainKnown = false;
+            // The conversation HAS a chain (TurnsRenderFacts::chained): the chain button acts; without one it is dimmed.
+            bool chained = false;
+            // The sessions of its chain (TurnsRenderFacts::chainSessions: 1 = the transcript alone).
+            int chainSessions = 0;
         };
 
         // The open's ONE loaded transcript (TRANSCRIPT_PERF.md P5, the owner's "Parse once per open"): the first view rendered
@@ -787,10 +815,20 @@ namespace winrt::TerminalApp::implementation
         void _SetDiffSyncOutline(bool on, bool remember, std::wstring_view why) noexcept;
         // Paint the Diff view's SYNC button for _diffSyncOutline: the tinted face (the ↵ toggle's ON look) while the outline
         // follows the page, a hairline frame and a dim glyph while it does not; its tip says which and what a click does.
-        // No-op before the view's frame exists.
+        // DIMMED in place - the hairline frame, the faint inactive glyph, a click doing nothing (the user's "also other toggle
+        // icons please", TRANSCRIPT_OVERLAY.md §3p) - while the outline shows no turn to follow (_DiffOutlineFollowable: no
+        // turn changed a file, every entry hidden by the temp button, or no render yet); its tip then says so, and what the
+        // remembered state is. No-op before the view's frame exists.
         // Parameters: view — the Diff view.
         // Throws winrt::hresult_error on a XAML failure (every caller contains it).
         void _UpdateDiffSyncButton(LevelView& view);
+        // Whether the Diff view's outline shows at least one TURN entry - something for the sync button to follow (its
+        // entries exist once the render landed; the temp button may hide the ones whose files are all temporary). A view
+        // with none dims its sync button.
+        // Parameters: view — the Diff view.
+        // Returns true when a turn entry shows. Never throws (a failed read answers false: the button then dims, and the
+        // next paint asks again).
+        static bool _DiffOutlineFollowable(const LevelView& view) noexcept;
         // The sync button's state last chosen in ANY window (AppSettings::transcriptOverlayDiffSyncOutline, read fresh -
         // the _RememberedWrapLines recipe). Returns true (following, the default) also when the read fails (logged).
         static bool _RememberedDiffSyncOutline() noexcept;
@@ -954,7 +992,10 @@ namespace winrt::TerminalApp::implementation
         void _ApplyDiffTempVisibility(LevelView& view);
         // Paint the Diff view's TEMP button for _diffShowTemp: a tinted face (the ↵ toggle's ON look) while temporary files
         // show, a hairline frame and dim words while they are hidden; its tip says which, how many files, and that a click
-        // flips it for every window. Collapsed while the view has no temporary file. No-op before the view's frame exists.
+        // flips it for every window. While the view has no temporary file (or no render yet) it stays in its place DIMMED -
+        // the hairline frame and the faint inactive word, a click doing nothing, its tip saying there is none (the user's
+        // "also other toggle icons please", TRANSCRIPT_OVERLAY.md §3p) - where it used to be collapsed. No-op before the view's
+        // frame exists.
         // Parameters: view — the Diff view.
         // Throws winrt::hresult_error on a XAML failure (every caller contains it).
         void _UpdateDiffTempButton(LevelView& view);
@@ -1079,8 +1120,9 @@ namespace winrt::TerminalApp::implementation
         // Show `text` in place of `level`'s content (Loading / Empty), creating the placeholder once.
         void _SetLevelMessage(int level, const std::wstring& text);
         // Start `level`'s (a view's) background render (state Loading), with the view's render options as they stand now
-        // (_ViewOptions — a box tab's ticks are read HERE, on the UI thread, never by the pool thread), its epoch, and the
-        // open's loaded transcript (_load, made here at the open's first render).
+        // (_ViewOptions — a box tab's ticks are read HERE, on the UI thread, never by the pool thread), the chain button's
+        // state (!_showChain: the current session alone, §3p), its epoch, and the open's loaded transcript (_load, made here
+        // at the open's first render).
         void _StartLoad(int level);
         // The background half: render + parse on a pool thread, then hand the result to
         // _ApplyLevelRender on the UI thread. Static so it holds NO reference to the overlay while off
@@ -1089,6 +1131,7 @@ namespace winrt::TerminalApp::implementation
         // Parameters: weak / dispatcher — the overlay and its UI thread; source — the conversation; level — the view
         //   index; generation / epoch — the overlay's and the view's stamps at the start (_ApplyLevelRender drops a
         //   result whose stamps are stale); options — the view's render options (a copy: the pool thread owns it);
+        //   currentSessionOnly — the chain button was unchecked when the render started: the current session alone (§3p);
         //   load — the open's loaded transcript (P5), held for the render's length; null renders from the file alone.
         static winrt::fire_and_forget _LoadLevelAsync(winrt::weak_ref<AgentTranscriptOverlay> weak,
                                                       winrt::Windows::System::DispatcherQueue dispatcher,
@@ -1097,14 +1140,23 @@ namespace winrt::TerminalApp::implementation
                                                       uint64_t generation,
                                                       uint64_t epoch,
                                                       ::Agentmaster::TurnsOptions options,
+                                                      bool currentSessionOnly,
                                                       std::shared_ptr<TranscriptLoad> load);
         // Render view `level` of `source` into `out` (path resolve, the view's text under `options`, the block parse; the
         // tool areas are folded wherever the full call lines show — options.ops, which is exactly Default, Full and Max
         // among the levels). A Claude transcript renders from the open's load (`load`: _TakeLoadedTranscript - the first
-        // render of the open makes it, the others reuse it), or from its file when `load` is null. A box tab of a Codex
-        // session has nothing to render (Codex has no turns view): `out` gets a message saying so. Runs on the pool thread;
-        // touches no member. Never throws (contained + logged).
-        static void _RenderLevel(const TranscriptOverlaySource& source, int level, const ::Agentmaster::TurnsOptions& options, TranscriptLoad* load, LevelRender& out) noexcept;
+        // render of the open makes it, the others reuse it), or from its file when `load` is null. With `currentSessionOnly`
+        // (the chain button unchecked, §3p) the turns view and the Diff document print the current session alone
+        // (TurnsSelection::currentSessionOnly); either way the render's facts say whether the conversation has a chain and how
+        // long it is (LevelRender::chainKnown / chained / chainSessions) - the chain button's look and the status words. A
+        // box tab of a Codex session has nothing to render (Codex has no turns view): `out` gets a message saying so. Runs on
+        // the pool thread; touches no member. Never throws (contained + logged).
+        static void _RenderLevel(const TranscriptOverlaySource& source,
+                                 int level,
+                                 const ::Agentmaster::TurnsOptions& options,
+                                 bool currentSessionOnly,
+                                 TranscriptLoad* load,
+                                 LevelRender& out) noexcept;
         // The open's loaded transcript for the file at `path` (P5): the one already in `load` when it is that file, unchanged
         // since (its size and last write time), else a new load that replaces it. Under `load.lock`, so renders started together
         // make ONE load: the first loads, the others wait and reuse it. The replaced load is released after the lock (on this
@@ -1230,6 +1282,47 @@ namespace winrt::TerminalApp::implementation
         // the view on screen has already switched.
         // Parameters: wrap — the state just chosen (true == long lines wrap).
         static void _RememberWrapLines(bool wrap) noexcept;
+        // ---- the chain button (TRANSCRIPT_OVERLAY.md §3p; the user's ask of 2026-12-07) ----
+        // The header's CHAIN toggle was clicked: flip what every tab shows - the whole session chain, or the current session
+        // alone (_SetShowChain, remembered for every window). A no-op while the button is dimmed: the conversation is known to
+        // continue no earlier session (or is a Codex session), so there is nothing to hide or show (the user's pick
+        // "Dimmed"). Keyboard focus stays on the button (like a box's), so a second click is one key away.
+        // Never throws: every step is contained and logged (Rule #18).
+        void _ToggleShowChain() noexcept;
+        // Switch the chain view to `show` (TRANSCRIPT_OVERLAY.md §3p): the flag first, then - when it changed and the overlay is
+        // open - every rendered view re-rendered under it (_RerenderForChain: each reader kept on their turn), the choice
+        // remembered for every window when asked, the button repainted, one [nav] line. Show calls it with remember = false
+        // to follow another window's choice (a view of this conversation already rendered here is rendered again).
+        // Parameters:
+        //   show     — true: every session of the chain shows (the default); false: the current session alone.
+        //   remember — write it to settings.json (the button) or not (an open following the remembered state).
+        //   why      — for the [nav] transcript-chain line ("button", "remembered").
+        // Never throws: every step is contained and logged; the flag moves first, so the next render follows it whatever failed.
+        void _SetShowChain(bool show, bool remember, std::wstring_view why) noexcept;
+        // Render every view that HAS a render (Loading, Done or Empty) again under the chain button's new state: each one's
+        // turn at the top is kept as its pending turn jump (_TopTurnNumber, or the jump a box click left pending), the view is
+        // reset (_ResetView: its old XAML leaves the screen at once and the tree on a later low-priority tick; its epoch drops
+        // a render still running), and the CURRENT one renders again at once (_SelectLevel) - from the open's one load, so a
+        // click costs renders, never a new parse. A view never rendered (Idle) is left alone: it renders under the new state
+        // when it is first selected. No-op while closed.
+        // Never throws: a failure is logged (Rule #18); a view that could not be reset keeps its old render until a Refresh.
+        void _RerenderForChain() noexcept;
+        // Paint the chain toggle: CHECKED (every session shows) = the ↵ toggle's tinted face and a bright glyph; UNCHECKED = no
+        // face, a dim glyph; DIMMED (the conversation is known to continue no earlier session, or a Codex one: nothing to
+        // hide) = no face and the faint inactive glyph, whatever the remembered state. The tip and the screen-reader name say
+        // which, how many sessions an unchecked button hides, and that the choice is every window's. Before the open's
+        // first render lands the button shows the remembered state (most opens learn in a second whether there is a chain).
+        // Throws winrt::hresult_error on a XAML failure (every caller contains it). No-op before _BuildUi made the toggle.
+        void _UpdateChainButton();
+        // The chain button's state last chosen in ANY window (AppSettings::transcriptOverlayShowChain, read fresh from
+        // settings.json - the _RememberedWrapLines recipe). Returns true (every session shows, the default: "checked by
+        // default") also when the read fails (logged).
+        static bool _RememberedShowChain() noexcept;
+        // Store `show` for every window's next open: the freshest-disk read-modify-write of just that field, skipped when the
+        // file already holds it (the _RememberWrapLines recipe). Best-effort: a failed write (logged) costs only the
+        // remembered state; the views on screen have already switched.
+        // Parameters: show — the state just chosen (true = every session of the chain shows).
+        static void _RememberShowChain(bool show) noexcept;
         // Switch the full-screen view to `on` (TRANSCRIPT_OVERLAY.md §3n): lay the card out for it (_ApplyFullScreenLayout),
         // tell the page (_onFullScreenChanged — the WINDOW's full screen), remember it when asked, log one [nav] line and
         // repaint the ⛶ button. A no-op when the view already is `on`, so the page's hook is never called twice the same way.
@@ -1360,7 +1453,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Grid _host{ nullptr }; // the full-page layer (backdrop + card), Collapsed while closed
         winrt::Windows::UI::Xaml::Controls::Border _backdrop{ nullptr }; // the dim surface outside the card — a press here closes
         winrt::Windows::UI::Xaml::Controls::Border _card{ nullptr }; // the reading card (94% x 84% via the host's star grid; every cell of it while full screen, _ApplyFullScreenLayout)
-        winrt::Windows::UI::Xaml::Controls::Grid _headerRow{ nullptr }; // icon · title · session line · Wrap / Copy / Refresh / Full screen / Close
+        winrt::Windows::UI::Xaml::Controls::Grid _headerRow{ nullptr }; // icon · title · session line · Code colors / Chain / Wrap / Copy / Refresh / Full screen / Close
         winrt::Windows::UI::Xaml::Controls::TextBlock _subtitleText{ nullptr }; // the session line
         winrt::Windows::UI::Xaml::Controls::Button _wrapButton{ nullptr }; // the header's ↵ line-wrap toggle, first of its buttons (_ToggleWrapLines)
         // That toggle's FACE, its whole content: tinted with an accent hairline while ON. Inside the content
@@ -1369,6 +1462,12 @@ namespace winrt::TerminalApp::implementation
         // would vanish under the pointer.
         winrt::Windows::UI::Xaml::Controls::Border _wrapButtonFace{ nullptr };
         winrt::Windows::UI::Xaml::Controls::FontIcon _wrapGlyph{ nullptr }; // that toggle's ↵ glyph: bright while ON, dim while OFF
+        // The header's CHAIN toggle, left of ↵ (TRANSCRIPT_OVERLAY.md §3p; _ToggleShowChain), built like ↵: its face (the tinted
+        // ON look, inside the content for the reason _wrapButtonFace gives) and its Segoe Fluent "Link" glyph - bright while
+        // checked, dim while unchecked, faint while there is no chain to hide (_UpdateChainButton).
+        winrt::Windows::UI::Xaml::Controls::Button _chainButton{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::Border _chainButtonFace{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::FontIcon _chainGlyph{ nullptr };
         // The header's ⛶ FULL-SCREEN toggle, right before ✕ (TRANSCRIPT_OVERLAY.md §3n; ToggleFullScreen) and its glyph:
         // FullScreen while the card shows, BackToWindow while full screen (_UpdateFullScreenButton).
         winrt::Windows::UI::Xaml::Controls::Button _fullScreenButton{ nullptr };
@@ -1460,6 +1559,10 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Media::SolidColorBrush _accentBrush{ nullptr }; // the current tab's underline (system accent)
         winrt::Windows::UI::Xaml::Media::SolidColorBrush _toggleOnBrush{ nullptr }; // an ON toggle's face: the accent at ~28% — a tint on the dark card, never a solid accent block
         winrt::Windows::UI::Xaml::Media::SolidColorBrush _toggleOnBorderBrush{ nullptr }; // an ON toggle's hairline: the accent at ~70%, what makes ON read at a glance
+        // A toggle with NOTHING TO ACT ON (§3p, the user's pick "Dimmed"): its glyph or word, fainter than an OFF toggle's dim
+        // one (#555 on the #1e1e1e card) - the chain button without a chain, the Diff temp button without a temp file, the sync
+        // button without a turn to follow.
+        winrt::Windows::UI::Xaml::Media::SolidColorBrush _inactiveBrush{ nullptr };
         winrt::Windows::UI::Xaml::Media::SolidColorBrush _transparentBrush{ nullptr };
         winrt::Windows::UI::Xaml::Media::FontFamily _monoFont{ nullptr };
         // The Diff tab's colors (TRANSCRIPT_OVERLAY.md §3l: GitHub's dark diff palette), made once in _BuildUi and shared by
@@ -1502,6 +1605,26 @@ namespace winrt::TerminalApp::implementation
         // the last choice; an overlay already open in another window keeps its own state until it is opened
         // again. Each level view follows it through LevelView::wrapLines (_SyncWrapMode).
         bool _wrapLines = true;
+        // Whether every tab shows the WHOLE session chain (true, the default: "checked by default") or the current session
+        // alone (TRANSCRIPT_OVERLAY.md §3p). GLOBAL like _wrapLines: Show reads it from settings.json on every open
+        // (AppSettings::transcriptOverlayShowChain) and the chain toggle writes it. Each render takes it when it starts
+        // (_StartLoad), so a view rendered under the other state is rendered again by the click that changed it
+        // (_RerenderForChain).
+        bool _showChain = true;
+        // What the OPEN knows about its conversation's session chain - the chain toggle's look: Unknown until a Claude render
+        // of the open lands (then the latest render's facts: a Refresh may find a chain where there was none - a fork's first
+        // message gives it a transcript of its own, chained to its source), None for a conversation that continues no earlier
+        // session and for every Codex session (dimmed: nothing to hide), Chained otherwise.
+        enum class ChainKnowledge : uint8_t
+        {
+            Unknown, // no render has landed for this conversation yet: the button shows the remembered state
+            None, // nothing to hide: the button is dimmed and does nothing
+            Chained, // a fork or plan-restart chain (or a lone session whose plan parent is gone: its chain list hides)
+        };
+        ChainKnowledge _chainKnown = ChainKnowledge::Unknown;
+        // The sessions of the chain while Chained (TurnsRenderFacts::chainSessions; 1 = a lone session whose plan parent is
+        // gone): the button's tip says how many an unchecked button hides (chainSessions - 1).
+        int _chainSessions = 0;
         // Whether the open overlay shows its FULL-SCREEN view (TRANSCRIPT_OVERLAY.md §3n): the card spans the whole host and
         // the page holds the window in full screen. Set on a fresh open from the remembered choice
         // (AppSettings::transcriptOverlayFullScreen), flipped by the ⛶ button and F11 (which also remember it), cleared by

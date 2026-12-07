@@ -935,6 +935,7 @@ void TestAppSettings()
         in.tabColorPickerAdvancedOpen = false; // non-default (default true = ... and its More/Less "advanced" inputs expanded)
         in.transcriptOverlayLevel = L"compact"; // non-default (default "default") — the transcript overlay's last-picked level tab
         in.transcriptOverlayWrapLines = false; // non-default (default true = long lines wrap) — the transcript overlay's line-wrap toggle
+        in.transcriptOverlayShowChain = false; // non-default (default true = every session of the chain shows) — the transcript overlay's chain toggle (TRANSCRIPT_OVERLAY.md §3p)
         in.transcriptOverlayFullScreen = true; // non-default (default false = the 94% x 84% card) — the transcript overlay's full-screen toggle (TRANSCRIPT_OVERLAY.md §3n)
         in.transcriptOverlayDiffShowTemp = false; // non-default (default true = every file shows) — the Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files")
         in.transcriptOverlayDiffSyncOutline = false; // non-default (default true = the outline follows the page) — the Diff tab's sync button (§3l "Scroll sync")
@@ -1069,6 +1070,7 @@ void TestAppSettings()
         CHECK(out.tabColorPickerAdvancedOpen == false, "settings tabColorPickerAdvancedOpen round-trip");
         CHECK(out.transcriptOverlayLevel == L"compact", "settings transcriptOverlayLevel round-trip (the remembered level name)");
         CHECK(out.transcriptOverlayWrapLines == false, "settings transcriptOverlayWrapLines round-trip (the transcript overlay's line-wrap toggle)");
+        CHECK(out.transcriptOverlayShowChain == false, "settings transcriptOverlayShowChain round-trip (the transcript overlay's chain toggle)");
         CHECK(out.transcriptOverlayFullScreen == true, "settings transcriptOverlayFullScreen round-trip (the transcript overlay's full-screen toggle)");
         CHECK(out.transcriptOverlayDiffShowTemp == false, "settings transcriptOverlayDiffShowTemp round-trip (the Diff tab's temp button)");
         CHECK(out.transcriptOverlayDiffSyncOutline == false, "settings transcriptOverlayDiffSyncOutline round-trip (the Diff tab's sync button)");
@@ -1247,6 +1249,7 @@ void TestAppSettings()
         CHECK(out.tabColorPickerCustomOpen == true && out.tabColorPickerAdvancedOpen == true, "settings tab color picker opens with Custom + advanced expanded by default on empty");
         CHECK(out.transcriptOverlayLevel == L"default", "settings transcriptOverlayLevel default \"default\" (the overlay opens at Default) on empty");
         CHECK(out.transcriptOverlayWrapLines == true, "settings transcriptOverlayWrapLines default true (long lines wrap) on empty");
+        CHECK(out.transcriptOverlayShowChain == true, "settings transcriptOverlayShowChain default true (every session of the chain shows: \"checked by default\") on empty");
         CHECK(out.transcriptOverlayFullScreen == false, "settings transcriptOverlayFullScreen default false (the 94% x 84% card) on empty");
         CHECK(out.transcriptOverlayDiffShowTemp == true, "settings transcriptOverlayDiffShowTemp default true (every file shows) on empty");
         CHECK(out.transcriptOverlayDiffSyncOutline == true, "settings transcriptOverlayDiffSyncOutline default true (the outline follows the page) on empty");

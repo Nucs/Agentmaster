@@ -1027,6 +1027,7 @@ namespace Agentmaster
         o.Set(L"tabColorPickerAdvancedOpen", json::Value::MkBool(s.tabColorPickerAdvancedOpen));
         o.Set(L"transcriptOverlayLevel", json::Value::MkStr(s.transcriptOverlayLevel)); // the level the transcript overlay opens at (the overlay's own RMW)
         o.Set(L"transcriptOverlayWrapLines", json::Value::MkBool(s.transcriptOverlayWrapLines)); // the transcript overlay's ↵ line-wrap toggle (the overlay's own RMW)
+        o.Set(L"transcriptOverlayShowChain", json::Value::MkBool(s.transcriptOverlayShowChain)); // the transcript overlay's chain toggle (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3p)
         o.Set(L"transcriptOverlayFullScreen", json::Value::MkBool(s.transcriptOverlayFullScreen)); // the transcript overlay's ⛶ full-screen toggle (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3n)
         o.Set(L"transcriptOverlayDiffShowTemp", json::Value::MkBool(s.transcriptOverlayDiffShowTemp)); // the Diff tab's temp button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Temp files")
         o.Set(L"transcriptOverlayDiffSyncOutline", json::Value::MkBool(s.transcriptOverlayDiffSyncOutline)); // the Diff tab's sync button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Scroll sync")
@@ -1342,6 +1343,9 @@ namespace Agentmaster
         // The transcript overlay's ↵ line-wrap toggle (absent => ON: long lines wrap, the view as it was
         // before the toggle existed).
         s.transcriptOverlayWrapLines = v.BoolAt(L"transcriptOverlayWrapLines", true);
+        // The transcript overlay's chain toggle (TRANSCRIPT_OVERLAY.md §3p; absent => ON: every session of the chain shows, the
+        // view as it was before the toggle existed - the user's "checked by default").
+        s.transcriptOverlayShowChain = v.BoolAt(L"transcriptOverlayShowChain", true);
         // The transcript overlay's ⛶ full-screen toggle (TRANSCRIPT_OVERLAY.md §3n; absent => OFF: the 94% × 84% card, the
         // view as it was before the toggle existed).
         s.transcriptOverlayFullScreen = v.BoolAt(L"transcriptOverlayFullScreen", false);

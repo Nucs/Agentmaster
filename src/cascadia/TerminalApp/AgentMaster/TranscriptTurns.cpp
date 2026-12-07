@@ -2297,6 +2297,11 @@ namespace Agentmaster
                 std::vector<std::wstring> models;
                 bool continued = false; // work before the file's first prompt: its prompt isn't in this file
                 std::optional<int> origin; // (chain) index of the session the turn began in
+                // Agentmaster (TurnsSelection::currentSessionOnly; NOT in the reference, and no render prints it): (chain) the
+                // LATEST session of the chain that wrote an ASSISTANT line of this turn - later than `origin` when a fork made
+                // mid-turn went on with the turn its parent had started, so the overlay's "this session only" view keeps that
+                // turn for the fork. nullopt outside a chain, and for a turn no assistant line reached.
+                std::optional<int> lastWorkOrigin;
             };
 
             // ChainLink: one session of a chain and the part of it in the head's history.
@@ -2744,6 +2749,16 @@ namespace Agentmaster
                             // The file opens mid-turn (after a compaction or a resume): collect the work in a
                             // pseudo-turn rather than lose it.
                             cur = startTurn(ts, L"", true, originOf(line), L"", L"");
+                        }
+                        // Agentmaster (TurnsSelection::currentSessionOnly; NOT in the reference, it changes no output): the
+                        // latest chain session that worked on this turn. A fork made mid-turn whose claude went on with the
+                        // parent's turn writes its assistant lines INTO that turn (no prompt of its own opens one), so the turn
+                        // is the fork's too. Only an assistant line counts - the model working: a fork that did not go on writes
+                        // none here (Claude Code's resume filler "No response requested." was skipped above as synthetic), and
+                        // its first prompt opens a turn of its own.
+                        if (const auto worked = originOf(line); worked && (!cur->lastWorkOrigin || *worked > *cur->lastWorkOrigin))
+                        {
+                            cur->lastWorkOrigin = worked;
                         }
                         const Value* messageId = JGet(msg, L"id");
                         const std::wstring mid = Truthy(messageId) ? PyStr(messageId) : PyStr(uuid);
@@ -4492,6 +4507,26 @@ namespace Agentmaster
                 return code && std::wstring_view{ L"Exit code " }.size() + code->size() == line.size();
             }
 
+            // Agentmaster (TurnsSelection::currentSessionOnly; NOT in the reference): whether `turn` belongs to the conversation's
+            // CURRENT session - the last link of the chain, whose transcript the render read. Its turns are the ones that BEGAN in
+            // it (Turn::origin, the session of the line that opened the turn) and one it went ON WITH: a fork made mid-turn whose
+            // claude continued the turn its parent had started writes assistant lines into it (Turn::lastWorkOrigin). A history of
+            // fewer than two links is ONE session - a transcript that continues nothing (its one link), a lone session whose plan
+            // parent's transcript is gone, a render of lines alone (no link): every turn is its own. A turn of a chain with no
+            // origin at all (never: every uuid line of a chain has one) counts as an earlier session's - the view then shows less,
+            // never another session's turn as this one's.
+            //   turn  - the turn; links - the history's chain, oldest first (empty for a plain transcript).
+            // Returns true when the turn is the current session's. Never throws.
+            bool InCurrentSession(const Turn& turn, const std::vector<ChainLink>& links) noexcept
+            {
+                if (links.size() < 2)
+                {
+                    return true;
+                }
+                const int current = static_cast<int>(links.size() - 1);
+                return (turn.origin && *turn.origin == current) || (turn.lastWorkOrigin && *turn.lastWorkOrigin == current);
+            }
+
             // The Renderer: renders a parsed session as Markdown under a fixed set of features, holding
             // the per-render state the pieces share — the clock (local or UTC), the session temp-folder
             // prefixes seen (for short paths and the legend), and the options.
@@ -4512,8 +4547,9 @@ namespace Agentmaster
                     }
                 }
 
-                // Agentmaster (TurnsSelection, not in the reference): which turns Document prints, and where it reports what it
-                // found. Call before Document; without a call Document prints every turn (or, with lastTurnOnly, the newest).
+                // Agentmaster (TurnsSelection, not in the reference): which turns Document (and the Diff tab's DiffDocument) prints,
+                // and where it reports what it found. Call before Document / DiffDocument; without a call they print every turn (or,
+                // with lastTurnOnly, the newest).
                 //   select - the turns to print (TurnsSelection's rules); a default one selects nothing.
                 //   facts  - receives the turn count and the printed entries when Document runs; null = not wanted. The caller
                 //            keeps it alive until Document returns (RenderHistory's frame does).
@@ -4539,17 +4575,28 @@ namespace Agentmaster
                     // sessions the render does not show), the chain block, and the notes before the first / after the last turn
                     // unless that entry is printed. lastTurnOnly (All Screen's Last Turn) is the selection "the newest one entry",
                     // and with every flag at its default no turn is skipped: the reference's document, byte for byte.
+                    // currentSessionOnly (the overlay's chain button unchecked) picks the current session's entries
+                    // (InCurrentSession) and - alone, without a count or a turn number - keeps that session's OWN heading above its
+                    // first printed entry (the user's pick "This session's heading"): the heading the unselected render already
+                    // draws above that part, so the view reads as "everything above this heading folded away".
                     const TurnsSelection select = EffectiveSelection();
-                    const bool selecting = select.turnNumber > 0 || select.lastTurns > 0;
+                    const bool counting = select.turnNumber > 0 || select.lastTurns > 0; // the CLI's count or turn number picks
+                    const bool sessionOnly = select.currentSessionOnly; // only the current session's entries
+                    const bool selecting = counting || sessionOnly;
                     // lastTurns: the first entry index printed (the whole list when N reaches past its start).
                     const size_t firstPrintedIndex = (select.turnNumber <= 0 && select.lastTurns > 0 && static_cast<size_t>(select.lastTurns) < session.turns.size()) ?
                                                          session.turns.size() - static_cast<size_t>(select.lastTurns) :
                                                          0;
                     bool firstEntrySelected = false; // the conversation's first entry is among the selected ones
                     bool lastEntrySelected = false; // ... and its last one
+                    bool currentHeadingShown = false; // currentSessionOnly: the current session's heading is in the body
                     if (_facts != nullptr)
                     {
                         _facts->prePromptWork = !session.turns.empty() && session.turns.front().continued;
+                        // The chain, whatever is printed: the overlay's chain button is dimmed without one, and its status counts
+                        // the sessions an unchecked button hides.
+                        _facts->chainSessions = static_cast<int>(links.size());
+                        _facts->chained = chained;
                     }
                     for (size_t index = 0; index < session.turns.size(); ++index)
                     {
@@ -4561,8 +4608,9 @@ namespace Agentmaster
                         if (selecting)
                         {
                             // turnNumber wins over lastTurns (TurnsSelection); the pre-prompt pseudo-turn has no number of its own,
-                            // so only lastTurns can reach it.
-                            const bool picked = select.turnNumber > 0 ? (!turn.continued && number == select.turnNumber) : index >= firstPrintedIndex;
+                            // so only lastTurns can reach it. currentSessionOnly narrows whatever the count picked (both must pass).
+                            bool picked = !counting || (select.turnNumber > 0 ? (!turn.continued && number == select.turnNumber) : index >= firstPrintedIndex);
+                            picked = picked && (!sessionOnly || InCurrentSession(turn, links));
                             if (!picked)
                             {
                                 continue;
@@ -4595,6 +4643,14 @@ namespace Agentmaster
                             body.push_back(SessionHeader(links, static_cast<size_t>(*turn.origin)));
                             shownOrigin = turn.origin;
                         }
+                        else if (headed && sessionOnly && !counting && !currentHeadingShown)
+                        {
+                            // Agentmaster (currentSessionOnly alone): the CURRENT session's own heading, once, above its first
+                            // printed entry - even above a turn it CONTINUED (a fork made mid-turn), which the unselected render
+                            // heads with the parent's heading: the view shows this session's part, and that turn is part of it.
+                            body.push_back(SessionHeader(links, links.size() - 1));
+                            currentHeadingShown = true;
+                        }
                         for (auto& chunk : chunks)
                         {
                             body.push_back(std::move(chunk));
@@ -4606,8 +4662,9 @@ namespace Agentmaster
                     }
                     const std::wstring after = NotesText(session.notesLast);
                     // Agentmaster (selection): the notes after the last turn follow that turn - kept when it is printed (always for
-                    // lastTurns / lastTurnOnly, whose newest entry is printed; for turnNumber only when K is the last turn) or when
-                    // the conversation has no turn at all (they are then all there is, as in the reference).
+                    // lastTurns / lastTurnOnly, whose newest entry is printed; for turnNumber only when K is the last turn; for
+                    // currentSessionOnly whenever the last entry is the current session's, as it is unless that session has no turn
+                    // of its own) or when the conversation has no turn at all (they are then all there is, as in the reference).
                     if (!after.empty() && (!selecting || session.turns.empty() || lastEntrySelected))
                     {
                         body.push_back(L"After the last turn: " + after + L".\n");
@@ -4615,7 +4672,9 @@ namespace Agentmaster
                     std::vector<std::wstring> head;
                     // Agentmaster (selection, lastTurnOnly): the chain block describes the whole conversation, and the notes before the
                     // first turn belong to that first turn - kept only when the first entry is printed (for lastTurnOnly: when the
-                    // newest turn is the only one, so it IS the first) or when there is no turn at all.
+                    // newest turn is the only one, so it IS the first; for currentSessionOnly: when the conversation is one session)
+                    // or when there is no turn at all. currentSessionOnly drops the chain block too: the user's "only show the
+                    // current session's transcript" - the current session's own heading says where it sits in the chain.
                     if (chained && !selecting)
                     {
                         head.push_back(ChainBlock(links));
@@ -4641,6 +4700,9 @@ namespace Agentmaster
                 // file the turn changed: the turn's NET change to it (TranscriptDiff.h TurnFileComposer; the edits its agents
                 // made included), or - when the edits cannot be composed - each edit's own block. The chain list and the
                 // session headings as Document writes them; no notes and no path legend (Minimal shows neither).
+                // A SELECTION (Select: TurnsSelection) picks the turns by Document's rules - a count, a turn number, the current
+                // session only (the overlay's chain button unchecked: its own heading kept, the chain block gone) - with every
+                // turn still numbered in the whole conversation; with none, the document is exactly what it was before.
                 //   session - the parsed session, agents attached; cwd - the session's working folder ("" when unknown): a file
                 //             inside it is named relative to it.
                 // Returns the Markdown. Throws std::bad_alloc only.
@@ -4653,25 +4715,67 @@ namespace Agentmaster
                     std::vector<std::wstring> body;
                     int number = 0; // real turns only, numbered across the whole chain (Document's rule)
                     std::optional<int> shownOrigin;
-                    for (const Turn& turn : session.turns)
+                    // Agentmaster (TurnsSelection, Document's rules): the overlay's chain button reaches the Diff tab through
+                    // currentSessionOnly; a count or a turn number pick here as they do there (no caller passes one today).
+                    const TurnsSelection select = EffectiveSelection();
+                    const bool counting = select.turnNumber > 0 || select.lastTurns > 0;
+                    const bool sessionOnly = select.currentSessionOnly;
+                    const bool selecting = counting || sessionOnly;
+                    const size_t firstPrintedIndex = (select.turnNumber <= 0 && select.lastTurns > 0 && static_cast<size_t>(select.lastTurns) < session.turns.size()) ?
+                                                         session.turns.size() - static_cast<size_t>(select.lastTurns) :
+                                                         0;
+                    bool currentHeadingShown = false; // currentSessionOnly: the current session's heading is in the body
+                    if (_facts != nullptr)
                     {
+                        _facts->prePromptWork = !session.turns.empty() && session.turns.front().continued;
+                        _facts->chainSessions = static_cast<int>(links.size());
+                        _facts->chained = chained;
+                    }
+                    for (size_t index = 0; index < session.turns.size(); ++index)
+                    {
+                        const Turn& turn = session.turns[index];
                         if (!turn.continued)
                         {
                             ++number;
                         }
+                        if (selecting)
+                        {
+                            // Document's pick, word for word: turnNumber wins over lastTurns, currentSessionOnly narrows either.
+                            bool picked = !counting || (select.turnNumber > 0 ? (!turn.continued && number == select.turnNumber) : index >= firstPrintedIndex);
+                            picked = picked && (!sessionOnly || InCurrentSession(turn, links));
+                            if (!picked)
+                            {
+                                continue;
+                            }
+                        }
                         std::vector<std::wstring> chunks = DiffTurn(number, turn, cwd);
-                        if (headed && turn.origin && turn.origin != shownOrigin && static_cast<size_t>(*turn.origin) < links.size())
+                        if (_facts != nullptr && !chunks.empty())
+                        {
+                            _facts->shownTurns.push_back(turn.continued ? 0 : number);
+                        }
+                        if (headed && !selecting && turn.origin && turn.origin != shownOrigin && static_cast<size_t>(*turn.origin) < links.size())
                         {
                             body.push_back(SessionHeader(links, static_cast<size_t>(*turn.origin)));
                             shownOrigin = turn.origin;
+                        }
+                        else if (headed && sessionOnly && !counting && !currentHeadingShown)
+                        {
+                            // The current session's own heading, once, above its first printed turn (Document's rule).
+                            body.push_back(SessionHeader(links, links.size() - 1));
+                            currentHeadingShown = true;
                         }
                         for (auto& chunk : chunks)
                         {
                             body.push_back(std::move(chunk));
                         }
                     }
+                    if (_facts != nullptr)
+                    {
+                        _facts->turnCount = number; // every real turn counted, printed or not
+                    }
                     std::vector<std::wstring> head;
-                    if (chained)
+                    // The chain block describes the whole conversation: a selected document leaves it out (Document's rule).
+                    if (chained && !selecting)
                     {
                         head.push_back(ChainBlock(links));
                     }
@@ -6393,8 +6497,11 @@ namespace Agentmaster
             // relative to it) is the last "cwd" a line of the history names.
             //   history - one transcript or a merged chain; opt - Minimal's options with agents on (RenderTranscriptDiffFile);
             //   utc - print times in UTC instead of local time.
+            //   select - which turns to print (TurnsSelection: the overlay's chain button unchecked = currentSessionOnly); the
+            //            default prints every turn, the document as before.
+            //   facts  - receives the turn count, the printed entries and the chain (TurnsRenderFacts); null = not wanted.
             // Returns the Markdown. Throws std::bad_alloc only.
-            std::wstring RenderDiffHistory(const History& history, const TurnsOptions& opt, bool utc)
+            std::wstring RenderDiffHistory(const History& history, const TurnsOptions& opt, bool utc, const TurnsSelection& select = {}, TurnsRenderFacts* facts = nullptr)
             {
                 std::optional<UuidSet> live;
                 if (opt.liveBranch)
@@ -6431,6 +6538,8 @@ namespace Agentmaster
                     }
                 }
                 Renderer renderer(opt, std::move(ids), utc);
+                // Agentmaster: the selection and the facts reach DiffDocument as they reach Document (Renderer::Select).
+                renderer.Select(select, facts);
                 return renderer.DiffDocument(session, cwd);
             }
 
@@ -6899,6 +7008,8 @@ namespace Agentmaster
                 facts->turnCount = 0;
                 facts->prePromptWork = false;
                 facts->shownTurns.clear();
+                facts->chainSessions = 0; // the chain the failed render may have reported half-way (TurnsRenderFacts)
+                facts->chained = false;
             }
             return {};
         }
@@ -6939,6 +7050,8 @@ namespace Agentmaster
                 facts->turnCount = 0;
                 facts->prePromptWork = false;
                 facts->shownTurns.clear();
+                facts->chainSessions = 0; // and the chain it may have reported before it threw
+                facts->chained = false;
             }
             return std::nullopt;
         }
@@ -6962,25 +7075,40 @@ namespace Agentmaster
         }
     }
 
-    std::optional<std::wstring> RenderTranscriptDiffFile(const std::filesystem::path& transcript, bool utc, const TurnsBirthFn& born) noexcept
+    std::optional<std::wstring> RenderTranscriptDiffFile(const std::filesystem::path& transcript,
+                                                         bool utc,
+                                                         const TurnsBirthFn& born,
+                                                         const TurnsSelection& select,
+                                                         TurnsRenderFacts* facts) noexcept
     {
+        // Reset first (the *Selected entry points' rule): an unreadable transcript or a failed render leaves zeros, never an
+        // earlier call's numbers.
+        if (facts != nullptr)
+        {
+            *facts = TurnsRenderFacts{};
+        }
         try
         {
             const TurnsOptions opts = tt::DiffDocumentOptions();
             const TurnsBirthFn birth = born ? born : TurnsBirthFn{ [](const std::filesystem::path& path) { return TranscriptFileBirth(path); } };
             const tt::History history = tt::LoadHistory(transcript, opts, birth);
-            return tt::RenderDiffHistory(history, opts, utc);
+            return tt::RenderDiffHistory(history, opts, utc, select, facts);
         }
         catch (const tt::TurnsReadError&)
         {
             // Expected control flow, not a fault: the transcript (or its creation time) can't be read - gone, locked, or
-            // never written. The overlay says there is nothing to show.
+            // never written. The overlay says there is nothing to show; the facts stay zeroed.
             return std::nullopt;
         }
         catch (...)
         {
-            // Rule #18: never lose a swallowed exception. Recovery = no render (the tab says it could not render).
+            // Rule #18: never lose a swallowed exception. Recovery = no render (the tab says it could not render), zeroed
+            // facts (a render that threw half-way may have counted part of the conversation).
             LogSwallowedException(L"RenderTranscriptDiffFile");
+            if (facts != nullptr)
+            {
+                *facts = TurnsRenderFacts{};
+            }
             return std::nullopt;
         }
     }
@@ -7028,43 +7156,68 @@ namespace Agentmaster
         }
     }
 
-    std::optional<std::wstring> RenderTranscriptTurnsLoaded(const LoadedTranscript& loaded, const TurnsOptions& opts, bool utc) noexcept
+    std::optional<std::wstring> RenderTranscriptTurnsLoaded(const LoadedTranscript& loaded,
+                                                            const TurnsOptions& opts,
+                                                            bool utc,
+                                                            const TurnsSelection& select,
+                                                            TurnsRenderFacts* facts) noexcept
     {
+        // Reset first (the *Selected entry points' rule): a failed render leaves zeros, never an earlier call's numbers - the
+        // overlay reads the chain off them for its chain button.
+        if (facts != nullptr)
+        {
+            *facts = TurnsRenderFacts{};
+        }
         try
         {
             if (!opts.chain)
             {
                 // The load followed the chain, and a render without it shows the head transcript ALONE (another merge of the
                 // lines, other origins): read that file again, exactly as RenderTranscriptTurnsFile does. No view of the
-                // transcript overlay renders so today; this keeps the two entry points equal for every option set anyway.
+                // transcript overlay renders so today; this keeps the two entry points equal for every option set anyway -
+                // with the selection and the facts (RenderTranscriptTurnsFileSelected is RenderTranscriptTurnsFile with them).
                 if (!loaded.history.path)
                 {
                     return std::nullopt; // never: LoadHistory always records the head's path
                 }
-                return RenderTranscriptTurnsFile(*loaded.history.path, opts, utc);
+                return RenderTranscriptTurnsFileSelected(*loaded.history.path, opts, select, utc, facts);
             }
-            return tt::RenderHistory(loaded.history, opts, utc);
+            return tt::RenderHistory(loaded.history, opts, utc, select, facts);
         }
         catch (...)
         {
-            // Rule #18: never lose a swallowed exception. Recovery = no render (the view says it could not render).
+            // Rule #18: never lose a swallowed exception. Recovery = no render (the view says it could not render), zeroed
+            // facts (a render that threw half-way may have counted part of the conversation).
             LogSwallowedException(L"RenderTranscriptTurnsLoaded");
+            if (facts != nullptr)
+            {
+                *facts = TurnsRenderFacts{};
+            }
             return std::nullopt;
         }
     }
 
-    std::optional<std::wstring> RenderTranscriptDiffLoaded(const LoadedTranscript& loaded, bool utc) noexcept
+    std::optional<std::wstring> RenderTranscriptDiffLoaded(const LoadedTranscript& loaded, bool utc, const TurnsSelection& select, TurnsRenderFacts* facts) noexcept
     {
+        // Reset first, as RenderTranscriptTurnsLoaded does.
+        if (facts != nullptr)
+        {
+            *facts = TurnsRenderFacts{};
+        }
         try
         {
             // The Diff document's options keep the chain on (DiffDocumentOptions is Minimal + agents), so the load is the very
             // history RenderTranscriptDiffFile would load.
-            return tt::RenderDiffHistory(loaded.history, tt::DiffDocumentOptions(), utc);
+            return tt::RenderDiffHistory(loaded.history, tt::DiffDocumentOptions(), utc, select, facts);
         }
         catch (...)
         {
-            // Rule #18: never lose a swallowed exception. Recovery = no render (the tab says it could not render).
+            // Rule #18: never lose a swallowed exception. Recovery = no render (the tab says it could not render), zeroed facts.
             LogSwallowedException(L"RenderTranscriptDiffLoaded");
+            if (facts != nullptr)
+            {
+                *facts = TurnsRenderFacts{};
+            }
             return std::nullopt;
         }
     }

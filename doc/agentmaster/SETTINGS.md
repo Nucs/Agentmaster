@@ -407,6 +407,9 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
   `summaryPanelHeightFraction` (0 = the default size).
 - The transcript view: `transcriptOverlayLevel` (`default`; a level's name or a box tab's: `custom`, `user-only`,
   `assistant-only`; or `diff`, the Diff tab, TRANSCRIPT_OVERLAY.md §3l), `transcriptOverlayWrapLines` (true),
+  `transcriptOverlayShowChain` (true: the header's ⛓ chain toggle is checked — a fork or plan restart shows every session
+  of its chain; false: every tab shows the current session alone, under its own heading, its turns keeping their numbers;
+  TRANSCRIPT_OVERLAY.md §3p — a click on a dimmed button, a conversation with no chain, writes nothing),
   `transcriptOverlayFullScreen` (false: the ⛶ full-screen toggle, TRANSCRIPT_OVERLAY.md §3n — written only by the toggle
   and F11, read at every fresh open), `transcriptOverlayDiffShowTemp` (true: the Diff tab's temp button shows every
   temporary file — a session's scratchpad and %TEMP% files, named `temp/…`; TRANSCRIPT_OVERLAY.md §3l *Temp files* — read

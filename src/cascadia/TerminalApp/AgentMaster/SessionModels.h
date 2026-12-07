@@ -3340,6 +3340,17 @@ namespace Agentmaster
         // every open re-reads it, so a flip in one window decides the next open in every window (an
         // overlay already open in another window keeps its state until it is opened again). Default true.
         bool transcriptOverlayWrapLines{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3p): whether the transcript overlay shows the WHOLE SESSION CHAIN — its header's
+        // chain toggle, left of ↵ (the user's ask of 2026-12-07: "a chain icon on top right that checked by default. If
+        // unchecked then we only show the current session's transcript (although we do maintain original turn numbers and
+        // others)"). ON (the default): a fork or plan restart shows the "Session chain" list and every session it continues,
+        // each under its own heading. OFF: every tab shows the current session alone (TranscriptTurns.h
+        // TurnsSelection::currentSessionOnly) - its own heading, its turns keeping their numbers in the whole conversation,
+        // the earlier sessions' turns gone. GLOBAL + persisted exactly like transcriptOverlayWrapLines (the user's pick
+        // "Remembered, like ↵ Wrap"): each click is a freshest-disk RMW written by the overlay itself (never the cog form -
+        // so both cog-Save preserve blocks restore it), and every open re-reads it. A conversation that continues no earlier
+        // session dims the toggle (nothing to hide) and leaves this as it is. Default true.
+        bool transcriptOverlayShowChain{ true };
         // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): whether the transcript overlay opens FULL SCREEN — its header's ⛶ toggle
         // (and F11 while it is open). ON: the transcript fills the whole monitor its window is on, the window entering
         // Windows Terminal's own full screen for as long as the transcript shows it (restored when it leaves or closes).
