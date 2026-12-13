@@ -8960,7 +8960,7 @@ How it was checked (nothing built, no live test):
 9. **A restart.** Restart Agentmaster with a ticket up. After the restart it is still edited and deleted as its prompt
    moves.
 
-### 21.58 Timed picks: the wizard's model and window kept for a while (⏱), and the AI title line (2026-11-17; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained members, `SessionModels.h` changed for [AI_TITLES.md](AI_TITLES.md))
+### 21.58 Timed picks: the wizard's model and window kept for a while (⏱), and the AI title line (2026-11-17; in production since 0.8.0.16, `w20261117-2`; 1 week and 1 month added 2026-12-13, §21.58.1, NOT BUILT — no purge needed)
 
 > The user's request (2026-11-17): "the dialogue in which you create, has the model picking and has the window picking. I want
 > these two to be somehow allowed to be set to default value for a certain amount of time. So let's say I want always for the
@@ -8974,12 +8974,17 @@ How it was checked (nothing built, no live test):
 > step's ⭐ Default); the timers are a **⏱ row on each step** (model and window timed separately); the lengths are **Once · 1 h ·
 > 3 h · 6 h · 16 h · 24 h · 3 days**. The same request asked for AI titles: [AI_TITLES.md](AI_TITLES.md) (on by default for
 > sessions the phone starts).
+>
+> The user's addition (2026-12-13, dictated): "when we create a new session and it asks me how many, what agent to use and
+> what window to pick, we have three days, one day, remember, I need a one week and a one month, remember, in addition" — read
+> as the ⏱ chips of the model and window steps: **1 week** and **1 month** (30 days) at the row's end, four chips to a row as
+> before (the owner's pick of 2026-12-14): §21.58.1.
 
 **What the user sees.**
 
 | Where | What changes |
 |---|---|
-| The model step (§21.25.3) | Under the models, above ◀ Back / ✖ Cancel, two rows of chips: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h] [3 days]; the chosen one carries ✓. A line says what they do ("Tap a time first to keep the model you pick next for every new session — this step is then skipped"; with a chip: "**6 h**: the model you pick now is kept for every new session for 6 h"). A chip only ARMS the next choice: the model tapped (Default included), a preset, ✏ Specify…'s typed id or `/model <id>` is then kept. The chip goes back to Once once used. |
+| The model step (§21.25.3) | Under the models, above ◀ Back / ✖ Cancel, three rows of chips, four to a row: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h] [3 days] [1 week] / [1 month] (alone, full width; §21.58.1); the chosen one carries ✓. A line says what they do ("Tap a time first to keep the model you pick next for every new session — this step is then skipped"; with a chip: "**6 h**: the model you pick now is kept for every new session for 6 h"). A chip only ARMS the next choice: the model tapped (Default included), a preset, ✏ Specify…'s typed id or `/model <id>` is then kept. The chip goes back to Once once used. |
 | The model-id step | While a chip is chosen: "**6 h**: the id you send is kept for every new session for 6 h". |
 | The window step (§21.25.4) | The same chips under 🔄 Refresh once the windows are listed. A window tapped (or typed) with a chip opens THIS session there; for that long after it, new sessions skip the step and open next to their folder's newest tab (the step's ⭐ Default). |
 | The folder step | While a timer runs, a line leads the step: "⏱ **Timed picks on**: model **Opus 5.5** (5h12m left) · window by folder (2h left). Pick a folder and the session opens right away." (or "Timed model …" / "Timed window …" alone), and a row [⏹ Stop timed model] [⏹ Stop timed window] (the running ones) sits above ✖ Cancel. |
@@ -8992,7 +8997,8 @@ How it was checked (nothing built, no live test):
   timer set in one thread drives every thread opened after it, until it runs out or ⏹ ends it. A newer timed choice replaces a
   running one. Persisted with the state file (`MessagingState::newThreadAutoPicks`, only RUNNING timers, no key while none
   runs; restored at `_start`), and volatile for the older-writer repair, so a stopped timer never comes back from the shadow. A
-  file can shorten a timer, never make it run past the longest chip (3 days from its setting: `NewThreadAutoPicksFromJson`).
+  file can shorten a timer, never make it run past the longest chip (1 month, 30 days, from its setting:
+  `NewThreadAutoPicksFromJson`; a `static_assert` holds `kNewThreadTimerMaxMs` to the table's longest chip).
 - **The model step skipped** (`ApplyNewThreadModelTimer`, called by `_enterNewThreadModelStep(…, true)` when a FOLDER was just
   chosen — a list pick, a typed path, a made folder): while the model timer runs, the kept model is chosen at once
   (`NewThreadWizard::modelTimed`), named as the menu names it now, and the windows are asked next. A model id launches always;
@@ -9038,7 +9044,7 @@ step's chips, the tick, a tapped / Default / typed choice with a chip, a chip pa
 at the step's entry (the menu's label, a timer that ran out, a thread's timers off, a preset gone, a typed id); the window step's
 chips, a tapped and a typed window with a chip, the timer taking the default (its anchor), a timer that ran out, a step that must
 ask, timers off, one window; the launch line's marks; the folder step's three lines and ⏹ rows and its paused line; ⏹ at any
-step; the AI title line; the refusal latch; the wizard's new fields' round trip.
+step; the AI title line; the refusal latch; the wizard's new fields' round trip; the 1 week and 1 month chips (§21.58.1).
 
 **Check after the build** (dev, with the bot, two windows):
 1. Open a new thread, pick a folder, tap [6 h], then a model: the window step comes; the folder step of the NEXT thread shows
@@ -9050,6 +9056,52 @@ step; the AI title line; the refusal latch; the wizard's new fields' round trip.
 4. Close the window the timer would pick while a timer runs: the launch goes to the folder's newest tab in the windows still
    open; refuse a launch (a preset that cannot start): the wizard comes back and asks every step ("paused for this thread").
 5. Restart Agentmaster with a timer running: it still runs (`[msg] timed picks restored`).
+
+#### 21.58.1 1 week and 1 month (2026-12-13; NOT BUILT — no purge needed: constants of one header, no member changed)
+
+**The request** (2026-12-13, dictated): "when we create a new session and it asks me how many, what agent to use and what window
+to pick, we have three days, one day, remember, I need a one week and a one month, remember, in addition."
+
+**The decision** (2026-12-14, an HTML question with a 412-dp phone mock of the model step per layout). Nine chips no longer fit
+the old two rows. Measured in headless Edge with Telegram for Android's button model (15 px labels, 5 px between buttons, a label
+cut 10 px short of its button; Segoe UI standing in for Roboto), whichever chip is chosen:
+
+| Layout | Rows | Labels cut, 412-dp phone | Labels cut, 360-dp phone |
+|---|---|---|---|
+| 3 rows of 3 (my recommendation) | 3 | none | none |
+| **4 per row, today's rule (the owner's pick)** | 3: 4 / 4 / 1 | none | a chosen "✓ 3 days" or "✓ 1 week" |
+| 2 rows, 4 + 5 | 2 | "1 month" | 3–4 |
+
+The owner kept the row's own rule, so `detail::NewThreadTimerRows` is unchanged: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h]
+[3 days] [1 week] / [1 month], 1 month alone on a full-width third row, on the model step and the window step alike.
+
+**What changed** (`MessagingNewThreadWizard.h`):
+- `kNewThreadTimers` gained `{ L"1 week", 7 days }` and `{ L"1 month", 30 days }` at its END (indexes 7 and 8): a chip's button
+  (`nt:mt:<i>` / `nt:wt:<i>`) and a saved wizard (`NewThreadWizard::modelTimer` / `windowTimer`) carry the index, so every
+  older button and file still names the same length.
+- **1 month is a fixed 30 days**, a constant like every chip; the folder step's line counts it down as "29d23h left"
+  (`TgShortSpan`).
+- `kNewThreadTimerMaxMs` went from 3 days to 30 days: it bounds a timer when it is set (`SetNewThreadModelTimer` /
+  `SetNewThreadWindowTimer`) and when a state file is read back (`NewThreadAutoPicksFromJson`). A `static_assert` against
+  `NewThreadLongestTimerMs()` now fails the build if the cap and the longest chip ever part again: left at 3 days, the cap
+  would have cut a 1-week or 1-month timer to 3 days without a word.
+
+**Builds that differ.** A build without this change knows seven chips. A 1 week / 1 month button it receives (a message posted
+by a newer build) reads as stale ("an index past the row"), and a 1 week / 1 month timer in `state.json` is cut to ITS longest
+chip, 3 days from the timer's setting — never longer, so a downgrade cannot keep a timer past what that build offers.
+
+**Tests** (W17): the table (nine chips, the two new lengths and labels, index 9 past the row), the cap = the longest chip =
+30 days, a 1-month and a 1-week timer running exactly their length and keeping their ends through the state file, a garbled
+file (400 days) still cut to the cap, the model step's nine chips in rows of 4 / 4 / 1 with 1 month alone, the 1 month chip
+arming the model step and a model tapped with it kept for 30 days, the window step's 1 week chip keeping its rule for 7 days,
+the folder step reading "29d23h left" and "6d23h left" an hour in, and a wizard saved with chips 8 and 7 armed reading them back.
+
+**Check after the build** (dev, with the bot):
+1. A new thread's model step shows three chip rows: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h] [3 days] [1 week] / [1 month].
+2. Tap [1 month], then a model: the next thread's folder step reads "⏱ Timed model: … (29d23h left)", and its model step is
+   skipped.
+3. At a window step tap [1 week], then a window: the next thread's folder step reads "… window by folder (6d23h left)".
+4. Restart Agentmaster with the 1-month timer running: it still runs with the same end (`[msg] timed picks restored`).
 
 ### 21.59 The session's NOTE on the card: shown under the title, edited from ⚙️ Session → 🗒️ Note ▸ and /note (2026-11-18; NOT BUILT — the next build must purge: `MessagingModels.h`'s `CardExtras`, `CardButtonFacts` and `CardPage` and `Messaging.h`'s `MessagingService` changed)
 
