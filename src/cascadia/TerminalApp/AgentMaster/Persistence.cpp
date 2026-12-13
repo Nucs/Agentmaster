@@ -858,6 +858,16 @@ namespace Agentmaster
         auto q = json::Value::MkArr();
         for (const auto& p : s.queue)
         {
+            // Agentmaster (MESSAGING.md §21.65): a voice note whose words are still being transcribed is left out of EVERY save —
+            // this one function feeds both the fleet store's rows (FleetSplitRows) and sessions.json. Its transcription lives only
+            // in this process (the Telegram service's voice job), so a copy on disk could never be filled after a crash or a
+            // restart: it would sit Pending with no words, and the scheduler holds the queue behind it. Left out, a restart loses
+            // the note exactly as before §21.65, and the store sees the prompt only once its words are in (the fill clears the flag
+            // and the next write records it like any other prompt).
+            if (p.remoteTranscribing)
+            {
+                continue;
+            }
             q.Push(ToJson(p));
         }
         o.Set(L"queue", std::move(q));
@@ -5799,6 +5809,12 @@ namespace Agentmaster
         t.name = name;
         for (const auto& src : queue)
         {
+            // Agentmaster (MESSAGING.md §21.65): a voice note still being transcribed has no words yet (its text is empty, its label
+            // only says "transcribing"): copied into a template it would be applied later as an EMPTY prompt the runner sends.
+            if (src.remoteTranscribing)
+            {
+                continue;
+            }
             QueuedPrompt p;
             p.label = src.label;
             p.text = src.text;

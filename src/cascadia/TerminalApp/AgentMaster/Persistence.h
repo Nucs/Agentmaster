@@ -91,6 +91,14 @@ namespace Agentmaster
     QueuedPrompt PromptFromJson(const json::Value& v);
     json::Value ToJson(const AutorunnerState& a);
     AutorunnerState AutorunnerFromJson(const json::Value& v);
+    /// <summary>
+    /// A session record as every store saves it (the fleet store's rows via FleetSplitRows, sessions.json, the shadows). ⚠ Leaves
+    /// out every prompt still waiting for a voice note's transcript (QueuedPrompt::remoteTranscribing, MESSAGING.md §21.65): its
+    /// transcription lives only in this process, so a saved copy could never be filled and would hold the queue for good.
+    /// </summary>
+    /// <param name="s">The session.</param>
+    /// <returns>The JSON object.</returns>
+    /// <exception cref="std::bad_alloc">If the document cannot be allocated.</exception>
     json::Value ToJson(const SessionInfo& s);
     SessionInfo SessionFromJson(const json::Value& v);
     json::Value ToJson(const PlanTemplate& t);
@@ -773,7 +781,8 @@ namespace Agentmaster
     void MigrateDirColorsToV2IfNeeded();
 
     // ---- templates: build + apply ----
-    // Capture a session's current queue as a reusable template.
+    // Capture a session's current queue as a reusable template. A voice note still being transcribed (MESSAGING.md §21.65) is
+    // left out: it has no words, and applied later it would be an empty prompt the runner sends.
     PlanTemplate MakeTemplateFromQueue(const std::wstring& name, const std::vector<QueuedPrompt>& queue);
     // Append a template's prompts to a queue with FRESH ids and status reset to Pending
     // (so applying never accidentally re-marks something Sent). Pure.

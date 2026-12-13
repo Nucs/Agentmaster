@@ -767,6 +767,13 @@ namespace winrt::TerminalApp::implementation
         void _OnAddPrompt();
         void _OnSendNow(); // the "!" icon — confirms, then _DoSendNow
         void _DoSendNow(); // actual inject, after the Send-now confirm
+        /// <summary>
+        /// MESSAGING.md §21.65: the one-button notice Send now shows INSTEAD of sending when its target is a Telegram voice note
+        /// whose words are still being transcribed (QueuedPrompt::remoteTranscribing: an empty text). It says the note goes by
+        /// itself the moment its words are in, so the press does not look lost. Not awaited; a dialog that cannot show (another
+        /// is open) is logged and changes nothing else. UI thread.
+        /// </summary>
+        void _ShowVoiceNoteNotYetNotice();
         // Agentmaster: after queueing / sending a prompt, return keyboard focus to the compose box
         // so the user can keep typing the next one (clicking the icon button stole focus). A no-op
         // if the box isn't built / present.

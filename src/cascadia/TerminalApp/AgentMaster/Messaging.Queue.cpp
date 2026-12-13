@@ -278,9 +278,12 @@ namespace Agentmaster::Msg
                     {
                         continue; // it goes at the next ready moment: no ticket
                     }
-                    if (w.prompt.queuedAtUnixMs > 0 && now - w.prompt.queuedAtUnixMs < kTicketPostDelayMs)
+                    // A beat first (see kTicketPostDelayMs); the next tick looks again. §21.65: never for a voice note still being
+                    // transcribed — it cannot go at once (it has no words), and its ticket is what lets the user tap ⚡ Steer during
+                    // the transcription (the user's pick: "a ticket at once").
+                    if (!w.prompt.remoteTranscribing && w.prompt.queuedAtUnixMs > 0 && now - w.prompt.queuedAtUnixMs < kTicketPostDelayMs)
                     {
-                        continue; // a beat first (see kTicketPostDelayMs); the next tick looks again
+                        continue;
                     }
                     QueueTicket t;
                     t.promptId = pid;
@@ -292,7 +295,8 @@ namespace Agentmaster::Msg
                         // ticket is a POST of its words, which stands for the message from now on (_renderTicket's post moves the
                         // prompt's source to it).
                         t.kind = TicketKind::OwnPost;
-                        t.baseHtml = RepostedPromptHtml(w.prompt.text);
+                        // §21.65: a voice note still being transcribed has no words to re-post: its label says what it is.
+                        t.baseHtml = RepostedPromptHtml(w.prompt.remoteTranscribing ? w.prompt.label : w.prompt.text);
                     }
                     else
                     {
@@ -389,8 +393,10 @@ namespace Agentmaster::Msg
         QueueTicket rec;
         uint64_t gen = 0;
         bool undoOpen = false;
+        bool steerArmed = false; // §21.65: ⚡ Steer was tapped on this voice note while its words are being transcribed
         {
             std::lock_guard lk{ _mtx };
+            steerArmed = _voiceSteers.count(promptId) > 0;
             const auto it = _tickets.find(promptId);
             if (it == _tickets.end())
             {
@@ -472,7 +478,10 @@ namespace Agentmaster::Msg
                 return; // (unreachable: the phase moved above) — nothing sound to show
             }
             why = DecideTicketWhy(TicketWhyFactsFor(*s, *q, position, globalPause));
-            if (rec.phase == TicketPhase::Live && why == TicketWhy::None && rec.messageId > 0)
+            // §21.65: ...unless the ticket still SAYS "transcribing" (its last render): the words are in now, and one edit says what
+            // holds it ("goes in a moment") instead of a transcription that is over. The edit clears the record's flag below, so
+            // the rule above holds again from the next render on.
+            if (rec.phase == TicketPhase::Live && why == TicketWhy::None && rec.messageId > 0 && !rec.transcribing)
             {
                 return;
             }
@@ -493,7 +502,10 @@ namespace Agentmaster::Msg
             f.editedAtMs = rec.editedAtMs;
             f.canSteer = s->live;
             f.canMoveUp = above != nullptr && s->live;
-            f.canMerge = above != nullptr && IsTopicPrompt(*above) && s->live;
+            // §21.65: never with a voice note still being transcribed on either side — the merge's preview shows the merged text,
+            // and a slot has none yet (🔗 Merge comes back by itself once its words are in).
+            f.canMerge = above != nullptr && IsTopicPrompt(*above) && s->live && !q->remoteTranscribing && !above->remoteTranscribing;
+            f.steerArmed = steerArmed && q->remoteTranscribing;
         }
         if (rec.phase == TicketPhase::MergePreview && q && above)
         {
@@ -511,6 +523,8 @@ namespace Agentmaster::Msg
         f.nowMs = now;
         const TicketView view = BuildTicketView(f);
         const uint32_t hash = TicketViewHash(view);
+        // §21.65: what this render says about the transcription, recorded with it when it is sent (QueueTicket::transcribing).
+        const bool showsTranscribing = rec.phase == TicketPhase::Live && why == TicketWhy::Transcribing;
 
         // 3. The commit: only when the record is still the one rendered (a newer change renders itself).
         enum class Act
@@ -547,11 +561,13 @@ namespace Agentmaster::Msg
                 act = Act::Post;
                 t.messageId = -1; // in flight: no second post until the answer
                 t.hash = hash;
+                t.transcribing = showsTranscribing;
             }
             else
             {
                 act = Act::Edit;
                 t.hash = hash;
+                t.transcribing = showsTranscribing;
             }
             if (forget)
             {
@@ -839,8 +855,12 @@ namespace Agentmaster::Msg
         return {};
     }
 
-    std::wstring MessagingService::_steerQueuedPrompt(const std::wstring& sessionId, const std::wstring& promptId, int64_t threadId)
+    std::wstring MessagingService::_steerQueuedPrompt(const std::wstring& sessionId, const std::wstring& promptId, int64_t threadId, bool* sentNow)
     {
+        if (sentNow)
+        {
+            *sentNow = false; // only the accepted send below says otherwise
+        }
         const auto nav = [&](const wchar_t* outcome) {
             LogNav(L"remote telegram queue steer " + ShortId(sessionId) + L" -> " + outcome);
         };
@@ -850,6 +870,37 @@ namespace Agentmaster::Msg
         {
             nav(L"refused:gone");
             return L"Already sent, or no longer in the queue.";
+        }
+        if (found->remoteTranscribing)
+        {
+            // §21.65: a voice note whose words are still being transcribed — there is nothing to type yet, and DecideSteer would read
+            // its empty text as a bare /steer. The steer is REMEMBERED instead and runs the moment the words fill the slot
+            // (_fillVoiceSlot calls this function again then), exactly as if tapped that moment: the user's "as soon as it finishes
+            // transcribing … it will immediately act as if I pressed steer right after the transcription". Nothing moves meanwhile
+            // (the user's pick: the queue keeps going until then). The ticket's line says it is set.
+            bool already = false;
+            {
+                std::lock_guard lk{ _mtx };
+                const auto [it, inserted] = _voiceSteers.try_emplace(promptId, VoiceSteer{ sessionId, threadId, WallMs() });
+                (void)it;
+                already = !inserted;
+                if (inserted)
+                {
+                    ++_ticketGen[promptId]; // the line gains "⚡ steers as soon as its words are in"
+                    _stateDirty = true;
+                }
+            }
+            if (!already)
+            {
+                _log(L"[msg] " + ShortId(sessionId) + L" \x26A1 Steer on voice note prompt " + ShortId(promptId) + L" while it is transcribed: it is sent the moment its words are in");
+                // The tap's answer waits for this edit (its button spins until the ticket says it took, §21.28).
+                if (const auto fresh = _session(sessionId))
+                {
+                    _renderTicket(promptId, &*fresh, true);
+                }
+            }
+            nav(already ? L"armed:already" : L"armed:transcribing");
+            return std::wstring{ already ? kVoiceSteerAlreadyArmedToast : kVoiceSteerArmedToast };
         }
         const QueuedPrompt copy = *found;
         const SteerAction action = DecideSteer(copy.text, s->live, s->started, s->external, s->state, s->pendingBoxState);
@@ -953,6 +1004,10 @@ namespace Agentmaster::Msg
             _log(L"[msg] " + ShortId(sessionId) + L" queued message steered from its ticket (message " + IdsText(ids) + L", " + std::to_wstring(text.size()) +
                  L" chars): sent now");
             nav(L"sent");
+            if (sentNow)
+            {
+                *sentNow = true; // §21.65: a remembered steer that went now needs no word in the topic (⚡, then 👨‍💻, say it)
+            }
             _syncTicketsOf(sessionId);
             return L"\x26A1 Sent now.";
         }
@@ -1040,11 +1095,14 @@ namespace Agentmaster::Msg
             _reactedWhere.erase(promptId);
             _sendingMarks.erase(promptId);
             _ticketSeen.erase(promptId);
+            // §21.65: a ⚡ Steer remembered for a voice note still being transcribed goes with it (an ↩ Undo puts the prompt back,
+            // never the tap). Its transcription runs on: the words are kept for an Undo when they come (_noteVoiceLate).
+            _voiceSteers.erase(promptId);
             _stateDirty = true;
         }
         for (const int64_t id : ids)
         {
-            _react(id, L""); // §21.57.9 fix 1: the ✍ comes off at once
+            _react(id, L""); // §21.57.9 fix 1: the ✍ comes off at once (§21.65: a voice note's 👀 too)
         }
         _log(L"[msg] " + ShortId(sessionId) + L" queued prompt removed (" + how + L"; message " + IdsText(ids) + L", " + std::to_wstring(was.text.size()) + L" chars)");
         LogNav(std::wstring{ L"remote telegram queue remove " } + ShortId(sessionId) + L" -> removed (" + how + L")");
@@ -1137,10 +1195,17 @@ namespace Agentmaster::Msg
         }
         for (const int64_t id : ids)
         {
-            _react(id, kQueuedMark);
+            // §21.65: a voice note put back while its words are still being transcribed wears its 👀 again (the user's pick), not ✍.
+            _react(id, u.prompt.remoteTranscribing ? kVoiceHeardMark : kQueuedMark);
         }
         _log(L"[msg] " + ShortId(u.sessionId) + L" queued prompt put back by Undo (message " + IdsText(ids) + L")");
         LogNav(L"remote telegram queue undo " + ShortId(u.sessionId) + L" -> restored");
+        if (u.prompt.remoteTranscribing)
+        {
+            // §21.65: a voice note's slot is back — its words (or its failure) may have come while it was out of the queue: they
+            // settle it now. Otherwise its transcription still runs and fills it as usual.
+            _resolveVoiceSlotLate(promptId);
+        }
         _syncTicketsOf(u.sessionId);
         if (_scheduler)
         {
@@ -1203,6 +1268,12 @@ namespace Agentmaster::Msg
             {
                 return L"There is no message of yours above it to merge into.";
             }
+            if (q->remoteTranscribing || above->remoteTranscribing)
+            {
+                // §21.65: the preview shows the merged TEXT, and a voice note still being transcribed has none yet.
+                LogNav(L"remote telegram queue merge " + ShortId(sessionId) + L" -> refused:transcribing");
+                return std::wstring{ kVoiceMergeNotYetToast };
+            }
             {
                 std::lock_guard lk{ _mtx };
                 auto it = _tickets.find(promptId);
@@ -1263,6 +1334,12 @@ namespace Agentmaster::Msg
             if (!upper || !IsTopicPrompt(*upper) || upperPrefix.empty() || upper->id.rfind(upperPrefix, 0) != 0)
             {
                 return; // the order changed since the preview (or the one above is not the topic's): refused below
+            }
+            if (upper->remoteTranscribing || li->remoteTranscribing)
+            {
+                // §21.65: a voice note still being transcribed (a slot) has no words to merge — the queue changed since the preview
+                // (a slot can only have come between the two since then): refused below, like any change of order.
+                return;
             }
             std::vector<RemotePromptPart> parts = PromptPartsOf(*upper);
             const std::vector<RemotePromptPart> lowerParts = PromptPartsOf(*li);
@@ -1585,13 +1662,14 @@ namespace Agentmaster::Msg
             ++position;
             QueueListItem item;
             item.promptId = q.id;
-            item.text = q.text;
+            // §21.65: a voice note still being transcribed has no words: its label ("🎤 voice note (transcribing…)") is its line.
+            item.text = q.remoteTranscribing ? q.label : q.text;
             item.fromPhone = IsTopicPrompt(q);
             if (item.fromPhone)
             {
-                // Only what holds the SESSION ("after 1️⃣" is what the list's order says already).
+                // Only what holds the SESSION ("after 1️⃣" is what the list's order says already; "transcribing" its label says).
                 const TicketWhy why = DecideTicketWhy(TicketWhyFactsFor(s, q, position, globalPause));
-                if (why != TicketWhy::None && why != TicketWhy::After)
+                if (why != TicketWhy::None && why != TicketWhy::After && why != TicketWhy::Transcribing)
                 {
                     item.why = TicketWhyWords(why, {});
                 }
@@ -1697,6 +1775,14 @@ namespace Agentmaster::Msg
             if (!matches(*it))
             {
                 continue;
+            }
+            if (it->remoteTranscribing)
+            {
+                // §21.65: a voice note whose words are still being transcribed — nothing to queue again yet (its quoted message has no
+                // text either). Said so, instead of "nothing to queue", so the user knows to try again in a moment.
+                _reply(threadId, std::wstring{ kVoiceAgainNotYetText }, false, json::Value{}, msgId);
+                LogNav(L"remote telegram queue reply-plus " + ShortId(sessionId) + L" -> refused:transcribing");
+                return true;
             }
             for (const auto& part : it->remoteParts)
             {

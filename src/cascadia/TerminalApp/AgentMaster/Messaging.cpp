@@ -7840,6 +7840,10 @@ namespace Agentmaster::Msg
                     {
                         for (const auto& q : s->queue)
                         {
+                            if (q.remoteTranscribing)
+                            {
+                                continue; // §21.65: a voice note's slot has no words yet — its empty text would mark nothing but blanks
+                            }
                             if (!q.remoteSource.empty())
                             {
                                 phone.insert(NormalizePromptTextForCompare(q.text));
@@ -11207,6 +11211,12 @@ namespace Agentmaster::Msg
                     {
                         if (q->status != PromptStatus::Sent && q->status != PromptStatus::Pending)
                         {
+                            continue;
+                        }
+                        if (q->remoteTranscribing)
+                        {
+                            // §21.65: a voice note's slot has no words yet (an empty text): it can be no transcript prompt, and an
+                            // empty one must never match it and pass for the phone's message.
                             continue;
                         }
                         if (NormalizePromptTextForCompare(q->text) == key)

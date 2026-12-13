@@ -2889,6 +2889,18 @@ namespace Agentmaster
     // livelock the 07:27 incident recorded).
     bool SessionRegistry::SubmitPrompt(const PromptSubmission& submission)
     {
+        // Agentmaster (MESSAGING.md §21.65): nothing to type is never a delivery. A voice note whose words are still being
+        // transcribed holds its place in the queue with an EMPTY text; every sender skips such a prompt, and this is the belt under
+        // them: an empty submission would still run the draft swap and press Enter into the box (into a menu, that Enter SELECTS
+        // the highlighted option). Refused before the gate opens, so nothing is claimed and nothing has to be closed; the caller
+        // rolls its Sent mark back as for any refusal.
+        if (submission.text.empty())
+        {
+            AppendStateLog(L"hooks.log",
+                           L"[gate] " + ShortId(submission.sessionId) + L" submit refused: prompt " + ShortId(submission.promptId) +
+                               L" has no words to type (a voice note still being transcribed?) - its caller rolls it back\n");
+            return false;
+        }
         // Agentmaster (DELIVERY.md §12): stamp a process-monotonic nonce so THIS delivery attempt
         // owns a UNIQUE gate tag — a reclaim + resend of the same prompt mints a new tag, and a
         // stale first attempt then fails its RevalidateDeliveryGate top guard instead of adopting

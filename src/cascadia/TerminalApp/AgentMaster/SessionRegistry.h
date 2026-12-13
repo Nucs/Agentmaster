@@ -704,6 +704,12 @@ namespace Agentmaster
         // marshalled) while another delivery/clear holds it; the fallback path closes the gate
         // right after its inline inject, an accepted submitter keeps it open for the hosting
         // window to close on resolve, and a refusing/throwing submitter closes it here.
+        //
+        // Agentmaster (MESSAGING.md §21.65): an EMPTY text is refused before the gate opens (false,
+        // logged, nothing marshalled) — the belt under every sender's own check. A voice note whose
+        // words are still being transcribed waits in the queue with an empty text, and an empty
+        // submission would press Enter into the box with nothing typed (into a menu, that Enter
+        // SELECTS the highlighted option). Every caller already rolls a refused prompt back.
         bool SubmitPrompt(const PromptSubmission& submission);
 
         // Agentmaster (DELIVERY.md — the DELIVERY GATE): claim / release / query the per-session

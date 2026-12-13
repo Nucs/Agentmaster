@@ -6876,6 +6876,9 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   typed under the recording follows the transcript.
 * **Order:** a message of the same thread that arrives while a note is being transcribed WAITS behind it in the thread's
   lane (`_voiceLanes`; an edit replaces the held message) and is handed to `_handleMessage` again, in order, by the tick.
+  *(2026-12-13, §21.65: a note whose transcript will be a prompt gets a SLOT in the queue at its arrival — its ticket, ⚡ Steer,
+  🗑 Delete and ⏫ Move Up at once — and holds no lane: the messages after it are queued behind its slot at once. The lane is left
+  for the notes that may not be a prompt: a backlog note, one sent while a question card or a note prompt is open, a Search note.)*
 * **In a NEW thread** (§21.17 / §21.25; 2026-10-28, in dev since 0.0.1.39 — production 0.8.0.1 still answers "this thread has no session"): a
   note goes where a typed message of its thread goes (`DecideVoiceNoteRoute`, `MessagingVoice.h`). Writing in "All" opens a
   thread with that very note: the thread's wizard HOLDS it (👀; the folder picker goes up with it), untranscribed until the
@@ -8563,7 +8566,8 @@ small things: the merge's part bookkeeping, the left-over mark, and the optional
   - A message that goes at a ready moment gets none: it is sent within ~5 s, as today.
   - A message that starts to wait later (a turn typed at the PC in between) gets its ticket at the next tick.
   - Tickets are posted by the tick at least 2.5 s after the queueing (`kTicketPostDelayMs`), so a message the queue takes
-    at once never flashes one.
+    at once never flashes one. *(§21.65: a voice note still being transcribed gets its ticket AT ONCE — "🎤 transcribing…",
+    ⚡ Steer remembered until its words are in — since it cannot go at once.)*
   - A prompt the service wrote itself (a new thread's `/add-dir` of its extra folders, §21.25.9: message 0) gets none: it has
     no message to sit under.
 - **Where it goes.**
@@ -9597,6 +9601,156 @@ state.json with no backup left in JSON mode).
 store changed). Its follow mirrors each topic's transcript from that export's byte cursor (`TopicRecord::cursor`, no
 dedupe past it), so the turns of those minutes are posted again in the topics that had them. Before a swap back to such a
 build, quit the app normally (the last window's close runs the forced save, which exports), or accept the duplicates.
+
+### 21.65 A voice note is a queued prompt from the moment it arrives: its ticket at once, ⚡ Steer while it is transcribed (2026-12-13; NOT BUILT — the next build must purge: `SessionModels.h`'s `QueuedPrompt` and `Messaging.h`'s `MessagingService` changed)
+
+> The user's request (2026-12-13): "I need you to make sure that when I send a recording on Telegram, it should be treated as a
+> prompt even before it was accepted, meaning that I can press steer and as soon as it finishes transcribing and turns into a
+> message, it will immediately act as if I pressed steer right after the transcription. I have to have it be the same
+> functionalities like the other ones."
+
+#### 21.65.1 What it was
+
+A voice note (§21.43) was nothing in the queue until its transcript was in. It waited in its thread's voice LANE, then its words
+were read like a typed message and queued. While it was transcribed — seconds, a minute for a long note or a cold worker — it had
+no ticket (§21.57.4), so ⚡ Steer, 🗑 Delete and ⏫ Move Up could not reach it, and a typed message sent after it waited, unread and
+ticketless, behind it in the lane.
+
+#### 21.65.2 The decisions (the user's picks, 2026-12-13)
+
+1. **A ticket at once**, the 🎤 transcript staying its own line (not "the echo IS the ticket": §21.57.14 #1 stands).
+2. **⚡ Steer fires when the words are in**, "as if I pressed steer right after the transcription": nothing moves while the note is
+   transcribed, and the queue keeps going meanwhile (not "first at once").
+3. **A message typed after the note goes into the queue at once**, behind it (not "waits behind the note, as before").
+4. **👀 until the words are in, then ✍** (not "✍ at once").
+
+#### 21.65.3 How: the note's SLOT
+
+- **At the note's arrival** (`_voiceTake`), a session's note gets a SLOT in its queue when its transcript is sure to be read as a
+  PROMPT — decided now, like D2's backlog rule (`DecideVoiceSlot`, `MessagingVoiceSlot.h`): a note for a session's topic, live
+  (no backlog), while no note prompt (§21.59) waits in the topic and no question card (§21.30) is open, in an open session. A note
+  a new thread HELD (§21.17) gets one at its hand-over (it is read as held: neither the note prompt nor the card could take it).
+  Every other note — a backlog one, one that may be a card's answer or the session's note, a 🔎 Search note — keeps the old way.
+- **The slot** (`MakeVoiceSlotPrompt`, `_queueVoiceSlot`) is a phone prompt like a typed message's — its source is the NOTE's
+  message, its thread the topic, D30's place (after the phone's earlier messages, before the runner's own and the left-over ones),
+  the §21.44 "waited" stamp when something is ahead — with NO WORDS YET: an empty text, the label `🎤 voice note (transcribing…)`
+  (`kTranscribingPromptLabel`, what the PC's Prompt Queue, the tab badge, the card's "next:", `/queue` and the AI search show) and
+  `QueuedPrompt::remoteTranscribing`. A dormant tab is started at once, as for a typed message. The note keeps its 👀.
+- **Its ticket** is posted at the next tick, at once (no 2.5 s beat, the tick is woken): `N️⃣ Queued · 🎤 transcribing…` with
+  `⚡ Steer` · `🗑 Delete`, and `⏫ Move Up` when a waiting prompt is above it — the buttons a typed message's ticket has.
+  `🔗 Merge ↑` is not offered while either side is a slot (the merge's preview shows the merged TEXT, which a slot does not have
+  yet); it comes back by itself once the words are in.
+- **The note goes to `_voiceSlots`, never to a lane**, so nothing the user sends after it is held: a typed message is queued at once
+  BEHIND the slot (it gets its own ticket, "after N️⃣", and its "waited" stamp); /steer, /btw, a ❌ / ➕ reply and a question card's
+  answer act at once. The order holds in the QUEUE: the scheduler never sends past a slot (below).
+- **The transcript FILLS the slot** (`_voiceDeliverSlot` → `_handleTopicMessage` with the slot's mark, `am_voice_slot` →
+  `_queueRemotePrompt` → `_fillVoiceSlot`): the readings the note's ARRIVAL decided are skipped (a note prompt or a question card
+  opened since never takes it; a voice note is no ❌ / ➕ gesture), the readings its WORDS decide still apply (/btw, "btw …", a
+  command, a refused command, a bare /add-dir). A plain prompt's words become the slot's text and label (`FillVoiceSlotPrompt`: its
+  id, place, source, ticket and stamps stay), ✍ replaces the 👀, the "waited" stamp is taken if a turn or a message holds it now,
+  and the scheduler is asked to advance. Words read as something else give the slot up (its ticket deleted; the note's reaction
+  is that reading's). The 🎤 echo is posted as before.
+- **⚡ Steer while it is transcribed** (`_steerQueuedPrompt` on a slot) is REMEMBERED (`MessagingService::_voiceSteers`): the toast
+  says "⚡ It goes the moment its words are in.", the ticket's line gains `· ⚡ steers as soon as its words are in`, and nothing
+  moves. The fill takes it and runs `_steerQueuedPrompt` THEN — exactly a tap at that moment: the delete check, the prompt FIRST
+  and marked Sent, typed into the running turn too (§21.33). When the steer cannot send then (a menu open, the tab starting, claude
+  ended, the input box busy, the session closed), it waits first in the queue as a steer does, and a silent reply under the note
+  says why (`⚡ Steer, now that its words are in: …`): the tap's own toast is long gone. `/sendnow` and the /queue list's ▶ Send
+  next now on a slot that is next do the same (they never mark a prompt with no words Sent).
+- **🗑 Delete, a ❌ reply, the /queue list's ✖, `/unqueue`, the PC's Delete** take the slot out like any prompt (its 👀 comes off,
+  ↩ Undo for two minutes). The transcription runs on: when its words (or its failure) come while the slot is out, they are kept for
+  the Undo window (`_voiceLate`), never queued by themselves, and the 🎤 line is posted only while an Undo can use it. An ↩ Undo
+  puts the slot back (👀 again) and settles it with those words at once (read like an edit: a command that would be refused gives
+  it up) — or, its words still coming, the fill finds it as usual. Both orders are covered: the late delivery and the Undo each
+  look once more after their own step (`_resolveVoiceSlotLate`), and only one takes the outcome.
+- **A failed transcription** gives the slot up (its ticket deleted) with the usual reply, "🎤 I could not transcribe this voice note:
+  <why>. Send it again, or as text."
+
+#### 21.65.4 What guards the queue against a prompt with no words
+
+- **The scheduler** holds when the FIRST waiting prompt is a slot (`DecideAdvance`: `voice note transcribing (its words are not in
+  yet - nothing queued behind it goes first)`, before the Manual gate; no timer, the fill or the removal asks again). A prompt
+  AHEAD of the slot still goes; nothing behind it overtakes it. The AI search's status tool says "it is a voice note from Telegram
+  whose words are still being transcribed: it goes once they are in" (`DescribeQueueWait`).
+- **Every manual send** skips or defers a slot: the PC's Send now shows a one-button notice instead
+  (`AgentManagerContent::_ShowVoiceNoteNotYetNotice`) and marks nothing; `/sendnow` and ▶ Send next now remember its steer;
+  ⚡ Steer remembers itself. The belt under them: `SessionRegistry::SubmitPrompt` refuses an EMPTY text before the delivery gate
+  opens (an empty submission would still press Enter into the box — into a menu, that Enter selects).
+- **Never saved:** `ToJson(SessionInfo)`, which feeds both the fleet store's rows and sessions.json, leaves a slot out. Its
+  transcription lives in this process only, so a saved slot could never be filled and would hold the queue for good; left out, a
+  crash or a restart mid-transcription loses the note exactly as before. The pop of the PC's compose box (`TakeLastPendingPrompt`)
+  and the queue templates (`MakeTemplateFromQueue`) skip a slot too; the Telegram mirror's prompt matcher and the history replay
+  never match one.
+- **The bot's stop** (`_voiceStop`) takes every pending slot out of its queue; its ticket is left showing "transcribing" ON
+  PURPOSE, and the next start's first voice tick (`_sweepLostVoiceTickets`, keyed by the persisted `QueueTicket::transcribing`)
+  deletes it, takes the stale 👀 off the note and replies "🎤 I could not transcribe this voice note: Agentmaster stopped while it
+  was being transcribed. Send it again, or as text." — also after a crash, which never ran the stop.
+
+#### 21.65.5 The code
+
+- **Pure, harness-tested:** `AgentMaster/MessagingVoiceSlot.h` — `DecideVoiceSlot` + `VoiceSlotVerdictWords`, `MakeVoiceSlotPrompt`,
+  `FillVoiceSlotPrompt`, `FindVoiceSlot`, `kVoiceSlotMessageKey`, `kVoiceHeardMark` and the texts. `MessagingQueueTickets.h`:
+  `TicketWhy::Transcribing` (read FIRST), `TicketViewFacts::steerArmed`, `QueueTicket::transcribing` (persisted, omitted when false).
+- **Engine:** `SessionModels.h` (`QueuedPrompt::remoteTranscribing`, transient; `kTranscribingPromptLabel`; `TakeLastPendingPrompt`
+  skips a slot), `Scheduler.h` (`DecideAdvance`'s hold), `SessionRegistry.cpp` (`SubmitPrompt` refuses an empty text),
+  `Persistence.cpp` (`ToJson(SessionInfo)` and `MakeTemplateFromQueue` leave a slot out), `SessionSearchTools.cpp`
+  (`DescribeQueueWait`'s words).
+- **Service:** `Messaging.Voice.cpp` (`_voiceTake`'s slot, `_voiceSlots`, `_voiceDeliverSlot`, `_queueVoiceSlot`, `_dropVoiceSlot`,
+  `_noteVoiceLate` / `_resolveVoiceSlotLate`, `_sweepLostVoiceTickets`, `_postVoiceEcho`), `Messaging.Inbound.cpp` (the slot's
+  mark in `_handleTopicMessage`, `_queueRemotePrompt` → `_fillVoiceSlot`, `/sendnow`, `/unqueue`'s line), `Messaging.Queue.cpp`
+  (the ticket's line, no beat, no Merge, the remembered steer, Undo's 👀 and settle, ➕ on a slot), `Messaging.cpp` (the mirror's
+  match and the history replay skip a slot), `MessagingModels.h` (the card's "next:" shows the label).
+- **PC:** `AgentManagerContent.AutoTesting.cpp` (Send now's notice).
+- **Tests:** `TestMessagingQueue` section 12 (`tests_messaging_queue.cpp`): the slot verdicts in order, the slot prompt and its fill
+  (once), finding one, the ticket's why, line, buttons and hash, the record's flag round trip, the scheduler's hold (a prompt ahead
+  goes, one behind waits, Paused and Pause all still meet the hold), the AI search's words, never saved (and saved once filled),
+  the pop and the templates, `SubmitPrompt`'s refusal, the texts.
+
+#### 21.65.6 Logs
+
+All in hooks.log.
+- `[msg] <sid8> voice note queued for transcription (message N, voice, S s; queued as prompt <pid8> now, its words fill it)` — or
+  `…; not queued yet: <why>` (`VoiceSlotVerdictWords`) for a note that keeps the old way.
+- `[msg] <sid8> voice note N holds its place in the queue as prompt <pid8> while it is transcribed[ (waits: …)]`
+- `[msg] <sid8> voice note transcribed (message N, …; its words fill prompt <pid8>)`, then `[msg] <sid8> queued from topic (message N,
+  M chars: a voice note's words fill prompt <pid8>, its place kept[; waits: …])`.
+- `[msg] <sid8> ⚡ Steer on voice note prompt <pid8> while it is transcribed: it is sent the moment its words are in`, then at the fill
+  `[msg] <sid8> the ⚡ Steer tapped 9s before the words came in ran now (prompt <pid8>): sent now | not sent at once: <toast>`.
+- `[msg] <sid8> voice note N was read as something other than a prompt: its place in the queue (prompt <pid8>) was given up`;
+  `… not transcribed (message N): <why>; its place in the queue (prompt <pid8>) was given up`; `… it had left the queue: its words
+  are kept for ↩ Undo only`; `… put back by Undo: the words that came while it was out of the queue fill prompt <pid8>`;
+  `… was being transcribed when Agentmaster stopped: its place in the queue went with that run; the topic is asked to send it again`.
+- `[gate] <sid8> submit refused: prompt <pid8> has no words to type (a voice note still being transcribed?) - its caller rolls it
+  back` — the belt; it should never appear.
+- autorunner.log's `[advance-skip]` reason `voice note transcribing (…)` while a slot is first.
+- `[nav] remote telegram voice <sid8> -> slot <pid8>` / `-> read chars=N filled` / `-> words after removal` / `-> lost at a stop`;
+  `[nav] remote telegram queue steer <sid8> -> armed:transcribing | armed:already`; `[nav] remote telegram send-now <sid8> ->
+  armed:voice-note`; `[nav] send-now <sid8> refused: a voice note still being transcribed` (the PC).
+
+#### 21.65.7 Limits and open
+
+- The note is still LOST by a crash, a restart or the bot's stop mid-transcription (as before): its job lives in memory. What is
+  new is that the user is told (the next start's sweep), when the ticket had been posted.
+- A slot's place is D30's at ARRIVAL; a turn typed at the PC while it is transcribed is caught by the fill's "waited" stamp.
+- A slot dropped at the stop before its ticket was ever posted leaves no ticket for the next start to find: that note gets no
+  "send it again" reply (its 👀 stays, as before §21.65).
+- The PC's Prompt Queue shows a slot as its label; Copy on its row copies no words.
+
+**Check after the build** (dev, the dev bot, a voice worker configured):
+1. A voice note in a busy session's topic (a turn running): 👀 on the note and, within a tick, its ticket
+   `N️⃣ Queued · 🎤 transcribing…` with ⚡ Steer · 🗑 Delete; the PC's Prompt Queue shows `🎤 voice note (transcribing…)` in its
+   place. When the words are in: the 🎤 line, ✍ on the note, the ticket's line "waits for the running turn".
+2. Another note, and ⚡ Steer on its ticket at once: the toast "⚡ It goes the moment its words are in.", the line gains
+   "⚡ steers as soon as its words are in"; when the words are in it is typed into the running turn (⚡, then 👨‍💻 on the note);
+   hooks.log names the steer "ran now … sent now".
+3. A note, then at once a typed message: the typed one gets ✍ and its ticket "after N️⃣" at once; the session receives the note's
+   words FIRST.
+4. 🗑 Delete on a transcribing note: "Removed" with ↩ Undo, 👀 off; ↩ Undo after its words came in (watch the 🎤 line): the prompt
+   comes back WITH its words (✍).
+5. A note whose words say "btw, what is the build status": the side question is answered; the slot's ticket goes away.
+6. The PC's Send now with a transcribing note first: the notice "Not yet: a voice note is being transcribed", nothing sent.
+7. Quit Agentmaster while a long note is transcribed, start it again: the ticket goes, the 👀 comes off, the reply asks to send it
+   again.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

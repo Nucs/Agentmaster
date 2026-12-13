@@ -408,6 +408,7 @@ namespace Agentmaster::Msg
         RunningTurn, // the first waiting prompt, and a turn runs
         DeliveryInFlight, // the first waiting prompt, and a prompt just sent has not started its turn
         RunnerSettle, // the first waiting LEFT-OVER prompt, runner Auto: it waits out the runner's 40 s settle
+        Transcribing, // §21.65: a voice note whose words are still being transcribed (its slot): nothing can be typed yet
     };
 
     /// <summary>The facts DecideTicketWhy reads (TicketWhyFactsFor builds them from a session).</summary>
@@ -422,6 +423,7 @@ namespace Agentmaster::Msg
         bool globalPause{ false }; // Pause all is on
         size_t position{ 1 }; // the prompt's 1-based place among the waiting prompts
         bool deliveryInFlight{ false }; // a prompt was sent and has not started its turn (DeliveryInFlightOf)
+        bool transcribing{ false }; // §21.65: the prompt is a voice note's slot, its words not in yet (QueuedPrompt::remoteTranscribing)
     };
 
     /// <summary>The facts of one waiting prompt in its session, for DecideTicketWhy.</summary>
@@ -442,6 +444,7 @@ namespace Agentmaster::Msg
         f.globalPause = globalPause;
         f.position = position;
         f.deliveryInFlight = DeliveryInFlightOf(s);
+        f.transcribing = q.remoteTranscribing;
         return f;
     }
 
@@ -450,12 +453,19 @@ namespace Agentmaster::Msg
     /// question, an Error or an ended claude, a tab that is not running, a Paused runner for a left-over prompt) — they hold every
     /// prompt, so they say more than a place in the line; then the place ("after 1️⃣"); then, for the first prompt, the turn or the
     /// delivery in flight, and a left-over prompt's settle. A fresh prompt in Error is not held by the Error: it is the Error's
-    /// retry (MESSAGING.md §21.5) and goes at the next ready moment.
+    /// retry (MESSAGING.md §21.5) and goes at the next ready moment. §21.65: a voice note whose words are still being transcribed
+    /// says THAT before anything else — it is the message's own state, nothing can go before it ends, and it ends within seconds
+    /// (the next render says what holds it then); its ticket is posted at once for it (no beat), so ⚡ Steer can be tapped during
+    /// the transcription.
     /// </summary>
     /// <param name="f">The facts.</param>
     /// <returns>The reason; None when nothing holds it.</returns>
     inline TicketWhy DecideTicketWhy(const TicketWhyFacts& f) noexcept
     {
+        if (f.transcribing)
+        {
+            return TicketWhy::Transcribing;
+        }
         if (!f.live)
         {
             return TicketWhy::ClosedConversation;
@@ -530,6 +540,8 @@ namespace Agentmaster::Msg
             return L"waits for the prompt just sent";
         case TicketWhy::RunnerSettle:
             return L"goes once the session has been ready for 40 s";
+        case TicketWhy::Transcribing:
+            return L"\U0001F3A4 transcribing\x2026";
         case TicketWhy::None:
         default:
             return L"goes in a moment";
@@ -573,7 +585,10 @@ namespace Agentmaster::Msg
         int64_t editedAtMs{ 0 }; // Live: when the user last edited its message (0 = never)
         bool canSteer{ true }; // Live: ⚡ Steer is offered (the session is open)
         bool canMoveUp{ false }; // Live: ⏫ Move Up is offered (a waiting prompt is above it)
-        bool canMerge{ false }; // Live: 🔗 Merge ↑ is offered (the prompt above is the topic's too)
+        bool canMerge{ false }; // Live: 🔗 Merge ↑ is offered (the prompt above is the topic's too; neither is a §21.65 slot)
+        // Live, §21.65: ⚡ Steer was tapped on this voice note while its words are still being transcribed — the steer runs the
+        // moment they are in; the line says so ("⚡ steers as soon as its words are in"). Meaningful only with why Transcribing.
+        bool steerArmed{ false };
         std::wstring mergeUpperId; // MergePreview: the prompt above, as the preview showed it
         std::wstring mergedText; // MergePreview: the text the merge would make (MergedRemoteText)
         size_t mergedIntoPosition{ 0 }; // Merged: the place of the prompt it went into, when it merged
@@ -612,6 +627,11 @@ namespace Agentmaster::Msg
         case TicketPhase::Live:
         {
             line = key + L" <b>Queued</b> \x00B7 " + TicketWhyWords(f.why, f.position > 1 ? QueueKeycap(f.position - 1) : std::wstring{});
+            if (f.why == TicketWhy::Transcribing && f.steerArmed)
+            {
+                // §21.65: the user's ⚡ Steer waits for the words; said on the line so a second tap is not needed to know it took.
+                line += L" \x00B7 \x26A1 steers as soon as its words are in";
+            }
             if (f.partCount >= 2)
             {
                 line += L" \x00B7 \U0001F517 " + std::to_wstring(f.partCount) + L" messages";
@@ -1038,6 +1058,11 @@ namespace Agentmaster::Msg
         size_t mergedIntoPosition{ 0 }; // Merged: the place of the prompt it went into
         bool runnerAuto{ true }; // Failed: the runner's mode when it failed
         int64_t sentAtMs{ 0 }; // Sent: when it was picked up
+        // §21.65: the ticket's last committed render showed "🎤 transcribing…" (its prompt was a voice note's slot). Two readers: the
+        // render, which edits such a ticket once more when the words are in even if the prompt then goes at once (else it would
+        // keep saying "transcribing" until the pickup); and the next start, which finds such a ticket still Live although no slot
+        // survives a restart (slots are never saved) — the note was lost, and the user is told so under it.
+        bool transcribing{ false };
     };
 
     /// <summary>The tickets as state.json keeps them (an array; an empty map gives a Null value, so no key is written).</summary>
@@ -1089,6 +1114,11 @@ namespace Agentmaster::Msg
             {
                 o.Set(L"sentAtMs", json::Value::MkNum(static_cast<double>(t.sentAtMs)));
             }
+            if (t.transcribing)
+            {
+                // §21.65: omitted when false, so a state file without a voice note's slot is byte-unchanged.
+                o.Set(L"transcribing", json::Value::MkBool(true));
+            }
             arr.Push(std::move(o));
         }
         return arr;
@@ -1137,6 +1167,7 @@ namespace Agentmaster::Msg
             t.mergedIntoPosition = static_cast<size_t>((std::max)(int64_t{ 0 }, o.I64At(L"mergedIntoPosition", 0)));
             t.runnerAuto = o.BoolAt(L"runnerAuto", true);
             t.sentAtMs = o.I64At(L"sentAtMs", 0);
+            t.transcribing = o.BoolAt(L"transcribing", false); // §21.65: absent (an older file, or no slot) => false
             out[t.promptId] = std::move(t);
         }
     }

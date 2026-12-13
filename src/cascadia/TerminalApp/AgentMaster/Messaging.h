@@ -69,6 +69,7 @@
 #include "MessagingEnter.h" // §21.47: /enter, ONE Enter in the terminal (the window action, its decision, the read-back, the answers and texts)
 #include "MessagingFromQueue.h" // §21.44: a topic message that waited in the queue (when it waits, the mirror's test, its 🫡)
 #include "MessagingQueueTickets.h" // §21.57: queue management from a topic (the tickets, their buttons, the ❌ / ➕ replies, an edit's reading)
+#include "MessagingVoiceSlot.h" // §21.65: a voice note is a queued prompt from its arrival (when it gets a slot, the slot and its fill, the texts)
 #include "MessagingNote.h" // §21.59: the session's note in Telegram (the prompt's window and its verdicts, /note, the texts)
 #include "MessagingRetitle.h" // §21.63: /retitle - the command word, its two reactions and its texts
 #include "SessionTitler.h" // §21.63: RequestAiRetitle and AiRetitleOutcome (the titler's answer to a /retitle, _retitleAnswered)
@@ -2056,10 +2057,14 @@ namespace Agentmaster::Msg
         /// again and no 60 s default runs; 0 (the default) asks on the card as before. Ignored for any other text.</param>
         /// <param name="queuedId">§21.57.7: receives the new prompt's id when it was queued (a ➕ re-queue's own post becomes its ticket);
         /// nullptr (the default) = not wanted.</param>
-        /// <returns>True when the prompt went into the queue; false when the session is closed or the text was refused (each answered
-        /// in the topic).</returns>
+        /// <param name="voiceSlotId">§21.65: the SLOT a voice note was given at its arrival ("" = none, the default): the words then
+        /// FILL that prompt (_fillVoiceSlot — its place, id and ticket stay, a ⚡ Steer tapped meanwhile runs) instead of queueing a
+        /// new one, and a slot that left the queue meanwhile is never queued again by this call.</param>
+        /// <returns>True when the prompt went into the queue (or filled its slot); false when the session is closed, the text was
+        /// refused (each answered in the topic), or the slot is gone.</returns>
         /// <exception cref="std::bad_alloc">If the prompt, a reply or a log line cannot be allocated.</exception>
-        bool _queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption = 0, std::wstring* queuedId = nullptr);
+        bool _queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption = 0,
+                                std::wstring* queuedId = nullptr, const std::wstring& voiceSlotId = {});
         /// <summary>
         /// Runs an Agentmaster /command in a session's topic — typed, or a card button that names one (§21.24) — and replies in the
         /// topic (a refused or unknown one says why). §21.28: called from a tapped button, it runs inside the tap's scope, so its
@@ -2079,6 +2084,16 @@ namespace Agentmaster::Msg
         // An action token's lifetime in hours as milliseconds (the backlog question lives 2 h, a confirm 1 h).
         static int64_t kTokenTtlMsFor(int hours) noexcept;
         void _sweepTokens();
+        /// <summary>
+        /// /sendnow and the /queue list's ▶ Send next now: the Manager's Send-now recipe for the session's FIRST waiting prompt —
+        /// the delete check for a phone message (§21.57.6), the Sent mark committed to the store, then the one send seam
+        /// (SessionRegistry::SubmitPrompt), rolled back to Pending with a line when it is not accepted. §21.65: when that first
+        /// prompt is a voice note whose words are still being transcribed, nothing is marked or sent — its steer is remembered
+        /// instead (_steerQueuedPrompt), so it goes the moment its words are in, and the reply says so. Poll thread.
+        /// </summary>
+        /// <param name="sessionId">The topic's session.</param>
+        /// <param name="threadId">The topic (every answer is a reply there).</param>
+        /// <exception cref="std::bad_alloc">If a reply or a record cannot be allocated.</exception>
         void _sendnow(const std::wstring& sessionId, int64_t threadId);
         /// <summary>
         /// /steer (§21.33): the words go into the session's input box NOW — the Manager's Send now with a new prompt, so a running
@@ -2183,13 +2198,18 @@ namespace Agentmaster::Msg
         /// §21.57.5 ⚡ Steer: /steer's path for a prompt that already WAITS — DecideSteer on the session's facts, the delete check,
         /// the prompt first in the queue and marked Sent, SubmitPrompt with its own id, the steer watch (_steers) so a later decline
         /// is told once. A tab that is not running, an ended claude or an open menu keep it FIRST in the queue (the toast says why).
+        /// §21.65: a voice note whose words are still being transcribed (its slot) is not moved and not sent: the steer is
+        /// REMEMBERED (_voiceSteers) and runs the moment the words fill the slot (_fillVoiceSlot calls this again then) — the user's
+        /// "as if I pressed steer right after the transcription"; its ticket says so meanwhile.
         /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="promptId">The waiting prompt.</param>
         /// <param name="threadId">The topic (the watch's notice goes there).</param>
+        /// <param name="sentNow">Receives true when the words were handed to the session's input box now (the "⚡ Sent now." path),
+        /// false for every other outcome (kept first, refused, remembered for a slot); nullptr (the default) = not wanted.</param>
         /// <returns>The toast.</returns>
         /// <exception cref="std::bad_alloc">If a record or a log line cannot be allocated.</exception>
-        std::wstring _steerQueuedPrompt(const std::wstring& sessionId, const std::wstring& promptId, int64_t threadId);
+        std::wstring _steerQueuedPrompt(const std::wstring& sessionId, const std::wstring& promptId, int64_t threadId, bool* sentNow = nullptr);
         /// <summary>
         /// §21.57.5 🗑 Delete (and ❌, the /queue list's ✖): takes a waiting prompt out of the queue, takes the ✍ off its messages, and
         /// turns its ticket into "Removed" with ↩ Undo for kQueueUndoWindowMs (the prompt as it was is kept for that long).
@@ -3342,6 +3362,11 @@ namespace Agentmaster::Msg
             std::wstring sessionId; // "" for a Search note
             json::Value msg; // the update's message (a voice item's is read again with the transcript as its text)
             Voice::VoiceTranscript result; // a done voice item's outcome
+            // §21.65: the note's SLOT — the queued prompt that holds its place from its arrival ("" = no slot: the note goes the old
+            // way, through its thread's lane). A note with a slot is kept in `_voiceSlots`, never in a lane: it is in the queue
+            // already, so nothing the user sends after it has to wait behind it (the queue keeps the order; the user's pick).
+            std::wstring slotPromptId;
+            int64_t threadId{ 0 }; // §21.65: a slot item's thread (a lane item's is its lane's key)
         };
 
         mutable std::mutex _voiceMtx;
@@ -3356,6 +3381,11 @@ namespace Agentmaster::Msg
         std::deque<VoiceJob> _voiceJobs; // FIFO across every topic: one engine, one note at a time
         std::map<int64_t, std::deque<VoiceLaneItem>> _voiceLanes; // thread → its lane (exists while it holds anything)
         uint64_t _voiceSeq{ 0 }; // the last lane item number
+        // §21.65: the notes that have a SLOT in their session's queue, in arrival order, until their transcript is in and read (or
+        // fails). Kept apart from the lanes ON PURPOSE: a lane holds every later message of its thread, and a note with a slot must
+        // not — the queue keeps its order. The tick delivers each one as it is done (_voiceDeliverSlot); _voiceStop gives up the
+        // ones still pending and takes their slots out of the queues.
+        std::deque<VoiceLaneItem> _voiceSlots;
 
         mutable std::mutex _mtx; // guards everything below not marked atomic; never held across a network call
         std::condition_variable _tickCv;
@@ -3943,6 +3973,39 @@ namespace Agentmaster::Msg
         std::map<int64_t, int64_t> _voiceEchoNotes;
         /// <summary>The most echo -> note pairs _voiceEchoNotes keeps (a ❌ or ➕ reply to an older echo finds no note and is answered so).</summary>
         static constexpr size_t kVoiceEchoNotesMax = 400;
+        /// <summary>§21.65: a ⚡ Steer tapped on a voice note while its words were still being transcribed (its slot).</summary>
+        struct VoiceSteer
+        {
+            std::wstring sessionId; // the session whose queue holds the slot
+            int64_t threadId{ 0 }; // the topic the tap came from (the steer's watch and a deferred notice go there)
+            int64_t armedMs{ 0 }; // when it was tapped (wall-clock ms; the log says how long the words took after it)
+        };
+        /// <summary>
+        /// §21.65: the steers waiting for their note's words, by the slot's prompt id. Set by ⚡ Steer (and /sendnow, ▶ Send next now)
+        /// on a slot; taken by the fill, which runs the steer at that moment (the user's "as if I pressed steer right after the
+        /// transcription"); erased when the slot is given up or removed. In memory only, like the slot itself.
+        /// </summary>
+        std::unordered_map<std::wstring, VoiceSteer> _voiceSteers;
+        /// <summary>§21.65: a note's outcome that came while its slot was OUT of the queue (removed with ↩ Undo still possible).</summary>
+        struct VoiceLate
+        {
+            std::wstring sessionId; // the session whose queue held the slot
+            bool ok{ false }; // the transcription succeeded (`text` = the words) or failed (`text` = the reason)
+            std::wstring text; // the words, or the failure's reason
+            int64_t untilMs{ 0 }; // dropped after this (the Undo window it could serve is over)
+        };
+        /// <summary>
+        /// §21.65: the outcomes kept for ↩ Undo, by the slot's prompt id (_noteVoiceLate, _resolveVoiceSlotLate). Without them an
+        /// Undo after the words came in would put back a slot no transcript will ever fill — a prompt the scheduler holds the queue
+        /// on for good. Pruned by the voice tick past `untilMs`. In memory only.
+        /// </summary>
+        std::unordered_map<std::wstring, VoiceLate> _voiceLate;
+        /// <summary>
+        /// §21.65: the first voice tick of this bot run has swept the tickets a run before left transcribing (_sweepLostVoiceTickets).
+        /// Reset by _voiceStart (a stop and a start in one process sweep again); atomic because _voiceStart and the tick may run on
+        /// different threads.
+        /// </summary>
+        std::atomic<bool> _voiceLostTicketsSwept{ false };
         /// <summary>A ➕ re-queue whose post is in (§21.57.7): the tick queues it as the session's prompt (never the send thread).</summary>
         struct AgainPost
         {
@@ -4264,6 +4327,9 @@ namespace Agentmaster::Msg
         /// ARRIVAL too, so it never waits through a folder pick to fail — and HOLDS any other message whose thread's lane is not
         /// empty (an edit replaces the held message it edits), the Search topic's included. Poll thread; also the tick thread,
         /// for the hand-over (`heldByNewThread`).
+        /// §21.65: a session's note whose transcript would be read as a PROMPT (DecideVoiceSlot, at its arrival: live, no note
+        /// prompt and no question card waiting, an open session) gets a SLOT in the queue at once (_queueVoiceSlot) and goes to
+        /// `_voiceSlots`, not to its thread's lane — so the messages after it are NOT held: they are queued behind its slot at once.
         /// </summary>
         /// <param name="msg">The Telegram message.</param>
         /// <param name="sessionId">The session whose topic the thread is ("" = none: the Search topic, a new thread, the main view).</param>
@@ -4314,6 +4380,117 @@ namespace Agentmaster::Msg
         /// <param name="threadId">Its thread.</param>
         /// <param name="item">The item.</param>
         void _voiceDeliver(int64_t threadId, VoiceLaneItem& item) noexcept;
+
+        // ----- §21.65: a voice note is a queued prompt from its arrival (Messaging.Voice.cpp, Messaging.Inbound.cpp) -----
+
+        /// <summary>
+        /// §21.65: gives a note that ARRIVED a SLOT in its session's queue — MakeVoiceSlotPrompt at D30's place (after the phone's
+        /// earlier messages, before the runner's own and the left-over ones), the §21.44 "waited" stamp when something is ahead of
+        /// it — and starts a dormant tab so the session is up when the words come. The note keeps its 👀 (no ✍ until the words are
+        /// in: the user's pick); its ticket is posted by the next tick, at once. Nothing when the session closed meanwhile. Poll
+        /// thread, or the tick thread (a new thread's hand-over). Takes no service lock while it calls the registry.
+        /// </summary>
+        /// <param name="sessionId">The topic's session.</param>
+        /// <param name="noteMessageId">The voice note's message.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <returns>The slot's prompt id, or "" when no slot was made (the session is gone or closed).</returns>
+        /// <exception cref="std::bad_alloc">If the prompt or a log line cannot be allocated.</exception>
+        std::wstring _queueVoiceSlot(const std::wstring& sessionId, int64_t noteMessageId, int64_t threadId);
+        /// <summary>
+        /// §21.65: the transcript of a note with a slot FILLS it — _queueRemotePrompt's path for such a note (its one funnel, so a
+        /// bare "/add-dir" is still refused with its usage line and "/add-dir &lt;path&gt;" is watched): the words become the slot's
+        /// text (FillVoiceSlotPrompt; its id, place and ticket stay), ✍ replaces the note's 👀, the "waited" stamp is taken if
+        /// something holds it now, a dormant tab is started, the scheduler is asked to advance — and a ⚡ Steer tapped while it was
+        /// transcribed runs NOW, exactly as if tapped this moment (_steerQueuedPrompt); when that steer cannot send at once, a
+        /// silent reply under the note says why (the tap's toast is long gone). Poll or tick thread, under no service lock.
+        /// </summary>
+        /// <param name="sessionId">The session whose queue holds the slot (the one the note was sent to).</param>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <param name="text">The prompt's words (the topic's reading of the transcript).</param>
+        /// <param name="messageId">The voice note's message.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <returns>True when the slot was filled; false when it is no longer a waiting slot (removed meanwhile) or the text was
+        /// refused (a bare /add-dir, answered in the topic) — the caller then gives the slot up or keeps the words for ↩ Undo.</returns>
+        /// <exception cref="std::bad_alloc">If a reply, the reaction or a log line cannot be allocated.</exception>
+        bool _fillVoiceSlot(const std::wstring& sessionId, const std::wstring& slotId, const std::wstring& text, int64_t messageId, int64_t threadId);
+        /// <summary>
+        /// §21.65: GIVES UP a note's slot: takes it out of its session's queue when it is still a waiting slot, forgets its remembered
+        /// steer and its reaction records (so the reaction sync never takes a reaction off the note that another reading set), and —
+        /// with `endTicket` — ends its ticket as Gone (deleted at the next tick). The scheduler is asked to advance (a prompt behind
+        /// it may go now). Any thread, under no service lock.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <param name="endTicket">True: the ticket ends now (a failed transcription, words read as something else). False: the
+        /// ticket is left Live for the next start to tell the user (_voiceStop: the tick no longer runs).</param>
+        /// <returns>True when a waiting slot was taken out of the queue.</returns>
+        /// <exception cref="std::bad_alloc">If the read cannot be allocated.</exception>
+        bool _dropVoiceSlot(const std::wstring& sessionId, const std::wstring& slotId, bool endTicket);
+        /// <summary>
+        /// §21.65: a note whose slot LEFT the queue while it was transcribed (🗑 Delete, a ❌ reply, the /queue list's ✖, the PC's
+        /// Delete) got its outcome: its words — or its failure — are kept for ↩ Undo (until kQueueUndoWindowMs from now), never
+        /// queued by themselves, so an Undo puts back a prompt with words instead of a slot no transcript will ever fill. Then
+        /// _resolveVoiceSlotLate checks once more: an Undo may have put the slot back between this delivery's look and now.
+        /// </summary>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <param name="sessionId">Its session.</param>
+        /// <param name="ok">The transcription succeeded (`text` holds the words) or failed (`text` holds the reason).</param>
+        /// <param name="text">The words, or the failure's reason.</param>
+        /// <exception cref="std::bad_alloc">If the record cannot be allocated.</exception>
+        void _noteVoiceLate(const std::wstring& slotId, const std::wstring& sessionId, bool ok, const std::wstring& text);
+        /// <summary>
+        /// §21.65: settles a slot that is BACK in its queue (↩ Undo) while its note's outcome came when it was out of it
+        /// (_voiceLate): the words fill it (read like an edit of a waiting message: a command that would be refused gives the slot
+        /// up), a failure gives it up with the usual "could not transcribe" reply. Called after every Undo of a slot and after every
+        /// late outcome; whichever comes second does the work, and one taker only (the record is taken under `_mtx`). Nothing when
+        /// no outcome waits, or the slot is not back. Any thread, under no service lock.
+        /// </summary>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <exception cref="std::bad_alloc">If a read, a reply or a log line cannot be allocated.</exception>
+        void _resolveVoiceSlotLate(const std::wstring& slotId);
+        /// <summary>
+        /// §21.65, once per bot run at its first voice tick: a ticket that still shows "🎤 transcribing…" from a run before (its
+        /// record says so, QueueTicket::transcribing) stands for a note whose slot was lost with that run — slots are never saved and
+        /// the voice job lived in memory. Each one ends as Gone (deleted at the next render), the note's stale 👀 comes off, and the
+        /// usual "could not transcribe … send it again" reply goes under the note, while its thread is still a session's topic.
+        /// Tick thread.
+        /// </summary>
+        void _sweepLostVoiceTickets() noexcept;
+        /// <summary>
+        /// §21.65: the 🎤 echo under a voice note (the transcript, with "⚠️ not corrected: …" when the correction failed), posted
+        /// silently quoting the note, with its id recorded for the note (a ❌ or ➕ reply to the echo acts on the note's prompt).
+        /// The one echo of both deliveries (_voiceDeliver, _voiceDeliverSlot). Tick thread.
+        /// </summary>
+        /// <param name="threadId">The note's thread.</param>
+        /// <param name="noteMessageId">The note's message.</param>
+        /// <param name="r">The transcript.</param>
+        /// <exception cref="std::bad_alloc">If the text or the outbox item cannot be allocated.</exception>
+        void _postVoiceEcho(int64_t threadId, int64_t noteMessageId, const Voice::VoiceTranscript& r);
+        /// <summary>
+        /// §21.65: one done note that has a SLOT. A failure gives the slot up (its ticket deleted, the usual reply under the note); a
+        /// slot that left the queue while it was transcribed keeps the outcome for ↩ Undo (_noteVoiceLate) and is never queued again
+        /// by itself; otherwise the echo, then the transcript read by _handleTopicMessage with the slot's mark (kVoiceSlotMessageKey:
+        /// the readings decided at the note's arrival are skipped, a plain prompt FILLS the slot) — and a slot still waiting after that
+        /// reading (the words were a /btw, a command, a refused one) is given up. Tick thread.
+        /// </summary>
+        /// <param name="threadId">The note's thread.</param>
+        /// <param name="item">The done item.</param>
+        void _voiceDeliverSlot(int64_t threadId, VoiceLaneItem& item) noexcept;
+        /// <summary>
+        /// §21.65: may a note that arrives now get a slot — is a NOTE PROMPT (§21.59) open for this session in this thread? Read
+        /// without side effects (the prompt's own reading, _takeNoteText, claims it). Takes `_notesMtx` (a leaf).
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The thread the note came in.</param>
+        /// <returns>True when a note prompt waits there.</returns>
+        bool _noteWindowOpenIn(const std::wstring& sessionId, int64_t threadId) const;
+        /// <summary>
+        /// §21.65: may a note that arrives now get a slot — is a QUESTION CARD (§21.30) open for this session? Read without side
+        /// effects (the card's own reading, _takeQuestionText, takes a message). Takes `_mtx`.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <returns>True when the session has an open card.</returns>
+        bool _questionCardOpenFor(const std::wstring& sessionId) const;
 
         // ===== §21.32.4: the Telegram FILE LINKS (Messaging.Files.cpp) =====================================================
 

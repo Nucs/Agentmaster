@@ -15,18 +15,26 @@
 //   8. the /queue list and its buttons;
 //   9. the tickets' state-file round trip;
 //  10. the LEFT-OVER rule (D30's pass gone: the runner's mode, the full settle, no question pass) and MarkRemotePromptsLeftOver;
-//  11. the new prompt fields' round trip in sessions.json (omitted at their defaults).
+//  11. the new prompt fields' round trip in sessions.json (omitted at their defaults);
+//  12. MESSAGING.md §21.65, a voice note is a queued prompt from its arrival (the user's request of 2026-12-13): when a note gets a
+//      SLOT, the slot prompt and its fill, finding one, the ticket's "transcribing" line and its remembered ⚡ Steer, no Merge while
+//      a side has no words, the ticket record's flag — and the engine's guards: the scheduler holds on a slot, nothing behind it
+//      overtakes it, a slot is never saved, the pop and the templates skip it, the send seam refuses an empty text.
 // The service's half (the tickets' posts and edits, the taps, the delete check's Telegram call) needs Telegram: the live checks are
-// MESSAGING.md §21.57's "Check after the build".
+// MESSAGING.md §21.57's and §21.65's "Check after the build".
 
 #include "m5_tests.h"
 
+#include <atomic>
 #include <string>
 #include <vector>
 
 #include "../MessagingQueueTickets.h"
-#include "../Persistence.h" // ToJson(QueuedPrompt) / PromptFromJson: the new fields' round trip
+#include "../MessagingVoiceSlot.h" // §21.65: DecideVoiceSlot, MakeVoiceSlotPrompt, FillVoiceSlotPrompt, FindVoiceSlot, the texts
+#include "../Persistence.h" // ToJson(QueuedPrompt) / PromptFromJson: the new fields' round trip; §21.65: ToJson(SessionInfo), MakeTemplateFromQueue
 #include "../Scheduler.h" // DecideAdvance, NextPromptIsRemote, StateSettleRemainingMs, kAnswersQuestionOk
+#include "../SessionRegistry.h" // §21.65: SubmitPrompt refuses an empty text
+#include "../SessionSearchTools.h" // §21.65: DescribeQueueWait's words for a held voice note (the AI search's status tool)
 
 using namespace Agentmaster;
 using namespace Agentmaster::Msg;
@@ -511,5 +519,181 @@ void TestMessagingQueue()
         }
         damaged.Set(L"remoteThreadId", json::Value::MkNum(-5));
         CHECK(PromptFromJson(damaged).remoteThreadId == 0, "a negative thread reads as unknown");
+    }
+
+    // ---- 12. §21.65: a voice note is a queued prompt from its arrival ----
+    {
+        // When a note gets a slot: only a note sure to be read as a PROMPT, decided at its arrival, in the rules' order.
+        VoiceSlotFacts f;
+        CHECK(DecideVoiceSlot(f) == VoiceSlotVerdict::Slot && std::wstring{ VoiceSlotVerdictWords(VoiceSlotVerdict::Slot) }.empty(),
+              "slot: a live note for an open session's topic, no note prompt, no question card -> a slot now (no reason to log)");
+        VoiceSlotFacts g = f;
+        g.sessionNote = false;
+        g.liveAtArrival = false;
+        CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::NotASessionNote, "slot: a note that is not a session's (the Search topic's) comes first");
+        g = f;
+        g.liveAtArrival = false;
+        g.noteWindowOpen = true;
+        CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::Backlog, "slot: a note sent while Agentmaster was closed is asked about first (D2), never a slot");
+        g = f;
+        g.noteWindowOpen = true;
+        g.questionCardOpen = true;
+        CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::NoteWindowOpen, "slot: a note prompt waiting in the topic may take the note: no slot");
+        g = f;
+        g.questionCardOpen = true;
+        g.sessionLive = false;
+        CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::QuestionCardOpen, "slot: an open question card may take the note as its answer: no slot");
+        g = f;
+        g.sessionLive = false;
+        CHECK(DecideVoiceSlot(g) == VoiceSlotVerdict::SessionClosed, "slot: a closed session gets none (its transcript is answered as before)");
+        for (const auto v : { VoiceSlotVerdict::NotASessionNote, VoiceSlotVerdict::Backlog, VoiceSlotVerdict::NoteWindowOpen, VoiceSlotVerdict::QuestionCardOpen,
+                              VoiceSlotVerdict::SessionClosed })
+        {
+            CHECK(!std::wstring{ VoiceSlotVerdictWords(v) }.empty(), "slot: every refusal has its words for the log");
+        }
+
+        // The slot prompt: a remote prompt of the topic with no words yet.
+        QueuedPrompt slot = MakeVoiceSlotPrompt(L"slot-1", 777, 55);
+        CHECK(slot.id == L"slot-1" && slot.text.empty() && slot.label == kTranscribingPromptLabel && slot.remoteTranscribing && slot.status == PromptStatus::Pending,
+              "slot prompt: an EMPTY text, the transcribing label, the flag, Pending");
+        CHECK(slot.remoteSource == L"telegram:777" && TopicMessageIdOf(slot) == 777 && slot.remoteThreadId == 55 && IsTopicPrompt(slot) && IsFreshRemotePrompt(slot),
+              "slot prompt: its source is the NOTE (the reactions, a reply, the delete check find it) and its thread is the topic");
+        CHECK(slot.origin == PromptOrigin::Autorun && slot.gate == PromptGate::OnTurnComplete && slot.guardPattern == kAnswersQuestionOk,
+              "slot prompt: what every topic message is (Autorun for the delivery evidence, the question guard's pass)");
+
+        // Finding a slot: only while it waits with no words.
+        std::vector<QueuedPrompt> queue{ QPrompt(L"before", L"typed", PromptStatus::Pending, 776), slot, QPrompt(L"after", L"typed later", PromptStatus::Pending, 778) };
+        CHECK(FindVoiceSlot(queue, L"slot-1") == 1, "find: the waiting slot's index");
+        CHECK(FindVoiceSlot(queue, L"before") == std::wstring::npos && FindVoiceSlot(queue, L"nope") == std::wstring::npos && FindVoiceSlot(queue, L"") == std::wstring::npos,
+              "find: a prompt with words, an unknown id and an empty id are no slot");
+        std::vector<QueuedPrompt> sentSlot{ slot };
+        sentSlot[0].status = PromptStatus::Sent;
+        CHECK(FindVoiceSlot(sentSlot, L"slot-1") == std::wstring::npos, "find: a slot that does not wait (a status no send may give it) is no slot");
+
+        // The fill: once, keeping everything but the words.
+        QueuedPrompt filled = slot;
+        filled.remoteQueuedBusyUnixMs = 123;
+        filled.remoteLeftOver = true;
+        CHECK(FillVoiceSlotPrompt(filled, L"run the build again\nand tell me what failed"), "fill: the transcript fills the slot");
+        CHECK(filled.text == L"run the build again\nand tell me what failed" && filled.label == TgFirstLine(filled.text, 56) && !filled.remoteTranscribing,
+              "fill: the words, a label from them, the flag cleared");
+        CHECK(filled.id == L"slot-1" && filled.remoteSource == L"telegram:777" && filled.remoteThreadId == 55 && filled.remoteQueuedBusyUnixMs == 123 && filled.remoteLeftOver,
+              "fill: its id, source, thread, the waited stamp and a left-over mark all stay");
+        CHECK(!FillVoiceSlotPrompt(filled, L"other words") && filled.text == L"run the build again\nand tell me what failed",
+              "fill: a second fill (an Undo's late words) never overwrites words");
+
+        // The ticket: "transcribing" first, the remembered steer on the line, no merge, posted with its keycap and Steer / Delete.
+        SessionInfo s = QSession(L"slots");
+        s.state = SessionState::Running;
+        s.queue = queue;
+        TicketWhyFacts tf = TicketWhyFactsFor(s, s.queue[1], 2, false);
+        CHECK(tf.transcribing && DecideTicketWhy(tf) == TicketWhy::Transcribing, "why: a slot says transcribing, before 'after 1' and the running turn");
+        tf.live = false;
+        tf.state = SessionState::NeedsApproval;
+        CHECK(DecideTicketWhy(tf) == TicketWhy::Transcribing, "why: ...and before the session's holds (it is the message's own state, over in seconds)");
+        CHECK(DecideTicketWhy(TicketWhyFactsFor(s, s.queue[2], 3, false)) == TicketWhy::After, "why: the message typed after it waits 'after' it");
+        CHECK(Has(TicketWhyWords(TicketWhy::Transcribing, {}), L"transcribing"), "why: the words say transcribing");
+        TicketViewFacts vf;
+        vf.phase = TicketPhase::Live;
+        vf.promptId = L"slot-1";
+        vf.position = 2;
+        vf.why = TicketWhy::Transcribing;
+        vf.canSteer = true;
+        vf.canMoveUp = true;
+        vf.canMerge = false; // the service never offers it with a slot on either side
+        const TicketView plainView = BuildTicketView(vf);
+        CHECK(Has(plainView.html, L"transcribing") && !Has(plainView.html, L"steers as soon as"), "ticket: transcribing, no steer mark before a tap");
+        CHECK(plainView.rows.size() == 2 && plainView.rows[0].size() == 2 && Has(plainView.rows[0][0].first, L"Steer") && Has(plainView.rows[0][1].first, L"Delete") &&
+                  plainView.rows[1].size() == 1 && Has(plainView.rows[1][0].first, L"Move Up"),
+              "ticket: the same buttons as a typed message's (Steer, Delete, Move Up) and no Merge");
+        vf.steerArmed = true;
+        const TicketView armedView = BuildTicketView(vf);
+        CHECK(Has(armedView.html, L"\x26A1 steers as soon as its words are in"), "ticket: a remembered steer is said on the line");
+        CHECK(TicketViewHash(armedView) != TicketViewHash(plainView), "ticket: the steer's mark changes the hash (the tap's edit goes out)");
+        vf.why = TicketWhy::After;
+        CHECK(!Has(BuildTicketView(vf).html, L"steers as soon as"), "ticket: the mark belongs to a transcribing ticket only");
+
+        // The ticket record's flag: written only when set, read back.
+        std::map<std::wstring, QueueTicket> tickets;
+        QueueTicket shown;
+        shown.promptId = L"slot-1";
+        shown.sessionId = L"slots";
+        shown.transcribing = true;
+        tickets[shown.promptId] = shown;
+        QueueTicket other;
+        other.promptId = L"typed";
+        other.sessionId = L"slots";
+        tickets[other.promptId] = other;
+        const json::Value savedTickets = QueueTicketsToJson(tickets);
+        size_t flags = 0;
+        for (const auto& rec : savedTickets.arr)
+        {
+            flags += rec.Find(L"transcribing") ? 1 : 0;
+        }
+        std::map<std::wstring, QueueTicket> reread;
+        QueueTicketsFromJson(savedTickets, reread);
+        CHECK(flags == 1 && reread[L"slot-1"].transcribing && !reread[L"typed"].transcribing, "record: the transcribing flag is saved only when set, and comes back");
+
+        // The scheduler: a slot at the front holds the queue (nothing behind it overtakes it); one further back does not.
+        SessionInfo sched = QSession(L"sched");
+        QueuedPrompt head = MakeVoiceSlotPrompt(L"head", 900, 1);
+        head.queuedAtUnixMs = 1000;
+        QueuedPrompt behind = QPrompt(L"behind", L"typed after the note", PromptStatus::Pending, 901);
+        behind.queuedAtUnixMs = 1000;
+        sched.queue = { head, behind };
+        const int64_t later = 1000 + kStateSettleMs + 1;
+        const AdvancePlan held = DecideAdvance(sched, later, 0, false);
+        CHECK(held.action == AdvanceAction::None && held.reason.rfind(L"voice note transcribing", 0) == 0 && held.retryAfterMs == 0,
+              "scheduler: a slot first holds the queue (no timer: its fill asks again)");
+        CHECK(Has(DescribeQueueWait(sched, later, 0, false), L"voice note"), "scheduler: the AI search's status says why in words");
+        sched.autorunner.mode = AutorunnerMode::Off;
+        CHECK(DecideAdvance(sched, later, 0, true).reason.rfind(L"voice note transcribing", 0) == 0,
+              "scheduler: Paused and Pause all pass a phone prompt (D30) and still meet the hold");
+        sched.autorunner.mode = AutorunnerMode::Full;
+        QueuedPrompt ahead = QPrompt(L"ahead", L"typed before the note", PromptStatus::Pending, 899);
+        ahead.queuedAtUnixMs = 1000;
+        sched.queue.insert(sched.queue.begin(), ahead);
+        const AdvancePlan first = DecideAdvance(sched, later, 0, false);
+        CHECK(first.action == AdvanceAction::Send && first.promptIndex == 0, "scheduler: a message AHEAD of the slot still goes (the queue keeps going)");
+        sched.queue.erase(sched.queue.begin());
+        CHECK(FillVoiceSlotPrompt(sched.queue[0], L"the words"), "scheduler: (the fill)");
+        const AdvancePlan go = DecideAdvance(sched, later, 0, false);
+        CHECK(go.action == AdvanceAction::Send && go.promptIndex == 0, "scheduler: once filled it is the next prompt sent, before the one typed after it");
+
+        // Never saved: the slot is left out of every save; once filled it is saved like any prompt.
+        SessionInfo saved = QSession(L"saved");
+        saved.queue = { QPrompt(L"a", L"typed", PromptStatus::Pending, 10), MakeVoiceSlotPrompt(L"b", 11, 1), QPrompt(L"c", L"typed later", PromptStatus::Pending, 12) };
+        const SessionInfo back = SessionFromJson(ToJson(saved));
+        CHECK(back.queue.size() == 2 && back.queue[0].id == L"a" && back.queue[1].id == L"c", "store: a slot is never written (a restart loses the note, never blocks the queue)");
+        CHECK(FillVoiceSlotPrompt(saved.queue[1], L"spoken words"), "store: (the fill)");
+        const SessionInfo backFilled = SessionFromJson(ToJson(saved));
+        CHECK(backFilled.queue.size() == 3 && backFilled.queue[1].id == L"b" && backFilled.queue[1].text == L"spoken words" && !backFilled.queue[1].remoteTranscribing,
+              "store: once filled it is saved in its place like any prompt");
+
+        // The PC's pop and the templates skip a slot (no words to edit or to keep).
+        std::vector<QueuedPrompt> popQueue{ QPrompt(L"older", L"typed", PromptStatus::Pending, 0), MakeVoiceSlotPrompt(L"newest", 20, 1) };
+        const auto popped = TakeLastPendingPrompt(popQueue);
+        CHECK(popped && popped->id == L"older" && popQueue.size() == 1 && popQueue[0].id == L"newest", "pop: the last prompt WITH words; the slot keeps its place");
+        std::vector<QueuedPrompt> onlySlot{ MakeVoiceSlotPrompt(L"only", 21, 1) };
+        CHECK(!TakeLastPendingPrompt(onlySlot) && onlySlot.size() == 1, "pop: a queue holding only a slot pops nothing");
+        const PlanTemplate tmpl = MakeTemplateFromQueue(L"t", { QPrompt(L"x", L"keep me", PromptStatus::Pending, 0), MakeVoiceSlotPrompt(L"y", 22, 1) });
+        CHECK(tmpl.prompts.size() == 1 && tmpl.prompts[0].text == L"keep me", "template: a slot is left out (it would apply as an empty prompt)");
+
+        // The one send seam refuses an empty text before the gate opens (the belt under every sender's own check).
+        SessionRegistry reg;
+        SessionInfo regSession = QSession(L"emptysend");
+        reg.Upsert(regSession);
+        std::atomic<int> injected{ 0 };
+        reg.SetInjector(L"emptysend", [&injected](const std::wstring&) { ++injected; });
+        CHECK(!reg.SubmitPrompt({ L"emptysend", L"slot", L"", false }) && injected.load() == 0 && !reg.DeliveryGateHeld(L"emptysend"),
+              "send seam: an empty text is refused, nothing is injected, the gate stays free");
+        CHECK(reg.SubmitPrompt({ L"emptysend", L"words", L"words", false }) && injected.load() == 1, "send seam: a prompt with words still goes");
+
+        // The texts.
+        CHECK(Has(VoiceNotTranscribedHtml(L"a <b> & c"), L"a &lt;b&gt; &amp; c") && Has(VoiceNotTranscribedHtml(kVoiceStoppedWhy), L"Send it again"),
+              "texts: the failure line escapes its reason and asks to send the note again");
+        CHECK(VoiceSendnowArmedHtml(false) != VoiceSendnowArmedHtml(true) && Has(VoiceSendnowArmedHtml(true), L"set"), "texts: /sendnow says a second time that it is set");
+        CHECK(Has(VoiceDeferredSteerHtml(L"A <menu> is open"), L"&lt;menu&gt;"), "texts: a deferred steer's notice escapes the toast it quotes");
+        CHECK(kVoiceHeardMark == L"\U0001F440", "texts: the note's mark while transcribed is the eyes");
     }
 }

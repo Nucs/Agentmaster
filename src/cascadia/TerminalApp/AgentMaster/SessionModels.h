@@ -586,7 +586,26 @@ namespace Agentmaster
         // re-home seams — never by a window close or an app quit (those come back with the window, Rule #16). PERSISTED (omitted
         // when false).
         bool remoteLeftOver{ false };
+        // Agentmaster (MESSAGING.md §21.65 — a voice note is a queued prompt from the moment it arrives, the user's request of
+        // 2026-12-13: "it should be treated as a prompt even before it was accepted … the same functionalities like the other
+        // ones"): this remote prompt is a VOICE NOTE whose words are still being transcribed. It holds the note's place in the
+        // queue (and its id, its ticket, its ⚡ Steer / 🗑 Delete / ⏫ Move Up) until the transcript FILLS it (text, label, this flag
+        // cleared) or the note is given up (a failed transcription, words read as something else, the bot stopped). While set:
+        //   * `text` is EMPTY and `label` is kTranscribingPromptLabel — there are no words to type, so an accidental send types
+        //     nothing (SessionRegistry::SubmitPrompt refuses an empty text, the senders skip it);
+        //   * the scheduler HOLDS on it when it is the first waiting prompt (DecideAdvance: nothing behind it overtakes it), and
+        //     every manual send (the PC's Send now, /sendnow, ⚡ Steer) refuses or defers it — never marks it Sent;
+        //   * it is NEVER WRITTEN TO DISK: ToJson(SessionInfo) leaves the whole prompt out, so a crash or a restart mid-transcription
+        //     loses the note as before §21.65 (the voice job lives in memory) instead of leaving a prompt that can never be filled.
+        // ⚠ TRANSIENT (not persisted, see above); ⚠ a new path that SENDS a queued prompt must skip a prompt with this flag, and a
+        // new path that COPIES prompts into another queue (a template, a fork) must leave it out.
+        bool remoteTranscribing{ false };
     };
+
+    // Agentmaster (MESSAGING.md §21.65): what every surface shows for a voice note whose words are still being transcribed (its
+    // QueuedPrompt::label; the PC's Prompt Queue row, the tab badge's next prompt, the Telegram card's "next:", the AI search's
+    // status). Its `text` stays empty: this label is never typed into a session.
+    inline constexpr std::wstring_view kTranscribingPromptLabel = L"\U0001F3A4 voice note (transcribing\x2026)";
 
     // Agentmaster (bounded queue history): the queue records EVERY message a session received
     // (PromptOrigin — Typed captures ride alongside Autorun prompts, by design), so on a long-lived
@@ -599,7 +618,8 @@ namespace Agentmaster
     // navigation, the "sent" summary, the echo window's recent tail — while bounding the record; the
     // trim may therefore leave the queue ABOVE the cap when the overflow is all pending work. PURE +
     // total; the registry calls it at each append seam and on Upsert (so an oversized queue persisted
-    // by an older build trims on load).
+    // by an older build trims on load). A voice note still being transcribed (QueuedPrompt::remoteTranscribing) is Pending and so
+    // never dropped either.
     inline constexpr size_t kMaxQueueHistoryEntries = 200;
 
     inline void TrimQueueHistory(std::vector<QueuedPrompt>& queue, size_t maxEntries = kMaxQueueHistoryEntries)
@@ -678,11 +698,16 @@ namespace Agentmaster
     // must survive (Rule #4) — so a racing scheduler advance that marks the row Sent between the
     // keystroke and this call simply leaves nothing to pop. PURE + total; the UI runs it inside ONE
     // registry Update so the find + capture + erase are atomic against that race.
+    // MESSAGING.md §21.65: a voice note still being transcribed (QueuedPrompt::remoteTranscribing) is SKIPPED — it has no words to
+    // edit, and popping it would take its place out of the queue, so the transcript that arrives later would find nothing to fill
+    // (the note would be lost without the user deleting it). The pop takes the last prompt that has words instead.
+    //   queue   — the session's queue (the caller's Update lambda, under the registry lock).
+    //   returns — the popped prompt, or nullopt when no waiting prompt with words is left.
     inline std::optional<QueuedPrompt> TakeLastPendingPrompt(std::vector<QueuedPrompt>& queue)
     {
         for (auto it = queue.rbegin(); it != queue.rend(); ++it)
         {
-            if (it->status == PromptStatus::Pending || it->status == PromptStatus::Held)
+            if ((it->status == PromptStatus::Pending || it->status == PromptStatus::Held) && !it->remoteTranscribing)
             {
                 std::optional<QueuedPrompt> taken{ std::move(*it) };
                 queue.erase(std::next(it).base()); // reverse_iterator -> the element it denotes

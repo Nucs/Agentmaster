@@ -6430,7 +6430,9 @@ namespace Agentmaster::Msg
                 {
                     if (pending == 0)
                     {
-                        next = TgFirstLine(q.text, 60);
+                        // MESSAGING.md §21.65: a voice note whose words are still being transcribed has an empty text — its label
+                        // ("🎤 voice note (transcribing…)") is what comes next.
+                        next = TgFirstLine(q.remoteTranscribing ? q.label : q.text, 60);
                     }
                     ++pending;
                 }

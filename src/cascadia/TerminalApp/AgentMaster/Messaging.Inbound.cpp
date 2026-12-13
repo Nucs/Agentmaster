@@ -1224,6 +1224,10 @@ namespace Agentmaster::Msg
         const std::wstring text = msg.StrAt(L"text");
         const int64_t msgId = msg.I64At(L"message_id", 0);
         const int64_t dateMs = msg.I64At(L"date", 0) * 1000;
+        // §21.65: a voice note's transcript whose note was queued as a prompt at its ARRIVAL (its slot, kVoiceSlotMessageKey). The
+        // readings that arrival decided are skipped below — no note prompt, no question card could take it then, and a voice note is
+        // no ❌ / ➕ gesture — and a plain prompt FILLS that slot. The readings its WORDS decide (/btw, a command) still apply.
+        const std::wstring voiceSlot = msg.StrAt(std::wstring{ kVoiceSlotMessageKey });
         // Any action in a topic marks the session READ on the PC (the Waiting -> Idle decay then works for a
         // session handled only from the phone).
         _registry->UpdateQuiet(sessionId, [](SessionInfo& s) { s.readUnixMs = WallMs(); });
@@ -1232,8 +1236,9 @@ namespace Agentmaster::Msg
         // §21.59: while a NOTE PROMPT waits for this session's text (✏️ / ➕ on the card's Note page), the next message here - or a
         // reply to the prompt - is the note (the user's pick "Reply or next message", 2026-11-18). Taken before everything else,
         // /btw's "btw …" included: the user asked to write and is writing. A /command, a ❌ / ➕ reply to another message (the
-        // queue's gesture) and a message a new thread held go their usual way (DecideNoteWindowMessage).
-        if (_takeNoteText(sessionId, msg, threadId, held))
+        // queue's gesture) and a message a new thread held go their usual way (DecideNoteWindowMessage). §21.65: a voice note with a
+        // slot was a prompt when it arrived (DecideVoiceSlot: no prompt waited then), so a prompt opened since never takes it.
+        if (voiceSlot.empty() && _takeNoteText(sessionId, msg, threadId, held))
         {
             return;
         }
@@ -1247,15 +1252,16 @@ namespace Agentmaster::Msg
         }
         // §21.57.7: a REPLY made of an X alone (❌ … x) removes the replied-to waiting message, a plus alone (➕ +) queues it again — taken
         // before a question card's text, so a lone ❌ is never read as a question's answer. A held message was written before its
-        // session existed: no gesture.
-        if (!held && _takeQueueReply(sessionId, msg, threadId))
+        // session existed: no gesture. §21.65: neither is a voice note with a slot (it is a prompt already, whatever it says).
+        if (!held && voiceSlot.empty() && _takeQueueReply(sessionId, msg, threadId))
         {
             return;
         }
         // §21.30: while the session's QUESTION CARD is open, a plain message is the card's — the answer or the note the user asked
         // to write (✍️ / 📝) or replied to the card with, else asked about (the answer, or the next prompt?). A /command stays a
-        // command; a message a new thread held was written before any question.
-        if (!held && _takeQuestionText(sessionId, msg, threadId))
+        // command; a message a new thread held was written before any question. §21.65: a voice note with a slot was sent before
+        // any open card (DecideVoiceSlot refused a slot while one was open), so it is the session's prompt, not a card's answer.
+        if (!held && voiceSlot.empty() && _takeQuestionText(sessionId, msg, threadId))
         {
             return;
         }
@@ -1312,7 +1318,8 @@ namespace Agentmaster::Msg
                    _buttons({ { { L"Queue", token }, { L"Drop", drop } } }), msgId);
             return;
         }
-        _queueRemotePrompt(sessionId, prompt, msgId, threadId, false);
+        // §21.65: a voice note's slot is FILLED with these words (its place, id and ticket stay); any other message is queued anew.
+        _queueRemotePrompt(sessionId, prompt, msgId, threadId, false, 0, nullptr, voiceSlot);
     }
 
     // The ttl helper (hours) — tokens live kTokenTtlMs by default; a backlog question a little longer.
@@ -1321,8 +1328,22 @@ namespace Agentmaster::Msg
         return static_cast<int64_t>(hours) * 3600 * 1000;
     }
 
-    bool MessagingService::_queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption, std::wstring* queuedId)
+    bool MessagingService::_queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption,
+                                              std::wstring* queuedId, const std::wstring& voiceSlotId)
     {
+        if (!voiceSlotId.empty())
+        {
+            // §21.65: the note holds its place since its arrival — its words FILL that prompt and nothing new is queued. A slot gone by
+            // now (the user removed it while the note was transcribed) is never queued again here: the voice lane keeps the words
+            // for ↩ Undo instead. Checked BEFORE the closed-session refusal: a slot queued while the session was open waits on in a
+            // session closed since (left over, §21.57.8), exactly as a typed message queued then does.
+            const bool filled = _fillVoiceSlot(sessionId, voiceSlotId, text, messageId, threadId);
+            if (filled && queuedId)
+            {
+                *queuedId = voiceSlotId;
+            }
+            return filled;
+        }
         const auto s = _registry->Get(sessionId);
         if (!s || !s->live)
         {
@@ -1415,6 +1436,130 @@ namespace Agentmaster::Msg
         if (_scheduler)
         {
             _scheduler->RequestAdvance(sessionId);
+        }
+        return true;
+    }
+
+    bool MessagingService::_fillVoiceSlot(const std::wstring& sessionId, const std::wstring& slotId, const std::wstring& text, int64_t messageId, int64_t threadId)
+    {
+        // §21.34, the funnel's own rule: a BARE /add-dir would open a path input at the PC that nobody here can fill — refused with
+        // its usage line, and the slot stays a slot (the voice lane gives it up: the words were not a prompt).
+        std::wstring addDirArgs;
+        const bool addDir = ParseAddDirCommandText(text, addDirArgs);
+        if (addDir && addDirArgs.empty())
+        {
+            _reply(threadId, AddDirUsageHtml(), false, json::Value{}, messageId);
+            LogNav(L"remote telegram refused /add-dir " + ShortId(sessionId) + L" -> usage (no path)");
+            return false;
+        }
+        if (addDir)
+        {
+            // §21.34: watched from now on, under the SLOT's id (the prompt that will be sent) — BEFORE its words are in the queue,
+            // since the runner may deliver it the moment they are (the watch reads the transcript from where it stands now).
+            try
+            {
+                _watchAddDir(sessionId, slotId, text, addDirArgs, messageId, threadId, 0);
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the command still goes (filled below); its dialog is then answered at the PC, as before §21.34.
+                LogSwallowedException(L"MessagingService::_fillVoiceSlot (_watchAddDir)");
+            }
+        }
+        bool filled = false;
+        bool live = false;
+        bool started = true;
+        bool external = false;
+        RemoteWait waits = RemoteWait::None;
+        std::vector<int64_t> messageIds; // the prompt's messages: the note's — or the re-post that stands for it in a newer topic (§21.57.8)
+        _registry->Update(sessionId, [&](SessionInfo& ss) {
+            const size_t at = FindVoiceSlot(ss.queue, slotId);
+            if (at == std::wstring::npos)
+            {
+                return; // removed while the note was transcribed (or filled already): nothing to fill
+            }
+            QueuedPrompt& q = ss.queue[at];
+            filled = FillVoiceSlotPrompt(q, text);
+            messageIds = PromptMessageIds(q);
+            if (filled && q.remoteQueuedBusyUnixMs == 0)
+            {
+                // §21.44: a slot that waits for a turn NOW — one typed at the PC, a delivery, or a message ahead of it while it was
+                // transcribed — sits above those posts in the topic, so its send gets the "sent from the queue" line too.
+                waits = RemotePromptWait(ss, at);
+                if (waits != RemoteWait::None)
+                {
+                    q.remoteQueuedBusyUnixMs = WallMs();
+                }
+            }
+            live = ss.live;
+            started = ss.started;
+            external = ss.external;
+        });
+        if (!filled)
+        {
+            return false;
+        }
+        {
+            std::lock_guard lk{ _mtx };
+            _reacted[slotId] = PromptStatus::Pending; // the reaction sync knows its ✍ from now on (it showed 👀 until now)
+            ++_ticketGen[slotId]; // its ticket says why it waits now, not "transcribing"
+            _stateDirty = true;
+            _tickRequested = true;
+        }
+        _tickCv.notify_all();
+        _noteReactedWhere(slotId, sessionId, messageIds); // §21.57.9 fix 1: its ✍ comes off if it leaves the queue by any way
+        for (const int64_t id : messageIds)
+        {
+            _react(id, L"\x270D"); // the user's pick: 👀 while transcribed, ✍ once the words are in and it waits
+        }
+        LogNav(L"remote telegram queue " + ShortId(sessionId) + L" chars=" + std::to_wstring(text.size()) + L" (a voice note's words, its place kept)");
+        _log(L"[msg] " + ShortId(sessionId) + L" queued from topic (message " + std::to_wstring(messageId) + L", " + std::to_wstring(text.size()) +
+             L" chars: a voice note's words fill prompt " + ShortId(slotId) + L", its place kept" +
+             (waits != RemoteWait::None ? std::wstring{ L"; waits: " } + RemoteWaitWords(waits) : std::wstring{}) + L")");
+        // A dormant tab (restored, revived, parked): started so the queue can deliver (§7.1). The slot's arrival tried already; a
+        // second start is harmless — the hosting window skips a tab whose connection is already connecting or connected
+        // (TerminalPage::_ActivateDormantSession), as for every queued message of a dormant tab.
+        if (live && !started && !external && _hooks.sessionAction)
+        {
+            try
+            {
+                _startDormantTab(sessionId, L"a voice note's words"); // FOLDER_GATE.md: never in a missing folder (the topic is told)
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the words wait in the queue; they go when the tab is entered or activated.
+                LogSwallowedException(L"MessagingService::_fillVoiceSlot (start)");
+            }
+        }
+        if (_scheduler)
+        {
+            _scheduler->RequestAdvance(sessionId);
+        }
+        // The user's ⚡ Steer, tapped while the words were being transcribed: it runs NOW, exactly as if tapped this moment (the
+        // user's "as soon as it finishes transcribing … it will immediately act as if I pressed steer"). Taken under the lock, so a
+        // second fill (an ↩ Undo's late words) can never run it twice.
+        VoiceSteer steer;
+        bool armed = false;
+        {
+            std::lock_guard lk{ _mtx };
+            if (const auto it = _voiceSteers.find(slotId); it != _voiceSteers.end())
+            {
+                steer = it->second;
+                _voiceSteers.erase(it);
+                armed = true;
+            }
+        }
+        if (armed)
+        {
+            bool sentNow = false;
+            const std::wstring toast = _steerQueuedPrompt(sessionId, slotId, steer.threadId > 0 ? steer.threadId : threadId, &sentNow);
+            _log(L"[msg] " + ShortId(sessionId) + L" the \x26A1 Steer tapped " + TgShortSpan(WallMs() - steer.armedMs) + L" before the words came in ran now (prompt " +
+                 ShortId(slotId) + L"): " + (sentNow ? std::wstring{ L"sent now" } : L"not sent at once: " + toast));
+            if (!sentNow)
+            {
+                // The tap's toast is long gone: the topic says what the steer met (a menu, a starting tab, a busy box, a closed session).
+                _reply(threadId, VoiceDeferredSteerHtml(toast), false, json::Value{}, messageId);
+            }
         }
         return true;
     }
@@ -1734,7 +1879,9 @@ namespace Agentmaster::Msg
                 {
                     if (it->status == PromptStatus::Pending && ++k == n)
                     {
-                        removedText = TgFirstLine(it->text, 80);
+                        // §21.65: a voice note still being transcribed has no words: its label names it. Its transcription runs on, and
+                        // its words are then kept only for an ↩ Undo (its ticket offers one, from the copy the tick saw), never queued.
+                        removedText = TgFirstLine(it->remoteTranscribing ? it->label : it->text, 80);
                         ss.queue.erase(it);
                         removed = true;
                         break;
@@ -3662,6 +3809,21 @@ namespace Agentmaster::Msg
         if (const auto before = _registry->Get(sessionId))
         {
             const auto next = std::find_if(before->queue.begin(), before->queue.end(), [](const QueuedPrompt& q) { return q.status == PromptStatus::Pending; });
+            if (next != before->queue.end() && next->remoteTranscribing)
+            {
+                // §21.65: the next prompt is a voice note whose words are still being transcribed — nothing can be typed yet, and it
+                // must never be marked Sent with no words. "Send it now" then means what ⚡ Steer on its ticket means: it goes the
+                // moment its words are in (the steer is remembered; a second /sendnow says it is set already).
+                bool already = false;
+                {
+                    std::lock_guard lk{ _mtx };
+                    already = _voiceSteers.count(next->id) > 0;
+                }
+                _steerQueuedPrompt(sessionId, next->id, threadId);
+                _reply(threadId, VoiceSendnowArmedHtml(already), false);
+                LogNav(L"remote telegram send-now " + ShortId(sessionId) + L" -> armed:voice-note");
+                return;
+            }
             if (next != before->queue.end() && IsTopicPrompt(*next) && !_remotePreSendCheck(sessionId, *next))
             {
                 _reply(threadId, L"The next queued message was deleted in Telegram: it is left out. /sendnow again sends the one after it.", false);
@@ -3672,11 +3834,17 @@ namespace Agentmaster::Msg
         // The Manager's Send-now recipe: mark the first Pending prompt Sent, then the ONE send seam.
         std::wstring text;
         std::wstring promptId;
+        std::wstring voiceNoteFirst; // §21.65: a voice note's slot that took the first place between the look above and this update
         _registry->Update(sessionId, [&](SessionInfo& s) {
             for (auto& p : s.queue)
             {
                 if (p.status == PromptStatus::Pending)
                 {
+                    if (p.remoteTranscribing)
+                    {
+                        voiceNoteFirst = p.id; // never marked Sent: it has no words yet (and nothing behind it goes before it)
+                        break;
+                    }
                     text = p.text;
                     promptId = p.id;
                     p.status = PromptStatus::Sent;
@@ -3689,6 +3857,14 @@ namespace Agentmaster::Msg
                 }
             }
         });
+        if (!voiceNoteFirst.empty())
+        {
+            // The same answer as the look above gives: its steer is remembered, so it goes the moment its words are in.
+            _steerQueuedPrompt(sessionId, voiceNoteFirst, threadId);
+            _reply(threadId, VoiceSendnowArmedHtml(false), false);
+            LogNav(L"remote telegram send-now " + ShortId(sessionId) + L" -> armed:voice-note");
+            return;
+        }
         if (text.empty())
         {
             _reply(threadId, L"Nothing queued.", false);
