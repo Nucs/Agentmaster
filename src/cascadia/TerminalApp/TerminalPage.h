@@ -3889,6 +3889,9 @@ namespace winrt::TerminalApp::implementation
             std::wstring promptText; // resendsPrompt: the prompt's first line
             ::Agentmaster::AutoContinueAtRestart autoContinue{ ::Agentmaster::AutoContinueAtRestart::On }; // how CLAUDE_CODE_RESUME_INTERRUPTED_TURN stands where the session runs
             std::wstring autoContinueSource; // where that value came from (the dialog names a settings file that turns it off)
+            // What the user ran after the interrupt (2026-12-15, ApiErrorRewind.h's THE ASIDES — 5e141ead's /login), as the dialog
+            // lists it (DescribeAsidesForQuestion; "" = nothing): "Restart uninterrupted" moves it onto the dead branch too.
+            std::wstring asides;
         };
         // Should a restart of `sessionId` ask? Only for a managed CLAUDE session whose active branch ends in a user interrupt
         // that Claude Code would continue after a rewind (PlanInterruptRewindForSession == Rewind). A non-trivial "no" is
@@ -3959,6 +3962,9 @@ namespace winrt::TerminalApp::implementation
             std::wstring errorKind; // B: its `error` field ("server_error", "overloaded", … — the log)
             ::Agentmaster::AutoContinueAtRestart autoContinue{ ::Agentmaster::AutoContinueAtRestart::On }; // B: the switch for the restarted claude
             std::wstring autoContinueSource; // B: where that value came from (the dialog names a settings file that turns it off)
+            // B: what the user ran after the error (2026-12-15, THE ASIDES — a /login after "Please run /login"), as the dialog
+            // lists it (DescribeAsidesForQuestion; "" = nothing): both answers take the error back, so both move it aside.
+            std::wstring asides;
         };
         // Should a restart of `sessionId` ask the third question? Only for a managed CLAUDE session whose restart would
         // continue a turn by itself (AssessRestartContinuation: CLAUDE_CODE_RESUME_INTERRUPTED_TURN on where it runs, and the
@@ -4031,6 +4037,9 @@ namespace winrt::TerminalApp::implementation
             bool userInterrupt{ false };
             bool duringToolUse{ false }; // C: the Esc came during a tool call
             std::wstring promptText; // C: the prompt sent again (resendsPrompt), its first line
+            // B / C: what the user ran after the source's stop (2026-12-15, THE ASIDES), as the dialog lists it
+            // (DescribeAsidesForQuestion; "" = nothing): the take-back leaves it out of the fork; the source keeps it.
+            std::wstring asides;
         };
         // Should a fork of `sourceId` ask? Only for a Claude source with a transcript when CLAUDE_CODE_RESUME_INTERRUPTED_TURN
         // is on where the fork would run (ResolveClaudeAutoContinue) AND the fork would continue a turn by itself — the source's

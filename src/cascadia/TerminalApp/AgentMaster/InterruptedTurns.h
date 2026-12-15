@@ -51,12 +51,19 @@
 //
 // Every value-initialized choice (0) is today's behavior: KeepInterrupted (no transcript edit, no question) and
 // Uninterrupted (no Esc). A caller that never heard of this feature therefore behaves exactly as before.
+//
+// THE ASIDES (2026-12-15, ApiErrorRewind.h): the take-backs now look through what the user ran beside the conversation
+// after the stop (a local slash command such as /login or /model, a `!` shell line) and move it onto the dead branch with
+// the stop, so the continued turn never sees it. The user's pick for `!` lines was "Drop it, named": every question that
+// takes something back NAMES what goes with it (DescribeAsidesForQuestion, the bodies' `asides` parameter).
 
 #pragma once
 
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility> // std::pair (DescribeAsidesForQuestion's distinct entries)
+#include <vector>
 
 namespace Agentmaster
 {
@@ -470,6 +477,67 @@ namespace Agentmaster
         return fromSettings ? AutoContinueAtRestart::OffInSettings : AutoContinueAtRestart::TurnedOnForThisRestart;
     }
 
+    // How many distinct asides a question lists before it says "and N more" — a long run of retried /login commands must not
+    // turn a dialog into a list.
+    inline constexpr size_t kAsidesListedInQuestion = 5;
+
+    // The questions' words for what the user ran after a stop (ApiErrorRewindPlan::asides / InterruptRewindPlan::asides —
+    // "/login", "!git status"): each distinct entry once, in the order first run, with "×N" when it was run N times, joined
+    // as English joins a list ("/login", "/login and /model", "/login, /model and !git status"); past
+    // kAsidesListedInQuestion distinct entries the rest are counted ("…, and 2 more"). The questions name them because a
+    // take-back moves them onto the dead branch with the stop — the continued turn does not see them (the user's pick of
+    // 2026-12-15 for `!` lines: "Drop it, named"). Pure.
+    //   asides — the labels, oldest first (empty = nothing was run after the stop).
+    // Returns the phrase; "" for no asides (the bodies then say nothing about them).
+    // Throws std::bad_alloc only.
+    inline std::wstring DescribeAsidesForQuestion(const std::vector<std::wstring>& asides)
+    {
+        // Distinct entries in first-run order with their counts (a handful at most: a linear scan beats a map here).
+        std::vector<std::pair<std::wstring, size_t>> distinct;
+        for (const auto& a : asides)
+        {
+            bool found = false;
+            for (auto& d : distinct)
+            {
+                if (d.first == a)
+                {
+                    ++d.second;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                distinct.emplace_back(a, size_t{ 1 }); // a size_t, not an int: no signed-to-unsigned conversion inside the pair's constructor
+            }
+        }
+        if (distinct.empty())
+        {
+            return {};
+        }
+        const size_t listed = distinct.size() < kAsidesListedInQuestion ? distinct.size() : kAsidesListedInQuestion;
+        const size_t more = distinct.size() - listed;
+        std::wstring s;
+        for (size_t i = 0; i < listed; ++i)
+        {
+            if (i > 0)
+            {
+                // The last listed entry takes "and" — unless an "and N more" follows, which then carries it.
+                s += (i + 1 == listed && more == 0) ? L" and " : L", ";
+            }
+            s += distinct[i].first;
+            if (distinct[i].second > 1)
+            {
+                s += L" \x00D7" + std::to_wstring(distinct[i].second);
+            }
+        }
+        if (more > 0)
+        {
+            s += L", and " + std::to_wstring(more) + L" more";
+        }
+        return s;
+    }
+
     // The body of the RESTART question ("Restart a session you interrupted?" — the first question; its buttons are "Restart
     // interrupted" = KeepInterrupted and "Restart uninterrupted" = Uninterrupt, the words of every restart and fork question).
     // Pure.
@@ -481,9 +549,12 @@ namespace Agentmaster
     //   autoContinue  — how CLAUDE_CODE_RESUME_INTERRUPTED_TURN stands for the restarted claude (the text says what
     //                   that means when it is not simply on).
     //   offSource     — OffInSettings: the settings file that turns it off ("" = not named).
+    //   asides        — what the user ran after the interrupt (DescribeAsidesForQuestion; "" = nothing): the uninterrupted
+    //                   answer moves it onto the dead branch too, and the text says so. Defaulted so a caller that never
+    //                   heard of the asides reads as before.
     // Returns the text (paragraphs separated by a blank line).
     // Throws std::bad_alloc only.
-    inline std::wstring UninterruptQuestionBody(std::wstring_view title, bool duringToolUse, bool resendsPrompt, std::wstring_view promptText, AutoContinueAtRestart autoContinue, std::wstring_view offSource)
+    inline std::wstring UninterruptQuestionBody(std::wstring_view title, bool duringToolUse, bool resendsPrompt, std::wstring_view promptText, AutoContinueAtRestart autoContinue, std::wstring_view offSource, std::wstring_view asides = {})
     {
         std::wstring s = L"You interrupted ";
         s += title.empty() ? std::wstring{ L"this session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
@@ -515,6 +586,12 @@ namespace Agentmaster
             s += L"from the last step that finished.";
         }
         s += L" Nothing is deleted: the interrupted reply stays in the file, on a branch the conversation no longer follows.";
+        if (!asides.empty())
+        {
+            // The user's pick of 2026-12-15 ("Drop it, named"): say what the take-back moves aside besides the reply, because
+            // the continued turn will not see it (a /login is harmless; a `!` line's output may have been meant for Claude).
+            s += L" What you ran after the interrupt (" + std::wstring{ asides } + L") goes onto that branch too, so the continued turn does not see it.";
+        }
         if (autoContinue == AutoContinueAtRestart::TurnedOnForThisRestart)
         {
             s += L" (Claude Code's CLAUDE_CODE_RESUME_INTERRUPTED_TURN is not set here; this one restart sets it.)";
@@ -595,9 +672,12 @@ namespace Agentmaster
     //                   (TurnedOnForThisRestart), or off in a settings file (OffInSettings: the take-back still happens, and
     //                   the user's next message continues the turn — the text says so instead of promising it).
     //   offSource     — OffInSettings: the settings file that turns it off ("" = not named).
+    //   asides        — what the user ran after the error (DescribeAsidesForQuestion; "" = nothing — say a /login after
+    //                   "Please run /login"): BOTH answers take the error back, so both move it onto the dead branch, and the
+    //                   first paragraph says so (a fork's source keeps it). Defaulted so an older caller reads as before.
     // Returns the text (paragraphs separated by a blank line); the answers are named as the dialogs' buttons are.
     // Throws std::bad_alloc only.
-    inline std::wstring ApiErrorTurnQuestionBody(bool fork, std::wstring_view title, std::wstring_view errorText, bool resendsPrompt, AutoContinueAtRestart autoContinue, std::wstring_view offSource)
+    inline std::wstring ApiErrorTurnQuestionBody(bool fork, std::wstring_view title, std::wstring_view errorText, bool resendsPrompt, AutoContinueAtRestart autoContinue, std::wstring_view offSource, std::wstring_view asides = {})
     {
         std::wstring s = L"The last turn of ";
         s += title.empty() ? std::wstring{ L"this session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
@@ -607,6 +687,13 @@ namespace Agentmaster
             s += L": \x201C" + std::wstring{ errorText } + L"\x201D";
         }
         s += fork ? L". A fork starts from the same conversation, so it would wait at that error too." : L". A restarted Claude would wait at that error.";
+        if (!asides.empty())
+        {
+            // Both answers below take the error back (the user's rule of 2026-11-06), so both move what was run after it off
+            // the branch — said once, here, instead of in each answer (the pick of 2026-12-15: "Drop it, named").
+            s += fork ? (L" What you ran after the error (" + std::wstring{ asides } + L") stays out of the fork either way; the source keeps it.") :
+                        (L" What you ran after the error (" + std::wstring{ asides } + L") goes with it either way, so the restarted Claude does not see it.");
+        }
         s += fork ? L"\n\nFork uninterrupted: Agentmaster takes the error back for the fork (one line added to the end of the source's transcript; nothing is deleted, and the source stays where it is), " :
                     L"\n\nRestart uninterrupted: Agentmaster takes the error back (one line added to the end of the transcript; nothing is deleted), ";
         if (autoContinue == AutoContinueAtRestart::OffInSettings)
@@ -657,9 +744,12 @@ namespace Agentmaster
     //   autoContinue  — how CLAUDE_CODE_RESUME_INTERRUPTED_TURN stands for the fork (OffInSettings: the take-back happens,
     //                   and the user's next message in the fork continues the turn — said instead of promised).
     //   offSource     — OffInSettings: the settings file that turns it off ("" = not named).
+    //   asides        — what the user ran after the interrupt (DescribeAsidesForQuestion; "" = nothing): "Fork uninterrupted"
+    //                   leaves it out of the fork (the take-back moves it onto the dead branch of the fork's reading; the source
+    //                   keeps it), and that answer says so. Defaulted so an older caller reads as before.
     // Returns the text (paragraphs separated by a blank line); the answers are named as the dialog's buttons are.
     // Throws std::bad_alloc only.
-    inline std::wstring ForkInterruptQuestionBody(std::wstring_view title, bool duringToolUse, bool resendsPrompt, std::wstring_view promptText, AutoContinueAtRestart autoContinue, std::wstring_view offSource)
+    inline std::wstring ForkInterruptQuestionBody(std::wstring_view title, bool duringToolUse, bool resendsPrompt, std::wstring_view promptText, AutoContinueAtRestart autoContinue, std::wstring_view offSource, std::wstring_view asides = {})
     {
         std::wstring s = L"You interrupted ";
         s += title.empty() ? std::wstring{ L"this session" } : (L"\x201C" + std::wstring{ title } + L"\x201D");
@@ -690,6 +780,12 @@ namespace Agentmaster
             {
                 s += L" (Claude Code's CLAUDE_CODE_RESUME_INTERRUPTED_TURN is not set here; this one fork sets it.)";
             }
+        }
+        if (!asides.empty())
+        {
+            // Only this answer takes the interrupt back ("Fork interrupted" is a plain fork that keeps everything), so only it
+            // names what stays out (the pick of 2026-12-15: "Drop it, named").
+            s += L" What you ran after the interrupt (" + std::wstring{ asides } + L") stays out of the fork; the source keeps it.";
         }
         s += L"\n\nFork interrupted: the fork waits for you, interrupted like its source.";
         return s;

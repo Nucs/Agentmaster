@@ -199,6 +199,9 @@ namespace winrt::TerminalApp::implementation
             question.promptText = plan.targetText;
             question.autoContinue = ::Agentmaster::ClassifyAutoContinueAtRestart(setting.on, setting.fromSettingsFile);
             question.autoContinueSource = setting.source;
+            // What the user ran after the Esc (THE ASIDES, 5e141ead's /login): the dialog names it, because "Restart
+            // uninterrupted" moves it onto the dead branch with the interrupt.
+            question.asides = ::Agentmaster::DescribeAsidesForQuestion(plan.asides);
             return question;
         }
         catch (...)
@@ -293,7 +296,7 @@ namespace winrt::TerminalApp::implementation
         ContentDialog dialog;
         dialog.Tag(winrt::box_value(L"agentmaster-dark")); // Agentmaster: force dark (Agent Manager UI) — see TerminalWindow::ShowDialog
         dialog.Title(winrt::box_value(L"Restart a session you interrupted?"));
-        dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::UninterruptQuestionBody(question.title, question.duringToolUse, question.resendsPrompt, question.promptText, question.autoContinue, question.autoContinueSource) }));
+        dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::UninterruptQuestionBody(question.title, question.duringToolUse, question.resendsPrompt, question.promptText, question.autoContinue, question.autoContinueSource, question.asides) }));
         dialog.PrimaryButtonText(L"Restart interrupted");
         dialog.SecondaryButtonText(L"Restart uninterrupted");
         dialog.CloseButtonText(L"Cancel");
@@ -334,7 +337,10 @@ namespace winrt::TerminalApp::implementation
                 co_return;
             }
             auto dialog = _BuildUninterruptDialog(question);
-            ::Agentmaster::LogNav(L"restart-question " + ::Agentmaster::ShortId(question.sessionId) + L" (the turn the user interrupted" + (question.resendsPrompt ? L", resends the prompt)" : L", continues from a tool result)"));
+            // The trail names what the user ran after the Esc when there was any (THE ASIDES), so a "why did my /login vanish"
+            // reads off hooks.log next to the answer.
+            ::Agentmaster::LogNav(L"restart-question " + ::Agentmaster::ShortId(question.sessionId) + L" (the turn the user interrupted" + (question.resendsPrompt ? L", resends the prompt" : L", continues from a tool result") +
+                                  (question.asides.empty() ? std::wstring{} : (L"; after it: " + question.asides)) + L")");
             const auto weak = get_weak();
             const auto result = co_await presenter.ShowDialog(dialog);
             const auto strong = weak.get(); // ShowDialog awaits; re-acquire before touching state
@@ -543,6 +549,9 @@ namespace winrt::TerminalApp::implementation
                 question.errorKind = outlook.apiErrorPlan.errorKind;
                 question.autoContinue = ::Agentmaster::ClassifyAutoContinueAtRestart(outlook.autoContinue.on, outlook.autoContinue.fromSettingsFile);
                 question.autoContinueSource = outlook.autoContinue.source;
+                // What the user ran after the error (THE ASIDES — a /login after "Please run /login"): both answers take the error
+                // back, so the dialog names what goes with it.
+                question.asides = ::Agentmaster::DescribeAsidesForQuestion(outlook.apiErrorPlan.asides);
             }
             else
             {
@@ -567,7 +576,7 @@ namespace winrt::TerminalApp::implementation
         // Situation B quotes the API error and says what the take-back does; the buttons and their meaning for the user stay
         // the same (interrupted = the restarted Claude waits; uninterrupted = it carries on with the turn).
         dialog.Title(winrt::box_value(question.apiError ? L"Restart a session whose turn stopped on an API error?" : L"Restart a session in the middle of a turn?"));
-        dialog.Content(winrt::box_value(winrt::hstring{ question.apiError ? ::Agentmaster::ApiErrorTurnQuestionBody(false, question.title, question.errorText, question.resendsPrompt, question.autoContinue, question.autoContinueSource) :
+        dialog.Content(winrt::box_value(winrt::hstring{ question.apiError ? ::Agentmaster::ApiErrorTurnQuestionBody(false, question.title, question.errorText, question.resendsPrompt, question.autoContinue, question.autoContinueSource, question.asides) :
                                                                             ::Agentmaster::RestartTurnQuestionBody(question.title, question.resendsPrompt, question.rerunTool, question.turnRunning) }));
         dialog.PrimaryButtonText(L"Restart interrupted");
         dialog.SecondaryButtonText(L"Restart uninterrupted");
@@ -738,6 +747,8 @@ namespace winrt::TerminalApp::implementation
                 question.resendsPrompt = outlook.apiErrorPlan.targetKind == L"prompt";
                 question.errorText = outlook.apiErrorPlan.errorText;
                 question.errorKind = outlook.apiErrorPlan.errorKind;
+                // B: what the user ran after the source's error (THE ASIDES) stays out of the fork either way; the dialog says so.
+                question.asides = ::Agentmaster::DescribeAsidesForQuestion(outlook.apiErrorPlan.asides);
             }
             else if (outlook.userInterrupt)
             {
@@ -745,6 +756,8 @@ namespace winrt::TerminalApp::implementation
                 question.resendsPrompt = outlook.interruptPlan.targetKind == L"prompt";
                 question.promptText = outlook.interruptPlan.targetText;
                 question.duringToolUse = outlook.interruptPlan.duringToolUse;
+                // C: what the user ran after the source's Esc (THE ASIDES) stays out of an uninterrupted fork; the dialog says so.
+                question.asides = ::Agentmaster::DescribeAsidesForQuestion(outlook.interruptPlan.asides);
             }
             else
             {
@@ -799,12 +812,12 @@ namespace winrt::TerminalApp::implementation
             if (question.apiError)
             {
                 dialog.Title(winrt::box_value(L"Fork a session whose turn stopped on an API error?"));
-                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ApiErrorTurnQuestionBody(true, question.title, question.errorText, question.resendsPrompt, question.autoContinue, question.autoContinueSource) }));
+                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ApiErrorTurnQuestionBody(true, question.title, question.errorText, question.resendsPrompt, question.autoContinue, question.autoContinueSource, question.asides) }));
             }
             else if (question.userInterrupt)
             {
                 dialog.Title(winrt::box_value(L"Fork a session you interrupted?"));
-                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ForkInterruptQuestionBody(question.title, question.duringToolUse, question.resendsPrompt, question.promptText, question.autoContinue, question.autoContinueSource) }));
+                dialog.Content(winrt::box_value(winrt::hstring{ ::Agentmaster::ForkInterruptQuestionBody(question.title, question.duringToolUse, question.resendsPrompt, question.promptText, question.autoContinue, question.autoContinueSource, question.asides) }));
             }
             else
             {

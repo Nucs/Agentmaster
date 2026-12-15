@@ -5654,7 +5654,7 @@ last ~5 minutes is refreshed about every 2 s; the turn's final message removes t
 If the line must sit ABOVE the card, it can only be an edited message: one topic at a time (the one the user last acted in),
 every 5–10 s.
 
-### 21.37 The interrupted-turn questions, asked in the topic (2026-10-22; in dev since 0.0.1.35, in production since 0.8.0.1; the third question and the assistant's fork, 2026-11-06, NOT BUILT)
+### 21.37 The interrupted-turn questions, asked in the topic (2026-10-22; in dev since 0.0.1.35, in production since 0.8.0.1; the third question and the assistant's fork, 2026-11-06, NOT BUILT; what you ran after the stop, 2026-12-15, NOT BUILT)
 
 The PC asks two questions since 2026-10-22 (HOOKS.md "Interrupted turns"): a restart of a turn the user interrupted asks
 whether to continue it (one rewind line in the transcript before the new claude starts), and a fork of a session in the
@@ -5708,6 +5708,14 @@ the PC, so the bot asks in the topic and passes the answer on:
   window takes the interrupt back in the source's file, launches with the switch and starts the fork) · ⏸ Fork interrupted
   (`fork-keep-interrupt` → a plain fork that waits at the interrupt) · Cancel. Logs: `remote telegram fork <sid8> -> asked
   (the user's interrupt, prompt | tool result)`, `… -> fork interrupted (the fork waits at the user's interrupt)`.
+- **What you ran after the stop** (2026-12-15, NOT BUILT; HOOKS.md "Interrupted turns" → *The asides* — the user's report
+  on `5e141ead`, an Esc followed by `/login`, whose restarts asked nothing). The planners behind every question above now
+  step over what the user ran beside the conversation after the stop — a local command (`/login`, `/model`, …), a `!` line,
+  a resume's transcript-only notice — so such a session is asked about at all; and since the take-back moves those rows
+  onto the dead branch, each question that takes a stop back names them (the user's pick: "Drop it, named"), with the PC
+  dialog's sentence shortened: "What you ran after it (/login) goes too: the continued turn won't see it." (the restart
+  question), "… goes with it either way." (situation B's restart), "… stays out of the fork either way." (situation B's
+  fork), "… stays out of the fork." (situation C).
 - **Fork** — `/forksession`, the card's ⑂ Fork (which runs `/forksession`) and the Search topic's ⑂ pick build their
   `RemoteLaunchRequest` with `forkTurn = Ask`; `_requestLaunch` resolves it before the request leaves the bot:
   `_askForkTurnBeforeLaunch` posts "⑂ <title> is in the middle of a turn …" (naming a tool call the fork would run

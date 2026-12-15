@@ -522,6 +522,81 @@ namespace
         return "{\"type\":\"file-history-snapshot\",\"messageId\":\"m\",\"snapshot\":{},\"isSnapshotUpdate\":false}";
     }
 
+    // ---- THE ASIDES' rows (ApiErrorRewind.h, 2026-12-15): Claude Code 2.1.322's shapes from session 5e141ead and the corpus
+    // census, dummy text. A string content is written as Claude Code writes these rows (no block array). ----
+
+    // A plain user row with a string content and optional extra top-level members (`extra` starts with a comma).
+    std::string UserString(const std::string& uuid, const std::string& parent, const std::string& text, const std::string& extra = "")
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":" + Q(text) + "}" + extra + Common(uuid, "2026-12-15T04:42:56.122Z") + "}";
+    }
+
+    // The caveat Claude Code writes (meta) right before a local command's echo.
+    std::string Caveat(const std::string& uuid, const std::string& parent)
+    {
+        return UserString(uuid, parent, "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>", ",\"isMeta\":true");
+    }
+
+    // A slash command's echo, in 2.1.322's tag order (<command-name> first, each tag on a line of its own).
+    std::string CommandEcho(const std::string& uuid, const std::string& parent, const std::string& name, const std::string& args = "")
+    {
+        return UserString(uuid, parent, "<command-name>/" + name + "</command-name>\\n            <command-message>" + name + "</command-message>\\n            <command-args>" + args + "</command-args>");
+    }
+
+    // A local command's output row (stdout, or stderr for a failed command).
+    std::string CommandOut(const std::string& uuid, const std::string& parent, const std::string& text, bool isStderr = false)
+    {
+        const std::string tag = isStderr ? "local-command-stderr" : "local-command-stdout";
+        return UserString(uuid, parent, "<" + tag + ">" + text + "</" + tag + ">");
+    }
+
+    // The 2.1.322 output form of /reload-plugins and the older strata's echo form: a system/local_command row.
+    std::string SystemLocalCommand(const std::string& uuid, const std::string& parent, const std::string& content)
+    {
+        return "{\"parentUuid\":" + Parent(parent) + ",\"isSidechain\":false,\"type\":\"system\",\"subtype\":\"local_command\",\"content\":" + Q(content) + ",\"level\":\"info\",\"isMeta\":false" + Common(uuid, "2026-12-15T04:42:57.000Z") + "}";
+    }
+
+    // A `!` shell line and its output.
+    std::string BashIn(const std::string& uuid, const std::string& parent, const std::string& command)
+    {
+        return UserString(uuid, parent, "<bash-input>" + command + "</bash-input>");
+    }
+
+    std::string BashOut(const std::string& uuid, const std::string& parent, const std::string& output)
+    {
+        return UserString(uuid, parent, "<bash-stdout>" + output + "</bash-stdout><bash-stderr></bash-stderr>");
+    }
+
+    // A task notification: transcript-only (a resume's "Background shell command didn't finish …", queueTranscriptOnly) or a
+    // real wake that starts a turn.
+    std::string TaskNotice(const std::string& uuid, const std::string& parent, bool transcriptOnly)
+    {
+        return UserString(uuid, parent, "<task-notification>\\n<task-id>b5cvaclz2</task-id>\\n<status>stopped</status>\\n<summary>Background shell command didn't finish before the previous session ended</summary>\\n</task-notification>",
+                          std::string{ ",\"origin\":{\"kind\":\"task-notification\"}" } + (transcriptOnly ? ",\"queueTranscriptOnly\":true" : ""));
+    }
+
+    // 5e141ead (2026-12-15, 2.1.322): a request that never answered, the user's Esc right under the last tool result (no reply
+    // rows), "/login" -> "Login interrupted" (caveat, echo, stdout), the old claude's exit re-stamp naming the caveat, and the
+    // first restart's "Background shell command didn't finish …" notice under the stdout.
+    std::string EscThenLogin()
+    {
+        return Join({
+            UserPrompt("u0000001", "", "make the exits kinds"),
+            ToolCall("a0000001", "u0000001", "msg_1", "toolu_1", "Edit"),
+            ToolResult("r0000001", "a0000001", "toolu_1", "updated"),
+            LastPrompt("r0000001", "make the exits kinds"),
+            InterruptRow("i0000001", "r0000001", false),
+            Caveat("c0000001", "i0000001"),
+            CommandEcho("k0000001", "c0000001", "login"),
+            CommandOut("o0000001", "k0000001", "Login interrupted"),
+            FileHistorySnapshot(),
+            LastPrompt("c0000001", "make the exits kinds"),
+            CostState(),
+            TaskNotice("n0000001", "o0000001", true),
+            LastPrompt("n0000001", "make the exits kinds"),
+        });
+    }
+
     // e1: an Esc in the middle of a reply (streamed text, then the interrupt row), then claude's exit bookkeeping.
     std::string EscDuringReply()
     {
@@ -700,6 +775,194 @@ namespace
             });
             CHECK(PlanInterruptRewind(denialEnds, true, sid).verdict == InterruptRewindVerdict::WouldNotContinue, "interrupt: a toolDenialEndsTurn result is not offered");
         }
+    }
+
+    // THE ASIDES (ApiErrorRewind.h, 2026-12-15): what the user ran beside the conversation after an Esc is stepped over, named,
+    // and taken back with the interrupt; what ends, moves or goes on with the conversation is not.
+    void TestInterruptAsides()
+    {
+        const std::wstring sid = L"5e551011-0000-4000-8000-000000000001";
+
+        // 5e141ead itself: the interrupt behind "/login" and the restart's notice is planned, onto the tool result
+        {
+            const auto p = PlanInterruptRewind(EscThenLogin(), true, sid);
+            CHECK(p.verdict == InterruptRewindVerdict::Rewind && p.targetUuid == L"r0000001" && p.targetKind == L"tool result",
+                  "asides 5e141ead: the Esc behind /login and the restart's notice is taken back onto the last tool result");
+            CHECK(p.interruptUuid == L"i0000001" && p.partialRows == 0 && p.rowsAfterInterrupt == 4, "asides 5e141ead: the interrupt right under the tool result, four rows after it");
+            CHECK(p.asideRows == 4 && p.asides == std::vector<std::wstring>{ L"/login" }, "asides 5e141ead: caveat + echo + output + notice stepped over; only /login is named (the notice is Claude Code's)");
+            const auto m = ParseMarker(p.markerLine);
+            CHECK(m && m->StrAt(L"leafUuid") == L"r0000001" && m->BoolAt(L"explicit") && m->Find(L"rewound") == nullptr, "asides 5e141ead: the marker moves the leaf above the interrupt (the /login rows go with it)");
+            // Before the line Claude Code waits (a local-command tail, the classifier's mirror); after it, the tool result continues
+            const auto before = ClassifyResumeContinuation(EscThenLogin(), true);
+            CHECK(before.verdict == ResumeContinuation::None && before.tailKind == L"local command", "asides 5e141ead: without the line the resume waits at the local command (what the four restarts met)");
+            const auto after = ClassifyResumeContinuation(EscThenLogin() + p.markerLine + "\n", true);
+            CHECK(after.verdict == ResumeContinuation::ContinuesTurn && after.tailKind == L"tool result", "asides 5e141ead: after the line the resume continues from the tool result");
+            CHECK(PlanInterruptRewind(EscThenLogin() + p.markerLine + "\n", true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides 5e141ead: a rewound file plans nothing (idempotent)");
+            // Its first restart's tail (before the notice existed) plans the same
+            const auto firstRestart = EscThenLogin().substr(0, EscThenLogin().find("{\"parentUuid\":\"o0000001\""));
+            const auto pf = PlanInterruptRewind(firstRestart, true, sid);
+            CHECK(pf.verdict == InterruptRewindVerdict::Rewind && pf.targetUuid == L"r0000001" && pf.asideRows == 3, "asides 5e141ead: the first restart's tail (no notice yet) was plannable too");
+        }
+
+        // a `!` line after an Esc during a reply: named with its command, dropped with the interrupt (the user's pick)
+        {
+            const auto bytes = EscDuringReply() + Join({ Caveat("c1", "i0000001"), BashIn("b1", "c1", "git status"), BashOut("b2", "b1", "clean"), LastPrompt("b2") });
+            const auto p = PlanInterruptRewind(bytes, true, sid);
+            CHECK(p.verdict == InterruptRewindVerdict::Rewind && p.targetUuid == L"u0000001" && p.targetKind == L"prompt" && p.asides == std::vector<std::wstring>{ L"!git status" },
+                  "asides: a ! line after the Esc is stepped over and named");
+        }
+
+        // 2.1.322's /reload-plugins: caveat + echo as user rows, its output as a system/local_command row (bookkeeping)
+        {
+            const auto bytes = EscDuringReply() + Join({ Caveat("c1", "i0000001"), CommandEcho("k1", "c1", "reload-plugins"), SystemLocalCommand("s1", "k1", "<local-command-stdout>Reloaded: 14 plugins</local-command-stdout>") });
+            const auto p = PlanInterruptRewind(bytes, true, sid);
+            CHECK(p.verdict == InterruptRewindVerdict::Rewind && p.asides == std::vector<std::wstring>{ L"/reload-plugins" } && p.asideRows == 2, "asides: a command whose output is a system row is stepped over too");
+        }
+
+        // several commands, in the order run; the question collapses the repeats
+        {
+            const auto bytes = EscDuringReply() + Join({
+                                                      Caveat("c1", "i0000001"),
+                                                      CommandEcho("k1", "c1", "login"),
+                                                      CommandOut("o1", "k1", "Login interrupted"),
+                                                      Caveat("c2", "o1"),
+                                                      CommandEcho("k2", "c2", "login"),
+                                                      CommandOut("o2", "k2", "Login successful"),
+                                                      Caveat("c3", "o2"),
+                                                      CommandEcho("k3", "c3", "model", "opus"),
+                                                      CommandOut("o3", "k3", "Set model to Opus"),
+                                                  });
+            const auto p = PlanInterruptRewind(bytes, true, sid);
+            CHECK(p.verdict == InterruptRewindVerdict::Rewind && p.asides == (std::vector<std::wstring>{ L"/login", L"/login", L"/model" }) && p.asideRows == 9, "asides: three commands in a row, oldest first");
+            CHECK(DescribeAsidesForQuestion(p.asides) == L"/login \x00D7" L"2 and /model", "asides: the question collapses a repeated command");
+        }
+
+        // a lone caveat (a command that wrote nothing after it) and a stderr output are asides too
+        {
+            const auto lone = EscDuringReply() + Join({ Caveat("c1", "i0000001") });
+            const auto pl = PlanInterruptRewind(lone, true, sid);
+            CHECK(pl.verdict == InterruptRewindVerdict::Rewind && pl.asides.empty() && pl.asideRows == 1, "asides: a lone caveat is stepped over (and names nothing)");
+            const auto failed = EscDuringReply() + Join({ Caveat("c1", "i0000001"), CommandEcho("k1", "c1", "mcp"), CommandOut("o1", "k1", "No MCP servers", true) });
+            CHECK(PlanInterruptRewind(failed, true, sid).verdict == InterruptRewindVerdict::Rewind, "asides: a command's stderr output is stepped over");
+        }
+
+        // a transcript-only notice alone after the Esc (aa493be7, 2026-11-18: a previous restart's notice) no longer hides it
+        {
+            const auto bytes = EscDuringReply() + Join({ TaskNotice("n1", "i0000001", true) });
+            const auto p = PlanInterruptRewind(bytes, true, sid);
+            CHECK(p.verdict == InterruptRewindVerdict::Rewind && p.asideRows == 1 && p.asides.empty(), "asides: a resume's transcript-only notice after the Esc is stepped over");
+        }
+
+        // never stepped over: what goes on with, ends or moves the conversation
+        {
+            const auto prompt = EscDuringReply() + Join({ Caveat("c1", "i0000001"), CommandEcho("k1", "c1", "login"), CommandOut("o1", "k1", "Login successful"), UserPrompt("u2", "o1", "go on") });
+            CHECK(PlanInterruptRewind(prompt, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: a prompt typed after the command went on with the conversation");
+            const auto skill = EscDuringReply() + Join({ CommandEcho("k1", "i0000001", "np-function"), MetaUser("m1", "k1", "Base directory for this skill: ...") });
+            CHECK(PlanInterruptRewind(skill, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: a prompt command (its meta expansion) is a request, never an aside");
+            const auto skillLeaf = EscDuringReply() + Join({ CommandEcho("k1", "i0000001", "np-function"), MetaUser("m1", "k1", "Base directory for this skill: ..."), LastPrompt("k1", "x", true) });
+            CHECK(PlanInterruptRewind(skillLeaf, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: a prompt command's echo is no aside even as the leaf (its expansion is its child)");
+            const auto compact = EscDuringReply() + Join({ Caveat("c1", "i0000001"), CommandEcho("k1", "c1", "compact"), CommandOut("o1", "k1", "Compacted") });
+            CHECK(PlanInterruptRewind(compact, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: /compact ends the walk (never reach across a compaction)");
+            const auto clear = EscDuringReply() + Join({ CommandEcho("k1", "i0000001", "clear"), CommandOut("o1", "k1", "") });
+            CHECK(PlanInterruptRewind(clear, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: /clear ends the walk");
+            const auto upper = EscDuringReply() + Join({ CommandEcho("k1", "i0000001", "Resume") });
+            CHECK(PlanInterruptRewind(upper, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: a boundary command matches without case");
+            const auto oldResume = EscDuringReply() + Join({ SystemLocalCommand("s1", "i0000001", "<command-name>/resume</command-name>\\n<command-message>resume</command-message>") });
+            CHECK(PlanInterruptRewind(oldResume, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: the older strata's system-row echo of /resume ends the walk too");
+            const auto oldStatus = EscDuringReply() + Join({ SystemLocalCommand("s1", "i0000001", "<command-name>/status</command-name>\\n<command-message>status</command-message>") });
+            CHECK(PlanInterruptRewind(oldStatus, true, sid).verdict == InterruptRewindVerdict::Rewind, "asides: the older strata's system-row echo of /status stays bookkeeping (as it always was)");
+            const auto wake = EscDuringReply() + Join({ TaskNotice("n1", "i0000001", false) });
+            CHECK(PlanInterruptRewind(wake, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: a task notification that starts a turn is no aside");
+            const auto bashWake = EscDuringReply() + Join({ UserString("w1", "i0000001", "<bash-notification><shell-id>s1</shell-id></bash-notification>") });
+            CHECK(PlanInterruptRewind(bashWake, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: a background shell's <bash-notification> wake is no `!` line");
+            // a command written after the Esc on ANOTHER branch is not the conversation going on; a prompt there is
+            const auto otherBranch = EscDuringReply() + Join({ UserPrompt("u9", "u0000001", "elsewhere"), LastPrompt("i0000001", "x", true) });
+            CHECK(PlanInterruptRewind(otherBranch, true, sid).verdict == InterruptRewindVerdict::NotApplicable, "asides: a real message written after the Esc still counts as going on (the belt)");
+        }
+
+        // asides typed INSIDE the interrupted turn: stepped over on the way up to the turn's own user row...
+        {
+            const auto bytes = Join({
+                UserPrompt("u1", "", "x"),
+                ToolUse("a1", "u1", "msg_1", "toolu_1"),
+                ToolResult("r1", "a1", "toolu_1"),
+                Caveat("c1", "r1"),
+                CommandEcho("k1", "c1", "model"),
+                CommandOut("o1", "k1", "Set model to Sonnet"),
+                Partial("p1", "o1", "msg_2", false),
+                InterruptRow("i1", "p1", false),
+            });
+            const auto p = PlanInterruptRewind(bytes, true, sid);
+            CHECK(p.verdict == InterruptRewindVerdict::Rewind && p.targetUuid == L"r1" && p.partialRows == 1 && p.asideRows == 3 && p.asides.empty(),
+                  "asides: a /model typed while the reply streamed is stepped over above the interrupt (counted, not named)");
+            // ...also when the command landed between two rows of ONE reply
+            const auto inside = Join({
+                UserPrompt("u1", "", "x"),
+                Partial("p1", "u1", "msg_1", true),
+                Caveat("c1", "p1"),
+                CommandEcho("k1", "c1", "model"),
+                CommandOut("o1", "k1", "Set model to Sonnet"),
+                Partial("p2", "o1", "msg_1", false),
+                InterruptRow("i1", "p2", false),
+            });
+            const auto pi = PlanInterruptRewind(inside, true, sid);
+            CHECK(pi.verdict == InterruptRewindVerdict::Rewind && pi.targetUuid == L"u1" && pi.partialRows == 2, "asides: a command between two rows of one reply is stepped over");
+        }
+
+        // ...but never past a reply ABOVE them: then the interrupted reply answered them (2.1.220 replied to a `!` line)
+        {
+            const auto bytes = Join({
+                UserPrompt("u1", "", "x"),
+                Reply("a1", "u1", "msg_A", "done"),
+                TurnDuration("t1", "a1"),
+                BashIn("b1", "t1", "npx wrangler login"),
+                BashOut("b2", "b1", "logged in"),
+                Partial("p1", "b2", "msg_B", false),
+                InterruptRow("i1", "p1", false),
+            });
+            const auto p = PlanInterruptRewind(bytes, true, sid);
+            CHECK(p.verdict == InterruptRewindVerdict::WouldNotContinue && p.targetUuid == L"b2" && p.targetKind == L"local command" && p.markerLine.empty(),
+                  "asides: a reply that answered a ! line is never stepped past into the finished turn above (not offered)");
+        }
+    }
+
+    // THE ASIDES for the API-error take-back: "Please run /login" -> /login is still the error the take-back is for, and the
+    // automatic restart's gate agrees.
+    void TestApiErrorAsides()
+    {
+        const std::wstring sid = L"5e551011-0000-4000-8000-000000000001";
+        const auto signIn = Join({
+            UserPrompt("u1", "", "Finish this"),
+            ToolUse("a1", "u1", "msg_1", "toolu_1"),
+            ToolResult("r1", "a1", "toolu_1"),
+            ApiError("e1", "r1", "Not logged in - Please run /login", false),
+            TurnDuration("t1", "e1"),
+            Caveat("c1", "t1"),
+            CommandEcho("k1", "c1", "login"),
+            CommandOut("o1", "k1", "Login successful"),
+            LastPrompt("c1"),
+        });
+        const auto p = PlanApiErrorRewind(signIn, true, sid);
+        CHECK(p.verdict == ApiErrorRewindVerdict::Rewind && p.targetUuid == L"r1" && p.targetKind == L"tool result" && p.asides == std::vector<std::wstring>{ L"/login" } && p.asideRows == 3,
+              "api-error asides: the error behind a /login is taken back onto the tool result, the /login named");
+        CHECK(DecideConnectionLostRestartFromPlan(p, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::Restart, "api-error asides: the automatic restart's transcript gate lets the sign-in heal through");
+        CHECK(PlanApiErrorRewind(signIn + p.markerLine + "\n", true, sid).verdict == ApiErrorRewindVerdict::NotApplicable, "api-error asides: idempotent");
+
+        const auto shell = Join({ UserPrompt("u1", "", "x"), ApiError("e1", "u1", "API Error: Overloaded", false), Caveat("c1", "e1"), BashIn("b1", "c1", "ls"), BashOut("b2", "b1", "a b") });
+        const auto ps = PlanApiErrorRewind(shell, true, sid);
+        CHECK(ps.verdict == ApiErrorRewindVerdict::Rewind && ps.targetUuid == L"u1" && ps.targetKind == L"prompt" && ps.asides == std::vector<std::wstring>{ L"!ls" }, "api-error asides: a ! line after the error is stepped over and named");
+
+        const auto wentOn = signIn + Join({ UserPrompt("u2", "o1", "continue") });
+        CHECK(PlanApiErrorRewind(wentOn, true, sid).verdict == ApiErrorRewindVerdict::NotApplicable, "api-error asides: a prompt after the /login went on with the conversation");
+        const auto compacted = Join({ UserPrompt("u1", "", "x"), ApiError("e1", "u1", "API Error: Overloaded", false), Caveat("c1", "e1"), CommandEcho("k1", "c1", "compact"), CommandOut("o1", "k1", "Compacted") });
+        CHECK(PlanApiErrorRewind(compacted, true, sid).verdict == ApiErrorRewindVerdict::NotApplicable, "api-error asides: /compact ends the walk");
+
+        // a response that answered a `!` line: its target is that line, which Claude Code never continues — no question, no restart
+        const auto answered = Join({ UserPrompt("u1", "", "x"), Reply("a1", "u1", "msg_A", "done"), BashIn("b1", "a1", "ls"), BashOut("b2", "b1", "a b"), Partial("p1", "b2", "msg_B", false), ApiError("e1", "p1", "API Error: Connection lost mid-response. The response above may be incomplete.", true) });
+        const auto pa = PlanApiErrorRewind(answered, true, sid);
+        CHECK(pa.verdict == ApiErrorRewindVerdict::Rewind && pa.targetUuid == L"b2" && pa.targetKind == L"local command" && !ApiErrorTakeBackContinues(pa),
+              "api-error asides: a response that answered a ! line lands on that line, which promises no continuation");
+        CHECK(DecideConnectionLostRestartFromPlan(pa, 0, AutoRestartHistory{}).verdict == ConnectionLostPlanVerdict::WouldNotContinue, "api-error asides: ...so the automatic restart does not restart it");
     }
 
     void TestResumeClassifier()
@@ -1179,12 +1442,37 @@ namespace
         const auto q = ForkInterruptQuestionBody(L"x", false, false, L"", AutoContinueAtRestart::OffInSettings, L"C:\\cfg\\settings.json");
         CHECK(q.find(L"is off (in C:\\cfg\\settings.json)") != std::wstring::npos && q.find(L"your next message there continues it") != std::wstring::npos && q.find(L"by itself") == std::wstring::npos,
               "texts: the user-interrupt fork question with the switch off in settings promises nothing automatic");
+
+        // THE ASIDES (2026-12-15): what the user ran after the stop, as the questions list it — and where each question says so.
+        CHECK(DescribeAsidesForQuestion({}).empty(), "asides texts: nothing run, nothing said");
+        CHECK(DescribeAsidesForQuestion({ L"/login" }) == L"/login", "asides texts: one command");
+        CHECK(DescribeAsidesForQuestion({ L"/login", L"/model" }) == L"/login and /model", "asides texts: two commands joined with 'and'");
+        CHECK(DescribeAsidesForQuestion({ L"/login", L"/model", L"!git status" }) == L"/login, /model and !git status", "asides texts: three, the last joined with 'and'");
+        CHECK(DescribeAsidesForQuestion({ L"a", L"b", L"c", L"d", L"e", L"f", L"g", L"a" }) == L"a \x00D7" L"2, b, c, d, e, and 2 more", "asides texts: repeats counted, past five distinct the rest counted");
+        CHECK(r.find(L"What you ran") == std::wstring::npos && k.find(L"What you ran") == std::wstring::npos && n.find(L"What you ran") == std::wstring::npos,
+              "asides texts: a question with no asides reads as before");
+        const auto ra = UninterruptQuestionBody(L"x", false, false, L"", AutoContinueAtRestart::On, L"", L"/login and !git status");
+        CHECK(ra.find(L"What you ran after the interrupt (/login and !git status) goes onto that branch too, so the continued turn does not see it.") != std::wstring::npos &&
+                  ra.find(L"What you ran") < ra.find(L"Restart interrupted:"),
+              "asides texts: the restart question names them inside the uninterrupted answer (only it takes the interrupt back)");
+        const auto ka = ApiErrorTurnQuestionBody(false, L"x", L"Not logged in", false, AutoContinueAtRestart::On, L"", L"/login");
+        CHECK(ka.find(L"What you ran after the error (/login) goes with it either way, so the restarted Claude does not see it.") != std::wstring::npos &&
+                  ka.find(L"What you ran") < ka.find(L"Restart uninterrupted:"),
+              "asides texts: the API-error restart question names them before both answers (both take the error back)");
+        const auto la = ApiErrorTurnQuestionBody(true, L"x", L"Not logged in", false, AutoContinueAtRestart::On, L"", L"/login");
+        CHECK(la.find(L"What you ran after the error (/login) stays out of the fork either way; the source keeps it.") != std::wstring::npos && la.find(L"What you ran") < la.find(L"Fork uninterrupted:"),
+              "asides texts: the API-error fork question says the source keeps them");
+        const auto na = ForkInterruptQuestionBody(L"x", false, true, L"p", AutoContinueAtRestart::On, L"", L"/login");
+        CHECK(na.find(L"What you ran after the interrupt (/login) stays out of the fork; the source keeps it.") != std::wstring::npos && na.find(L"What you ran") < na.find(L"Fork interrupted:"),
+              "asides texts: the user-interrupt fork question names them inside the uninterrupted answer");
     }
 }
 
 void TestInterruptedTurns()
 {
     TestInterruptPlanner();
+    TestInterruptAsides();
+    TestApiErrorAsides();
     TestResumeClassifier();
     TestAutoContinueSetting();
     TestForkTurnStopDecision();

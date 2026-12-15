@@ -4677,7 +4677,14 @@ namespace Agentmaster::Msg
         {
             html += L", and the restarted Claude carries on from the last step that finished.";
         }
-        html += L" Nothing is deleted.\n<b>Restart interrupted</b>: the restarted session waits for you, interrupted as it is now.";
+        html += L" Nothing is deleted.";
+        // What the user ran after the Esc (2026-12-15, ApiErrorRewind.h's THE ASIDES — 5e141ead's /login): the PC dialog's
+        // sentence, shortened — the take-back moves it aside with the interrupt (the user's pick: "Drop it, named").
+        if (const std::wstring asides = DescribeAsidesForQuestion(plan.asides); !asides.empty())
+        {
+            html += L" What you ran after it (" + TgEscapeHtml(asides) + L") goes too: the continued turn won't see it.";
+        }
+        html += L"\n<b>Restart interrupted</b>: the restarted session waits for you, interrupted as it is now.";
         const std::wstring yes = _tokenFor(L"restart-uninterrupt", sessionId, L"", kTokenTtlMsFor(1));
         const std::wstring keep = _tokenFor(L"restart-keep", sessionId, L"", kTokenTtlMsFor(1));
         const std::wstring no = _tokenFor(L"cancel", sessionId, L"", kTokenTtlMsFor(1));
@@ -4729,7 +4736,14 @@ namespace Agentmaster::Msg
             {
                 html += L": <i>" + TgEscapeHtml(outlook.apiErrorPlan.errorText) + L"</i>";
             }
-            html += L". A restarted Claude would wait at it.\n\n<b>Restart uninterrupted</b>: Agentmaster takes the error back (one line added to the transcript; nothing is deleted)";
+            html += L". A restarted Claude would wait at it.";
+            // What the user ran after the error (THE ASIDES — a /login after "Please run /login"): both answers take the error
+            // back, so it goes with it either way (the PC dialog's sentence, shortened).
+            if (const std::wstring asides = DescribeAsidesForQuestion(outlook.apiErrorPlan.asides); !asides.empty())
+            {
+                html += L" What you ran after it (" + TgEscapeHtml(asides) + L") goes with it either way.";
+            }
+            html += L"\n\n<b>Restart uninterrupted</b>: Agentmaster takes the error back (one line added to the transcript; nothing is deleted)";
             if (mode == AutoContinueAtRestart::OffInSettings)
             {
                 html += L"; CLAUDE_CODE_RESUME_INTERRUPTED_TURN is off in your settings, so your next message continues the turn.";
@@ -4806,7 +4820,14 @@ namespace Agentmaster::Msg
             {
                 html += L": <i>" + TgEscapeHtml(outlook.apiErrorPlan.errorText) + L"</i>";
             }
-            html += L". A fork starts from the same conversation, so it would wait at that error too.\n\n<b>Fork uninterrupted</b>: Agentmaster takes the error back for the fork (one line added to the source's transcript; the source stays where it is)";
+            html += L". A fork starts from the same conversation, so it would wait at that error too.";
+            // What the user ran after the source's error (THE ASIDES): both answers take the error back for the fork, so it stays
+            // out of the fork either way; the source keeps it (the PC dialog's sentence, shortened).
+            if (const std::wstring asides = DescribeAsidesForQuestion(outlook.apiErrorPlan.asides); !asides.empty())
+            {
+                html += L" What you ran after it (" + TgEscapeHtml(asides) + L") stays out of the fork either way.";
+            }
+            html += L"\n\n<b>Fork uninterrupted</b>: Agentmaster takes the error back for the fork (one line added to the source's transcript; the source stays where it is)";
             if (mode == AutoContinueAtRestart::OffInSettings)
             {
                 html += L"; CLAUDE_CODE_RESUME_INTERRUPTED_TURN is off in your settings, so your next message in the fork continues the turn.";
@@ -4850,6 +4871,12 @@ namespace Agentmaster::Msg
             else
             {
                 html += L", and the fork starts at once and carries on from the last step that finished.";
+            }
+            // What the user ran after the source's Esc (THE ASIDES): only this answer takes the interrupt back, so only it leaves
+            // that out of the fork (the PC dialog's sentence, shortened).
+            if (const std::wstring asides = DescribeAsidesForQuestion(outlook.interruptPlan.asides); !asides.empty())
+            {
+                html += L" What you ran after it (" + TgEscapeHtml(asides) + L") stays out of the fork.";
             }
             html += L"\n<b>Fork interrupted</b>: the fork waits for you, interrupted like its source.";
             const std::wstring keep = _tokenFor(L"fork-keep-interrupt", req.sessionId, payload, kTokenTtlMsFor(1));

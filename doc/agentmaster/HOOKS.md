@@ -948,16 +948,18 @@ to 256 MiB, only while it needs more):
 
 | Verdict | When | Result |
 |---|---|---|
-| `NotApplicable` | the tail holds no `"isApiErrorMessage":true` (one byte scan, no JSON); the active branch ends in a real message; the conversation went on after the error; an already rewound file | nothing |
-| `Rewind` | the active leaf's message is an API-error row; above it only the failed response's own rows (one `message.id`), bookkeeping rows, earlier error rows and Claude Code's `Continue from where you left off.` rows, down to a user row | the marker line |
+| `NotApplicable` | the tail holds no `"isApiErrorMessage":true` (one byte scan, no JSON); the active branch ends in a real message; the conversation went on after the error (since 2026-12-15, NOT BUILT, never because of a local command, a `!` line or a resume's transcript-only notice: those asides are stepped over, *Interrupted turns* → *The asides*); an already rewound file | nothing |
+| `Rewind` | the active branch's end — past the asides after the error — is an API-error row; above it only the failed response's own rows (one `message.id`), bookkeeping rows, earlier error rows, Claude Code's `Continue from where you left off.` rows and asides typed during the turn, down to a user row | the marker line |
 | `RefusalError` | the error is a refusal, a DLP denial or a safety-monitor block | never retried |
 | `UnknownShape` | two different responses above the error with no user row between, an error at the root | left alone |
 | `NeedMoreHistory` | the walk left the bytes read | read more |
 | `TornTail` | the file does not end with a newline | nothing appended |
 
 The target is the nearest user row. Its kind goes to the log: `tool result` and `prompt` continue the
-turn; `meta` (a slash command's skill text) and `compact summary` are rewound but Claude Code will not
-continue them by itself.
+turn; `meta` (a slash command's skill text), `compact summary` and `local command` (since 2026-12-15: the aside a
+response answered — the older fallback called such a row a `prompt`) are rewound but Claude Code will not continue
+them by itself, so neither the questions nor the automatic restart promise a continuation for them
+(`ApiErrorTakeBackContinues`).
 
 **The seams** (`TerminalPage.AgentSessions.cpp`; each reads `AppSettings::resumeApiErrorTurns` fresh):
 
@@ -1006,7 +1008,7 @@ second run writes nothing, untouched torn / healthy / refusal files, the window 
 behavior — Claude Code continuing after the line, and the exit re-stamp — was measured on a throwaway
 session with the ConPTY driver (skill `claude-wrap-ConPTY`); the app's seams are not yet run live.
 
-### Interrupted turns — the restart and fork questions (2026-10-22; the restart of a turn that would go on, 2026-11-06)
+### Interrupted turns — the restart and fork questions (2026-10-22; the restart of a turn that would go on, 2026-11-06; the asides after a stop, 2026-12-15, NOT BUILT)
 
 **The request** (the user, 2026-10-22): "When restarting a session and user has interrupted the session, ask
 user if he/she would like to uninterrupt (we edit the session transcripts on disk before restart). This is
@@ -1044,18 +1046,80 @@ of the continued turn in every fork probe. The continued turn fires NO `UserProm
 
 **The rewind — the API-error rewind's line, aimed past the interrupt** (`PlanInterruptRewind`,
 `AgentMaster/ApiErrorRewind.{h,cpp}`; one parse — `ParseBranch` — now serves both rewinds and the classifier):
+from the active leaf down to the interrupt, step over the asides (since 2026-12-15, NOT BUILT: *The asides* below);
 from the interrupt row up, step over bookkeeping rows, the interrupted reply (ONE `message.id`), transient API-error
-rows, Claude Code's own `Continue from where you left off.` rows, and — for `gu` — the cut batch's results between
-the interrupt and the reply. The first other user row is the target; the line is
+rows, Claude Code's own `Continue from where you left off.` rows, asides typed during the turn, and — for `gu` — the
+cut batch's results between the interrupt and the reply. The first other user row is the target; the line is
 `{"type":"last-prompt","lastPrompt":…,"leafUuid":"<target>","explicit":true,"sessionId":…}` (never `rewound`).
 
 | Verdict | When |
 |---|---|
-| `NotApplicable` | no `[Request interrupted by user` bytes in the tail (one scan, no JSON); the branch ends elsewhere; a SHUTDOWN interrupt (Claude Code continues it); the conversation went on; already rewound |
+| `NotApplicable` | no `[Request interrupted by user` bytes in the tail (one scan, no JSON); the branch ends elsewhere (past the asides); a SHUTDOWN interrupt (Claude Code continues it); the conversation went on (a typed prompt, a prompt command, a reply — never an aside); already rewound |
 | `Rewind` | the target is a prompt (resent) or a tool result Claude Code continues |
-| `WouldNotContinue` | the target is a meta row (a slash command's expanded text), a compaction summary, a local command's echo, or a tool result the user denied (all "doesn't want to" results, `backgroundedByTurnAbort`, `toolDenialEndsTurn` in its batch) — a rewind would only hide the reply, so nothing is offered |
+| `WouldNotContinue` | the target is a meta row (a slash command's expanded text), a compaction summary, a local command's echo (a boundary command, or the aside a reply answered), or a tool result the user denied (all "doesn't want to" results, `backgroundedByTurnAbort`, `toolDenialEndsTurn` in its batch) — a rewind would only hide the reply, so nothing is offered |
 | `UnknownShape` | two replies above the interrupt, a refused response, an earlier interrupt, the root, a parent cycle |
 | `NeedMoreHistory` / `TornTail` | as the API-error planner's |
+
+**The asides — what you ran after the stop (2026-12-15, NOT BUILT).** The user's report: session `5e141ead`
+(TraderLab-options, Claude Code 2.1.322) showed `Interrupted · What should Claude do instead?`, then `/login` →
+`Login interrupted`; four Restarts (06:44:14, 06:44:23, 07:45:12, 08:46:00) each logged `[restart-question] 5e141ead not
+asked: the turn is finished (local command: the branch ends at a local command)` and resumed a claude that waited —
+"it was supposed to be able to remove login as-well to be able to clear interrupte as login is a non-agent command but a
+UI command that doesn't touch the agent. We need that and others fixed".
+- **Why it failed.** Claude Code writes a local slash command as USER rows: a `<local-command-caveat>` meta row ("The
+  command below was run directly in Claude Code, not sent to you as a request …"), the `<command-name>` echo and its
+  `<local-command-stdout>` / `-stderr>` output. Both planners judged the first user / assistant row of the active branch,
+  which was the echo's output, so the interrupt planner said "the branch ends elsewhere" and the classifier "local command".
+  The first restart then added a second hider: its claude's "Background shell command didn't finish before the previous
+  session ended" notice, a transcript-only task notification (`queueTranscriptOnly`) under the stdout.
+- **The census** (every transcript on this PC with a user interrupt or an API error: 1,137 files; the method and the
+  numbers are in the commit message). After an Esc or an API error the user ran: local commands as user rows (`/login`, `/model`, `/config`,
+  `/add-dir`, `/autocompact`, `/context`, `/plugin`, `/reload-plugins` — whose output is a `system/local_command` row in
+  2.1.322 —, `/effort`, `/status`, `/compact`, `/clear`), `!` shell lines (`<bash-input>` + `<bash-stdout>`, mostly
+  January–February 2026), prompt commands (no caveat; their meta expansion is the echo's child, then the model answers:
+  `/np-function`, `/compress`, `/commit-now`, `/goal`, …), and restart notices alone after an Esc (`aa493be7`). Branches whose
+  ACTIVE end is such a run today (what a Restart meets): `/login` ×2 (one is `5e141ead`), `/config` ×2, `/model` ×2, `/plugin`
+  ×2, `/context` ×1, `/clear` ×1 (a boundary: it stays as it is), `!` lines ×19, a restart notice alone ×1, a lone caveat ×1.
+  The older strata wrote display-only commands (`/status`, `/btw`, `/resume`, `/doctor`, …) as `system/local_command` rows,
+  which every walk treated as bookkeeping all along.
+- **The rule** (`IsAsideRow`, `WalkBranchEndPastAsides`, `ApiErrorRewind.cpp`): an ASIDE is a user row that is a local
+  command's caveat, echo or output, a `!` line or its output (`<bash-input>`, `<bash-stdout>`, `<bash-stderr>` — never
+  `<bash-notification>`, a background shell's wake), or a transcript-only task notification. Both planners walk from the
+  active leaf over bookkeeping rows and asides to the branch's real end, which must be the interrupt / the API error; a
+  real message written after it still means the conversation went on. On the way up from the stop, asides typed DURING the
+  turn are stepped over to the turn's own user row — unless a reply sits right above them (or nothing does): then the reply
+  below them ANSWERED them (Claude Code 2.1.220 replied to a `!` line), the lowest aside is the target, and nothing is
+  offered (`local command`). A command typed between two rows of ONE reply (same `message.id`) is stepped over.
+- **Never an aside:** an echo whose command ends or moves the conversation (`IsConversationBoundaryCommand`: `/clear`,
+  `/reset`, `/new`, `/compact`, `/resume`, `/rewind`, `/branch`, `/fork`, `/bg`, ASCII case ignored, in either form — a user
+  row or the older strata's `system/local_command` row), a prompt command (an echo with a meta child that is not a caveat:
+  `EchoExpandedIntoPrompt`), a task notification that starts a turn, a typed prompt, a reply, a tool result.
+- **Named, by the user's pick of 2026-12-15** (`AskUserHtmlQuestion` on `!` lines: "Drop it, named"): the take-back
+  moves the asides onto the dead branch with the stop, so the continued turn does not see them (a `!` line's output
+  included). The plans carry `asideRows` (every aside stepped over, notices included) and `asides` (what the USER ran
+  after the stop, oldest first: `/login`, `!git status`); `DescribeAsidesForQuestion` (`InterruptedTurns.h`) lists them
+  ("/login ×2 and /model", five distinct at most, "…, and 2 more"), and the questions say where they go:
+  `UninterruptQuestionBody` and `ForkInterruptQuestionBody` inside the uninterrupted answer (only it takes the stop
+  back), `ApiErrorTurnQuestionBody` before both answers (both take the error back; a fork's source keeps them). Telegram's
+  questions (MESSAGING.md §21.37) carry the same sentence, shortened.
+- **What changes for each seam** (all through the two planners): the first restart question is asked for `5e141ead`'s
+  tail and its "Restart uninterrupted" continues from the last tool result; situation C's fork question likewise; an API
+  error followed by `/login` — the sign-in family's usual course — is taken back by a Restart, a Deactivate, a restored
+  resume, situation B's questions and the automatic restart's transcript gate (which said "the transcript's active branch
+  no longer ends in an API error" before). The classifier is unchanged: Claude Code itself continues nothing from a
+  local-command tail, so the third question still reads such a tail as finished.
+- **Logs:** the rewind lines gain `, N row(s) beside the conversation (/login)` (absent with no asides), and `[nav]
+  restart-question <sid8> (the turn the user interrupted, continues from a tool result; after it: /login)`.
+- **Tests** (`tests_rewind.cpp`, `TestInterruptAsides`, `TestApiErrorAsides`, `TestTurnQuestionTexts`): `5e141ead`'s
+  exact shape (planned onto the tool result, 4 aside rows, `/login` named, the classifier waits before the line and
+  continues after it, idempotent, its first restart's notice-less tail too), a `!` line, `/reload-plugins` with a
+  system-row output, three commands in a row, a lone caveat, a stderr output, a notice alone; never: a prompt after the
+  command, a prompt command (also as an explicit leaf), `/compact`, `/clear`, `Resume` capitalized, the older strata's
+  `/resume` (and its `/status`, still bookkeeping), a wake notification, `<bash-notification>`, a real message on another
+  branch; inside the turn: a `/model` while the reply streamed, a command between two rows of one reply, a reply that
+  answered a `!` line; the API-error side: the sign-in error behind `/login` (and the automatic restart's gate says
+  Restart), a `!` line, a prompt after `/login`, `/compact`, a response that answered a `!` line (the gate says
+  WouldNotContinue); the words of every question with and without asides.
 
 **The restart question.** `_restartPaneConnection` (the tab menu's "Restart session", the `restartConnection`
 action, a dead pane's Enter) and the Manager's Restart ask first when the pane hosts a managed CLAUDE session whose
