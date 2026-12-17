@@ -79,10 +79,34 @@
      Install, no other Agentmaster version named, no sub-bullet. Rows over 240 characters: the 12-03 and 0.9.2 reviews'
      own, kept as they were (the sessions.db warning, the healing series, the launcher, NOT filters, the leather card, AI
      titles, prompt-cut, one Agentmaster per profile); the four rows new here are under 240.
-     STATUS: NOT RELEASED - nothing pushed, tagged or published (2026-12-17). The release steps once the owner confirms:
-       push agentmaster (after the private-data scan of the unpushed commits), tag v0.10.0 at 4029ad628, watch release.yml,
-       verify the six assets (the x64 zip's .am-version 0.10.0.0, its TerminalApp.dll baking 4029ad628), apply this body,
-       publish with the flags above. -->
+     RELEASED 2026-12-17 16:04:53Z as STABLE, the new Latest (the owner: "Great, lets release 0.10.0", after "What are we
+     missing by not releasing HEAD?" - answered: nothing in the product, HEAD = 4029ad628 + this docs commit, none of whose
+     files ship; the tag stays on production's commit so the release reports it):
+       https://github.com/Nucs/Agentmaster/releases/tag/v0.10.0 (release id 486637320; `releases/latest` = v0.10.0).
+       - Pushed agentmaster 8002fd79e..63df471fc (the 7 commits, scanned again right before: 0 private-value hits), then
+         the annotated tag v0.10.0 (tag object a7c579f48) on 4029ad628.
+       - release.yml run 50087637515: prep, build x64 (15:23:37-15:56:02Z), build arm64 (15:23:36-15:58:56Z), bundle,
+         release - all green, ~36.5 min. ci.yml run 50087627750 (x64 from scratch on 63df471fc): green.
+       - Assets checked on the draft (verify_release.py --stable --symbols): exactly the six names - msixbundle 64,581,988 B,
+         x64.zip 46,950,584 B, arm64.zip 48,426,958 B, x64_symbols.zip 198,356,511 B, arm64_symbols.zip 203,060,084 B,
+         Agentmaster.cer 768 B; the x64 zip's files all under agentmaster-0.10.0.0/, .am-version 0.10.0.0, TerminalApp.dll
+         baking 4029ad628, 16 public PDBs; the x64 symbols zip 16 full PDBs.
+       - GITHUB'S RELEASE API ANSWERED 500 TO EVERY WRITE for the whole publish (githubstatus.com: "All Systems
+         Operational"). The release job's create got 500 twice, each still making a draft, so THREE drafts carried
+         v0.10.0 (486637320 with the assets; 486637323 and 486637324 empty, softprops' own cleanup of them "HttpError").
+         PATCHes applied despite the 500 (the notes landed: read back byte-identical); DELETEs did not apply. A PATCH that
+         carried only a name reset the real draft's tag_name to "untagged-dab451652b700859b376" - the pre-publish guard
+         (draft, 6 assets, tag v0.10.0, body length) refused to publish it, which would have made GitHub create a new tag
+         of that name on the branch head. Repair: the two empty drafts retagged "v0.10.0-duplicate-<id>" and renamed
+         "duplicate draft - to delete" (drafts: no git tag made), the real draft's tag set back to v0.10.0, then published
+         BY ID with tag_name in the same PATCH ({"tag_name":"v0.10.0","draft":false,"prerelease":false,"make_latest":
+         "true"}; answered 500, applied). Read back: draft=false, prerelease=false, the page /releases/tag/v0.10.0, Latest,
+         the body byte-identical, Agentmaster.cer downloadable without auth (200, 768 B), origin's tags unchanged (only
+         v0.10.0 -> 4029ad628, no "untagged-*" tag).
+       - The two empty drafts 486637323 / 486637324: their DELETE answered 500 (not applied) until a few minutes after the
+         publish, then 204; both read 404 since. No leftover.
+       - Not installed anywhere: production already runs this commit (0.8.0.24 = x20261215-1). -->
+
 ## Agentmaster 0.10.0
 
 **0.10.0 is a stable release** and the new default **Latest**. Agentmaster offers it as an update by itself, or install it from the assets below.
