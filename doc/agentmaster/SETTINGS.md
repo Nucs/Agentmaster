@@ -155,6 +155,8 @@ Shift+Tab cycle inside the card.
   MEMORY.
 - `lowRamParkIdleHours` (24; 1–720): only a session idle and untouched this long (since it became idle, or since its
   last visit or prompt, whichever is later) may be parked for low RAM. Behavior ▸ MEMORY.
+- `idleParkAlways` (false): park such a session whatever the free RAM — the same rules, quiet time and pacing, without
+  the RAM line (AGENT_MANAGER.md *The low-RAM park*, "Always"). Behavior ▸ MEMORY, the section's first switch.
 - `uiStallAutoRestart` (true): when every window's UI lane is dead for 3+ minutes while the Win32 pump is
   provably alive and repeated rescues failed, the app restarts itself (the workspace persists); off = the
   watchdog only detects, logs and attempts rescues.

@@ -3,7 +3,9 @@
 //
 // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): WHICH session tab the low-RAM park may
 // deactivate, and WHEN the PC counts as short of RAM. The owner's rule of 2026-12-04: park only "when RAM runs low",
-// "and only if session is idle and uninteracted for 24h since becoming idle (or since last interacted +24h)".
+// "and only if session is idle and uninteracted for 24h since becoming idle (or since last interacted +24h)". The owner's
+// pick of 2026-12-21 added the "Always" mode (AppSettings::idleParkAlways, IdleParkWanted): the same rule without the RAM
+// condition, after production piled up 41 running sessions in five days, 34 of them untouched for over a day.
 //
 // A parked tab is exactly what Deactivate makes of it (TerminalPage::_DeactivateManagedTab): claude.exe and its MCP
 // servers end (~1.1 GB of commit back per session), the tab keeps its place, title, draft, queue and runner mode, and
@@ -195,6 +197,29 @@ namespace Agentmaster
     inline bool LowRamPressure(uint64_t availMb, uint32_t belowMb) noexcept
     {
         return belowMb != 0 && availMb < belowMb;
+    }
+
+    // Should the park look for a quiet tab NOW? Always when the owner turned on the "Always" mode (AppSettings::idleParkAlways,
+    // their pick of 2026-12-21: "Always, after 24 quiet hours" - production had piled up 41 running sessions in five days,
+    // 34 of them untouched for over a day); otherwise only while the PC is short of RAM by the owner's line. Which tab may go
+    // is JudgeLowRamPark's question either way: the mode changes WHEN the park looks, never what it may take.
+    //   availMb  — GlobalMemoryStatusEx's ullAvailPhys, in MB (unread when `always` is set).
+    //   belowMb  — the RAM line (ClampLowRamParkBelowMb); 0 = no line.
+    //   always   — the "Always" mode.
+    //   returns  — true when the park should judge this window's tabs now. Never throws.
+    inline bool IdleParkWanted(uint64_t availMb, uint32_t belowMb, bool always) noexcept
+    {
+        return always || LowRamPressure(availMb, belowMb);
+    }
+
+    // Which of the two park modes acted, for the log line and the [nav] trail: the RAM line when it is crossed (the original
+    // reason, also when "Always" is on), else the "Always" mode.
+    //   availMb / belowMb — as IdleParkWanted.
+    //   returns           — true when the RAM line is crossed (the "[low-ram park]" wording), false for "[idle park]".
+    //   Never throws.
+    inline bool IdleParkIsForLowRam(uint64_t availMb, uint32_t belowMb) noexcept
+    {
+        return LowRamPressure(availMb, belowMb);
     }
 
     // Does a full record's queue hold a prompt the park must not strand? A Pending prompt (it waits for the runner or

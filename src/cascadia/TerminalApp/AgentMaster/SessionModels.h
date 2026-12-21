@@ -3034,6 +3034,15 @@ namespace Agentmaster
         // last visited it or sent it a prompt, whichever is later - before the low-RAM park may take it, in HOURS.
         // 1..720 (ClampLowRamParkIdleHours; 0 / absent -> 24, the owner's rule of 2026-12-04). Cog: Behavior -> MEMORY.
         uint32_t lowRamParkIdleHours{ 24 };
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park" -> "Always"; the owner's pick of 2026-12-21, "Always, after 24
+        // quiet hours"): park a long-quiet session WHATEVER the free RAM - the same judge (LowRamPark.h), the same quiet time
+        // (lowRamParkIdleHours) and the same pacing (one tab a minute across all windows), without the RAM line. Why:
+        // production's run of 12-15 -> 12-20 ended with 41 sessions running, 34 of them untouched for over a day (~45 GB of
+        // commit with their MCP servers), because every dormant tab the owner visits starts its claude and nothing stops it
+        // again; replayed with this rule it ends with 7 and costs 5 resumes in 5 days. false = the park acts only under
+        // lowRamParkBelowMb (the default: a missing value changes nothing, per the settings rule). Cog: Behavior -> MEMORY.
+        // Read live at each check.
+        bool idleParkAlways{ false };
         // Agentmaster (UI-stall self-heal — the 2026-08-22 CoreMessaging dispatch wedge; Engine.h's
         // escalation block): when the [ui-stall] watchdog proves the process-wide XAML dispatch is
         // unrecoverably jammed (every window's UI lane dead 3+ minutes, the Win32 pump provably

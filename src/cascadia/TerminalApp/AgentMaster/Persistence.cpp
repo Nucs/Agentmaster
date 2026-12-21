@@ -987,6 +987,7 @@ namespace Agentmaster
         // AGENT_MANAGER.md "The low-RAM park": saved clamped, as every reader reads them (0 = off).
         o.Set(L"lowRamParkBelowMb", json::Value::MkNum(ClampLowRamParkBelowMb(s.lowRamParkBelowMb)));
         o.Set(L"lowRamParkIdleHours", json::Value::MkNum(ClampLowRamParkIdleHours(s.lowRamParkIdleHours)));
+        o.Set(L"idleParkAlways", json::Value::MkBool(s.idleParkAlways)); // the park's "Always" mode (the owner's pick of 2026-12-21)
         o.Set(L"uiStallAutoRestart", json::Value::MkBool(s.uiStallAutoRestart));
         // PERSISTENCE.md §18: several windows at start (the cog's Behavior -> STARTUP; also written before the engine exists by
         // the startup question's "Remember my choice", ReopenWindowsPrompt.h) — the word, through the ONE shared spelling.
@@ -1259,6 +1260,7 @@ namespace Agentmaster
         // AGENT_MANAGER.md "The low-RAM park": absent (every settings.json before the feature) => off and 24 hours.
         s.lowRamParkBelowMb = ClampLowRamParkBelowMb(v.U32At(L"lowRamParkBelowMb", 0));
         s.lowRamParkIdleHours = ClampLowRamParkIdleHours(v.U32At(L"lowRamParkIdleHours", 24));
+        s.idleParkAlways = v.BoolAt(L"idleParkAlways", false); // absent (every settings.json before 2026-12-21) => the RAM line alone, as before
         s.uiStallAutoRestart = v.BoolAt(L"uiStallAutoRestart", true);
         // PERSISTENCE.md §18: absent (every settings.json before the setting) or an unknown word => Ask, the question as before.
         s.reopenWindowsAtStart = ReopenWindowsAtStartFromToken(v.StrAt(kReopenWindowsAtStartKey));

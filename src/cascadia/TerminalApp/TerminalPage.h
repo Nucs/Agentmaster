@@ -3598,6 +3598,8 @@ namespace winrt::TerminalApp::implementation
         // untouched the longest - and at least lowRamParkIdleHours - one tab per kLowRamParkGapMs across every window
         // (Engine::lowRamParkLastUnixMs). Called by the liveness sweep; its own throttle reads the RAM once per
         // kLowRamParkCheckMs, so a sweep with plenty of RAM costs one clock read. UI thread. Never throws (contained and logged).
+        // With AppSettings::idleParkAlways on (the owner's pick of 2026-12-21) the RAM line is no condition: every check
+        // judges the tabs (the same judge, quiet time and pacing) and logs "[idle park]" unless the RAM line was crossed.
         void _MaybeParkIdleTabForLowRam() noexcept;
         int64_t _lowRamParkCheckedUnixMs{ 0 }; // when this window last read the free RAM (unix ms); the throttle above
         // Agentmaster (deactivate): resolve what parking `tab` would act on, WITHOUT acting or logging. On

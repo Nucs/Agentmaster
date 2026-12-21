@@ -4176,12 +4176,17 @@ namespace winrt::TerminalApp::implementation
     // Each tab is judged from one LEAN registry copy (GetForCards: no queue, no texts); the one winner's queue is then read
     // from a full Get, because the lean copy's empty queue means "not copied", never "nothing queued". The park itself is
     // _DeactivateManagedTab, unchanged: it keeps the tab, draft, queue and runner mode, and refuses what it always refused.
+    // Agentmaster (the "Always" mode, the owner's pick of 2026-12-21 "Always, after 24 quiet hours"; AppSettings::
+    // idleParkAlways): with it on, the RAM line stops being a condition - the park judges this window's tabs at every check,
+    // with the same judge, quiet time and pacing, and logs "[idle park]" instead of "[low-ram park]" when the RAM line was
+    // not what made it act.
     void TerminalPage::_MaybeParkIdleTabForLowRam() noexcept
     {
         try
         {
             const uint32_t belowMb = ::Agentmaster::ClampLowRamParkBelowMb(_appSettings.lowRamParkBelowMb);
-            if (belowMb == 0 || !_sessionRegistry || _claudeTabs.empty())
+            const bool always = _appSettings.idleParkAlways;
+            if ((belowMb == 0 && !always) || !_sessionRegistry || _claudeTabs.empty())
             {
                 return;
             }
@@ -4193,15 +4198,19 @@ namespace winrt::TerminalApp::implementation
             _lowRamParkCheckedUnixMs = now;
             MEMORYSTATUSEX mem{};
             mem.dwLength = sizeof(mem);
-            if (!::GlobalMemoryStatusEx(&mem))
+            // A failed reading stops only the RAM-line mode: "Always" needs no reading (the log then says 0 MB free).
+            const bool memRead = ::GlobalMemoryStatusEx(&mem) != FALSE;
+            if (!memRead && !always)
             {
                 return;
             }
-            const uint64_t availMb = mem.ullAvailPhys / (1024ull * 1024ull);
-            if (!::Agentmaster::LowRamPressure(availMb, belowMb))
+            const uint64_t availMb = memRead ? mem.ullAvailPhys / (1024ull * 1024ull) : 0;
+            if (!::Agentmaster::IdleParkWanted(availMb, memRead ? belowMb : 0, always))
             {
                 return;
             }
+            // Which mode acts, for the log: the RAM line when it is crossed (also with "Always" on), else "Always".
+            const bool forLowRam = memRead && ::Agentmaster::IdleParkIsForLowRam(availMb, belowMb);
             auto& engine = ::Agentmaster::SharedEngine();
             int64_t lastPark = engine.lowRamParkLastUnixMs.load(std::memory_order_acquire);
             if (now - lastPark < ::Agentmaster::kLowRamParkGapMs && now >= lastPark)
@@ -4260,14 +4269,26 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
             const int64_t quietHours = (now - bestQuiet) / 3'600'000;
-            ::Agentmaster::AppendStateLog(L"hooks.log",
-                                          L"[low-ram park] " + ::Agentmaster::ShortId(bestId) + L" free RAM " + std::to_wstring(availMb) +
-                                              L" MB < " + std::to_wstring(belowMb) + L" MB; quiet " + std::to_wstring(quietHours) +
-                                              L" h (>= " + std::to_wstring(idleHours) + L" h); " + std::to_wstring(blockedByQueue) +
-                                              L" kept for a queued prompt - deactivating\n");
-            ::Agentmaster::LogNav(L"low-ram park begin id=" + ::Agentmaster::ShortId(bestId));
+            if (forLowRam)
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log",
+                                              L"[low-ram park] " + ::Agentmaster::ShortId(bestId) + L" free RAM " + std::to_wstring(availMb) +
+                                                  L" MB < " + std::to_wstring(belowMb) + L" MB; quiet " + std::to_wstring(quietHours) +
+                                                  L" h (>= " + std::to_wstring(idleHours) + L" h); " + std::to_wstring(blockedByQueue) +
+                                                  L" kept for a queued prompt - deactivating\n");
+            }
+            else
+            {
+                // The "Always" mode: the RAM line (if any) is not crossed; the free RAM is logged for the record.
+                ::Agentmaster::AppendStateLog(L"hooks.log",
+                                              L"[idle park] " + ::Agentmaster::ShortId(bestId) + L" quiet " + std::to_wstring(quietHours) +
+                                                  L" h (>= " + std::to_wstring(idleHours) + L" h); free RAM " + std::to_wstring(availMb) +
+                                                  L" MB; " + std::to_wstring(blockedByQueue) + L" kept for a queued prompt - deactivating\n");
+            }
+            const std::wstring navWhat = forLowRam ? std::wstring{ L"low-ram park" } : std::wstring{ L"idle park" };
+            ::Agentmaster::LogNav(navWhat + L" begin id=" + ::Agentmaster::ShortId(bestId));
             const bool parked = _DeactivateManagedTab(best);
-            ::Agentmaster::LogNav(L"low-ram park end id=" + ::Agentmaster::ShortId(bestId) + (parked ? L" parked" : L" skipped"));
+            ::Agentmaster::LogNav(navWhat + L" end id=" + ::Agentmaster::ShortId(bestId) + (parked ? L" parked" : L" skipped"));
         }
         catch (...)
         {

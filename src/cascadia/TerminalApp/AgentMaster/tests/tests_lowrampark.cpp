@@ -6,10 +6,12 @@
 //      checks names the most telling reason first, and the quiet time is judged last);
 //   2. the quiet time: the latest of becoming idle, the owner's last visit and last prompt; the hours threshold, a clock in
 //      the future, 0 hours read as 1, no stamps at all;
-//   3. the RAM line (LowRamPressure) and the two settings' clamps;
+//   3. the RAM line (LowRamPressure), the "Always" mode that removes it (IdleParkWanted, IdleParkIsForLowRam: the owner's
+//      pick of 2026-12-21) and the two settings' clamps;
 //   4. the queue rule (a Pending prompt or a Sent one not yet echoed keeps the tab) and the facts copied from a record
 //      (the delivery gate included);
-//   5. the order between two parkable tabs, and the two settings' round trip through settings.json.
+//   5. the order between two parkable tabs, and the three settings' round trip through settings.json ("Always" absent =
+//      off).
 // TerminalPage::_MaybeParkIdleTabForLowRam (the throttle, the RAM read, the pacing clock, the park) is the live check.
 
 #include "m5_tests.h"
@@ -132,6 +134,13 @@ void TestLowRamPark()
         CHECK(!LowRamPressure(100, 0) && !LowRamPressure(0, 0), "lowram: a line of 0 = the park is off, whatever the RAM");
         CHECK(LowRamPressure(4095, 4096) && !LowRamPressure(4096, 4096) && !LowRamPressure(20000, 4096),
               "lowram: pressure is strictly below the line");
+        // The "Always" mode (the owner's pick of 2026-12-21): it removes the RAM gate, and only the gate.
+        CHECK(IdleParkWanted(60000, 0, true) && IdleParkWanted(60000, 4096, true) && IdleParkWanted(0, 0, true),
+              "idle park: \"Always\" looks whatever the free RAM, with or without a line (a failed RAM read passes 0 MB)");
+        CHECK(!IdleParkWanted(60000, 0, false) && !IdleParkWanted(60000, 4096, false) && IdleParkWanted(4095, 4096, false),
+              "idle park: without \"Always\" the RAM line alone decides, exactly as LowRamPressure");
+        CHECK(IdleParkIsForLowRam(4095, 4096) && !IdleParkIsForLowRam(60000, 4096) && !IdleParkIsForLowRam(100, 0),
+              "idle park: the log names the RAM line only when it is crossed (\"[low-ram park]\"), else \"[idle park]\"");
         CHECK(ClampLowRamParkBelowMb(0) == 0 && ClampLowRamParkBelowMb(1) == 256 && ClampLowRamParkBelowMb(255) == 256 &&
                   ClampLowRamParkBelowMb(4096) == 4096 && ClampLowRamParkBelowMb(262144) == 262144 && ClampLowRamParkBelowMb(999999) == 262144,
               "lowram: the line's clamp: 0 off, 256..262144");
@@ -193,5 +202,12 @@ void TestLowRamPark()
         odd.lowRamParkIdleHours = 0;
         const AppSettings clamped = AppSettingsFromJson(ToJson(odd));
         CHECK(clamped.lowRamParkBelowMb == 256 && clamped.lowRamParkIdleHours == 24, "lowram: the save and the load clamp a hand-set value");
+
+        // The "Always" switch round-trips, and a settings.json written before it (no key) keeps the RAM line alone.
+        AppSettings always;
+        always.idleParkAlways = true;
+        CHECK(AppSettingsFromJson(ToJson(always)).idleParkAlways, "idle park: the \"Always\" switch round-trips through settings.json");
+        CHECK(!absent.idleParkAlways && !AppSettingsFromJson(ToJson(AppSettings{})).idleParkAlways,
+              "idle park: absent = off (a settings.json from before 2026-12-21 changes nothing)");
     }
 }

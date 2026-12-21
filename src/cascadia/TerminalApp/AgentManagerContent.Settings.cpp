@@ -1671,6 +1671,12 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): park long-quiet sessions only while
         // the PC is short of RAM. Two boxes, read on Save through the engine's clamps (LowRamPark.h decides which tab).
         panel.Children().Append(SettingsSeparator(L"MEMORY"));
+        // Agentmaster (the "Always" mode, the owner's pick of 2026-12-21 "Always, after 24 quiet hours"): first in the section,
+        // because with it on the RAM line below no longer gates the park; the quiet-time box below applies to both modes.
+        _setIdleParkAlways = ToggleSwitch{};
+        _setIdleParkAlways.Header(winrt::box_value(L"Park long-quiet sessions always, not only when RAM is low"));
+        AgentSetTip(_setIdleParkAlways, L"When on, Agentmaster parks a session tab once it has been quiet for the hours below \x2014 whatever the free RAM \x2014 one tab a minute across all windows. Parking is what Deactivate does: claude.exe and its MCP servers end (about 1 GB of commit back per session), and the tab keeps its place, title, unsent draft, queue and runner mode; entering the tab resumes the conversation in a few seconds.\n\nThe same rules as the low-RAM park decide which tab may go: only a session at rest (Idle or Waiting-for-you) whose claude reports itself idle, with nothing queued or being sent, that you are not looking at and that is not pinned in Telegram.\n\nWhy: every dormant tab you open starts its claude, and nothing stops it again \x2014 in five days of production, 41 sessions were running, 34 of them untouched for over a day.\n\nOff (the default): the park acts only while the free RAM is below the line below. Logged as [idle park] in hooks.log.");
+        panel.Children().Append(_setIdleParkAlways);
         _setLowRamParkBelowMb = TextBox{};
         _setLowRamParkBelowMb.Header(winrt::box_value(L"Park long-quiet sessions when free RAM is below (MB)"));
         _setLowRamParkBelowMb.PlaceholderText(L"0 = never (e.g. 4096)");
@@ -3521,6 +3527,10 @@ namespace winrt::TerminalApp::implementation
         {
             _setLowRamParkIdleHours.Text(winrt::hstring{ std::to_wstring(::Agentmaster::ClampLowRamParkIdleHours(_appSettings.lowRamParkIdleHours)) });
         }
+        if (_setIdleParkAlways)
+        {
+            _setIdleParkAlways.IsOn(_appSettings.idleParkAlways); // the park's "Always" mode (AGENT_MANAGER.md "The low-RAM park")
+        }
         if (_setReopenWindows)
         {
             // PERSISTENCE.md §18: the items are in ReopenWindowsAtStart's order (0 ask / 1 reopen / 2 one window). A value
@@ -5007,6 +5017,10 @@ namespace winrt::TerminalApp::implementation
         {
             const winrt::hstring typed = _setLowRamParkIdleHours.Text();
             _appSettings.lowRamParkIdleHours = ::Agentmaster::ClampLowRamParkIdleHours(lowRamDigits(typed));
+        }
+        if (_setIdleParkAlways)
+        {
+            _appSettings.idleParkAlways = _setIdleParkAlways.IsOn(); // read live by every window's next check
         }
         if (_setReopenWindows)
         {

@@ -1954,6 +1954,9 @@ namespace winrt::TerminalApp::implementation
         // blank / 0 = never) and the quiet time in hours (lowRamParkIdleHours, blank -> 24). Read on Save through the clamps.
         winrt::Windows::UI::Xaml::Controls::TextBox _setLowRamParkBelowMb{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBox _setLowRamParkIdleHours{ nullptr };
+        // AGENT_MANAGER.md "The low-RAM park" -> "Always" (the owner's pick of 2026-12-21): the MEMORY section's toggle that
+        // parks long-quiet sessions whatever the free RAM (idleParkAlways); the quiet-time box above is shared with it.
+        winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setIdleParkAlways{ nullptr };
         // PERSISTENCE.md §18: Behavior tab -> STARTUP, "When several windows were open at the last exit" — Ask every time /
         // Reopen them all / Start with a single window (AppSettings::reopenWindowsAtStart; item index == the enum's value).
         // Read by the app exe at the next start; the question's "Remember my choice" writes the same setting.

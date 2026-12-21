@@ -489,7 +489,7 @@ session is idle and uninteracted for 24h since becoming idle (or since last inte
 RAM is under `lowRamParkBelowMb` (Behavior ▸ MEMORY; 0 = never, the default), Agentmaster parks the session tab that has
 been quiet the longest — exactly as Deactivate Tab parks it (`_DeactivateManagedTab`, unchanged) — one tab a minute
 across every window, until the RAM is back above the line. A session of ~1 GB (claude.exe) plus its MCP servers
-and shells comes back per park; the cost is a 3–5 s wake the next time the tab is entered. NOT BUILT (2026-12-04).
+and shells comes back per park; the cost is a 3–5 s wake the next time the tab is entered.
 
 - **Who may go** (`LowRamPark.h`, pure, `TestLowRamPark`): a live, started, own (not adopted) Claude session at rest
   (Idle or Waiting-for-you), whose claude reports itself `idle` in its presence heartbeat (`busy`, `shell` — a
@@ -507,6 +507,14 @@ and shells comes back per park; the cost is a 3–5 s wake the next time the tab
 - **Waking** is Deactivate's: entering the tab resumes the conversation (draft re-typed, queue and runner mode kept).
 - **Logs:** `[low-ram park] <sid8> free RAM <N> MB < <line> MB; quiet <h> h (>= <hours> h); <k> kept for a queued
   prompt - deactivating`, `[nav] low-ram park begin / end … parked|skipped`, then the park's own `[deactivate]` lines.
+- **"Always" (`idleParkAlways`, Behavior ▸ MEMORY's first switch; off by default; the owner's pick of 2026-12-21, "Always,
+  after 24 quiet hours"):** the same park without the RAM condition — every check judges the window's tabs with the same
+  rules, quiet time and pacing (`IdleParkWanted`). Why: every dormant tab the owner visits starts its claude and nothing
+  stopped it again; production's run of 12-15 → 12-20 ended with 41 sessions running, 34 of them untouched for over a
+  day (~45 GB of commit with their MCP servers), and the UI froze at its end with the rest of the PC. Replayed from that
+  run's log, the rule ends with 7 running (peak 22) and costs 5 resumes in 5 days (8 hours: 4 running, 18 resumes; a cap of
+  12: 12 running, 6 resumes). Logged `[idle park] <sid8> quiet <h> h (>= <hours> h); free RAM <N> MB; <k> kept for a
+  queued prompt - deactivating` and `[nav] idle park begin / end …` (a crossed RAM line still logs `[low-ram park]`).
 
 ## The Prompt Queue
 
