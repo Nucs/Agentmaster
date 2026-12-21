@@ -285,6 +285,9 @@
     <!-- Agentmaster (MESSAGING.md section 21.65): a voice note is a queued prompt from its arrival - when it gets a SLOT, the slot
          prompt and its fill by the transcript, finding a slot, and the texts (header-only, pure). -->
     <ClInclude Include="AgentMaster\MessagingVoiceSlot.h" />
+    <!-- Agentmaster (MESSAGING.md section 21.66): the voice2text topic - its name and icon, the transcripts it shows, the MERGE
+         rule (one new line between two transcripts), the messages' look and the texts (header-only, pure). -->
+    <ClInclude Include="AgentMaster\MessagingVoiceText.h" />
     <!-- Agentmaster (MESSAGING.md section 21.30): Claude's AskUserQuestion answered from Telegram - the question card's pure
          model, texts, buttons and decision lines (header-only). -->
     <ClInclude Include="AgentMaster\AskQuestion.h" />
@@ -843,6 +846,12 @@
          claude call (VoiceTranscriber.cpp, VoiceWorker.cpp, VoiceHttp.cpp, VoiceCorrect.cpp). Plain C++ + Win32 + COM, no PCH;
          they link winhttp, advapi32 and ole32 by #pragma. -->
     <ClCompile Include="AgentMaster\Messaging.Voice.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- Agentmaster (MESSAGING.md section 21.66): the service's VOICE2TEXT topic - made when missing and checked once per start, a
+         voice note's words posted back as text with an up-arrow Merge button, and the merge (one edit, then the merged message
+         deleted). Plain C++, no PCH. -->
+    <ClCompile Include="AgentMaster\Messaging.VoiceText.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="AgentMaster\VoiceTranscriber.cpp">

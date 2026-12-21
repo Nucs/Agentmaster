@@ -64,6 +64,9 @@ namespace Agentmaster::Voice
         bool forSearch{ false };
         std::vector<std::wstring> searchFolders;
         std::vector<std::wstring> searchTitles;
+        // MESSAGING.md §21.66: a note in the 🎤 voice2text topic. It sets `forSearch` too (no session: the same fleet vocabulary from
+        // the two lists above); this flag only names it in voice.log ("voice2text"), so a line never reads as a search that was not.
+        bool forText{ false };
     };
 
     /// <summary>One respelling the dictionary pass made (VoiceVocabulary.h's VoiceReplacement, repeated so this header stays

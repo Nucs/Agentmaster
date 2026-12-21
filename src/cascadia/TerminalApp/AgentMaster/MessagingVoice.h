@@ -10,6 +10,8 @@
 //   - the 🔎 Search topic: transcribed now — it has no session, so the FLEET's names are its vocabulary (the folders the
 //     sessions worked in, the open tabs' titles: OrderVoiceSearchTitles, VoiceVocabulary.h SearchVocabulary) — and read as a
 //     search typed there (the Search topic's own reading: a request, /clear, a fleet command; VOICE.md §5.6);
+//   - the 🎤 voice2text topic (§21.66): transcribed now with the fleet's names, like a Search note, and posted back as TEXT with
+//     ⬆️ Merge — never read as a prompt or a search (MessagingVoiceText.h, Messaging.VoiceText.cpp);
 //   - a thread no session owns yet — one the user opened (writing in the chat's "All" view opens one with that very message),
 //     or one whose session closed while the thread stayed: HELD by the thread's new-thread wizard (§21.17 / §21.25) like a
 //     typed first message, and transcribed only when the session is up, so the new session's own folder and CLAUDE.md shape
@@ -128,6 +130,9 @@ namespace Agentmaster::Msg
         // vocabulary (VOICE.md §5.6) — and the transcript read as a search typed there (_handleSearchMessage). Until
         // 2026-11-03 this was a refusal ("reads typed searches only").
         TranscribeForSearch,
+        // §21.66: the 🎤 voice2text topic — the voice thread and the thread's lane, now, with the fleet's names as the vocabulary (as
+        // for a Search note), and the transcript posted back as the topic's TEXT with ⬆️ Merge (_voiceTextPost): nothing reads it.
+        TranscribeForText,
         HoldForNewThread, // a thread no session owns yet: held by its new-thread wizard, transcribed once its session is up
         HoldInBind, // a session's topic whose new-thread bind still hands messages over: held by the bind, behind them
         RefuseMainView, // the chat's main view (thread 0): a typed message gets the help line there, never a session
@@ -139,15 +144,18 @@ namespace Agentmaster::Msg
     /// hands over), the main view, the Search topic, a recreation's old thread, else a thread whose wizard holds it.
     /// ⚠ Keep it in step with _handleMessage: a thread where a typed message starts a session must hold a note too, or a note
     /// sent in "All" is refused while a typed one there works (the bug of 2026-10-28); and a thread where a typed message is
-    /// a search must search a note (the Search topic, 2026-11-03).
+    /// a search must search a note (the Search topic, 2026-11-03). §21.66: the 🎤 voice2text topic is a dedicated topic like Search,
+    /// tested right after it — never a wizard's thread (a note there would otherwise start a new session).
     /// </summary>
     /// <param name="hasSession">The thread is a session's topic.</param>
     /// <param name="bindHandingOver">That topic's new-thread bind still hands its held messages over (§21.17).</param>
     /// <param name="threadId">The note's thread (0 = the chat's main view).</param>
     /// <param name="searchThread">The 🔎 Search topic's thread (0 = there is none).</param>
     /// <param name="orphan">The thread is a recreated topic's old thread (MessagingState::orphanThreads).</param>
+    /// <param name="voiceTextThread">§21.66: the 🎤 voice2text topic's thread (0 = there is none; the default, so the callers that
+    /// know no voice2text topic — the tests of before — read as before).</param>
     /// <returns>The route.</returns>
-    inline VoiceNoteRoute DecideVoiceNoteRoute(bool hasSession, bool bindHandingOver, int64_t threadId, int64_t searchThread, bool orphan) noexcept
+    inline VoiceNoteRoute DecideVoiceNoteRoute(bool hasSession, bool bindHandingOver, int64_t threadId, int64_t searchThread, bool orphan, int64_t voiceTextThread = 0) noexcept
     {
         if (hasSession)
         {
@@ -160,6 +168,10 @@ namespace Agentmaster::Msg
         if (threadId == searchThread)
         {
             return VoiceNoteRoute::TranscribeForSearch; // searchThread 0 never gets here: thread 0 is the main view, above
+        }
+        if (threadId == voiceTextThread)
+        {
+            return VoiceNoteRoute::TranscribeForText; // §21.66 (voiceTextThread 0 never gets here either: the main view, above)
         }
         if (orphan)
         {
@@ -180,11 +192,13 @@ namespace Agentmaster::Msg
         switch (route)
         {
         case VoiceNoteRoute::RefuseMainView:
-            return L"\U0001F3A4 Voice notes are read in a session's topic, in the \U0001F50E Search topic (as a search), or in a new thread, which starts a new session.";
+            // §21.66: the voice2text topic is named too — the place for a note that should only become text.
+            return L"\U0001F3A4 Voice notes are read in a session's topic, in the \U0001F50E Search topic (as a search), in the \U0001F3A4 voice2text topic (as text you can copy), or in a new thread, which starts a new session.";
         case VoiceNoteRoute::RefuseOrphanTopic:
             return L"\U0001F3A4 This topic is being made again and goes away in a moment; send the voice note in its new topic.";
         case VoiceNoteRoute::Transcribe:
         case VoiceNoteRoute::TranscribeForSearch:
+        case VoiceNoteRoute::TranscribeForText:
         case VoiceNoteRoute::HoldForNewThread:
         case VoiceNoteRoute::HoldInBind:
         default:

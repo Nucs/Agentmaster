@@ -3090,7 +3090,8 @@ namespace Agentmaster::Msg
         /// spaces) and a model to pre-pick (ParseNewSessionArgs).</param>
         /// <param name="msg">The user's message (its id is quoted by the line where it was asked; with `holdMessage`, its copy is
         /// what the thread holds).</param>
-        /// <param name="fromThread">Where it was asked: 0 = the main view, else the Search topic's thread.</param>
+        /// <param name="fromThread">Where it was asked: 0 = the main view, else the Search topic's thread or (§21.66) the voice2text
+        /// topic's — the refusals are answered there, and the logs name which.</param>
         /// <param name="holdMessage">True: the message's WORDS open the thread — it is named after them (NewThreadNameForMessage),
         /// and holds them as the session's first prompt, remembered as moved (their edits go there, and no reply inside the thread
         /// quotes them). False: /newsession — the thread is named kNewSessionThreadName and holds nothing.</param>
@@ -3335,6 +3336,9 @@ namespace Agentmaster::Msg
             // §21.43: a note in the 🔎 Search topic — no session; _voiceRun gives the transcriber the fleet's folders and tab
             // titles as its vocabulary instead (VOICE.md §5.6). Said explicitly: an empty sessionId must never be read as it.
             bool forSearch{ false };
+            // §21.66: a note in the 🎤 voice2text topic — no session either: the same fleet vocabulary as a Search note (_voiceRun),
+            // and its transcript is POSTED as the topic's text (_voiceTextPost), never read. Never set together with forSearch.
+            bool forText{ false };
             int64_t threadId{ 0 };
             int64_t messageId{ 0 }; // the voice note's message (the reply quotes it; the queued prompt's reactions land on it)
             std::wstring fileId; // Telegram's file_id (getFile names the download)
@@ -3359,6 +3363,10 @@ namespace Agentmaster::Msg
             // (_handleSearchMessage), never queued for a session; false for every held plain message (those go through
             // _handleMessage again, which finds the Search topic by their thread).
             bool forSearch{ false };
+            // §21.66: a voice note of the 🎤 voice2text topic — its transcript is posted back as the topic's text with ⬆️ Merge
+            // (_voiceTextPost), never read as a prompt or a search; false for every held plain message (those go through
+            // _handleMessage again, which finds the voice2text topic by their thread).
+            bool forText{ false };
             std::wstring sessionId; // "" for a Search note
             json::Value msg; // the update's message (a voice item's is read again with the transcript as its text)
             Voice::VoiceTranscript result; // a done voice item's outcome
@@ -4482,6 +4490,122 @@ namespace Agentmaster::Msg
         /// <param name="threadId">The note's thread.</param>
         /// <param name="item">The done item.</param>
         void _voiceDeliverSlot(int64_t threadId, VoiceLaneItem& item) noexcept;
+
+        // ----- §21.66: the 🎤 VOICE2TEXT topic (Messaging.VoiceText.cpp; its pure half: MessagingVoiceText.h) -----
+        // A dedicated topic like 🔎 Search: a voice note there comes back as TEXT (the session echo's look, never cut), and every
+        // transcript after the first carries ⬆️ Merge, which appends it to the transcript above on one new line and deletes it. Its
+        // thread and its transcripts live in MessagingState (voiceTextThreadId, voiceTextEntries), under `_mtx` like the rest.
+
+        /// <summary>
+        /// §21.66, every tick (right after _ensureSearchTopic): keeps the 🎤 voice2text topic in existence while voice notes are on
+        /// (AppSettings::messagingVoiceEnabled — a topic where every note is refused would only clutter the list). No topic yet (a
+        /// first start with this build, another bot, or one found gone) → createForumTopic with its name, its 🎤 icon and its violet
+        /// creation color (the icon refused → made without it), then the topic's opening message. A topic the state names → ONCE per
+        /// bot start an editForumTopic with its own name and icon: ok or TOPIC_NOT_MODIFIED = it is there (a name the user changed is
+        /// put back); "message thread not found" twice, kVoiceTextGoneProbeGapMs apart = the user deleted it: forgotten with its
+        /// records, and the next tick makes a new one — the owner's "next time you launch it will auto create itself as it's
+        /// missing". A topic deleted while the app runs is found by the outbox's own probes (a held post) and forgotten in
+        /// _settleGoneThread.
+        /// </summary>
+        /// <remarks>
+        /// Paced like every topic call (_awaitCallSlot, _handleTickFlood), and never while creates of the chat are paused (§21.51). A
+        /// refused or unanswered call is tried again after kVoiceTextRetryMs, never on every 1.5 s tick. Tick thread only: the
+        /// _voiceText* retry, check and refusal members are the tick thread's.
+        /// </remarks>
+        /// <exception cref="std::bad_alloc">A call's parameters or a log line may fail to allocate; the tick loop's catch logs it
+        /// (Rule #18), and the next tick tries again.</exception>
+        void _ensureVoiceTextTopic();
+        /// <summary>
+        /// §21.66: a done voice2text note's words POSTED as the topic's text: the session echo's pages (VoiceTextPages: 🎤 and
+        /// italics, never cut), silent, quoting the note — the one page with ⬆️ Merge when the words fit one message and the bot keeps
+        /// a transcript above it — and recorded at the end of MessagingState::voiceTextEntries (found by its note until the post's
+        /// answer gives its message id; a refused post drops the record). Words that are all white space get VoiceTextNoWordsHtml
+        /// instead. Posted whatever the 🎤 echo switch says: the transcript is the topic's whole point. Tick thread (_voiceDeliver).
+        /// </summary>
+        /// <param name="threadId">The note's thread. When it is no longer the voice2text topic (one made again since), the words are
+        /// posted there without a record: they belong to the old topic's list.</param>
+        /// <param name="noteMessageId">The voice note's message (the transcript quotes it).</param>
+        /// <param name="text">The words (the transcript, and the note's caption after it).</param>
+        /// <param name="correctionError">Why the correction failed ("" = it ran, or was not asked for): its line goes under the words.</param>
+        /// <exception cref="std::bad_alloc">If a page, the record or a log line cannot be allocated.</exception>
+        void _voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError);
+        /// <summary>
+        /// §21.66: a message TYPED in the voice2text topic: /newsession opens a new session's thread (§21.48: it works everywhere,
+        /// _openNewSessionThread); any other command (/help, or one of a session's: /search and /search_tab were read before, as in
+        /// every topic) gets VoiceTextHelpHtml; plain words are left as they are — the owner's own notes beside the transcripts.
+        /// Poll thread, or the tick handing back a message that waited behind a voice note.
+        /// </summary>
+        /// <param name="msg">The message.</param>
+        /// <param name="threadId">The voice2text topic.</param>
+        /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+        void _handleVoiceTextMessage(const json::Value& msg, int64_t threadId);
+        /// <summary>§21.66: a ⬆️ Merge tap (kVoiceTextMergeCallbackData) on the transcript `messageId`: _voiceTextMerge's first try. Poll thread.</summary>
+        /// <param name="data">The callback data (only kVoiceTextMergeCallbackData is a merge; anything else answers with no toast).</param>
+        /// <param name="threadId">The thread the button sits in (logged).</param>
+        /// <param name="messageId">The message the button sits on: the transcript to merge into the one above.</param>
+        /// <returns>The tap's toast (a failure that the edit's answer finds replaces it).</returns>
+        /// <exception cref="std::bad_alloc">If the plan or the edit cannot be allocated.</exception>
+        std::wstring _onVoiceTextTap(const std::wstring& data, int64_t threadId, int64_t messageId);
+        /// <summary>
+        /// §21.66: one MERGE: planned under `_mtx` (PlanVoiceTextMerge), both records marked busy, and ONE editMessageText queued that
+        /// gives the transcript above the merged words (its own ⬆️ Merge passed again: an edit without a keyboard removes it). The
+        /// edit's answer goes to _onVoiceTextMergeEdited. Runs inside the tap's scope, so the button spins until the merge and the
+        /// delete after it are in (§21.28). Poll thread for a tap; the send thread for a retry after a target found deleted.
+        /// </summary>
+        /// <param name="sourceMessageId">The transcript tapped.</param>
+        /// <param name="attempt">0 for a tap; 1 or more for a retry after targets found deleted (capped by kVoiceTextMergeAttemptsMax).</param>
+        /// <returns>The toast for the plan (the edit's answer may replace it).</returns>
+        /// <exception cref="std::bad_alloc">If the plan, the edit or a log line cannot be allocated.</exception>
+        std::wstring _voiceTextMerge(int64_t sourceMessageId, int attempt);
+        /// <summary>
+        /// §21.66: Telegram's answer to a merge's edit (send thread, inside the tap's scope). Taken (or "not modified": an earlier try
+        /// went through and its answer was lost) → the target's record holds the merged words, the tapped record goes, and the tapped
+        /// message is retired (_voiceTextRetire). The target gone ("message to edit not found": the user deleted it) → its record goes
+        /// and the merge tries the transcript above it (_voiceTextMerge, attempt + 1). Anything else → both records are free again,
+        /// and the toast says Telegram refused it. Never throws (Rule #18 inside).
+        /// </summary>
+        /// <param name="sourceMessageId">The transcript tapped.</param>
+        /// <param name="targetMessageId">The transcript merged into.</param>
+        /// <param name="merged">The merged words the edit carried.</param>
+        /// <param name="attempt">The merge's try (see _voiceTextMerge).</param>
+        /// <param name="r">Telegram's answer to the edit.</param>
+        void _onVoiceTextMergeEdited(int64_t sourceMessageId, int64_t targetMessageId, const std::wstring& merged, int attempt, const TgResult& r) noexcept;
+        /// <summary>
+        /// §21.66: the merged-away transcript LEAVES the chat (the owner's pick, "Deleted"; the voice note stays): deleteMessage while
+        /// Telegram lets a bot delete it (CardTooOldToDelete's 48 h rule), else — or when the delete is refused for any reason but
+        /// "already gone" — an edit to kVoiceTextMergedAwayHtml with no button. Queued in the caller's tap scope. Any thread.
+        /// </summary>
+        /// <param name="messageId">The merged-away transcript.</param>
+        /// <param name="postedMs">When it was posted (0 = unknown: the delete is tried).</param>
+        /// <exception cref="std::bad_alloc">If an outbox item cannot be allocated.</exception>
+        void _voiceTextRetire(int64_t messageId, int64_t postedMs);
+        /// <summary>
+        /// §21.66: sets `text` as the toast of every tap the calling thread's scope holds (TapAnswer::SetToast) — how an edit's answer,
+        /// on the send thread, tells the tapped ⬆️ Merge what happened. Nothing outside a scope. Never throws.
+        /// </summary>
+        /// <param name="text">The toast.</param>
+        void _toastScopeTaps(const std::wstring& text) noexcept;
+
+        /// <summary>§21.66, tick thread: a refused or unanswered create of the voice2text topic is tried again only from this time on.</summary>
+        int64_t _voiceTextCreateRetryAtMs{ 0 };
+        /// <summary>§21.66, tick thread: the start's check of an existing voice2text topic is tried again only from this time on.</summary>
+        int64_t _voiceTextCheckRetryAtMs{ 0 };
+        /// <summary>
+        /// §21.66, tick thread: this bot start has checked the voice2text topic the state names (it is there), or made it — no more
+        /// checks until the next start (_start clears it).
+        /// </summary>
+        bool _voiceTextChecked{ false };
+        /// <summary>
+        /// §21.66, tick thread: how many "message thread not found" answers the start's check got in a row — the second, at least
+        /// kVoiceTextGoneProbeGapMs after the first, forgets the topic. Any other answer, and every start, sets it back to 0.
+        /// </summary>
+        int _voiceTextGoneAnswers{ 0 };
+        /// <summary>
+        /// §21.66, tick thread: Telegram refused the 🎤 icon in this run (TopicIconRefused), so the topic is made — and checked —
+        /// without one until the next start, which tries again. Separate from the state icons' and the Search topic's refusals: a
+        /// refusal of one id says nothing about the others.
+        /// </summary>
+        bool _voiceTextIconRefused{ false };
         /// <summary>
         /// §21.65: may a note that arrives now get a slot — is a NOTE PROMPT (§21.59) open for this session in this thread? Read
         /// without side effects (the prompt's own reading, _takeNoteText, claims it). Takes `_notesMtx` (a leaf).

@@ -29,6 +29,7 @@
 #include "Json.h"
 #include "MessagingCardPicture.h" // §21.42: the card's screenshot (CardPicture, its plan, its rich block and media list)
 #include "MessagingSessionControl.h" // §21.41: who gets the card's ⎋ Esc and 🌙 Deactivate (SessionTakesEsc, SessionIsDeactivatable)
+#include "MessagingVoiceText.h" // §21.66: the 🎤 voice2text topic's transcript records (MessagingState::voiceTextEntries) and their JSON
 #include "ProcessInspect.h" // NormalizeRecapText (the one away_summary normalizer every recap reader shares)
 #include "SessionModels.h"
 #include "TelegramFormat.h"
@@ -2600,6 +2601,20 @@ namespace Agentmaster::Msg
         /// and MessagingService::_setSearchTopicIcon gives that topic the icon once. Persisted as `searchIconThreadId`.
         /// </summary>
         int64_t searchIconThreadId{ 0 };
+        /// <summary>
+        /// §21.66: the 🎤 VOICE2TEXT topic (a thread id; 0 = none yet, or forgotten once Telegram said it is gone — the tick's
+        /// MessagingService::_ensureVoiceTextTopic then makes a new one). Per bot like everything here: the identity gate's reset
+        /// clears it. Persisted as `voiceTextThreadId`; not volatile for the older-writer repair — an older build never touches the
+        /// topic, so the shadow's id is still the topic's.
+        /// </summary>
+        int64_t voiceTextThreadId{ 0 };
+        /// <summary>
+        /// §21.66: the transcripts the voice2text topic shows, oldest first (MessagingVoiceText.h VoiceTextEntry: the bot's message, the
+        /// note it quotes, the words, whether it carries ⬆️ Merge) — what a ⬆️ Merge tap needs to find "the transcript above" and its
+        /// words, after a restart too. At most kVoiceTextEntriesMax; cleared with the topic (made again, or another bot). Persisted as
+        /// `voiceTextEntries` (omitted while empty; a record whose post was never answered is not written).
+        /// </summary>
+        std::vector<VoiceTextEntry> voiceTextEntries;
         int64_t setupNoticeMs{ 0 }; // when the "turn Threaded Mode on" notice was last sent (0 = never)
         /// <summary>
         /// The bot this state belongs to (getMe's user id; 0 = written before the key existed, or never connected).
@@ -2723,6 +2738,12 @@ namespace Agentmaster::Msg
         o.Set(L"updateOffset", json::Value::MkNum(static_cast<double>(s.updateOffset)));
         o.Set(L"searchThreadId", json::Value::MkNum(static_cast<double>(s.searchThreadId)));
         o.Set(L"searchIconThreadId", json::Value::MkNum(static_cast<double>(s.searchIconThreadId))); // §21.46
+        o.Set(L"voiceTextThreadId", json::Value::MkNum(static_cast<double>(s.voiceTextThreadId))); // §21.66 (0 = no voice2text topic)
+        if (json::Value entries = VoiceTextEntriesToJson(s.voiceTextEntries); !entries.arr.empty())
+        {
+            // §21.66: the voice2text topic's transcripts (omitted while none is posted: a file without the key reads as none).
+            o.Set(L"voiceTextEntries", std::move(entries));
+        }
         o.Set(L"setupNoticeMs", json::Value::MkNum(static_cast<double>(s.setupNoticeMs)));
         o.Set(L"botId", json::Value::MkNum(static_cast<double>(s.botId)));
         o.Set(L"botUsername", json::Value::MkStr(s.botUsername));
@@ -2858,6 +2879,16 @@ namespace Agentmaster::Msg
         s.updateOffset = v.I64At(L"updateOffset", 0);
         s.searchThreadId = v.I64At(L"searchThreadId", 0);
         s.searchIconThreadId = v.I64At(L"searchIconThreadId", 0); // §21.46 (absent: the Search topic has no icon yet — given once)
+        // §21.66 (absent in a file written before it: no voice2text topic yet — the tick makes one). A negative id reads as none: it
+        // could only come from a damaged file, and a topic that never exists must not hold the creation back.
+        s.voiceTextThreadId = (std::max)(int64_t{ 0 }, v.I64At(L"voiceTextThreadId", 0)); // (std::max): the <windows.h> macro
+        // The records are READ either way (the lookup marks the key as this build's, PERSISTENCE.md §17: an unread key would be kept
+        // as residue and written back forever), then kept only with a topic — records without one name messages of no topic.
+        std::vector<VoiceTextEntry> voiceTextEntries = VoiceTextEntriesFromJson(v.Find(L"voiceTextEntries"));
+        if (s.voiceTextThreadId > 0)
+        {
+            s.voiceTextEntries = std::move(voiceTextEntries);
+        }
         s.setupNoticeMs = v.I64At(L"setupNoticeMs", 0);
         s.botId = v.I64At(L"botId", 0); // absent in a file written before the key: 0 = "take the first bot seen"
         s.botUsername = v.StrAt(L"botUsername");

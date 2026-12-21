@@ -6960,8 +6960,11 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   the tick thread, which is safe: `_search` is written only under `_mtx`, and `SearchBridge`'s methods may be called from any
   of the service's threads. The topic's `/help` says a voice note is a search too. Before: "The 🔎 Search topic reads typed
   searches only — type it, or send the voice note in a session's topic."
+* **In the 🎤 voice2text topic** (2026-12-21, §21.66; NOT BUILT): a note is transcribed with the fleet's vocabulary, like a Search
+  note (`VoiceNoteRoute::TranscribeForText`), and comes back as TEXT: the echo's messages, never read as a prompt or a search. Every
+  transcript after the first carries ⬆️ Merge, which appends it to the transcript above on ONE new line and deletes it.
 * **Answered, never queued:** a note in the chat's main view (its answer names where a note IS read: a session's topic, the
-  🔎 Search topic, a new thread) or in a recreated topic's old thread, with voice notes off, with no transcriber (the m5
+  🔎 Search topic, the 🎤 voice2text topic, a new thread) or in a recreated topic's old thread, with voice notes off, with no transcriber (the m5
   harness), with no file, over 20 MB — all of these at the note's ARRIVAL, a held note too, so it never waits through a folder
   pick to fail — or a failed transcription ("🎤 I could not transcribe this voice note: <why>").
 * **Engines** (VOICE.md §6): a local VOICE WORKER (`voiceEngine = worker`: `voiceWorkerCommand`, or the bundled worker once it
@@ -9864,6 +9867,162 @@ All in hooks.log.
 6. The PC's Send now with a transcribing note first: the notice "Not yet: a voice note is being transcribed", nothing sent.
 7. Quit Agentmaster while a long note is transcribed, start it again: the ticket goes, the 👀 comes off, the reply asks to send it
    again.
+
+### 21.66 🎤 voice2text: a topic where a voice note comes back as text, and ⬆️ Merge grows one message (2026-12-21; NOT BUILT — the next build must purge: `MessagingModels.h`'s `MessagingState`, `Messaging.h`'s `MessagingService`, `VoiceJob` and `VoiceLaneItem`, `MessagingOutbox.h`'s `HeldThread` and `VoiceBridge.h`'s `VoiceNote` changed)
+
+> The owner's request (2026-12-21): a new special topic, "similar to the search topic", named **voice2text** ("together without
+> spaces"), that the bot makes by itself — "on the next update or next time you launch it will auto create itself as it's
+> missing". A voice note there is transcribed "the same way exactly we do for a topic of a tab or a Claude session", and comes back
+> as text. Then: "as soon as I send the second voice message, the second voice message gets a button … an up arrow and then the word
+> 'merge'. So when I click that, the second message appends itself onto the first message simply with a new line, nothing more than
+> that. So there's no empty line between the first and second, there's just a new line and not at the end of the row."
+
+#### 21.66.1 The decisions
+
+The owner's picks (2026-12-21, AskUserHtmlQuestion with rendered Telegram mocks):
+- **⬆️ Merge DELETES the merged-away transcript.** The first message becomes both texts; the second bot message is removed; the
+  owner's voice note stays. Rejected: "Kept, marked merged" (the words would show twice) and "Deleted with its recording" (the
+  recording would be gone from the chat).
+- **A transcript looks like a session's echo:** "🎤 " and the words in italics, quoting the note — exactly the echo's messages
+  (`BuildVoiceEchoPages`), so it is never cut (§21.30 "Your words in full"). A copy starts with the 🎤. Rejected: plain text.
+
+Taken as the obvious defaults, without a question:
+- The vocabulary is the FLEET's, as for a 🔎 Search note (VOICE.md §5.6). The topic has no session.
+- The icon is Telegram's own 🎤: #69 of `getForumTopicIconStickers`, id `5382003830487523366`, read 2026-12-21. The list also holds
+  🎙 (`5377544228505134960`), 🗣 (`5370870893004203704`) and 📝 (`5373251851074415873`).
+- The creation color is violet (`kTelegramTopicColors[2]`), so it is not Search's blue.
+- Words typed there are left alone.
+- The topic is made only while voice notes are on.
+
+#### 21.66.2 The topic
+
+- **Made when missing** (`_ensureVoiceTextTopic`, on every tick right after `_ensureSearchTopic`). This runs when
+  `MessagingState::voiceTextThreadId` is 0 and voice notes are on (`messagingVoiceEnabled`). It calls `createForumTopic` with the
+  name `voice2text`, the 🎤 icon and the violet color. If Telegram refuses the icon, the topic is made without one for this run.
+  Any other refusal is retried after 60 s (`kVoiceTextRetryMs`). `BOT_TOPIC_WRONG_HOME` pauses every create of the chat (§21.51).
+  The new topic then gets its opening message (`VoiceTextIntroHtml`).
+- **Checked once per bot start.** A topic the state names gets one `editForumTopic` with its own name and icon.
+  - "ok" or `TOPIC_NOT_MODIFIED`: the topic is there. A name the user changed is put back.
+  - "message thread not found" twice, 20 s apart (`kVoiceTextGoneProbeGapMs`): the user deleted it. It is forgotten with its
+    records, and the next tick makes a new one. One answer is never the verdict (MESSAGING_OUTBOX.md §8).
+  - The fields are what make the check work. An edit that changes no field answers "ok" even for a dead topic
+    (tdlib/telegram-bot-api#944).
+  - This check is what makes a topic deleted while Agentmaster was closed come back at the next launch.
+- **Deleted while the app runs:** the bot's next post there is held by the outbox (§21.50). The outbox probes the topic with its
+  own name and icon (`HeldThread::voiceTextTopic`). Once the topic counts as gone, `_settleGoneThread` forgets it, as it forgets the
+  Search topic, and the tick makes a new one. The held posts move there under "♻️ This topic was made again".
+- **Another bot** (the identity gate) starts with no voice2text topic.
+- **The pinned directory** (§21.16) lists it as a second dedicated topic, "🎤 voice2text", once it exists.
+- **Never a new session's thread.** Its creation notice, a rename and its messages never reach the new-thread wizard
+  (`_handleMessage`, `DecideVoiceNoteRoute`).
+
+#### 21.66.3 A voice note there
+
+- **The route:** `DecideVoiceNoteRoute` → `TranscribeForText`, tested after the Search topic and before the orphan mark.
+- **Arrival** (`_voiceTake`): the note gets 👀 and joins its thread's lane, so a typed message waits behind it. It gets no queue slot
+  (§21.65), and no session is marked read.
+- **Transcription** (`_voiceRun`): the fleet's vocabulary (`VoiceNote::forSearch`), and `VoiceNote::forText` names it
+  `voice2text` in voice.log.
+- **The post** (`_voiceDeliver` → `_voiceTextPost`): the echo's messages, silent, quoting the note.
+  - A caption under the recording follows the words after an empty line, as in a session's topic.
+  - A transcript that fits ONE message carries ⬆️ Merge when the bot keeps a transcript above it.
+  - Every transcript is recorded in `MessagingState::voiceTextEntries` (at most 40, `kVoiceTextEntriesMax`). A record is saved
+    once Telegram's answer gives its message id; a refused post drops it.
+  - It is posted whatever the 🎤 echo switch says: the transcript is the topic's whole point.
+  - Words that are white space only get "🎤 I heard no words in this voice note." A failure gets the usual "🎤 I could not
+    transcribe this voice note: …".
+- **Typed messages:** plain words are left as they are. `/newsession` opens a new session's thread, as everywhere (§21.48). Any
+  other command gets the topic's help (`VoiceTextHelpHtml`). `/search` and `/search_tab` work as in every topic.
+- **The main view** answers a voice note sent there with the places a note is read. That list now names the voice2text topic.
+
+#### 21.66.4 ⬆️ Merge
+
+- **The button:** `v2t:merge`, stateless. The transcript is the message the button sits on (the callback query's message id), so
+  the button works after a restart too.
+- **The plan** (`PlanVoiceTextMerge`): the target is the record right ABOVE the tapped one. Merged-away transcripts and ones found
+  deleted leave the list, so the target is the nearest transcript still there.
+  - Busy: a merge into or out of either one waits for Telegram.
+  - TooLong: either one spans several messages, or the two would not fit one message (the echo's page room, 3,500 characters of
+    HTML). The words are never cut.
+  - NothingAbove: the first transcript. Unknown: no record for the tapped message (merged already, or older than the 40 kept).
+- **The text** (`JoinVoiceText`): the owner's rule. White space at the seam is dropped (the end of the first, the start of the
+  second), then ONE line break joins them. There is never an empty line between them, and the second always starts its own row.
+  Line breaks inside either text stay.
+- **The work:** one `editMessageText` gives the target the merged words, with the target's own ⬆️ Merge given back (an edit
+  without a keyboard removes it). Both records are busy until Telegram answers.
+  - **Taken** (or "message is not modified": an earlier answer was lost): the records follow. The tapped message is then deleted
+    (`deleteMessage`). Past Telegram's 48 h for a bot's delete (`CardTooOldToDelete`), or when the delete is refused, it is edited
+    to "⬆️ merged into the message above" with no button.
+  - **"message to edit not found"** (the user deleted the target): the target's record is dropped and the merge goes one
+    transcript up, at most 8 tries.
+  - **Anything else:** both records are freed, and the toast says why.
+- **The tap:** the button spins until the edit and the delete are in (§21.28). The toast says what happened ("⬆️ Merged into the
+  message above", or why not).
+- **Chains:** a merged message keeps its own ⬆️ Merge, so several notes grow one message, ready to copy. A merged message drops a
+  "⚠️ not corrected" line: its words are no longer one hearing.
+
+#### 21.66.5 The code
+
+- **Pure, harness-tested:** `AgentMaster/MessagingVoiceText.h`. It holds the name, the icon and the color; `VoiceTextEntry` with
+  its JSON; `AppendVoiceTextEntry` and the lookups; `JoinVoiceText`; `PlanVoiceTextMerge` and the toasts; `VoiceTextPages` (=
+  `BuildVoiceEchoPages`); the button rows; the "gone" refusals; and the texts. `MessagingVoice.h` gains `TranscribeForText`,
+  `DecideVoiceNoteRoute`'s `voiceTextThread` (default 0) and the main view's answer.
+- **Service:** `Messaging.VoiceText.cpp` (new) holds `_ensureVoiceTextTopic`, `_voiceTextPost`, `_handleVoiceTextMessage`,
+  `_onVoiceTextTap` / `_voiceTextMerge` / `_onVoiceTextMergeEdited`, `_voiceTextRetire` and `_toastScopeTaps`. The seams:
+  - `Messaging.Voice.cpp`: the route, `forText`, the vocabulary and the post.
+  - `Messaging.Inbound.cpp`: the routing and the tap.
+  - `Messaging.cpp`: the tick call, the per-start resets, the identity reset, the outbox's hold, probe and gone handling, and the
+    directory chip.
+  - `MessagingModels.h`: `voiceTextThreadId` and `voiceTextEntries`, saved in the state store's head row.
+  - `MessagingOutbox.h` (`HeldThread::voiceTextTopic`) and `VoiceBridge.h` + `VoiceTranscriber.cpp` (`VoiceNote::forText`).
+- **Tests:** `tests_voice_text.cpp`, `TestVoiceTextTopic` (m5).
+  - The constants, and a callback data no other family's prefix takes.
+  - `JoinVoiceText`'s one line break.
+  - Every verdict of the plan, a chain of merges, and a deleted target going one up.
+  - The records' JSON and cap, and the look and the texts.
+  - The route, and the state round trip.
+
+#### 21.66.6 Logs
+
+hooks.log:
+- `[msg] topic created: voice2text (thread N, icon 🎤)`.
+- The start's check: `[msg] voice2text topic (thread N) is there: name "voice2text", icon 🎤`, or `… Telegram did not find it (…);
+  asked again in 20 s`, then `… is gone in Telegram (two checks); a new one is made`.
+- `[msg] the voice2text topic could not be created (…); tried again in 60 s`.
+- A note: `[msg] voice2text topic voice note queued for transcription (message N, voice, S s, posted back as text: the fleet's names
+  are its vocabulary)`, then `[msg] voice2text topic voice note transcribed (message N, …): posted as text`, then `[msg] voice2text
+  topic: voice note N posted as text (C chars, P message(s)[, with ⬆️ Merge])`.
+- A merge: `[msg] voice2text: ⬆️ Merge of message N into message M queued (C chars)`, then `[msg] voice2text: message N merged into
+  message M (C chars)`. Or `… not done: <toast>`; `… message M is gone (deleted in Telegram); the merge of message N goes on with the
+  transcript above it`; `… Telegram refused the merge …`; `… the merged message N could not be deleted (…); it now says it was
+  merged`.
+- `[nav] remote telegram voice voice2text seconds=S` / `-> text chars=C`; `[nav] remote telegram voice2text merge msg=N thread=T`
+  / `merged msg=N into=M` / `topic created thread=T`.
+
+voice.log: `[voice] voice2text <engine>: … (the fleet's: F folder(s), T title(s) offered) …`.
+
+#### 21.66.7 Limits and open
+
+- The bot keeps the newest 40 transcripts. A ⬆️ Merge on an older one is refused ("can no longer be merged").
+- A note transcribed while its topic was made again is posted where the old topic's posts go (the new topic), without a record.
+  It takes no part in a merge.
+- A topic the user deletes while Agentmaster runs is noticed only when the bot next posts there, or at the next start's check.
+- There is no undo of a merge. Merging goes only "into the one above".
+- Turning voice notes OFF keeps an existing topic. Notes there are answered "Voice notes are off".
+- An older build that runs in between knows nothing of the topic: a message there would start its new-thread wizard.
+
+**Check after the build** (dev, the dev bot, a voice worker configured):
+1. The start: a topic `voice2text` with the 🎤 icon appears with its opening message (hooks.log `topic created: voice2text`). The
+   pinned directory lists 🎤 voice2text under 🔎 Search.
+2. A voice note there: 👀, then the 🎤 italic transcript quoting it, with no button (the first one). Nothing is queued anywhere.
+3. A second note: its transcript carries ⬆️ Merge. Tap it: the button spins, then the first message reads both texts with one line
+   break and no empty line. The second transcript is gone, the second voice note stays, and the toast reads "⬆️ Merged into the
+   message above".
+4. A third note, ⬆️ Merge: the first message holds all three, each starting its own row.
+5. Delete the topic in Telegram, then restart Agentmaster. About 20 s after the start a new voice2text topic appears (hooks.log:
+   `is gone in Telegram (two checks); a new one is made`, then `topic created: voice2text`).
+6. A typed message there gets no answer; `/help` gets the topic's help; `/newsession` opens a new thread with its wizard.
+7. Rename the topic in Telegram, then restart: it is named `voice2text` again.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

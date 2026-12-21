@@ -15,7 +15,9 @@
 //                _handleTopicMessage — the same path as a typed message (a queued prompt with its reactions on the NOTE, an
 //                answer to an open question card, a backlog question for a note sent while Agentmaster was closed) — or, for a
 //                Search note, by _handleSearchMessage, the path of a search typed there (a request asked of the Search agent,
-//                /clear, a fleet command; the backlog answer for a note sent while Agentmaster was closed)
+//                /clear, a fleet command; the backlog answer for a note sent while Agentmaster was closed) — or, for a 🎤 voice2text
+//                note (§21.66, the fleet's vocabulary like a Search note's), POSTED as that topic's text with ⬆️ Merge and read by
+//                nothing (_voiceTextPost, Messaging.VoiceText.cpp)
 // Messages of the same thread that arrive while a note is pending wait in its lane and are handed to _handleMessage again in
 // arrival order, so "voice, then a typed follow-up" reaches the session (or the search) in that order.
 //
@@ -73,20 +75,31 @@ namespace Agentmaster::Msg
         /// </summary>
         /// <param name="forSearch">The note is the Search topic's (VoiceJob / VoiceLaneItem::forSearch).</param>
         /// <param name="sessionId">Its session ("" for a Search note).</param>
+        /// <param name="forText">§21.66: the note is the 🎤 voice2text topic's (VoiceJob / VoiceLaneItem::forText): named "voice2text
+        /// topic" — it has no session either. Defaults to false, so the session and Search callers read as before.</param>
         /// <returns>The label.</returns>
         /// <exception cref="std::bad_alloc">If the label cannot be allocated.</exception>
-        std::wstring VoiceLogWho(bool forSearch, const std::wstring& sessionId)
+        std::wstring VoiceLogWho(bool forSearch, const std::wstring& sessionId, bool forText = false)
         {
+            if (forText)
+            {
+                return L"voice2text topic";
+            }
             return forSearch ? std::wstring{ L"Search topic" } : ShortId(sessionId);
         }
 
-        /// <summary>Who a voice note's [nav] line names: its session's short id, or "search" for the Search topic's note.</summary>
+        /// <summary>Who a voice note's [nav] line names: its session's short id, "search" for the Search topic's note, "voice2text" for that topic's.</summary>
         /// <param name="forSearch">The note is the Search topic's.</param>
         /// <param name="sessionId">Its session ("" for a Search note).</param>
+        /// <param name="forText">§21.66: the note is the voice2text topic's (defaults to false: the callers of before read as before).</param>
         /// <returns>The label.</returns>
         /// <exception cref="std::bad_alloc">If the label cannot be allocated.</exception>
-        std::wstring VoiceNavWho(bool forSearch, const std::wstring& sessionId)
+        std::wstring VoiceNavWho(bool forSearch, const std::wstring& sessionId, bool forText = false)
         {
+            if (forText)
+            {
+                return L"voice2text";
+            }
             return forSearch ? std::wstring{ L"search" } : ShortId(sessionId);
         }
 
@@ -416,13 +429,15 @@ namespace Agentmaster::Msg
         if (sessionId.empty())
         {
             int64_t searchThread = 0;
+            int64_t voiceTextThread = 0; // §21.66: the 🎤 voice2text topic, a dedicated topic like Search (never a wizard's thread)
             bool orphan = false;
             {
                 std::lock_guard lk{ _mtx };
                 searchThread = _state.searchThreadId;
+                voiceTextThread = _state.voiceTextThreadId;
                 orphan = std::find(_state.orphanThreads.begin(), _state.orphanThreads.end(), threadId) != _state.orphanThreads.end();
             }
-            route = DecideVoiceNoteRoute(false, false, threadId, searchThread, orphan);
+            route = DecideVoiceNoteRoute(false, false, threadId, searchThread, orphan, voiceTextThread);
         }
         else
         {
@@ -432,6 +447,9 @@ namespace Agentmaster::Msg
         // A Search note takes the transcribe path below with an EMPTY session: the job, its lane item and every line about it
         // carry this flag, so nothing downstream reads "no session" as "a session's note gone missing".
         const bool forSearch = route == VoiceNoteRoute::TranscribeForSearch;
+        // §21.66: a voice2text note takes the same path with an empty session, under its own flag: its transcript is POSTED as the
+        // topic's text (_voiceTextPost), never read as a search or a prompt.
+        const bool forText = route == VoiceNoteRoute::TranscribeForText;
         if (edited)
         {
             // An edited note (its caption) is never read again — but a copy a wizard or a bind still holds takes the edit, so the
@@ -451,6 +469,7 @@ namespace Agentmaster::Msg
         VoiceJob job;
         job.sessionId = sessionId;
         job.forSearch = forSearch;
+        job.forText = forText; // §21.66
         job.threadId = threadId;
         job.messageId = messageId;
         job.fileId = media->StrAt(L"file_id");
@@ -490,7 +509,7 @@ namespace Agentmaster::Msg
         if (!refusal.empty())
         {
             _reply(threadId, refusal, false, json::Value{}, messageId);
-            LogNav(L"remote telegram voice " + VoiceNavWho(forSearch, sessionId) + L" -> refused");
+            LogNav(L"remote telegram voice " + VoiceNavWho(forSearch, sessionId, forText) + L" -> refused");
             return true;
         }
         // D2 is judged at ARRIVAL: a note read live stays live however long its transcription takes (a first worker start loads a
@@ -533,6 +552,7 @@ namespace Agentmaster::Msg
                 item.isVoice = true;
                 item.held = heldByNewThread;
                 item.forSearch = forSearch;
+                item.forText = forText; // §21.66: never a slot (no session), so always a lane item
                 item.sessionId = sessionId;
                 item.msg = msg;
                 item.liveAtArrival = liveAtArrival;
@@ -558,27 +578,30 @@ namespace Agentmaster::Msg
             {
                 _dropVoiceSlot(sessionId, slotId, true);
             }
-            _log(L"[msg] " + VoiceLogWho(forSearch, sessionId) + L" voice note not transcribed (message " + std::to_wstring(messageId) + L"): the bot is stopping");
+            _log(L"[msg] " + VoiceLogWho(forSearch, sessionId, forText) + L" voice note not transcribed (message " + std::to_wstring(messageId) + L"): the bot is stopping");
             return true;
         }
         _voiceCv.notify_all();
         // The note is heard: 👀 until its transcript is read (then the queued prompt's own reactions take over, §7.1; a Search
-        // note's then gets the "Searching…" line, as a typed search does).
+        // note's then gets the "Searching…" line, as a typed search does; a voice2text note's comes off when its text is posted).
         _react(messageId, kVoiceHeardReaction);
-        if (!forSearch)
+        if (!forSearch && !forText)
         {
-            // Any action in a topic marks its session READ on the PC; the Search topic has no session to mark.
+            // Any action in a topic marks its session READ on the PC; the Search and voice2text topics have no session to mark.
             _registry->UpdateQuiet(sessionId, [](SessionInfo& s) { s.readUnixMs = WallMs(); });
         }
         // §21.65: whether the note holds a place in the queue already, or why not (the old way: its transcript is read first).
-        const std::wstring slotWords = forSearch ? std::wstring{} :
+        const std::wstring slotWords = forSearch || forText ? std::wstring{} :
                                        !slotId.empty() ? L"; queued as prompt " + ShortId(slotId) + L" now, its words fill it" :
                                                          L"; not queued yet: " + std::wstring{ VoiceSlotVerdictWords(verdict) };
-        _log(L"[msg] " + VoiceLogWho(forSearch, sessionId) + L" voice note queued for transcription (message " + std::to_wstring(messageId) + L", " + kind + L", " +
+        _log(L"[msg] " + VoiceLogWho(forSearch, sessionId, forText) + L" voice note queued for transcription (message " + std::to_wstring(messageId) + L", " + kind + L", " +
              std::to_wstring(job.durationSec) + L" s" +
-             (forSearch ? L", a search: the fleet's names are its vocabulary" : heldByNewThread ? L", held by its new thread until the session came up" : L"") + slotWords +
-             L")");
-        LogNav(L"remote telegram voice " + VoiceNavWho(forSearch, sessionId) + L" seconds=" + std::to_wstring(job.durationSec) + (slotId.empty() ? L"" : L" slot"));
+             (forSearch      ? L", a search: the fleet's names are its vocabulary" :
+              forText        ? L", posted back as text: the fleet's names are its vocabulary" :
+              heldByNewThread ? L", held by its new thread until the session came up" :
+                               L"") +
+             slotWords + L")");
+        LogNav(L"remote telegram voice " + VoiceNavWho(forSearch, sessionId, forText) + L" seconds=" + std::to_wstring(job.durationSec) + (slotId.empty() ? L"" : L" slot"));
         return true;
     }
 
@@ -763,9 +786,13 @@ namespace Agentmaster::Msg
             note.audioPath = path;
             note.durationSec = job.durationSec;
             note.sessionId = job.sessionId;
-            if (job.forSearch)
+            if (job.forSearch || job.forText)
             {
+                // §21.66: a 🎤 voice2text note has no session either — it says whatever the owner wants written, most often about
+                // the fleet's projects, so it gets the Search note's vocabulary (the fleet's folders and tab titles); `forText` only
+                // names it in voice.log.
                 note.forSearch = true;
+                note.forText = job.forText;
                 FillVoiceSearchContext(*_registry, note);
             }
             else if (const auto s = _session(job.sessionId))
@@ -922,8 +949,8 @@ namespace Agentmaster::Msg
             {
                 _react(messageId, L"");
                 _reply(threadId, VoiceNotTranscribedHtml(r.error), false, json::Value{}, messageId);
-                _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId) + L" voice note not transcribed (message " + std::to_wstring(messageId) + L"): " + r.error);
-                LogNav(L"remote telegram voice " + VoiceNavWho(item.forSearch, item.sessionId) + L" -> failed");
+                _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId, item.forText) + L" voice note not transcribed (message " + std::to_wstring(messageId) + L"): " + r.error);
+                LogNav(L"remote telegram voice " + VoiceNavWho(item.forSearch, item.sessionId, item.forText) + L" -> failed");
                 return;
             }
             // The text the note says, with the caption (a recording sent with words typed under it) after it.
@@ -931,6 +958,17 @@ namespace Agentmaster::Msg
             if (const std::wstring caption = item.msg.StrAt(L"caption"); !caption.empty())
             {
                 text += L"\n\n" + caption;
+            }
+            if (item.forText)
+            {
+                // §21.66: the 🎤 voice2text topic's note — its words ARE the answer: posted as the topic's text (the echo's look, with
+                // ⬆️ Merge when a transcript is above it) and read by nothing. The 👀 comes off as the text goes up.
+                _react(messageId, L"");
+                _voiceTextPost(threadId, messageId, text, r.correctionError);
+                _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId, true) + L" voice note transcribed (message " + std::to_wstring(messageId) + L", " +
+                     TranscriptLogFacts(r) + L"): posted as text");
+                LogNav(L"remote telegram voice voice2text -> text chars=" + std::to_wstring(text.size()));
+                return;
             }
             _postVoiceEcho(threadId, messageId, r);
             _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId) + L" voice note transcribed (message " + std::to_wstring(messageId) + L", " +

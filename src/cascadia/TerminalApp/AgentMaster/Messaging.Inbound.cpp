@@ -900,6 +900,9 @@ namespace Agentmaster::Msg
             }
         }
         int64_t searchThread = 0;
+        // §21.66: the 🎤 voice2text topic — a dedicated topic like Search: never a new session's thread (its messages, its rename and
+        // its creation notice are its own), and a typed message there is left to _handleVoiceTextMessage.
+        int64_t voiceTextThread = 0;
         std::wstring sessionId;
         // §21.17: the thread is a session's topic AND still has its new-thread bind — the tick is binding it right now and hands
         // the bind's messages over (_adoptBoundThreads). A message then joins the bind behind the ones it holds, so the session
@@ -908,6 +911,7 @@ namespace Agentmaster::Msg
         {
             std::lock_guard lk{ _mtx };
             searchThread = _state.searchThreadId;
+            voiceTextThread = _state.voiceTextThreadId;
             for (const auto& [sid, t] : _state.topics)
             {
                 if (t.threadId == threadId && threadId != 0)
@@ -926,7 +930,7 @@ namespace Agentmaster::Msg
         {
             // §21.17: a thread the user opened starts a NEW SESSION — its folder picker goes up at once (before §21.17 the bot
             // answered that topics are made from the tabs).
-            if (threadId != 0 && threadId != searchThread && sessionId.empty())
+            if (threadId != 0 && threadId != searchThread && threadId != voiceTextThread && sessionId.empty())
             {
                 _onUserThreadCreated(threadId, msg);
             }
@@ -942,11 +946,12 @@ namespace Agentmaster::Msg
                 {
                     _onUserTopicRenamed(sessionId, threadId, newName->str);
                 }
-                else if (threadId != 0 && threadId != searchThread)
+                else if (threadId != 0 && threadId != searchThread && threadId != voiceTextThread)
                 {
                     // §21.25: a thread still in its wizard, or whose launch runs — the name is the coming session's title (the
                     // picker says "rename this thread to change it"; before §21.25 such a rename was ignored and the bind
-                    // named the topic back).
+                    // named the topic back). §21.66: a rename of the voice2text topic names no session (the next start's check
+                    // names it back).
                     _onNewThreadRenamed(threadId, newName->str);
                 }
             }
@@ -983,7 +988,7 @@ namespace Agentmaster::Msg
         // §21.25: a NEW thread whose first and only message is such a command (the user opened a thread to search) is empty once
         // the command left it: the creation never started, and the empty thread is deleted (the user's rule for an aborted
         // creation). A thread with a picker, held messages or a name the user gave it is kept (_abortUntouchedNewThread).
-        const bool wizardCandidate = sessionId.empty() && threadId != 0 && threadId != searchThread;
+        const bool wizardCandidate = sessionId.empty() && threadId != 0 && threadId != searchThread && threadId != voiceTextThread; // §21.66: never the voice2text topic
         if (!edited && IsSearchTabCommand(text))
         {
             if (_jumpToSearchTopic(threadId, msg.I64At(L"message_id", 0)) && wizardCandidate)
@@ -1023,6 +1028,17 @@ namespace Agentmaster::Msg
             if (!edited)
             {
                 _handleSearchMessage(msg, threadId);
+            }
+            return;
+        }
+        // §21.66: the 🎤 voice2text topic — its voice notes went to the voice path above (_voiceTake); a typed message is the owner's
+        // own (left alone) or a command (answered with the topic's help). Never a new session's first message, as a thread no session
+        // owns would make it below. An edit asks for nothing.
+        if (threadId != 0 && threadId == voiceTextThread)
+        {
+            if (!edited)
+            {
+                _handleVoiceTextMessage(msg, threadId);
             }
             return;
         }
@@ -3238,6 +3254,14 @@ namespace Agentmaster::Msg
         if (data.rfind(L"dl:", 0) == 0)
         {
             answer(_filesOnTap(data, threadId));
+            return;
+        }
+        // §21.66: the 🎤 voice2text topic's ⬆️ MERGE ("v2t:merge") — stateless: the transcript is the message the button sits on, and the
+        // one above it is found in the records at the tap, so it works after a restart too. The toast says what happened; the tap stays
+        // busy until the edit and the delete are in (§21.28).
+        if (data == kVoiceTextMergeCallbackData)
+        {
+            answer(_onVoiceTextTap(data, threadId, messageId));
             return;
         }
         // The Search topic's STATELESS buttons (§21.7): "⊘ Clear" and the PICK of an answer's row. They carry no token,
@@ -7587,7 +7611,14 @@ namespace Agentmaster::Msg
     {
         const int64_t msgId = msg.I64At(L"message_id", 0);
         const std::wstring name = holdMessage ? NewThreadNameForMessage(msg.StrAt(L"text")) : std::wstring{ kNewSessionThreadName };
-        const std::wstring where = fromThread == 0 ? std::wstring{ L"the main view" } : std::wstring{ L"the Search topic" };
+        int64_t voiceTextThread = 0; // §21.66: /newsession works in the voice2text topic too; the logs name where it was asked
+        {
+            std::lock_guard lk{ _mtx };
+            voiceTextThread = _state.voiceTextThreadId;
+        }
+        const std::wstring where = fromThread == 0                                    ? std::wstring{ L"the main view" } :
+                                   fromThread == voiceTextThread && voiceTextThread > 0 ? std::wstring{ L"the voice2text topic" } :
+                                                                                          std::wstring{ L"the Search topic" };
         {
             // §21.51: while Telegram refuses topics for this chat (BOT_TOPIC_WRONG_HOME), no create is asked for — it would be one
             // more refusal and one more "topic … was created" notice that no bot can delete. The user hears when it may work again.

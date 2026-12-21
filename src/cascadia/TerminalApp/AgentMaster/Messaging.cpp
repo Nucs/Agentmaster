@@ -1175,6 +1175,13 @@ namespace Agentmaster::Msg
             _searchCreateRetryAtMs = 0;
             _searchIconRetryAtMs = 0; // §21.46: every start may give the Search topic its icon at once
             _searchIconRefused = false; // §21.46: and tries the 🔎 again after a refusal in the previous run
+            // §21.66: every start checks the voice2text topic once more (a topic deleted while the app was closed is made again), and
+            // tries its 🎤 again after a refusal in the previous run.
+            _voiceTextCreateRetryAtMs = 0;
+            _voiceTextCheckRetryAtMs = 0;
+            _voiceTextChecked = false;
+            _voiceTextGoneAnswers = 0;
+            _voiceTextIconRefused = false;
             _versionWord.clear();
             if (_hooks.versionWord)
             {
@@ -3035,6 +3042,7 @@ namespace Agentmaster::Msg
                             }
                         }
                         h.searchTopic = h.searchTopic || thread == _state.searchThreadId;
+                        h.voiceTextTopic = h.voiceTextTopic || thread == _state.voiceTextThreadId; // §21.66
                         const HeldThreadPhase phase = HoldThread(h, WallMs());
                         if (!wasHolding)
                         {
@@ -3275,6 +3283,10 @@ namespace Agentmaster::Msg
                                     _state.updateOffset = 0;
                                     _state.searchThreadId = 0;
                                     _state.searchIconThreadId = 0; // §21.46: the old bot's Search topic had it, not the new one's
+                                    // §21.66: the old bot's voice2text topic and its transcripts live in the old bot's chat; the new
+                                    // bot makes its own at the next tick.
+                                    _state.voiceTextThreadId = 0;
+                                    _state.voiceTextEntries.clear();
                                     _state.setupNoticeMs = 0;
                                     _state.topics.clear();
                                     // A business connection (secretary mode) is made to ONE bot: the new bot has none
@@ -3403,6 +3415,9 @@ namespace Agentmaster::Msg
                 }
 
                 _ensureSearchTopic();
+                // §21.66: the 🎤 voice2text topic, made when it is missing (and checked once per start), right after the Search topic —
+                // the start note and the "/" menu go first.
+                _ensureVoiceTextTopic();
                 if (_probeWanted.load())
                 {
                     int64_t search = 0;
@@ -4156,6 +4171,16 @@ namespace Agentmaster::Msg
                                 p.params.Set(L"icon_custom_emoji_id", json::Value::MkStr(SearchTopicIcon().customEmojiId));
                             }
                         }
+                        else if (p.sessionId.empty() && (h.voiceTextTopic || _state.voiceTextThreadId == it->first))
+                        {
+                            // §21.66: the 🎤 voice2text topic, the same way: probed with its own name (and icon, unless refused in this
+                            // run), so a dead one is found "not found" rather than released by an empty probe's "ok".
+                            p.params.Set(L"name", json::Value::MkStr(std::wstring{ kVoiceTextTopicName }));
+                            if (!_voiceTextIconRefused)
+                            {
+                                p.params.Set(L"icon_custom_emoji_id", json::Value::MkStr(std::wstring{ kVoiceTextTopicIconId }));
+                            }
+                        }
                         due.push_back(std::move(p));
                     }
                     ++it;
@@ -4219,6 +4244,7 @@ namespace Agentmaster::Msg
         int64_t newThread = 0;
         uint64_t noteSeq = 0;
         bool searchTopic = false;
+        bool voiceTextTopic = false; // §21.66: the gone thread was the 🎤 voice2text topic's
         bool forgot = false;
         int64_t goneAfterMs = -1; // §21.51: how long after its creation the forgotten topic was found gone (-1 = not known)
         // §21.54: the remade topic's title row, taken from its new record under the lock: the note opens the new topic before the
@@ -4264,6 +4290,18 @@ namespace Agentmaster::Msg
                     _state.searchThreadId = 0;
                     _stateDirty = true;
                 }
+                if (h.voiceTextTopic || _state.voiceTextThreadId == threadId)
+                {
+                    // §21.66: the voice2text topic: _ensureVoiceTextTopic makes a new one (its icon, its opening message) once the thread
+                    // is cleared. Its transcripts' records go with it: they name messages of the deleted topic.
+                    h.voiceTextTopic = true;
+                    if (_state.voiceTextThreadId == threadId)
+                    {
+                        _state.voiceTextThreadId = 0;
+                        _state.voiceTextEntries.clear();
+                    }
+                    _stateDirty = true;
+                }
                 if (_backfill.active && _backfill.threadId == threadId)
                 {
                     _backfill = BackfillBatch{}; // its answers no longer count
@@ -4283,7 +4321,7 @@ namespace Agentmaster::Msg
                         ++o;
                     }
                 }
-                giveUp = !forgot && !h.searchTopic; // no topic will be made for this thread: nothing to wait for
+                giveUp = !forgot && !h.searchTopic && !h.voiceTextTopic; // no topic will be made for this thread: nothing to wait for
             }
             // The topic made again: the session's record names a NEW thread (the sync made it), or the Search topic has one.
             if (!giveUp)
@@ -4305,8 +4343,13 @@ namespace Agentmaster::Msg
                 {
                     newThread = _state.searchThreadId;
                 }
+                else if (h.voiceTextTopic && _state.voiceTextThreadId > 0 && _state.voiceTextThreadId != threadId)
+                {
+                    newThread = _state.voiceTextThreadId; // §21.66: the voice2text topic made again
+                }
             }
             searchTopic = h.searchTopic;
+            voiceTextTopic = h.voiceTextTopic;
             if (newThread != 0)
             {
                 // REDIRECTED (§8.3): journaled, so a restart moves the old thread's lines too; every queued item moves now, and the
@@ -4372,7 +4415,7 @@ namespace Agentmaster::Msg
             // A silent line opens the new topic, before what moved: the user deleted the old one, or Telegram lost it. §21.54: a
             // session's topic gets its title row under that header line — classic (this goes the HTML way, which renders no token).
             for (auto& note : _htmlItems(newThread,
-                                         searchTopic ? std::wstring{ L"\x267B\xFE0F <b>This topic was made again</b>: the old one was deleted in Telegram." }
+                                         searchTopic || voiceTextTopic ? std::wstring{ L"\x267B\xFE0F <b>This topic was made again</b>: the old one was deleted in Telegram." }
                                                      : WithTopicTitleRowAfterHeader(L"\x267B\xFE0F <b>This topic was made again</b>: the old one was deleted in Telegram. Its conversation follows.",
                                                                                     noteRow.empty() ? std::wstring{} : TgRenderTitleTokensClassic(noteRow, _linkBot())),
                                          true,
@@ -8792,17 +8835,29 @@ namespace Agentmaster::Msg
 
     std::vector<DirectoryTopic> MessagingService::_directoryTopics() const
     {
-        // The dedicated topics, in the order the directory lists them. 🔎 Search is the only one today; a new dedicated topic
+        // The dedicated topics, in the order the directory lists them: 🔎 Search, then 🎤 voice2text (§21.66). A new dedicated topic
         // (one the service makes for a purpose, not for a tab) adds its entry here, with its label, its thread and its icon color.
         std::vector<DirectoryTopic> topics;
         DirectoryTopic search;
         search.label = L"\U0001F50E Search";
+        int64_t voiceTextThread = 0;
         {
             std::lock_guard lk{ _mtx };
             search.threadId = _state.searchThreadId; // 0 until _ensureSearchTopic made it: a chip that opens nothing
+            voiceTextThread = _state.voiceTextThreadId;
         }
         search.colorHex = RgbHex(kTelegramTopicColors[0]); // the icon color _ensureSearchTopic gives it (blue): a blue chip
         topics.push_back(std::move(search));
+        if (voiceTextThread > 0)
+        {
+            // §21.66: the 🎤 voice2text topic, once it exists — it is made only while voice notes are on, so a chip before that would
+            // open nothing for good (the Search chip's "0 = not yet" lasts seconds). Its creation color (violet) is the chip's look.
+            DirectoryTopic voiceText;
+            voiceText.label = std::wstring{ kVoiceTextTopicIconEmoji } + L" " + std::wstring{ kVoiceTextTopicName };
+            voiceText.threadId = voiceTextThread;
+            voiceText.colorHex = RgbHex(VoiceTextTopicColor());
+            topics.push_back(std::move(voiceText));
+        }
         return topics;
     }
 

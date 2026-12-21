@@ -347,6 +347,12 @@ as `VoiceVocabulary.h`'s `SearchVocabulary`, pinned by the same goldens) builds 
 The folder and title rules are SHARED with `session_vocabulary` (two helpers in both languages), so a fleet's folder is judged
 exactly like a session's; the goldens prove the session vocabularies unchanged by the move.
 
+**The 🎤 voice2text topic** (MESSAGING.md §21.66, 2026-12-21; NOT BUILT) uses the same fleet vocabulary. Its note has no session
+either, and what the owner dictates there is most often about the fleet's projects. The service sets `VoiceNote::forSearch` for it
+(the same folders, titles, caps, switch and cache as above) and `VoiceNote::forText`. The second only names it in the logs:
+voice.log says `voice2text`, and hooks.log says `[msg] voice2text topic voice note …`. Its transcript is posted back as the topic's
+text and read by nothing.
+
 ## 6. The integration
 
 ### 6.1 The seam
