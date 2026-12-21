@@ -4273,6 +4273,10 @@ namespace Agentmaster::Msg
             bool pictureDrawing{ false }; // the current question's previews are being drawn (one picture at a time per card)
             bool decided{ false }; // a decision or a release went to the registry: nothing more goes to the hook
             int64_t finishedMs{ 0 }; // when the card left Open / Sending for good (0 = not yet); forgotten kAskCardKeepMs later
+            // §21.30 "Your words in full": TgPagesHash of the continuation messages already posted under the card (BuildAskCardText's
+            // `more`: a final outcome's words past the card's budget); 0 = none. Every edit renders the card again and gets the
+            // same pages (the split's budget never moves). The hash makes the pages go once, and again only if the words change.
+            uint64_t morePostedHash{ 0 };
         };
         /// <summary>
         /// A question the mirror met that no card shows yet: it waits kAskPairWaitMs for its hook's request, then is posted as the
@@ -4459,7 +4463,9 @@ namespace Agentmaster::Msg
         /// <summary>
         /// §21.65: the 🎤 echo under a voice note (the transcript, with "⚠️ not corrected: …" when the correction failed), posted
         /// silently quoting the note, with its id recorded for the note (a ❌ or ➕ reply to the echo acts on the note's prompt).
-        /// The one echo of both deliveries (_voiceDeliver, _voiceDeliverSlot). Tick thread.
+        /// The one echo of both deliveries (_voiceDeliver, _voiceDeliverSlot). §21.30 "Your words in full": the transcript is never
+        /// cut. A long one goes on in more messages (BuildVoiceEchoPages), each quoting the note with its id recorded the same way.
+        /// Tick thread.
         /// </summary>
         /// <param name="threadId">The note's thread.</param>
         /// <param name="noteMessageId">The note's message.</param>
@@ -4751,6 +4757,9 @@ namespace Agentmaster::Msg
         /// rendered AGAIN right before the call (the item's beforeSend), so the edit always shows the card's latest state however
         /// many changes came while it waited; its answer queues one more edit when a change came after that render. Nothing for a
         /// card whose message is not known (its post's answer catches up instead).
+        /// §21.30 "Your words in full": a final outcome whose words do not fit the card (BuildAskCardText's `more`) gets them in
+        /// continuation messages. They are posted here, silently, quoting the card, once per distinct set of pages
+        /// (QuestionCard::morePostedHash), and the card ends in "⤵️ continued below".
         /// </summary>
         /// <param name="key">The card's key.</param>
         /// <exception cref="std::bad_alloc">If the text or the outbox item cannot be allocated.</exception>

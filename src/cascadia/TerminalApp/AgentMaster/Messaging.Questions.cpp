@@ -1746,6 +1746,11 @@ namespace Agentmaster::Msg
         int64_t messageId = 0;
         std::wstring html;
         json::Value markup;
+        // §21.30 "Your words in full": the continuation messages this call posts under the card (a final outcome's words that do
+        // not fit the card), the topic they go to, and their log line ("" = nothing to post).
+        std::vector<std::wstring> more;
+        int64_t moreThread = 0;
+        std::wstring moreLog;
         {
             std::lock_guard lk{ _mtx };
             QuestionCard* c = _findQuestionCardLocked(key);
@@ -1754,8 +1759,29 @@ namespace Agentmaster::Msg
                 return; // not posted (or on its way: the post's answer queues this edit when it is needed)
             }
             messageId = c->messageId;
+            AskCardText text = BuildAskCardText(c->model, WallMs());
             // §21.54: the same row as the post (classic, under the header): an edit without it would take it away.
-            html = WithTopicTitleRowAfterHeader(BuildAskCardHtml(c->model, WallMs()), _titleRowClassic(c->threadId));
+            html = WithTopicTitleRowAfterHeader(text.html, _titleRowClassic(c->threadId));
+            if (!text.more.empty())
+            {
+                const uint64_t hash = TgPagesHash(text.more);
+                if (hash != c->morePostedHash)
+                {
+                    // Marked BEFORE the posts go, under the lock: a second change right behind this one (the transcript's
+                    // confirmation of an answer from here) renders the same pages and must not post them again.
+                    c->morePostedHash = hash;
+                    size_t chars = 0;
+                    for (const std::wstring& page : text.more)
+                    {
+                        chars += page.size();
+                    }
+                    // Sizes only: the words are the user's own and stay out of the log.
+                    moreLog = L"[ask] " + ShortId(c->sessionId) + L" request " + std::to_wstring(c->askId) + L": its words go on in " +
+                              std::to_wstring(text.more.size()) + L" message(s) under the card (" + std::to_wstring(chars) + L" characters past the card's budget)";
+                    more = std::move(text.more);
+                    moreThread = c->threadId;
+                }
+            }
             const auto rows = BuildAskCardButtons(c->model, key);
             if (!rows.empty())
             {
@@ -1841,6 +1867,19 @@ namespace Agentmaster::Msg
             }
         };
         _enqueue(std::move(item));
+        if (!more.empty())
+        {
+            // §21.30 "Your words in full": the rest of the words, in order, each page a message of its own that quotes the card.
+            // They are silent, because the user wrote these words. Each page's header line ("↪️ Your answer, continued · 2 of 3")
+            // gets the session's title row under it (§21.54), and the send layer then leaves the page as it is. The pages are
+            // balanced HTML within kAskMorePageMaxChars, so with the row each stays under Telegram's 4,096 and is never chunked again.
+            _log(moreLog);
+            const std::wstring row = _titleRowToken(moreThread);
+            for (const std::wstring& page : more)
+            {
+                _sendText(moreThread, WithTopicTitleRowAfterHeader(page, row), true, SendPriority::Final, L"", json::Value{}, nullptr, messageId);
+            }
+        }
     }
 
     void MessagingService::_postQuestionWritePrompt(const std::wstring& key, AskTextTarget target)

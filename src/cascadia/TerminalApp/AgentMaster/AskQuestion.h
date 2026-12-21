@@ -82,6 +82,23 @@ namespace Agentmaster::Msg
     inline constexpr int64_t kAskConfirmTimeoutMs = 60000;
     /// <summary>The card's HTML budget: Telegram's 4,096-character message limit, with room for the entities' own text.</summary>
     inline constexpr size_t kAskCardMaxChars = 3800;
+    /// <summary>
+    /// A CONTINUATION message's HTML budget (MESSAGING.md §21.30 "Your words in full"). The part of a finished card's words that
+    /// does not fit the card goes on in messages under it. Each holds its header line, its words and its "continued below"
+    /// line within this budget. The rest of Telegram's 4,096 is room for the session's title row, which the send layer adds to
+    /// every message in a topic (§21.54).
+    /// </summary>
+    inline constexpr size_t kAskMorePageMaxChars = 3600;
+    /// <summary>
+    /// The longest clock an outcome shows (TgClockText's "31 Dec 23:59"). The card's budget is measured with a clock this long,
+    /// so where a long answer is split does not move when the clock gains its date at midnight.
+    /// </summary>
+    inline constexpr size_t kAskClockTextMaxChars = 12;
+    /// <summary>
+    /// The line an open card adds when it had to shorten the user's own words to fit one message. The card is only the phone's
+    /// view: the answer and the note always go to Claude whole (ComposeAskAnswers reads the model, never the card's text).
+    /// </summary>
+    inline constexpr std::wstring_view kAskWordsShortenedHtml{ L"\n<i>(Shortened here to fit one message \x2014 your words go to Claude in full.)</i>" };
     /// <summary>The longest option label a button shows (Telegram cuts a long button anyway; a cut label stays recognizable).</summary>
     inline constexpr size_t kAskButtonLabelMaxChars = 40;
     /// <summary>
@@ -1233,50 +1250,108 @@ namespace Agentmaster::Msg
         return step;
     }
 
+    namespace detail
+    {
+        /// <summary>
+        /// Appends the user's words to a card's lines (MESSAGING.md §21.30 "Your words in full"). With `cut` 0 the words go WHOLE:
+        /// one line per line of the text, the first carrying the lead (TgWordsLinesOf). With any other `cut` they go as ONE line
+        /// cut to that many characters (AskCut: line breaks become spaces, a longer text ends in "…"). A card cuts only as its
+        /// last fitting step, and then says so (kAskWordsShortenedHtml).
+        /// </summary>
+        /// <param name="lines">The lines to append to.</param>
+        /// <param name="lead">The first line's lead (Telegram HTML, balanced: a name and its arrow, a 📝, a label).</param>
+        /// <param name="text">The user's words (plain text).</param>
+        /// <param name="cut">0 = whole; else the longest text shown (at least 2).</param>
+        /// <param name="style">The words' style.</param>
+        /// <exception cref="std::bad_alloc">If the lines cannot be allocated.</exception>
+        inline void AskAppendWords(std::vector<TgWordsLine>& lines, std::wstring_view lead, std::wstring_view text, size_t cut, TgWordsStyle style)
+        {
+            if (cut == 0)
+            {
+                for (TgWordsLine& line : TgWordsLinesOf(lead, text, style))
+                {
+                    lines.push_back(std::move(line));
+                }
+                return;
+            }
+            lines.push_back(TgWordsLine{ std::wstring{ lead }, AskCut(text, cut), style });
+        }
+
+        /// <summary>The user's words as HTML, whole or cut (AskAppendWords' rule): the lead, then the styled words.</summary>
+        /// <param name="lead">The first line's lead (Telegram HTML, balanced).</param>
+        /// <param name="text">The user's words (plain text).</param>
+        /// <param name="cut">0 = whole, its line breaks kept; else the longest text shown, on one line.</param>
+        /// <param name="style">The words' style.</param>
+        /// <returns>Telegram HTML.</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+        inline std::wstring AskWordsHtml(std::wstring_view lead, std::wstring_view text, size_t cut, TgWordsStyle style)
+        {
+            std::vector<TgWordsLine> lines;
+            AskAppendWords(lines, lead, text, cut, style);
+            return TgWordsHtml(lines);
+        }
+
+        /// <summary>
+        /// The answer summary as LINES (AskAnswerSummaryHtml's content, which BuildAskCardText splits over continuation messages
+        /// when it does not fit the card). Per question: its answer in bold, led by "&lt;header or Q#&gt; → " on a card of
+        /// several questions; "(no answer)" for an unanswered one; its note on lines of its own, led by "📝 ", in italics.
+        /// </summary>
+        /// <param name="m">The card.</param>
+        /// <param name="answerCut">0 = every answer whole; else the longest answer shown.</param>
+        /// <param name="noteCut">0 = every note whole; else the longest note shown.</param>
+        /// <returns>The lines.</returns>
+        /// <exception cref="std::bad_alloc">If the lines cannot be allocated.</exception>
+        inline std::vector<TgWordsLine> AskSummaryWords(const AskCardModel& m, size_t answerCut, size_t noteCut)
+        {
+            std::vector<TgWordsLine> lines;
+            const size_t n = m.questions.size();
+            for (size_t i = 0; i < n; ++i)
+            {
+                const AskQuestion& q = m.questions[i];
+                const AskChoice c = i < m.choices.size() ? m.choices[i] : AskChoice{};
+                std::wstring answer = AskAnswerFor(q, c);
+                if (answer == kAskNotesOnlyAnswer)
+                {
+                    answer.clear(); // "(notes only)" reads as the note line alone
+                }
+                const std::wstring name = q.header.empty() ? L"Q" + std::to_wstring(i + 1) : q.header;
+                const std::wstring note = q.previewLayout ? AskJsTrim(c.note) : std::wstring{};
+                const std::wstring nameLead = n > 1 ? TgEscapeHtml(AskCut(name, 40)) : std::wstring{};
+                if (!answer.empty())
+                {
+                    AskAppendWords(lines, n > 1 ? nameLead + L" \x2192 " : std::wstring{}, answer, answerCut, TgWordsStyle::Bold);
+                }
+                else if (note.empty())
+                {
+                    lines.push_back(TgWordsLine{ n > 1 ? nameLead + L" \x2192 <i>(no answer)</i>" : std::wstring{ L"<i>(no answer)</i>" }, std::wstring{}, TgWordsStyle::Plain });
+                }
+                else if (n > 1)
+                {
+                    lines.push_back(TgWordsLine{ nameLead, std::wstring{}, TgWordsStyle::Plain }); // the note alone answers it: its name, then the note
+                }
+                if (!note.empty())
+                {
+                    AskAppendWords(lines, L"\U0001F4DD ", note, noteCut, TgWordsStyle::Italic);
+                }
+            }
+            return lines;
+        }
+    }
+
     /// <summary>
     /// The answer summary of a card for its final text and the log: per question "&lt;header or Q#&gt; → &lt;answer&gt;" (or the
     /// answer alone for one question), with the note on its own line ("📝 …"); "(no answer)" for an unanswered question.
     /// HTML-escaped, ready for the card.
     /// </summary>
     /// <param name="m">The card.</param>
-    /// <param name="answerCut">The longest answer shown (characters; a longer one ends in "…"). The card's final text shortens it
-    /// when the whole message would pass kAskCardMaxChars.</param>
-    /// <param name="noteCut">The longest note shown.</param>
+    /// <param name="answerCut">The longest answer shown (characters; a longer one ends in "…" and its line breaks become spaces);
+    /// 0 = every answer WHOLE with its line breaks (MESSAGING.md §21.30 "Your words in full": what the finished card shows).</param>
+    /// <param name="noteCut">The longest note shown; 0 = every note whole.</param>
     /// <returns>The summary lines, joined by "\n".</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
     inline std::wstring AskAnswerSummaryHtml(const AskCardModel& m, size_t answerCut = 300, size_t noteCut = 600)
     {
-        std::wstring out;
-        for (size_t i = 0; i < m.questions.size(); ++i)
-        {
-            const AskQuestion& q = m.questions[i];
-            const AskChoice c = i < m.choices.size() ? m.choices[i] : AskChoice{};
-            std::wstring answer = AskAnswerFor(q, c);
-            if (answer == kAskNotesOnlyAnswer)
-            {
-                answer.clear(); // "(notes only)" reads as the note line alone
-            }
-            if (!out.empty())
-            {
-                out += L"\n";
-            }
-            const std::wstring name = q.header.empty() ? L"Q" + std::to_wstring(i + 1) : q.header;
-            const std::wstring note = q.previewLayout ? detail::AskJsTrim(c.note) : std::wstring{};
-            const std::wstring shown = answer.empty() ? (note.empty() ? std::wstring{ L"<i>(no answer)</i>" } : std::wstring{}) : L"<b>" + TgEscapeHtml(detail::AskCut(answer, answerCut)) + L"</b>";
-            if (m.questions.size() > 1)
-            {
-                out += TgEscapeHtml(detail::AskCut(name, 40)) + (shown.empty() ? std::wstring{} : L" \x2192 " + shown);
-            }
-            else
-            {
-                out += shown;
-            }
-            if (!note.empty())
-            {
-                out += (shown.empty() && m.questions.size() == 1 ? L"" : L"\n") + std::wstring{ L"\U0001F4DD <i>" } + TgEscapeHtml(detail::AskCut(note, noteCut)) + L"</i>";
-            }
-        }
-        return out;
+        return TgWordsHtml(detail::AskSummaryWords(m, answerCut, noteCut));
     }
 
     namespace detail
@@ -1379,8 +1454,9 @@ namespace Agentmaster::Msg
         /// </summary>
         /// <param name="m">The card.</param>
         /// <param name="questionCut">The longest question text shown.</param>
-        /// <param name="answerCut">The longest answer shown.</param>
-        /// <param name="noteCut">The longest note shown.</param>
+        /// <param name="answerCut">The longest answer shown; 0 = every answer whole, its line breaks kept (MESSAGING.md §21.30 "Your
+        /// words in full": the review is the last look before 📨 Submit, so it shows them whole whenever they fit).</param>
+        /// <param name="noteCut">The longest note shown; 0 = every note whole.</param>
         /// <returns>The HTML.</returns>
         /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
         inline std::wstring AskReviewHtml(const AskCardModel& m, size_t questionCut, size_t answerCut, size_t noteCut)
@@ -1405,7 +1481,7 @@ namespace Agentmaster::Msg
                 out += L"\n<b>" + std::to_wstring(i + 1) + L". " + TgEscapeHtml(AskTabName(m, i, 40)) + L"</b> \x00B7 <i>" + TgEscapeHtml(AskCut(q.question, questionCut)) + L"</i>";
                 if (!answer.empty())
                 {
-                    out += L"\n\x2192 <b>" + TgEscapeHtml(AskCut(answer, answerCut)) + L"</b>";
+                    out += L"\n" + AskWordsHtml(L"\x2192 ", answer, answerCut, TgWordsStyle::Bold);
                 }
                 else if (note.empty())
                 {
@@ -1413,10 +1489,38 @@ namespace Agentmaster::Msg
                 }
                 if (!note.empty())
                 {
-                    out += L"\n\U0001F4DD <i>" + TgEscapeHtml(AskCut(note, noteCut)) + L"</i>";
+                    out += L"\n" + AskWordsHtml(L"\U0001F4DD ", note, noteCut, TgWordsStyle::Italic);
                 }
             }
             return out;
+        }
+
+        /// <summary>
+        /// Would the review at these cuts shorten the user's words? True when an answer is longer than `answerCut`, or a preview
+        /// question's note longer than `noteCut`. A label is the model's own text, never long, but it counts the same way. The
+        /// review then adds kAskWordsShortenedHtml.
+        /// </summary>
+        /// <param name="m">The card.</param>
+        /// <param name="answerCut">The review's answer cut (0 = whole: nothing is shortened).</param>
+        /// <param name="noteCut">The review's note cut (0 = whole).</param>
+        /// <returns>True when something the user wrote is shown shorter than it is.</returns>
+        /// <exception cref="std::bad_alloc">If an answer cannot be computed.</exception>
+        inline bool AskReviewShortensWords(const AskCardModel& m, size_t answerCut, size_t noteCut)
+        {
+            for (size_t i = 0; i < m.questions.size(); ++i)
+            {
+                const AskQuestion& q = m.questions[i];
+                const AskChoice c = i < m.choices.size() ? m.choices[i] : AskChoice{};
+                if (answerCut != 0 && AskAnswerFor(q, c).size() > answerCut)
+                {
+                    return true;
+                }
+                if (noteCut != 0 && q.previewLayout && AskJsTrim(c.note).size() > noteCut)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>The hint of an open card that asks to confirm ✖ Cancel (it replaces the card's usual hint).</summary>
@@ -1425,87 +1529,242 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
-    /// The card's text (Telegram HTML). Open, on a QUESTION tab: "❓ Claude is asking" (with the header, or how many questions),
-    /// for several questions a list of every question with its answer so far (✓ answered, ▶ shown) and "Question k of n", the
-    /// question with its options, their descriptions and previews, the note and the user's own answer, and a hint — "write your
-    /// answer as your next message" while ✍️ / 📝 waits, the cancel confirmation while ✖ Cancel waits. Open, on the REVIEW tab
-    /// (several questions): "Review your answers" with every answer and "Ready to submit your answers?", as the PC's Submit tab.
-    /// Sending: the answer on its way. Answered / AnsweredAtPc / Clarify / Cancelled / Replied / TimedOut / Closed: the outcome
-    /// with its clock time and the answers, the questions kept for the record.
+    /// Is the card's outcome FINAL, with the user's words on it (Answered, AnsweredAtPc, Replied, TimedOut)? Only such a card
+    /// gets continuation messages (BuildAskCardText's `more`). Sending may still turn into Closed (a refusal), and words posted
+    /// under it would then stand under a card that no longer shows them. A Sending card that does not hold its words says
+    /// the rest follows once Claude Code has them.
     /// </summary>
-    /// <remarks>
-    /// A tab must fit one message (kAskCardMaxChars). It is fitted in steps, each tried only when the one before does not fit:
-    /// the previews go first (a pointer to 🖼 stays), then the list of the other questions (the tab row still shows which have
-    /// an answer), then the descriptions are SHORTENED — never dropped — and finally the question text; a shortened card says
-    /// so. Only a question no step fits falls back to its labels alone. On this machine's 1,627 real questions (askcorpus.exe)
-    /// that last step is never reached.
-    /// </remarks>
-    /// <param name="m">The card.</param>
-    /// <param name="nowMs">The clock for the outcome's time ("HH:MM" today, else "D Mon HH:MM").</param>
-    /// <returns>The HTML.</returns>
-    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
-    inline std::wstring BuildAskCardHtml(const AskCardModel& m, int64_t nowMs)
+    /// <param name="phase">The card's phase.</param>
+    /// <returns>True for the four final phases that show words.</returns>
+    inline bool AskCardWordsFinal(AskCardPhase phase) noexcept
     {
-        if (m.questions.empty())
+        return phase == AskCardPhase::Answered || phase == AskCardPhase::AnsweredAtPc || phase == AskCardPhase::Replied || phase == AskCardPhase::TimedOut;
+    }
+
+    /// <summary>
+    /// A card's text, and the messages that carry on its words when they do not fit it (MESSAGING.md §21.30 "Your words in
+    /// full"). The service edits the card with `html` and posts each of `more` once, in order, under the card.
+    /// </summary>
+    struct AskCardText
+    {
+        std::wstring html; // the card's own message (at most kAskCardMaxChars)
+        /// <summary>
+        /// The words the card does not hold, as continuation messages in order. Each opens with "↪️ Your answer, continued · k of
+        /// n" and stays within kAskMorePageMaxChars. Empty when the card holds every word, and for a phase that is not
+        /// AskCardWordsFinal.
+        /// </summary>
+        std::vector<std::wstring> more;
+    };
+
+    namespace detail
+    {
+        /// <summary>What a continuation message calls the words it carries ("Your answer, continued · 2 of 3").</summary>
+        /// <param name="m">The card (its phase and how many questions it has).</param>
+        /// <returns>"Your answer(s)" (from Telegram), "The answer(s)" (at the PC), "Your reply", or "What was selected" (the timeout).</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+        inline std::wstring AskOutcomeWordsName(const AskCardModel& m)
         {
-            return L"\x2753 <b>Claude asked a question</b> <i>(its text could not be read)</i>";
-        }
-        const size_t n = m.questions.size();
-        const auto questionList = [&](size_t cut) {
-            std::wstring out;
-            for (size_t i = 0; i < n; ++i)
-            {
-                out += (out.empty() ? L"" : L"\n") + std::wstring{ L"<i>" } + TgEscapeHtml(detail::AskCut(m.questions[i].question, cut)) + L"</i>";
-            }
-            return out;
-        };
-        const std::wstring when = m.outcomeAtMs > 0 ? L" \x00B7 " + TgClockText(m.outcomeAtMs, nowMs) : std::wstring{};
-        // A finished card keeps the questions and the answers for the record. Four questions with long answers and notes can pass
-        // the budget at the full cuts, so each outcome is rendered at the full cuts first, then shorter ones: never a cut tag.
-        const auto outcome = [&](size_t questionCut, size_t answerCut, size_t noteCut) -> std::wstring {
+            const bool several = m.questions.size() > 1;
             switch (m.phase)
             {
-            case AskCardPhase::Answered:
-                return L"\x2705 <b>Answered from Telegram</b>" + when + L"\n" + questionList(questionCut) + L"\n" + AskAnswerSummaryHtml(m, answerCut, noteCut) +
-                       (m.unconfirmed ? L"\n\x26A0\xFE0F <i>Claude Code did not confirm this answer \x2014 look at the session at the PC.</i>" : L"");
             case AskCardPhase::AnsweredAtPc:
-                return L"\x2705 <b>Answered at the PC</b>" + when + L"\n" + questionList(questionCut) +
-                       (m.atPcAnswer.empty() ? std::wstring{} : L"\n<b>" + TgEscapeHtml(detail::AskCut(m.atPcAnswer, answerCut * 5)) + L"</b>");
-            case AskCardPhase::Clarify:
-                return L"\U0001F4AC <b>You asked Claude to clarify</b>" + when + L"\n" + questionList(questionCut);
-            case AskCardPhase::Cancelled:
-                return L"\x2716\xFE0F <b>Cancelled from Telegram</b>" + when + L"\n<i>Claude stopped this turn and waits for you, as after Esc at the PC.</i>\n" +
-                       questionList(questionCut);
+                return several ? L"The answers" : L"The answer";
             case AskCardPhase::Replied:
-                return L"\U0001F4AC <b>Replied from Telegram</b>" + when + L" \x2014 <i>instead of answering</i>\n" + questionList(questionCut) + L"\n<b>" +
-                       TgEscapeHtml(detail::AskCut(m.reply, answerCut * 5)) + L"</b>";
+                return L"Your reply";
             case AskCardPhase::TimedOut:
-                return L"\x23F1\xFE0F <b>No answer in time</b>" + when + L" \x2014 <i>Claude Code went on by itself" +
-                       (m.timeoutMs > 0 ? L" after " + detail::AskTimeoutText(m.timeoutMs) : std::wstring{}) + L"</i>\n" + questionList(questionCut) +
-                       (m.atPcAnswer.empty() ? std::wstring{} : L"\n<i>Selected before that:</i>\n<b>" + TgEscapeHtml(detail::AskCut(m.atPcAnswer, answerCut * 5)) + L"</b>");
-            case AskCardPhase::Closed:
-                return L"\x23F9\xFE0F <b>No longer open here</b>" + when + (m.closedWhy.empty() ? std::wstring{} : L" \x2014 " + TgEscapeHtml(m.closedWhy)) + L"\n" +
-                       questionList(questionCut);
+                return L"What was selected";
             case AskCardPhase::Sending:
-                return L"\x23F3 <b>Sending your answer to Claude\x2026</b>\n" + questionList(questionCut) + L"\n" + AskAnswerSummaryHtml(m, answerCut, noteCut);
+            case AskCardPhase::Answered:
+            default:
+                return several ? L"Your answers" : L"Your answer";
+            }
+        }
+
+        /// <summary>
+        /// The user's words an outcome shows, WHOLE, as lines: Sending / Answered — every answer and note (AskSummaryWords);
+        /// AnsweredAtPc — the transcript's answer; Replied — the reply; TimedOut — "Selected before that:" and what was selected.
+        /// No lines for Clarify, Cancelled, Closed (and for an empty answer the PC or the timeout left).
+        /// </summary>
+        /// <param name="m">The card.</param>
+        /// <returns>The lines (TgWordsLine: balanced one by one, so BuildAskCardText can split them over messages).</returns>
+        /// <exception cref="std::bad_alloc">If the lines cannot be allocated.</exception>
+        inline std::vector<TgWordsLine> AskOutcomeWords(const AskCardModel& m)
+        {
+            switch (m.phase)
+            {
+            case AskCardPhase::Sending:
+            case AskCardPhase::Answered:
+                return AskSummaryWords(m, 0, 0);
+            case AskCardPhase::AnsweredAtPc:
+                return TgWordsLinesOf(L"", m.atPcAnswer, TgWordsStyle::Bold);
+            case AskCardPhase::Replied:
+                return TgWordsLinesOf(L"", m.reply, TgWordsStyle::Bold);
+            case AskCardPhase::TimedOut:
+            {
+                std::vector<TgWordsLine> lines = TgWordsLinesOf(L"", m.atPcAnswer, TgWordsStyle::Bold);
+                if (!lines.empty())
+                {
+                    lines.insert(lines.begin(), TgWordsLine{ L"<i>Selected before that:</i>", std::wstring{}, TgWordsStyle::Plain });
+                }
+                return lines;
+            }
             case AskCardPhase::Open:
+            case AskCardPhase::Clarify:
+            case AskCardPhase::Cancelled:
+            case AskCardPhase::Closed:
             default:
                 return {};
             }
-        };
+        }
+
+        /// <summary>
+        /// An OUTCOME's text (every phase but Open): the phase's line with its clock, the questions kept for the record, and the
+        /// user's words WHOLE (MESSAGING.md §21.30 "Your words in full"; the user's report of 2026-12-21: a 648-character voice
+        /// answer showed its first 300). To fit one message, the QUESTIONS shorten first (300, 120, 60, then 40 characters each),
+        /// and the words never do. Words that do not fit even then are split (TgSplitWords, at a word boundary). The card holds
+        /// the first part and ends in "⤵️ continued below". The rest goes in `more` for a final phase (AskCardWordsFinal); a
+        /// Sending card says the rest follows once Claude Code has the answer.
+        /// </summary>
+        /// <remarks>
+        /// The budget is measured with the longest clock (kAskClockTextMaxChars) and, for Answered, with the "did not confirm"
+        /// warning, whether they show or not. So the decision to split, and where the split falls, never move when the clock
+        /// gains its date at midnight or the warning comes and goes. The service posts `more` once, by its hash, and a re-render
+        /// must give the same pages.
+        /// </remarks>
+        /// <param name="m">The card (not Open).</param>
+        /// <param name="nowMs">The clock for the outcome's time ("HH:MM" today, else "D Mon HH:MM").</param>
+        /// <returns>The card's text (at most kAskCardMaxChars) and its continuation messages.</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+        inline AskCardText AskOutcomeText(const AskCardModel& m, int64_t nowMs)
+        {
+            const size_t n = m.questions.size();
+            const auto questionList = [&](size_t cut) {
+                std::wstring out;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    out += (out.empty() ? L"" : L"\n") + std::wstring{ L"<i>" } + TgEscapeHtml(AskCut(m.questions[i].question, cut)) + L"</i>";
+                }
+                return out;
+            };
+            // Everything above the question list: the phase's line with its clock (and Cancelled's own line under it).
+            const auto top = [&m](std::wstring_view clock) -> std::wstring {
+                const std::wstring when = clock.empty() ? std::wstring{} : L" \x00B7 " + std::wstring{ clock };
+                switch (m.phase)
+                {
+                case AskCardPhase::Answered:
+                    return L"\x2705 <b>Answered from Telegram</b>" + when + L"\n";
+                case AskCardPhase::AnsweredAtPc:
+                    return L"\x2705 <b>Answered at the PC</b>" + when + L"\n";
+                case AskCardPhase::Clarify:
+                    return L"\U0001F4AC <b>You asked Claude to clarify</b>" + when + L"\n";
+                case AskCardPhase::Cancelled:
+                    return L"\x2716\xFE0F <b>Cancelled from Telegram</b>" + when + L"\n<i>Claude stopped this turn and waits for you, as after Esc at the PC.</i>\n";
+                case AskCardPhase::Replied:
+                    return L"\U0001F4AC <b>Replied from Telegram</b>" + when + L" \x2014 <i>instead of answering</i>\n";
+                case AskCardPhase::TimedOut:
+                    return L"\x23F1\xFE0F <b>No answer in time</b>" + when + L" \x2014 <i>Claude Code went on by itself" +
+                           (m.timeoutMs > 0 ? L" after " + AskTimeoutText(m.timeoutMs) : std::wstring{}) + L"</i>\n";
+                case AskCardPhase::Closed:
+                    return L"\x23F9\xFE0F <b>No longer open here</b>" + when + (m.closedWhy.empty() ? std::wstring{} : L" \x2014 " + TgEscapeHtml(m.closedWhy)) + L"\n";
+                case AskCardPhase::Sending:
+                    return L"\x23F3 <b>Sending your answer to Claude\x2026</b>\n"; // no clock: the answer is on its way
+                case AskCardPhase::Open:
+                default:
+                    return {};
+                }
+            };
+            const std::wstring clock = m.outcomeAtMs > 0 ? TgClockText(m.outcomeAtMs, nowMs) : std::wstring{};
+            const std::wstring warning{ L"\n\x26A0\xFE0F <i>Claude Code did not confirm this answer \x2014 look at the session at the PC.</i>" };
+            const std::wstring tail = (m.phase == AskCardPhase::Answered && m.unconfirmed) ? warning : std::wstring{};
+            // The budget's measure (see the remarks): the longest clock, and Answered's warning, whether shown or not.
+            const size_t measureTop = top(m.outcomeAtMs > 0 ? std::wstring(kAskClockTextMaxChars, L'0') : std::wstring{}).size();
+            const size_t measureTail = m.phase == AskCardPhase::Answered ? warning.size() : 0;
+            const std::vector<TgWordsLine> lines = AskOutcomeWords(m);
+            const std::wstring words = TgWordsHtml(lines);
+            static constexpr size_t kQuestionCuts[] = { 300, 120, 60, 40 };
+            for (const size_t cut : kQuestionCuts)
+            {
+                std::wstring body = questionList(cut) + (words.empty() ? std::wstring{} : L"\n" + words);
+                if (measureTop + body.size() + measureTail <= kAskCardMaxChars)
+                {
+                    return AskCardText{ top(clock) + body + tail, {} };
+                }
+            }
+            // The words do not fit even beside the shortest questions: the card holds what fits and the rest goes on below.
+            const std::wstring questions = questionList(kQuestionCuts[std::size(kQuestionCuts) - 1]);
+            if (lines.empty())
+            {
+                return AskCardText{ top(clock) + questions + tail, {} }; // nothing to split (four questions never fill a card alone)
+            }
+            const bool isFinal = AskCardWordsFinal(m.phase);
+            const std::wstring marker = isFinal ? std::wstring{ L"\n\x2935\xFE0F <i>continued below</i>" }
+                                                : std::wstring{ L"\n\x2935\xFE0F <i>continued below once Claude Code has your answer</i>" };
+            const size_t fixed = measureTop + questions.size() + 1 + marker.size() + measureTail; // the 1: the line break before the words
+            const size_t firstRoom = fixed < kAskCardMaxChars ? kAskCardMaxChars - fixed : 0;
+            const std::wstring name = AskOutcomeWordsName(m);
+            const auto header = [&name](size_t part, size_t parts) {
+                return L"\x21AA\xFE0F <b>" + TgEscapeHtml(name) + L", continued</b> \x00B7 " + std::to_wstring(part) + L" of " + std::to_wstring(parts);
+            };
+            const std::wstring pageMarker{ L"\n\x2935\xFE0F <i>continued below</i>" };
+            // A continuation's words get the page budget less its header (measured at two-digit numbers: 32,768 characters of
+            // answers make at most a dozen pages), its line break and its own "continued below".
+            const size_t pageFixed = header(99, 99).size() + 1 + pageMarker.size();
+            const size_t pageRoom = kAskMorePageMaxChars > pageFixed ? kAskMorePageMaxChars - pageFixed : 0;
+            const std::vector<std::wstring> pages = TgSplitWords(lines, firstRoom, pageRoom);
+            if (pages.size() == 1)
+            {
+                // Everything fit after all (a blank first line the split leaves out): the card holds it, with no pointer below.
+                return AskCardText{ top(clock) + questions + (pages[0].empty() ? std::wstring{} : L"\n" + pages[0]) + tail, {} };
+            }
+            AskCardText out;
+            out.html = top(clock) + questions + (pages[0].empty() ? std::wstring{} : L"\n" + pages[0]) + marker + tail;
+            if (isFinal)
+            {
+                for (size_t i = 1; i < pages.size(); ++i)
+                {
+                    out.more.push_back(header(i + 1, pages.size()) + L"\n" + pages[i] + (i + 1 < pages.size() ? pageMarker : std::wstring{}));
+                }
+            }
+            return out;
+        }
+    }
+
+    /// <summary>
+    /// The card's text (Telegram HTML), and the continuation messages a finished card's words need. Open, on a QUESTION tab:
+    /// "❓ Claude is asking" (with the header, or how many questions); for several questions, a list of every question with its
+    /// answer so far (✓ answered, ▶ shown) and "Question k of n"; the question with its options, their descriptions and
+    /// previews; the note and the user's own answer; and a hint — "write your answer as your next message" while ✍️ / 📝 waits,
+    /// the cancel confirmation while ✖ Cancel waits. Open, on the REVIEW tab (several questions): "Review your answers" with
+    /// every answer and "Ready to submit your answers?", as the PC's Submit tab. Sending: the answer on its way. Answered /
+    /// AnsweredAtPc / Clarify / Cancelled / Replied / TimedOut / Closed: the outcome with its clock time and the user's words
+    /// WHOLE, the questions kept for the record (detail::AskOutcomeText).
+    /// </summary>
+    /// <remarks>
+    /// <para>A tab must fit one message (kAskCardMaxChars). It is fitted in steps, each tried only when the one before does not
+    /// fit. The previews go first (a pointer to 🖼 stays). Then the list of the other questions goes (the tab row still shows
+    /// which have an answer). Then the descriptions are SHORTENED (never dropped), and then the question text; a shortened
+    /// card says so. Only a question no step fits falls back to its labels alone. On this machine's 1,627 real questions
+    /// (askcorpus.exe) that last step is never reached.</para>
+    /// <para>The user's own words stay whole through all of that (MESSAGING.md §21.30 "Your words in full"): the own answer
+    /// and the note on a tab, and every answer and note on the review. They are shortened only after everything else, and the
+    /// card then says so (kAskWordsShortenedHtml). They always go to Claude whole. A finished card never shortens them: the
+    /// part that does not fit goes on in `more`.</para>
+    /// </remarks>
+    /// <param name="m">The card.</param>
+    /// <param name="nowMs">The clock for the outcome's time ("HH:MM" today, else "D Mon HH:MM").</param>
+    /// <returns>The card's HTML, and `more` (only for a final outcome whose words do not fit the card).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline AskCardText BuildAskCardText(const AskCardModel& m, int64_t nowMs)
+    {
+        if (m.questions.empty())
+        {
+            return AskCardText{ L"\x2753 <b>Claude asked a question</b> <i>(its text could not be read)</i>", {} };
+        }
         if (m.phase != AskCardPhase::Open)
         {
-            std::wstring text = outcome(300, 300, 600);
-            if (text.size() > kAskCardMaxChars)
-            {
-                text = outcome(120, 120, 200);
-            }
-            if (text.size() > kAskCardMaxChars)
-            {
-                text = outcome(60, 60, 80);
-            }
-            return text;
+            return detail::AskOutcomeText(m, nowMs);
         }
+        const size_t n = m.questions.size();
         std::wstring head = L"\x2753 <b>Claude is asking</b>";
         if (n > 1)
         {
@@ -1519,21 +1778,26 @@ namespace Agentmaster::Msg
         {
             const std::wstring hint = m.confirmCancel ? std::wstring{ detail::kAskCancelConfirmHtml }
                                                       : std::wstring{ L"<i>Ready to submit your answers?</i> Tap \U0001F4E8 Submit answers \x2014 or a tab to change one." };
-            static constexpr size_t kReviewCuts[][3] = { { 200, 300, 600 }, { 100, 160, 300 }, { 60, 80, 120 }, { 40, 40, 60 } };
+            // {question, answer, note} cuts; 0 = whole. MESSAGING.md §21.30 "Your words in full": the review is the last look
+            // before 📨 Submit, so the answers and notes stay whole while the questions shorten. Only the last four steps cut them,
+            // and the review then says so (they still go to Claude whole).
+            static constexpr size_t kReviewCuts[][3] = { { 200, 0, 0 },    { 100, 0, 0 },    { 60, 0, 0 },    { 40, 0, 0 },
+                                                         { 40, 300, 600 }, { 40, 160, 300 }, { 40, 80, 120 }, { 40, 40, 60 } };
             std::wstring text;
             for (const auto& cut : kReviewCuts)
             {
-                text = head + L"\n\n" + detail::AskReviewHtml(m, cut[0], cut[1], cut[2]) + L"\n\n" + hint;
+                const bool shortensWords = detail::AskReviewShortensWords(m, cut[1], cut[2]);
+                text = head + L"\n\n" + detail::AskReviewHtml(m, cut[0], cut[1], cut[2]) + (shortensWords ? std::wstring{ kAskWordsShortenedHtml } : std::wstring{}) + L"\n\n" + hint;
                 if (text.size() <= kAskCardMaxChars)
                 {
                     break;
                 }
             }
-            return text;
+            return AskCardText{ std::move(text), {} };
         }
         if (m.current >= n)
         {
-            return head; // a one-question card never shows a review; nothing else is reachable
+            return AskCardText{ std::move(head), {} }; // a one-question card never shows a review; nothing else is reachable
         }
         const AskQuestion& q = m.questions[m.current];
         const AskChoice& c = m.choices[m.current];
@@ -1553,15 +1817,16 @@ namespace Agentmaster::Msg
                         TgEscapeHtml(detail::AskCut(name, 40)) + L"</b> \x2014 " + (answer.empty() ? std::wstring{ L"<i>not answered yet</i>" } : TgEscapeHtml(detail::AskCut(answer, 60)));
             }
         }
+        // The user's own answer and note (0 = whole, their line breaks kept: MESSAGING.md §21.30 "Your words in full").
         const auto tail = [&](size_t cut) {
             std::wstring out;
             if (!c.otherText.empty())
             {
-                out += L"\n\x270D\xFE0F <b>Your own answer:</b> <i>" + TgEscapeHtml(detail::AskCut(c.otherText, cut)) + L"</i>";
+                out += L"\n" + detail::AskWordsHtml(L"\x270D\xFE0F <b>Your own answer:</b> ", c.otherText, cut, TgWordsStyle::Italic);
             }
             if (q.previewLayout && !c.note.empty())
             {
-                out += L"\n\U0001F4DD <b>Note:</b> <i>" + TgEscapeHtml(detail::AskCut(c.note, cut)) + L"</i>";
+                out += L"\n" + detail::AskWordsHtml(L"\U0001F4DD <b>Note:</b> ", c.note, cut, TgWordsStyle::Italic);
             }
             return out;
         };
@@ -1597,7 +1862,8 @@ namespace Agentmaster::Msg
         }
         const bool anyFull = std::any_of(q.options.begin(), q.options.end(), [](const AskOption& o) { return o.previewKind == ClaudePreviewKind::Full; });
         // The fitting steps (see the remarks): with or without the list of questions and the previews, then shorter
-        // descriptions, question text and own answer / note.
+        // descriptions and question text. The own answer / note stays whole (tailCut 0) through all of them and is shortened
+        // only in the last three steps, which say so.
         struct Fit
         {
             bool list;
@@ -1607,8 +1873,9 @@ namespace Agentmaster::Msg
             size_t tailCut;
         };
         static constexpr Fit kFits[] = {
-            { true, true, 0, 0, 600 },      { true, false, 0, 0, 600 },     { false, false, 0, 0, 600 },     { false, false, 400, 0, 400 },
-            { false, false, 250, 0, 300 },  { false, false, 160, 400, 200 }, { false, false, 100, 250, 150 }, { false, false, 60, 160, 100 },
+            { true, true, 0, 0, 0 },         { true, false, 0, 0, 0 },        { false, false, 0, 0, 0 },      { false, false, 400, 0, 0 },
+            { false, false, 250, 0, 0 },     { false, false, 160, 400, 0 },   { false, false, 100, 250, 0 },  { false, false, 60, 160, 0 },
+            { false, false, 60, 160, 600 },  { false, false, 60, 160, 300 },  { false, false, 60, 160, 100 },
         };
         for (const Fit& f : kFits)
         {
@@ -1636,10 +1903,15 @@ namespace Agentmaster::Msg
             {
                 text += L"\n<i>(Shortened to fit one message \x2014 the PC shows it in full.)</i>";
             }
+            // The user's own words shortened too (the last steps only): said apart, since the PC does not show them.
+            if (f.tailCut != 0 && (c.otherText.size() > f.tailCut || (q.previewLayout && c.note.size() > f.tailCut)))
+            {
+                text += kAskWordsShortenedHtml;
+            }
             text += L"\n\n" + hint;
             if (text.size() <= kAskCardMaxChars)
             {
-                return text;
+                return AskCardText{ std::move(text), {} };
             }
         }
         // No step fits (only a question of extreme size): the head, the question cut, the labels, and the hint.
@@ -1650,7 +1922,21 @@ namespace Agentmaster::Msg
         {
             plain += L"\n<b>" + std::to_wstring(i + 1) + L". " + TgEscapeHtml(detail::AskCut(q.options[i].label, 80)) + L"</b>";
         }
-        return plain + L"\n<i>(cut to fit one message)</i>\n\n" + hint;
+        return AskCardText{ plain + L"\n<i>(cut to fit one message)</i>\n\n" + hint, {} };
+    }
+
+    /// <summary>
+    /// The card's text alone (BuildAskCardText's `html`), for the callers that only edit or measure the card. A caller that
+    /// shows a FINISHED card's words uses BuildAskCardText and posts its `more`, or the words past the card's budget are
+    /// missing from the chat.
+    /// </summary>
+    /// <param name="m">The card.</param>
+    /// <param name="nowMs">The clock for the outcome's time.</param>
+    /// <returns>The HTML (at most kAskCardMaxChars).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring BuildAskCardHtml(const AskCardModel& m, int64_t nowMs)
+    {
+        return BuildAskCardText(m, nowMs).html;
     }
 
     /// <summary>

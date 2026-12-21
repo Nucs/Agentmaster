@@ -630,6 +630,338 @@ namespace Agentmaster::Msg
         return chunks;
     }
 
+    // ===== The user's own words, WHOLE across messages (MESSAGING.md §21.30 "Your words in full", §21.43) ====================
+    //
+    // A text the user wrote or said — an answer to Claude's question, a note, a reply, a voice note's transcript — is shown
+    // whole. The user's report of 2026-12-21: a 67-second voice note answered a question card, and the card showed its first
+    // 300 of 648 characters ("it's shrunk. It's cutting in the end and I don't want it to cut"). When the words do not fit
+    // one message, they go on in the next one, and no character is left out.
+    //
+    // TgChunkHtml cannot do that for styled text: it carries only <pre>/<code> across a cut, so a <b> or <i> that spans the
+    // cut leaves both messages unbalanced, and Telegram refuses an unbalanced message with a 400. These helpers keep the
+    // words as LINES of one style each, so every rendered line is a balanced fragment. A line too long for the room left
+    // is split at a word boundary into two balanced pieces of the same style.
+
+    /// <summary>How a line of the user's words is drawn (TgRenderWordsLine).</summary>
+    enum class TgWordsStyle
+    {
+        Plain, // the words escaped, no tag
+        Bold, // <b>…</b>: an answer, as the question card has always drawn it
+        Italic, // <i>…</i>: a note, the open card's own answer, a voice note's echo
+    };
+
+    /// <summary>
+    /// One LINE of the user's words: a LEAD that is already Telegram HTML and is never split (a label such as "📝 " or
+    /// "Layout → "), then that line's words as plain text in one style. TgWordsLinesOf makes these from a text.
+    /// </summary>
+    /// <remarks>
+    /// The lead is the caller's own balanced HTML and is measured as it stands. Never put the user's words in the lead:
+    /// only `text` is escaped, and only `text` may be split.
+    /// </remarks>
+    struct TgWordsLine
+    {
+        std::wstring lead; // Telegram HTML, balanced; it goes whole with the line's first piece ("" = none)
+        std::wstring text; // plain text without a line break; "" = the lead alone, or a blank line of the user's own
+        TgWordsStyle style{ TgWordsStyle::Plain };
+    };
+
+    namespace detail
+    {
+        /// <summary>The tags that wrap a line's words in a style ("" for Plain).</summary>
+        /// <param name="style">The style.</param>
+        /// <param name="openTag">Receives the opening tag.</param>
+        /// <param name="closeTag">Receives the closing tag.</param>
+        inline void TgWordsTags(TgWordsStyle style, std::wstring_view& openTag, std::wstring_view& closeTag) noexcept
+        {
+            switch (style)
+            {
+            case TgWordsStyle::Bold:
+                openTag = L"<b>";
+                closeTag = L"</b>";
+                return;
+            case TgWordsStyle::Italic:
+                openTag = L"<i>";
+                closeTag = L"</i>";
+                return;
+            case TgWordsStyle::Plain:
+            default:
+                openTag = {};
+                closeTag = {};
+                return;
+            }
+        }
+
+        /// <summary>How many characters one UTF-16 unit takes once TgEscapeHtml escaped it ("&amp;" 5, "&lt;" / "&gt;" 4).</summary>
+        /// <param name="c">The unit.</param>
+        /// <returns>Its escaped width.</returns>
+        inline size_t TgEscapedWidth(wchar_t c) noexcept
+        {
+            switch (c)
+            {
+            case L'&':
+                return 5;
+            case L'<':
+            case L'>':
+                return 4;
+            default:
+                return 1;
+            }
+        }
+
+        /// <summary>
+        /// How many units of a line's words can go on the room left so that the piece (the lead, the tags, the escaped head)
+        /// fits in it. The cut never falls between the halves of a surrogate pair. It comes right after the last space when
+        /// that keeps more than half of what fits; otherwise it comes where the room ends, inside a long token such as a URL.
+        /// The space stays at the end of the head, so no character is lost.
+        /// </summary>
+        /// <param name="line">The line, its lead included (the lead goes with the head).</param>
+        /// <param name="avail">The room left on the page, in characters.</param>
+        /// <returns>The head's length in units of `line.text`; 0 when not even one character fits beside the lead and the tags
+        /// (or the line has no words to split).</returns>
+        inline size_t TgWordsHeadThatFits(const TgWordsLine& line, size_t avail) noexcept
+        {
+            std::wstring_view openTag;
+            std::wstring_view closeTag;
+            TgWordsTags(line.style, openTag, closeTag);
+            const size_t fixed = line.lead.size() + openTag.size() + closeTag.size();
+            if (line.text.empty() || avail <= fixed)
+            {
+                return 0;
+            }
+            const size_t budget = avail - fixed;
+            size_t k = 0;
+            size_t width = 0;
+            while (k < line.text.size())
+            {
+                const size_t w = TgEscapedWidth(line.text[k]);
+                if (width + w > budget)
+                {
+                    break;
+                }
+                width += w;
+                ++k;
+            }
+            // Never end on the high half of a pair whose low half stays behind: either half alone is not a character.
+            if (k > 0 && k < line.text.size() && line.text[k - 1] >= 0xD800 && line.text[k - 1] <= 0xDBFF && line.text[k] >= 0xDC00 && line.text[k] <= 0xDFFF)
+            {
+                --k;
+            }
+            if (k == 0 || k >= line.text.size())
+            {
+                return k;
+            }
+            // A word boundary near the end of what fits: the head ends with that space. The search goes no further back than
+            // half of what fits, so a long token is cut where the room ends instead of leaving most of the page empty.
+            for (size_t s = k; s > k / 2 + 1; --s)
+            {
+                if (line.text[s - 1] == L' ')
+                {
+                    return s;
+                }
+            }
+            return k;
+        }
+    }
+
+    /// <summary>
+    /// A text as TgWordsLines: one line per line of the text, the first carrying `lead`. CR LF and a lone CR count as line
+    /// breaks. Blanks and line breaks at the very end are dropped, because they show nothing. An empty text gives the lead
+    /// alone, or no line at all when the lead is empty too.
+    /// </summary>
+    /// <param name="lead">The first line's lead (Telegram HTML, balanced; "" = none).</param>
+    /// <param name="text">The user's words (plain text).</param>
+    /// <param name="style">The words' style.</param>
+    /// <returns>The lines.</returns>
+    /// <exception cref="std::bad_alloc">If the lines cannot be allocated.</exception>
+    inline std::vector<TgWordsLine> TgWordsLinesOf(std::wstring_view lead, std::wstring_view text, TgWordsStyle style)
+    {
+        std::vector<TgWordsLine> lines;
+        size_t end = text.size();
+        while (end > 0 && (text[end - 1] == L' ' || text[end - 1] == L'\t' || text[end - 1] == L'\n' || text[end - 1] == L'\r'))
+        {
+            --end;
+        }
+        const std::wstring_view words = text.substr(0, end);
+        if (words.empty())
+        {
+            if (!lead.empty())
+            {
+                lines.push_back(TgWordsLine{ std::wstring{ lead }, std::wstring{}, style });
+            }
+            return lines;
+        }
+        size_t pos = 0;
+        for (;;)
+        {
+            const size_t br = words.find_first_of(L"\r\n", pos);
+            const std::wstring_view part = words.substr(pos, br == std::wstring_view::npos ? std::wstring_view::npos : br - pos);
+            lines.push_back(TgWordsLine{ lines.empty() ? std::wstring{ lead } : std::wstring{}, std::wstring{ part }, style });
+            if (br == std::wstring_view::npos)
+            {
+                break;
+            }
+            // CR LF is ONE break: the LF after a CR is part of it, not a blank line of its own.
+            pos = br + ((words[br] == L'\r' && br + 1 < words.size() && words[br + 1] == L'\n') ? 2 : 1);
+        }
+        return lines;
+    }
+
+    /// <summary>One line rendered: its lead, then its words escaped and wrapped in the style's tags (no tags around no words).</summary>
+    /// <param name="line">The line.</param>
+    /// <returns>Telegram HTML, balanced when the lead is.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring TgRenderWordsLine(const TgWordsLine& line)
+    {
+        std::wstring out = line.lead;
+        if (line.text.empty())
+        {
+            return out;
+        }
+        std::wstring_view openTag;
+        std::wstring_view closeTag;
+        detail::TgWordsTags(line.style, openTag, closeTag);
+        out.append(openTag);
+        out += TgEscapeHtml(line.text);
+        out.append(closeTag);
+        return out;
+    }
+
+    /// <summary>Lines rendered and joined by "\n": the words in one piece, for a message that has room for all of them.</summary>
+    /// <param name="lines">The lines.</param>
+    /// <returns>Telegram HTML ("" for no lines).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring TgWordsHtml(const std::vector<TgWordsLine>& lines)
+    {
+        std::wstring out;
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            if (i)
+            {
+                out += L'\n';
+            }
+            out += TgRenderWordsLine(lines[i]);
+        }
+        return out;
+    }
+
+    /// <summary>
+    /// Splits lines into PAGES of Telegram HTML without leaving out a character. The first page holds at most `firstRoom`
+    /// characters, every other page at most `pageRoom`. Lines go on whole while they fit, joined by "\n". A line that does not
+    /// fit the room left:
+    /// <list type="bullet">
+    /// <item>goes whole to the next page when the page already holds something and the line fits a page whole. So a line that
+    /// a page can hold is never torn in two over a page break.</item>
+    /// <item>else is split (TgWordsHeadThatFits: after a space near the end of the room, never inside a surrogate pair). Its
+    /// head ends this page, and the rest, in the same style and without the lead, opens the next. That happens only to a
+    /// line longer than a page, or to the first line of a page too small for it (a card's own room: the card then still
+    /// shows the start of the words).</item>
+    /// </list>
+    /// A blank line never opens a page.
+    /// </summary>
+    /// <param name="lines">The lines (TgWordsLinesOf).</param>
+    /// <param name="firstRoom">The first page's room, in characters (may be 0: the words then open on the second page).</param>
+    /// <param name="pageRoom">Every other page's room; it must hold a lead, its tags and a character (a caller's mistake
+    /// otherwise: a page then holds one character past its room, so the split still ends).</param>
+    /// <returns>At least one page; the first may be "" when `firstRoom` holds nothing. Concatenating every page's words gives the
+    /// text back, with page breaks where the line breaks or the splits were.</returns>
+    /// <exception cref="std::bad_alloc">If the pages cannot be allocated.</exception>
+    inline std::vector<std::wstring> TgSplitWords(const std::vector<TgWordsLine>& lines, size_t firstRoom, size_t pageRoom)
+    {
+        std::vector<std::wstring> pages(1);
+        size_t room = firstRoom;
+        const auto newPage = [&pages, &room, pageRoom]() {
+            pages.emplace_back();
+            room = pageRoom;
+        };
+        for (const TgWordsLine& line : lines)
+        {
+            TgWordsLine rest = line; // what is left of this line: its lead goes only with its first piece
+            for (;;)
+            {
+                const bool blank = rest.lead.empty() && rest.text.empty();
+                if (blank && pages.back().empty())
+                {
+                    break; // a blank line carries no character: never the first line of a page
+                }
+                const size_t sep = pages.back().empty() ? 0 : 1;
+                std::wstring whole = TgRenderWordsLine(rest);
+                if (pages.back().size() + sep + whole.size() <= room)
+                {
+                    if (sep)
+                    {
+                        pages.back() += L'\n';
+                    }
+                    pages.back() += whole;
+                    break;
+                }
+                const size_t avail = room > pages.back().size() + sep ? room - pages.back().size() - sep : 0;
+                // A line a fresh page holds whole moves there instead of being torn over the break. An EMPTY page never passes
+                // its line on: it is the first page (whose small room the line then fills) or a fresh one (where it fits).
+                if (!pages.back().empty() && whole.size() <= pageRoom)
+                {
+                    newPage();
+                    continue;
+                }
+                size_t take = detail::TgWordsHeadThatFits(rest, avail);
+                if (take == 0)
+                {
+                    if (!pages.back().empty() || pages.size() == 1)
+                    {
+                        // Nothing more fits on this page (or the first page's room holds not even the lead): the line opens the next.
+                        newPage();
+                        continue;
+                    }
+                    // A fresh page that cannot hold the lead and one character: pageRoom is too small (a caller's mistake). One
+                    // character goes anyway (a surrogate pair whole), so the split always ends. The page is then over its room.
+                    if (rest.text.empty())
+                    {
+                        pages.back() += whole;
+                        break;
+                    }
+                    take = (rest.text.size() > 1 && rest.text[0] >= 0xD800 && rest.text[0] <= 0xDBFF) ? 2 : 1;
+                }
+                TgWordsLine head{ rest.lead, rest.text.substr(0, take), rest.style };
+                if (sep)
+                {
+                    pages.back() += L'\n';
+                }
+                pages.back() += TgRenderWordsLine(head);
+                rest.lead.clear();
+                rest.text.erase(0, take);
+                if (rest.text.empty())
+                {
+                    break;
+                }
+                newPage();
+            }
+        }
+        return pages;
+    }
+
+    /// <summary>
+    /// A stable 64-bit fingerprint of pages (FNV-1a over every unit, with a separator between pages). A caller that posts
+    /// continuation pages keeps it to tell "already posted" from "new words" without keeping the words themselves.
+    /// </summary>
+    /// <param name="pages">The pages.</param>
+    /// <returns>The hash; never 0 (0 means "nothing posted" to the callers).</returns>
+    inline uint64_t TgPagesHash(const std::vector<std::wstring>& pages) noexcept
+    {
+        uint64_t h = 1469598103934665603ull;
+        const auto mix = [&h](uint64_t v) noexcept {
+            h ^= v;
+            h *= 1099511628211ull;
+        };
+        for (const std::wstring& page : pages)
+        {
+            for (const wchar_t c : page)
+            {
+                mix(static_cast<uint64_t>(c));
+            }
+            mix(0x10000ull); // the page break: a value no UTF-16 unit has, so ["ab", "c"] and ["a", "bc"] differ
+        }
+        return h == 0 ? 1 : h;
+    }
+
     // ===== Rich messages (Bot API 10.1, MESSAGING.md §21.11) =================================
     //
     // A RICH message (sendRichMessage) takes GitHub-flavored Markdown as it is — tables, headings, lists, task lists,

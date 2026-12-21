@@ -4619,6 +4619,57 @@ An answer moves on to the next question; 📨 Submit shows them all before they 
   (before: any card past the budget fell back to its labels and lost every description). On this machine's 1,616 real
   questions no fresh tab needs even the shortening (a tab carrying a 600-character own answer and note may).
 
+**Your words in full (2026-12-21; NOT BUILT; the next build must PURGE: `Messaging.h`'s `QuestionCard` gained a member).**
+
+> The user's report (2026-12-21): "I want you to notice that it's shrunk. It's cutting in the end and I don't want it to cut
+> … it's essentially an answer to a question which is sent via, I don't know if a voice message even matters, but check
+> that also." hooks.log: a 67-second voice note in a session's topic was transcribed to 648 characters and taken as
+> the answer to the open question card. The session got all of them (the `[ask]` line: 1,947 bytes). The finished card
+> showed the first 299 and "…" (the user's copy of the card ended mid-word).
+
+- **What cut it.** The voice path cut nothing. The finished card did, for every answer:
+  - Sending and ✅ Answered from Telegram cut each answer at 300 characters on one line (`AskAnswerSummaryHtml(m, 300, 600)`,
+    `AskCut`: line breaks became spaces).
+  - Answered at the PC, a reply, and the timeout's selection were cut at 1,500.
+  - The open card cut its review's answers at 300 and a tab's own answer or note at 600.
+  - The 🎤 echo cut only past 3,500 characters.
+- **The outcome shows the user's words WHOLE.** Line breaks are kept: each line has its own tags (`TgWordsLinesOf`). To fit
+  one message, the QUESTIONS shorten first (300, 120, 60, then 40 characters each); the words never do.
+- **Words no card can hold go on below it.** The card holds the first part and ends in "⤵️ continued below". The rest goes
+  in CONTINUATION messages under the card:
+  - Each continuation quotes the card and is silent. It opens with "↪️ Your answer, continued · 2 of 3" ("The answer" for
+    the PC's, "Your reply", "What was selected"), with the session's title row under that line (§21.54). It holds at most
+    3,600 characters of HTML (`kAskMorePageMaxChars`).
+  - The split falls after a space near the end of the room, never inside a surrogate pair, and no character is left out
+    (`TgSplitWords`, TelegramFormat.h). A line that a page can hold is never torn in two.
+  - Only a FINAL outcome posts continuations (`AskCardWordsFinal`: Answered, Answered at the PC, Replied, the timeout). A
+    Sending card may still be refused, so it says "continued below once Claude Code has your answer" instead.
+  - They are posted once (`QuestionCard::morePostedHash`, `TgPagesHash`). The split is measured with the longest clock and
+    with Answered's "not confirmed" warning whether they show or not, so a later re-render never moves it.
+- **The open card** shows the review's answers and notes, and a tab's own answer and note, whole as well. They are
+  shortened only as its last fitting steps, and it then says "(Shortened here to fit one message — your words go to Claude in
+  full.)" (`kAskWordsShortenedHtml`). What goes to Claude is composed from the model, never from the card's text.
+- **The 🎤 echo is never cut either.** A transcript longer than one message (about six minutes of speech) goes on in more
+  messages (`BuildVoiceEchoPages`, MessagingVoice.h: "↪️ 🎤 continued · 2 of 3", at most `kVoiceEchoPageMaxChars`). Each one
+  quotes the note, and its id is recorded for it, so a ❌ or ➕ reply to any of them acts on the note's prompt.
+- **Not changed:**
+  - A prompt's "👤 You" line: its status is edited in place, so it stays one message, cut at 3,000 characters in an
+    expandable quote.
+  - The mirror's "👤 You · ↩ answer" line under a question that no card showed: the same rule.
+- **Log:** `[ask] <sid8> request N: its words go on in K message(s) under the card (C characters past the card's budget)`
+  (sizes only).
+- **Tests:**
+  - `TestAskWordsInFull` (tests_ask.cpp): the splitter's rules; the user's case (a 648-character spoken answer shows whole);
+    every outcome past the old cuts; the questions shortened first; an 8,000-character answer split over the card and two
+    continuations, put together again character for character; the split unmoved by the warning and the clock; the
+    review and a tab.
+  - `TestVoiceEchoPages` (tests_voice.cpp).
+- **Check after the build:**
+  1. Answer a question card with a voice note of over a minute: ✅ Answered from Telegram shows the whole transcript.
+  2. Answer one with ~5,000 pasted characters: the card ends "⤵️ continued below", and one message under it, quoting it,
+     holds the rest.
+  3. A note of over six minutes: its 🎤 echo goes on in a second message.
+
 **Checked against every real call on this machine** (`tools/interactive-tools-probe`: `ask_census.py` counts and exports,
 `askcorpus.exe` replays — 1,065 calls of real sessions, Claude Code 2.0.70 – 2.1.291):
 - **The shapes** (`ask_census.py --real-only`): 1 question in 725 calls, 2 in 190, 3 in 73, 4 in 73 (32% have several);
@@ -6877,7 +6928,9 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   misheard names in the text ("Con PTY" → ConPTY), and then CORRECTED: one hidden `claude -p` (`voiceCorrectionModel`,
   Sonnet 5.5 by default) gets the glossary and every engine's hearing of the note and fixes what was misheard (VOICE.md §5.5;
   on the owner's recordings the result was word for word). The transcript is posted silently under the note (`🎤 <i>…</i>`,
-  `voiceEchoTranscript`; a correction that failed adds `⚠️ not corrected: <why>` and the engine's words go on), then read
+  `voiceEchoTranscript`; a correction that failed adds `⚠️ not corrected: <why>` and the engine's words go on; since
+  2026-12-21 never cut: a transcript longer than one message goes on in more, each quoting the note, §21.30 "Your words in
+  full"), then read
   by `_handleTopicMessage` like a typed message: a queued prompt whose reactions go on the
   NOTE, or the answer of an open question card (§21.30), or the backlog question of D2 for a note sent while Agentmaster was
   closed — judged when the note ARRIVED (`am_voice_live`), so a slow transcription never makes a live note backlog. A caption

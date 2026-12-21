@@ -902,6 +902,10 @@ deduplicated by tool_use id; `--real-only` leaves out the probes' sessions): 1,0
   asked about instead of taken.
 - **Long content**: `BuildAskCardHtml` fits a tab in steps (previews → the list → descriptions 400 / 250 / 160 / 100 / 60 →
   the question 400 / 250 / 160) and says when it shortened; the labels-only fallback is the last step.
+- **The user's own words** (2026-12-21, MESSAGING.md §21.30 "Your words in full"): never cut on a finished card.
+  `BuildAskCardText` shortens the questions first, and its words past the card's budget become continuation messages
+  (`AskCardText::more`, split by `TgSplitWords`). The service posts them under the card once (`morePostedHash`). On an open
+  card, the review's answers and a tab's own answer / note stay whole until the last fitting steps, which say so.
 
 **What was checked:**
 - **`askcorpus.exe`** (built by `build_askdrive.py <dir> askcorpus` from the m5 suite's engine sources) replays the export of

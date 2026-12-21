@@ -52,8 +52,6 @@ namespace Agentmaster::Msg
 {
     namespace
     {
-        /// <summary>The echo's transcript is cut here (a Telegram message holds 4,096 characters; the prompt keeps every word).</summary>
-        constexpr size_t kVoiceEchoMaxChars = 3500;
         /// <summary>
         /// The reaction a note wears while it is downloaded and transcribed (one of the reactions a bot may set): 👀, the one spelling
         /// MessagingVoiceSlot.h keeps (an ↩ Undo of a §21.65 slot puts the same mark back).
@@ -983,35 +981,35 @@ namespace Agentmaster::Msg
         }
         // Silent, quoting the note: the owner sees what the session will get before it gets it. A correction that ran and failed
         // says so under it: the text is the engine's, so a misheard word is more likely, and the reason tells the owner what to
-        // fix (Claude Code missing, a timeout).
-        const std::wstring shown = r.text.size() > kVoiceEchoMaxChars ? r.text.substr(0, kVoiceEchoMaxChars) + L"\x2026" : r.text;
-        std::wstring echoText = L"\U0001F3A4 <i>" + TgEscapeHtml(shown) + L"</i>";
-        if (!r.correctionError.empty())
-        {
-            echoText += L"\n\x26A0\xFE0F not corrected: " + TgEscapeHtml(r.correctionError);
-        }
-        // §21.57.7: the echo's id is remembered with its note's, so a ❌ or ➕ REPLY to the echo acts on the note's prompt (a reply
-        // carries only the message it quotes, never what that one quoted). Otherwise exactly _reply's send: silent, quoting the note.
+        // fix (Claude Code missing, a timeout). MESSAGING.md §21.30 "Your words in full" (2026-12-21): the transcript is never cut
+        // ("…" past 3,500 characters until then). A long note's echo goes on in the next messages (BuildVoiceEchoPages).
+        const std::vector<std::wstring> pages = BuildVoiceEchoPages(r.text, r.correctionError);
+        // §21.57.7: each echo message's id is remembered with its note's, so a ❌ or ➕ REPLY to any of them acts on the note's
+        // prompt (a reply carries only the message it quotes, never what that one quoted). Otherwise exactly _reply's send: silent,
+        // quoting the note. Each page is its own _sendText, taken in order, so the pages reach the chat in order.
         auto self = weak_from_this();
         const int64_t noteId = noteMessageId;
-        _sendText(threadId, echoText, true, SendPriority::Final, L"", json::Value{}, [self, noteId](const TgResult& sent) {
-            const int64_t echoId = sent.ok ? sent.result.I64At(L"message_id", 0) : 0;
-            if (echoId <= 0)
-            {
-                return;
-            }
-            const auto me = self.lock();
-            if (!me)
-            {
-                return;
-            }
-            std::lock_guard lk{ me->_mtx };
-            me->_voiceEchoNotes[echoId] = noteId;
-            while (me->_voiceEchoNotes.size() > kVoiceEchoNotesMax)
-            {
-                me->_voiceEchoNotes.erase(me->_voiceEchoNotes.begin()); // the oldest echo (message ids grow)
-            }
-        }, noteMessageId);
+        for (const std::wstring& page : pages)
+        {
+            _sendText(threadId, page, true, SendPriority::Final, L"", json::Value{}, [self, noteId](const TgResult& sent) {
+                const int64_t echoId = sent.ok ? sent.result.I64At(L"message_id", 0) : 0;
+                if (echoId <= 0)
+                {
+                    return;
+                }
+                const auto me = self.lock();
+                if (!me)
+                {
+                    return;
+                }
+                std::lock_guard lk{ me->_mtx };
+                me->_voiceEchoNotes[echoId] = noteId;
+                while (me->_voiceEchoNotes.size() > kVoiceEchoNotesMax)
+                {
+                    me->_voiceEchoNotes.erase(me->_voiceEchoNotes.begin()); // the oldest echo (message ids grow)
+                }
+            }, noteMessageId);
+        }
     }
 
     // ===== §21.65: a voice note is a queued prompt from its arrival ========================================================

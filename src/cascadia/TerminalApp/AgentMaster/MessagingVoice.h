@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "Json.h"
+#include "TelegramFormat.h" // TgWordsLine / TgSplitWords: the 🎤 echo split over messages, never cut (BuildVoiceEchoPages)
 
 namespace Agentmaster::Msg
 {
@@ -38,6 +39,57 @@ namespace Agentmaster::Msg
     /// it ARRIVES (VoiceNoteUnreadableText), never after a whole new-thread wizard was walked for it.
     /// </summary>
     inline constexpr size_t kVoiceMaxBytes = 20u << 20;
+
+    /// <summary>
+    /// The most one 🎤 ECHO message holds, in Telegram HTML characters (its "continued" header and "continued below" line
+    /// included). The rest of Telegram's 4,096 is room for the session's title row, which the send layer adds to every
+    /// message in a topic (§21.54). Until 2026-12-21 this was where the echo was CUT ("…"). Now the transcript goes on in the
+    /// next message (BuildVoiceEchoPages).
+    /// </summary>
+    inline constexpr size_t kVoiceEchoPageMaxChars = 3500;
+
+    /// <summary>
+    /// A voice note's ECHO (§21.43) as the messages that carry it: "🎤 " and the transcript in italics, WHOLE, with its line
+    /// breaks kept (MESSAGING.md §21.30 "Your words in full"; the user's rule of 2026-12-21: never cut what they wrote or
+    /// said). A transcript too long for one message (about six minutes of speech) goes on in the next messages. Each of those
+    /// opens with "↪️ 🎤 continued · k of n", and every message but the last ends in "⤵️ continued below". A correction that
+    /// failed says so after the words ("⚠️ not corrected: why"). The engine's words were used then, so a misheard word is more
+    /// likely, and the reason tells the owner what to fix.
+    /// </summary>
+    /// <param name="transcript">What the note says (the words the session gets).</param>
+    /// <param name="correctionError">Why the correction failed; "" when it ran or was not asked for.</param>
+    /// <returns>The messages, in order (at least one; each at most kVoiceEchoPageMaxChars). Post them all, each quoting the note.</returns>
+    /// <exception cref="std::bad_alloc">If the pages cannot be allocated.</exception>
+    inline std::vector<std::wstring> BuildVoiceEchoPages(std::wstring_view transcript, std::wstring_view correctionError)
+    {
+        std::vector<TgWordsLine> lines = TgWordsLinesOf(L"\U0001F3A4 ", transcript, TgWordsStyle::Italic);
+        if (!correctionError.empty())
+        {
+            // Escaped by the render like the words (an error text is never HTML), and split with them in the rare case it must be.
+            lines.push_back(TgWordsLine{ L"\x26A0\xFE0F not corrected: ", std::wstring{ correctionError }, TgWordsStyle::Plain });
+        }
+        const std::wstring marker{ L"\n\x2935\xFE0F <i>continued below</i>" };
+        const auto header = [](size_t part, size_t parts) {
+            return L"\x21AA\xFE0F \U0001F3A4 <i>continued</i> \x00B7 " + std::to_wstring(part) + L" of " + std::to_wstring(parts);
+        };
+        // The first message has no header. The others are measured with a two-digit header: 20 MB of voice is hours, and a
+        // dozen pages hold about an hour of speech.
+        const size_t firstRoom = kVoiceEchoPageMaxChars - marker.size();
+        const size_t pageRoom = kVoiceEchoPageMaxChars - header(99, 99).size() - 1 - marker.size();
+        const std::vector<std::wstring> pages = TgSplitWords(lines, firstRoom, pageRoom);
+        std::vector<std::wstring> out;
+        out.reserve(pages.size());
+        for (size_t i = 0; i < pages.size(); ++i)
+        {
+            std::wstring page = i == 0 ? pages[0] : header(i + 1, pages.size()) + L"\n" + pages[i];
+            if (i + 1 < pages.size())
+            {
+                page += marker;
+            }
+            out.push_back(std::move(page));
+        }
+        return out;
+    }
 
     /// <summary>
     /// The media object of a voice-like message — a voice note, an audio file, a round video note — and its kind, or null for
