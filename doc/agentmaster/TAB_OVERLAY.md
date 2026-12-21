@@ -721,7 +721,13 @@ live|remembered chars=N`.
     `m:ss` (`h:mm:ss` past an hour), from `AutoRestartBadgeLine`;
   - `⟳ restarting now · try 2` once its time has come (the transcript read, the restart);
   - `⏸ restart waits: you are typing in its input box · try 2 · Overloaded (529)` while a hold keeps it
-    (`AutoRestartHoldLine`; no countdown);
+    (`AutoRestartHoldLine`; no countdown) — also `⏸ restart waits: judging its background work (would a restart
+    interrupt it?)` while the background-work judge rules, and `⏸ restart waits: for its background work to end …` when
+    work that must not be interrupted has no session link to continue it in place (2026-12-21);
+  - `⟳ continues by itself in 0:27 · try 2 · …` / `⟳ continuing now` when the try CONTINUES the session in place
+    (2026-12-21, the record's `autoRestartInPlace`: its claude still runs background work a restart would interrupt, so it
+    gets "Continue" through the session link — HOOKS.md *Background work at the error*); its tooltip says it restarts
+    nothing, and why;
   - nothing once the plan ends (the restart ran, it healed, the user stopped it, it gave up).
   The text's tooltip names the series (30 s, 1, 2, 4, 8, then every 10 minutes, for 6 hours; one toast if it gives up;
   the unsent draft typed back). For a failed sign-in (2026-11-26) it says the restart comes once the shared Claude login
@@ -731,7 +737,8 @@ live|remembered chars=N`.
   login has not changed (HOOKS.md *A failed sign-in*).
 - **Its buttons** (built once, `_BuildRestartRow`, only for a linked session; text buttons in the badge's style,
   never tab stops): **⟳ Restart now** (`am.badge.<key8>.restartnow`) runs the planned restart now, skipping the rest
-  of its wait — a hold still holds it; **✕ Stop** (`am.badge.<key8>.restartstop`) leaves this error to the user: no
+  of its wait — a hold still holds it; it reads **⟳ Continue now** (same id, same action) while the plan continues the
+  session in place (2026-12-21); **✕ Stop** (`am.badge.<key8>.restartstop`) leaves this error to the user: no
   restart, no toast, the series forgotten (the next error starts a new one). Both go through
   `SetAutoRestartHandlers` to the hosting page's `_AutoRestartNow` / `_AutoRestartStop` (the same entry points as
   Telegram's 🔁 / ✋, MESSAGING.md §21.62), with a `[nav] auto-restart-now (tab badge) <sid8> -> <answer>` line.

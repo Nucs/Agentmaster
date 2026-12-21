@@ -2014,10 +2014,16 @@ namespace Agentmaster
         //                                "until 12:54"; 0 = unknown.
         //   autoRestartHold            — why a planned restart is HELD ("you are typing in its input box", background work, …: the
         //                                gate's Hold reason); "" when it only waits for its time (or no plan).
+        //   autoRestartInPlace         — 2026-12-21 (HOOKS.md "Background work at the error — continue in place"): the planned try
+        //                                CONTINUES the session in place — its claude still runs background work a restart would
+        //                                interrupt, so the same claude gets "Continue" through the session link — instead of
+        //                                restarting it. The badge and the Telegram card say "continues by itself", and their
+        //                                Restart now reads "Continue now". false with no plan.
         int64_t autoRestartDueUnixMs{ 0 };
         int autoRestartTry{ 0 };
         int64_t autoRestartSeriesEndUnixMs{ 0 };
         std::wstring autoRestartHold;
+        bool autoRestartInPlace{ false };
         // Agentmaster (the same design — Transient, NOT persisted; Persistence.cpp must not write it): the transcript timestamp
         // (unix ms) of the session's newest REAL reply — an assistant row with usage, never the synthetic API-error row
         // ("<synthetic>") — mirrored QUIETLY by the SessionScanner as it tails the transcript. It is how the automatic restart

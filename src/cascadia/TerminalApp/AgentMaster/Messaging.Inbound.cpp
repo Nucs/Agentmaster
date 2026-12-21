@@ -4477,10 +4477,12 @@ namespace Agentmaster::Msg
                                          const TapScope tapScope{ taps }; // _awaitCardChange holds the tap from this scope
                                          const AutoRestartControlResult result = ParseAutoRestartControlResult(word);
                                          me->_tellRemoteOutcome(threadId, /*fromCard*/ true, std::wstring{ AutoRestartControlToast(result) }, taps);
-                                         if (result == AutoRestartControlResult::Restarting || result == AutoRestartControlResult::Stopped)
+                                         if (result == AutoRestartControlResult::Restarting || result == AutoRestartControlResult::Stopped ||
+                                             result == AutoRestartControlResult::Continuing)
                                          {
                                              // The plan's line goes from the card (and 🔄 Restart Session comes back): the button stays
-                                             // busy until that edit is in, or until the hold's limit, which then carries the toast.
+                                             // busy until that edit is in, or until the hold's limit, which then carries the toast. A
+                                             // continuation in place (2026-12-21) clears the plan the same way a restart does.
                                              me->_awaitCardChange(sessionId);
                                          }
                                          LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> " +

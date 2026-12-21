@@ -985,12 +985,30 @@ namespace winrt::TerminalApp::implementation
             _restartTry = s.autoRestartTry;
             _restartHold = s.autoRestartHold;
             _restartLabel = ::Agentmaster::AutoRestartErrorLabel(s.errorMessage, s.errorStatus);
+            _restartInPlace = s.autoRestartInPlace; // 2026-12-21: "continues by itself" — its background work keeps running
             _UpdateRestartText();
             // The tooltip names what the restart does with THIS error (2026-11-26): a failed sign-in restarts once the shared Claude
             // login changes, at its own pace, every other kind on the 10-minute schedule — words written from the gate's own tables.
-            // Set here, on a change of the session's record; the countdown's per-second tick (_UpdateRestartText) never touches it.
+            // 2026-12-21: a continuation in place says that it restarts nothing. Set here, on a change of the session's record; the
+            // countdown's per-second tick (_UpdateRestartText) never touches it.
             AgentSetTip(_restartText,
-                        winrt::hstring{ ::Agentmaster::AutoRestartBadgeTip(::Agentmaster::ClassifyAutoRestartError(s.errorMessage, s.errorStatus), _restartLabel) });
+                        winrt::hstring{ ::Agentmaster::AutoRestartBadgeTip(::Agentmaster::ClassifyAutoRestartError(s.errorMessage, s.errorStatus), _restartLabel, _restartInPlace) });
+            if (_restartNowBtn)
+            {
+                // The button says what it does (2026-12-21): a continuation in place restarts nothing. Change-gated: the record
+                // changes far more often than the method, and a Content write re-measures the button.
+                const wchar_t* const face = _restartInPlace ? L"\x27F3 Continue now" : L"\x27F3 Restart now";
+                const auto current = _restartNowBtn.Content().try_as<winrt::Windows::Foundation::IReference<winrt::hstring>>();
+                if (!current || std::wstring_view{ current.Value() } != face)
+                {
+                    _restartNowBtn.Content(winrt::box_value(winrt::hstring{ face }));
+                    AgentSetTip(_restartNowBtn,
+                                winrt::hstring{ _restartInPlace ? L"Continue this session now instead of waiting \x2014 in place: \x201C" L"Continue\x201D goes to the same claude through "
+                                                                  L"the session link, and its background work keeps running. Anything that holds it (you typing in its box) still holds it." :
+                                                                  L"Restart this session now instead of waiting \x2014 uninterrupted, the turn goes on (the automatic restart's own answer). "
+                                                                  L"Anything that holds it (you typing in its box, background work) still holds it." });
+                }
+            }
             if (_restartRow.Visibility() != Visibility::Visible)
             {
                 _restartRow.Visibility(Visibility::Visible);
@@ -1050,7 +1068,7 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
             const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-            const std::wstring text = _restartHold.empty() ? ::Agentmaster::AutoRestartBadgeLine(_restartDueUnixMs, nowMs, _restartTry, _restartLabel) :
+            const std::wstring text = _restartHold.empty() ? ::Agentmaster::AutoRestartBadgeLine(_restartDueUnixMs, nowMs, _restartTry, _restartLabel, _restartInPlace) :
                                                              ::Agentmaster::AutoRestartHoldLine(_restartHold, _restartTry, _restartLabel);
             if (std::wstring_view{ _restartText.Text() } != text)
             {

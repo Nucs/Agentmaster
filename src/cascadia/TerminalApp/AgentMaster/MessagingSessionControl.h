@@ -189,19 +189,25 @@ namespace Agentmaster::Msg
     enum class AutoRestartControlResult
     {
         Restarting, // Restart now: the restart is under way (the transcript gate reads the tail, then the session restarts)
-        Held, // Restart now: a hold keeps it (the user typing at the PC, a delivery owning the box, background work) - nothing ran
+        Held, // Restart now: a hold keeps it (the user typing at the PC, a delivery owning the box, the judge of its background work) - nothing ran
         Stopped, // Stop: this error is the user's now; no automatic restart, no toast
         NothingPlanned, // no automatic restart is planned for the session in this window now (it ran, healed, or was never planned)
         Failed, // the answer was not understood (an older window, an exception) - nothing is claimed
+        // Continue now (2026-12-21, HOOKS.md "Background work at the error — continue in place"): the try under way CONTINUES the
+        // session in place - its claude still runs background work a restart would interrupt, so it gets "Continue" through the
+        // session link; nothing is restarted. Added LAST: every older word keeps its value.
+        Continuing,
     };
 
     /// <summary>The word of an automatic-restart control result, as the window replies it and the log prints it.</summary>
     /// <param name="r">The result.</param>
-    /// <returns>restarting / held / stopped / nothing-planned / failed (an unknown value reads as failed).</returns>
+    /// <returns>restarting / held / stopped / nothing-planned / continuing / failed (an unknown value reads as failed).</returns>
     inline std::wstring_view AutoRestartControlResultWord(AutoRestartControlResult r) noexcept
     {
         switch (r)
         {
+        case AutoRestartControlResult::Continuing:
+            return L"continuing";
         case AutoRestartControlResult::Restarting:
             return L"restarting";
         case AutoRestartControlResult::Held:
@@ -224,7 +230,8 @@ namespace Agentmaster::Msg
     /// <returns>The result.</returns>
     inline AutoRestartControlResult ParseAutoRestartControlResult(std::wstring_view word) noexcept
     {
-        for (const AutoRestartControlResult r : { AutoRestartControlResult::Restarting, AutoRestartControlResult::Held, AutoRestartControlResult::Stopped, AutoRestartControlResult::NothingPlanned })
+        for (const AutoRestartControlResult r : { AutoRestartControlResult::Restarting, AutoRestartControlResult::Held, AutoRestartControlResult::Stopped, AutoRestartControlResult::NothingPlanned,
+                                                  AutoRestartControlResult::Continuing })
         {
             if (word == AutoRestartControlResultWord(r))
             {
@@ -243,6 +250,8 @@ namespace Agentmaster::Msg
         {
         case AutoRestartControlResult::Restarting:
             return L"\U0001F501 Restarting it now, uninterrupted - the card shows how it goes.";
+        case AutoRestartControlResult::Continuing:
+            return L"\U0001F501 Continuing it now, in place - its background work keeps running.";
         case AutoRestartControlResult::Held:
             return L"\x23F8 Not yet: something at the PC holds the restart (the card says what). It runs once that passes.";
         case AutoRestartControlResult::Stopped:

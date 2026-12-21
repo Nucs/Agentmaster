@@ -40,6 +40,10 @@ wakes it within seconds; its tries are paced 30 s, 1, 2, 4, 8, 16, then 30 minut
 watch, a background agent) goes on after a restart stopped that work: Claude Code's own "Background shell command didn't finish
 before the previous session ended" wakes nothing, so the window that started the claude again sends it "Resume" through the
 agentmaster-link mod, with what stopped as a system-reminder (INT-13).
+**2026-12-21 (NOT BUILT):** a turn that DIES on an API error while background work it started still runs reads Error at once
+(it read Running over the dead turn), and is never interrupted: a Sonnet 5.5 judge decides whether the work can just be
+restarted (a dev server — then the restart of INT-12) or not (a build, a test run, an agent — then "Continue" goes to the SAME
+claude through the session link, the work left running) (INT-14).
 
 **Test environment rule.** These flows need `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` in the test machine's
 Claude settings (Appendix A of E2E_TESTING.md) unless a flow says otherwise: without it Claude Code only
@@ -77,6 +81,9 @@ env by itself (INT-11), so the settings line is then needed only by a flow that 
  a turn that ENDED waiting on background work   Claude Code alone: notes "… didn't finish before the previous session ended"
  (a shell, a Monitor, an agent) a restart       and waits for the user (shouldQuery false) → the window sends "Resume" with
  stopped                                          what stopped as a system-reminder (NOT BUILT, INT-13); never for a fork
+ an API error the restart heals while a         Claude Code alone: reads Running to Agentmaster until the work ends
+ background shell or agent still runs           → Error at once; a judge: restartable work restarted (INT-12), any other
+                                                  CONTINUED IN PLACE ("Continue" via the session link) (NOT BUILT, INT-14)
 
  the line: {"type":"last-prompt","lastPrompt":…,"leafUuid":<user row below the failed reply>,"explicit":true,"sessionId":…}
            appended ONLY while no claude runs the conversation (a live claude re-stamps its own leaf at exit)
@@ -696,3 +703,45 @@ a restart answered "Restart interrupted", or with the cog's switch off.
 - **E6 A reopened window's dormant tab entered much later** (phase 2 with tab A left unvisited for an hour, other tabs entered
   meanwhile) → the wake when tab A is entered, `[resume]`; until then its watch is dormant and costs the liveness tick nothing
   (no `[bg-wake]` line for it, none for the tabs whose resume stopped nothing).
+
+### INT-14 · A turn that dies on an API error while background work runs is continued in place, never interrupted
+
+> **NOT BUILT** (2026-12-21) · **P0** · **Needs** mock (`bash` with `run_in_background`, `say`, `drop`; the background-work
+> judge's own hidden call answered by the mock with its JSON, e.g. `{"shells":[{"id":"<task>","verdict":"ends-soon","why":"a test
+> run"}]}`), Claude Code 2.1.322+ with the bundled mods on (agentmaster-link 0.2.0) · **Spec** HOOKS.md *Connection lost
+> mid-response — the automatic restart* → *Background work at the error — continue in place*
+
+**Promise.** A turn that dies on an API error the automatic restart heals while a shell it started in the background (or a
+background agent) still runs reads **Error** at once — never Running over a dead turn — and is never interrupted: a Sonnet 5.5
+judge reads the conversation and each shell's full command; work that can just be restarted (a dev server, a watcher) is
+restarted like any session, anything else is CONTINUED IN PLACE — "Continue" goes to the same claude through the session link
+on the series' schedule, and the work keeps running. Without a session link the session waits for the work to end.
+
+**Phases**
+1. **Finite work is continued in place.** *Do:* F-S in tab A; `test it [[mock bash {"command":"dotnet test","description":"Run
+   the tests","run_in_background":true}; say "The tests run"; drop]]` (the judge answered `ends-soon`). *Expect:* tab A reads
+   Error within ~3 s (not Running); the badge's row reads `⏸ restart waits: judging its background work (would a restart interrupt
+   it?)`, then `⟳ continuing now · try 1`; the tab shows "Prompt from the agentmaster-link plugin: Continue"; the background
+   shell's process is still alive; no restart (the tab's connection is the same). *Check:* [LOG] `[auto-restart] <sid8> judging
+   its background work before anything goes (claude's heartbeat: shell)…`, `[auto-restart-judge] <sid8> must not be interrupted:
+   Bash "Run the tests" (<task>): ends-soon — … (claude-sonnet-5-5, N ms)`, `[nav] auto-continue-begin <sid8> (a cut-off response:
+   error row <uuid8>; continued in place, nothing restarted …)`, `[nav] auto-continue-done <sid8> ("Continue" sent through its
+   session link in N ms …)`, `healed: … after the continuation in place`; [MOCK] the request's last user message holds the
+   system-reminder "Your previous turn stopped on an API error …" naming the task; [TR] no `last-prompt` take-back line.
+2. **Restartable work is restarted.** *Do:* phase 1 with `npm run dev` / "Run the dev server" (the judge answered `restartable`).
+   *Expect:* INT-12 phase 1's restart (`[nav] auto-restart-begin`), Claude Code's "… didn't finish before the previous session
+   ended" absorbed by the continued turn.
+3. **No session link.** *Do:* bundled mods off (the cog's Claude tab), then phase 1. *Expect:* the row reads `⏸ restart waits:
+   for its background work to end …`; nothing restarts; when the shell ends, Claude Code's completion notice starts a turn of its
+   own (a fresh request) and the episode is let go.
+4. **A background agent.** *Do:* phase 1 with a background `Agent` call instead of the shell. *Expect:* `[auto-restart-judge] …
+   must not be interrupted: claude reports a background agent … (no call)` and the continuation in place.
+5. **Telegram.** *Expect:* the card's `🔁 Continues by itself at …` while it waits for its step, `[🔁 Continue now] [✋ Stop]`;
+   a tap answers "🔁 Continuing it now, in place - its background work keeps running.".
+
+**Edge cases**
+- **E1 The judge never answers** (the mock holds its call) → after 150 s `the background-work judge did not answer … nothing is
+  interrupted`, and the continuation in place.
+- **E2 The continuation fails again** (the mock drops it too) → a new Error episode, the series' next step (30 s), the judge's
+  verdict from its cache (`[no call]`).
+- **E3 A FINISHED turn with a shell running** (no API error) → stays Running (the work goes on); no `[auto-restart]` line.

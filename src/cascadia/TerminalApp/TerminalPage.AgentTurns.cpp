@@ -67,6 +67,8 @@
 #include "AgentAutomation.h" // AgentStateWord — the automatic restart's log words for a session state
 #include "AgentCatchLog.h" // AgentLogCaughtException (Rule #18)
 #include "AgentMaster/ApiErrorRewind.h" // PlanInterruptRewindForSession, RewindInterruptTailForSession, AssessForkContinuation, AssessRestartContinuation, ProcessExitWait, PlanApiErrorRewindForSession
+#include "AgentMaster/BackgroundWorkJudge.h" // 2026-12-21: RequestBackgroundWorkJudgment, ContinueInPlaceContext, DescribeLiveBackgroundTasks — background work at the error
+#include "AgentMaster/BackgroundWorkWake.h" // BackgroundWakeLinkCommand / ReadBackgroundWakeSubmitResult — the continuation in place goes through the wake's own `submit`
 #include "AgentMaster/ClaudeSpawn.h" // AppendStateLog, LogNav, ShortId, ResolveSessionEnv, ClaudeConversationExists, ClaudeProjectsDir, ClaudeLoginFileWrittenUnixMs
 #include "AgentMaster/ClaudeInvisibleChars.h" // NormalizePromptTextForCompare — the automatic restart's typing hold compares the box with the scan's draft
 #include "AgentMaster/ConnectionLostRestart.h" // the automatic restart after a lost connection: its two gates, its outcome, the runner give-back, the ledger
@@ -74,7 +76,9 @@
 #include "AgentMaster/SessionScanner.h" // PresenceIsWorking, kScanSubagentFreshMs — the automatic restart's background-work hold
 #include "AgentMaster/Engine.h" // RestartSessionInOtherWindows
 #include "AgentMaster/PendingInput.h" // InputBoxState (the fork's input box on screen)
+#include "AgentMaster/Persistence.h" // EffectiveWorkingDir — the folder the background-work judge is told about (2026-12-21)
 #include "AgentMaster/ProcessInspect.h" // SnapshotProcesses, FindDescendantByImage, ProcessStartUnixMs, SubagentActivityUnixMs, EncodeCwdToProjectDir
+#include "AgentMaster/SessionLink.h" // Link::SharedSessionLink — the session link a continuation in place is sent through (2026-12-21)
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/TranscriptStore.h" // ReadSessionPresenceForPid, PresenceRowMatchesProcess
 
@@ -1457,7 +1461,17 @@ namespace winrt::TerminalApp::implementation
             const int64_t sideMs = ::Agentmaster::SubagentActivityUnixMs(transcript);
             f.backgroundWork = sideMs > 0 && TurnsUnixMs() - sideMs <= ::Agentmaster::kScanSubagentFreshMs;
         }
-        if (probeSideFiles && !f.boxBusy && !f.backgroundWork)
+        if (f.backgroundWork)
+        {
+            // 2026-12-21 (the user's "Continue in place", with a judge): what the judge found about that work for THIS episode
+            // (Unknown until its outcome came back: the gate holds), and whether the session link can carry a continuation in
+            // place — a link that refused this episode's continuation reads as down, so the gate holds for the work instead of
+            // sending again on every tick (and never restarts work the judge said must not be interrupted).
+            f.workVerdict = sameEpisode ? trackIt->second.workVerdict : ::Agentmaster::BackgroundWorkVerdict::Unknown;
+            f.linkLive = !(sameEpisode && trackIt->second.linkRefused) && ::Agentmaster::Link::SharedSessionLink().HasLiveLink(info.id);
+        }
+        // The box is read only when the gate could get past background work (no work, or a verdict in): a judging hold holds anyway.
+        if (probeSideFiles && !f.boxBusy && (!f.backgroundWork || f.workVerdict != ::Agentmaster::BackgroundWorkVerdict::Unknown))
         {
             // The draft hold (2026-11-25): only a box the user is typing in RIGHT NOW holds the restart (a buffer read: only for a
             // session the gate would restart now), and for kAutoRestartTypingHoldMaxMs at most per episode — the draft itself is
@@ -1573,11 +1587,14 @@ namespace winrt::TerminalApp::implementation
                 const bool decline = ruling.gate == ConnectionLostRestartGate::Decline;
                 const bool wait = ruling.gate == ConnectionLostRestartGate::Wait;
                 track.phase = decline ? ConnectionLostRestartPhase::Declined : (wait ? ConnectionLostRestartPhase::Waiting : ConnectionLostRestartPhase::Held);
+                // 2026-12-21: a wait leads to a continuation IN PLACE when the claude's background work must not be interrupted (the
+                // judge's verdict, a live session link): the plan, the log, Restart now's answer and the give-up toast say so.
+                track.planInPlace = wait && ruling.method == ::Agentmaster::ConnectionLostRestartMethod::ContinueInPlace;
                 // The plan the badge and the Telegram card show (written only when it changes): a wait's due time, a hold's reason,
                 // nothing for a decline.
                 if (wait)
                 {
-                    _PublishAutoRestartPlan(id, info.stateChangedAtUnixMs + facts.backoffMs, tryNumber, seriesEndUnixMs, {});
+                    _PublishAutoRestartPlan(id, info.stateChangedAtUnixMs + facts.backoffMs, tryNumber, seriesEndUnixMs, {}, track.planInPlace);
                 }
                 else if (decline)
                 {
@@ -1586,6 +1603,12 @@ namespace winrt::TerminalApp::implementation
                 else
                 {
                     _PublishAutoRestartPlan(id, 0, tryNumber, seriesEndUnixMs, ruling.reason);
+                    if (ruling.reason == ::Agentmaster::kBackgroundWorkJudgingHoldReason && !track.workJudgeAsked)
+                    {
+                        // The hold that waits for the judge: ask it once per episode (a refusal — two judges run — clears the ask, and
+                        // the next tick asks again).
+                        _AskBackgroundWorkJudge(id, track, info);
+                    }
                 }
                 if (track.loggedReason != ruling.reason)
                 {
@@ -1601,11 +1624,16 @@ namespace winrt::TerminalApp::implementation
                         const auto kind = ::Agentmaster::ClassifyAutoRestartError(info.errorMessage, info.errorStatus);
                         const std::wstring hours = std::to_wstring(::Agentmaster::kAutoRestartSeriesMs / 3600000);
                         const std::wstring maxWait = WaitWords(::Agentmaster::AutoRestartMaxWaitMsFor(kind));
-                        line += L" waiting " + WaitWords(facts.backoffMs - facts.errorAgeMs) + L" before the restart: " + track.loggedReason + L" \x2014 automatic restart " +
-                                std::to_wstring(tryNumber) + L" of its series" +
+                        line += L" waiting " + WaitWords(facts.backoffMs - facts.errorAgeMs) + (track.planInPlace ? L" before the continuation in place: " : L" before the restart: ") +
+                                track.loggedReason + (track.planInPlace ? L" \x2014 automatic try " : L" \x2014 automatic restart ") + std::to_wstring(tryNumber) + L" of its series" +
                                 (kind == ::Agentmaster::AutoRestartErrorKind::SignIn ?
                                      L" (it watches the Claude login for " + hours + L" h after the series' first error and restarts when it changes, its tries paced up to " + maxWait + L" apart)" :
                                      L" (it keeps trying for " + hours + L" h after the series' first error, at most " + maxWait + L" apart)");
+                        if (track.planInPlace)
+                        {
+                            // 2026-12-21: why no restart — the work the judge said must not be interrupted keeps running.
+                            line += L" \x2014 no restart: its background work keeps running (" + ::Agentmaster::DescribeLiveBackgroundTasks(track.liveWork) + L")";
+                        }
                     }
                     else
                     {
@@ -1642,11 +1670,14 @@ namespace winrt::TerminalApp::implementation
             }
             track.phase = ConnectionLostRestartPhase::Judging;
             track.judgingSinceTickMs = TurnsTickMs();
-            _PublishAutoRestartPlan(id, TurnsUnixMs(), tryNumber, seriesEndUnixMs, {}); // the badge: "restarting now · try N"
+            track.planInPlace = ruling.method == ::Agentmaster::ConnectionLostRestartMethod::ContinueInPlace; // 2026-12-21
+            _PublishAutoRestartPlan(id, TurnsUnixMs(), tryNumber, seriesEndUnixMs, {}, track.planInPlace); // the badge: "restarting now · try N" / "continuing now · try N"
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + ::Agentmaster::ShortId(id) + L" " +
                                                             ::Agentmaster::AutoRestartErrorKindWords(::Agentmaster::ClassifyAutoRestartError(info.errorMessage, info.errorStatus)) + L": \"" +
                                                             OneLogLine(info.title, 80) + L"\" stopped on \"" + OneLogLine(info.errorMessage, 120) +
-                                                            L"\" \x2014 reading its transcript to restart it uninterrupted (try " + std::to_wstring(tryNumber) + L" of its series)\n");
+                                                            (track.planInPlace ? L"\" \x2014 reading its transcript to continue it in place, its background work left running (try " :
+                                                                                 L"\" \x2014 reading its transcript to restart it uninterrupted (try ") +
+                                                            std::to_wstring(tryNumber) + L" of its series)\n");
             _JudgeConnectionLostRestart(id, track.errorEpisodeMs);
         }
         catch (...)
@@ -1760,7 +1791,39 @@ namespace winrt::TerminalApp::implementation
                     track.loggedReason = reason;
                     const auto series = ::Agentmaster::AutoRestartSeriesFor(::Agentmaster::SharedConnectionLostRestartLedger().Look(sessionId), info->stateChangedAtUnixMs);
                     _PublishAutoRestartPlan(sessionId, 0, static_cast<int>(series.restarts) + 1, series.startUnixMs > 0 ? series.startUnixMs + ::Agentmaster::kAutoRestartSeriesMs : 0, reason);
+                    if (ruling.reason == ::Agentmaster::kBackgroundWorkJudgingHoldReason && !track.workJudgeAsked)
+                    {
+                        // 2026-12-21: background work showed up while the file was read (a shell's heartbeat, an agent's side files):
+                        // the judge decides before anything goes.
+                        _AskBackgroundWorkJudge(sessionId, track, *info);
+                    }
                 }
+                return;
+            }
+            if (ruling.method == ::Agentmaster::ConnectionLostRestartMethod::ContinueInPlace)
+            {
+                // 2026-12-21 (the user's "Continue in place"): the claude's background work must not be interrupted and its session
+                // link runs — the SAME claude gets "Continue". Its transcript gate asks less than a restart's (no take-back): the
+                // error is still the turn's end, it is one this feature heals, and this row was not tried yet.
+                const auto lookInPlace = ::Agentmaster::SharedConnectionLostRestartLedger().Look(sessionId);
+                const int statusInPlace = ::Agentmaster::SameApiErrorText(info->errorMessage, plan.errorText) ? info->errorStatus : 0;
+                const auto inPlaceVerdict = ::Agentmaster::DecideContinueInPlaceFromPlan(plan, statusInPlace, lookInPlace);
+                if (inPlaceVerdict.verdict == ::Agentmaster::ConnectionLostPlanVerdict::NothingToTakeBack)
+                {
+                    // The session moved on by itself (the user typed, the work's own completion notice started a turn): no toast.
+                    track.phase = ConnectionLostRestartPhase::Settled;
+                    track.toastOwed = false;
+                    _PublishAutoRestartPlan(sessionId, 0, 0, 0, {});
+                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" not continued (" + ::Agentmaster::ConnectionLostPlanVerdictName(inPlaceVerdict.verdict) + L"): " +
+                                                                    inPlaceVerdict.reason + L"\n");
+                    return;
+                }
+                if (inPlaceVerdict.verdict != ::Agentmaster::ConnectionLostPlanVerdict::Restart)
+                {
+                    _AutoRestartGiveUp(sessionId, track, *info, L"not continued (" + std::wstring{ ::Agentmaster::ConnectionLostPlanVerdictName(inPlaceVerdict.verdict) } + L"): " + inPlaceVerdict.reason);
+                    return;
+                }
+                _ContinueInPlaceAfterApiError(sessionId, *info, plan, track);
                 return;
             }
             // 2. THE TRANSCRIPT GATE: the error must be one the restart heals, the take-back must continue the turn, the error row
@@ -1971,8 +2034,22 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
             auto& track = it->second;
+            if (info.state == ::Agentmaster::SessionState::Running || info.state == ::Agentmaster::SessionState::NeedsApproval)
+            {
+                // Recorded before the in-flight guard below: a continuation in place can start its turn (and die again) while its
+                // submit's answer is still on its way, and that run must count once the answer lets the watch decide.
+                track.ranSinceRestart = true; // an Error after this is the continuation's own death, not the held start's
+            }
+            if (track.continueSendInFlight && info.live)
+            {
+                // 2026-12-21: a continuation in place whose submit is still out — its answer comes first (_FinishContinueInPlace notes
+                // the try in the ledger, so a reply is only ever judged a heal of a try the ledger knows), then it judges at once.
+                return;
+            }
             const auto sid8 = ::Agentmaster::ShortId(sessionId);
             const int64_t since = TurnsTickMs() - track.restartedTickMs;
+            // What ran, for every line below: a restart, or (2026-12-21) a continuation in place that left the background work running.
+            const std::wstring after = track.inPlace ? L"the continuation in place" : L"the automatic restart";
             // A turn the NEW claude ended (a real Stop, or a terminal reply line in the transcript): the continuation ran,
             // even when no scan caught it running.
             const bool turnEnded = track.restartedUnixMs != 0 && info.turnEndUnixMs > track.restartedUnixMs;
@@ -1989,7 +2066,7 @@ namespace winrt::TerminalApp::implementation
             case ::Agentmaster::ConnectionLostRestartOutcome::Continuing:
                 return;
             case ::Agentmaster::ConnectionLostRestartOutcome::Gone:
-                ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" closed " + std::to_wstring(since / 1000) + L" s after its automatic restart" +
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" closed " + std::to_wstring(since / 1000) + L" s after " + after +
                                                                 (track.toastOwed ? L"; its held Error toast is dropped" : L"") + L"\n");
                 _connectionLostRestarts.erase(it);
                 _PublishAutoRestartPlan(sessionId, 0, 0, 0, {});
@@ -1997,7 +2074,7 @@ namespace winrt::TerminalApp::implementation
             case ::Agentmaster::ConnectionLostRestartOutcome::Ended:
                 // It ran and came to rest out of Error with no reply the window saw (the user's Esc): nothing failed, nothing proved.
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" let go: the continued turn came to rest (" + std::wstring{ AgentStateWord(info.state) } +
-                                                                L") " + std::to_wstring(since / 1000) + L" s after the automatic restart, with no reply" +
+                                                                L") " + std::to_wstring(since / 1000) + L" s after " + after + L", with no reply" +
                                                                 (track.toastOwed ? L"; its held Error toast is dropped" : L"") + L"\n");
                 _connectionLostRestarts.erase(it);
                 return;
@@ -2007,7 +2084,7 @@ namespace winrt::TerminalApp::implementation
                 const bool running = info.state == ::Agentmaster::SessionState::Running || info.state == ::Agentmaster::SessionState::NeedsApproval;
                 std::wstring line = L"[auto-restart] " + sid8 + (realReply ? L" healed: the API answered the continuation (" :
                                                                  (running ? L" healed: the turn runs again (" : L" healed: the continued turn already ended (")) +
-                                    std::wstring{ AgentStateWord(info.state) } + L") " + std::to_wstring(since / 1000) + L" s after the automatic restart";
+                                    std::wstring{ AgentStateWord(info.state) } + L") " + std::to_wstring(since / 1000) + L" s after " + after;
                 if (track.toastOwed)
                 {
                     line += L"; its held Error toast is dropped (held " + std::to_wstring((TurnsTickMs() - track.toastHeldTickMs) / 1000) + L" s)";
@@ -2044,7 +2121,7 @@ namespace winrt::TerminalApp::implementation
                 {
                     line += std::wstring{ L"; the Prompt Queue Runner is back to " } + ::Agentmaster::AutorunnerModeLabel(givenBack) + L" (stop-on-error had paused it for the API error)";
                     ::Agentmaster::AppendStateLog(L"autorunner.log", L"[auto-restart] " + sessionId + L" runner back to " + ::Agentmaster::AutorunnerModeLabel(givenBack) +
-                                                                         L" (the API error's stop-on-error pause is given back: the turn runs again after the automatic restart)\n");
+                                                                         L" (the API error's stop-on-error pause is given back: the turn runs again after " + after + L")\n");
                 }
                 ::Agentmaster::AppendStateLog(L"hooks.log", line + L"\n");
                 return;
@@ -2056,8 +2133,8 @@ namespace winrt::TerminalApp::implementation
                 // shows if the series ends without a heal.
                 const bool owed = track.toastOwed;
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" NOT healed: " +
-                                                                (turnEnded ? L"the continued turn ended in Error again " + std::to_wstring(since / 1000) + L" s after the automatic restart" :
-                                                                             L"still " + std::wstring{ AgentStateWord(info.state) } + L" " + std::to_wstring(since / 1000) + L" s after the automatic restart") +
+                                                                (turnEnded ? L"the continued turn ended in Error again " + std::to_wstring(since / 1000) + L" s after " + after :
+                                                                             L"still " + std::wstring{ AgentStateWord(info.state) } + L" " + std::to_wstring(since / 1000) + L" s after " + after) +
                                                                 L" \x2014 the series' next try follows" + (owed ? L"; its held Error toast is dropped" : L"") + L"\n");
                 _connectionLostRestarts.erase(it);
                 // Judge the NEW Error episode at once (when the session is in one), so its track exists before this same drain pass
@@ -2188,6 +2265,17 @@ namespace winrt::TerminalApp::implementation
                     _connectionLostRestarts.erase(it);
                     continue;
                 }
+                // 2026-12-21: a background-work judge that never answered (its thread hung, its callback lost) must not hold the
+                // session forever: past kBackgroundWorkJudgeWaitMs the episode reads MustNotInterrupt — the never-interrupting side
+                // (a continuation in place, or a hold for the work) — and the gate below runs on it.
+                if (auto& tr = it->second; tr.phase == ConnectionLostRestartPhase::Held && tr.workJudgeAsked && tr.workVerdict == ::Agentmaster::BackgroundWorkVerdict::Unknown &&
+                                           now - tr.workJudgeAskedTickMs >= ::Agentmaster::kBackgroundWorkJudgeWaitMs)
+                {
+                    tr.workVerdict = ::Agentmaster::BackgroundWorkVerdict::MustNotInterrupt;
+                    ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + ::Agentmaster::ShortId(id) + L" the background-work judge did not answer within " +
+                                                                    std::to_wstring(::Agentmaster::kBackgroundWorkJudgeWaitMs / 1000) +
+                                                                    L" s: nothing is interrupted (it continues in place, or waits for the work)\n");
+                }
                 // Every other phase is the registry change's own path on a fresh read: a hold re-judged (fresh side files age out
                 // without a registry change), a temporary failure's back-off timed (Waiting: nothing changes in the registry while
                 // it runs, so this tick is what restarts it), a restarted session's confirm window timed, an ended episode let go.
@@ -2203,7 +2291,7 @@ namespace winrt::TerminalApp::implementation
     // ===== 2026-11-25: the KEEP HEALING design's window half ======================================================
 
     // See TerminalPage.h.
-    void TerminalPage::_PublishAutoRestartPlan(const std::wstring& sessionId, int64_t dueUnixMs, int tryNumber, int64_t seriesEndUnixMs, std::wstring_view hold) noexcept
+    void TerminalPage::_PublishAutoRestartPlan(const std::wstring& sessionId, int64_t dueUnixMs, int tryNumber, int64_t seriesEndUnixMs, std::wstring_view hold, bool inPlace) noexcept
     {
         try
         {
@@ -2219,7 +2307,8 @@ namespace winrt::TerminalApp::implementation
             {
                 return;
             }
-            if (info->autoRestartDueUnixMs == dueUnixMs && info->autoRestartTry == tryNumber && info->autoRestartSeriesEndUnixMs == seriesEndUnixMs && info->autoRestartHold == hold)
+            if (info->autoRestartDueUnixMs == dueUnixMs && info->autoRestartTry == tryNumber && info->autoRestartSeriesEndUnixMs == seriesEndUnixMs && info->autoRestartHold == hold &&
+                info->autoRestartInPlace == inPlace)
             {
                 return;
             }
@@ -2229,6 +2318,7 @@ namespace winrt::TerminalApp::implementation
                 s.autoRestartTry = tryNumber;
                 s.autoRestartSeriesEndUnixMs = seriesEndUnixMs;
                 s.autoRestartHold = holdText;
+                s.autoRestartInPlace = inPlace; // 2026-12-21: "continues by itself" / "Continue now"
             });
         }
         catch (...)
@@ -2246,6 +2336,9 @@ namespace winrt::TerminalApp::implementation
             track.phase = ConnectionLostRestartPhase::Settled;
             const bool owed = track.toastOwed;
             track.toastOwed = false; // the give-up's own toast below replaces a held completion toast: never both
+            // 2026-12-21: a series that continued the session in place says so ("Stopped continuing by itself …"): read BEFORE the
+            // plan is cleared (the record's copy is the plan as the badge last showed it).
+            const bool inPlace = track.planInPlace || track.inPlace || info.autoRestartInPlace;
             _PublishAutoRestartPlan(sessionId, 0, 0, 0, {});
             const auto history = ::Agentmaster::SharedConnectionLostRestartLedger().Look(sessionId);
             // The restarts the series made — the one this episode belongs to (a new series that gave up before its first restart
@@ -2281,7 +2374,7 @@ namespace winrt::TerminalApp::implementation
             }
             const std::wstring title = info.title.empty() ? std::wstring{ L"Agent session" } : info.title;
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[notify] " + ::Agentmaster::ShortId(sessionId) + L" the automatic restart gave up (" + typeKey + L")\n");
-            _ShowAgentSessionToast(sessionId, title, ::Agentmaster::AutoRestartGiveUpToastText(tries, label), std::wstring{}, !_appSettings.notifySound);
+            _ShowAgentSessionToast(sessionId, title, ::Agentmaster::AutoRestartGiveUpToastText(tries, label, inPlace), std::wstring{}, !_appSettings.notifySound);
         }
         catch (...)
         {
@@ -2317,7 +2410,10 @@ namespace winrt::TerminalApp::implementation
             {
                 return std::wstring{ ::Agentmaster::Msg::AutoRestartControlResultWord(::Agentmaster::Msg::AutoRestartControlResult::Held) };
             }
-            return std::wstring{ ::Agentmaster::Msg::AutoRestartControlResultWord(::Agentmaster::Msg::AutoRestartControlResult::Restarting) };
+            // 2026-12-21: the try that goes now is a continuation in place (its background work keeps running): the answer says so.
+            const bool inPlace = again != _connectionLostRestarts.end() && (again->second.planInPlace || again->second.inPlace);
+            return std::wstring{ ::Agentmaster::Msg::AutoRestartControlResultWord(inPlace ? ::Agentmaster::Msg::AutoRestartControlResult::Continuing :
+                                                                                            ::Agentmaster::Msg::AutoRestartControlResult::Restarting) };
         }
         catch (...)
         {
@@ -2428,6 +2524,282 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AgentLogCaughtException(L"_AutoRestartBoxChanging");
             return false;
+        }
+    }
+
+    // ===== 2026-12-21: BACKGROUND WORK AT THE ERROR — continue in place, or restart when the judge finds nothing to interrupt =====
+    // The user, right after the healing series shipped: "What if we have a shell running?" — and the picks: "Continue in place", with
+    // a judge ("Spawn sonnet 5.5 to decide (judge) if the bash is expected to end in the next few minutes or is background and can
+    // just be restarted … we don't want to interrupt nothing"). The pure rules: ConnectionLostRestart.h (the gate's method,
+    // DecideContinueInPlaceFromPlan) and BackgroundWorkJudge.h (the live work, the verdict, the words); HOOKS.md has the design.
+
+    // See TerminalPage.h.
+    void TerminalPage::_AskBackgroundWorkJudge(const std::wstring& sessionId, ConnectionLostRestartTrack& track, const ::Agentmaster::SessionInfo& info) noexcept
+    {
+        bool asked = false;
+        try
+        {
+            ::Agentmaster::BackgroundWorkJudgeRequest request;
+            request.sessionId = sessionId;
+            request.claudePid = info.pid; // the judge reads the claude's start from it: a launch older than that died with an earlier claude
+            request.presenceStatus = info.presenceStatus;
+            request.facts.title = info.title;
+            request.facts.folder = ::Agentmaster::EffectiveWorkingDir(_appSettings.tabColorMode, info);
+            request.facts.errorLabel = ::Agentmaster::AutoRestartErrorLabel(info.errorMessage, info.errorStatus);
+            const int64_t episode = track.errorEpisodeMs;
+            // Taken here, on the UI thread: the callback runs on the judge's thread, where only these agile handles may be touched
+            // (the page itself only through the weak reference, on its own thread).
+            const auto weak = get_weak();
+            const auto dispatcher = Dispatcher();
+            // Marked BEFORE the ask: a second ask for the episode must never start while this one runs.
+            track.workJudgeAsked = true;
+            track.workJudgeAskedTickMs = TurnsTickMs();
+            asked = ::Agentmaster::RequestBackgroundWorkJudgment(request, [weak, dispatcher, sessionId, episode](const ::Agentmaster::BackgroundWorkJudgeOutcome& outcome) {
+                try
+                {
+                    // CoreDispatcher is agile: RunAsync from the judge's thread queues the finish on the window's UI thread, the outcome
+                    // copied into the queued call.
+                    dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, sessionId, episode, outcome]() {
+                        if (const auto self = weak.get())
+                        {
+                            self->_FinishBackgroundWorkJudge(sessionId, episode, outcome);
+                        }
+                    });
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the window closed (its dispatcher is gone), or the hop failed — if the window still lives, its
+                    // sweep settles the episode as MustNotInterrupt after kBackgroundWorkJudgeWaitMs.
+                    ::Agentmaster::AgentLogCaughtException(L"_AskBackgroundWorkJudge (the hop back)");
+                }
+            });
+            if (!asked)
+            {
+                track.workJudgeAsked = false; // refused (the judges' seats are taken): the next tick asks again
+                return;
+            }
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + ::Agentmaster::ShortId(sessionId) +
+                                                            L" judging its background work before anything goes (claude's heartbeat: " +
+                                                            (info.presenceStatus.empty() ? std::wstring{ L"none" } : info.presenceStatus) + L"): would a restart interrupt it?\n");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: a request that never started is asked again at the next tick; one that runs keeps its ask (its
+            // finish, or the sweep's wait, settles the episode).
+            ::Agentmaster::AgentLogCaughtException(L"_AskBackgroundWorkJudge");
+            if (!asked)
+            {
+                track.workJudgeAsked = false;
+            }
+        }
+    }
+
+    // See TerminalPage.h.
+    void TerminalPage::_FinishBackgroundWorkJudge(const std::wstring& sessionId, int64_t errorEpisodeMs, const ::Agentmaster::BackgroundWorkJudgeOutcome& outcome) noexcept
+    {
+        try
+        {
+            const auto sid8 = ::Agentmaster::ShortId(sessionId);
+            const auto it = _connectionLostRestarts.find(sessionId);
+            if (it == _connectionLostRestarts.end() || it->second.errorEpisodeMs != errorEpisodeMs)
+            {
+                // The episode ended while the judge read and asked (the work's own notice started a turn, the user typed): its verdict
+                // is about a moment that passed. The cache keeps each shell's verdict for the series' next episode.
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" background work judged " +
+                                                                ::Agentmaster::BackgroundWorkVerdictWord(outcome.verdict) + L" after its Error episode ended: dropped\n");
+                return;
+            }
+            auto& track = it->second;
+            // Never Unknown again for the episode: a judge that answered settled it (an Unknown outcome would only mean a bug in the
+            // judge — the never-interrupting side then).
+            track.workVerdict = outcome.verdict == ::Agentmaster::BackgroundWorkVerdict::Unknown ? ::Agentmaster::BackgroundWorkVerdict::MustNotInterrupt : outcome.verdict;
+            track.liveWork = outcome.work;
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" background work judged " + ::Agentmaster::BackgroundWorkVerdictWord(track.workVerdict) +
+                                                            L": " + outcome.why +
+                                                            (outcome.work.empty() ? std::wstring{} : L" (live: " + ::Agentmaster::DescribeLiveBackgroundTasks(outcome.work) + L")") +
+                                                            (outcome.asked ? L" [" + outcome.model + L", " + std::to_wstring(outcome.tookMs) + L" ms]" : std::wstring{ L" [no call]" }) +
+                                                            (track.workVerdict == ::Agentmaster::BackgroundWorkVerdict::Restartable ?
+                                                                 L" \x2014 nothing would be interrupted: the restart goes as for any session\n" :
+                                                                 L" \x2014 a restart would interrupt it: it continues in place (or, with no session link, waits for the work)\n"));
+            // The gate again, on a fresh record: the judging hold becomes a restart, a continuation in place, or a hold for the work.
+            if (_sessionRegistry)
+            {
+                if (const auto info = _sessionRegistry->GetWithoutQueue(sessionId))
+                {
+                    _EvaluateConnectionLostRestart(*info);
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the track keeps what was set; the sweep re-runs the gate at its next tick.
+            ::Agentmaster::AgentLogCaughtException(L"_FinishBackgroundWorkJudge");
+        }
+    }
+
+    // See TerminalPage.h.
+    void TerminalPage::_ContinueInPlaceAfterApiError(const std::wstring& sessionId, const ::Agentmaster::SessionInfo& info, const ::Agentmaster::ApiErrorRewindPlan& plan, ConnectionLostRestartTrack& track) noexcept
+    {
+        try
+        {
+            const auto sid8 = ::Agentmaster::ShortId(sessionId);
+            // Marked FIRST (the restart's own discipline): a registry change the continuation raises — its turn starts Running —
+            // meets the watch, never the "episode ended" branch; and with the send in flight nothing judges or tries it again.
+            track.phase = ConnectionLostRestartPhase::Restarted;
+            track.inPlace = true;
+            track.continueSendInFlight = true;
+            track.restartedTickMs = TurnsTickMs();
+            track.restartedUnixMs = TurnsUnixMs();
+            track.ranSinceRestart = false;
+            track.errorUuid = plan.errorUuid;
+            const auto series = ::Agentmaster::AutoRestartSeriesFor(::Agentmaster::SharedConnectionLostRestartLedger().Look(sessionId), info.stateChangedAtUnixMs);
+            const int tryNumber = static_cast<int>(series.restarts) + 1;
+            const int status = ::Agentmaster::SameApiErrorText(info.errorMessage, plan.errorText) ? info.errorStatus : 0;
+            const auto kind = ::Agentmaster::ClassifyAutoRestartError(plan.errorText, status);
+            // "Continue" in the tab; the error, the try and the running work as the system-reminder the model reads.
+            const std::wstring context = ::Agentmaster::ContinueInPlaceContext(::Agentmaster::AutoRestartErrorLabel(plan.errorText, status), track.liveWork, tryNumber);
+            auto command = ::Agentmaster::BackgroundWakeLinkCommand(::Agentmaster::kContinueInPlacePromptText, context);
+            ::Agentmaster::LogNav(L"auto-continue-begin " + sid8 + L" (" + ::Agentmaster::AutoRestartErrorKindWords(kind) + L": error row " + ::Agentmaster::ShortId(plan.errorUuid) +
+                                  L"; continued in place, nothing restarted \x2014 its background work keeps running: " +
+                                  ::Agentmaster::DescribeLiveBackgroundTasks(track.liveWork) + L"; automatic try " + std::to_wstring(tryNumber) + L" of its series)");
+            // The try is out: no plan waits any more (the watch decides what comes next: a heal, or the series' next step).
+            _PublishAutoRestartPlan(sessionId, 0, 0, 0, {});
+            _SendContinueInPlace(sessionId, track.errorEpisodeMs, plan.errorUuid, std::move(command));
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"_ContinueInPlaceAfterApiError");
+            // Recovery: settle the episode and tell the user once (a failure must not run again on every notify).
+            try
+            {
+                track.continueSendInFlight = false;
+                _AutoRestartGiveUp(sessionId, track, info, L"the continuation in place failed (exception logged)");
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"_ContinueInPlaceAfterApiError settle");
+            }
+        }
+    }
+
+    // See TerminalPage.h. Terminate-net: an exception escaping a fire_and_forget is std::terminate (Rule #18).
+    winrt::fire_and_forget TerminalPage::_SendContinueInPlace(std::wstring sessionId, int64_t errorEpisodeMs, std::wstring errorUuid, ::Agentmaster::json::Value command)
+    {
+        // Both taken BEFORE the first suspension: after it `this` may be gone (the window closed during the send), so the finish
+        // reaches the page only through the weak reference.
+        const auto weak = get_weak();
+        const auto dispatcher{ Dispatcher() };
+        bool submitted = false;
+        std::wstring why;
+        int64_t tookMs = 0;
+        try
+        {
+            co_await winrt::resume_background();
+            // Run blocks until the mod answers — at once for a claude resting at an API error — never on the UI thread.
+            const auto run = ::Agentmaster::Link::SharedSessionLink().Run(sessionId, std::move(command), ::Agentmaster::kContinueInPlaceSubmitTimeoutMs);
+            tookMs = run.tookMs;
+            if (run.outcome == ::Agentmaster::Link::LinkRunOutcome::Answered)
+            {
+                const auto answer = ::Agentmaster::ReadBackgroundWakeSubmitResult(run.result);
+                submitted = answer.submitted;
+                if (!submitted)
+                {
+                    why = answer.reason == L"unknown-command" ? std::wstring{ L"its agentmaster-link mod is older than 0.2.0 and knows no submit" } :
+                                                                L"its agentmaster-link mod did not submit the prompt (" + answer.reason +
+                                                                    (answer.error.empty() ? std::wstring{} : L": " + answer.error) + L")";
+                }
+            }
+            else
+            {
+                why = L"the session link " + std::wstring{ ::Agentmaster::Link::LinkRunOutcomeWord(run.outcome) } +
+                      (run.outcome == ::Agentmaster::Link::LinkRunOutcome::NoLink ? std::wstring{ L" (its claude runs without the agentmaster-link mod)" } : std::wstring{});
+            }
+        }
+        catch (...)
+        {
+            // Recovery: reported as not submitted (the gate then holds for the work — never a restart that would end it).
+            ::Agentmaster::AgentLogCaughtException(L"_SendContinueInPlace");
+            if (why.empty())
+            {
+                why = L"the send failed (exception logged)";
+            }
+        }
+        try
+        {
+            co_await wil::resume_foreground(dispatcher);
+            if (const auto self = weak.get())
+            {
+                self->_FinishContinueInPlace(sessionId, errorEpisodeMs, errorUuid, submitted, why, tookMs);
+            }
+        }
+        catch (...)
+        {
+            // Recovery: the track keeps its send in flight; a window that still lives sees the session's next change only through
+            // the watch, which waits — the sweep's give-up of the series (6 h) is the last word. Logged.
+            ::Agentmaster::AgentLogCaughtException(L"_SendContinueInPlace (the hop back)");
+        }
+    }
+
+    // See TerminalPage.h.
+    void TerminalPage::_FinishContinueInPlace(const std::wstring& sessionId, int64_t errorEpisodeMs, const std::wstring& errorUuid, bool submitted, const std::wstring& why, int64_t tookMs) noexcept
+    {
+        try
+        {
+            const auto sid8 = ::Agentmaster::ShortId(sessionId);
+            const auto it = _connectionLostRestarts.find(sessionId);
+            if (it == _connectionLostRestarts.end() || it->second.errorEpisodeMs != errorEpisodeMs || !it->second.inPlace || !it->second.continueSendInFlight)
+            {
+                // The track went meanwhile (the tab closed, the window let it go). A try that reached the session still counts for its
+                // series, and its row is never tried twice.
+                if (submitted)
+                {
+                    ::Agentmaster::SharedConnectionLostRestartLedger().NoteRestart(sessionId, errorUuid, errorEpisodeMs, TurnsUnixMs());
+                }
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + (submitted ? L" the continuation in place was sent" : L" the continuation in place did not go (" + why + L")") +
+                                                                L" after its track ended\n");
+                return;
+            }
+            auto& track = it->second;
+            track.continueSendInFlight = false;
+            if (submitted)
+            {
+                // The try counts from the moment it was sent: noted at the send's own time (restartedUnixMs), so a reply after it is this
+                // try's heal (NoteHeal), and the row is never tried twice (the transcript gate's AlreadyRestarted).
+                ::Agentmaster::SharedConnectionLostRestartLedger().NoteRestart(sessionId, errorUuid, errorEpisodeMs, track.restartedUnixMs);
+                ::Agentmaster::LogNav(L"auto-continue-done " + sid8 + L" (\"" + std::wstring{ ::Agentmaster::kContinueInPlacePromptText } +
+                                      L"\" sent through its session link in " + std::to_wstring(tookMs) + L" ms; the turn goes on in place)");
+                // The watch, at once on a fresh record: a fast reply may already be in.
+                if (_sessionRegistry)
+                {
+                    if (const auto info = _sessionRegistry->GetWithoutQueue(sessionId))
+                    {
+                        _CheckConnectionLostRestartOutcome(sessionId, *info);
+                    }
+                }
+                return;
+            }
+            // Not taken: never a restart instead — the judge said the work must not be interrupted. The link reads as down for this
+            // episode, so the gate holds for the work; its own completion notice then starts a turn (a fresh request), and a failure of
+            // that turn opens a new episode with nothing left running.
+            track.inPlace = false;
+            track.linkRefused = true;
+            track.phase = ConnectionLostRestartPhase::Held;
+            track.loggedReason.clear(); // the hold that follows logs its reason
+            ::Agentmaster::LogNav(L"auto-continue-done " + sid8 + L" (NOT continued: " + why + L")");
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + sid8 + L" the continuation in place did not go (" + why +
+                                                            L"): it waits for its background work to end instead \x2014 a restart would interrupt it\n");
+            if (_sessionRegistry)
+            {
+                if (const auto info = _sessionRegistry->GetWithoutQueue(sessionId))
+                {
+                    _EvaluateConnectionLostRestart(*info);
+                }
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the track keeps what was set; the next change or tick decides again.
+            ::Agentmaster::AgentLogCaughtException(L"_FinishContinueInPlace");
         }
     }
 }

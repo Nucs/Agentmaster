@@ -9490,9 +9490,14 @@ the key anyway (it picks that option)." The topic's `/help` names both keys.
 `autoRestartDueUnixMs` / `autoRestartHold`, published by `_PublishAutoRestartPlan`; `SessionHasAutoRestartPlan`):
 - **the card's text**, under its `⚠ <error>` line (`CardAutoRestartLine`): `🔁 Restarts by itself at 07:00 · try 2 · until
   12:54` (the restart's due time and the series' 6-hour end) while it waits for its time, or `⏸ The automatic restart waits: you
-  are typing in its input box · try 2` while a hold keeps it. The line "🔄 Restart Session restarts it …" is left out;
+  are typing in its input box · try 2` while a hold keeps it. The line "🔄 Restart Session restarts it …" is left out.
+  2026-12-21 (HOOKS.md *Background work at the error — continue in place*): `🔁 Continues by itself at 07:00 · …` when the try
+  continues the session in place (the record's `autoRestartInPlace`: its claude still runs background work a restart would
+  interrupt);
 - **Main's keyboard**: the cog row, then `[🔁 Restart now] [✋ Stop]` on a row of their own, in place of 🔄 Restart Session
-  (`BuildCardButtonRows`, `CardButtonFacts::autoRestartPlanned`). ⚙️ Session's page is unchanged.
+  (`BuildCardButtonRows`, `CardButtonFacts::autoRestartPlanned`) — `[🔁 Continue now]` for a continuation in place
+  (`CardButtonFacts::autoRestartInPlace`, the same verb; the window answers `continuing`, the toast "🔁 Continuing it now, in
+  place - its background work keeps running."). ⚙️ Session's page is unchanged.
 
 Once the plan ends (the restart ran, it healed, the user stopped it, it gave up) the card goes back to 🔄 Restart Session.
 

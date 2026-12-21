@@ -698,7 +698,9 @@ namespace Agentmaster
     // (which moves the leaf) never reaches Error. Fires from any live non-Error state — Running is the
     // usual one; WaitingForInput/Idle defensively (the real Stop hook for the errored turn, or an earlier
     // pass, may already have moved it there) — and Error is idempotent (never re-fires). Requires the
-    // SAME quiescence as the missed-Stop (a settle window). The session LEAVES Error on the first new
+    // SAME quiescence as the missed-Stop (a settle window) — measured since 2026-12-21 on the PARENT
+    // transcript alone (ApiErrorSettleQuietMs: claude's "shell" / "busy" heartbeat and a background
+    // agent's side files no longer hide the error). The session LEAVES Error on the first new
     // turn event: a real UserPromptSubmit (push) lands Running, and ShouldSynthesizeRunning (which now
     // includes Error among its recoverable states) is the pull backstop — together the "come out of
     // Error on the first change" edge — while a rewind-and-SIT (no turn event) leaves via
@@ -757,6 +759,27 @@ namespace Agentmaster
             return false; // a REAL prompt postdates every parsed transcript byte -> the error is superseded (retry in flight)
         }
         return quietForMs >= kScanStopQuiescenceMs;
+    }
+
+    // PURE: the QUIET CLOCK ShouldSynthesizeError's settle reads (2026-12-21, HOOKS.md "Connection lost mid-response — the automatic
+    // restart" → "Background work at the error"; the user's "What if we have a shell running?"). It is the PARENT transcript's own
+    // quiet — how long ago claude last wrote the conversation's file — and nothing else: not the subagent side-file fold (a
+    // background agent writes its own transcript for as long as it works), not the working-heartbeat override (Claude Code 2.1.322
+    // reads "shell" while a background shell runs and "busy" while a background agent, teammate or workflow does, after the turn
+    // ended as before it). An API-error row at the active leaf is positive proof the turn died — Claude Code writes it only once it
+    // gave up — so neither signal may keep it from reading Error: under them a session sat Running over a dead turn for as long as
+    // the work ran (a dev server: forever), and the automatic restart, which acts only on Error, never saw it. The COMPACTION window
+    // still stands it down (a /compact writes nothing for minutes, and its failure is the window's own business).
+    //   parentQuietMs      — milliseconds since the parent transcript's last write (negative reads as written now).
+    //   compactionInFlight — CompactionInFlight(...) for this pass.
+    // Returns the clock to pass as ShouldSynthesizeError's quietForMs. Never throws.
+    inline int64_t ApiErrorSettleQuietMs(int64_t parentQuietMs, bool compactionInFlight) noexcept
+    {
+        if (compactionInFlight)
+        {
+            return 0;
+        }
+        return parentQuietMs > 0 ? parentQuietMs : 0;
     }
 
     // PURE + total: should the reconciler RELEASE a session from Error because a double-ESC REWIND moved

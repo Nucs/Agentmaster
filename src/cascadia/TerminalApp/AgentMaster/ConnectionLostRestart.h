@@ -104,6 +104,28 @@
 //     schedule when the login cannot be watched (no file: signed out, or a login kept elsewhere).
 //   * 6 hours after the series' first error it gives up with one toast, like every other kind.
 //
+// BACKGROUND WORK AT THE ERROR — CONTINUE IN PLACE (2026-12-21). The user, right after the release of the healing series: "What if
+// we have a shell running?". What the code did: Claude Code's heartbeat (2.1.322's bundle: `status = isLoading || delegatedActive ?
+// "busy" : "idle"`, then "idle" plus a running `local_bash` task reads "shell"; delegatedActive = a running local_agent /
+// remote_agent / in_process_teammate / local_workflow) says "shell" while a background shell runs and "busy" while a background
+// agent works, also after the turn died — and the scanner's quiet-tail synths stand down under either, recon-error included, so
+// such a session read RUNNING over a dead turn: no Error, no plan, no toast, no 6-hour ceiling. When the shell ended, Claude
+// Code's own completion notice started a turn — a fresh request — that healed it (7 of 7 such errors on this PC, 0 to 35 minutes
+// later: 9ad57a4c on 2026-11-27, cut off while a coverage run and a CI watch ran, healed 61 s later); a shell that never ends
+// (a dev server, a watcher) left the dead turn there with no sign. The user's picks (an AskUserHtmlQuestion of that day):
+//   * "Continue in place": never end that work — the same claude.exe gets "Continue" through the session link (agentmaster-link's
+//     `submit`, the background-work wake's send), a fresh request on the series' own schedule; the shells keep running;
+//   * with a JUDGE: "Spawn sonnet 5.5 to decide (judge) if the bash is expected to end in the next few minutes or is background and
+//     can just be restarted. sonnet 5.5 will be given transcript and the full bash it is judging. based on the judgment we decide if
+//     we should restart or not as we don't want to interrupt nothing." — so a restart (the take-back, the proven path) still runs
+//     when the judge finds nothing it would interrupt: every live shell runs until stopped and can just be started again.
+// The pieces: the scanner reads an API-error tail as Error whatever the heartbeat says (SessionScanner.cpp, ApiErrorSettleQuietMs);
+// the judge (BackgroundWorkJudge.h: the live tasks read from the transcript, the hidden call, the verdict per task, cached) feeds
+// ConnectionLostRestartFacts::workVerdict; the gate below turns it into a METHOD (ConnectionLostRestartMethod): Restart when the
+// work is Restartable, ContinueInPlace when it must not be interrupted and the session link runs, else a hold until the work ends.
+// DecideContinueInPlaceFromPlan is the transcript gate of a continuation (no take-back: only "the error is still the turn's end,
+// it is one this feature heals, and this row was not tried yet"). The badge, the card and the toast say "continues by itself".
+//
 // WHAT THIS ADDS. The window hosting such a session's tab does that restart BY ITSELF — no question, no tab switch
 // (TerminalPage.AgentTurns.cpp, "the AUTOMATIC RESTART after a lost connection"). The rules are pure and live here so
 // the m5 harness pins them (TestConnectionLostRestart, tests_rewind.cpp):
@@ -116,6 +138,10 @@
 //     (a failed sign-in), and has its back-off (the series' step) passed?
 //   * DecideConnectionLostRestartFromPlan — the TRANSCRIPT gate, one tail read per Error episode (off the UI thread):
 //     restart only when the take-back really continues the turn, and at most once per error row;
+//   * DecideContinueInPlaceFromPlan — the same read's gate for a continuation in place (2026-12-21: no take-back, so only the
+//     error's place, its kind and its row count);
+//   * BackgroundWorkVerdict / ConnectionLostRestartMethod — what the judge found about the work a claude still runs, and how the
+//     gate heals the session because of it (2026-12-21);
 //   * DecideConnectionLostRestartOutcome — after the restart: healed (a real reply came back, or the turn ended out of
 //     Error), continuing (the turn runs, no reply yet), not healed, or still waiting;
 //   * ShouldGiveRunnerBackAfterRestart — the Prompt Queue Runner the stop-on-error backstop paused gets its mode back once
@@ -140,6 +166,7 @@
 #include <vector>
 
 #include "ApiErrorRewind.h" // ApiErrorRewindPlan, ApiErrorTakeBackContinues — what the transcript gate reads
+#include "BackgroundWorkTypes.h" // BackgroundWorkVerdict / ConnectionLostRestartMethod — the judge's verdict the gate reads, the method it rules (2026-12-21)
 #include "SessionModels.h" // SessionState, AutorunnerState — what the registry gate and the runner give-back read
 
 namespace Agentmaster
@@ -711,6 +738,20 @@ namespace Agentmaster
         return seriesStartUnixMs > 0 && nowUnixMs - seriesStartUnixMs >= kAutoRestartSeriesMs;
     }
 
+    // ===== background work at the error: continue in place, or restart when nothing would be interrupted (2026-12-21) ========
+    // (BackgroundWorkVerdict and ConnectionLostRestartMethod — the judge's verdict and the gate's method — live in
+    // BackgroundWorkTypes.h, which the window's track includes without the whole gate.)
+
+    // The registry gate's hold while the judge's verdict is out (BackgroundWorkVerdict::Unknown). Shown on the badge's row and the
+    // Telegram card after "restart waits:", so it leads with what happens.
+    inline constexpr std::wstring_view kBackgroundWorkJudgingHoldReason = L"judging its background work (would a restart interrupt it?)";
+
+    // The registry gate's hold while background work must not be interrupted and no session link runs the session (bundled mods
+    // off, a Claude Code older than 2.1.322, a link the mod refused): nothing can continue it in place, and a restart would end the
+    // work — the user's "we don't want to interrupt nothing" — so it waits for the work to end (Claude Code's own completion
+    // notice then starts a turn, a fresh request; if that fails too, the series restarts a session with nothing left running).
+    inline constexpr std::wstring_view kBackgroundWorkNoLinkHoldReason = L"for its background work to end (a restart would interrupt it, and no session link can continue it in place)";
+
     // What the registry gate decided for one session at one moment. The order is the order of the checks: a session that
     // is not this feature's business is Ignore (nothing logged); an error it heals but Agentmaster will not restart is Decline
     // (logged once per Error episode); a series past its 6 hours is GiveUp; one it will restart once something ends is Hold; a
@@ -764,6 +805,9 @@ namespace Agentmaster
         bool draftTyping{ false };
         bool boxBusy{ false }; // a delivery, a draft swap, a draft type-back or the fork stop watch owns the input box
         bool backgroundWork{ false }; // claude's heartbeat says busy / shell, or its side files are fresh (agents, shells)
+        // 2026-12-21 (the user's pick "Continue in place", with a judge) — read only while backgroundWork is set:
+        BackgroundWorkVerdict workVerdict{ BackgroundWorkVerdict::Unknown }; // the judge's verdict on that work for this Error episode (Unknown while it is out)
+        bool linkLive{ false }; // the session link runs the session now (its agentmaster-link mod polls, and it took this episode's continuation when one was sent): a continuation in place can go
         bool seriesOver{ false }; // the session's series has gone on for its 6 hours (AutoRestartSeriesOver)
         bool restartNow{ false }; // the user pressed Restart now (the badge's ⟳, Telegram's 🔁): the back-off and a failed sign-in's wait for a sign-in are skipped, nothing else is
         int64_t errorAgeMs{ 0 }; // how long this Error episode has lasted (wall clock: now − SessionInfo::stateChangedAtUnixMs)
@@ -774,11 +818,14 @@ namespace Agentmaster
         int64_t seriesLastRestartUnixMs{ 0 }; // the newest automatic restart of the series this episode belongs to (0 = none yet: the series' first error)
     };
 
-    // The registry gate's answer: the verdict and, for every verdict but Go, why — a static string for the log.
+    // The registry gate's answer: the verdict and, for every verdict but Go, why — a static string for the log — and, for Wait and
+    // Go, HOW the session is to be healed (2026-12-21: a restart, or a continuation in place that leaves its background work
+    // running). Every other verdict leaves the method at Restart, which then means nothing.
     struct ConnectionLostRestartRuling
     {
         ConnectionLostRestartGate gate{ ConnectionLostRestartGate::Ignore };
         std::wstring_view reason; // a string literal (static storage), never a view into the facts
+        ConnectionLostRestartMethod method{ ConnectionLostRestartMethod::Restart }; // Wait / Go: how the try heals it
     };
 
     // THE REGISTRY GATE: should the window restart this session now, later, or never for this Error episode? Pure and
@@ -792,6 +839,11 @@ namespace Agentmaster
     //   the other holds (they say what to do about the box, and pass by themselves) and before the back-off. The back-off comes
     //   last: it is the restart's own pacing, never a reason to skip a decline or a hold. The user's Restart now skips the
     //   back-off and the wait for a sign-in (the user asked for a restart, whatever the login watch thinks), never another hold.
+    // ⚠ 2026-12-21: background work no longer holds the restart until it ends. While the judge's verdict is out it holds
+    //   (kBackgroundWorkJudgingHoldReason); work the judge found Restartable is restarted like any session; work that must not be
+    //   interrupted is continued IN PLACE (ruling.method = ContinueInPlace) when the session link runs, else held until it ends
+    //   (kBackgroundWorkNoLinkHoldReason). The method rides every Wait and Go after that point, so the badge, the card and the log
+    //   can say "continues" before the try runs; Restart now skips a continuation's wait exactly as a restart's.
     inline ConnectionLostRestartRuling DecideConnectionLostRestart(const ConnectionLostRestartFacts& f) noexcept
     {
         if (!f.isClaude || !f.live || !f.hostedHere)
@@ -858,9 +910,26 @@ namespace Agentmaster
         {
             return { ConnectionLostRestartGate::Hold, L"a delivery, a draft fill or the fork stop watch owns the input box" };
         }
+        // THE BACKGROUND WORK (2026-12-21, the user's "Continue in place" with a judge — "we don't want to interrupt nothing"): a
+        // restart ends every shell and agent the old claude.exe runs, so before anything goes the judge says whether that would
+        // interrupt work. Until 2026-12-21 this held the restart until the work ended — a dev server never ends.
+        ConnectionLostRestartMethod method = ConnectionLostRestartMethod::Restart;
         if (f.backgroundWork)
         {
-            return { ConnectionLostRestartGate::Hold, L"claude still runs background work (a shell or an agent) that a restart would end" };
+            if (f.workVerdict == BackgroundWorkVerdict::Unknown)
+            {
+                return { ConnectionLostRestartGate::Hold, kBackgroundWorkJudgingHoldReason };
+            }
+            if (f.workVerdict == BackgroundWorkVerdict::MustNotInterrupt)
+            {
+                if (!f.linkLive)
+                {
+                    // Nothing can continue it in place and a restart would end the work: it waits for the work's own end.
+                    return { ConnectionLostRestartGate::Hold, kBackgroundWorkNoLinkHoldReason };
+                }
+                method = ConnectionLostRestartMethod::ContinueInPlace;
+            }
+            // Restartable: nothing a restart would interrupt — the restart, as for a session with no background work.
         }
         // THE LOGIN WATCH (2026-11-26, the user's "monitor for state change … better than continuous restarts"): a failed sign-in is
         // restarted only when the shared login changed since the failing claude loaded it; while it has not, a restart would read
@@ -883,14 +952,16 @@ namespace Agentmaster
             {
                 if (login == SignInLoginChange::Changed && SignInLoginWakes(f.loginWrittenUnixMs, f.errorEpisodeUnixMs))
                 {
-                    return { ConnectionLostRestartGate::Wait, L"its turn after a sign-in (the Claude login changed: the waiting sessions restart one by one, 10 s apart)" };
+                    return { ConnectionLostRestartGate::Wait, L"its turn after a sign-in (the Claude login changed: the waiting sessions restart one by one, 10 s apart)", method };
                 }
-                return { ConnectionLostRestartGate::Wait, login == SignInLoginChange::Changed ? L"the wait before the next automatic restart (the Claude login changed around the error)" :
-                                                                                               L"the wait before the next automatic restart (the Claude login file cannot be watched: the sign-in pace alone)" };
+                return { ConnectionLostRestartGate::Wait,
+                         login == SignInLoginChange::Changed ? L"the wait before the next automatic restart (the Claude login changed around the error)" :
+                                                               L"the wait before the next automatic restart (the Claude login file cannot be watched: the sign-in pace alone)",
+                         method };
             }
-            return { ConnectionLostRestartGate::Wait, L"the wait before the next automatic restart (the API failed again just now)" };
+            return { ConnectionLostRestartGate::Wait, L"the wait before the next automatic restart (the API failed again just now)", method };
         }
-        return { ConnectionLostRestartGate::Go, L"" };
+        return { ConnectionLostRestartGate::Go, L"", method };
     }
 
     // What the transcript gate decided once the take-back planner read the session's tail.
@@ -1032,6 +1103,54 @@ namespace Agentmaster
         AutoRestartHistory history;
         history.lastErrorUuid.assign(lastRestartedErrorUuid);
         return DecideConnectionLostRestartFromPlan(plan, 0, history);
+    }
+
+    // THE TRANSCRIPT GATE OF A CONTINUATION IN PLACE (2026-12-21; ConnectionLostRestartMethod::ContinueInPlace): the same tail read
+    // as a restart's, asked less, because nothing is taken back — the session's own claude.exe gets "Continue" through the session
+    // link and goes on from the conversation it holds in memory. Its answer is ConnectionLostPlanVerdict::Restart for "send it",
+    // else why not:
+    //   * NothingToTakeBack — the active branch no longer ends in an API error (the user typed or rewound, the work's own completion
+    //     notice already started a turn): the session moved on by itself;
+    //   * NotTakenBack — the planner found an API error but could not read its row (a torn last line, a window too small, a refusal
+    //     — never continued, Anthropic refused that request): nothing to aim at;
+    //   * NotThisError — the transcript's error is not one this feature heals (the registry's message was stale);
+    //   * AlreadyRestarted — this very error row was tried already (a continuation or a restart for it went, and the API wrote no
+    //     new row): a second try would meet the same row.
+    // The take-back's own questions (does the take-back land on a row Claude Code continues from? WouldNotContinue) do not apply: the
+    // continuation is a prompt of its own, which always starts a turn. Pure.
+    //   plan        — the take-back plan of the session's transcript (ApiErrorRewind.h; only its verdict, its error row and its
+    //                 reason are read).
+    //   errorStatus — the error row's HTTP status as the registry knows it (SessionInfo::errorStatus), 0 when unknown — pass it only
+    //                 when the registry's text is the plan's row (SameApiErrorText).
+    //   history     — what the ledger remembers of this session (ConnectionLostRestartLedger::Look): its last tried error row.
+    // Returns the ruling (verdict Restart = send the continuation).
+    // Throws std::bad_alloc only, when the reason sentence cannot be allocated (the caller's catch logs it, Rule #18).
+    inline ConnectionLostPlanRuling DecideContinueInPlaceFromPlan(const ApiErrorRewindPlan& plan, int errorStatus, const AutoRestartHistory& history)
+    {
+        if (plan.verdict == ApiErrorRewindVerdict::NotApplicable)
+        {
+            return { ConnectionLostPlanVerdict::NothingToTakeBack, L"the transcript's active branch no longer ends in an API error" };
+        }
+        if (plan.verdict == ApiErrorRewindVerdict::RefusalError)
+        {
+            // A refusal never classifies as a healable error anyway; said apart so the log names it.
+            return { ConnectionLostPlanVerdict::NotThisError, L"the transcript's error is a refusal, which is never sent again" };
+        }
+        if (plan.errorUuid.empty() || plan.errorText.empty())
+        {
+            // TornTail / NeedMoreHistory leave the row unread: a continuation needs its uuid (never twice for one row) and its text.
+            return { ConnectionLostPlanVerdict::NotTakenBack, L"the transcript's error row could not be read: " + (plan.reason.empty() ? std::wstring{ L"(no reason given)" } : plan.reason) };
+        }
+        const AutoRestartErrorKind kind = ClassifyAutoRestartError(plan.errorText, errorStatus);
+        if (kind == AutoRestartErrorKind::None)
+        {
+            return { ConnectionLostPlanVerdict::NotThisError, L"the transcript's error is \"" + plan.errorText + L"\", not one the automatic restart heals" };
+        }
+        if (plan.errorUuid == history.lastErrorUuid)
+        {
+            return { ConnectionLostPlanVerdict::AlreadyRestarted, L"this error row was tried already (a continuation or a restart went for it, and the API wrote no new row)" };
+        }
+        return { ConnectionLostPlanVerdict::Restart, std::wstring{} };
     }
 
     // What became of a session the window restarted automatically.
@@ -1478,15 +1597,18 @@ namespace Agentmaster
     }
 
     // The tab badge's restart row while a restart WAITS for its time: "⟳ restarts by itself in 4:26 · try 2 · Overloaded (529)",
-    // "⟳ restarting now · try 2 · …" once the time has come. Pure.
+    // "⟳ restarting now · try 2 · …" once the time has come; for a continuation in place (2026-12-21) "⟳ continues by itself in
+    // 0:27 · try 2 · …" / "⟳ continuing now · …" — the words say what will happen to the session's running work (nothing). Pure.
     //   dueUnixMs  — when the restart runs (SessionInfo::autoRestartDueUnixMs).
     //   nowUnixMs  — the wall clock now.
     //   tryNumber  — the restart's number in its series (SessionInfo::autoRestartTry; 0 reads as 1).
     //   errorLabel — AutoRestartErrorLabel of the error.
+    //   inPlace    — the try continues the session in place (SessionInfo::autoRestartInPlace) instead of restarting it.
     // Returns the line. Throws std::bad_alloc only.
-    inline std::wstring AutoRestartBadgeLine(int64_t dueUnixMs, int64_t nowUnixMs, int tryNumber, std::wstring_view errorLabel)
+    inline std::wstring AutoRestartBadgeLine(int64_t dueUnixMs, int64_t nowUnixMs, int tryNumber, std::wstring_view errorLabel, bool inPlace = false)
     {
-        std::wstring line = dueUnixMs > nowUnixMs ? L"\x27F3 restarts by itself in " + AutoRestartCountdownWords(dueUnixMs - nowUnixMs) : std::wstring{ L"\x27F3 restarting now" };
+        std::wstring line = dueUnixMs > nowUnixMs ? (inPlace ? L"\x27F3 continues by itself in " : L"\x27F3 restarts by itself in ") + AutoRestartCountdownWords(dueUnixMs - nowUnixMs) :
+                                                    std::wstring{ inPlace ? L"\x27F3 continuing now" : L"\x27F3 restarting now" };
         line += L" \x00B7 try " + std::to_wstring(tryNumber > 0 ? tryNumber : 1);
         if (!errorLabel.empty())
         {
@@ -1514,14 +1636,17 @@ namespace Agentmaster
         return line;
     }
 
-    // The give-up toast's second line: "Stopped restarting by itself after 26 tries: Overloaded (529). It waits for you." Pure.
+    // The give-up toast's second line: "Stopped restarting by itself after 26 tries: Overloaded (529). It waits for you." — for a
+    // series that continued the session in place (2026-12-21) "Stopped continuing by itself after 26 tries: …" Pure.
     //   tries      — the automatic restarts the series made (0: it could not restart at all).
     //   errorLabel — AutoRestartErrorLabel of the error.
+    //   inPlace    — the series' tries continued the session in place (its background work kept running) instead of restarting it.
     // Returns the line. Throws std::bad_alloc only.
-    inline std::wstring AutoRestartGiveUpToastText(size_t tries, std::wstring_view errorLabel)
+    inline std::wstring AutoRestartGiveUpToastText(size_t tries, std::wstring_view errorLabel, bool inPlace = false)
     {
-        std::wstring text = tries == 0 ? std::wstring{ L"Could not restart by itself" } :
-                                         L"Stopped restarting by itself after " + std::to_wstring(tries) + (tries == 1 ? L" try" : L" tries");
+        std::wstring text = tries == 0 ? std::wstring{ inPlace ? L"Could not continue by itself" : L"Could not restart by itself" } :
+                                         (inPlace ? L"Stopped continuing by itself after " : L"Stopped restarting by itself after ") + std::to_wstring(tries) +
+                                             (tries == 1 ? L" try" : L" tries");
         text += L": ";
         text += errorLabel.empty() ? std::wstring_view{ L"an API error" } : errorLabel;
         text += L". It waits for you.";
@@ -1559,9 +1684,24 @@ namespace Agentmaster
     // never its contents — paced 30 s, 1, 2, 4, 8, 16, then 30 minutes apart at least, for 6 hours. Pure.
     //   kind       — the error's kind (ClassifyAutoRestartError of the session's error).
     //   errorLabel — AutoRestartErrorLabel of the error ("Overloaded (529)", "Not logged in").
+    //   inPlace    — 2026-12-21: the plan continues the session IN PLACE (its claude still runs background work a restart would
+    //                interrupt): the tip says so and why, and that no draft needs carrying.
     // Returns the tooltip. Throws std::bad_alloc only.
-    inline std::wstring AutoRestartBadgeTip(AutoRestartErrorKind kind, std::wstring_view errorLabel)
+    inline std::wstring AutoRestartBadgeTip(AutoRestartErrorKind kind, std::wstring_view errorLabel, bool inPlace = false)
     {
+        if (inPlace)
+        {
+            // Said whole, not as an addition to the restart's words: this plan restarts nothing, and the draft stays where it is.
+            const std::wstring hours = std::to_wstring(kAutoRestartSeriesMs / (60LL * 60 * 1000));
+            std::wstring tip = L"The automatic restart, in place: this session stopped on an API error (\"";
+            tip += errorLabel;
+            tip += L"\") while its claude still runs background work that a restart would interrupt (a judge read the work and the "
+                   L"conversation). So Agentmaster does not restart it: it sends \x201C" L"Continue\x201D to the same claude through the "
+                   L"session link, and the turn goes on while that work keeps running. It tries after ";
+            tip += AutoRestartScheduleWords(kind, kind == AutoRestartErrorKind::SignIn ? L"then " : L"then every ");
+            tip += L", for " + hours + L" hours after the first error; one toast tells you if it gives up. An unsent draft stays in its box.";
+            return tip;
+        }
         const std::wstring hours = std::to_wstring(kAutoRestartSeriesMs / (60LL * 60 * 1000));
         std::wstring tip;
         if (kind == AutoRestartErrorKind::SignIn)

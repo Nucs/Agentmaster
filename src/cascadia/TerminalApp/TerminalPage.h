@@ -42,6 +42,7 @@ namespace winrt::Microsoft::Terminal::Settings
 // src/cascadia/TerminalApp/AgentMaster/). The engine classes are forward-declared so
 // TerminalPage can hold them by shared_ptr; SessionModels.h (value types) is included
 // because restore passes a SessionInfo by value.
+#include "AgentMaster/BackgroundWorkTypes.h" // Agentmaster (HOOKS.md "Background work at the error — continue in place", 2026-12-21): BackgroundWorkVerdict / LiveBackgroundTask — the automatic restart's track keeps the judge's verdict and the live work by value
 #include "AgentMaster/BackgroundWorkWake.h" // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): StoppedBackgroundTask / BackgroundWakePlan — the wake's watch keeps the stopped work by value
 #include "AgentMaster/DraftCarry.h" // Agentmaster (PENDING_INPUT.md §11): PasteJournalEntry / DraftFillPaste — the fork carry's by-value pump state
 #include "AgentMaster/HeldTabRefs.h" // Agentmaster (PERSISTENCE.md §16): HeldTabRef — the saved tabs a restore could not bring back (by-value member)
@@ -78,6 +79,7 @@ namespace Agentmaster
     class ProcessExitWait; // Agentmaster: ApiErrorRewind.h — handles on the claude.exe processes a resume must outlive (HOOKS.md "API-error turns"; complete type included by TerminalPage.AgentSessions.cpp)
     struct ApiErrorRewindPlan; // Agentmaster: ApiErrorRewind.h — the take-back plan the automatic restart after a lost connection judges (complete type included by TerminalPage.AgentTurns.cpp)
     struct ConnectionLostRestartFacts; // Agentmaster: ConnectionLostRestart.h — the registry facts of the automatic restart's gate (complete type included by TerminalPage.AgentTurns.cpp)
+    struct BackgroundWorkJudgeOutcome; // Agentmaster: BackgroundWorkJudge.h — what the background-work judge found (2026-12-21; complete type included by TerminalPage.AgentTurns.cpp)
     struct DirColorIndex; // Agentmaster: Persistence.h — one snapshot of the folder colors; a parameter of the side panel's AI result model (complete type included by TerminalPage.AgentSidePanel.cpp)
     struct CorrelationRow; // Agentmaster: Activity.h — one row of the Fleet Observer's correlation table (a parameter of _ObserverProbeBindPass; complete in TerminalPage.AgentObserver.cpp)
     struct TabActivityRow; // Agentmaster: Activity.h — one tab's foreground activity (a parameter of _ObserverProbeBindPass and _ReconcileManagedCodex)
@@ -4172,6 +4174,15 @@ namespace winrt::TerminalApp::implementation
             bool restartNow{ false }; // the user pressed Restart now (the badge's ⟳, Telegram's 🔁): the gate skips the wait once (ConnectionLostRestartFacts::restartNow)
             bool ranSinceRestart{ false }; // Restarted: the watch saw the session Running / Needs approval since the restart (an Error after that is the continuation's own)
             int64_t typingHoldSinceTickMs{ 0 }; // GetTickCount64 when the "you are typing" hold began (0 = none): it holds kAutoRestartTypingHoldMaxMs at most, so a box the scan reads differently from the probe never holds the restart forever
+            // 2026-12-21 (HOOKS.md "Background work at the error — continue in place"; the user's "Continue in place" with a judge):
+            ::Agentmaster::BackgroundWorkVerdict workVerdict{ ::Agentmaster::BackgroundWorkVerdict::Unknown }; // the judge's verdict on the claude's background work for THIS episode (Unknown until its outcome came back; the gate holds meanwhile)
+            bool workJudgeAsked{ false }; // the judge was asked for this episode (_AskBackgroundWorkJudge); its outcome comes back through _FinishBackgroundWorkJudge
+            int64_t workJudgeAskedTickMs{ 0 }; // GetTickCount64 at the ask: a judge silent for kBackgroundWorkJudgeWaitMs is settled as MustNotInterrupt by the sweep
+            std::vector<::Agentmaster::LiveBackgroundTask> liveWork; // the live background tasks the judge read: the continuation's context names them
+            bool planInPlace{ false }; // the latest Wait / Go ruling's method was ContinueInPlace: what the plan, the log, Restart now's answer and the give-up toast say
+            bool inPlace{ false }; // Restarted: this try was a continuation IN PLACE ("Continue" through the session link), not a restart (the log's words; the outcome rule is the same)
+            bool continueSendInFlight{ false }; // Restarted + inPlace: the link's submit is out (_SendContinueInPlace) — the outcome waits for its answer, so a heal is never judged before the ledger knows the try
+            bool linkRefused{ false }; // the session link did not take this episode's continuation (an old mod, a lost link): the gate reads the link as down for the episode and holds for the work instead
         };
         std::unordered_map<std::wstring, ConnectionLostRestartTrack> _connectionLostRestarts; // session id -> its track (UI thread only)
         // True only while _RestartAfterConnectionLost runs _RestartManagedSession (set and restored around that ONE synchronous
@@ -4270,8 +4281,49 @@ namespace winrt::TerminalApp::implementation
         //   tryNumber      — its number in the series (0 = no plan).
         //   seriesEndUnixMs — when the series gives up (0 = unknown).
         //   hold           — why it is held ("" = not held).
+        //   inPlace        — 2026-12-21: the try continues the session in place (SessionInfo::autoRestartInPlace: "continues by
+        //                    itself", "Continue now"); false for a restart or no plan.
         // Never throws past a logged catch (Rule #18; the badge then shows the previous plan until the next change).
-        void _PublishAutoRestartPlan(const std::wstring& sessionId, int64_t dueUnixMs, int tryNumber, int64_t seriesEndUnixMs, std::wstring_view hold) noexcept;
+        void _PublishAutoRestartPlan(const std::wstring& sessionId, int64_t dueUnixMs, int tryNumber, int64_t seriesEndUnixMs, std::wstring_view hold, bool inPlace = false) noexcept;
+        // ---- 2026-12-21: BACKGROUND WORK AT THE ERROR — continue in place, or restart when the judge finds nothing to interrupt
+        //      (ConnectionLostRestart.h "BACKGROUND WORK AT THE ERROR", BackgroundWorkJudge.h; HOOKS.md) ----
+        // ASK THE JUDGE about the background work the session's claude still runs (RequestBackgroundWorkJudgment: the transcript's
+        // live tasks, the pre-judgment, the cache, a hidden Sonnet 5.5 call for each shell still unjudged), once per Error episode;
+        // its outcome comes back on this window's UI thread (_FinishBackgroundWorkJudge). A judge refused (two already run) is asked
+        // again at the next tick: the track's ask flag is cleared. UI thread.
+        //   sessionId — the session; track — its track (the episode's); info — its fresh record (pid, heartbeat, title, error).
+        // Never throws past a logged catch (Rule #18; the track then stays unasked and the next tick asks again).
+        void _AskBackgroundWorkJudge(const std::wstring& sessionId, ConnectionLostRestartTrack& track, const ::Agentmaster::SessionInfo& info) noexcept;
+        // THE JUDGE'S VERDICT, on the UI thread: stored on the episode's track (its live tasks with it, for the continuation's
+        // context), logged once, and the gate re-run on a fresh record — the hold "judging its background work" then becomes a
+        // restart (Restartable), a continuation in place (MustNotInterrupt with a live link) or a hold for the work. A verdict for
+        // an episode that ended meanwhile is logged and dropped.
+        //   sessionId — the session; errorEpisodeMs — the episode the judge was asked for; outcome — the judge's outcome.
+        // Never throws past a logged catch.
+        void _FinishBackgroundWorkJudge(const std::wstring& sessionId, int64_t errorEpisodeMs, const ::Agentmaster::BackgroundWorkJudgeOutcome& outcome) noexcept;
+        // THE CONTINUATION IN PLACE, its UI-thread half (the transcript gate said go, DecideContinueInPlaceFromPlan): the track goes
+        // Restarted with inPlace and the send in flight (so nothing judges or tries it again meanwhile), the plan is cleared, the
+        // [nav] begin line is written, and the session link's `submit` {"Continue", ContinueInPlaceContext} goes from a worker
+        // (_SendContinueInPlace). Nothing is restarted, ended or typed: the claude goes on with the turn while its background work
+        // keeps running. UI thread.
+        //   sessionId — the session; info — its fresh record; plan — the read that allowed it (its error row); track — its track.
+        // Never throws past a logged catch (a failure settles the episode with the give-up toast).
+        void _ContinueInPlaceAfterApiError(const std::wstring& sessionId, const ::Agentmaster::SessionInfo& info, const ::Agentmaster::ApiErrorRewindPlan& plan, ConnectionLostRestartTrack& track) noexcept;
+        // The continuation's send, off the UI thread: Link::SharedSessionLink().Run(sessionId, command, kContinueInPlaceSubmitTimeoutMs)
+        // — it blocks until the mod answers — then _FinishContinueInPlace on the UI thread. The page is held weakly across the send.
+        // fire_and_forget with a terminate-net (Rule #18).
+        //   sessionId — the session; errorEpisodeMs — its episode; errorUuid — the error row the try is for; command — the link
+        //   command (BackgroundWakeLinkCommand of kContinueInPlacePromptText and the context).
+        winrt::fire_and_forget _SendContinueInPlace(std::wstring sessionId, int64_t errorEpisodeMs, std::wstring errorUuid, ::Agentmaster::json::Value command);
+        // The continuation's answer, on the UI thread. Submitted: the try is noted in the process ledger (its series' step, never
+        // twice for one row — at the send's own time, so a reply after it counts as the heal), the [nav] end line is written, and
+        // the outcome is judged at once on a fresh record (a fast reply may already be in). Not submitted (an old mod, a dropped
+        // prompt, a lost link, a timeout): the track goes back to Held with the link marked refused for the episode — the gate
+        // then holds for the work instead (never a restart that would end it) — and is re-judged.
+        //   sessionId — the session; errorEpisodeMs — its episode; errorUuid — the error row; submitted — the mod took it;
+        //   why — the reason when not ("" otherwise); tookMs — the send's time.
+        // Never throws past a logged catch.
+        void _FinishContinueInPlace(const std::wstring& sessionId, int64_t errorEpisodeMs, const std::wstring& errorUuid, bool submitted, const std::wstring& why, int64_t tookMs) noexcept;
         // The automatic restart GIVES UP on this episode (the series' 6 hours, a transcript-gate refusal, a refused restart, the
         // judge's read lost): logs why, settles the track, clears the published plan, drops a held completion toast and shows the
         // ONE give-up toast instead ("Stopped restarting by itself after N tries: <error>. It waits for you.") through the cog's

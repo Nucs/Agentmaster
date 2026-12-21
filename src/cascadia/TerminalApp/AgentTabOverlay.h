@@ -689,6 +689,7 @@ namespace winrt::TerminalApp::implementation
         int _restartTry{ 0 }; // the restart's number in its series
         std::wstring _restartHold; // why it is held ("" = waits for its time)
         std::wstring _restartLabel; // AutoRestartErrorLabel of the error ("Overloaded (529)")
+        bool _restartInPlace{ false }; // 2026-12-21: the try CONTINUES the session in place (SessionInfo::autoRestartInPlace — its background work keeps running): "⟳ continues by itself in …", the button reads "⟳ Continue now"
         std::function<void()> _onAutoRestartNow; // ⟳ Restart now -> page (TerminalPage::_AutoRestartNow)
         std::function<void()> _onAutoRestartStop; // ✕ Stop auto-restart -> page (TerminalPage::_AutoRestartStop)
         // The jump buttons of the currently-rendered panel, paired with their prompt's index in _summaryUserMsgs

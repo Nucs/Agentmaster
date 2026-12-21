@@ -1293,6 +1293,15 @@ namespace Agentmaster
         // that call waiting; everything else keeps quietForMs (the recon-block call site says why). A writing
         // subagent still delays it (the fold above), and a compaction still stands it down (below).
         int64_t questionQuietForMs = quietForMs;
+        // Agentmaster (BACKGROUND WORK AT THE ERROR — HOOKS.md "Connection lost mid-response — the automatic restart", the user's
+        // "What if we have a shell running?" of 2026-12-21): the clock recon-error's settle reads is the PARENT transcript's own
+        // quiet — never the subagent fold above, never the working-heartbeat override below. An API-error row at the active leaf is
+        // the turn's end (Claude Code writes it only once it gave up), but Claude Code 2.1.322's heartbeat keeps reading "shell"
+        // while a background shell runs and "busy" while a background agent / teammate / workflow does (its `delegatedActive`),
+        // and a background agent writes its side files for as long as it works: under either clock such a session read Running
+        // over a dead turn for as long as the work ran — forever for a dev server. Only the compaction window still stands it down
+        // (ApiErrorSettleQuietMs, applied with the window below).
+        int64_t apiErrorQuietForMs = ApiErrorSettleQuietMs(parentQuietMs, false);
         if (presenceWorking)
         {
             quietForMs = 0; // claude self-reports working (a turn OR a live shell job) — the transcript may be momentarily quiet, the work is not over
@@ -1310,6 +1319,7 @@ namespace Agentmaster
         {
             quietForMs = 0;
             questionQuietForMs = 0; // the compaction window stands recon-block down too, as it always did
+            apiErrorQuietForMs = ApiErrorSettleQuietMs(parentQuietMs, true); // and recon-error, as it always did (2026-12-21: its own clock)
         }
 
         // Subagent/fork activity reconciliation — the EXTERNAL-WORK mirror of recon-run above.
@@ -1390,7 +1400,9 @@ namespace Agentmaster
         // tailCurrent: an error line consumed MID-catch-up is history, not the tail — never Error off it.
         // NowMs() bounds the supersession hold (kScanPromptLandingGraceMs): a retry that never reached the
         // transcript re-asserts Error once the grace passes, instead of being held forever.
-        if (tailCurrent && ShouldSynthesizeError(s.state, errorIsActiveLeaf, quietForMs, s.turns.lastPromptUnixMs, tailWriteMs, NowMs()))
+        // The settle reads apiErrorQuietForMs (2026-12-21): a background shell's "shell" heartbeat, a background agent's "busy" or
+        // its side-file writes no longer hide the error — only the compaction window does (see where the clock is taken).
+        if (tailCurrent && ShouldSynthesizeError(s.state, errorIsActiveLeaf, apiErrorQuietForMs, s.turns.lastPromptUnixMs, tailWriteMs, NowMs()))
         {
             const auto fresh = _registry->Get(s.id);
             // Manual dismissal gate (the triage "Move to Idle/Done" on an Error card): the user

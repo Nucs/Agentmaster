@@ -1353,7 +1353,7 @@ one cut result; the resume wrote `Continue from where you left off.` and finishe
 live source inside `sleep 40` as `ContinuesTurn`, dropped `Bash`. The app's dialogs, the fan-out and the stop watch are
 not yet run live.
 
-### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10; keep healing until it works 2026-11-25, NOT BUILT; a failed sign-in 2026-11-26, NOT BUILT)
+### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10; keep healing until it works 2026-11-25 and a failed sign-in 2026-11-26, both in v0.10.0 and production 0.8.0.24; background work at the error — continue in place 2026-12-21, NOT BUILT)
 
 **The request** (the user, 2026-11-08): "Lets add self healing for error "● API Error: Connection lost mid-response. The
 response above may be incomplete." by restarting session as uninterrupted automatically. As soon as this error state is
@@ -1441,7 +1441,7 @@ authentication · Run /login to sign in …"):
 The rule order is `ClassifyAutoRestartError`'s: never-phrases → None; a failed sign-in → SignIn; the other sign-in words and a
 user-action status → None; a cut-off response → CutOff; a temporary phrase or status → Transient; anything else → None.
 
-**Keep healing until it works (2026-11-25, NOT BUILT).** Production session `bd8f5806` ("AsmSdk comfort", KvNode) stopped on
+**Keep healing until it works (2026-11-25; in v0.10.0 and production 0.8.0.24).** Production session `bd8f5806` ("AsmSdk comfort", KvNode) stopped on
 `API Error: Overloaded` (`apiErrorStatus` 529, `error:"unknown"`) at 06:54:04. Claude Code 2.1.322 gave up after 3 tries in 13 s:
 it obeys the API's `x-should-retry: false` (its SDK's `shouldRetry`), which the API sets on Overloaded while it sheds load, so
 even `CLAUDE_CODE_RETRY_WATCHDOG=1` — set in the user's own `~/.claude/settings.json` — did not keep it retrying in place (2.1.322's
@@ -1528,7 +1528,7 @@ later one, of either kind, waits its step. The wait runs from the Error episode'
   2.1.322 obeys — even in its unattended mode), and its fallback model (`--fallback-model`) would change the session's model. A
   later, fresh request is what heals: the restart's continuation is exactly that.
 
-**A failed sign-in (2026-11-26, NOT BUILT).** The user: "13d69ce6-bae2-450c-8b8e-1ca3a3111723 this session has reached an
+**A failed sign-in (2026-11-26; in v0.10.0 and production 0.8.0.24).** The user: "13d69ce6-bae2-450c-8b8e-1ca3a3111723 this session has reached an
 error state we don't support with auto recover system, "Not logged in · Please run /login" … we should also try to auto recover
 from this but with 30m delay top cap and same scale like now". Production session `a2dad9de` ("cloud container requirements";
 `13d69ce6` is the user's fork of it) stopped mid-turn at 18:49:26.275 on `{"text":"Not logged in · Please run /login",
@@ -1594,6 +1594,80 @@ within 3 minutes (2026-07-22, 2.1.217), "Please run /login · API Error: 401 Inv
   `CLAUDE_CONFIG_DIR` elsewhere keeps its login there, unwatched (its file may also not exist → the pace alone). A Claude Code
   that keeps its login in another store (2.1.322 probes a versioned store when one is configured) reads as unwatched too.
 
+**Background work at the error — continue in place (2026-12-21, NOT BUILT).** The user, right after the healing series shipped:
+"What if we have a shell running?" — a turn that dies on an API error this feature heals while a shell it started in the
+background (`run_in_background`, a Monitor watch) or a background agent still runs. A restart ends that work with the claude.exe
+that owns it.
+
+- **What the code did** (read from Claude Code 2.1.322's bundle and this PC's data). Its heartbeat is `status = isLoading ||
+  delegatedActive ? "busy" : "idle"`, then `"idle"` plus a running `local_bash` task reads `"shell"` (`delegatedActive`: a running
+  `local_agent` / `remote_agent` / `in_process_teammate` / `local_workflow`) — after the turn died as before it. The scanner's
+  quiet-tail synths stand down under either (`quietForMs = 0`), recon-error included, so such a session read **Running** over a
+  dead turn: no Error, no plan, no toast, no 6-hour ceiling; the gate's own background-work hold was reachable only in a race. 18
+  healable API errors on this PC came while a background shell had been started; 10 provably ran at the error, and in 7 of them
+  the shell's own completion notice — Claude Code delivers it as a turn of its own, a fresh request — was answered, 0 to 35
+  minutes later (`9ad57a4c`, 2026-11-27 19:57: cut off while a coverage run and a CI watch ran, no `[recon-error]`, no
+  `[auto-restart]` line; 61 s later the notice's turn went on). A shell that never ends (a dev server, a watcher, `tail -f`) left
+  the dead turn there with no sign.
+- **The user's picks** (an AskUserHtmlQuestion of that day): **"Continue in place"** — never end the work: the same claude gets
+  "Continue" through the session link, a fresh request on the series' own schedule — with a **judge**: "Spawn sonnet 5.5 to decide
+  (judge) if the bash is expected to end in the next few minutes or is background and can just be restarted. sonnet 5.5 will be
+  given transcript and the full bash it is judging. based on the judgment we decide if we should restart or not as we don't want
+  to interrupt nothing."
+- **The detection** (`SessionScanner.cpp`, `ApiErrorSettleQuietMs`): recon-error's 2-s settle reads the PARENT transcript's own
+  quiet — not the subagent side-file fold, not the working-heartbeat override; only the compaction window still stands it down.
+  An API-error row at the active leaf is positive proof the turn died (Claude Code writes it only once it gave up). Every other
+  synth keeps the heartbeat's hold: a FINISHED turn with a shell running still reads Running.
+- **The judge** (`BackgroundWorkJudge.{h,cpp}`, once per Error episode, on a thread of its own; `[auto-restart-judge]` lines):
+  1. *Which work runs* (`ReadLiveBackgroundWork`): every background launch in the transcript (a tool result with
+     `toolUseResult.backgroundTaskId`, an async agent's `agentId`, a Monitor's `taskId`) with no end — a task notification with
+     a final status (completed / failed / killed / stopped) in a user line, a queue-operation or a `queued_command` attachment,
+     Claude Code's resume-time "… didn't finish before the previous session ended", a `TaskStop` / `KillShell` call — launched
+     after the running claude.exe started (its pid's creation time, 5 s slack: older work died with an earlier claude). The read
+     widens 2 → 8 → 32 MiB while the heartbeat reads `shell` and no shell is named.
+  2. *No model needed* (`PreJudgeBackgroundWork`): `busy` (an agent, teammate or workflow — always work) or a live agent ->
+     MustNotInterrupt; a `shell` heartbeat with no shell named -> MustNotInterrupt; nothing live -> Restartable.
+  3. *The shells*: one hidden `claude -p` — Sonnet 5.5 (`kBackgroundWorkJudgeModel`), effort low, AI titles' clean recipe, the
+     system prompt in `<profile>\auto-restart-judge\system.txt` — reads the conversation's last 3 turns (Compact, 24K
+     characters at most) and each shell's FULL command, how long it ran and the end of its output (40 lines, escapes stripped),
+     and answers JSON per shell: `restartable` (runs until stopped, loses nothing when started again: a dev server, a watcher,
+     a log tail), `ends-soon` or `long-job` (finite work — never restartable, however long it runs); doubt picks a finite verdict.
+     Each verdict is cached per session and shell for the process (512 at most).
+  4. *The verdict* (`CombineShellJudgments`): Restartable only when every live shell is judged restartable; a finite shell, a
+     missing verdict, a failed call, a timeout (90 s; the window gives up waiting after 150 s) -> MustNotInterrupt.
+- **The gate** (`DecideConnectionLostRestart`, after the typing and box holds, before the login watch and the back-off):
+  background work with no verdict yet HOLDS ("judging its background work (would a restart interrupt it?)" — Restart now does not
+  skip it); Restartable -> the restart, as for any session (the resumed claude's own "didn't finish" notice tells the model what
+  stopped); MustNotInterrupt with a live session link -> method `ContinueInPlace` on every Wait and Go (the series' schedule, its
+  6 hours, Restart now — "Continue now" — and the heal that wakes the rest are the restart's); MustNotInterrupt with no link
+  (bundled mods off, a Claude Code older than 2.1.322, a link that refused this episode's continuation) -> a hold "for its
+  background work to end …", never a restart: the work's own completion notice is then the retry, and a failure of that turn is a
+  new episode with nothing left running.
+- **The continuation** (`_ContinueInPlaceAfterApiError`): its transcript gate is `DecideContinueInPlaceFromPlan` (the same tail
+  read; no take-back, so only: the error is still the turn's end, it is one this feature heals, the row was not tried yet). The
+  session link's `submit` (the background-work wake's own command) sends "Continue" as agentmaster-link's prompt, with
+  `ContinueInPlaceContext` as the system-reminder: the error, the try's number, that Claude Code was NOT restarted because the
+  named work still runs, "continue where it stopped; a cut-off reply is picked up without repeating it". Nothing is ended,
+  restarted or typed (the box and its draft are untouched). The try is noted in the ledger once the mod answered, at the send's
+  own time; the outcome watch (the restart's rules) waits for that answer. A submit not taken (an old mod, a dropped prompt, a
+  lost link, 30 s with no answer) marks the link down for the episode: the gate then holds for the work.
+- **The words**: the badge's row "⟳ continues by itself in 0:27 · try 2 · …" / "⟳ continuing now", its button "⟳ Continue now",
+  its tooltip; the Telegram card's "🔁 Continues by itself at 07:00 · …" and 🔁 Continue now (answer `continuing`, toast
+  "Continuing it now, in place - its background work keeps running."); the give-up toast "Stopped continuing by itself after N
+  tries: …" (`SessionInfo::autoRestartInPlace`, transient, published with the plan).
+- **Logs**: `[auto-restart] <sid8> judging its background work before anything goes (claude's heartbeat: shell)…`,
+  `[auto-restart-judge] <sid8> must not be interrupted: Bash "Run the dev server" (b1): restartable — a dev server; Bash "Run the
+  tests" (b2): ends-soon — a test run (claude-sonnet-5-5, 6123 ms)`, `[auto-restart] <sid8> background work judged … — a restart
+  would interrupt it: it continues in place …`, `waiting 30 s before the continuation in place: … — automatic try 1 of its series
+  … — no restart: its background work keeps running (…)`, `[nav] auto-continue-begin` / `auto-continue-done`, `healed: the API
+  answered the continuation (running) N s after the continuation in place`, `the continuation in place did not go (…): it waits
+  for its background work to end instead`.
+- **Limits**: the in-place continuation keeps a cut-off response's partial reply in the conversation (a running claude cannot be
+  rewound — as when the user types "continue"); `$.prompt.submit` at an API-error rest is Claude Code's queued-prompt path (the
+  same one the 7 completion-notice turns above took), not yet run on the bench. A session whose claude is not ours to drive
+  (adopted) is still declined. Tests: `TestBackgroundWorkJudge` (`tests_bgjudge.cpp`), including the settle on a real scanner
+  thread under `shell` and `busy`.
+
 **What happens now.** The window that hosts the session's tab answers the restart question itself — "Restart uninterrupted",
 `RestartTurnChoice::LetTurnContinue` (situation B of *Interrupted turns*: the take-back line once the old claude exited, plus
 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` for the new claude) — so the turn simply goes on. No dialog, no tab selection, no
@@ -1609,7 +1683,7 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
    | Ignore | not a live Claude session hosted here; not in an unacknowledged Error; an error the restart does not heal (`ClassifyAutoRestartError` → None: it needs the user, or its words are unknown); a DORMANT tab (its own start takes the error back: the restore and Deactivate seams do, and the shipped switch continues it) | nothing, nothing logged |
    | Decline | the switch is off (`autoRestartOnConnectionLost`); an ADOPTED session (its ConPTY is the user's shell: a restart would replay the shell); `resumeApiErrorTurns` off (a restart could not take the error back); a recorded stop intent (`SessionInfo::stopForkedTurn` — "Fork interrupted" / "Restart interrupted": "uninterrupted" is the answer the user did not give); the user's own Stop (2026-11-25: the badge's ✕, Telegram's ✋ — `userStopped`) | logged once per Error episode; the session waits for the user, as before (a toast a wait held shows now — none after the user's own Stop) |
    | GiveUp (2026-11-25) | the series has gone on for 6 hours since its first error (`seriesOver`) | `_AutoRestartGiveUp`: the track settles, the plan is cleared, the one give-up toast (throttled) |
-   | Hold | the user TYPING in the box right now (2026-11-25: `draftTyping`, at most 30 s an episode — an unsent draft itself is carried, no longer a hold); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) that a restart would end; then (2026-11-26) a failed sign-in whose Claude login has not changed since it failed (`JudgeSignInLoginChange` → Unchanged: "for a sign-in — run /login in any tab …", skipped by Restart now) | logged once per reason; restarted once the reason passes; the plan shows the hold; the toast stays held |
+   | Hold | the user TYPING in the box right now (2026-11-25: `draftTyping`, at most 30 s an episode — an unsent draft itself is carried, no longer a hold); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) while the JUDGE's verdict on it is out (2026-12-21: "judging its background work (would a restart interrupt it?)"; *Background work at the error*, below), or work that must not be interrupted when no session link can continue it in place ("for its background work to end …"); then (2026-11-26) a failed sign-in whose Claude login has not changed since it failed (`JudgeSignInLoginChange` → Unchanged: "for a sign-in — run /login in any tab …", skipped by Restart now) | logged once per reason; restarted (or continued in place) once the reason passes; the plan shows the hold; the toast stays held |
    | Wait | the series' step (`ConnectionLostRestartFacts::backoffMs`: `AutoRestartBackoffMs` of the series' count — a failed sign-in's own pace —, or an earlier wake slot; a sign-in after a failed sign-in's episode began: its slot alone) has not passed since the Error episode began (`errorAgeMs`) — skipped once by Restart now (`restartNow`) | the track is `Waiting`, logged once with the time left and the try's number; the plan shows its due time; the liveness sweep re-judges it every tick and restarts it once the step passed; the Running → Error toast stays held |
    | Go | anything else | the transcript gate (the plan reads "restarting now") |
 

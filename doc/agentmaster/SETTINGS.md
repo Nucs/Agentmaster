@@ -97,8 +97,10 @@ Shift+Tab cycle inside the card.
   `<claude config>\.credentials.json`, never its contents): written around the error or after it, or after the last
   restart; else it waits for a sign-in; a sign-in after the error wakes it at once (10 s apart); its tries are paced 30 s, 1,
   2, 4, 8, 16, then 30 minutes, for 6 hours. Never twice for one error row; an unsent draft is carried across and typed back
-  (only the user typing right now holds it, at most 30 s); it waits while a delivery owns the box or claude still runs
-  background work; the tab badge and the Telegram card show the plan with Restart now / Stop; one toast only if it gives up;
+  (only the user typing right now holds it, at most 30 s); it waits while a delivery owns the box; background work claude still
+  runs (a background shell, an agent) goes to a Sonnet 5.5 judge first: only work that can just be restarted (a dev server, a
+  watcher) is restarted, anything else is continued IN PLACE ("Continue" through the session link; nothing ends) or, with no
+  link, waited for (HOOKS.md *Background work at the error*); the tab badge and the Telegram card show the plan with Restart now / Stop; one toast only if it gives up;
   a healed series' Prompt Queue Runner gets back the mode stop-on-error took. An error that needs the user (a limit, credits,
   billing, an API key, any other sign-in or credentials text, /model, a refusal, a prompt too long, a certificate) or an
   unknown wording is never restarted. Needs `resumeApiErrorTurns`. Read live from each window's settings copy (HOOKS.md

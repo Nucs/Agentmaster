@@ -1998,7 +1998,8 @@ namespace
         {
             auto f = GoFacts();
             f.backgroundWork = true;
-            CHECK(DecideConnectionLostRestart(f).gate == G::Hold, "gate: background work (a shell, an agent) holds the restart");
+            CHECK(DecideConnectionLostRestart(f).gate == G::Hold,
+                  "gate: background work (a shell, an agent) holds the restart until the judge's verdict is in (2026-12-21: then a restart, a continuation in place, or a hold for the work - tests_bgjudge.cpp)");
         }
         // The order: Ignore before Decline before Hold.
         {

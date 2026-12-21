@@ -5810,6 +5810,11 @@ namespace Agentmaster::Msg
         // would, without its question: "uninterrupted", the automatic restart's own answer).
         // ⚠ A member added to a struct every card-rendering unit shares: a build over older intermediates must purge.
         bool autoRestartPlanned{ false };
+        // 2026-12-21 (HOOKS.md "Background work at the error — continue in place"): the planned try CONTINUES the session in place
+        // (SessionInfo::autoRestartInPlace - its claude still runs background work a restart would interrupt), so the button reads
+        // 🔁 Continue now; it does what Restart now does (kCardVerbAutoRestartNow: the window skips the wait).
+        // ⚠ A member added to a struct every card-rendering unit shares: a build over older intermediates must purge.
+        bool autoRestartInPlace{ false };
     };
 
     /// <summary>Reads the card's button facts from a session: its pin, its runner's mode, whether its state has an action of its own (an error, an exit, a parked tab), and whether ⎋ Esc and 🌙 Deactivate apply (§21.41).</summary>
@@ -5827,13 +5832,15 @@ namespace Agentmaster::Msg
         f.takesEsc = SessionTakesEsc(s);
         f.deactivatable = SessionIsDeactivatable(s);
         f.autoRestartPlanned = SessionHasAutoRestartPlan(s);
+        f.autoRestartInPlace = f.autoRestartPlanned && s.autoRestartInPlace; // 2026-12-21: 🔁 Continue now
         return f;
     }
 
     /// <summary>
     /// §21.62: the card's line for the automatic restart a session in Error waits on, from the plan its hosting window publishes
-    /// (SessionInfo::autoRestart*): "🔁 Restarts by itself at 07:00 · try 2 · until 12:54" while it waits for its time, "⏸ The
-    /// automatic restart waits: you are typing in its input box · try 2" while a hold keeps it. A CLOCK time, never a countdown:
+    /// (SessionInfo::autoRestart*): "🔁 Restarts by itself at 07:00 · try 2 · until 12:54" while it waits for its time — "🔁
+    /// Continues by itself at 07:00 · …" when the try continues the session in place (2026-12-21: its background work keeps
+    /// running) —, "⏸ The automatic restart waits: you are typing in its input box · try 2" while a hold keeps it. A CLOCK time, never a countdown:
     /// the card is compared and edited by its text, and a text that changed every second would edit every card of the chat every
     /// second (the 2026-10-16 flood TgClockText exists for).
     /// </summary>
@@ -5852,7 +5859,7 @@ namespace Agentmaster::Msg
         {
             return L"\x23F8 The automatic restart waits: " + TgEscapeHtml(TgFirstLine(s.autoRestartHold, 120)) + tryWords;
         }
-        std::wstring line = L"\U0001F501 Restarts by itself at " + TgClockText(s.autoRestartDueUnixMs, nowMs) + tryWords;
+        std::wstring line = (s.autoRestartInPlace ? L"\U0001F501 Continues by itself at " : L"\U0001F501 Restarts by itself at ") + TgClockText(s.autoRestartDueUnixMs, nowMs) + tryWords;
         if (s.autoRestartSeriesEndUnixMs > 0)
         {
             line += L" \x00B7 until " + TgClockText(s.autoRestartSeriesEndUnixMs, nowMs);
@@ -6176,7 +6183,8 @@ namespace Agentmaster::Msg
             if (facts.error && facts.autoRestartPlanned)
             {
                 rows.push_back(std::move(row));
-                rows.push_back({ { L"\U0001F501 Restart now", CardCallbackData(kCardVerbAutoRestartNow, sessionId) },
+                // 2026-12-21: a continuation in place restarts nothing - its button says what it does (the same verb).
+                rows.push_back({ { facts.autoRestartInPlace ? L"\U0001F501 Continue now" : L"\U0001F501 Restart now", CardCallbackData(kCardVerbAutoRestartNow, sessionId) },
                                  { L"\x270B Stop", CardCallbackData(kCardVerbAutoRestartStop, sessionId) } });
                 return rows;
             }
