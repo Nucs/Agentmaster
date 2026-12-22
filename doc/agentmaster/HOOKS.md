@@ -2253,12 +2253,44 @@ time of writing, so a checkout/reset there would bring the outage back.
   cog's optional Claude-session settings (`model`, `includeCoAuthoredBy`, `permissions.defaultMode`)
   — each emitted only when it differs from Claude's default, so an all-defaults config stays
   byte-for-byte the prior hooks-only file.
-- **Hand-typed `claude`** (a `+` tab): a transparent **PATH shim** (`~/.agentmaster/shim/claude.cmd`
-  + a POSIX `claude`, authored by `MaterializeClaudeShim`) prepends `--dangerously-skip-permissions --settings <ours>` (only when you didn't already pass `--settings`) then execs
-  the real claude (resolved *before* the PATH prepend so it never finds itself). Combined with the
+- **Hand-typed `claude`** (a `+` tab): a transparent **PATH shim** (*The claude shim*, below) adds our `--settings`, then runs
+  the real claude. Combined with the
   `bridge.json` pipe-discovery and the payload `session_id` fallback, a bare `claude` self-wires —
   **when** it inherits our process env. See the degradation caveat above; the Fleet Observer is the
   reliable detection/bind path that needs none of this.
+
+### The claude shim — `claude` typed in a tab (its quoting and its permission switch, 2026-12-22, NOT BUILT yet)
+
+`MaterializeClaudeShim` (engine start) writes `<profile>\shim\claude.cmd` for cmd and PowerShell and an extensionless `claude` for
+Git Bash, and puts the folder first on the process PATH. Each runs the claude PATH would have found without it
+(`ResolveRealClaude`), with `--settings <ours>` in front of the caller's arguments. A caller's own `--settings` wins: then nothing
+is added.
+
+- **The permission switch.** The shims also pass `--dangerously-skip-permissions`, as they always did, unless
+  `AppSettings::shimSkipPermissions` is off (Settings ▸ Sessions ▸ "Skip them for a claude you type in a tab too", default ON). It
+  is a setting of its own: `skipPermissions` is about the sessions Agentmaster starts. It lives in a file the scripts look for,
+  `<profile>\shim\skip-permissions.on`, so a Save never rewrites a script. cmd reads a running batch file again after every
+  command, and a rewrite under a claude that has run for hours would make cmd go on somewhere in the new text. A missing file
+  means "ask", so a write that failed fails to the safe side.
+- **The arguments are never read twice.** The first script put `%*` between quotes of its own (`set "AMARGS=%*"`), which turns
+  every quoted argument inside out: a prompt's `|`, `&` and `>` ran as commands (`claude -p "x & del y"` ran `del y`), and delayed
+  expansion ate the text between two `!`. Now the copy is made without quotes, delayed expansion is on for one line only, and
+  `%*` stays the last thing on each run line. `endlocal` in front of the run drops the script's variables, so claude starts in the
+  caller's own environment. A claude that is itself a `.cmd` (npm) is entered without `call`: `call` reads the line a second time
+  and changes `^` and `%`.
+- **Folders with foreign letters.** cmd reads a script in the console's code page, so `C:\Users\José\…` spelled out names nothing.
+  `%USERPROFILE%`, `%LOCALAPPDATA%` or `%APPDATA%` stands for the folder when one of them covers it. Only a path none of them
+  covers (a claude in `D:\Программы`) is read under `chcp 65001`, and the console gets its own code page back before anything runs.
+- **Never a shim for the real claude.** An Agentmaster started from inside a tab inherits a PATH with a shim on it.
+  `ResolveRealClaude` skips every `claude.cmd` that carries the words `Agentmaster managed-claude shim`, this install's and
+  another one's, or a shim would call itself without end.
+
+**Limits, which belong to every `.cmd`:** `%NAME%` in a prompt is expanded by cmd, and PowerShell hands a prompt that holds both a
+`"` and an `&` to cmd without quotes. Typing the full path of `claude.exe` avoids both.
+
+**Tests:** `tests_claude_shim.cpp` (`TestClaudeShim`) RUNS the scripts in the real cmd, both PowerShells and Git Bash, with the
+harness itself standing in for claude: ten awkward prompts, plain, foreign and odd folders, npm's `claude.cmd`, the exit codes, the
+switch, and the PATH lookup. ⚠ Check a change here by running it: reading the first script showed none of its faults.
 
 ## Workspace trust — how a session gets past the startup modal
 
@@ -2445,7 +2477,8 @@ they must agree — see Gotchas in `CLAUDE.md`:
 | `hooks-settings.json` | `MaterializeSharedHookFiles` | the `--settings` config wiring the eight hooks (exec form for claude ≥ 2.1.139, each with its `timeout` — see *Hook invocation*) |
 | `bridge.json` | `WriteBridgeDiscovery` | live-bridge discovery (`{ pid, pipe }`) for the shim |
 | `forwarder-errors.log` | the forwarder | local trace of a hook delivery that never reached the bridge (no sid / no pipe / a dead-pipe connect timeout) — otherwise invisible, since the bridge-side `hooks.log` only sees lines that arrived |
-| `shim/claude.cmd`, `shim/claude` | `MaterializeClaudeShim` | the transparent `claude` PATH shim |
+| `shim/claude.cmd`, `shim/claude` | `MaterializeClaudeShim` | the transparent `claude` PATH shim (*The claude shim*) |
+| `shim/skip-permissions.on` | `SetClaudeShimSkipsPermissions` | while it exists, the shims pass `--dangerously-skip-permissions` |
 | `hooks.log` | engine | runtime traces (`[engine] bridge listening …`, `[hooks] claude <ver> -> EXEC-form hooks …`, `[SessionStart]`, `[Stop]`, …) |
 | `scanner.log` | `SessionScanner` + `TranscriptWatcher` | the PULL reconciler's traces (`[recon-*]`, …) and the watcher's (`[watch] watching …`, `[watch] cannot watch …`, `[watch] audit: …`) |
 

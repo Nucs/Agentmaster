@@ -2835,6 +2835,18 @@ namespace Agentmaster
         //        mode; PTY-probed false on 2.1.220). trustWorkspaceOnLaunch below is what suppresses
         //        that dialog.
         bool skipPermissions{ true };
+        /// <summary>
+        /// ON  => a `claude` the user types in a tab starts with --dangerously-skip-permissions too. OFF => it starts in the
+        /// permission mode Claude Code itself would pick, like in any other terminal.
+        /// </summary>
+        /// <remarks>
+        /// Apart from skipPermissions above on purpose: that one is about the sessions Agentmaster starts, which nobody may be
+        /// watching, while a claude typed by hand has its user in front of it. ON is what the shim always did, so a missing key
+        /// changes nothing. Applied by a file beside the shim (SetClaudeShimSkipsPermissions), so the next claude typed follows
+        /// it, in tabs that are open already as well. It reaches only a shell that has the shim on its PATH (HOOKS.md "The
+        /// claude shim").
+        /// </remarks>
+        bool shimSkipPermissions{ true };
         // Agentmaster: pre-trust a session's working directory before launching claude there, by
         // seeding ~/.claude.json projects[<repo-or-dir>].hasTrustDialogAccepted = true (the remedy
         // Claude Code itself prints; see ClaudeSpawn.h's workspace-trust block for the full gate).

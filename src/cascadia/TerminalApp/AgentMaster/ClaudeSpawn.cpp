@@ -3701,6 +3701,55 @@ send - nothing is submitted until the user presses Enter in that tab.
         return {}; // the caller falls back to the pointer-style prompt
     }
 
+    namespace
+    {
+        /// <summary>The words every generated `claude` shim carries in its first lines: how ResolveRealClaude tells a shim from a
+        /// real claude. Shims already on disk carry them too, so they never change.</summary>
+        constexpr std::wstring_view kClaudeShimMark = L"Agentmaster managed-claude shim";
+
+        /// <summary>The shims' permission switch, inside the shim folder: while the file exists they pass
+        /// --dangerously-skip-permissions. Absent means "ask", so a file that could not be written fails to the safe side.</summary>
+        constexpr std::wstring_view kClaudeShimSkipFile = L"\\skip-permissions.on";
+
+        /// <summary>Whether a text holds only printable ASCII, the characters every code page reads the same way.</summary>
+        /// <param name="text">The text.</param>
+        /// <returns>True for an empty text too.</returns>
+        bool IsPlainAscii(std::wstring_view text) noexcept
+        {
+            return std::all_of(text.begin(), text.end(), [](wchar_t c) { return c >= L' ' && c <= L'~'; });
+        }
+
+        /// <summary>
+        /// Whether a `claude` found on PATH is one of the shims Agentmaster writes: this install's, or another one's.
+        /// </summary>
+        /// <remarks>
+        /// A shim taken for the real claude calls itself without end. This process inherits a PATH with a shim on it whenever it
+        /// is started from inside a tab, its own restart included.
+        /// </remarks>
+        /// <param name="path">The file found.</param>
+        /// <returns>True for a shim; false for anything else, and for a file that cannot be read.</returns>
+        bool IsAgentmasterClaudeShim(const std::wstring& path)
+        {
+            constexpr size_t kExtension = 4;
+            if (path.size() <= kExtension || ::CompareStringOrdinal(path.c_str() + path.size() - kExtension, static_cast<int>(kExtension), L".cmd", static_cast<int>(kExtension), TRUE) != CSTR_EQUAL)
+            {
+                return false; // claude.exe is 200 MB and never ours
+            }
+            try
+            {
+                std::ifstream in{ std::filesystem::path{ path }, std::ios::binary };
+                char head[512]{};
+                in.read(head, static_cast<std::streamsize>(sizeof(head)));
+                return std::string_view{ head, static_cast<size_t>(in.gcount()) }.find(Utf16ToUtf8(kClaudeShimMark)) != std::string_view::npos;
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"IsAgentmasterClaudeShim"); // recovery: taken for a real claude, as before this check
+                return false;
+            }
+        }
+    }
+
     std::wstring ResolveRealClaude()
     {
         const std::wstring path = GetEnvW(L"PATH");
@@ -3742,7 +3791,7 @@ send - nothing is submitted until the user presses Enter in that tab.
             {
                 const std::wstring cand = dir + L"claude" + e;
                 const DWORD attr = ::GetFileAttributesW(cand.c_str());
-                if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0)
+                if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0 && !IsAgentmasterClaudeShim(cand))
                 {
                     return cand;
                 }
@@ -4458,10 +4507,177 @@ amLog "tab start released: $why"
         return NpmClaudeLauncherInPath(dirs, shimDir);
     }
 
-    std::wstring MaterializeClaudeShim(const std::wstring& stateDir, const std::wstring& settingsPath)
+    namespace
     {
-        // Resolve the real claude FIRST (PATH is still un-mutated here, so this never finds
-        // our own shim). If claude isn't installed, there is nothing to shim.
+        /// <summary>
+        /// A path as text of a batch file: a percent sign doubled (cmd reads a single one as a variable's start), and a folder
+        /// that is not plain ASCII written through the variable that names it.
+        /// </summary>
+        /// <remarks>
+        /// cmd.exe reads a script in the console's code page, never as UTF-8, so C:\Users\José spelled out in one names a folder
+        /// that does not exist. A variable's value never passes through a code page.
+        /// </remarks>
+        /// <param name="path">The full path.</param>
+        /// <param name="folders">The variables that may stand for its first part, with their values, most general first.</param>
+        /// <returns>The text to put between double quotes. It is not plain ASCII when no variable covers the foreign part.</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+        std::wstring BatchPathText(std::wstring_view path, const std::vector<std::pair<std::wstring, std::wstring>>& folders)
+        {
+            const auto escaped = [](std::wstring_view text) {
+                std::wstring out;
+                out.reserve(text.size());
+                for (const wchar_t c : text)
+                {
+                    out.append(c == L'%' ? 2 : 1, c);
+                }
+                return out;
+            };
+            if (!IsPlainAscii(path))
+            {
+                for (const auto& [name, value] : folders)
+                {
+                    std::wstring_view folder{ value };
+                    while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/'))
+                    {
+                        folder.remove_suffix(1);
+                    }
+                    // A whole folder only (C:\Users\José must not stand for C:\Users\José2), and what follows must be readable.
+                    if (folder.empty() || path.size() <= folder.size() || (path[folder.size()] != L'\\' && path[folder.size()] != L'/') || !IsPlainAscii(path.substr(folder.size())))
+                    {
+                        continue;
+                    }
+                    if (::CompareStringOrdinal(path.data(), static_cast<int>(folder.size()), folder.data(), static_cast<int>(folder.size()), TRUE) == CSTR_EQUAL)
+                    {
+                        return L"%" + name + L"%" + escaped(path.substr(folder.size()));
+                    }
+                }
+            }
+            return escaped(path);
+        }
+
+        /// <summary>A path as one single-quoted word of a POSIX shell script, with forward slashes: nothing in it is expanded,
+        /// so a $ or a backtick in a folder's name stays itself.</summary>
+        /// <param name="path">The full path.</param>
+        /// <returns>The word, quotes included.</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+        std::wstring PosixPathWord(const std::wstring& path)
+        {
+            std::wstring out{ L"'" };
+            for (const wchar_t c : ToForwardSlashes(path))
+            {
+                if (c == L'\'')
+                {
+                    out += L"'\\''"; // close, a quoted quote, open again
+                }
+                else
+                {
+                    out.push_back(c);
+                }
+            }
+            out.push_back(L'\'');
+            return out;
+        }
+    }
+
+    std::wstring BuildClaudeShimCmd(const ClaudeShimPaths& paths, const std::vector<std::pair<std::wstring, std::wstring>>& folders)
+    {
+        std::wstring real = BatchPathText(paths.realClaude, folders);
+        std::wstring settings = BatchPathText(paths.settings, folders);
+        std::wstring skipFile = BatchPathText(paths.skipPermissionsFile, folders);
+
+        std::wstring cmd;
+        const auto line = [&cmd](std::wstring_view text) {
+            cmd.append(text);
+            cmd += L"\r\n"; // cmd finds a goto label reliably only in a CRLF file
+        };
+        line(L"@echo off");
+        line(L"rem " + std::wstring{ kClaudeShimMark } + L": inject hooks --settings, then run real claude.");
+        // Off for the whole script: with it on, cmd eats the exclamation marks out of every %* it expands, prompt text included.
+        line(L"setlocal DisableDelayedExpansion");
+        if (!IsPlainAscii(real) || !IsPlainAscii(settings) || !IsPlainAscii(skipFile))
+        {
+            // The last resort, for a claude or a profile in a foreign-named folder no variable reaches (D:\Программы): cmd reads
+            // these three lines as UTF-8, and the console gets its own code page back before anything runs in it. Two of these
+            // running at the same moment in ONE console can take the code page from each other; the variables above avoid that.
+            const std::wstring chcp = L"\"%SystemRoot%\\System32\\chcp.com\"";
+            line(L"for /f \"tokens=2 delims=:.\" %%c in ('" + chcp + L"') do set \"AMCP=%%c\"");
+            line(chcp + L" 65001 >nul");
+            line(L"set \"AMREAL=" + real + L"\"");
+            line(L"set \"AMSET=" + settings + L"\"");
+            line(L"set \"AMSKIP=" + skipFile + L"\"");
+            line(L"if defined AMCP " + chcp + L" %AMCP% >nul");
+            real = L"%AMREAL%";
+            settings = L"%AMSET%";
+            skipFile = L"%AMSKIP%";
+        }
+        // The caller's own --settings wins: wiring a second one would only confuse. The copy of the arguments is made WITHOUT
+        // quotes around the whole, and that is the point: set "X=%*" turns every quoted argument's inside out, and a prompt
+        // holding a | or an & then ran as a command. The quotes the arguments bring keep their text together.
+        line(L"set AMARGS=%*");
+        line(L"set \"AMHAS=\"");
+        line(L"setlocal EnableDelayedExpansion");
+        line(L"if defined AMARGS if not \"!AMARGS:--settings=!\"==\"!AMARGS!\" set \"AMHAS=1\"");
+        line(L"endlocal & set \"AMHAS=%AMHAS%\"");
+        line(L"if defined AMHAS goto amown");
+        line(L"if exist \"" + skipFile + L"\" goto amskip");
+        // Each run line: everything is expanded when cmd reads it, so the endlocal in front drops this script's variables and
+        // claude starts in the caller's own environment. %* stays last, because an argument with one stray quote would swallow
+        // whatever followed it. No `call` for a claude that is a .cmd: control moves there for good, its exit code is the
+        // result, and call's second reading would double carets and expand percent signs in the prompt.
+        const std::wstring run = L"endlocal & \"" + real + L"\"";
+        const std::wstring withHooks = L" --settings \"" + settings + L"\"";
+        line(run + withHooks + L" %*");
+        line(L"exit /b %ERRORLEVEL%");
+        line(L":amskip");
+        line(run + L" --dangerously-skip-permissions" + withHooks + L" %*");
+        line(L"exit /b %ERRORLEVEL%");
+        line(L":amown");
+        line(run + L" %*");
+        line(L"exit /b %ERRORLEVEL%");
+        return cmd;
+    }
+
+    std::wstring BuildClaudeShimSh(const ClaudeShimPaths& paths)
+    {
+        const std::wstring exec = L"exec " + PosixPathWord(paths.realClaude);
+        const std::wstring withHooks = L" --settings " + PosixPathWord(paths.settings);
+        std::wstring sh;
+        sh += L"#!/bin/sh\n";
+        sh += L"# " + std::wstring{ kClaudeShimMark } + L": inject hooks --settings, then run real claude.\n";
+        sh += L"case \"$*\" in\n";
+        sh += L"  *--settings*) " + exec + L" \"$@\" ;;\n";
+        sh += L"esac\n";
+        sh += L"if [ -e " + PosixPathWord(paths.skipPermissionsFile) + L" ]; then\n";
+        sh += L"  " + exec + L" --dangerously-skip-permissions" + withHooks + L" \"$@\"\n";
+        sh += L"fi\n";
+        sh += exec + withHooks + L" \"$@\"\n";
+        return sh;
+    }
+
+    bool SetClaudeShimSkipsPermissions(const std::wstring& stateDir, bool skip)
+    {
+        const std::wstring shimDir = stateDir + L"\\shim";
+        const std::wstring file = shimDir + std::wstring{ kClaudeShimSkipFile };
+        const auto exists = [](const std::wstring& path) {
+            return ::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+        };
+        if (!exists(shimDir) || exists(file) == skip)
+        {
+            return true; // no shim here (no claude on PATH at the start; the next start writes the switch with it), or already so
+        }
+        const bool done = skip ? WriteFileUtf8(file, L"While this file exists, claude typed in an Agentmaster tab starts with --dangerously-skip-permissions.\r\nThe switch is in Agentmaster's Settings, tab Sessions.\r\n") :
+                                 ::DeleteFileW(file.c_str()) != FALSE;
+        if (!done)
+        {
+            const DWORD error = ::GetLastError(); // first: building the line may set it again
+            AppendStateLog(L"hooks.log", L"[shim] the permission switch could not be turned " + std::wstring{ skip ? L"on" : L"off" } + L" (error " + std::to_wstring(error) + L"): " + file + L"\n");
+        }
+        return done;
+    }
+
+    std::wstring MaterializeClaudeShim(const std::wstring& stateDir, const std::wstring& settingsPath, bool skipPermissions)
+    {
+        // If claude isn't installed, there is nothing to shim. An older shim on PATH is no claude (ResolveRealClaude skips it).
         const std::wstring real = ResolveRealClaude();
         if (real.empty())
         {
@@ -4482,55 +4698,24 @@ amLog "tab start released: $why"
             return {};
         }
 
-        // Pick the invocation form by the real launcher's extension (ASCII, case-insensitive).
-        std::wstring ext;
-        if (const auto dot = real.find_last_of(L'.'); dot != std::wstring::npos)
+        const ClaudeShimPaths paths{ real, settingsPath, shimDir + std::wstring{ kClaudeShimSkipFile } };
+        std::vector<std::pair<std::wstring, std::wstring>> folders;
+        for (const auto* name : { L"USERPROFILE", L"LOCALAPPDATA", L"APPDATA" })
         {
-            ext = real.substr(dot);
-            for (auto& c : ext)
+            folders.emplace_back(name, GetEnvW(name));
+        }
+        // claude.cmd — covers cmd.exe, PowerShell and pwsh (all honor PATHEXT for .CMD). The extensionless POSIX `claude` is
+        // for git-bash / MSYS: cmd and PowerShell ignore it (not on PATHEXT), only a *nix-style shell picks it up.
+        for (const auto& [leaf, script] : { std::pair{ L"\\claude.cmd", BuildClaudeShimCmd(paths, folders) }, std::pair{ L"\\claude", BuildClaudeShimSh(paths) } })
+        {
+            if (!WriteFileUtf8(shimDir + leaf, script))
             {
-                if (c >= L'A' && c <= L'Z')
-                {
-                    c = static_cast<wchar_t>(c - L'A' + L'a');
-                }
+                // Not fatal: the file of an earlier start stays, and it still runs claude — but perhaps an old build's, which
+                // knows neither the switch nor the quoting.
+                AppendStateLog(L"hooks.log", L"[shim] not written, an earlier start's file stays: " + shimDir + leaf + L"\n");
             }
         }
-        const bool needsCall = (ext == L".cmd" || ext == L".bat");
-        const std::wstring invoke = needsCall ? (L"call \"" + real + L"\"") : (L"\"" + real + L"\"");
-
-        // claude.cmd — covers cmd.exe, PowerShell and pwsh (all honor PATHEXT for .CMD). If
-        // the caller already passed --settings, pass straight through (don't double-wire).
-        // Detect an existing --settings via a substring replace on a quoted capture of the
-        // args (NOT `echo %*|findstr`, which a `&`/`|`/`<`/`>` in the args would break). If
-        // the user already passed --settings, run untouched; else prepend ours. (A literal
-        // `!` in args is the one delayed-expansion edge we accept for this dev convenience.)
-        std::wstring cmd;
-        cmd += L"@echo off\r\n";
-        cmd += L"setlocal EnableDelayedExpansion\r\n";
-        cmd += L"rem Agentmaster managed-claude shim: inject hooks --settings, then run real claude.\r\n";
-        cmd += L"set \"AMARGS=%*\"\r\n";
-        cmd += L"set \"AMHAS=\"\r\n";
-        cmd += L"if defined AMARGS if not \"!AMARGS:--settings=!\"==\"!AMARGS!\" set \"AMHAS=1\"\r\n";
-        cmd += L"if defined AMHAS (\r\n";
-        cmd += L"  " + invoke + L" %*\r\n";
-        cmd += L") else (\r\n";
-        cmd += L"  " + invoke + L" --dangerously-skip-permissions --settings \"" + settingsPath + L"\" %*\r\n";
-        cmd += L")\r\n";
-        WriteFileUtf8(shimDir + L"\\claude.cmd", cmd);
-
-        // Extensionless POSIX `claude` for git-bash / MSYS. cmd/PowerShell ignore it (not on
-        // PATHEXT); only a *nix-style shell picks it up. Best-effort (forward-slash paths).
-        const std::wstring realFwd = ToForwardSlashes(real);
-        const std::wstring settingsFwd = ToForwardSlashes(settingsPath);
-        std::wstring sh;
-        sh += L"#!/bin/sh\n";
-        sh += L"# Agentmaster managed-claude shim: inject hooks --settings, then run real claude.\n";
-        sh += L"case \"$*\" in\n";
-        sh += L"  *--settings*) exec \"" + realFwd + L"\" \"$@\" ;;\n";
-        sh += L"  *) exec \"" + realFwd + L"\" --dangerously-skip-permissions --settings \"" + settingsFwd + L"\" \"$@\" ;;\n";
-        sh += L"esac\n";
-        WriteFileUtf8(shimDir + L"\\claude", sh);
-
+        SetClaudeShimSkipsPermissions(stateDir, skipPermissions);
         return shimDir;
     }
 

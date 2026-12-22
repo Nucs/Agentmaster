@@ -895,6 +895,7 @@ void TestAppSettings()
     {
         AppSettings in;
         in.skipPermissions = false;
+        in.shimSkipPermissions = false; // non-default (default true = the claude shim's behaviour before it had a switch)
         in.model = L"opus";
         in.launchModels = L"Opus 4.6 | claude-opus-4-6\nMine | my-model"; // non-default (default = the shipped 3-model kDefaultLaunchModels list) — launch-model picker
         in.includeCoAuthoredBy = false;
@@ -994,6 +995,7 @@ void TestAppSettings()
         in.sidePanelScrollToSelectedTab = false;
         const auto out = DeserializeAppSettings(SerializeAppSettings(in));
         CHECK(out.skipPermissions == false, "settings skipPermissions round-trip");
+        CHECK(out.shimSkipPermissions == false, "settings shimSkipPermissions round-trip");
         CHECK(out.env == L"FOO=bar;BAZ=qux", "settings env round-trip");
         CHECK(out.model == L"opus", "settings model round-trip");
         CHECK(out.launchModels == L"Opus 4.6 | claude-opus-4-6\nMine | my-model", "settings launchModels round-trip (verbatim)");
@@ -1505,6 +1507,7 @@ void TestAppSettings()
         CHECK(out.model == L"sonnet", "settings present model honored");
         CHECK(out.maxAutoSends == 3u, "settings present maxAutoSends honored");
         CHECK(out.skipPermissions == true, "settings missing skipPermissions -> default");
+        CHECK(out.shimSkipPermissions == true, "settings missing shimSkipPermissions -> on, as the shim always was");
     }
 
     // Tab title naming trio: present values honored (incl. the branch tokens); absent keys land

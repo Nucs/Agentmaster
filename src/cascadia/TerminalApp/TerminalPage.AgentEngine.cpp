@@ -3194,6 +3194,8 @@ namespace winrt::TerminalApp::implementation
                 try
                 {
                     ::Agentmaster::MaterializeSharedHookFiles(::Agentmaster::AgentmasterStateDir(), s, ::Agentmaster::SharedEngine().claudeExePath);
+                    // HOOKS.md "The claude shim": whether a claude typed in a tab skips permission prompts, for the next one typed.
+                    ::Agentmaster::SetClaudeShimSkipsPermissions(::Agentmaster::AgentmasterStateDir(), s.shimSkipPermissions);
                 }
                 CATCH_LOG();
                 // Cross-window settings broadcast: live-propagate the merged settings to every OTHER open

@@ -963,6 +963,7 @@ namespace Agentmaster
     {
         auto o = json::Value::MkObj();
         o.Set(L"skipPermissions", json::Value::MkBool(s.skipPermissions));
+        o.Set(L"shimSkipPermissions", json::Value::MkBool(s.shimSkipPermissions));
         o.Set(L"trustWorkspaceOnLaunch", json::Value::MkBool(s.trustWorkspaceOnLaunch));
         o.Set(L"model", json::Value::MkStr(s.model));
         o.Set(L"launchModels", json::Value::MkStr(s.launchModels));
@@ -1204,6 +1205,7 @@ namespace Agentmaster
     {
         AppSettings s; // any missing field keeps the struct default (== prior hardcoded behavior)
         s.skipPermissions = v.BoolAt(L"skipPermissions", true);
+        s.shimSkipPermissions = v.BoolAt(L"shimSkipPermissions", true); // absent => true: what the shim always did
         // Absent => true: pre-trusting the workspace is what keeps an unattended tab off Claude's
         // startup trust modal, so an existing settings.json adopts it (there is nothing to preserve —
         // the dialog was never a feature anyone chose).

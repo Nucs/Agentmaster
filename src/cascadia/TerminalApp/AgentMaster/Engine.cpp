@@ -604,10 +604,10 @@ namespace Agentmaster
                 e->pwshExePath = ResolvePwshLauncher();
                 Startup::Phase(L"  ResolvePwshLauncher (PATH scan)", ::GetTickCount64() - _ts);
                 AppendStateLog(L"hooks.log", L"[engine] pwsh host: " + (e->pwshExePath.empty() ? std::wstring{ L"<not detected>" } : e->pwshExePath) + L"\n");
-                // Author the adoption shim BEFORE touching PATH (so ResolveRealClaude inside it never
-                // finds our own shim), then prepend the shim dir for hand-typed `+`-tab self-wiring.
+                // Author the adoption shim, then prepend the shim dir for hand-typed `+`-tab self-wiring. (A PATH
+                // inherited from a tab already names a shim: ResolveRealClaude skips every one of them.)
                 _ts = ::GetTickCount64();
-                const auto shimDir = MaterializeClaudeShim(stateDir, hookFiles.first);
+                const auto shimDir = MaterializeClaudeShim(stateDir, hookFiles.first, LoadAppSettings().shimSkipPermissions);
                 Startup::Phase(L"  materialize claude shim", ::GetTickCount64() - _ts);
                 ::SetEnvironmentVariableW(L"CCMGR_HOOK_PIPE", pipeName.c_str());
                 if (!shimDir.empty())

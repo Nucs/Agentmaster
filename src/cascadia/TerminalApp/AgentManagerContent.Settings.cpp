@@ -1065,6 +1065,10 @@ namespace winrt::TerminalApp::implementation
         _setSkipPermissions.Header(winrt::box_value(L"Skip permission prompts (bypass)"));
         AgentSetTip(_setSkipPermissions, L"Launch new sessions with --dangerously-skip-permissions \x2014 auto-accepts tool prompts so an unattended session never wedges on one. Off pins normal prompts instead. (It does NOT skip Claude's workspace-trust dialog \x2014 that is the setting below.)");
         panel.Children().Append(_setSkipPermissions);
+        _setShimSkipPermissions = ToggleSwitch{};
+        _setShimSkipPermissions.Header(winrt::box_value(L"Skip them for a claude you type in a tab too"));
+        AgentSetTip(_setShimSkipPermissions, L"When you type claude yourself in one of Agentmaster's tabs, start it with --dangerously-skip-permissions as well. Off: it starts in Claude Code's own permission mode, like in any other terminal. Applies to the next claude you type; one that is running keeps its mode. The switch above is for the sessions Agentmaster starts.");
+        panel.Children().Append(_setShimSkipPermissions);
         // Agentmaster: pre-trust the working directory so Claude's startup "Is this a project you
         // trust?" modal can never park an unattended tab (SessionModels.h / ClaudeSpawn.h).
         _setTrustWorkspace = ToggleSwitch{};
@@ -3363,6 +3367,10 @@ namespace winrt::TerminalApp::implementation
         {
             _setSkipPermissions.IsOn(_appSettings.skipPermissions);
         }
+        if (_setShimSkipPermissions)
+        {
+            _setShimSkipPermissions.IsOn(_appSettings.shimSkipPermissions);
+        }
         if (_setTrustWorkspace)
         {
             _setTrustWorkspace.IsOn(_appSettings.trustWorkspaceOnLaunch);
@@ -4796,6 +4804,10 @@ namespace winrt::TerminalApp::implementation
         {
             _appSettings.skipPermissions = _setSkipPermissions.IsOn();
         }
+        if (_setShimSkipPermissions)
+        {
+            _appSettings.shimSkipPermissions = _setShimSkipPermissions.IsOn();
+        }
         if (_setTrustWorkspace)
         {
             _appSettings.trustWorkspaceOnLaunch = _setTrustWorkspace.IsOn();
@@ -5664,6 +5676,7 @@ namespace winrt::TerminalApp::implementation
             // governs every future session. Record the most behavior-impacting fields (the rest persist to
             // settings.json, the durable record).
             ::Agentmaster::LogNav(std::wstring{ L"settings-save skipPerms=" } + (_appSettings.skipPermissions ? L"1" : L"0") +
+                                  L" shimSkipPerms=" + (_appSettings.shimSkipPermissions ? L"1" : L"0") +
                                   L" trustWorkspace=" + (_appSettings.trustWorkspaceOnLaunch ? L"1" : L"0") +
                                   L" model=" + (_appSettings.model.empty() ? std::wstring{ L"(default)" } : _appSettings.model) +
                                   L" autorunner=" + ::Agentmaster::AutorunnerModeLabel(_appSettings.defaultAutorunnerMode) + /* the machine word: Off / Full */

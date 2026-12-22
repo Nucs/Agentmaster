@@ -523,6 +523,9 @@ std::wstring WindowsPowerShellPath();
 /// <param name="script">The script; its output is written as UTF-8.</param>
 /// <returns>The arguments, for either PowerShell.</returns>
 std::wstring PowerShellScriptArgs(const std::wstring& script);
+// tests_claude_shim.cpp — HOOKS.md "The claude shim": the generated claude.cmd and POSIX claude, run in the real cmd, both
+// PowerShells and Git Bash with awkward prompts and folders; the permission switch; and that no shim is taken for a real claude.
+void TestClaudeShim();
 // tests_commands.cpp — the FABRICATED /handover session: the design's expected transcript shape
 // (echo -> Write -> tool_result -> end_turn, real ISO timestamps) driven end-to-end through the
 // REAL parser + the _readDelta feed mapping + the DEFAULT disk probe; scenarios: happy path,

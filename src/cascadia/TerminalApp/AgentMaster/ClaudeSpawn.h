@@ -1069,9 +1069,10 @@ namespace Agentmaster
     std::wstring MaterializeLaunchSettingsFile(const std::wstring& stateDir, const AppSettings& settings, std::wstring_view claudeExePath, const std::wstring& forwarderPath, const CompiledClaudeLaunch& launch);
 
     // Resolve the real `claude` launcher on PATH (searched as claude.exe/.cmd/.bat, in that
-    // order). MUST be called BEFORE the shim dir is prepended to PATH so it never resolves to
-    // our own shim. Returns the full path, or empty if claude is not found on PATH. Used to author
-    // the hand-typed-adoption shim (where a .cmd launcher is fine — the shim re-invokes it).
+    // order). An Agentmaster shim on PATH, ours or another install's, is never returned: a shim that
+    // took one for the real claude would call itself without end. Returns the full path, or empty if
+    // claude is not found on PATH. Used to author the hand-typed-adoption shim (where a .cmd launcher
+    // is fine — the shim re-invokes it).
     std::wstring ResolveRealClaude();
 
     // Agentmaster (native-exe-only policy). Resolve the NATIVE claude.exe to LAUNCH — the only
@@ -1124,14 +1125,68 @@ namespace Agentmaster
     // token). Resolved ONCE at engine init into Engine::pwshExePath.
     std::wstring ResolvePwshLauncher();
 
-    // Write a transparent `claude` PATH shim (claude.cmd for cmd/PowerShell + an
-    // extensionless POSIX `claude` for git-bash) into <stateDir>\shim. Each forwards all args
-    // to the real claude, injecting `--settings <settingsPath>` UNLESS the caller already
-    // passed --settings. Prepending the returned dir to PATH makes a HAND-TYPED `claude` in
-    // any shell self-wire for hooks, so a `+`-tab session is adopted into observe+control.
-    // Returns the shim dir, or empty if no real claude was found (caller then skips the PATH
-    // prepend). `settingsPath` should be in backslash form.
-    std::wstring MaterializeClaudeShim(const std::wstring& stateDir, const std::wstring& settingsPath);
+    /// <summary>
+    /// The three files the generated `claude` shims name, as full paths with backslashes.
+    /// </summary>
+    struct ClaudeShimPaths
+    {
+        /// <summary>The claude the shim runs: whatever PATH finds without the shim (claude.exe, or npm's claude.cmd).</summary>
+        std::wstring realClaude;
+        /// <summary>The hooks file it adds with --settings.</summary>
+        std::wstring settings;
+        /// <summary>The permission switch: while this file exists the shim also passes --dangerously-skip-permissions.</summary>
+        std::wstring skipPermissionsFile;
+    };
+
+    /// <summary>
+    /// The `claude.cmd` shim's text (HOOKS.md "The claude shim"). Pure, so the harness runs the result in the real cmd and
+    /// PowerShell with awkward prompts and folders.
+    /// </summary>
+    /// <remarks>
+    /// Its predecessor put the arguments between quotes of its own and ran the prompt's | and &amp; as commands: check a change
+    /// here by running it, never by reading it. Two limits belong to every .cmd and cannot be fixed inside one: %NAME% in a
+    /// prompt is expanded by cmd, and PowerShell hands a prompt that holds both a double quote and an &amp; to cmd unquoted.
+    /// </remarks>
+    /// <param name="paths">The files to name.</param>
+    /// <param name="folders">Environment variables with their values. One of them stands for the first part of a path that is not
+    /// plain ASCII (a Windows user called José), because cmd cannot read such a path in a script.</param>
+    /// <returns>The script, with CRLF line ends.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    std::wstring BuildClaudeShimCmd(const ClaudeShimPaths& paths, const std::vector<std::pair<std::wstring, std::wstring>>& folders);
+
+    /// <summary>The extensionless `claude` shim for Git Bash and other POSIX shells: the same rules as the .cmd, without its
+    /// quoting trouble.</summary>
+    /// <param name="paths">The files to name (written with forward slashes, in UTF-8).</param>
+    /// <returns>The script, with LF line ends.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    std::wstring BuildClaudeShimSh(const ClaudeShimPaths& paths);
+
+    /// <summary>
+    /// Turns the shims' --dangerously-skip-permissions on or off (AppSettings::shimSkipPermissions), for the next claude typed.
+    /// </summary>
+    /// <remarks>
+    /// It adds or removes one small file the scripts look for and never rewrites the scripts: cmd reads a running script again
+    /// after every command, so a rewrite under a claude that runs for hours would make cmd go on somewhere in the new text.
+    /// </remarks>
+    /// <param name="stateDir">The profile folder.</param>
+    /// <param name="skip">True = pass the flag.</param>
+    /// <returns>False when the file could not be written or removed (logged as [shim]); true otherwise, also when there is no shim.</returns>
+    bool SetClaudeShimSkipsPermissions(const std::wstring& stateDir, bool skip);
+
+    /// <summary>
+    /// Writes the transparent `claude` PATH shim into &lt;stateDir&gt;\shim: claude.cmd for cmd and PowerShell, and an extensionless
+    /// POSIX `claude` for git-bash. Each passes every argument on to the real claude and adds `--settings &lt;settingsPath&gt;`
+    /// unless the caller passed --settings. With the returned folder first on PATH, a HAND-TYPED `claude` in any shell fires
+    /// Agentmaster's hooks, so a `+`-tab session is adopted into observe + control.
+    /// </summary>
+    /// <remarks>Engine start only: a later rewrite could disturb a shim that is running (SetClaudeShimSkipsPermissions).</remarks>
+    /// <param name="stateDir">The profile folder.</param>
+    /// <param name="settingsPath">The hooks file, in backslash form.</param>
+    /// <param name="skipPermissions">Whether the shims also pass --dangerously-skip-permissions (AppSettings::shimSkipPermissions).</param>
+    /// <returns>The shim folder, or "" when no real claude is on PATH or the folder cannot be made (the caller then leaves PATH
+    /// alone). A script that could not be written is logged, and the earlier one stays.</returns>
+    /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+    std::wstring MaterializeClaudeShim(const std::wstring& stateDir, const std::wstring& settingsPath, bool skipPermissions);
 
     // Publish the live bridge pipe to <stateDir>\bridge.json ({pid,pipe}) so a forwarder
     // whose process did not inherit CCMGR_HOOK_PIPE can still discover the bridge.

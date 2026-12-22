@@ -38,6 +38,9 @@ Shift+Tab cycle inside the card.
 
 - `skipPermissions` (true): the spawn's `--dangerously-skip-permissions`. Off drops the flag and pins
   `permissions.defaultMode:"default"` in the hooks-settings file.
+- `shimSkipPermissions` (true): a `claude` typed in a tab starts with `--dangerously-skip-permissions` too.
+  Off: it starts in Claude Code's own permission mode. Apart from `skipPermissions`, which is about the
+  sessions Agentmaster starts. Applied on Save, to the next claude typed (HOOKS.md *The claude shim*).
 - `trustWorkspaceOnLaunch` (true): before a launch, seed `~/.claude.json`
   `projects.<git-root-or-dir>.hasTrustDialogAccepted = true` so claude's workspace-trust modal never
   parks a tab (`EnsureClaudeWorkspaceTrusted`, called from the three launch seams through
