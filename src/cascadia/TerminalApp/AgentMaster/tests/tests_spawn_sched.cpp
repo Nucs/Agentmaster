@@ -2752,7 +2752,7 @@ void TestSchedulerIntegration()
         for (int i = 0; i < 200 && !sent; ++i)
         {
             const auto snap = reg->Get(id);
-            sent = snap && snap->queue[0].status == PromptStatus::Sent;
+            sent = snap && snap->queue[0].status == PromptStatus::Sent && injected.load() > 0; // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             if (!sent)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2804,7 +2804,7 @@ void TestSchedulerIntegration()
         for (int i = 0; i < 200 && !sent; ++i)
         {
             const auto snap = reg->Get(id);
-            sent = snap && snap->queue[0].status == PromptStatus::Sent;
+            sent = snap && snap->queue[0].status == PromptStatus::Sent && injected.load() > 0; // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             if (!sent)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -3506,7 +3506,7 @@ void TestStateSettle()
         int64_t sentSeenAt = 0;
         for (int i = 0; i < 300 && sentSeenAt == 0; ++i)
         {
-            if (isSent())
+            if (isSent() && injected.load() > 0) // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             {
                 sentSeenAt = NowMsTest();
                 break;
@@ -3558,7 +3558,7 @@ void TestStateSettle()
         for (int i = 0; i < 300 && sentSeenAt == 0; ++i)
         {
             const auto cur = reg->Get(id);
-            if (cur && !cur->queue.empty() && cur->queue[0].status == PromptStatus::Sent)
+            if (cur && !cur->queue.empty() && cur->queue[0].status == PromptStatus::Sent && injected.load() > 0) // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             {
                 sentSeenAt = NowMsTest();
                 break;
