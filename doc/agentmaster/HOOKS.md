@@ -77,6 +77,46 @@ OBSERVER.md §21. What it means for the hooks:
   holds the history itself (every line carries `forkedFrom`), so the summary needs no extra link.
 - **`/cd <path>`** keeps the session id (the transcript moves to the new folder's project): nothing to follow.
 
+### Nested claudes — a claude that an agent runs never takes the tab (2026-12-22, NOT BUILT yet)
+
+**What happened.** An agent's Bash tool can run a claude of its own (`claude -p "…"`, a script that asks a model). That child
+inherits everything that marks the tab: `WT_SESSION`, `CCMGR_HOOK_PIPE` and, through the PATH shim, our `--settings`. So its
+hooks looked exactly like the tab's own, and its `SessionStart` read as "this tab's claude switched conversation". The tab was
+re-homed: the parent was marked closed while it kept working, its title, note, side panel pin and Telegram topic went to the
+child, its queue could no longer be delivered, and a restart reopened the child. Nothing undid it, because the parent's process
+never changed, and only a changed pid revives an archived record. Production's log of 2026-10-21 holds 14 such runs; 13 took the
+tab, eight of them within 50 minutes in one tab. It happened again on 2026-12-22, while this fix was being tested.
+
+**What tells the two apart** is the process that ran the hook, so the bridge reads it (`HooksBridge.cpp`):
+`GetNamedPipeClientProcessId` names the forwarder, and `ResolveHookSender` (`ProcessInspect.cpp`) walks up its parents
+(`NtQueryInformationProcess`, no Toolhelp snapshot, well under a millisecond, read as soon as the client connects, because the
+forwarder exits right after its write). `JudgeHookSender` (pure) takes the nearest `claude.exe` above it as the sender, and notes
+whether another one stands above that. The walk ends at Agentmaster's own process, and at a parent YOUNGER than its child (a
+reused id). The answer travels on `HookMessage` (`claudePid`, `claudeStartUnixMs`, `insideAnotherClaude`), never on the wire.
+
+**The rule** (`SessionRegistry::_DropNestedClaudeHook`, the first thing `OnHookEvent` does). The registry remembers the claude that
+runs each tab (pid + start, from every hook it accepts), and judges in this order:
+
+1. The sender could not be read: nested only when this session was judged nested in this tab before. Otherwise handled as before
+   senders were read. A run's last `SessionEnd` often comes from a process that is already gone.
+2. The sender is the tab's own claude: never nested, whatever conversation it names. `/clear`, `/resume` and `/branch` keep the
+   process, so they re-home the tab as always.
+3. The tab's own claude still runs, and the sender is another, younger one: **nested**. The hook is dropped whole: no record, no
+   card, no topic, no state change, no token written. An OLDER sender is the real host instead (a claude never starts before its
+   parent), so a nested run whose hook came first cannot keep the tab.
+4. The tab's own claude has ended: the new one takes the tab over (the user typed `claude` again).
+5. No hook of the tab's own claude was seen yet: nested when the process tree shows a claude above the sender AND the tab already
+   has another live session.
+
+One `[nested-claude] dropped …` line per run in `hooks.log`. A nested run with `--resume <an existing session>` is dropped too,
+so it can neither move that record's state nor write this tab's token on it.
+
+**Limits.** A nested claude that is started detached, after its parent claude ended, takes the tab over like a typed one (rule 4).
+The Fleet Observer still counts the child as a claude under the tab, as it did.
+
+**Tests:** `tests_nested_claude.cpp` (`TestNestedClaudes`): the chain, every rule, the unknowns, and real processes over the real
+pipe (copies of `cmd.exe` named `claude.exe`: the outer sends its SessionStart, runs an inner one, then sends a prompt).
+
 ## Transport
 
 There is **no JSON on the wire** and no network. One hook invocation produces one **UTF-8,

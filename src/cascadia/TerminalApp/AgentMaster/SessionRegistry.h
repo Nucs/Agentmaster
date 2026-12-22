@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -470,6 +471,14 @@ namespace Agentmaster
         //   throws    — nothing beyond std::mutex::lock's std::system_error.
         bool IsDuplicateConversationHost(const std::wstring& sessionId, const std::wstring& tabToken) const;
 
+        /// <summary>
+        /// Agentmaster (HOOKS.md "Nested claudes"), for the harness only: replaces the check whether a tab's own claude still
+        /// runs, so a test can end a claude without starting one. The app never calls it.
+        /// </summary>
+        /// <param name="probe">Given a process id and its start (Unix ms, 0 = unknown), answers whether that process still runs.
+        /// An empty function puts the real check back.</param>
+        void SetClaudeRunsProbeForTests(std::function<bool(uint32_t pid, int64_t startUnixMs)> probe);
+
         // Mutate a session's Auto Testing / autorunner under the lock (used by the scheduler
         // and UI). The mutator runs while holding the lock; the post-change snapshot is
         // delivered to the observer afterwards. Returns false if the id is unknown.
@@ -823,6 +832,52 @@ namespace Agentmaster
         // (a duplicate claude's hooks and its ~2 s observations would otherwise repeat the line). Pruned to
         // the current set on every SetDuplicateConversationHosts. Guarded by _mtx.
         std::unordered_map<std::wstring, bool> _duplicateHostDropLogged;
+
+        /// <summary>
+        /// Agentmaster (HOOKS.md "Nested claudes"): one claude process, named by its id AND its start, because Windows gives a
+        /// dead process's id to a new one.
+        /// </summary>
+        struct TabHostClaude
+        {
+            /// <summary>The process id.</summary>
+            uint32_t pid{ 0 };
+            /// <summary>Its creation time (Unix ms); 0 when it could not be read, and then the id alone is compared.</summary>
+            int64_t startUnixMs{ 0 };
+        };
+        /// <summary>
+        /// Agentmaster (HOOKS.md "Nested claudes"): judges whether a hook comes from a claude that runs INSIDE the tab's own
+        /// claude (an agent's `claude -p`), and remembers the tab's own claude from every hook that does not.
+        /// </summary>
+        /// <remarks>
+        /// Without it such a run's SessionStart was read as the tab's claude switching conversation: the parent was marked closed
+        /// while it kept working, its title, note, pin and Telegram topic went to the run, and a restart reopened the run
+        /// (production, 2026-10-21: 13 tabs). Rules, first match wins:
+        ///   1. the sender is unknown (no process was read): nested only when this session was judged nested in this tab before;
+        ///   2. the sender is the tab's own claude: not nested, whatever conversation it names (/clear, /resume, /branch);
+        ///   3. the tab's own claude is known and still runs: nested, unless the sender is OLDER, for a claude never starts
+        ///      before its parent, so an older sender is the real host and the remembered one was the nested one;
+        ///   4. the tab's own claude is known and has ended: not nested, the new claude takes the tab over;
+        ///   5. no hook named the tab's own claude yet: nested when the process tree shows a claude above the sender and the tab
+        ///      already has another live session.
+        /// Takes _mtx itself and reads processes outside it: never call it while holding the lock.
+        /// </remarks>
+        /// <param name="msg">The hook, with the sender the bridge read (claudePid, claudeStartUnixMs, insideAnotherClaude).</param>
+        /// <returns>True when the hook must be dropped whole; the first drop per (session, tab) is logged.</returns>
+        /// <exception cref="std::bad_alloc">If a key cannot be allocated.</exception>
+        bool _DropNestedClaudeHook(const HookMessage& msg);
+        /// <summary>Lowercase WT_SESSION → the claude that runs that tab, from the hooks accepted so far. Guarded by _mtx.
+        /// Bounded: past kTabHostClaudesMax the entries whose claude ended are dropped.</summary>
+        std::unordered_map<std::wstring, TabHostClaude> _tabHostClaudes;
+        /// <summary>"&lt;session id&gt;|&lt;token&gt;", lowercase, of the runs judged nested: one log line each, and the answer for
+        /// their last hooks, whose process is often gone before it can be read. Guarded by _mtx; emptied when it grows past
+        /// kNestedClaudeSessionsMax (the cost is a repeated log line).</summary>
+        std::unordered_set<std::wstring> _nestedClaudeSessions;
+        /// <summary>Whether a claude still runs; empty = ask Windows (the harness injects its own). Guarded by _mtx.</summary>
+        std::function<bool(uint32_t, int64_t)> _claudeRunsProbe;
+        /// <summary>The bound of _tabHostClaudes: far above the tabs one run opens.</summary>
+        static constexpr size_t kTabHostClaudesMax = 2048;
+        /// <summary>The bound of _nestedClaudeSessions.</summary>
+        static constexpr size_t kNestedClaudeSessionsMax = 1024;
 
         // Agentmaster (PRESSURE_POINTS.md §6): one stored session record plus the shared LEAN copies the per-pass readers take
         // of it (SharedLiveForScan, SharedLiveForCards). Reads go through Info(); every write goes through Mut(), which drops

@@ -91,6 +91,58 @@ namespace Agentmaster
     bool ProcessAlive(uint32_t pid);
 
     /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): one process on the way up from a hook's forwarder to the claude that ran it.
+    /// </summary>
+    struct HookAncestor
+    {
+        /// <summary>The process id.</summary>
+        uint32_t pid{};
+        /// <summary>Its creation time (Unix ms), or 0 when it could not be read. With the pid it names one process for good: a
+        /// pid alone is reused.</summary>
+        int64_t startUnixMs{};
+        /// <summary>Its image's leaf name in any case ("claude.exe"), or "" when it could not be read.</summary>
+        std::wstring image;
+    };
+
+    /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): which claude process sent a hook. A `claude -p` that an agent runs from its Bash
+    /// tool inherits the tab's WT_SESSION and Agentmaster's hooks, so its hooks look exactly like the tab's own; the sending
+    /// process is the one thing that tells the two apart.
+    /// </summary>
+    struct HookSender
+    {
+        /// <summary>The claude that ran the hook: the claude.exe nearest above the forwarder. 0 = unknown (a client that is no
+        /// claude's child, a process that could not be read), and then nothing may be concluded from the other two.</summary>
+        uint32_t claudePid{};
+        /// <summary>That claude's creation time (Unix ms), or 0 when unread.</summary>
+        int64_t claudeStartUnixMs{};
+        /// <summary>True when a SECOND claude.exe stands further up: the sender was started by another claude.</summary>
+        bool insideAnotherClaude{ false };
+    };
+
+    /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): reads the sender out of the forwarder's ancestors. Pure, so the harness checks
+    /// every shape: exec-form hooks (the forwarder is claude's own child) and shell-form ones (a shell stands in between).
+    /// </summary>
+    /// <param name="chain">The forwarder first, then its parent, its grandparent and so on. The caller ends it below
+    /// Agentmaster's own process, so a claude that merely started Agentmaster is never counted.</param>
+    /// <returns>The sender; claudePid 0 when the chain holds no claude.exe.</returns>
+    HookSender JudgeHookSender(const std::vector<HookAncestor>& chain) noexcept;
+
+    /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): the claude behind a hook, from the process id of the pipe client that delivers it.
+    /// Costs one OpenProcess per ancestor (well under a millisecond), never a Toolhelp snapshot, because it runs on every hook.
+    /// </summary>
+    /// <remarks>
+    /// Call it as soon as the client connects: the forwarder exits right after it wrote its line, and a process that is gone has
+    /// no parent to read. A parent id that names a process YOUNGER than its child is a reused id (the real parent exited), so the
+    /// walk ends there instead of naming a stranger.
+    /// </remarks>
+    /// <param name="forwarderPid">The pipe client's process id (GetNamedPipeClientProcessId).</param>
+    /// <returns>The sender; all zero when nothing could be read. Never throws (a failure is logged, Rule #18).</returns>
+    HookSender ResolveHookSender(uint32_t forwarderPid) noexcept;
+
+    /// <summary>
     /// Agentmaster (OBSERVER.md §21): the job id of the LIVE Claude Code background session that runs `sessionId` right now, if
     /// any — the answer the spawn builders need before they resume a conversation (ClaudeSpawn.h SetBackgroundJobLookup), set
     /// as their lookup by TerminalPage.AgentEngine.cpp.

@@ -11,6 +11,7 @@
 
 #include "BackgroundSessions.h" // FollowBackgroundSessionName (OBSERVER.md §21: a detached background session's title)
 #include "ClaudeSpawn.h" // AppendStateLog (the --fork-session source-id-echo suppression trace)
+#include "ProcessInspect.h" // ProcessAlive + ProcessStartUnixMs (HOOKS.md "Nested claudes": does the tab's own claude still run)
 #include "Persistence.h" // DeriveForkTitle (OBSERVER.md §21: a `/branch` keeps the tab's name as a fork title)
 #include "SessionStore.h" // CarryNoteIntoFork (SESSION_NOTES.md §5: a `/branch` starts with its origin's note, "a fork of <id8>" on top)
 #include "TranscriptStore.h" // IsNoiseUserPrompt — keep teammate/control protocol out of the Typed record
@@ -742,8 +743,140 @@ namespace Agentmaster
         return archived;
     }
 
+    void SessionRegistry::SetClaudeRunsProbeForTests(std::function<bool(uint32_t pid, int64_t startUnixMs)> probe)
+    {
+        std::lock_guard guard{ _mtx };
+        _claudeRunsProbe = std::move(probe);
+    }
+
+    bool SessionRegistry::_DropNestedClaudeHook(const HookMessage& msg)
+    {
+        if (msg.tabToken.empty())
+        {
+            return false; // no ConPTY named: a background session's or a daemon's hook, which no tab can lose
+        }
+        // Tokens arrive in any case (TabTokenEq's rule), so both keys are folded; a session id is hex and folds with them.
+        const auto fold = [](std::wstring text) {
+            for (auto& c : text)
+            {
+                if (c >= L'A' && c <= L'Z')
+                {
+                    c = static_cast<wchar_t>(c - L'A' + L'a');
+                }
+            }
+            return text;
+        };
+        const std::wstring token = fold(msg.tabToken);
+        const std::wstring pair = fold(msg.sessionId + L"|" + msg.tabToken);
+
+        TabHostClaude host;
+        bool hostKnown = false;
+        bool otherLiveSession = false;
+        std::function<bool(uint32_t, int64_t)> probe;
+        {
+            std::lock_guard guard{ _mtx };
+            if (msg.claudePid == 0)
+            {
+                return _nestedClaudeSessions.count(pair) != 0; // rule 1
+            }
+            if (const auto it = _tabHostClaudes.find(token); it != _tabHostClaudes.end())
+            {
+                hostKnown = true;
+                host = it->second;
+            }
+            else if (msg.insideAnotherClaude)
+            {
+                for (const auto& [id, rec] : _sessions)
+                {
+                    const SessionInfo& s = rec.Info();
+                    if (s.live && id != msg.sessionId && TabTokenEq(s.tabToken, msg.tabToken))
+                    {
+                        otherLiveSession = true;
+                        break;
+                    }
+                }
+            }
+            probe = _claudeRunsProbe;
+        }
+        // Outside the lock: asking Windows about a process must not hold up every reader of the fleet.
+        const auto runs = [&probe](uint32_t pid, int64_t startUnixMs) {
+            if (probe)
+            {
+                return probe(pid, startUnixMs);
+            }
+            return ProcessAlive(pid) && (startUnixMs == 0 || ProcessStartUnixMs(pid) == startUnixMs);
+        };
+
+        bool nested = false;
+        if (hostKnown)
+        {
+            const bool sameClaude = host.pid == msg.claudePid && (host.startUnixMs == 0 || msg.claudeStartUnixMs == 0 || host.startUnixMs == msg.claudeStartUnixMs);
+            const bool senderIsOlder = host.startUnixMs != 0 && msg.claudeStartUnixMs != 0 && msg.claudeStartUnixMs < host.startUnixMs;
+            nested = !sameClaude && !senderIsOlder && runs(host.pid, host.startUnixMs); // rules 2, 3 and 4
+        }
+        else
+        {
+            nested = otherLiveSession; // rule 5: only looked for when the process tree showed a claude above the sender
+        }
+
+        if (!nested)
+        {
+            std::vector<std::pair<std::wstring, TabHostClaude>> all;
+            {
+                std::lock_guard guard{ _mtx };
+                _tabHostClaudes[token] = TabHostClaude{ msg.claudePid, msg.claudeStartUnixMs };
+                _nestedClaudeSessions.erase(pair); // the tab's own claude runs this conversation now: its last hook counts
+                if (_tabHostClaudes.size() > kTabHostClaudesMax)
+                {
+                    all.assign(_tabHostClaudes.begin(), _tabHostClaudes.end());
+                }
+            }
+            // Every restart opens a new ConPTY, so entries of ended claudes pile up over a long run. They are judged outside the
+            // lock like above; one that changed meanwhile names a newer claude and is left alone.
+            for (const auto& [key, old] : all)
+            {
+                if (!runs(old.pid, old.startUnixMs))
+                {
+                    std::lock_guard guard{ _mtx };
+                    if (const auto it = _tabHostClaudes.find(key); it != _tabHostClaudes.end() && it->second.pid == old.pid && it->second.startUnixMs == old.startUnixMs)
+                    {
+                        _tabHostClaudes.erase(it);
+                    }
+                }
+            }
+            return false;
+        }
+
+        bool firstDrop = false;
+        {
+            std::lock_guard guard{ _mtx };
+            if (_nestedClaudeSessions.size() >= kNestedClaudeSessionsMax)
+            {
+                _nestedClaudeSessions.clear();
+            }
+            firstDrop = _nestedClaudeSessions.insert(pair).second;
+        }
+        if (firstDrop)
+        {
+            AppendStateLog(L"hooks.log", L"[nested-claude] dropped " + std::wstring{ HookEventName(msg.event) } + L" for " + msg.sessionId + L" in ConPTY " + msg.tabToken + L": claude pid " +
+                                             std::to_wstring(msg.claudePid) + L" was started from inside this tab's own claude" +
+                                             (hostKnown ? L" (pid " + std::to_wstring(host.pid) + L", still running)" : std::wstring{}) +
+                                             L" \x2014 the tab keeps its session; later hooks of this run are not logged\n");
+        }
+        return true;
+    }
+
     void SessionRegistry::OnHookEvent(const HookMessage& msg)
     {
+        // Agentmaster (HOOKS.md "Nested claudes"): a claude that an agent runs inside the tab's own claude is a helper, not the
+        // tab's conversation. Dropped first and whole: its SessionStart would take the tab away from the session that started it,
+        // and a run that resumes a session known here would move that record's state and write this tab's token onto it, which the
+        // lanes tick then binds by.
+        if (_DropNestedClaudeHook(msg))
+        {
+            return;
+        }
+
         // Agentmaster (RETIRED HOSTS — RetireHostToken): a hook whose ConPTY WE replaced (a Deactivate parked
         // a fresh connection in the tab, or a Restart started one) is the closing claude's last word about a
         // session that now lives on a different connection. ANY event from it is noise — a SessionEnd would

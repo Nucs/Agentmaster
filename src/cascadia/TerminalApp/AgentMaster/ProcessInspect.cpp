@@ -319,6 +319,126 @@ namespace Agentmaster
         return alive;
     }
 
+    // ===== Who sent a hook (HOOKS.md "Nested claudes") =======================================
+
+    namespace
+    {
+        /// <summary>How many processes ResolveHookSender climbs at most. A real chain holds four to eight (forwarder, a shell,
+        /// claude, a tool's shell, claude, the tab's PowerShell); the bound only stops a damaged parent chain from looping.</summary>
+        constexpr int kHookAncestorsMax = 32;
+
+        /// <summary>Reads one process of the chain: its image, its start and its parent's id.</summary>
+        /// <param name="pid">The process to read.</param>
+        /// <param name="out">Receives the process (pid always; image and start only as far as they could be read).</param>
+        /// <param name="parentPid">Receives the parent's id, 0 when unread. It may name a process that is gone, or a stranger
+        /// that got its id since: the caller checks the start times.</param>
+        /// <returns>False when the process could not be opened (it exited, or it is protected).</returns>
+        /// <exception cref="std::bad_alloc">If the image's name cannot be allocated.</exception>
+        bool ReadHookAncestor(uint32_t pid, HookAncestor& out, uint32_t& parentPid)
+        {
+            out = HookAncestor{};
+            parentPid = 0;
+            // PROCESS_QUERY_LIMITED_INFORMATION is enough for all three reads, and it is granted across integrity levels, so an
+            // elevated claude in a tab is recognized too.
+            const HANDLE h = OpenForQuery(pid);
+            if (h == nullptr)
+            {
+                return false;
+            }
+            out.pid = pid;
+            FILETIME creation{}, exit{}, kernel{}, user{};
+            if (::GetProcessTimes(h, &creation, &exit, &kernel, &user))
+            {
+                out.startUnixMs = FileTimeToUnixMs(creation);
+            }
+            if (const auto ntqip = GetNtQip())
+            {
+                // PROCESS_BASIC_INFORMATION; the parent's id (InheritedFromUniqueProcessId) is its last member.
+                struct Basic
+                {
+                    LONG_PTR exitStatus;
+                    PVOID pebBaseAddress;
+                    ULONG_PTR affinityMask;
+                    LONG_PTR basePriority;
+                    ULONG_PTR uniqueProcessId;
+                    ULONG_PTR inheritedFromUniqueProcessId;
+                } basic{};
+                if (ntqip(h, 0 /*ProcessBasicInformation*/, &basic, sizeof(basic), nullptr) == 0)
+                {
+                    parentPid = static_cast<uint32_t>(basic.inheritedFromUniqueProcessId);
+                }
+            }
+            wchar_t path[MAX_PATH * 2];
+            DWORD length = static_cast<DWORD>(std::size(path));
+            // The name goes in last, and the handle is closed first: the assignment below is the only step that can throw.
+            const bool named = ::QueryFullProcessImageNameW(h, 0, path, &length) != FALSE && length > 0;
+            ::CloseHandle(h);
+            if (named)
+            {
+                const std::wstring_view full{ path, length };
+                const auto cut = full.find_last_of(L"\\/");
+                out.image.assign(cut == std::wstring_view::npos ? full : full.substr(cut + 1));
+            }
+            return true;
+        }
+    }
+
+    HookSender JudgeHookSender(const std::vector<HookAncestor>& chain) noexcept
+    {
+        HookSender sender;
+        for (const auto& process : chain)
+        {
+            if (!ImageNameEq(process.image, L"claude.exe"))
+            {
+                continue; // the forwarder itself, or a shell between two of them
+            }
+            if (sender.claudePid != 0)
+            {
+                sender.insideAnotherClaude = true; // a second claude above the first: the first was started by it
+                break;
+            }
+            sender.claudePid = process.pid;
+            sender.claudeStartUnixMs = process.startUnixMs;
+        }
+        return sender;
+    }
+
+    HookSender ResolveHookSender(uint32_t forwarderPid) noexcept
+    {
+        try
+        {
+            std::vector<HookAncestor> chain;
+            // The walk ends at our own process: every tab's shell is our child, so whatever stands above us (a claude whose tool
+            // started this Agentmaster, say) has nothing to do with the tab.
+            const uint32_t self = ::GetCurrentProcessId();
+            uint32_t pid = forwarderPid;
+            int64_t childStartMs = 0;
+            while (pid != 0 && pid != self && chain.size() < static_cast<size_t>(kHookAncestorsMax))
+            {
+                HookAncestor process;
+                uint32_t parentPid = 0;
+                if (!ReadHookAncestor(pid, process, parentPid))
+                {
+                    break; // gone or unreadable: what stands below it is still judged
+                }
+                if (childStartMs != 0 && process.startUnixMs > childStartMs)
+                {
+                    break; // younger than its "child": the real parent exited and its id went to a stranger
+                }
+                childStartMs = process.startUnixMs;
+                chain.push_back(std::move(process));
+                pid = parentPid;
+            }
+            return JudgeHookSender(chain);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the sender stays unknown, and the hook is handled as it was before senders were read.
+            LogSwallowedException(L"ResolveHookSender");
+            return HookSender{};
+        }
+    }
+
     // ===== Orphaned console groups — the reaper's primitives (OBSERVER.md §13a) ==============
 
     uint32_t ReadConsoleHostPid(uint32_t pid)

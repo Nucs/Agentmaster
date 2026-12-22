@@ -187,6 +187,7 @@ void TestInstanceGuard(); // PROFILES.md §2e (one live instance per profile, ma
 void TestTranscriptLookupLongPath(); // PERSISTENCE.md §16 (the 2026-10-28 audit): ResolveClaudeTranscriptPathIn finds a transcript whose path passes MAX_PATH (a deep working folder's project name), returning the plain form; short paths, missing ids, empty inputs and a missing projects folder as before
 void TestWorkspaceTrust(); // workspace-trust seed: ClaudeWorkspaceTrustKey normalization + the SURGICAL SpliceWorkspaceTrust (already-trusted no-op, flip-in-place, insert-member, insert-projects, byte-preservation, no-clobber refusals)
 void TestBridgeRoundTrip();
+void TestNestedClaudes(); // HOOKS.md "Nested claudes": an agent's `claude -p` never takes the tab from the session that runs it (tests_nested_claude.cpp)
 void TestScheduler();
 void TestEnterRetry();
 void TestDeliveryGate(); // DELIVERY.md: the per-session delivery gate — open/decline/owner-close/reclaim, the close-notify wake-up, DecideAdvance's hold, DecideEnterRetry's gate+dormant refusals, SubmitPrompt's lifecycles, the RC6 newline-folded echo consume
