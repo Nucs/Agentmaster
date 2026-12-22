@@ -61,6 +61,7 @@
 #include "MessagingFileServer.h" // §21.32.4: the file links' server, secret and LAN addresses (no Windows header in it)
 #include "MessagingStartNote.h" // the start note's facts, kind, sound and text (§21.18)
 #include "MessagingModels.h"
+#include "MessagingCardEdits.h" // §21.67: which edits are worth a call (the card's facts, the steps, the verdicts, the last gate)
 #include "MessagingNewThread.h" // §21.17: the new-thread folder picker (lists, text, buttons, callback data)
 #include "MessagingNewThreadWizard.h" // §21.25: the new-thread wizard (create a folder, a model, a window; records + persistence)
 #include "MessagingTaps.h" // §21.28: a tapped button's answer, held while its work runs (TapAnswer, TapHold, TapScope)
@@ -352,6 +353,12 @@ namespace Agentmaster::Msg
     // (OnTapHoldsGone, private — only a TapHold calls it, through the interface).
     class MessagingService : public std::enable_shared_from_this<MessagingService>, public TapReleaseSink
     {
+        /// <summary>
+        /// §21.67: the m5 suite's way in (tests_messaging_cardedits.cpp defines it; no other program does): the card's path from a
+        /// change to the outbox and back from the answer runs there without threads, clocks or a network.
+        /// </summary>
+        friend struct MessagingServiceTestPeer;
+
     public:
         /// <summary>Creates the service stopped. Apply() starts it when the settings ask for it.</summary>
         /// <param name="registry">The fleet (the topics' input, the queue the prompts go into).</param>
@@ -761,7 +768,10 @@ namespace Agentmaster::Msg
         }
         /// <summary>
         /// Queues an item; an item with no seq yet (0) gets the next one, an item that carries one keeps it (a fallback, a chunk).
-        /// A queued item with the same non-empty key is replaced. §21.28: inside a TapScope (a tapped button's handler or a
+        /// A queued item with the same non-empty key is replaced. §21.67: an EDIT that replaces a queued edit takes its place in the
+        /// order and the better of their two priorities - it is the same call with a newer text. At the back of the queue instead,
+        /// a card that changed every few seconds never got its turn behind a long backlog, and a tapped button's edit fell from an
+        /// answer's priority to a card's when the next change replaced it. §21.28: inside a TapScope (a tapped button's handler or a
         /// continuation of its work) the item also gets one hold per tap in scope — the tap's answer then waits until Telegram has
         /// answered this call — and a replaced item hands its holds to its replacement; an answerCallbackQuery item never holds.
         /// </summary>
@@ -769,6 +779,43 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If the item, its holds or the outbox cannot grow (a hold made so far goes, which may
         /// answer a tap early, never late).</exception>
         void _enqueue(OutItem item);
+        /// <summary>
+        /// §21.67: runs an item's callback with Telegram's answer, or with the last gate's when the call was not worth making. What the
+        /// callback queues holds the item's tapped buttons (§21.28); the item's own holds go when it does. Send thread. Never
+        /// throws: a throwing callback is logged (Rule #18), and what it would have recorded is found again by its own state machine.
+        /// </summary>
+        /// <param name="item">The answered item.</param>
+        /// <param name="r">The answer.</param>
+        void _answerItem(OutItem& item, const TgResult& r) noexcept;
+        /// <summary>
+        /// §21.67, the LAST GATE's question: does this item only ask for what its message shows already (ShownEdits)? Asked right
+        /// before the call, after a late render (OutItem::beforeSend) had its say. Send thread; takes `_mtx`.
+        /// </summary>
+        /// <param name="item">The item about to go.</param>
+        /// <param name="print">Out: the edit's print, for _noteEditAnswered; nullopt for anything the gate does not watch - a post, a
+        /// delete, an edit that uploads a file (its bytes are no part of its parameters), a send of the secretary bot.</param>
+        /// <returns>True when the call would change nothing: the item is answered "message is not modified" instead.</returns>
+        /// <remarks>Never throws: a print that cannot be made is no print, and the edit simply goes.</remarks>
+        bool _editChangesNothing(const OutItem& item, std::optional<uint64_t>& print) noexcept;
+        /// <summary>
+        /// §21.67: what Telegram's answer to an edit says about its message: shown (taken, or "not modified"), or not certain any more
+        /// (every other answer but a 429, which leaves the message as it was). Send thread; takes `_mtx`. Never throws: a print that
+        /// cannot be kept is forgotten.
+        /// </summary>
+        /// <param name="item">The item that went.</param>
+        /// <param name="print">The print _editChangesNothing gave; nullopt forgets the message when the item was an edit.</param>
+        /// <param name="r">The answer.</param>
+        void _noteEditAnswered(const OutItem& item, const std::optional<uint64_t>& print, const TgResult& r) noexcept;
+        /// <summary>
+        /// §21.67: makes what is queued for a topic go FIRST, in its order: every post into the thread, and the delete of a card its
+        /// session replaced. A ring (a card re-posted with sound) and a turn's reply go at the head of the queue, so what the topic
+        /// was told before them must be lifted too, or it would land below them. A history replay is left alone: it is hundreds of
+        /// messages, and it waits for everyone by design.
+        /// </summary>
+        /// <param name="sessionId">The topic's session (its replaced card's delete).</param>
+        /// <param name="threadId">The topic's thread; 0 does nothing.</param>
+        /// <exception cref="std::bad_alloc">If a key cannot be built (nothing was lifted then).</exception>
+        void _liftThreadPosts(const std::wstring& sessionId, int64_t threadId);
         /// <summary>The next outbox sequence number (for a message whose parts and fallbacks must keep one place). Takes `_mtx`.</summary>
         uint64_t _takeOutSeq();
 
@@ -1138,9 +1185,10 @@ namespace Agentmaster::Msg
         /// a message id (the STICKY CARD, §21.5). Marks the record's card "in flight" (-1) until Telegram answers;
         /// a refused send leaves it 0 with `cardPostedMs` = now, and `_refreshCard` tries a new card a minute later.
         /// `ping` sends it WITH SOUND — the notification for a state the user must know about (claude exited, an
-        /// Error, a permission prompt; §21.6), which the card itself now says instead of a bot message. `textHash`
-        /// (CardTextHash) is recorded as the text the topic shows. The answer is matched to its topic by THREAD,
-        /// so a topic carried over to another session meanwhile (a Rekey) still learns its card's message id.
+        /// Error, a permission prompt; §21.6), which the card itself now says instead of a bot message. `face`
+        /// (§21.67: the card's text, facts and place line) is recorded as what the topic shows, once Telegram took the post. The
+        /// answer is matched to its topic by THREAD, so a topic carried over to another session meanwhile (a Rekey) still learns its
+        /// card's message id - and nothing else: the post showed the old conversation.
         /// `prio` is the outbox priority of the old card's delete and the new card's send: the cards' own (CardEdit) by default;
         /// SendPriority::Final when a tapped button waits for this post (§21.28: a directory dot's re-post, a tap's change that met
         /// a missing card), so the user's wait is not spent behind the fleet's work logs and card edits.
@@ -1151,7 +1199,39 @@ namespace Agentmaster::Msg
         /// settles a tap's or an edge's picture it carried (_settleTapPicture: delivered, or dropped with a toast or a log line
         /// that says why).
         /// </summary>
-        void _postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, uint32_t textHash, SendPriority prio = SendPriority::CardEdit, std::shared_ptr<const CardPicture> picture = nullptr);
+        void _postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, const CardFace& face, SendPriority prio = SendPriority::CardEdit, std::shared_ptr<const CardPicture> picture = nullptr);
+        /// <summary>
+        /// §21.67: records what a topic's card SHOWS, from the answer of the post or edit that put it there: the text's hash and the
+        /// place line on the topic's record (saved, so the next start compares against it), the facts and the draft on the card's
+        /// state. The one writer of TopicRecord::cardTextHash, cardModel, cardEffort and cardContextK besides the resets. Caller
+        /// holds `_mtx` and marks the state dirty.
+        /// </summary>
+        /// <param name="sessionId">The topic's session now (a Rekey may have moved it since the call was queued).</param>
+        /// <param name="t">Its record.</param>
+        /// <param name="face">What the card shows.</param>
+        /// <exception cref="std::bad_alloc">If the card's state cannot be made or a label copied.</exception>
+        void _noteCardShownLocked(const std::wstring& sessionId, TopicRecord& t, const CardFace& face);
+        /// <summary>
+        /// §21.67: takes a card's edit back out of the outbox, unsent - the card is back at what the topic shows, or a re-post is about
+        /// to replace the message. The tapped buttons the edit held are handed over, never dropped in silence: they go on waiting
+        /// with the caller's next send, or are answered when the caller lets the holds go. An edit already on the wire cannot be
+        /// taken back; its answer then finds that nobody waits for it. Caller holds `_mtx`.
+        /// </summary>
+        /// <param name="sessionId">The card's session.</param>
+        /// <param name="holds">Receives the edit's tap holds.</param>
+        /// <returns>True when an edit was still queued.</returns>
+        /// <exception cref="std::bad_alloc">If the key or the hold list cannot be allocated.</exception>
+        bool _dropCardEditLocked(const std::wstring& sessionId, std::vector<TapHoldRef>& holds);
+        /// <summary>
+        /// §21.67: a card edit Telegram did not take. The card waits for no answer any more; a REFUSED text (a 4xx) is not sent again
+        /// until it changes, since the same call would be refused every 20 s, and a failure that says nothing about the text (no
+        /// answer, a 5xx) leaves it due. Send thread; takes `_mtx`.
+        /// </summary>
+        /// <param name="sessionId">The card's session.</param>
+        /// <param name="serial">The edit's number (CardState::queuedSerial); a newer edit's wait is left alone.</param>
+        /// <param name="textHash">The text that was refused.</param>
+        /// <param name="r">The answer.</param>
+        void _noteCardEditFailed(const std::wstring& sessionId, uint64_t serial, uint32_t textHash, const TgResult& r);
         /// <summary>
         /// §21.42: whether card posts and edits carry a picture at all - the one the card has (§21.49: a 🖼️ tap's, or the held photo
         /// by its file_id) - and, since §21.55, whether a state edge takes one by itself: the cog's switch
@@ -1325,16 +1405,19 @@ namespace Agentmaster::Msg
         /// and whether its title links to its topic (§21.17, cardLinked), on the record matched by thread and card id; a rich edit
         /// that went as HTML (refused, or past the rich limit) marks this text refused (CardState::richRefusedHash), so the slow
         /// form upgrade does not retry it until the text changes. §21.42 named it (it was inline in _refreshCard), so an edit made
-        /// later - once its picture settled - could take it along.
+        /// later - once its picture settled - could take it along. §21.67: it runs only when Telegram took the edit (or answered that
+        /// the card shows it already), so it is also where the card's new face becomes what the topic SHOWS (_noteCardShownLocked).
         /// </summary>
+        /// <param name="sessionId">The session whose card was edited (the card's state waits for this answer under it).</param>
         /// <param name="threadId">The card's topic.</param>
         /// <param name="cardMessageId">The card message the edit targets.</param>
-        /// <param name="hash">The card's hash (CardTextHash of the classic text and the buttons).</param>
+        /// <param name="face">What the edit puts on the card.</param>
+        /// <param name="serial">The edit's number: only the newest edit's answer ends the card's wait (CardState::queuedSerial).</param>
         /// <param name="wantRich">The edit asked for the rich form.</param>
         /// <param name="wantLinked">The edit's title links to its topic (the bot's username was known).</param>
         /// <returns>The handler, given whether the card shows the rich form (callable from the send loop's thread; takes `_mtx`).</returns>
         /// <exception cref="std::bad_alloc">If the handler cannot be allocated.</exception>
-        std::function<void(bool)> _cardEditFormHandler(int64_t threadId, int64_t cardMessageId, uint32_t hash, bool wantRich, bool wantLinked);
+        std::function<void(bool)> _cardEditFormHandler(const std::wstring& sessionId, int64_t threadId, int64_t cardMessageId, const CardFace& face, uint64_t serial, bool wantRich, bool wantLinked);
         /// <summary>
         /// §21.42: hands one picture to the drawing worker - one thread, started when a job arrives and ending when the queue is
         /// empty, so taps on several cards draw one picture at a time (~90-185 ms each, never on a UI thread). Any thread; takes
@@ -1765,6 +1848,12 @@ namespace Agentmaster::Msg
         /// are what it shows: at an answer's priority, holding the tapped button, without moving the card's edit gap. And a card
         /// whose ONLY change is 🖼️ itself (the cog's switch flipped, or the first start of a build that has the button) is re-edited
         /// through the slow upgrade's slot like a form-only change, so adding the button never edits the whole chat in a burst.
+        /// §21.67: an edit must be worth its call. What the topic shows is what Telegram answered; while an edit is on its way, the
+        /// card is compared with what that edit will show. One still in the outbox is brought up to date in its place (the same
+        /// call says the newest), and taken back when the card is again what the topic shows. Any other difference goes by
+        /// DecideCardEdit: a changed fact now or after the gap, a ticking context size or a draft being typed only with the next
+        /// change, and a difference no fact explains (a restart, a new day, the global pause, a new build's layout) through the slow
+        /// lane. A ring goes at the head of the queue, with its topic's earlier posts before it (_liftThreadPosts).
         /// </remarks>
         /// <param name="sessionId">The topic's session.</param>
         /// <param name="force">Edit now, past the edit gap.</param>
@@ -1781,7 +1870,9 @@ namespace Agentmaster::Msg
         /// for a card whose rich form Telegram refused for this very text (CardState::richRefusedHash). Taking the slot stamps it
         /// and logs how many cards still wait. Takes `_mtx`. §21.49: a card whose only change is its 🖼️ button (`pictureButton`)
         /// takes the same slot - the same one edit per gap across all topics, shared with the form upgrade - and its log line says
-        /// so instead of counting the form's cards.
+        /// so instead of counting the form's cards. §21.67: so does a card whose session did not change, only how it is drawn
+        /// (SlowCardEdit::Drawing), and the lane opens kCardSlowEditsOpenMs after the bot's start: a card edited while the start is
+        /// still settling is edited twice.
         /// </summary>
         /// <param name="sessionId">The topic's session.</param>
         /// <param name="hash">The card's classic hash (what TopicRecord::cardTextHash holds).</param>
@@ -1789,9 +1880,9 @@ namespace Agentmaster::Msg
         /// <param name="wantLinked">§21.17: whether the card's title should link to its topic (the bot's username is known). A card
         /// that lacks its link is upgraded through this slot too, even when Telegram refused its rich form for this text (the
         /// edit then falls back to the classic form, which carries the link).</param>
-        /// <param name="pictureButton">§21.49: the edit only adds or removes the card's 🖼️ (the log line's words).</param>
+        /// <param name="why">What the edit is for (the refused-form rule and the log line's words).</param>
         /// <returns>True when the card is re-edited now.</returns>
-        bool _takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, bool pictureButton = false);
+        bool _takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, SlowCardEdit why = SlowCardEdit::Form);
         /// <summary>
         /// The bot's @username WITHOUT the '@' for the topic links of titles (§21.17), "" until this run's first getMe answered.
         /// A copy of `_botUsername` behind its own LEAF lock (`_linkBotMtx`), so every send path can read it whatever its caller
@@ -1953,6 +2044,34 @@ namespace Agentmaster::Msg
             // the edge at most; a read that brings no picture, a picture dropped unread or the session's next edge ends the wait at
             // once (CardRingWaitsForPicture), and a change into Running before the ring went drops the ring itself.
             int64_t ringWaitsUntilTickMs{ 0 };
+            // §21.67: the newest EDIT of this card that Telegram has not answered yet - what it puts on the card (textHash 0 = none
+            // waits), its number (an older edit's late answer must not end a newer one's wait), the form it asks for, and when it was
+            // queued (kCardEditAnswerStallMs: an answer that never comes is forgotten). While one waits, the card is compared with
+            // THIS face: it is what the topic will show.
+            CardFace queued;
+            uint64_t queuedSerial{ 0 };
+            bool queuedRich{ false };
+            bool queuedLinked{ false };
+            int64_t queuedAtTickMs{ 0 };
+            // §21.67: the facts and the draft the shown card stands for: recorded with every answered post and edit; before the
+            // first of a run, what the card's first look found - so what differs then came with the restart, not from the session
+            // (0 when the topic's record knows no text: the card is another conversation's, and any facts are a change).
+            uint32_t shownFacts{ 0 };
+            uint32_t shownDraft{ 0 };
+            // §21.67: the last look: the wanted text's hash and its facts (rendered again only when the text moved; 0 = no look yet),
+            // and the draft's words with the moment they last changed (0 = before the first look: they have stood still).
+            uint32_t seenHash{ 0 };
+            uint32_t seenFacts{ 0 };
+            uint32_t seenDraft{ 0 };
+            int64_t draftSinceTickMs{ 0 };
+            // §21.67: the same for the context size (thousands of tokens): how long it has stood still (kCardContextSettleMs).
+            int64_t seenContextK{ 0 };
+            int64_t contextSinceTickMs{ 0 };
+            // §21.67: the text Telegram refused for good (a 4xx): not sent again until the card says something else. 0 = none.
+            uint32_t refusedHash{ 0 };
+            // §21.67: since when newer messages sit below the card (GetTickCount64 ms; 0 = none do): how long its edits have been
+            // waiting for the re-post that replaces it (kCardEditRepostWaitMs).
+            int64_t behindSinceTickMs{ 0 };
         };
         void _followTranscript(const std::wstring& sessionId, TopicRecord& topic, Mirror& m, const SessionInfo& s);
         void _applyItems(const std::wstring& sessionId, TopicRecord& topic, Mirror& m, const std::vector<TopicItem>& items, const SessionInfo& s);
@@ -3614,6 +3733,19 @@ namespace Agentmaster::Msg
         /// from the log which kind had piled up; not counted in the line's call total (the census counts each call once).
         /// </summary>
         std::map<std::wstring, uint32_t> _editsByKind;
+        /// <summary>
+        /// §21.67: the edits that did NOT go since the last traffic line, by why, under `_mtx`; logged and cleared with the census as
+        /// `spared(…)`: "same" the last gate's (an edit that would have changed nothing), "withdrawn" a card's queued edit taken
+        /// back because the card was again what the topic shows, or because a re-post replaced it. A growing "same" says that some
+        /// caller asks for the same thing twice.
+        /// </summary>
+        std::map<std::wstring, uint32_t> _editsSpared;
+        /// <summary>§21.67: what every message this run edited shows (the last gate), under `_mtx`. Cleared at every start of the bot and
+        /// when the token names another bot (another chat, other message ids).</summary>
+        ShownEdits _shownEdits;
+        /// <summary>§21.67: numbers the card edits (CardState::queuedSerial), under `_mtx`. Never reset: an answer still on its way when
+        /// the bot restarts must not match an edit of the new run.</summary>
+        uint64_t _cardEditSerial{ 0 };
         int64_t _lastTrafficLogMs{ 0 };
         /// <summary>
         /// The topic list's ORDER keys (§21.8), refreshed by every sync from the live sessions: session id ->

@@ -1198,6 +1198,9 @@ namespace Agentmaster::Msg
                 std::lock_guard lk{ _mtx };
                 _mirrors.clear();
                 _cards.clear();
+                // §21.67: what the last run's edits showed is not carried over: a call of its end may have gone unanswered.
+                _shownEdits.Clear();
+                _editsSpared.clear();
                 _reacted.clear();
                 _steers.clear(); // §21.33: a watch of the last run names a send this run never made
                 _menuWatches.clear(); // §21.34: a menu watch of the last run names a card this run never posted
@@ -1771,6 +1774,11 @@ namespace Agentmaster::Msg
             L"topics[].changeLineFromSquare",
             L"topics[].historyPromptMessageId",
             L"topics[].stateIconId",
+            // §21.67: what the card's place line shows - an older build edits cards without updating these, so the shadow's would
+            // describe a card that is gone; without them the first look compares the way that build did.
+            L"topics[].cardModel",
+            L"topics[].cardEffort",
+            L"topics[].cardContextK",
             // §21.51 / §21.52: cleared by the bot once acted on (the pause once creates work again, the whole-list re-sort once
             // planned) — brought back after an older build ran, a stale pause would hold creates and a stale flag re-post the list.
             L"topicCreatePauseUntilMs",
@@ -2695,6 +2703,8 @@ namespace Agentmaster::Msg
                 _outboxCheckpointIfDue();
                 OutItem item;
                 int64_t waitMs = 0;
+                int64_t slotAtMs = 0; // §21.67: the call slot this item took, and the one before it - given back when the last gate
+                int64_t slotBeforeMs = 0; // finds that the call would change nothing
                 {
                     std::unique_lock lk{ _mtx };
                     // §21.28: a tap whose last hold went wakes the wait too (OnTapHoldsGone): with an empty outbox the pass ends at
@@ -2815,6 +2825,8 @@ namespace Agentmaster::Msg
                     {
                         item = std::move(*best);
                         _outbox.erase(best);
+                        slotBeforeMs = _lastSendMs;
+                        slotAtMs = now;
                         _lastSendMs = now;
                         _noteCallLocked(now);
                     }
@@ -2842,6 +2854,31 @@ namespace Agentmaster::Msg
                 // §21.48: AFTER beforeSend (which may just have set the quote): a reply inside a thread never quotes a message the
                 // service moved into that thread — the message sits in "All", not in the thread.
                 _dropQuoteOfMovedMessage(item.params);
+                // §21.67, the LAST GATE: an edit that would show exactly what its message shows already is answered here, the way
+                // Telegram would answer it, and costs no call. After the late render above, so what is compared is what would go.
+                std::optional<uint64_t> editPrint;
+                if (_editChangesNothing(item, editPrint))
+                {
+                    {
+                        // The slot goes back: no call was made, so the next item need not wait out a gap for it. The tick may have
+                        // taken a slot of its own meanwhile - then the clock is that call's, and only this one's count goes.
+                        std::lock_guard lk{ _mtx };
+                        if (_lastSendMs == slotAtMs)
+                        {
+                            _lastSendMs = slotBeforeMs;
+                        }
+                        if (!_recentCallsMs.empty() && _recentCallsMs.back() == slotAtMs)
+                        {
+                            _recentCallsMs.pop_back();
+                        }
+                        ++_editsSpared[L"same"];
+                    }
+                    TgResult same;
+                    same.httpStatus = 400;
+                    same.description = L"Bad Request: message is not modified (not sent: the message shows this already)";
+                    _answerItem(item, same);
+                    continue;
+                }
                 // §21.50: a journaled item's `try` line goes right before the call: if the process ends during the call, the next
                 // start finds a try with no outcome and sends the item again (D-O2, at-least-once). This thread is joined before
                 // Stop closes the journal, so the copy below cannot outlive it.
@@ -2885,6 +2922,7 @@ namespace Agentmaster::Msg
                     return _api->Call(item.method, item.params, 30000);
                 };
                 TgResult r = call();
+                _noteEditAnswered(item, editPrint, r); // §21.67: before any branch below puts the item back
                 const std::wstring method = _outItemMethod(item);
                 {
                     // The traffic census the tick loop logs every 10 minutes: one count per method, and the
@@ -3104,27 +3142,84 @@ namespace Agentmaster::Msg
                                                                                                     // sends a journaled item again
                     }
                 }
-                if (item.onDone)
-                {
-                    try
-                    {
-                        // §21.28: what the callback queues — a refused rich message sent again as HTML, a refused photo sent as
-                        // a document, the next step of a chain — holds the same tapped buttons as this item (a scope never
-                        // throws); the item's own holds go when it does, at the end of this pass.
-                        const TapScope tapScope{ item.tapHolds };
-                        item.onDone(r);
-                    }
-                    catch (...)
-                    {
-                        LogSwallowedException(L"MessagingService::_sendLoop (onDone)");
-                    }
-                }
+                _answerItem(item, r);
             }
             catch (...)
             {
                 LogSwallowedException(L"MessagingService::_sendLoop");
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
+        }
+    }
+
+    void MessagingService::_answerItem(OutItem& item, const TgResult& r) noexcept
+    {
+        if (!item.onDone)
+        {
+            return;
+        }
+        try
+        {
+            // §21.28: what the callback queues — a refused rich message sent again as HTML, a refused photo sent as
+            // a document, the next step of a chain — holds the same tapped buttons as this item (a scope never
+            // throws); the item's own holds go when it does, at the end of this pass.
+            const TapScope tapScope{ item.tapHolds };
+            item.onDone(r);
+        }
+        catch (...)
+        {
+            LogSwallowedException(L"MessagingService::_sendLoop (onDone)");
+        }
+    }
+
+    bool MessagingService::_editChangesNothing(const OutItem& item, std::optional<uint64_t>& print) noexcept
+    {
+        print.reset();
+        // A file's bytes are no part of the parameters ("attach://screen"), so two uploads would look alike; the secretary bot sees
+        // the chat under other message ids.
+        if (!IsMessageEdit(item.method) || !item.uploadField.empty() || item.asSecretary)
+        {
+            return false;
+        }
+        try
+        {
+            print = EditPrint(item.method, item.params);
+            std::lock_guard lk{ _mtx };
+            return _shownEdits.ShowsAlready(item.params.I64At(L"message_id", 0), *print);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no print, so the edit goes (and Telegram says when it changes nothing).
+            LogSwallowedException(L"MessagingService::_editChangesNothing");
+            print.reset();
+            return false;
+        }
+    }
+
+    void MessagingService::_noteEditAnswered(const OutItem& item, const std::optional<uint64_t>& print, const TgResult& r) noexcept
+    {
+        if (!IsMessageEdit(item.method) || item.asSecretary || r.httpStatus == 429)
+        {
+            return; // no edit of ours, or one Telegram did not look at: the message is as it was
+        }
+        const int64_t messageId = item.params.I64At(L"message_id", 0);
+        std::lock_guard lk{ _mtx };
+        if (!print || !(r.ok || r.NotModified()))
+        {
+            // Refused, lost, or a new picture: what the message shows now is not certain, and a print kept here could swallow the
+            // very edit that puts it right.
+            _shownEdits.Forget(messageId);
+            return;
+        }
+        try
+        {
+            _shownEdits.NoteShown(messageId, *print);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the message is unknown, so its next edit goes whatever it says.
+            LogSwallowedException(L"MessagingService::_noteEditAnswered");
+            _shownEdits.Forget(messageId);
         }
     }
 
@@ -3188,12 +3283,14 @@ namespace Agentmaster::Msg
                     _lastTrafficLogMs = now;
                     std::map<std::wstring, uint32_t> census;
                     std::map<std::wstring, uint32_t> edits;
+                    std::map<std::wstring, uint32_t> spared; // §21.67: the edits that did not go
                     std::map<std::wstring, uint32_t> pictures; // §21.42: the card picture decisions of the window
                     uint64_t pictureBytes = 0;
                     {
                         std::lock_guard lk{ _mtx };
                         census.swap(_trafficByMethod);
                         edits.swap(_editsByKind);
+                        spared.swap(_editsSpared);
                         pictures.swap(_cardPicturesByKind);
                         pictureBytes = _cardPictureBytes;
                         _cardPictureBytes = 0;
@@ -3215,6 +3312,18 @@ namespace Agentmaster::Msg
                             parts += (parts.empty() ? L"" : L" ") + kind + L"=" + std::to_wstring(count);
                         }
                         line += L" edits(" + parts + L")";
+                    }
+                    if (!spared.empty())
+                    {
+                        // §21.67: "same" = answered by the last gate (the message showed it already), "withdrawn" = a card's queued
+                        // edit taken back (the card was again what the topic shows, or a re-post replaced it). Not in the total: no
+                        // call was made.
+                        std::wstring parts;
+                        for (const auto& [why, count] : spared)
+                        {
+                            parts += (parts.empty() ? L"" : L" ") + why + L"=" + std::to_wstring(count);
+                        }
+                        line += L" spared(" + parts + L")";
                     }
                     if (!pictures.empty())
                     {
@@ -3299,6 +3408,7 @@ namespace Agentmaster::Msg
                                     _probeWanted.store(false);
                                     _mirrors.clear();
                                     _cards.clear();
+                                    _shownEdits.Clear(); // §21.67: another chat, other message ids
                                     _reacted.clear();
                                     _steers.clear(); // §21.33: its watches name messages of the OLD bot's chat
                                     _menuWatches.clear(); // §21.34: and so do the menu watches and their cards
@@ -3809,6 +3919,17 @@ namespace Agentmaster::Msg
                     if (it->key == item.key)
                     {
                         MoveTapHolds(it->tapHolds, item.tapHolds);
+                        if (IsMessageEdit(item.method) && IsMessageEdit(it->method))
+                        {
+                            // §21.67: the same call with a newer text, so it keeps the place it has waited for and the better
+                            // priority: a tapped button's edit replaced by the card's next change must not fall behind the others.
+                            item.seq = it->seq;
+                            item.subSeq = it->subSeq;
+                            if (static_cast<int>(it->prio) < static_cast<int>(item.prio))
+                            {
+                                item.prio = it->prio;
+                            }
+                        }
                         _outboxDropLocked(*it, L"superseded"); // §21.50: nothing for an item that is not journaled
                         it = _outbox.erase(it);
                     }
@@ -3864,6 +3985,85 @@ namespace Agentmaster::Msg
     {
         std::lock_guard lk{ _mtx };
         return ++_outSeq;
+    }
+
+    void MessagingService::_liftThreadPosts(const std::wstring& sessionId, int64_t threadId)
+    {
+        if (threadId <= 0)
+        {
+            return;
+        }
+        const std::wstring replacedCard = L"card-del:" + sessionId + L":";
+        std::lock_guard lk{ _mtx };
+        for (auto& o : _outbox)
+        {
+            if (o.prio == SendPriority::Final || o.prio == SendPriority::History)
+            {
+                continue;
+            }
+            if (o.key.starts_with(replacedCard) || (OutboxMethodPostsIntoThread(_outItemMethod(o)) && ThreadIdOf(o.params) == threadId))
+            {
+                o.prio = SendPriority::Final; // its number is older than what is queued next, so the topic keeps its order
+            }
+        }
+    }
+
+    bool MessagingService::_dropCardEditLocked(const std::wstring& sessionId, std::vector<TapHoldRef>& holds)
+    {
+        const std::wstring key = L"card:" + sessionId;
+        bool dropped = false;
+        for (auto it = _outbox.begin(); it != _outbox.end();)
+        {
+            if (it->key != key)
+            {
+                ++it;
+                continue;
+            }
+            MoveTapHolds(it->tapHolds, holds);
+            _outboxDropLocked(*it, L"the card needs no edit"); // §21.50: nothing for an edit (not journaled)
+            it = _outbox.erase(it);
+            dropped = true;
+        }
+        if (const auto card = _cards.find(sessionId); card != _cards.end())
+        {
+            // Nothing is awaited any more, an edit already on the wire included: its answer finds no matching number. A picture the
+            // dropped edit carried is owed again (§21.49), and the next post or edit takes it.
+            card->second.queued = CardFace{};
+            card->second.queuedSerial = 0;
+            card->second.tapPictureQueued = card->second.tapPictureQueued && !dropped;
+        }
+        return dropped;
+    }
+
+    void MessagingService::_noteCardShownLocked(const std::wstring& sessionId, TopicRecord& t, const CardFace& face)
+    {
+        t.cardTextHash = face.textHash;
+        t.cardModel = face.place.model;
+        t.cardEffort = face.place.effort;
+        t.cardContextK = face.place.contextK;
+        auto& card = _cards[sessionId];
+        card.shownFacts = face.factsHash;
+        card.shownDraft = face.draftHash;
+        card.refusedHash = 0; // Telegram takes this card's texts again
+    }
+
+    void MessagingService::_noteCardEditFailed(const std::wstring& sessionId, uint64_t serial, uint32_t textHash, const TgResult& r)
+    {
+        std::lock_guard lk{ _mtx };
+        const auto it = _cards.find(sessionId);
+        if (it == _cards.end())
+        {
+            return; // the topic went, or another session has it now: its card starts anew
+        }
+        if (it->second.queuedSerial == serial)
+        {
+            it->second.queued = CardFace{};
+            it->second.queuedSerial = 0;
+        }
+        if (!r.transportFailed && r.httpStatus >= 400 && r.httpStatus < 500)
+        {
+            it->second.refusedHash = textHash;
+        }
     }
 
     // ===== §21.50: the DURABLE OUTBOX (MessagingOutbox.h, MessagingOutboxJournal.h, doc/agentmaster/MESSAGING_OUTBOX.md) =====
@@ -6957,7 +7157,7 @@ namespace Agentmaster::Msg
         if (!s)
         {
             // The session left the registry between the plan and now: a bare card, the next sync deletes the topic.
-            _postCard(sessionId, thread, L"\U0001F4CC " + TgEscapeHtml(name), json::Value{}, 0, false, 0);
+            _postCard(sessionId, thread, L"\U0001F4CC " + TgEscapeHtml(name), json::Value{}, 0, false, CardFace{});
             return;
         }
         // The card is the STICKY bottom message of the topic (§21.5): _refreshCard posts the first one (cardMessageId
@@ -7488,14 +7688,13 @@ namespace Agentmaster::Msg
         }
     }
 
-    void MessagingService::_postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, uint32_t textHash, SendPriority prio, std::shared_ptr<const CardPicture> picture)
+    void MessagingService::_postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, const CardFace& face, SendPriority prio, std::shared_ptr<const CardPicture> picture)
     {
         {
             std::lock_guard lk{ _mtx };
             if (const auto it = _state.topics.find(sessionId); it != _state.topics.end())
             {
-                it->second.cardMessageId = -1; // in flight: _refreshCard waits for the answer below
-                it->second.cardTextHash = textHash; // what the topic will show (a refusal re-posts it anyway)
+                it->second.cardMessageId = -1; // in flight: _refreshCard waits for the answer below, which records what the card shows
                 _stateDirty = true;
             }
         }
@@ -7522,7 +7721,7 @@ namespace Agentmaster::Msg
         // §21.17: the post's title links to its topic when the username is known now (_sendText reads the same value).
         const bool linked = !_linkBot().empty() && TgHasTitleTokens(text);
         // `!ping` = silent: a card is a status message, and only a state the user must know about rings (§21.6).
-        _sendText(threadId, text, !ping, prio, L"card-post:" + sessionId, std::move(markup), [self, sessionId, threadId, textHash, wantRich, linked, picture](const TgResult& r) {
+        _sendText(threadId, text, !ping, prio, L"card-post:" + sessionId, std::move(markup), [self, sessionId, threadId, face, wantRich, linked, picture](const TgResult& r) {
             auto me = self.lock();
             if (!me)
             {
@@ -7545,9 +7744,15 @@ namespace Agentmaster::Msg
                             // by the slow form upgrade (a changed text tries the rich form again).
                             t.cardRich = ResultIsRichMessage(r);
                             t.cardLinked = linked; // §21.17
+                            if (sid == sessionId)
+                            {
+                                // §21.67: Telegram took it, so the topic shows it. After a Rekey the card is another conversation's
+                                // (its hash is 0 since then): its own next refresh edits it, and must not inherit this one's facts.
+                                me->_noteCardShownLocked(sid, t, face);
+                            }
                             if (wantRich && !t.cardRich)
                             {
-                                me->_cards[sid].richRefusedHash = textHash;
+                                me->_cards[sid].richRefusedHash = face.textHash;
                             }
                         }
                         me->_stateDirty = true;
@@ -8401,6 +8606,9 @@ namespace Agentmaster::Msg
         t.idleSinceMs = 0;
         t.errorAnnounced = false;
         t.cardTextHash = 0; // the card describes another session now: edited at once
+        t.cardModel.clear(); // §21.67: ... and its model, effort and context size are the old conversation's
+        t.cardEffort.clear();
+        t.cardContextK = 0;
         _seedFromTranscript(t, *s);
         const std::wstring oldTitle = t.title;
         {
@@ -9523,6 +9731,11 @@ namespace Agentmaster::Msg
         {
             // §21.28: a tap that wants a change of this card now (a page flip) waits for the change that follows the answer.
             _awaitCardChange(sessionId);
+            if (pingWanted)
+            {
+                // §21.67: the ring waits for that post's answer, so the post must not wait behind the chat's other cards.
+                _liftThreadPosts(sessionId, topic.threadId);
+            }
             return; // a post is in flight; its answer sets the id (a wanted ping goes with the next post)
         }
         const int64_t now = WallMs();
@@ -9547,7 +9760,11 @@ namespace Agentmaster::Msg
         // §21.59: the session's note under the card's title - the note the service SHOWS (its cache: one record read at a session's
         // first card, then kept true by _noteTick's epoch pass), so a render reads no file.
         extras.noteText = _noteShownFor(sessionId);
-        const std::wstring text = BuildCardText(*s, now, idleLeaves, _scheduler ? _scheduler->GlobalPaused() : false, &extras);
+        // §21.67: the model, the effort and the context size - what this run has not read yet is what the card showed last, so the
+        // first render after a start says what the card in the topic says.
+        extras.place = CardPlaceFactsFor(*s, topic);
+        const bool paused = _scheduler ? _scheduler->GlobalPaused() : false;
+        const std::wstring text = BuildCardText(*s, now, idleLeaves, paused, &extras);
         const CardButtonFacts facts = CardButtonFactsFor(*s);
         // §21.49: whether Main shows 🖼️, read ONCE for this refresh: the slow upgrade below compares this card with its twin that
         // has the other value, and a cog Save between two reads must not make the twin equal the card itself.
@@ -9559,6 +9776,28 @@ namespace Agentmaster::Msg
         // card is shown in — an unchanged card keeps the hash its record holds, and the upgrade to chips edits no card at once.
         const std::wstring classicText = TgRenderTitleTokensClassic(text);
         const uint32_t hash = CardTextHash(classicText + L"\x1F" + json::Dump(markup));
+        // §21.67: what this refresh would put on the card - its text, the facts behind it, the draft it quotes, its place line.
+        const int64_t tick = static_cast<int64_t>(::GetTickCount64());
+        CardFace face;
+        face.textHash = hash;
+        face.draftHash = CardDraftHash(*s);
+        face.place = *extras.place;
+        {
+            std::lock_guard lk{ _mtx };
+            const auto& card = _cards[sessionId];
+            face.factsHash = card.seenHash == hash ? card.seenFacts : 0;
+        }
+        if (face.factsHash == 0)
+        {
+            // The facts are a second render of the card, made only when its text moved since the last look (nearly every look of
+            // the fleet's cards finds the same text). The 🖼️ button is written as always there: whether it shows is the cog's
+            // setting, not a fact of the session, and its flip has the slow lane below.
+            CardExtras factsOnly = extras;
+            factsOnly.factsOnly = true;
+            json::Value factsMarkup;
+            _cardMarkupFor(sessionId, facts, page, factsMarkup, true);
+            face.factsHash = CardTextHash(BuildCardText(*s, now, idleLeaves, paused, &factsOnly) + L"\x1F" + json::Dump(factsMarkup));
+        }
         // §21.42 + §21.49: whether this post or edit carries a picture - the one the card has (a 🖼️ tap's new one on its way, else
         // the held photo by its file_id); no post or edit reads the screen any more. The switch, rich cards, a window that can
         // read screens.
@@ -9583,7 +9822,6 @@ namespace Agentmaster::Msg
             {
                 std::lock_guard lk{ _mtx };
                 auto& card = _cards[sessionId];
-                const int64_t tick = static_cast<int64_t>(::GetTickCount64());
                 ringHeld = pictured && CardRingWaitsForPicture(card.ringWaitsUntilTickMs, tick, card.tapPicture != nullptr);
                 if (!ringHeld && card.ringWaitsUntilTickMs != 0)
                 {
@@ -9608,6 +9846,38 @@ namespace Agentmaster::Msg
                 }
             }
         }
+        {
+            // §21.67: the look's bookkeeping, before anything is decided.
+            std::lock_guard lk{ _mtx };
+            auto& card = _cards[sessionId];
+            const bool firstLook = card.seenHash == 0;
+            if (firstLook)
+            {
+                // Whatever the card in the topic says, it stands for this session as this run found it: a difference now came with
+                // the restart (a parked tab, a new build's layout), not from anything the session did. But a card whose text nobody
+                // knows (0: the topic just moved to the tab's next conversation) stands for nothing, and is due for an edit.
+                card.shownFacts = topic.cardTextHash != 0 ? face.factsHash : 0;
+                card.shownDraft = face.draftHash;
+                card.lastState = s->state;
+                card.draftSinceTickMs = 0; // before the first look: both have stood still
+                card.contextSinceTickMs = 0;
+            }
+            else
+            {
+                if (card.seenDraft != face.draftHash)
+                {
+                    card.draftSinceTickMs = tick;
+                }
+                if (card.seenContextK != face.place.contextK)
+                {
+                    card.contextSinceTickMs = tick;
+                }
+            }
+            card.seenHash = hash;
+            card.seenFacts = face.factsHash;
+            card.seenDraft = face.draftHash;
+            card.seenContextK = face.place.contextK;
+        }
         if (topic.cardMessageId == 0 || behind || pingWanted || resort)
         {
             std::vector<TapHoldRef> waiting; // §21.28: the taps that wait for this card's change, taken by the post (below)
@@ -9622,7 +9892,14 @@ namespace Agentmaster::Msg
                 card.repostWanted = false;
                 card.lastEditMs = now;
                 card.lastState = s->state;
+                card.behindSinceTickMs = 0;
                 waiting.swap(card.tapHolds);
+                // §21.67: an edit of the old card still in the outbox is not worth its call any more - this post says the same or
+                // newer, and the message it would edit goes. Its taps wait for this post, and a picture it carried is taken below.
+                if (_dropCardEditLocked(sessionId, waiting))
+                {
+                    ++_editsSpared[L"withdrawn"];
+                }
                 if (pictured)
                 {
                     // Under `_mtx`: a tap's continuation sets the card's tapPicture under the same lock, so the post either carries
@@ -9646,7 +9923,13 @@ namespace Agentmaster::Msg
             // §21.28: the old card's delete and the new card's send hold the waiting taps (a directory dot's re-post, a tap's change
             // that met a missing card) and, with a tap waiting or in scope, go at an answer's priority.
             const TapScope tapScope{ waiting };
-            const SendPriority prio = (tapped || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
+            // §21.67: a RING goes at the head of the queue. At the cards' own priority it waited behind every card edit of the chat -
+            // 6.5 minutes for an approval request, two minutes after a start - and what its topic was told before it goes first.
+            const SendPriority prio = (tapped || pingWanted || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
+            if (pingWanted)
+            {
+                _liftThreadPosts(sessionId, topic.threadId);
+            }
             int64_t deleteFirst = topic.cardMessageId > 0 ? topic.cardMessageId : 0;
             if (deleteFirst > 0 && CardTooOldToDelete(topic.cardPostedMs, now))
             {
@@ -9673,7 +9956,7 @@ namespace Agentmaster::Msg
             }
             // _postCard marks the card in flight (-1) at once - every refresh meanwhile waits for its answer, so no second post
             // starts - and its answer records the picture the new card shows and settles a tap's picture it carried.
-            _postCard(sessionId, topic.threadId, text, std::move(markup), deleteFirst, pingWanted, hash, prio, std::move(carried));
+            _postCard(sessionId, topic.threadId, text, std::move(markup), deleteFirst, pingWanted, face, prio, std::move(carried));
             return;
         }
         const bool wantRich = _titleChipsWanted();
@@ -9705,15 +9988,104 @@ namespace Agentmaster::Msg
                 }
             }
         }
+        // §21.67: what the topic will show once everything on its way to this card has landed - the newest unanswered edit's face,
+        // else what Telegram confirmed - and what is left to change after that.
+        uint32_t shownHash = topic.cardTextHash;
+        bool shownRich = topic.cardRich;
+        bool shownLinked = topic.cardLinked;
+        bool update = false; // an edit of this card still waits in the outbox with an older text: the same call then says this one
+        bool withdrawn = false;
+        std::vector<TapHoldRef> released; // the taps of an edit taken back: answered when they go, after the lock
+        CardEditInput change;
+        change.tapWaits = awaited || tapped;
+        change.contextK = face.place.contextK;
+        const bool working = s->state == SessionState::Running || s->state == SessionState::NeedsApproval;
+        change.repostComing = !historyPending && topic.lastPostedMs > topic.cardPostedMs;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& card = _cards[sessionId];
+            change.shownContextK = topic.cardContextK;
+            if (const auto it = _state.topics.find(sessionId); it != _state.topics.end() && it->second.cardMessageId == topic.cardMessageId)
+            {
+                // An answer may have landed while the card was rendered: the record, not the copy taken at the top.
+                shownHash = it->second.cardTextHash;
+                shownRich = it->second.cardRich;
+                shownLinked = it->second.cardLinked;
+                change.shownContextK = it->second.cardContextK;
+            }
+            if (card.queued.textHash == 0 && hash == shownHash)
+            {
+                // The card is what the topic shows, so these are the facts it stands for (a session that changed and changed back).
+                card.shownFacts = face.factsHash;
+                card.shownDraft = face.draftHash;
+            }
+            uint32_t shownFacts = card.shownFacts;
+            uint32_t shownDraft = card.shownDraft;
+            if (card.queued.textHash != 0)
+            {
+                const std::wstring key = L"card:" + sessionId;
+                const bool waits = std::any_of(_outbox.begin(), _outbox.end(), [&key](const OutItem& o) { return o.key == key; });
+                if (waits && hash == shownHash && shownRich == wantRich && shownLinked == wantLinked && !card.tapPictureQueued)
+                {
+                    // The card changed and changed back before its edit went: the topic shows this very card, so there is nothing
+                    // left to ask for. (A picture on its way is a reason of its own to go on.)
+                    withdrawn = _dropCardEditLocked(sessionId, released);
+                    ++_editsSpared[L"withdrawn"];
+                    card.shownFacts = face.factsHash;
+                    card.shownDraft = face.draftHash;
+                }
+                else if (!waits && tick - card.queuedAtTickMs >= kCardEditAnswerStallMs)
+                {
+                    // Neither in the outbox nor answered: it was lost on the way. What Telegram last confirmed counts again.
+                    card.queued = CardFace{};
+                    card.queuedSerial = 0;
+                }
+                else
+                {
+                    shownHash = card.queued.textHash;
+                    shownRich = card.queuedRich;
+                    shownLinked = card.queuedLinked;
+                    shownFacts = card.queued.factsHash;
+                    shownDraft = card.queued.draftHash;
+                    change.shownContextK = card.queued.place.contextK;
+                    update = waits && hash != shownHash;
+                }
+            }
+            if (!change.repostComing)
+            {
+                card.behindSinceTickMs = 0;
+            }
+            else if (card.behindSinceTickMs == 0)
+            {
+                card.behindSinceTickMs = tick;
+            }
+            change.behindForMs = change.repostComing ? tick - card.behindSinceTickMs : 0;
+            change.factsChanged = shownFacts != face.factsHash;
+            change.draftChanged = shownDraft != face.draftHash;
+            change.draftHeldMs = tick - card.draftSinceTickMs;
+            change.contextSettled = !working && tick - card.contextSinceTickMs >= kCardContextSettleMs;
+            change.urgent = force || card.lastState != s->state;
+            change.gapPassed = now - card.lastEditMs >= kCardEditGapMs;
+            if (!withdrawn && !update && !change.tapWaits && card.refusedHash == hash)
+            {
+                return; // Telegram refused this very text: not again until the card says something else
+            }
+        }
+        if (withdrawn)
+        {
+            _log(L"[msg] " + ShortId(sessionId) + L" card edit taken back before it went: the card is what its topic shows");
+            return;
+        }
         bool formOnly = false;
         bool pictureOnly = false; // §21.49: the edit brings a tap's picture to a card whose text and buttons did not change
-        if (hash == topic.cardTextHash)
+        if (hash == shownHash)
         {
-            if (topic.cardRich == wantRich && topic.cardLinked == wantLinked)
+            if (shownRich == wantRich && shownLinked == wantLinked)
             {
                 if (!tapPictureOwed)
                 {
-                    return; // the topic shows this very card already, in the wanted form (also after a restart: both are persisted)
+                    return; // the topic shows this very card already (or an edit on its way will), in the wanted form (also after a
+                            // restart: both are persisted)
                 }
                 // §21.49: the card's same text and buttons go again, with the tap's picture (below).
                 pictureOnly = true;
@@ -9736,7 +10108,7 @@ namespace Agentmaster::Msg
                 formOnly = true;
             }
         }
-        else if (!force && !awaited && !tapPictureOwed && page == CardPage::Main && topic.cardTextHash != 0)
+        else if (!update && !force && !awaited && !tapPictureOwed && page == CardPage::Main && shownHash != 0)
         {
             // §21.49: the card's ONLY change may be 🖼️ itself - every card's Main gains it at the first start of a build that has it,
             // and every card gains or drops it when the cog's switch (or the rich switch) flips. Edited at the 20 s gap, a chat of a
@@ -9746,106 +10118,133 @@ namespace Agentmaster::Msg
             // page, a state, a tap waiting) is edited as before and brings the button along.
             json::Value otherMarkup;
             _cardMarkupFor(sessionId, facts, page, otherMarkup, !pictureButton);
-            if (CardTextHash(classicText + L"\x1F" + json::Dump(otherMarkup)) == topic.cardTextHash)
+            if (CardTextHash(classicText + L"\x1F" + json::Dump(otherMarkup)) == shownHash)
             {
-                if (!_takeCardFormatSlot(sessionId, hash, wantRich, wantLinked, /*pictureButton*/ true))
+                if (!_takeCardFormatSlot(sessionId, hash, wantRich, wantLinked, SlowCardEdit::PictureButton))
                 {
                     return;
                 }
                 formOnly = true; // a change no tap waits for, like the form upgrade's: the taps stay
             }
         }
-        bool send = false;
+        if (!update && !formOnly && !pictureOnly)
+        {
+            // §21.67: the text differs from what the topic shows: is that worth a call, and now? An owed picture (§21.49, §21.55) is
+            // a reason of its own, inside the edit gap as before.
+            CardEditVerdict verdict = DecideCardEdit(change);
+            if (tapPictureOwed && (verdict == CardEditVerdict::Slow || verdict == CardEditVerdict::Ride))
+            {
+                verdict = change.gapPassed ? CardEditVerdict::Now : CardEditVerdict::Later;
+            }
+            if (verdict == CardEditVerdict::Later || verdict == CardEditVerdict::Ride)
+            {
+                return; // the next refresh decides again (Later), or the card's next change brings it along (Ride)
+            }
+            if (verdict == CardEditVerdict::Slow)
+            {
+                if (!_takeCardFormatSlot(sessionId, hash, wantRich, wantLinked, SlowCardEdit::Drawing))
+                {
+                    return;
+                }
+                formOnly = true; // a change no tap waits for, like the form upgrade's: the taps stay
+            }
+        }
         std::vector<TapHoldRef> waiting; // §21.28: the taps that wait for this card's change, taken by the edit (below)
         // §21.42 + §21.49: the picture this edit carries - the card's own, never a new read (CardPictureToCarry) - and whether it is
         // a 🖼️ tap's picture still on its way (this edit then delivers it: CardState::tapPictureQueued).
         std::shared_ptr<const CardPicture> carried;
         bool carriesTap = false;
+        uint64_t serial = 0; // §21.67: this edit's number, for its answer
         {
             std::lock_guard lk{ _mtx };
             auto& card = _cards[sessionId];
-            const bool stateChanged = card.lastState != s->state;
-            if (pictureOnly || formOnly || force || awaited || stateChanged || now - card.lastEditMs >= kCardEditGapMs)
+            if (!pictureOnly)
             {
-                if (!pictureOnly)
-                {
-                    // §21.49: a picture-only edit leaves the gap alone - the card's text keeps its own cadence.
-                    card.lastEditMs = now;
-                }
-                card.lastState = s->state;
-                if (pictured)
-                {
-                    // Every edit of a card that has a picture carries it: a rich edit without the picture drops the photo (§21.42's
-                    // probe). Under `_mtx`, like the post's: the tap's continuation sets tapPicture under the same lock.
-                    carried = CardPictureToCarry(card.tapPicture, topic.cardPictureFileId, topic.cardPictureAtMs, topic.cardPictureShotHash);
-                    carriesTap = carried && carried == card.tapPicture;
-                    if (carriesTap)
-                    {
-                        card.tapPictureQueued = true;
-                    }
-                }
-                if (const auto it = _state.topics.find(sessionId); it != _state.topics.end())
-                {
-                    it->second.cardTextHash = hash;
-                    // PROGRESS (§21.35): the stored hash only spares the next start a re-edit of an unchanged card; lost after an
-                    // unexpected end, that card is edited once more. A structural mark saved the file within kStateSaveGapMs of
-                    // every card edit.
-                    _stateProgressDirty = true;
-                }
-                send = true;
-                if (!formOnly)
-                {
-                    // §21.28: a form-only edit (the slow upgrade to chips or links, or to 🖼️) is not the change a tap waits for: the
-                    // taps stay. A picture-only edit is exactly what the 🖼️ tap waits for (its continuation stashed its hold here).
-                    waiting.swap(card.tapHolds);
-                }
+                // §21.49: a picture-only edit leaves the gap alone - the card's text keeps its own cadence.
+                card.lastEditMs = now;
             }
-        }
-        if (send)
-        {
+            card.lastState = s->state;
             if (pictured)
             {
-                _countCardPicture(carriesTap ? L"carried" : (carried ? L"kept" : L"none"), 0);
+                // Every edit of a card that has a picture carries it: a rich edit without the picture drops the photo (§21.42's
+                // probe). Under `_mtx`, like the post's: the tap's continuation sets tapPicture under the same lock.
+                carried = CardPictureToCarry(card.tapPicture, topic.cardPictureFileId, topic.cardPictureAtMs, topic.cardPictureShotHash);
+                carriesTap = carried && carried == card.tapPicture;
+                if (carriesTap)
+                {
+                    card.tapPictureQueued = true;
+                }
             }
-            // A card the user deleted on the phone cannot be edited: the answer clears the record's card, and the next
-            // refresh posts a new one at the bottom (cardPostedMs 0 = no failure wait).
-            auto self = weak_from_this();
-            const int64_t thread = topic.threadId;
-            const int64_t cardId = topic.cardMessageId;
-            // §21.28: the edit holds the taps that waited for this change (the tap in scope, if any, holds it anyway).
-            const TapScope tapScope{ waiting };
-            // §21.24: a tap on the card's own buttons (⚙ Session, ◀ Back) is answered at once: the edit takes an answer's priority.
-            // §21.28: so does a change a tapped button waits for (a restart that shows on the card, a page flip that met a post).
-            // §21.49: and so does the edit that brings a 🖼️ tap's picture, even once the tap was answered (past its hold's limit):
-            // the user asked for it. §21.55: a state edge's picture-only edit does not - nobody waits on a button for it, and it
-            // must not overtake the fleet's replies and card updates.
-            const SendPriority prio = (tapped || (pictureOnly && !edgePictureOwed) || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
-            // §21.42 named the two answer handlers (they were inline in this function), so the edit's answer can take them along.
-            std::function<void(const TgResult&)> onDeleted = _cardEditDeletedHandler(thread, cardId);
-            std::function<void(bool)> onForm = _cardEditFormHandler(thread, cardId, hash, wantRich, wantLinked);
-            std::function<void(const TgResult&)> done = onDeleted;
-            if (carried)
+            // §21.67: on its way, not shown: the record learns the text when Telegram answered (_cardEditFormHandler). Until then the
+            // card is compared with this face.
+            serial = ++_cardEditSerial;
+            card.queued = face;
+            card.queuedSerial = serial;
+            card.queuedRich = wantRich;
+            card.queuedLinked = wantLinked;
+            card.queuedAtTickMs = tick;
+            if (!formOnly)
             {
-                // Its answer also records the photo the card shows now (a tap's upload's file_id, for every later post and edit to
-                // reuse) and, when the picture is the card's waiting one (a tap's, or §21.55 an edge's), ends that wait (delivered,
-                // or dropped with a toast or a log line that says why).
-                done = [self, onDeleted, carried, thread, cardId, sessionId, carriesTap](const TgResult& r) {
-                    if (onDeleted)
-                    {
-                        onDeleted(r);
-                    }
-                    if (const auto m = self.lock())
-                    {
-                        m->_noteCardPictureShown(thread, cardId, *carried, r);
-                        if (carriesTap)
-                        {
-                            m->_settleTapPicture(sessionId, carried, r);
-                        }
-                    }
-                };
+                // §21.28: a form-only edit (the slow upgrade to chips or links, or to 🖼️) is not the change a tap waits for: the
+                // taps stay. A picture-only edit is exactly what the 🖼️ tap waits for (its continuation stashed its hold here).
+                waiting.swap(card.tapHolds);
             }
-            _editText(cardId, text, prio, L"card:" + sessionId, std::move(markup), std::move(done), std::move(onForm), std::move(carried));
         }
+        if (pictured)
+        {
+            _countCardPicture(carriesTap ? L"carried" : (carried ? L"kept" : L"none"), 0);
+        }
+        // A card the user deleted on the phone cannot be edited: the answer clears the record's card, and the next
+        // refresh posts a new one at the bottom (cardPostedMs 0 = no failure wait).
+        auto self = weak_from_this();
+        const int64_t thread = topic.threadId;
+        const int64_t cardId = topic.cardMessageId;
+        // §21.28: the edit holds the taps that waited for this change (the tap in scope, if any, holds it anyway).
+        const TapScope tapScope{ waiting };
+        // §21.24: a tap on the card's own buttons (⚙ Session, ◀ Back) is answered at once: the edit takes an answer's priority.
+        // §21.28: so does a change a tapped button waits for (a restart that shows on the card, a page flip that met a post).
+        // §21.49: and so does the edit that brings a 🖼️ tap's picture, even once the tap was answered (past its hold's limit):
+        // the user asked for it. §21.55: a state edge's picture-only edit does not - nobody waits on a button for it, and it
+        // must not overtake the fleet's replies and card updates.
+        const SendPriority prio = (tapped || (pictureOnly && !edgePictureOwed) || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
+        // §21.42 named the two answer handlers (they were inline in this function), so the edit's answer can take them along.
+        std::function<void(const TgResult&)> onDeleted = [self, gone = _cardEditDeletedHandler(thread, cardId), sessionId, serial, hash](const TgResult& r) {
+            if (gone)
+            {
+                gone(r);
+            }
+            if (!r.ok && !r.NotModified())
+            {
+                // §21.67: Telegram did not take it - in no form (the classic fallback's answer comes here too).
+                if (const auto m = self.lock())
+                {
+                    m->_noteCardEditFailed(sessionId, serial, hash, r);
+                }
+            }
+        };
+        std::function<void(bool)> onForm = _cardEditFormHandler(sessionId, thread, cardId, face, serial, wantRich, wantLinked);
+        std::function<void(const TgResult&)> done = onDeleted;
+        if (carried)
+        {
+            // Its answer also records the photo the card shows now (a tap's upload's file_id, for every later post and edit to
+            // reuse) and, when the picture is the card's waiting one (a tap's, or §21.55 an edge's), ends that wait (delivered,
+            // or dropped with a toast or a log line that says why).
+            done = [self, onDeleted, carried, thread, cardId, sessionId, carriesTap](const TgResult& r) {
+                if (onDeleted)
+                {
+                    onDeleted(r);
+                }
+                if (const auto m = self.lock())
+                {
+                    m->_noteCardPictureShown(thread, cardId, *carried, r);
+                    if (carriesTap)
+                    {
+                        m->_settleTapPicture(sessionId, carried, r);
+                    }
+                }
+            };
+        }
+        _editText(cardId, text, prio, L"card:" + sessionId, std::move(markup), std::move(done), std::move(onForm), std::move(carried));
     }
 
     std::function<void(const TgResult&)> MessagingService::_cardEditDeletedHandler(int64_t threadId, int64_t cardMessageId)
@@ -9885,13 +10284,13 @@ namespace Agentmaster::Msg
         };
     }
 
-    std::function<void(bool)> MessagingService::_cardEditFormHandler(int64_t threadId, int64_t cardMessageId, uint32_t hash, bool wantRich, bool wantLinked)
+    std::function<void(bool)> MessagingService::_cardEditFormHandler(const std::wstring& sessionId, int64_t threadId, int64_t cardMessageId, const CardFace& face, uint64_t serial, bool wantRich, bool wantLinked)
     {
-        // Moved here unchanged from _refreshCard (§21.42).
+        // Moved here from _refreshCard (§21.42).
         auto self = weak_from_this();
         const int64_t thread = threadId;
         const int64_t cardId = cardMessageId;
-        return [self, thread, cardId, hash, wantRich, wantLinked](bool rich) {
+        return [self, sessionId, thread, cardId, face, serial, wantRich, wantLinked](bool rich) {
             // §21.15: the form the card shows after this edit. A rich edit that went as HTML (refused, or past the rich
             // limit) marks this text refused, so the slow upgrade does not retry it until the text changes.
             auto me = self.lock();
@@ -9900,10 +10299,25 @@ namespace Agentmaster::Msg
                 return;
             }
             std::lock_guard lk{ me->_mtx };
+            if (const auto card = me->_cards.find(sessionId); card != me->_cards.end() && card->second.queuedSerial == serial)
+            {
+                // §21.67: the newest edit is answered: the record below is what counts again.
+                card->second.queued = CardFace{};
+                card->second.queuedSerial = 0;
+            }
             for (auto& [sid, t] : me->_state.topics)
             {
                 if (t.threadId == thread && t.cardMessageId == cardId)
                 {
+                    if (sid == sessionId)
+                    {
+                        // §21.67: what the topic SHOWS now. PROGRESS (§21.35): the stored hash only spares the next start a re-edit of
+                        // an unchanged card; lost after an unexpected end, that card is edited once more. A structural mark saved the
+                        // file within kStateSaveGapMs of every card edit. Not after a Rekey (the topic moved to the tab's next
+                        // conversation while this edit was on its way): that card must not inherit this conversation's facts.
+                        me->_noteCardShownLocked(sid, t, face);
+                        me->_stateProgressDirty = true;
+                    }
                     if (t.cardRich != rich)
                     {
                         t.cardRich = rich;
@@ -9918,7 +10332,7 @@ namespace Agentmaster::Msg
                     }
                     if (wantRich && !rich)
                     {
-                        me->_cards[sid].richRefusedHash = hash;
+                        me->_cards[sid].richRefusedHash = face.textHash;
                     }
                     break;
                 }
@@ -9926,8 +10340,12 @@ namespace Agentmaster::Msg
         };
     }
 
-    bool MessagingService::_takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, bool pictureButton)
+    bool MessagingService::_takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, SlowCardEdit why)
     {
+        if (WallMs() - _startedMs < kCardSlowEditsOpenMs)
+        {
+            return false; // §21.67: the start is still settling: what differs now may be right again in a minute
+        }
         size_t waiting = 0;
         {
             std::lock_guard lk{ _mtx };
@@ -9938,7 +10356,7 @@ namespace Agentmaster::Msg
             {
                 linkMissing = it->second.cardLinked != wantLinked;
             }
-            if (wantRich && _cards[sessionId].richRefusedHash == hash && !linkMissing)
+            if (why == SlowCardEdit::Form && wantRich && _cards[sessionId].richRefusedHash == hash && !linkMissing)
             {
                 return false; // Telegram refused this very text in the rich form: not again until the text changes
             }
@@ -9964,13 +10382,19 @@ namespace Agentmaster::Msg
             // is not worth that (§21.49's rollout says so in its own words below).
             for (const auto& [sid, t] : _state.topics)
             {
-                if (!pictureButton && sid != sessionId && t.threadId != 0 && t.cardMessageId > 0 && (t.cardRich != wantRich || t.cardLinked != wantLinked))
+                if (why == SlowCardEdit::Form && sid != sessionId && t.threadId != 0 && t.cardMessageId > 0 && (t.cardRich != wantRich || t.cardLinked != wantLinked))
                 {
                     ++waiting;
                 }
             }
         }
-        if (pictureButton)
+        if (why == SlowCardEdit::Drawing)
+        {
+            // §21.67: which cards still wait would take a render of every card, so the line names none.
+            _log(L"[msg] " + ShortId(sessionId) + L" card re-edited although its session did not change (a restart, a new day, the runner's pause or a new build draws it differently; such cards go one at a time)");
+            return true;
+        }
+        if (why == SlowCardEdit::PictureButton)
         {
             // §21.49: the card's only change is its picture button (the cog's switch flipped, or the first start of a build that
             // has the button): one card per slot, so the whole chat is converted without a burst of edits.
@@ -11074,6 +11498,9 @@ namespace Agentmaster::Msg
     void MessagingService::_postFinal(const std::wstring& sessionId, TopicRecord& topic, Mirror& m, const std::wstring& html, const std::wstring& why, bool sound, const std::wstring& markdown)
     {
         _flushWorkLog(sessionId, topic, m, true);
+        // §21.67: the reply goes at the head of the queue, so what the topic was told before it (a remark, a work log's first
+        // message) is lifted too - queued in the same tick by a fast turn, it landed below the reply it led to.
+        _liftThreadPosts(sessionId, topic.threadId);
         // The ONE message of a turn with sound (D5 / M12) — unless the caller rings something else for it (§21.6). Claude's
         // own Markdown goes as a rich message (§21.11: tables, headings), the HTML its fallback.
         // §21.12: a reply to the turn's prompt — Telegram shows a quote of the prompt on the answer, every pair visibly you →

@@ -54,7 +54,7 @@ An **item** is one Bot API call plus what the outbox needs to keep it:
 | `lane` | the ordering domain (below) |
 | `prio`, `seq`, `sub` | today's order: `SendPriority`, then the queue sequence, then the part / fallback slot |
 | `cls` | `d` durable · `l` latest (keyed) · `e` ephemeral (never journaled) |
-| `key` | for `l`: a newer item with the same key replaces a queued one (today's `OutItem::key`) |
+| `key` | for `l`: a newer item with the same key replaces a queued one (today's `OutItem::key`); an EDIT takes the replaced edit's place in the order and the better of the two priorities (MESSAGING.md §21.67) |
 | `method`, `params` | the call; `message_thread_id` is set AT SEND TIME from the lane's current thread (§8) |
 | `blob` | an upload's bytes in `outbox\blobs\<id>` (documents, pictures), deleted once sent |
 | `fb` | the fallback form (rich → HTML → plain text, photo → document), so the SENDER can fall back with no closure |

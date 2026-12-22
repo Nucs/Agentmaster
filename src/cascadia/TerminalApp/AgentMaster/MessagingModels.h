@@ -2308,13 +2308,27 @@ namespace Agentmaster::Msg
         int64_t recapAtMs{ 0 };
         int64_t lastMessageAtMs{ 0 };
         /// <summary>
-        /// FNV-1a 32 of the card text last sent or edited (0 = none yet). A restart re-renders every card, and a
+        /// FNV-1a 32 of the card text the topic SHOWS (0 = none yet). A restart re-renders every card, and a
         /// text the topic already shows is not sent again: before it, every start re-edited every card once
         /// (117 edits in the first ten minutes of the 20:30 start, 2026-10-16) on the one chat's ~1 call/s budget.
         /// Since §21.15 the hash is taken over the card's CLASSIC render (its title tokens as the §21.13 square and title), so it
         /// does not depend on the form the card is shown in, and a card that did not change keeps its hash across the upgrade.
+        /// §21.67: written when TELEGRAM ANSWERED the post or edit that carried the text, never when it was queued. Written at the
+        /// queue, a card that changed and changed back queued the old text again although the topic showed it all along (~860
+        /// refused edits at every start), and an edit still queued at a quit left a card that no later start corrected.
         /// </summary>
         uint32_t cardTextHash{ 0 };
+        /// <summary>
+        /// §21.67: the end of the card's place line as the topic shows it - the model's label ("opus-5-5"), the effort and the
+        /// context size in thousands of tokens ("" / 0 = the card shows none). A restart loses all three (the session's own are read
+        /// from the running claude and its transcript, and are not saved), so the first render after a start said less than the card
+        /// in the chat, and every card was edited to say less, then edited back once the transcript was read. CardPlaceFactsFor
+        /// shows these until the session's own are known again. Written with cardTextHash, by the same answer. ⚠ Volatile for the
+        /// older-writer repair (MessagingService::_loadState): an older build edits cards without updating them.
+        /// </summary>
+        std::wstring cardModel;
+        std::wstring cardEffort;
+        int64_t cardContextK{ 0 };
         /// <summary>
         /// The FORM the topic's card is shown in (§21.15): true = a rich message whose title is a chip, false = a classic HTML
         /// message (every card posted before the chips, and every card while rich messages are off). Taken from Telegram's own
@@ -2792,6 +2806,19 @@ namespace Agentmaster::Msg
             to.Set(L"cardTextHash", json::Value::MkNum(static_cast<double>(t.cardTextHash)));
             to.Set(L"cardRich", json::Value::MkBool(t.cardRich)); // §21.15: the card's form (a rich card with a title chip)
             to.Set(L"cardLinked", json::Value::MkBool(t.cardLinked)); // §21.17: the card's title links to its topic
+            // §21.67: what the card's place line shows and a restart would lose (each omitted while the card shows none).
+            if (!t.cardModel.empty())
+            {
+                to.Set(L"cardModel", json::Value::MkStr(t.cardModel));
+            }
+            if (!t.cardEffort.empty())
+            {
+                to.Set(L"cardEffort", json::Value::MkStr(t.cardEffort));
+            }
+            if (t.cardContextK > 0)
+            {
+                to.Set(L"cardContextK", json::Value::MkNum(static_cast<double>(t.cardContextK)));
+            }
             if (!t.cardPictureFileId.empty())
             {
                 // §21.42: the picture the card shows (omitted while it has shown none).
@@ -2953,6 +2980,10 @@ namespace Agentmaster::Msg
                 t.cardRich = to.BoolAt(L"cardRich", false);
                 // §21.17 (absent in an older file: every card posted before the links — the slow form upgrade links it once).
                 t.cardLinked = to.BoolAt(L"cardLinked", false);
+                // §21.67 (absent in an older file, or when the card shows none: the session's own facts alone are shown, as before).
+                t.cardModel = to.StrAt(L"cardModel");
+                t.cardEffort = to.StrAt(L"cardEffort");
+                t.cardContextK = (std::max)(int64_t{ 0 }, to.I64At(L"cardContextK", 0)); // (std::max): the <windows.h> macro
                 // §21.42 (absent in an older file: the card has shown no picture yet — its next update draws one).
                 t.cardPictureFileId = to.StrAt(L"cardPictureFileId");
                 t.cardPictureAtMs = t.cardPictureFileId.empty() ? 0 : to.I64At(L"cardPictureAtMs", 0);
@@ -5332,12 +5363,41 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
+    /// The end of the card's place line (§21.67): the three facts Agentmaster reads from the RUNNING claude and its transcript and
+    /// does not save with the session - so a restart loses them until the transcript was read again, and for good when the tab
+    /// stays parked (the effort is known of a running claude only). The card therefore remembers what it showed
+    /// (TopicRecord::cardModel, cardEffort, cardContextK) and CardPlaceFactsFor fills the gaps from there.
+    /// </summary>
+    struct CardPlaceFacts
+    {
+        /// <summary>The model as the card names it (CardModelLabel's form: "opus-5-5"); "" = unknown, not shown.</summary>
+        std::wstring model;
+        /// <summary>The effort ("max"); "" = unknown, not shown.</summary>
+        std::wstring effort;
+        /// <summary>The context size in thousands of tokens, as the card shows it ("427K" = 427); 0 = unknown, not shown.</summary>
+        int64_t contextK{ 0 };
+    };
+
+    /// <summary>
     /// What the card shows beyond the session record (§21.6): Claude Code's own RECAP (its away_summary) — shown
     /// only when the service found it FRESH, newer than every conversation message (TopicRecord::recapAtMs &gt;
     /// lastMessageAtMs).
     /// </summary>
     struct CardExtras
     {
+        /// <summary>
+        /// §21.67: the place line's model, effort and context size (CardPlaceFactsFor: the session's own, a gap filled with what the
+        /// card showed last). Unset = the session's own alone, whatever is missing (CardPlaceFactsOf).
+        /// </summary>
+        std::optional<CardPlaceFacts> place;
+        /// <summary>
+        /// §21.67: render the card's FACTS instead of its text: what must differ before a change is worth a call of its own
+        /// (MessagingCardEdits.h compares the hash of two such renders). Clock times go in as their minute (a new day changes how
+        /// "since 19:04" is written, not since when), the model, the effort, the context size and the unsent draft stay out
+        /// (each has a rule of its own), and the global pause counts only where a prompt waits for the runner. The result is never
+        /// shown or sent.
+        /// </summary>
+        bool factsOnly{ false };
         bool recapFresh{ false };
         std::wstring recapText; // NormalizeRecapText of the away_summary content
         int64_t recapAtMs{ 0 }; // the away_summary line's transcript time (a clock time in the card)
@@ -5478,6 +5538,60 @@ namespace Agentmaster::Msg
             }
         }
         return std::wstring{ model.substr(kVendorPrefix.size()) };
+    }
+
+    /// <summary>The place line's facts as the session record alone knows them (§21.67); what is unknown stays empty.</summary>
+    /// <param name="s">The session.</param>
+    /// <returns>The facts. The model is the transcript's, else the one the session was launched with.</returns>
+    /// <exception cref="std::bad_alloc">If a copy cannot be allocated.</exception>
+    inline CardPlaceFacts CardPlaceFactsOf(const SessionInfo& s)
+    {
+        CardPlaceFacts p;
+        p.model = CardModelLabel(s.currentModel.empty() ? s.model : s.currentModel);
+        p.effort = s.effort;
+        p.contextK = s.contextTokens > 0 ? s.contextTokens / 1000 : 0;
+        return p;
+    }
+
+    /// <summary>
+    /// The place line's facts for a topic's OWN card (§21.67): the session's, and for each one this run has not read yet what the
+    /// card showed last. The remembered model goes before the LAUNCH model: a session started on one model and switched with
+    /// /model would otherwise name the old one after every restart, until its transcript was read.
+    /// </summary>
+    /// <remarks>
+    /// The remembered facts can only be as old as the card, which shows them anyway, so the card never says anything it did not say
+    /// before. They are a fallback, never merged into the session: the board and the tab keep showing what is really known.
+    /// </remarks>
+    /// <param name="s">The session.</param>
+    /// <param name="t">Its topic (what the card showed last).</param>
+    /// <returns>The facts to show.</returns>
+    /// <exception cref="std::bad_alloc">If a copy cannot be allocated.</exception>
+    inline CardPlaceFacts CardPlaceFactsFor(const SessionInfo& s, const TopicRecord& t)
+    {
+        CardPlaceFacts p = CardPlaceFactsOf(s);
+        if (s.currentModel.empty() && !t.cardModel.empty())
+        {
+            p.model = t.cardModel;
+        }
+        if (p.effort.empty())
+        {
+            p.effort = t.cardEffort;
+        }
+        if (p.contextK <= 0)
+        {
+            p.contextK = t.cardContextK;
+        }
+        return p;
+    }
+
+    /// <summary>The unsent draft as the card quotes it (§21.67 named it, so the card and the rule that decides when a draft is worth
+    /// an edit read the same words): the first line, at most 80 characters.</summary>
+    /// <param name="s">The session.</param>
+    /// <returns>The words; "" when nothing is unsent.</returns>
+    /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+    inline std::wstring CardDraftWords(const SessionInfo& s)
+    {
+        return s.pendingInput.empty() ? std::wstring{} : TgFirstLine(s.pendingInput, 80);
     }
 
     /// <summary>
@@ -6348,7 +6462,10 @@ namespace Agentmaster::Msg
     /// state-first order, §21.27's shorter place line) changes every card's text, so every topic's card is edited — or
     /// re-posted, when it is due anyway — once at the first refresh after the build that brings it (its persisted cardTextHash
     /// no longer matches). That is one call per topic on the chat's flood budget, so layout changes belong together, in as few
-    /// builds as possible.
+    /// builds as possible. Since §21.67 those edits go one card at a time, behind everything else (a card whose session did not
+    /// change waits for the slow lane), so ~930 cards take hours instead of delaying a chat's replies for a quarter of one.
+    /// With CardExtras::factsOnly the result is the card's FACTS, for a hash only: a line added here is a fact of the card by itself,
+    /// so a value that ticks (like the context size) must be left out of that render, or every tick becomes a call.
     /// </remarks>
     /// <param name="s">The session (a full record: the queue is read).</param>
     /// <param name="nowMs">The clock.</param>
@@ -6360,6 +6477,11 @@ namespace Agentmaster::Msg
     inline std::wstring BuildCardText(const SessionInfo& s, int64_t nowMs, int64_t idleLeavesAtMs, bool globalPause, const CardExtras* extras = nullptr)
     {
         std::wstring out;
+        // §21.67: the FACTS render (CardExtras::factsOnly) - the same walk over the card, so a line added below is part of the facts
+        // without a second list to keep; only what may change without being worth an edit is written differently.
+        const bool factsOnly = extras && extras->factsOnly;
+        // A clock time is a fact to the minute, as the card shows it: a stamp corrected by a second changes nothing anyone can see.
+        const auto clock = [factsOnly, nowMs](int64_t atMs) { return factsOnly ? std::to_wstring(atMs / 60000) : TgClockText(atMs, nowMs); };
         // State line FIRST (§21.26, the user's request of 2026-10-19 — it was the second line, under the title). Inside a topic
         // the title is the topic's own name already, so the card opens with what changes.
         out += StateLabel(s.state);
@@ -6369,7 +6491,7 @@ namespace Agentmaster::Msg
         // changes once, at the next midnight — and it comes from persisted stamps, so a restart changes nothing.
         if (const int64_t since = CardStateSinceMs(s); since > 0 && nowMs >= since)
         {
-            out += L" since " + TgClockText(since, nowMs);
+            out += L" since " + clock(since);
         }
         if (s.pinned)
         {
@@ -6418,7 +6540,7 @@ namespace Agentmaster::Msg
         }
         if (idleLeavesAtMs > 0)
         {
-            out += L"\n\U0001F4A4 leaves the list at " + TgClockText(idleLeavesAtMs, nowMs) + L" (/pin keeps it, /wake brings it back)";
+            out += L"\n\U0001F4A4 leaves the list at " + clock(idleLeavesAtMs) + L" (/pin keeps it, /wake brings it back)";
         }
         if (extras && extras->historyPending)
         {
@@ -6437,18 +6559,23 @@ namespace Agentmaster::Msg
             {
                 place += L" \x00B7 " + TgEscapeHtml(s.branch);
             }
-            const std::wstring model = CardModelLabel(s.currentModel.empty() ? s.model : s.currentModel);
-            if (!model.empty())
+            if (!factsOnly)
             {
-                place += L" \x00B7 " + TgEscapeHtml(model);
-            }
-            if (!s.effort.empty())
-            {
-                place += L" \x00B7 " + TgEscapeHtml(s.effort);
-            }
-            if (s.contextTokens > 0)
-            {
-                place += L" \x00B7 " + std::to_wstring(s.contextTokens / 1000) + L"K";
+                // §21.67: the topic's own card gives them (CardPlaceFactsFor: what a restart lost is what the card showed last); a
+                // copy of the card without them shows what the session record knows.
+                const CardPlaceFacts facts = extras && extras->place ? *extras->place : CardPlaceFactsOf(s);
+                if (!facts.model.empty())
+                {
+                    place += L" \x00B7 " + TgEscapeHtml(facts.model);
+                }
+                if (!facts.effort.empty())
+                {
+                    place += L" \x00B7 " + TgEscapeHtml(facts.effort);
+                }
+                if (facts.contextK > 0)
+                {
+                    place += L" \x00B7 " + std::to_wstring(facts.contextK) + L"K";
+                }
             }
             // No line break after it: each line below brings its own, so a line that is left out (the runner's, below)
             // leaves no empty line in the card and no trailing break in the text the hash covers.
@@ -6476,11 +6603,14 @@ namespace Agentmaster::Msg
                     ++pending;
                 }
             }
-            const bool runnerIsDefault = s.autorunner.mode == AutorunnerMode::Full && !globalPause && pending == 0;
+            // §21.67: as a FACT the global pause counts only where a prompt waits for it - one press of the PC's pause button is no
+            // reason to edit every card of the chat at once; the cards with nothing queued follow one at a time.
+            const bool paused = globalPause && (!factsOnly || pending > 0);
+            const bool runnerIsDefault = s.autorunner.mode == AutorunnerMode::Full && !paused && pending == 0;
             if (!runnerIsDefault)
             {
                 out += L"\nRunner " + std::wstring{ s.autorunner.mode == AutorunnerMode::Full ? L"Auto" : L"Paused" };
-                if (globalPause)
+                if (paused)
                 {
                     out += L" (Off globally)";
                 }
@@ -6491,9 +6621,10 @@ namespace Agentmaster::Msg
                 }
             }
         }
-        if (!s.pendingInput.empty())
+        if (!factsOnly && !s.pendingInput.empty())
         {
-            out += L"\n✎ unsent at the PC: \x201C" + TgEscapeHtml(TgFirstLine(s.pendingInput, 80)) + L"\x201D";
+            // §21.67: no fact of the card: it changes with every key typed at the PC (CardDraftWords' rule in MessagingCardEdits.h).
+            out += L"\n✎ unsent at the PC: \x201C" + TgEscapeHtml(CardDraftWords(s)) + L"\x201D";
         }
         if (s.state == SessionState::Error && !s.errorMessage.empty())
         {
@@ -6514,7 +6645,7 @@ namespace Agentmaster::Msg
             out += L"\n\n\U0001F4DD <b>Recap</b>";
             if (extras->recapAtMs > 0)
             {
-                out += L" \x00B7 " + TgClockText(extras->recapAtMs, nowMs);
+                out += L" \x00B7 " + clock(extras->recapAtMs);
             }
             const std::wstring text = extras->recapText.size() > 1200 ? extras->recapText.substr(0, 1199) + L"\x2026" : extras->recapText;
             out += L"\n<i>" + TgEscapeHtml(text) + L"</i>";

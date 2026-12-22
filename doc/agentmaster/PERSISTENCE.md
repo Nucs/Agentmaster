@@ -1131,7 +1131,8 @@ file as it left it; this build's changes to that file are not saved.
   - never a VOLATILE member, one the app clears once it acted on it: a session's unsent draft (`pendingInput`,
     `pendingInputUnixMs`, `pendingPasteRefs`), its question guard (`lastMessageWasQuestion`), the "Fork interrupted" stop
     (`stopForkedTurn`), a never-messaged fork's source (`forkParentId`), and the bot's held change line and history-replay
-    prompt (`changeLineHeld`, `changeLineFromTitle`, `changeLineFromSquare`, `historyPromptMessageId`). "Absent on every record"
+    prompt (`changeLineHeld`, `changeLineFromTitle`, `changeLineFromSquare`, `historyPromptMessageId`). Nor what a topic's card
+    shows (`cardModel`, `cardEffort`, `cardContextK`, MESSAGING.md §21.67): the older build edited the cards since. "Absent on every record"
     cannot tell "cleared by a writer that knew it" from "never known", and bringing such a member back would act again.
   Records are matched by id: a record the older writer added keeps what it has; one it removed stays removed; a value it
   wrote stands.

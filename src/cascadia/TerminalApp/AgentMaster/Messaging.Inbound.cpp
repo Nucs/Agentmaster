@@ -1836,16 +1836,17 @@ namespace Agentmaster::Msg
         if (name == L"status" || name == L"card")
         {
             int64_t idleLeaves = 0;
+            CardExtras extras;
             {
                 std::lock_guard lk{ _mtx };
                 if (const auto it = _state.topics.find(sessionId); it != _state.topics.end())
                 {
                     idleLeaves = IdleTopicLeavesAtMs(it->second.idleSinceMs, s->lastActivityUnixMs, _idleGraceMs.load());
+                    extras.place = CardPlaceFactsFor(*s, it->second); // §21.67: the copy names the model and the effort the card names
                 }
             }
             json::Value markup;
             _cardMarkupFor(sessionId, CardButtonFactsFor(*s), CardPage::Main, markup); // §21.24: a copy starts on Main and flips by itself
-            CardExtras extras;
             extras.colorSquare = _titleSquare(&*s); // §21.13: the title with the tab's color, as the tab shows it now
             extras.threadId = _threadOf(sessionId); // §21.17: the title links to the session's topic
             extras.noteText = _noteShownFor(sessionId); // §21.59: the copy shows the note under its title, as the sticky card does

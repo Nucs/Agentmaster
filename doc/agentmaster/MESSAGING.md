@@ -1232,7 +1232,8 @@ transport's failures and slow calls.
 - **The activity draft (§6.2) is not built**; the card's state line (edited on every state change, at most
   every 20 s otherwise) and the work-log edits (every 15 s) show what the session does. *(Since §21.4 the card shows
   clock times and is edited only when a fact changes, and the work-log gap grows with the open turns, 15 s at least;
-  a conversation-only topic, the default since §21.11, has no work log.)*
+  a conversation-only topic, the default since §21.11, has no work log. Since §21.67 a change must also be worth its call:
+  the context size alone counts every 25K.)*
 - **Questions and plans are shown, not answered (§7.4).** A question arrives with its options as a numbered
   list, a plan with its text, both as the turn's final message; answering is at the PC (the key plans of
   P0-1 are unmeasured). A permission prompt shows as the state edge's "Needs your approval at the PC". *(Since §21.6
@@ -1513,7 +1514,9 @@ found and what changed (dev 0.0.1.16, swapped 21:57:54):
   it runs, the newer turn boundary at rest, then the last activity — `stateChangedAtUnixMs` is stamped at every
   load, so every start changed every card). This build's first start edits each card once more (the hash is new
   and the text changed). A card the user deleted on the phone comes back (the edit's "message to edit not found"
-  clears the record's card; the next refresh posts one).
+  clears the record's card; the next refresh posts one). *(It was not enough: every start still edited every card, because
+  the model, the effort and the context size are not known at its first look, and the hash was written when an edit was
+  queued. §21.67 ended both.)*
 - **Reactivate** also restarts a session whose claude EXITED (Done; the card reads `⏹ claude exited — ▶ Reactivate
   starts it again (the same conversation)`). The button answers with a toast — nothing is posted in the thread;
   `/reactivate` answers in the thread.
@@ -2372,7 +2375,8 @@ a running session (blue circle) instead of the yellow one or as red when error".
   tick's topic calls had the same sleep, and createForumTopic's did not even end for Stop (a quit could hang that long).
   Which edits piled up is not in the log: the census counted every editMessageText as one number (36–57 per 10 minutes all
   afternoon). One fact found reading for it: the card shows the unsent draft (`✎ unsent at the PC: “…”`), so typing in a tab
-  re-edits that topic's card every 20 s while the first line changes.
+  re-edits that topic's card every 20 s while the first line changes. *(Since §21.67 a draft edits the card once, 30 s after the
+  typing stopped.)*
 
 #### 21.14.2 A rename goes before the replay
 
@@ -7697,7 +7701,7 @@ already launching`; `[msg] new thread N aborted (its only message was /help, ans
   joins or leaves EVERY card's Main keyboard, and a card's hash covers its buttons: edited at the 20 s gap, a chat of a few
   hundred cards would be re-edited within a minute — the very burst that earned the flood holds. A card whose ONLY change is that
   button (its twin with the other value of `pictureButton` is what the topic shows) goes through the slow form upgrade's slot
-  instead (`_takeCardFormatSlot(…, pictureButton = true)`: one card per 10 s across all topics, within the call budget — dev's ~50
+  instead (`_takeCardFormatSlot(…, SlowCardEdit::PictureButton)`: one card per 10 s across all topics, within the call budget — dev's ~50
   cards in ~8 minutes, production's ~500 in ~1.5 hours); a card with any other change (its text, its page, a state, a tap waiting)
   brings the button along in its own edit.
 - **Removed** — §21.42's automatic reads and their machinery (the reads of 2026-10-27 and the looks and launch watch of
@@ -9713,7 +9717,8 @@ state.json with no backup left in JSON mode).
 3. A restart: no `imported` line; every topic carries on from where it was (no message posted twice). **Seen:** the start
    after 0.8.0.20 was killed by the swap logged no `[msg]` store line (the store's own document, no import). The
    restart's burst of `editMessageText … message is not modified` refusals in messaging.log (~50 a minute for ~6 minutes)
-   is not the store: the restarts of the builds before it show the same, 330–720 an hour, on the log's earlier days.
+   is not the store: the restarts of the builds before it show the same, 330–720 an hour, on the log's earlier days (§21.67 found
+   why, and ended it).
 4. Swap back to a build without the store, work a minute, swap forward again: `[msg] state.json was written by another build
    … imported` once, and the topics carry on.
 
@@ -10028,6 +10033,168 @@ voice.log: `[voice] voice2text <engine>: … (the fleet's: F folder(s), T title(
    `is gone in Telegram (two checks); a new one is made`, then `topic created: voice2text`).
 6. A typed message there gets no answer; `/help` gets the topic's help; `/newsession` opens a new thread with its wizard.
 7. Rename the topic in Telegram, then restart: it is named `voice2text` again.
+
+### 21.67 An edit must be worth its call: a start that edits nothing, cards compared with what Telegram confirmed, alerts first (2026-12-22; NOT BUILT — the next build must purge: `MessagingModels.h`'s `TopicRecord` and `CardExtras` and `Messaging.h`'s `CardState` and `MessagingService` gained members)
+
+> The owner's request (2026-12-22), on finding 5 of that day's review: "Every start re-edits every Telegram card for nothing,
+> which delays alerts." — "tackle telegram effectiveness of edits and dedup so we dont ask for redundant edits".
+
+#### 21.67.1 What it cost, and why
+
+Measured on production (messaging.log and hooks.log, read only; ~930 topics):
+
+| start | card edits | refused as "message is not modified" | the last one |
+|---|---|---|---|
+| 12-12 15:43 | 936 | 806 | 16.7 min after the start |
+| 12-12 17:04 | 970 | 868 | 16.6 min |
+| 12-15 18:22 | 1,018 | 857 | 17.0 min |
+| 12-20 20:53 | 969 | 861 | 17.4 min |
+| 12-22 11:50 | 1,021 | 862 | 17 min |
+
+After the 12-20 start 429 messages still waited at minute 10. An approval request two minutes in rang **6.5 minutes** late, a rename
+came 16 minutes late, and the pinned directory "got no answer for 15 min". In the 233 hours of normal running since 12-12 the bot
+made 22,146 edits, 20,041 of them of cards (86 an hour). Card edits also earned the two worst flood holds: 21 minutes (§21.4) and six
+hours (§21.49).
+
+Three causes:
+
+1. **A start loses three facts of the card.** The model, the effort and the context size ("opus-5-5 · max · 427K") are read from the
+   running claude and its transcript, and are not saved. So the first look after a start rendered every card without them, found
+   every text changed, and queued an edit for every card. Once the scanner had read the transcripts the texts were back, the new
+   edits replaced the queued ones, and Telegram answered "not modified". (A parked tab's effort never came back: that edit was
+   real, and pointless.)
+2. **The bot compared with what it had QUEUED.** `cardTextHash` was written when an edit was queued, so a card that was again what
+   the topic showed looked changed. And an edit still queued at a quit left a card no later start corrected.
+3. **The context size is a number that ticks.** Replaying the old rule (any change, 20 s apart) over the transcripts of those ten
+   days gives 18,950 edits for it alone, ~95 % of the cards' edits.
+
+On top of it a ring — the card sent again with sound, for an approval, an error or an exit — was queued at the cards' own priority,
+behind all of them.
+
+#### 21.67.2 The rules
+
+- **Shown is what Telegram answered.** `TopicRecord::cardTextHash` is written by the answer of the post or edit that carried the text
+  (`_noteCardShownLocked`). While an edit is on its way the card is compared with that edit's face (`CardState::queued`), since
+  that is what the topic will show.
+- **A queued edit that is not needed is taken back.** The card is again what the topic shows, or a re-post is about to replace it
+  (`_dropCardEditLocked`). Its tapped buttons are answered, or wait for the re-post.
+- **A queued edit is brought up to date in its place.** The call is made anyway, so it says the newest. In the outbox an edit that
+  replaces a queued one keeps its place and the better of the two priorities (`_enqueue`). Before, it went to the back: behind a
+  long backlog a busy card never got its turn, and a tapped button's edit fell to a card's priority.
+- **What a start loses is what the card showed.** `cardModel`, `cardEffort` and `cardContextK` are saved with the topic, and
+  `CardPlaceFactsFor` fills a gap from them until the session's own facts are known again.
+- **`DecideCardEdit`** (`MessagingCardEdits.h`) judges every card whose text differs:
+
+  | what changed | when it is edited |
+  |---|---|
+  | a FACT: the state and since when, the title and its color, the note, a parked tab, the folder, the branch, the runner, the queue, an error, the restart plan, the recap, the buttons' page | at once for a state change, a rename or a tap; else 20 s after the card's last edit |
+  | the context size | when it moved by 25K; at rest any difference, once the number stood still for 30 s (so a card at rest is exact) |
+  | the unsent draft at the PC | once it stood still for 30 s; typing edits nothing |
+  | nothing about the session: a restart, a new day in a clock time, the global pause where nothing is queued, a new build's layout, a model or effort alone | one card per 10 s across the chat, within the call budget, from 3 minutes after the start (`_takeCardFormatSlot`, §21.15's slow lane) |
+  | only a ticking number or a half-typed draft | with the card's next change |
+
+- **A re-post replaces the edit before it.** Newer messages below the card mean it is sent again at the bottom six seconds after
+  they went quiet. An edit meanwhile was spent on a message about to be deleted — at every turn's start and end. It now waits
+  for the re-post, at most 15 s (a topic whose messages never stop is edited after all).
+- **A ring goes first.** It is queued at the head (`SendPriority::Final`), and `_liftThreadPosts` lifts what its topic was told before
+  it, so the ring never lands above its own turn. A silent post of the card still in the queue is lifted too. A turn's reply does
+  the same: queued in one tick with a remark, it used to land above that remark.
+- **The last gate** (`ShownEdits`, in the send loop, right before the call): an edit identical to the last one Telegram took for that
+  message is answered "not modified" here, and its call slot goes back. It covers every kind of edit — cards, prompt lines, queue
+  tickets, question cards, pickers, the directory — so a new kind needs no dedup of its own. A failed edit, or one that uploads a
+  picture, makes its message unknown, and the next edit goes.
+
+The facts are not a second list to keep: `CardExtras::factsOnly` renders the same card with the clock times as minutes and without the
+values that tick, and two such renders are compared by hash, inside one run only. ⚠ A line added to `BuildCardText` is a fact by
+itself. A value that ticks must stay out of that render, or every tick becomes a call.
+
+**The step of 25K** was picked without a question, as one constant (`kCardContextStepK`). The ten days, replayed (74 transcripts of 66
+sessions, 72,835 replies):
+
+| rule | edits in ten days |
+|---|---|
+| any change, 20 s apart (before) | 18,950 |
+| moved by 10K | 6,637 |
+| **moved by 25K** | **2,803** |
+| moved by 50K | 1,417 |
+| moved by 100K | 734 |
+| any change, 2 / 5 / 10 minutes apart | 6,127 / 3,102 / 1,905 |
+
+A step bounds how far behind the number can be, which a time gap does not. "At rest" alone is not enough for the exact number: a first
+run of the measurement below had sessions whose state read Waiting while their context still grew, and they were edited every 20 s
+again. So the number must stand still too (`kCardContextSettleMs`).
+
+#### 21.67.3 Before and after
+
+The real `MessagingService` with its threads and its own pacing, against a stand-in for Telegram that answers like it (an edit that
+changes nothing is refused). A program outside the repository, linked with the engine's objects in place of `TelegramApi.cpp`:
+
+| 930 topics | before | after |
+|---|---|---|
+| card edits of the start | 1,007 | 42 |
+| … for nothing: refused as "not modified", or made only to lose a fact and find it again | 967 | 0 |
+| … for the 40 tabs the restart parked | 40 | 40 (one per 10 s, from minute 3) |
+| the longest queue | 908 messages | 0 |
+| an approval request at 4:00 rings after | 844 s | 1.2 s |
+| ten sessions at work, card edits in 5 minutes | 150 | 42 |
+
+**On a copy of production's own data** (2026-12-22: its 943 topics, sessions, notes and settings; every tab parked, as after a restart;
+the model and the context size read from the real transcripts by the scanner's own parser; the stand-in instead of Telegram) the first
+start of this code makes **15 card edits**: six sessions that went idle with the restart, the same six again once their transcripts
+were read (their records did not know the three facts yet, which is so only at this first start), and three cards through the slow
+lane. The queue was empty at every half minute, and after four minutes each of the 943 cards said what its session says.
+Production's own start that morning had 862 card edits refused as "not modified".
+
+#### 21.67.4 The code
+
+- `MessagingCardEdits.h` (new, pure): the constants, `CardFace`, `CardDraftHash`, `CardContextWorthAnEdit`, `DecideCardEdit`,
+  `SlowCardEdit`, `IsMessageEdit`, `EditPrint`, `ShownEdits`.
+- `MessagingModels.h`: `TopicRecord::cardModel` / `cardEffort` / `cardContextK` (additive keys, omitted when empty; volatile for the
+  older-writer repair, PERSISTENCE.md §17), `CardPlaceFacts`, `CardPlaceFactsOf` / `For`, `CardDraftWords`, `CardExtras::place` /
+  `factsOnly`, `BuildCardText`.
+- `Messaging.cpp`: `_refreshCard`, `_postCard`, `_cardEditFormHandler` (now also the confirmation), `_noteCardEditFailed`,
+  `_enqueue`, `_liftThreadPosts`, the gate in `_sendLoop` (`_editChangesNothing`, `_noteEditAnswered`, `_answerItem`),
+  `_takeCardFormatSlot`, `_rekeyTopic` (the new conversation does not inherit the old one's facts, not even from an answer that
+  comes late).
+- `Messaging.Inbound.cpp`: the `/status` and `/card` copies name the model and the effort the card names.
+
+A refused text (a 4xx in every form) is not sent again until the card says something else (`CardState::refusedHash`). An edit that
+got no answer is due again. One that left the outbox and was never answered counts as lost after three minutes
+(`kCardEditAnswerStallMs`).
+
+#### 21.67.5 Logs
+
+hooks.log:
+- `[msg] traffic (10 min): … edits(card=N …) spared(same=N withdrawn=N)` — `spared` is what did not go: `same` the last gate's,
+  `withdrawn` a card's queued edit taken back. A growing `same` says that some caller asks for the same thing twice.
+- `[msg] <id8> card edit taken back before it went: the card is what its topic shows`.
+- `[msg] <id8> card re-edited although its session did not change (a restart, a new day, the runner's pause or a new build draws it
+  differently; such cards go one at a time)`.
+
+#### 21.67.6 Tests
+
+`TestMessagingCardEdits` (`tests/tests_messaging_cardedits.cpp`, 136 checks): the pure rules (all 512 combinations of the verdict), every
+fact and every non-fact of the card, the record's keys, and the REAL service without threads, clocks or a network, through
+`MessagingServiceTestPeer` (a friend of the service, defined in that file): it queues, takes, answers and refuses as the send loop
+does. Thirty-six breaks, one at a time in a private copy (the hash written when queued, nothing withdrawn, a ring at the cards'
+priority, a late answer recorded for the next conversation, …), each made it fail.
+
+#### 21.67.7 Limits and open
+
+- A parked tab's card keeps the effort it showed last: nothing on the PC names it before its claude runs again.
+- The first start of the build that brings this finds records without the three facts: see 21.67.3 for what that start costs.
+- The slow lane shares the history replay's budget (18 calls a minute, everything included). A change of the card's layout reaches
+  ~930 cards in about 2.6 hours; a card with any change of its own gets the new layout with it.
+- Only the newest edit of a card is tracked. Two threads refreshing one card in the same instant (a tap and the tick) can leave the
+  older text on it; the three-minute bound then corrects it.
+
+**Check after the build:**
+1. The start: no burst. The first `[msg] traffic (10 min)` line has `edits(card=…)` in the tens (12-22's start with the old code:
+   539, then 482), and messaging.log gets no run of "message is not modified".
+2. An approval request in the first minutes after a start rings within seconds.
+3. A session at work: its card changes at the turn's start and end and when the context moved by 25K. At rest it shows the exact size.
+4. Type in a tab for a minute: its card does not change. Stop for half a minute: it quotes the draft.
+5. ⚙️ Session, then ◀ Back, quickly: the card ends on its main buttons, and both taps stop spinning.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 
