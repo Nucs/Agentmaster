@@ -476,13 +476,15 @@ namespace Agentmaster
 
     // Quote a string as a PowerShell single-quoted literal: 'text', with every embedded
     // single quote doubled (the ONLY escape that exists inside PS single quotes — backslashes
-    // and $ are inert there). Used to embed the per-profile bridge.json path into the
+    // and $ are inert there). The typographic ones (’ and its kin, IsPowerShellSingleQuote) count
+    // too. Used to embed the per-profile bridge.json path into the
     // generated forwarder script. Pure + unit-tested.
     std::wstring PsSingleQuote(std::wstring_view s);
 
     // Agentmaster (COMMANDS.md): quote a string as a PowerShell DOUBLE-quoted argument — "text"
-    // with the three characters PS interprets inside double quotes backtick-escaped (` -> ``,
-    // " -> `", $ -> `$). Used for the launch commandline's initial-prompt positional arg: the
+    // with everything PS interprets inside double quotes backtick-escaped (` -> ``, " -> `",
+    // $ -> `$, and “ ” „ like " : IsPowerShellDoubleQuote). Used for the launch commandline's
+    // initial-prompt positional arg: the
     // managed commandline runs under the pwsh host's `&` operator (BuildPwshHostedCommandline),
     // so PS parsing — not CreateProcessW — governs its args, and a path carrying $ or ` must not
     // expand. (PsSingleQuote is unsuitable here only by convention — the commandline's existing
@@ -505,14 +507,14 @@ namespace Agentmaster
     // quoted prompt. That leaves ~10,500 escaped chars for the prompt; the constant keeps ~500 of
     // margin. (It was 11,500 until 2026-10-21, sized before the key carrier and the guard existed: with
     // both, a budget-sized prompt no longer fits.) Escaped chars ≈ raw chars
-    // + one per ` " $ (PsDoubleQuote doubles exactly those three), which is why the tier check is
+    // + one per ` $ and double quote (PsDoubleQuote doubles exactly those), which is why the tier check is
     // escape-aware, not raw-length. A document over the budget is NOT lost: it takes the paste tier.
     // tests_spawn_sched.cpp builds the worst case (long paths, a preset, a budget-sized prompt) and
     // checks it against CreateProcessW's 32,767.
     inline constexpr size_t kHandoverPromptEscapedBudget = 10'000;
 
     // PURE: `text`'s POST-PsDoubleQuote-escape character cost (the tier check's input — the
-    // PsDoubleQuote cost model: ` " $ cost 2, everything else 1). Unit-tested against the REAL
+    // PsDoubleQuote cost model: ` $ and a double quote cost 2, everything else 1). Unit-tested against the REAL
     // PsDoubleQuote output size so the model can't drift.
     size_t PsEscapedCost(std::wstring_view text);
 

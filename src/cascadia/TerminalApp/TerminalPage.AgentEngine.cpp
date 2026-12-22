@@ -441,9 +441,11 @@ namespace
             cmd += sysdir;
             cmd += L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -WindowStyle Hidden -Command \"Wait-Process -Id ";
             cmd += std::to_wstring(::GetCurrentProcessId());
-            cmd += L" -ErrorAction SilentlyContinue; Start-Process '";
-            cmd += relaunch;
-            cmd += L"'\"";
+            // PsSingleQuote: a quote of any kind in the install path (a user folder named O’Brien) ended the literal, and the
+            // app that had just closed itself for this restart never came back.
+            cmd += L" -ErrorAction SilentlyContinue; Start-Process ";
+            cmd += ::Agentmaster::PsSingleQuote(relaunch);
+            cmd += L"\"";
             STARTUPINFOW si{ sizeof(si) };
             si.dwFlags = STARTF_USESHOWWINDOW;
             si.wShowWindow = SW_HIDE;

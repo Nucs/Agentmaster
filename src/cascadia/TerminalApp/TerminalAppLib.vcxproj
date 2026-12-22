@@ -361,6 +361,7 @@
     <!-- Agentmaster (UI_THREAD.md section 20i, item 5 of 20j): the log files' held append handles (header-only Win32), shared by
          AppendStateLog (ClaudeSpawn.cpp) and the startup timer (StartupTiming.h): one per log file, closed after 250 ms of quiet. -->
     <ClInclude Include="AgentMaster\LogAppender.h" />
+    <ClInclude Include="AgentMaster\PowerShellQuote.h" />
     <ClInclude Include="AgentMaster\SummaryPacing.h" />
     <!-- Agentmaster (PERSISTENCE.md section 21): the window record's NORMAL rectangle rules (pure, std-only), shared with the
          window host (AppHost.cpp in WindowsTerminal.exe captures and re-applies the rectangle). -->

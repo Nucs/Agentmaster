@@ -156,6 +156,7 @@
 #include <thread>
 #include <vector>
 
+#include "PowerShellQuote.h" // which characters PowerShell reads as quotes (PsQuote)
 #include "InstallHandoff.h" // the all-users copy hands a launch to the user's own install (one rule with the CLI)
 #include "ProfileBootstrap.h"
 #include "Updater.h" // Version parse/compare, the embedded am-update.ps1, WriteFileUtf8, CmdArg
@@ -1255,15 +1256,18 @@ namespace Agentmaster::PortableInstall
             return rc;
         }
 
-        // PowerShell single-quoted literal: double every quote.
+        // PowerShell single-quoted literal: double every quote. A typographic one (’ in a user or folder name) ends the
+        // literal just like ', so it is doubled too, with itself: the second of a pair is the one PowerShell keeps
+        // (IsPowerShellSingleQuote; ClaudeSpawn.cpp's PsSingleQuote is the engine's twin of this function).
         inline std::wstring PsQuote(std::wstring_view s)
         {
             std::wstring out = L"'";
             for (const wchar_t c : s)
             {
-                if (c == L'\'')
+                if (IsPowerShellSingleQuote(c))
                 {
-                    out += L"''";
+                    out.push_back(c);
+                    out.push_back(c);
                 }
                 else
                 {

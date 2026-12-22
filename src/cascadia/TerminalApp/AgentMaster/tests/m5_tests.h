@@ -497,6 +497,32 @@ void TestDraftCarry();
 // gate + fill-not-send sentinels, THREE-way binding isolation + the supersede pivot onto the
 // standby path, and BuildPromptFill [no trailing CR ever; submit == fill + "\r"])
 void TestCommandWatch();
+// tests_powershell.cpp — the PowerShell a session runs in: which characters it reads as quotes, and a whole launch line run in
+// real PowerShell, whose stand-in claude is this exe.
+void TestPowerShellQuotes();
+/// <summary>The stand-in claude of the shell tests: adds the arguments it was started with to the file AM_M5_ECHO_ARGS names, as
+/// one record (StandInClaudeRuns reads them back). A variable of the claude shim's own that reached it counts as an extra argument
+/// "LEAK:&lt;name&gt;", so a leak fails the comparison by itself. Called first thing in wmain.</summary>
+/// <param name="argc">wmain's count.</param>
+/// <param name="argv">wmain's arguments.</param>
+/// <returns>-1 when the variable is not set (an ordinary run); else the exit code: 7 when the last argument is --exit-7, else 0,
+/// or 1 when the file could not be written.</returns>
+int RunEchoArgsChild(int argc, wchar_t** argv);
+/// <summary>Runs a program hidden (a shell, with a line that starts the stand-in claude) and returns what every stand-in it
+/// started was given.</summary>
+/// <param name="exe">The program's full path.</param>
+/// <param name="args">Its arguments, quoted for a command line.</param>
+/// <param name="workDir">Its working folder ("" = this process's).</param>
+/// <param name="exitCode">When given, receives the program's exit code (0xFFFFFFFF when it did not start or ran past a minute).</param>
+/// <returns>One entry per stand-in, in the order they ran; empty when none did.</returns>
+std::vector<std::vector<std::wstring>> StandInClaudeRuns(const std::wstring& exe, const std::wstring& args, const std::wstring& workDir = {}, uint32_t* exitCode = nullptr);
+/// <summary>Windows PowerShell 5.1's path: part of every Windows 10 and 11.</summary>
+/// <returns>The path, or "" when it is not there.</returns>
+std::wstring WindowsPowerShellPath();
+/// <summary>The arguments that run a script in a PowerShell the way a tab does (-EncodedCommand).</summary>
+/// <param name="script">The script; its output is written as UTF-8.</param>
+/// <returns>The arguments, for either PowerShell.</returns>
+std::wstring PowerShellScriptArgs(const std::wstring& script);
 // tests_commands.cpp — the FABRICATED /handover session: the design's expected transcript shape
 // (echo -> Write -> tool_result -> end_turn, real ISO timestamps) driven end-to-end through the
 // REAL parser + the _readDelta feed mapping + the DEFAULT disk probe; scenarios: happy path,

@@ -287,7 +287,15 @@ them).
    `"`→`` `" ``, `$`→`` `$ ``) because the managed commandline is invoked by the pwsh host's `&`
    operator (`BuildPwshHostedCommandline`) — PowerShell parsing, not CreateProcessW, governs its
    args (a claude launch is never the `cmd /c` batch form: native-exe-only policy), and a PS
-   double-quoted string legally spans newlines. **The size ceiling that forces the budget:** the
+   double-quoted string legally spans newlines. ⚠ **PowerShell reads curly quotes as quotes**
+   (`PowerShellQuote.h`): `“ ” „` end a double-quoted string like `"` does, and `‘ ’ ‚ ‛` a single-quoted
+   one like `'`. Until 2026-12-22 (NOT BUILT yet) only the ASCII ones were escaped, so a briefing with an
+   even number of curly quotes reached claude in pieces, one with a single curly quote did not parse and
+   claude never started, and text between two of them RAN as PowerShell. `PsDoubleQuote` now puts a
+   backtick before each, `PsSingleQuote` doubles each with itself, and `PsEscapedCost` counts them; the
+   installer's twin (`PortableInstall.h` `PsQuote`) and the two places that quoted a path by hand use the
+   same rule. `tests_powershell.cpp` proves it in the real PowerShells, a whole launch line included.
+   **The size ceiling that forces the budget:** the
    prompt crosses TWO CreateProcessW hops capped at 32,767 chars each, and the binding one is the
    outer `-EncodedCommand` wrap — base64(UTF-16LE) costs ≈2.67× the pwsh script, so the script
    must stay ≤ ~12,200 chars. The script is more than the inner commandline: the console guard

@@ -32,6 +32,12 @@ int g_checks = 0;
 
 int wmain(int argc, wchar_t** argv)
 {
+    // The shell tests start this exe in claude's place, with claude's arguments: it reports them and does nothing else.
+    if (const int echoed = RunEchoArgsChild(argc, argv); echoed >= 0)
+    {
+        return echoed;
+    }
+
     // Agentmaster (state isolation): unless the caller already pointed AGENTMASTER_PROFILE
     // somewhere (run-m5-tests.bat exports a WIPED %TEMP% scratch profile), default to that same
     // scratch dir — BEFORE the first AgentmasterStateDir() call anywhere, since the profile
@@ -192,6 +198,7 @@ int wmain(int argc, wchar_t** argv)
     TestBringToFrontHeuristics();
     TestBridgeRoundTrip();
     TestNestedClaudes();
+    TestPowerShellQuotes();
     TestTabDragMath();
     TestTabStripReveal();
     TestKeyedListDiff(); // SIDE_PANEL.md §2c — the side panel card list's order planner (tests_sidepanel.cpp)

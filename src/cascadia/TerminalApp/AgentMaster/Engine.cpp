@@ -807,18 +807,10 @@ namespace Agentmaster
             }
             else
             {
-                std::wstring escaped;
-                escaped.reserve(launcher.size() + 8);
-                for (const wchar_t c : launcher)
-                {
-                    escaped.push_back(c);
-                    if (c == L'\'')
-                    {
-                        escaped.push_back(L'\''); // PowerShell single-quote escape: ' -> ''
-                    }
-                }
                 // Run the REAL npm launcher by full path (bypasses our --settings shim) to migrate to native.
-                inner = L"& '" + escaped + L"' install";
+                // PsSingleQuote, not a quote-doubling of its own: it also doubles a ’ in the user's folder name,
+                // which PowerShell reads as the literal's end.
+                inner = L"& " + PsSingleQuote(launcher) + L" install";
             }
         }
         else

@@ -30,6 +30,7 @@
 #include "LogAppender.h" // UI_THREAD.md §20i: AppendStateLog's held append handles (one per log file, closed after 250 ms of quiet)
 #include "PendingPaste.h" // PENDING_INPUT.md §2b — the pure paste-cache marker resolver (adapter below)
 #include "Persistence.h" // GetDirEnv (the per-directory env overrides; ResolveSessionEnv reads it)
+#include "PowerShellQuote.h" // which characters PowerShell reads as quotes (PsSingleQuote, PsDoubleQuote, PsEscapedCost)
 #include "ProcessInspect.h" // SnapshotProcesses / FindDescendantByImage / ReadProcessCwd (moved here)
 #include "ProfileBootstrap.h" // the per-install state PROFILE (AgentmasterStateDir now resolves through it)
 #include "RegexUtil.h" // COMMANDS.md §6b — the successor-title regex rewrite (DeriveHandoverSuccessorTitle)
@@ -281,15 +282,17 @@ namespace Agentmaster
     {
         // PowerShell single-quoted literal: the only escape inside '…' is doubling the quote
         // itself; backslashes and $ are inert. So any absolute Windows path round-trips.
+        // ⚠ "The quote" is any of the five PowerShell reads as one (IsPowerShellSingleQuote): a ’ in a user or
+        // folder name ended the literal. Each is doubled with ITSELF, since the second of a pair is the one kept.
         std::wstring out;
         out.reserve(s.size() + 2);
         out.push_back(L'\'');
         for (const wchar_t c : s)
         {
             out.push_back(c);
-            if (c == L'\'')
+            if (IsPowerShellSingleQuote(c))
             {
-                out.push_back(L'\'');
+                out.push_back(c);
             }
         }
         out.push_back(L'\'');
@@ -298,17 +301,20 @@ namespace Agentmaster
 
     std::wstring PsDoubleQuote(std::wstring_view s)
     {
-        // PowerShell DOUBLE-quoted argument: inside "…" PS interprets exactly three characters —
-        // the backtick (its escape char), the double quote (ends the string), and $ (variable /
+        // PowerShell DOUBLE-quoted argument: inside "…" PS interprets exactly three things —
+        // the backtick (its escape char), a double quote (ends the string), and $ (variable /
         // subexpression expansion). Backtick-escape each; everything else (backslashes included)
         // is inert. Used for the initial-prompt positional arg, whose text embeds a filesystem
         // path we do not control (COMMANDS.md).
+        // ⚠ "A double quote" is any of the four PowerShell reads as one (IsPowerShellDoubleQuote): one “ in a
+        // /handover briefing left the script unparsable, so claude never started, and a pair of them ran the text
+        // between as code. A backtick before a typographic quote gives that quote, in 5.1 and in 7.
         std::wstring out;
         out.reserve(s.size() + 2);
         out.push_back(L'"');
         for (const wchar_t c : s)
         {
-            if (c == L'`' || c == L'"' || c == L'$')
+            if (c == L'`' || c == L'$' || IsPowerShellDoubleQuote(c))
             {
                 out.push_back(L'`');
             }
@@ -320,12 +326,13 @@ namespace Agentmaster
 
     size_t PsEscapedCost(std::wstring_view text)
     {
-        // The cost model MUST mirror PsDoubleQuote above: exactly ` " $ double (the backtick
-        // escape), everything else is one char. Tested against PsDoubleQuote so they can't drift.
+        // The cost model MUST mirror PsDoubleQuote above: exactly ` $ and the four double quotes
+        // cost two (the backtick escape), everything else is one char. Tested against PsDoubleQuote
+        // so they can't drift.
         size_t total = 0;
         for (const wchar_t c : text)
         {
-            total += (c == L'`' || c == L'"' || c == L'$') ? 2u : 1u;
+            total += (c == L'`' || c == L'$' || IsPowerShellDoubleQuote(c)) ? 2u : 1u;
         }
         return total;
     }
