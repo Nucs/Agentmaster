@@ -8985,6 +8985,18 @@ namespace winrt::TerminalApp::implementation
     // that started/closed meanwhile is skipped for free (never consumes a pacing slot).
     void TerminalPage::_ActivateAllDormantTabsLocal()
     {
+        // POWERSHELL7.md: held as a whole, one entry per window, instead of N tabs that each ask.
+        if (!_PowerShellGatePasses(
+                L"Activate All", [weak = get_weak()]() {
+                    if (const auto self = weak.get())
+                    {
+                        self->_ActivateAllDormantTabsLocal();
+                    }
+                },
+                L"activate-all " + std::wstring{ _windowId }))
+        {
+            return;
+        }
         // Merge this window's hosted ids into the drip queue (dedupe against what's still queued).
         for (const auto& [id, weak] : _claudeTabs)
         {

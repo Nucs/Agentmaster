@@ -1474,7 +1474,9 @@ namespace winrt::TerminalApp::implementation
                 if (opened.empty())
                 {
                     // The seams log why ([nav] ...-done); a missing claude.exe also put its install prompt on this window.
-                    outcome.message = L"no tab opened: Claude Code may be missing (this window then shows its install prompt), or the launch failed (hooks.log has the details).";
+                    outcome.message = !::Agentmaster::PowerShell7Available() ?
+                                          L"no tab opened: " + ::Agentmaster::PowerShell7MissingText() :
+                                          std::wstring{ L"no tab opened: Claude Code may be missing (this window then shows its install prompt), or the launch failed (hooks.log has the details)." };
                     break;
                 }
                 outcome.ok = true;

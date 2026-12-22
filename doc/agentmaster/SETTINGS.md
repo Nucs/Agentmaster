@@ -41,6 +41,12 @@ Shift+Tab cycle inside the card.
 - `shimSkipPermissions` (true): a `claude` typed in a tab starts with `--dangerously-skip-permissions` too.
   Off: it starts in Claude Code's own permission mode. Apart from `skipPermissions`, which is about the
   sessions Agentmaster starts. Applied on Save, to the next claude typed (HOOKS.md *The claude shim*).
+- `powerShell7Path` (empty): the `pwsh.exe` sessions run in, for a PC where nothing may be installed
+  (Claude tab, POWERSHELL 7: the status line, the path with Browse…, and Install PowerShell 7… while there is
+  none). Empty = found by itself; a path that names no PowerShell 7 is passed over. Applied on Save, to
+  sessions started from then on ([POWERSHELL7.md](POWERSHELL7.md)).
+- `powerShell7AskAtStart` (true): a start of Agentmaster without PowerShell 7 asks to install it. The
+  question's own "Not now" turns it off; both cog-Save paths keep the value from disk.
 - `trustWorkspaceOnLaunch` (true): before a launch, seed `~/.claude.json`
   `projects.<git-root-or-dir>.hasTrustDialogAccepted = true` so claude's workspace-trust modal never
   parks a tab (`EnsureClaudeWorkspaceTrusted`, called from the three launch seams through

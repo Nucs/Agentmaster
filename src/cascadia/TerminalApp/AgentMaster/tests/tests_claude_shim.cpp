@@ -305,7 +305,7 @@ void TestClaudeShim()
     const auto npm = MakeSetUp(base / L"npm 100% c!", "npm's claude.cmd", true, {});
     CHECK(plain.text.find(L"chcp") == std::wstring::npos && user.text.find(L"chcp") == std::wstring::npos && foreign.text.find(L"chcp") != std::wstring::npos, "shim: only the foreign folder without a variable needs the code page");
 
-    const auto pwsh = ResolvePwshLauncher();
+    const auto pwsh = FindPowerShell7({}).exe;
     for (const auto* set : { &plain, &user, &foreign, &odd, &npm })
     {
         PromptsFromCmd(*set);

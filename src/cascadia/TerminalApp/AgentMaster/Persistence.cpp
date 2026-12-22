@@ -964,6 +964,8 @@ namespace Agentmaster
         auto o = json::Value::MkObj();
         o.Set(L"skipPermissions", json::Value::MkBool(s.skipPermissions));
         o.Set(L"shimSkipPermissions", json::Value::MkBool(s.shimSkipPermissions));
+        o.Set(L"powerShell7Path", json::Value::MkStr(s.powerShell7Path));
+        o.Set(L"powerShell7AskAtStart", json::Value::MkBool(s.powerShell7AskAtStart));
         o.Set(L"trustWorkspaceOnLaunch", json::Value::MkBool(s.trustWorkspaceOnLaunch));
         o.Set(L"model", json::Value::MkStr(s.model));
         o.Set(L"launchModels", json::Value::MkStr(s.launchModels));
@@ -1206,6 +1208,8 @@ namespace Agentmaster
         AppSettings s; // any missing field keeps the struct default (== prior hardcoded behavior)
         s.skipPermissions = v.BoolAt(L"skipPermissions", true);
         s.shimSkipPermissions = v.BoolAt(L"shimSkipPermissions", true); // absent => true: what the shim always did
+        s.powerShell7Path = v.StrAt(L"powerShell7Path");
+        s.powerShell7AskAtStart = v.BoolAt(L"powerShell7AskAtStart", true);
         // Absent => true: pre-trusting the workspace is what keeps an unattended tab off Claude's
         // startup trust modal, so an existing settings.json adopts it (there is nothing to preserve —
         // the dialog was never a feature anyone chose).

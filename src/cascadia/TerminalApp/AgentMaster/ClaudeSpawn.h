@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -158,7 +159,7 @@ namespace Agentmaster
     // The PowerShell host EXEC-FORM hooks spawn directly: Windows PowerShell 5.1 (<System32>\
     // WindowsPowerShell\v1.0\powershell.exe, always present on Windows 10/11 and measured the quickest
     // and steadiest start for the forwarder: ~0.21-0.40 s vs pwsh 7's ~0.29-0.69 s), falling back to
-    // ResolvePwshLauncher's pick (pwsh.exe on PATH) when System32's copy is missing.
+    // FindPowerShell7's pick when System32's copy is missing.
     // Returns a full path, or "" when no PowerShell exists at all (the caller then keeps shell form).
     // Never throws.
     std::wstring ResolveHookHostExe();
@@ -228,7 +229,7 @@ namespace Agentmaster
     //   as the session's FIRST turn on startup — the zero-race way to hand a new session its opening
     //   message (no stdin injection, no TUI-init Enter-eaten window; the prompt fires a real
     //   UserPromptSubmit hook, so state/record ride the normal push path). PS-quoted via
-    //   PsDoubleQuote — the managed commandline is invoked by the pwsh host's `&` operator
+    //   PsProgramArgument — the managed commandline is invoked by the pwsh host's `&` operator
     //   (BuildPwshHostedCommandline), so PowerShell parsing rules govern the arg. Empty => no arg
     //   (byte-identical to the pre-parameter commandline).
     // extraArgs (Agentmaster, PRESETS): pre-rendered claude arguments (RenderLaunchExtraArgs: --effort,
@@ -309,7 +310,7 @@ namespace Agentmaster
     std::wstring BuildClaudeAttachCommandline(std::wstring_view claudeLauncher, std::wstring_view jobId);
 
     // Agentmaster (PRESETS): render a compiled launch's command-line additions — `--effort <level>`, then
-    // `--append-system-prompt "<note>"` (PsDoubleQuote: the managed command line runs under the pwsh host's
+    // `--append-system-prompt "<note>"` (PsProgramArgument: the managed command line runs under the pwsh host's
     // `&` operator, so PowerShell parses it), then the preset's extra arguments verbatim. --model is NOT
     // here: BuildClaudeCommandline's modelOverride carries it, so a preset model and a picked model quote
     // the same way.
@@ -489,8 +490,23 @@ namespace Agentmaster
     // so PS parsing — not CreateProcessW — governs its args, and a path carrying $ or ` must not
     // expand. (PsSingleQuote is unsuitable here only by convention — the commandline's existing
     // args are all double-quoted, and mixing styles in one line reads worse in Copy-Launch-CLI.)
-    // Pure + unit-tested.
+    // Pure + unit-tested. ⚠ A text that goes on to a PROGRAM takes PsProgramArgument instead.
     std::wstring PsDoubleQuote(std::wstring_view s);
+
+    /// <summary>
+    /// PsDoubleQuote for a text PowerShell hands on to a program (claude's first message, a preset's note), written so that the
+    /// program gets it unchanged from the PowerShell sessions run in.
+    /// </summary>
+    /// <remarks>
+    /// PowerShell before 7.3 puts an argument on the program's command line without escaping the double quotes in it: a briefing
+    /// ended at its first quoted phrase, and the rest arrived as further arguments. There the quotes are escaped here (a backslash,
+    /// the rule C programs read their command line by); from 7.3 on PowerShell does it itself, and doing it twice would show the
+    /// backslashes.
+    /// </remarks>
+    /// <param name="text">The text.</param>
+    /// <returns>The argument for the script, quotes included.</returns>
+    /// <exception cref="std::bad_alloc">If it cannot be allocated.</exception>
+    std::wstring PsProgramArgument(std::wstring_view text);
 
     // Agentmaster (COMMANDS.md — /handover content injection). The COMMANDLINE-TIER threshold, in
     // POST-PsDoubleQuote-escape characters — NOT a truncation bound (the message is NEVER
@@ -513,9 +529,9 @@ namespace Agentmaster
     // checks it against CreateProcessW's 32,767.
     inline constexpr size_t kHandoverPromptEscapedBudget = 10'000;
 
-    // PURE: `text`'s POST-PsDoubleQuote-escape character cost (the tier check's input — the
-    // PsDoubleQuote cost model: ` $ and a double quote cost 2, everything else 1). Unit-tested against the REAL
-    // PsDoubleQuote output size so the model can't drift.
+    // `text`'s character cost inside PsProgramArgument's quotes (the tier check's input — the
+    // PsDoubleQuote cost model: ` $ and a double quote cost 2, everything else 1; a plain double quote costs 3 on a
+    // PowerShell before 7.3). Unit-tested against the REAL output size so the model can't drift.
     size_t PsEscapedCost(std::wstring_view text);
 
     // Agentmaster (COMMANDS.md — /handover content injection). Read the handover markdown and
@@ -1117,13 +1133,76 @@ namespace Agentmaster
     // is not found anywhere (the spawn then falls back to the bare `codex` token + the error).
     std::wstring ResolveCodexLauncher();
 
-    // Agentmaster. Resolve the PowerShell host that wraps a managed agent session (see
-    // BuildPwshHostedCommandline), as a FULL PATH (ConPTY's CreateProcessW appends only ".exe" and
-    // ignores PATHEXT, so the full path is mandatory). Prefers `pwsh.exe` (PowerShell 7) on PATH;
-    // falls back to Windows PowerShell (<System32>\WindowsPowerShell\v1.0\powershell.exe — always
-    // present). Empty only if neither is found (the launch then falls back to the bare `pwsh.exe`
-    // token). Resolved ONCE at engine init into Engine::pwshExePath.
-    std::wstring ResolvePwshLauncher();
+    /// <summary>The PowerShell 7 that sessions run in, as found on this PC (POWERSHELL7.md §1).</summary>
+    struct PowerShell7Found
+    {
+        /// <summary>Its pwsh.exe as a full path; "" = this PC has none.</summary>
+        std::wstring exe;
+        /// <summary>Its version; nullopt when the file says none (the Microsoft Store's alias is an empty file).</summary>
+        std::optional<ClaudeFileVersion> version;
+        /// <summary>Where it was found, for Settings and the log: "set in Settings", "on PATH", "in Program Files", ….</summary>
+        std::wstring where;
+    };
+
+    /// <summary>The places PowerShell 7 is looked for in, so the harness can point the search at folders of its own.</summary>
+    struct PowerShell7Places
+    {
+        /// <summary>PATH's folders, in order.</summary>
+        std::vector<std::wstring> pathFolders;
+        /// <summary>Folders that hold one folder per version, as Microsoft's MSI lays them out: C:\Program Files\PowerShell.</summary>
+        std::vector<std::wstring> versionFolders;
+        /// <summary>Single files, each with its words for PowerShell7Found::where, in order.</summary>
+        std::vector<std::pair<std::wstring, std::wstring>> files;
+        /// <summary>Whether an installer is still at work on this pwsh.exe. Such a one is passed over: it cannot run yet. Empty =
+        /// never.</summary>
+        std::function<bool(const std::wstring& exe)> unfinished;
+    };
+
+    /// <summary>
+    /// Finds PowerShell 7 among the places given: the user's own choice, then PATH, then the version folders (a stable one before a
+    /// preview, then the newest), then the single files.
+    /// </summary>
+    /// <remarks>
+    /// Its exe is pwsh.exe, never powershell.exe: that one is Windows PowerShell 5.1, whose file version is Windows' own (10.0),
+    /// so a version check alone would take it for a newer PowerShell. PowerShell Core 6 is a pwsh.exe too, and only its version tells.
+    /// </remarks>
+    /// <param name="overridePath">The path from Settings ("" = none). One that is no PowerShell 7 is passed over, not an error.</param>
+    /// <param name="places">Where to look.</param>
+    /// <param name="versionOf">Reads a file's version; the harness gives its own. Empty = ReadClaudeFileVersion.</param>
+    /// <returns>The one to use; `exe` is "" when there is none.</returns>
+    /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+    PowerShell7Found FindPowerShell7In(std::wstring_view overridePath, const PowerShell7Places& places, const std::function<std::optional<ClaudeFileVersion>(const std::wstring&)>& versionOf = {});
+
+    /// <summary>
+    /// Finds PowerShell 7 on this PC, however it was installed: Microsoft's MSI, the Microsoft Store, winget, scoop, a .NET tool, or
+    /// a ZIP the user named in Settings. The same places Windows Terminal looks in for its PowerShell profile, and PATH.
+    /// </summary>
+    /// <remarks>
+    /// Always a full path: ConPTY's CreateProcessW appends only ".exe" and ignores PATHEXT, and a PowerShell that was installed a
+    /// moment ago is on no running program's PATH yet. A few file checks (a millisecond); Engine::pwshExePath caches the answer.
+    /// </remarks>
+    /// <param name="overridePath">AppSettings::powerShell7Path.</param>
+    /// <returns>It; `exe` is "" when this PC has none, and then no session can start (EnsurePowerShell7Available).</returns>
+    /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+    PowerShell7Found FindPowerShell7(std::wstring_view overridePath);
+
+    /// <summary>Whether a pwsh.exe found earlier can be started now: it is still there, and no installer is at work on it.</summary>
+    /// <remarks>
+    /// Microsoft's installer copies several hundred files, pwsh.exe among the first: for 5 to 7 s it is there and cannot run
+    /// (measured), so a session started then died at once. The same goes for an update of PowerShell while Agentmaster runs.
+    /// </remarks>
+    /// <param name="exe">The full path.</param>
+    /// <returns>True when a session can be started in it. A file check and one system call.</returns>
+    /// <exception cref="std::bad_alloc">If a path cannot be allocated (only while an installer runs).</exception>
+    bool PowerShell7Usable(const std::wstring& exe);
+
+    /// <summary>
+    /// Tells the quoting which PowerShell sessions run in (PsProgramArgument, PsEscapedCost). The engine calls it with every one it
+    /// takes; until then the rule of 7.3 and later applies.
+    /// </summary>
+    /// <param name="found">The one sessions run in. A file that says no version counts as a current one: it is the Microsoft Store's
+    /// alias, and the Store keeps its PowerShell up to date.</param>
+    void UsePowerShell7(const PowerShell7Found& found) noexcept;
 
     /// <summary>
     /// The three files the generated `claude` shims name, as full paths with backslashes.

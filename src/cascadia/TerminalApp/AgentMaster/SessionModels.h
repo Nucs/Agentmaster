@@ -2847,6 +2847,20 @@ namespace Agentmaster
         /// claude shim").
         /// </remarks>
         bool shimSkipPermissions{ true };
+        /// <summary>
+        /// The pwsh.exe sessions run in, when the user names one (POWERSHELL7.md §1). "" = Agentmaster finds it by itself.
+        /// </summary>
+        /// <remarks>
+        /// The way out on a PC where nothing may be installed: Microsoft's ZIP needs no administrator rights, and its pwsh.exe is on
+        /// no PATH. A path that names no PowerShell 7 is passed over and the search goes on, so a deleted folder never blocks the
+        /// sessions of a PC that has another one.
+        /// </remarks>
+        std::wstring powerShell7Path{};
+        /// <summary>
+        /// Whether a start without PowerShell 7 asks to install it. "Not now" in that question turns it off for good; starting a
+        /// session still asks, because none can start without it, and Settings keeps the install.
+        /// </summary>
+        bool powerShell7AskAtStart{ true };
         // Agentmaster: pre-trust a session's working directory before launching claude there, by
         // seeding ~/.claude.json projects[<repo-or-dir>].hasTrustDialogAccepted = true (the remedy
         // Claude Code itself prints; see ClaudeSpawn.h's workspace-trust block for the full gate).

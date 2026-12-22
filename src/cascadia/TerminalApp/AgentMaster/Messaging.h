@@ -335,6 +335,9 @@ namespace Agentmaster::Msg
         // answered or the time is up, and must never run on a window's UI thread: the service calls it on a worker thread of
         // its own. Empty = no window step (the launch goes to the engine's choice of window).
         std::function<std::vector<WindowCensus>(uint32_t timeoutMs)> windowCensus;
+        // POWERSHELL7.md: why NO session can start on the PC at the moment (it has no PowerShell 7), as whole sentences for a topic;
+        // "" = they can. Asked before every start the bot makes (_folderMissingNote), on its own threads. Empty = never blocked.
+        std::function<std::wstring()> startBlocked;
         // §21.40: the native claude.exe the engine launches sessions with (Engine::claudeExePath; "" = Claude Code not found), for
         // /status's account and plan usage, which Claude Code prints itself (ClaudeStatusProbe). Called on the poll thread when a
         // report starts (_startClaudeStatusReport hands the path to the report's worker), and (§21.43) on the voice thread for
@@ -2306,8 +2309,9 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If the outcome text or a hold cannot be allocated.</exception>
         std::wstring _reactivate(const std::wstring& sessionId);
         /// <summary>
-        /// FOLDER_GATE.md (THE MISSING-FOLDER GATE, Telegram's half): why a start of the session would fail — its working folder
-        /// was moved, renamed or deleted — in plain words for the topic; "" when the folder is there, unknown or cannot be judged.
+        /// FOLDER_GATE.md (THE MISSING-FOLDER GATE, Telegram's half): why a start of the session would fail — the PC has no
+        /// PowerShell 7 (ServiceHooks::startBlocked, asked first), or its working folder was moved, renamed or deleted — in plain
+        /// words for the topic; "" when nothing is known to stand in the way.
         /// The poll thread never blocks on an offline share: the folder is asked through SharedFolderProber (a bounded wait),
         /// and only a quick "not a folder" is read again exactly (ProbeWorkingFolder: an access refusal is not "missing").
         /// </summary>

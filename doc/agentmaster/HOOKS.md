@@ -257,7 +257,7 @@ before the prompt is sent, `Stop` before the turn ends, `PreCompact` before comp
   spaces needs nothing). The host is Windows PowerShell 5.1 by full path (`ResolveHookHostExe`),
   measured the quickest steady start for the forwarder: ~0.21–0.40 s, against pwsh 7's
   ~0.29–0.69 s. The forwarder is written for 5.1 anyway (its BOM and ASCII body exist for 5.1's
-  parser). `ResolvePwshLauncher`'s pick is the fallback on a Windows without 5.1.
+  parser). The PowerShell 7 sessions run in (`FindPowerShell7`) is the fallback on a Windows without 5.1.
 - **The version gate** (`SelectHookExecHost`). An older claude does not know `args`: it would run
   `command` through its shell with **no arguments**, and the forwarder would never see its `-File`.
   So exec form is written only when the resolved native `claude.exe` carries a PE FileVersion

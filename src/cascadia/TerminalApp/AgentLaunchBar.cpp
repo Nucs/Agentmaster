@@ -37,7 +37,7 @@
 #include <optional>
 #include <system_error> // std::error_code — non-throwing create_directories
 #include <utility> // std::exchange — the drop-down re-fit tick consumes its "re-anchor round" flag
-#include <shobjidl.h> // IFileOpenDialog — required BY AgentManagerContent.Internal.h's PickFolder / PickClaudeExe helpers (per-TU anonymous-namespace copy)
+#include <shobjidl.h> // IFileOpenDialog — required BY AgentManagerContent.Internal.h's PickFolder / PickProgram helpers (per-TU anonymous-namespace copy)
 
 using namespace winrt::Windows::Foundation;
 // Using-DECLARATIONS (not a directive) for the color helpers: a `using namespace

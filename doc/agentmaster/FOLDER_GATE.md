@@ -71,6 +71,10 @@ Which folders count as missing (`ProbeWorkingFolder`, one `GetFileAttributesW` p
 
 ## 3. The seams
 
+**PowerShell 7 comes first** (POWERSHELL7.md §2). `_FolderGatePasses` asks `_PowerShellGatePasses` before it looks at the folder:
+without PowerShell 7 no session starts, whatever its folder. A start held there runs this gate again once PowerShell is there, and
+the reopened window's focused tab, the restore wake, Activate All and the bot's `_folderMissingNote` judge in the same order.
+
 - `TabManagement.cpp` `_OnTabSelectionChanged`: `_FolderGateHoldsTabSelection(tab, RemovedItems()[0])` runs before
   `_HideManagerPage`. It uses the Shift+Click veto's own revert (`_revertingTabSelection`).
 - `TerminalPage.AgentObserver.cpp`: `_ActivateDormantSession` (the gate), and `_ActivateAllDripStep`, which skips and then

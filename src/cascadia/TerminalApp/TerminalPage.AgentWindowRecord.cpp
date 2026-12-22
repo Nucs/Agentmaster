@@ -921,7 +921,10 @@ namespace winrt::TerminalApp::implementation
         // folder is gone only fails its start. No dialog opens by itself at a reopen (the owner's pick): such a tab waits, and
         // the Agent Manager page shows instead, exactly like a window that was on the page at close. A focused SHELL is made
         // later by the batch (its index is past the tabs that exist now), so it never waits here.
-        const bool focusWaits = targetAbs >= 0 && targetAbs < static_cast<int>(_tabs.Size()) && _FolderGateRestoreFocusWaits(_tabs.GetAt(static_cast<uint32_t>(targetAbs)));
+        const bool focusExists = targetAbs >= 0 && targetAbs < static_cast<int>(_tabs.Size());
+        // POWERSHELL7.md: without PowerShell 7 it waits the same way, and is entered by itself once that is there.
+        const bool focusWaitsForPowerShell = focusExists && _PowerShellRestoreFocusWaits(_tabs.GetAt(static_cast<uint32_t>(targetAbs)));
+        const bool focusWaits = focusWaitsForPowerShell || (focusExists && _FolderGateRestoreFocusWaits(_tabs.GetAt(static_cast<uint32_t>(targetAbs))));
         if (focusWaits)
         {
             targetAbs = -1;
@@ -964,7 +967,9 @@ namespace winrt::TerminalApp::implementation
         }
         else if (showManager)
         {
-            _ShowManagerPage(focusWaits ? L"reopened on the Manager: its focused tab's folder is missing" : L"reopened on the Manager");
+            _ShowManagerPage(focusWaitsForPowerShell ? L"reopened on the Manager: its focused tab waits for PowerShell 7" :
+                             focusWaits              ? L"reopened on the Manager: its focused tab's folder is missing" :
+                                                       L"reopened on the Manager");
         }
         // Agentmaster (TAB_TRAIL.md): no shell to re-make — the trail's saved shell stops of this window find no tab (dropped).
         // With shells, the batch's end does it (_tabTrailShellsAfterStartupBatch), once they exist.
@@ -1517,6 +1522,10 @@ namespace winrt::TerminalApp::implementation
         try
         {
             auto& queue = _restoreWake.wakeQueue;
+            if (!queue.empty() && !_PowerShellReady())
+            {
+                return; // POWERSHELL7.md: every wake would only fail. The queue keeps, and the timer's next tick looks again
+            }
             while (!queue.empty())
             {
                 const std::wstring id = queue.front();

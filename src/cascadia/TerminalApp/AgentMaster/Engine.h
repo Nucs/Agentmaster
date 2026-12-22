@@ -50,6 +50,7 @@ namespace Agentmaster
     class ProcessObserver;
     class CommandWatch; // COMMANDS.md — slash-command bindings + awaited follow-up activity
     class SessionDbRefresher; // SESSIONS_DB.md §7.6 — the session database's refresh tick (D16)
+    struct PowerShell7Found; // ClaudeSpawn.h — the PowerShell 7 sessions run in (POWERSHELL7.md)
     namespace Msg
     {
         class MessagingService; // MESSAGING.md — the fleet in Telegram (the bot runs inside this process, D1)
@@ -137,10 +138,18 @@ namespace Agentmaster
         // Agentmaster. The PowerShell host that wraps every managed agent (Claude/Codex) session, so
         // quitting the agent (Ctrl+C / /exit) drops to a live `PS <cwd>>` prompt at the working dir
         // instead of the ConPTY root dying into a dead "press Enter to restart" pane (see
-        // BuildPwshHostedCommandline). Resolved ONCE at engine init via ResolvePwshLauncher(): the full
-        // path to pwsh.exe (PowerShell 7) on PATH, else Windows PowerShell under System32; EMPTY only if
-        // neither is found (the launch then falls back to the bare `pwsh.exe` token).
+        // BuildPwshHostedCommandline). The full path to a PowerShell 7 pwsh.exe (FindPowerShell7), or
+        // EMPTY when this PC has none: then NO session starts (POWERSHELL7.md; the gate is
+        // EnsurePowerShell7Available). Windows PowerShell 5.1 never stands in: it passes a double quote
+        // to a program unescaped, so a first message was cut at its first quote there. UI-thread-owned
+        // (engine init, the gate's re-check, a Settings save); other threads read powerShell7Ready.
         std::wstring pwshExePath;
+        // Whether pwshExePath names one, for the threads that must not touch the string (the Telegram bot
+        // refuses a phone's start by it). Written with it.
+        std::atomic<bool> powerShell7Ready{ false };
+        // When the last search that found nothing ran (GetTickCount64), so that a gate asked once per tab
+        // searches at most once a second. UI thread.
+        uint64_t powerShell7SearchedTickMs{ 0 };
 
         // Restore (loading sessions.json + re-launching the saved fleet) is a PROCESS-once
         // action — the registry is now shared, so if every window's _OnFirstLayout restored,
@@ -513,6 +522,33 @@ namespace Agentmaster
     // Settings cog's claude-path override is saved, so a Browse/override takes effect WITHOUT a
     // restart. Updates SharedEngine().claudeExePath and returns it ("" => still not detected).
     std::wstring RefreshClaudeExe(std::wstring_view overridePath);
+
+    /// <summary>Whether PowerShell 7 was there at the last look, so whether sessions can start. From any thread; never searches.</summary>
+    /// <returns>The cached answer.</returns>
+    bool PowerShell7Available() noexcept;
+
+    /// <summary>
+    /// The gate in front of every session start: whether PowerShell 7 is there, looking again when it was not. UI thread.
+    /// </summary>
+    /// <remarks>
+    /// It heals itself in both directions. A PowerShell installed while Agentmaster runs (its own install, winget, the Store) is
+    /// found at the next ask, and its folder goes on this process's PATH, because tabs restored without it name a bare `pwsh.exe`.
+    /// One that vanished (uninstalled, or a folder that moved with an update) is searched for again. Asked once per tab by the bulk
+    /// starts, so a search that finds nothing is not repeated within a second.
+    /// </remarks>
+    /// <param name="searchNow">Search although the last one was a moment ago: an install has just finished.</param>
+    /// <returns>True when sessions can start.</returns>
+    bool EnsurePowerShell7Available(bool searchNow = false);
+
+    /// <summary>Looks again after the path in Settings changed. UI thread.</summary>
+    /// <param name="overridePath">AppSettings::powerShell7Path as it is now.</param>
+    /// <returns>What sessions use from now on; `exe` is "" when there is none.</returns>
+    PowerShell7Found RefreshPowerShell7(std::wstring_view overridePath);
+
+    /// <summary>Why a session cannot start on this PC, for whoever asked from elsewhere: a Telegram topic, the AI search.</summary>
+    /// <returns>Two sentences; a dialog at the PC has its own words.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    std::wstring PowerShell7MissingText();
 
     // Agentmaster (QUESTION TOOLS — HOOKS.md "Question tools", QuestionTools.h): install the question tools of a
     // settings text as this process's list (SetQuestionToolPatterns), the one the scanner and the summary analyzer judge

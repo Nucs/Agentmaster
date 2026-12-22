@@ -3057,6 +3057,7 @@ namespace winrt::TerminalApp::implementation
                     // stale form copy (or the board-sort cycle's content copy, which never learns of this window's own flip)
                     // must not undo a flip made since the cog opened.
                     s.autoHideTabRow = disk.autoHideTabRow;
+                    s.powerShell7AskAtStart = disk.powerShell7AskAtStart; // POWERSHELL7.md: the question's own "Not now", never this form
 
                 }
                 // Inferred-workdir inputs (mode / "Use .git folder to infer") — capture the change
@@ -3198,6 +3199,7 @@ namespace winrt::TerminalApp::implementation
                     ::Agentmaster::SetClaudeShimSkipsPermissions(::Agentmaster::AgentmasterStateDir(), s.shimSkipPermissions);
                 }
                 CATCH_LOG();
+                self->_PowerShellPathChanged(s.powerShell7Path); // POWERSHELL7.md: the PowerShell the next session starts in
                 // Cross-window settings broadcast: live-propagate the merged settings to every OTHER open
                 // window, so the Explorer-Tree / Triage-Board sort (and the cog's globals) sync immediately
                 // instead of only on each window's next launch. The source window already applied it (its
@@ -3210,6 +3212,13 @@ namespace winrt::TerminalApp::implementation
         // M10 Increment 3 (PERSISTENCE.md §13.5): the Manager's "Reopen Windows (N)" recover button —
         // reopen saved windows that aren't currently open, the runtime analog of the Emperor's startup
         // reopen loop. Dispatched on the page (it owns the wt-exe new-window path).
+        // POWERSHELL7.md §4: the Settings button opens the same question a start without PowerShell 7 asks.
+        content->SetPowerShell7InstallHandler([weakThis]() {
+            if (auto self = weakThis.get())
+            {
+                self->_PowerShellAsk(false);
+            }
+        });
         content->SetReopenWindowsHandler([weakThis]() {
             if (auto self = weakThis.get())
             {

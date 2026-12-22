@@ -136,7 +136,7 @@
 #include <limits> // the chips row's wrap panel measures its children with an unbounded height (SIDE_PANEL.md §2l)
 #include <mmsystem.h> // PlaySoundW — the chime every Agentmaster copy plays (the AI strip's copy button, SIDE_PANEL.md §2h)
 #include <map> // the cached tag-color map (folded tag name -> "#AARRGGBB") the cards' ribbons resolve against
-#include <shobjidl.h> // IFileOpenDialog — required BY AgentManagerContent.Internal.h's PickClaudeExe helper (per-TU anonymous-namespace copy)
+#include <shobjidl.h> // IFileOpenDialog — required BY AgentManagerContent.Internal.h's PickProgram helper (per-TU anonymous-namespace copy)
 #include <string_view> // the list update's duplicate-id belt (a set of views into the snapshot's ids)
 #include <unordered_set>
 #include <vector>

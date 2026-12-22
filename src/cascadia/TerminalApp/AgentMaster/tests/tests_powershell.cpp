@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../ClaudeStatus.h" // RunClaudeCapture: a hidden child with its output (here: PowerShell, never claude)
+#include "../LaunchPresets.h" // CompiledClaudeLaunch: a preset with a note
 #include "../PortableInstall.h" // PsQuote, Base64Utf16
 #include "../PowerShellQuote.h"
 
@@ -46,6 +47,8 @@ namespace
             { "text that would run as a command", L"Notes \x201C ; Write-Output PWNED ; \x201C end" },
             { "curly apostrophes", L"it\x2019s Eli\x2018s \x201Aplan\x201B" },
             { "a quote at the end", L"ends with a quote \x201D" },
+            { "backslashes in front of quotes", L"Open \"C:\\my dir\\\" and \\\\\"srv\"\\x, then go on" },
+            { "a backslash at the end", L"Look in C:\\my work\\" },
         };
     }
 
@@ -83,22 +86,94 @@ namespace
     /// A /handover briefing through the app's own launch line (BuildClaudeCommandline inside BuildPwshHostedCommandline, console
     /// guard included): the first message must reach claude whole, as one argument.
     /// </summary>
-    /// <param name="host">The PowerShell 7 the app would use.</param>
-    void BriefingArrivesWhole(const std::wstring& host)
+    /// <param name="host">The PowerShell 7 the app would use, or Windows PowerShell 5.1, which passes arguments on the way 7.0 to 7.2
+    /// do: with it the old rule is checked on every PC.</param>
+    /// <param name="name">Its name for the failure lines.</param>
+    void BriefingArrivesWhole(const std::wstring& host, const std::string& name)
     {
         wchar_t self[MAX_PATH * 2];
         const DWORD selfLength = ::GetModuleFileNameW(nullptr, self, static_cast<DWORD>(std::size(self)));
         CHECK(selfLength > 0 && selfLength < std::size(self), "briefing: the stand-in claude is this exe");
-        for (const auto& [what, text] : QuoteTexts())
-        {
+        const auto arrives = [&](const std::wstring& text) {
             const std::wstring inner = BuildClaudeCommandline(L"C:/p/hooks settings.json", L"sid-1", false, true, {}, std::wstring_view{ self, selfLength }, {}, text);
             const std::wstring hosted = BuildPwshHostedCommandline(host, inner);
             // The runner puts the exe in front itself, so the line's own quoted host comes off. -NoExit then reads its input,
             // which is empty here, and the PowerShell ends.
             const auto runs = StandInClaudeRuns(host, hosted.substr(hosted.find(L'"', 1) + 2));
-            CHECK(runs.size() == 1, (std::string{ "briefing: the launch line starts claude once, " } + what).c_str());
-            CHECK(!runs.empty() && runs[0].size() == 6 && runs[0].back() == text, (std::string{ "briefing: claude got the whole text as its last argument, " } + what).c_str());
+            return runs.size() == 1 && runs[0].size() == 6 && runs[0].back() == text; // one start of claude, the text its last argument
+        };
+
+        // Each start loads the user's profile, as a tab does, and costs a second or two: so the texts go together in one briefing,
+        // and alone only the one that has no space (PowerShell then writes no quotes of its own around it).
+        std::vector<std::pair<const char*, std::wstring>> texts;
+        std::wstring all;
+        for (auto& [what, text] : QuoteTexts())
+        {
+            if (text.back() == L'\\' && host == WindowsPowerShellPath())
+            {
+                continue; // 5.1 alone does not double a last backslash; no session runs in it
+            }
+            all += (all.empty() ? L"" : L"\n") + text;
+            texts.emplace_back(what, std::move(text));
         }
+        const bool whole = arrives(all);
+        CHECK(whole, (std::string{ "briefing: claude got all texts whole, as one argument, " } + name).c_str());
+        CHECK(arrives(L"\"now\""), (std::string{ "briefing: ...and a quoted word without a space, " } + name).c_str());
+        if (!whole)
+        {
+            for (const auto& [what, text] : texts)
+            {
+                CHECK(arrives(text), (std::string{ "briefing: " } + what + ", " + name).c_str()); // names the one that broke
+            }
+        }
+    }
+
+    /// <summary>A PowerShell of a version, as the search reports it.</summary>
+    /// <param name="major">Its version.</param>
+    /// <param name="minor">Its version.</param>
+    /// <returns>The found one; its exe is never run.</returns>
+    PowerShell7Found OfVersion(uint32_t major, uint32_t minor)
+    {
+        PowerShell7Found found;
+        found.exe = L"C:\\pwsh.exe";
+        ClaudeFileVersion version;
+        version.major = major;
+        version.minor = minor;
+        found.version = version;
+        return found;
+    }
+
+    /// <summary>What goes to a program is written by the PowerShell's own rule: 7.0 to 7.2 leave the escaping of a quote to us.</summary>
+    void OldPowerShellRule()
+    {
+        // Back to the rule of today, whatever happens in between: the tests after this one build launch lines too.
+        struct Restore
+        {
+            ~Restore() { UsePowerShell7({}); }
+        } const restore;
+        const std::wstring text = L"say \"hi\"";
+        UsePowerShell7(OfVersion(7, 2));
+        CHECK(PsProgramArgument(text) == L"\"say \\`\"hi\\`\"\"", "old rule: a quote gets its backslash");
+        CHECK(PsProgramArgument(L"a\\\"b") == L"\"a\\\\\\`\"b\"", "old rule: ...and a backslash in front of it is doubled");
+        CHECK(PsProgramArgument(L"C:\\a\\b \x201Cx\x201D") == PsDoubleQuote(L"C:\\a\\b \x201Cx\x201D"), "old rule: a path and typographic quotes stay as they are");
+        for (const auto& [what, each] : QuoteTexts())
+        {
+            CHECK(PsEscapedCost(each) == PsProgramArgument(each).size() - 2, (std::string{ "old rule: the size check counts what is written, " } + what).c_str());
+        }
+        CHECK(BuildClaudeCommandline(L"C:/p/s.json", L"sid-1", false, true, {}, {}, {}, text).find(PsProgramArgument(text)) != std::wstring::npos, "old rule: the launch line follows it");
+        CompiledClaudeLaunch preset;
+        preset.appendSystemPrompt = text;
+        CHECK(RenderLaunchExtraArgs(preset).find(PsProgramArgument(text)) != std::wstring::npos, "old rule: a preset's note follows it");
+        if (const auto old = WindowsPowerShellPath(); !old.empty())
+        {
+            BriefingArrivesWhole(old, "5.1, as 7.2 passes it");
+        }
+        UsePowerShell7(OfVersion(7, 3));
+        CHECK(PsProgramArgument(text) == PsDoubleQuote(text), "new rule: from 7.3 on PowerShell escapes it");
+        UsePowerShell7(OfVersion(8, 0));
+        CHECK(PsProgramArgument(text) == PsDoubleQuote(text), "new rule: ...and a later one");
+        UsePowerShell7({});
+        CHECK(PsProgramArgument(text) == PsDoubleQuote(text), "new rule: a file without a version is the Store's, a current one");
     }
 }
 
@@ -216,16 +291,19 @@ void TestPowerShellQuotes()
     {
         CHECK(PsEscapedCost(text) == PsDoubleQuote(text).size() - 2, (std::string{ "quotes: the size check counts what is written, " } + what).c_str());
     }
+    OldPowerShellRule();
 
     if (const auto old = WindowsPowerShellPath(); !old.empty())
     {
         QuotesRoundTrip(old, "Windows PowerShell 5.1");
     }
-    const auto host = ResolvePwshLauncher();
+    const auto host = FindPowerShell7({}).exe;
     if (host.size() > 8 && host.substr(host.size() - 8) == L"pwsh.exe")
     {
         QuotesRoundTrip(host, "PowerShell 7");
-        BriefingArrivesWhole(host);
+        UsePowerShell7(FindPowerShell7({}));
+        BriefingArrivesWhole(host, "PowerShell 7");
+        UsePowerShell7({});
     }
     else
     {

@@ -449,10 +449,27 @@ namespace Agentmaster::Msg
         });
     }
 
+    /// <summary>A refused start's reason as a reply: the folder icon for a missing folder, a warning sign for anything else.</summary>
+    /// <param name="note">_folderMissingNote's answer (not empty).</param>
+    /// <returns>The reply's HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    static std::wstring HeldStartReply(const std::wstring& note)
+    {
+        return (note.rfind(L"Its folder ", 0) == 0 ? std::wstring{ L"\U0001F4C2 " } : std::wstring{ L"\x26A0 " }) + TgEscapeHtml(note);
+    }
+
     std::wstring MessagingService::_folderMissingNote(const std::wstring& sessionId) const noexcept
     {
         try
         {
+            // POWERSHELL7.md: without PowerShell 7 no session starts at all, whatever its folder.
+            if (_hooks.startBlocked)
+            {
+                if (std::wstring why = _hooks.startBlocked(); !why.empty())
+                {
+                    return why;
+                }
+            }
             const auto s = _registry ? _registry->GetWithoutQueue(sessionId) : std::nullopt;
             if (!s || s->workingDir.empty())
             {
@@ -503,11 +520,11 @@ namespace Agentmaster::Msg
             {
                 if (const int64_t thread = _threadOf(sessionId); thread != 0)
                 {
-                    _reply(thread, L"\U0001F4C2 " + TgEscapeHtml(note), false);
+                    _reply(thread, HeldStartReply(note), false);
                 }
             }
-            _log(L"[msg] " + ShortId(sessionId) + L" not started (" + std::wstring{ where } + L"): its folder is missing" + (due ? L" - the topic was told" : L""));
-            LogNav(L"remote telegram start " + ShortId(sessionId) + L" -> held: its folder is missing (" + std::wstring{ where } + L")");
+            _log(L"[msg] " + ShortId(sessionId) + L" not started (" + std::wstring{ where } + L"): " + note + (due ? L" - the topic was told" : L""));
+            LogNav(L"remote telegram start " + ShortId(sessionId) + L" -> held (" + std::wstring{ where } + L"): " + note);
             return false;
         }
         if (_hooks.sessionAction)
@@ -531,7 +548,7 @@ namespace Agentmaster::Msg
             // /reactivate's reply), and nothing starts.
             if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
             {
-                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> held: its folder is missing");
+                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> held: " + missing);
                 return missing;
             }
             // A parked tab (restored, parked, revived, or cut off with the app): its claude starts in place and
@@ -559,7 +576,7 @@ namespace Agentmaster::Msg
             // window's restart would otherwise ask at the PC, where nobody may be).
             if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
             {
-                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> restart held: its folder is missing");
+                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> restart held: " + missing);
                 return missing;
             }
             // Its claude is up but the turn failed (an API error, a cut-off turn it did not resume), or claude exited
@@ -2342,7 +2359,7 @@ namespace Agentmaster::Msg
             // FOLDER_GATE.md: a tab whose folder is missing stays dormant; the reply says why.
             if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
             {
-                _reply(threadId, L"\U0001F4C2 " + TgEscapeHtml(missing), false);
+                _reply(threadId, HeldStartReply(missing), false);
                 done(L"ok");
                 return;
             }
@@ -2411,7 +2428,7 @@ namespace Agentmaster::Msg
                     // FOLDER_GATE.md: a restart in a folder that is gone only fails — asked about nothing, refused with the reason.
                     if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
                     {
-                        _reply(threadId, L"\U0001F4C2 " + TgEscapeHtml(missing), false);
+                        _reply(threadId, HeldStartReply(missing), false);
                         done(L"ok");
                         return;
                     }
@@ -3639,8 +3656,8 @@ namespace Agentmaster::Msg
             {
                 // FOLDER_GATE.md: every restart button of a session whose folder is gone — a restart there only fails, and the
                 // window's restart would ask at the PC: the answer says why, nothing restarts.
-                _reply(threadId, L"\U0001F4C2 " + TgEscapeHtml(missing), false);
-                LogNav(L"remote telegram " + k + L" " + ShortId(tok.sessionId) + L" -> held: its folder is missing");
+                _reply(threadId, HeldStartReply(missing), false);
+                LogNav(L"remote telegram " + k + L" " + ShortId(tok.sessionId) + L" -> held: " + missing);
             }
             else if (k == L"confirm-restartsession")
             {
@@ -4082,7 +4099,7 @@ namespace Agentmaster::Msg
         // FOLDER_GATE.md: a restart in a folder that is gone only fails — refused with the reason (the toast), before any question.
         if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
         {
-            LogNav(L"remote telegram restart (card) " + ShortId(sessionId) + L" -> held: its folder is missing");
+            LogNav(L"remote telegram restart (card) " + ShortId(sessionId) + L" -> held: " + missing);
             return missing;
         }
         // HOOKS.md "Interrupted turns": a turn the USER interrupted is asked about in the thread first (the buttons restart).

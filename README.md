@@ -120,7 +120,7 @@ In active use, shipping regular [**releases**](https://github.com/Nucs/Agentmast
 
 Prefer the files? Grab them from [**Releases**](https://github.com/Nucs/Agentmaster/releases): the **portable zip** (unzip, run `Agentmaster.exe` — its first launch asks the same question: **just for you** (recommended), **for all users**, **set it up for the signed-in user** when another account runs it, a folder you pick, here, keep it portable, or later) or the self-signed **`.msixbundle`** (trust that release's `Agentmaster.cer`, then `Add-AppxPackage`). For debugging, each release's zips carry a public PDB beside every binary, and its `_symbols.zip` assets hold the full PDBs, Source-Linked to the release's commit.
 
-First launch silently picks a per-install **profile folder** (`~/.agentmaster`) holding everything it persists. **Requires** Windows 10 19041+, x64/arm64, and a native [Claude Code](https://www.anthropic.com/claude-code) `claude.exe` on `PATH` (Codex optional).
+First launch silently picks a per-install **profile folder** (`~/.agentmaster`) holding everything it persists. **Requires** Windows 10 19041+, x64/arm64, a native [Claude Code](https://www.anthropic.com/claude-code) `claude.exe` on `PATH` (Codex optional), and PowerShell 7, which Agentmaster offers to install from Microsoft.
 
 ## <a href="#-docs--building"><img src="doc/agentmaster/img/icons/docs.png" width="30" height="30" align="absmiddle" alt=""></a> Docs & building
 

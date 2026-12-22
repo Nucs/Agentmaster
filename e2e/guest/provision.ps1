@@ -16,8 +16,8 @@
                             Claude Code at a pinned version, verified against the release manifest's SHA-256
                             (where Agentmaster's ResolveClaudeExe looks after PATH).
       C:\e2e\git\           PortableGit (Claude Code's Bash tool needs Git Bash on Windows).
-      C:\e2e\pwsh\          PowerShell 7 (only with -Pwsh; without it managed sessions run under Windows
-                            PowerShell 5.1 - Agentmaster's ResolvePwshLauncher fallback).
+      C:\e2e\pwsh\          PowerShell 7 (only with -Pwsh; without it Agentmaster starts no session and asks to
+                            install one, doc/agentmaster/POWERSHELL7.md), registered under App Paths.
       C:\e2e\venv\          a Python venv with the runner's packages (pytest, comtypes, psutil, pillow), filled by the
                             base Python's pip (the venv has no pip of its own since 2026-10-24).
       Defender exclusions   C:\e2e\pwsh, C:\e2e\venv and C:\e2e\git, the test tooling, are not scanned (the build under
@@ -42,7 +42,7 @@
     2026-10-23). "latest" or "stable" resolve through downloads.claude.ai.
 
 .PARAMETER Pwsh
-    Also install PowerShell 7 (the common user setup; Agentmaster prefers it for managed sessions).
+    Also install PowerShell 7. Agentmaster runs every session in it, and without one its question opens over the app.
 
 .PARAMETER MockPort
     The port the mock will listen on (written into the user environment). Default 8787.
@@ -374,6 +374,12 @@ if ($installLane) { Skip-InLane 'git' 'no install scenario starts a session' } e
 # ---- PowerShell 7 (optional) ------------------------------------------------------------------
 if ($Pwsh) {
     Step 'pwsh' {
+        # Registered as Microsoft's installer registers its own, so Agentmaster finds it in both lanes (POWERSHELL7.md s.1). The
+        # install lane keeps it off PATH on purpose: a tab of the installed copy must stay a Windows PowerShell there
+        # (test_install_typed.py), and without this entry the "PowerShell 7 isn't installed" question opens over its scenarios.
+        $appPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe'
+        if (-not (Test-Path $appPath)) { New-Item -Path $appPath -Force | Out-Null }
+        Set-Item -Path $appPath -Value "$Root\pwsh\pwsh.exe"
         if ((Test-Path "$Root\pwsh\pwsh.exe") -and -not $Force) { return 'skip: present' }
         $cached = Get-ChildItem $Cache -Filter 'PowerShell-*-win-x64.zip' -ErrorAction SilentlyContinue |
             Sort-Object Name -Descending | Select-Object -First 1
@@ -460,7 +466,7 @@ if ($installLane) { Skip-InLane 'userenv' 'the mock environment is for sessions'
             $changed += $k
         }
     }
-    # PATH: Git's cmd folder (a shell tab's `git`), and PowerShell 7 when installed (Agentmaster prefers pwsh).
+    # PATH: Git's cmd folder (a shell tab's `git`), and PowerShell 7 when installed (a shell tab's `pwsh`).
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if ($null -eq $userPath) { $userPath = '' }
     $want = @("$Root\git\cmd")

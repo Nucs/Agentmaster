@@ -234,7 +234,7 @@ number). The spike mock is one stdlib-only Python file (~520 lines with its docu
 | Agentmaster's own surfaces set about ten accessible names (the Home button, the side panel's launch button, the transcript overlay's controls) and no AutomationId; glyph buttons (eye, `!`, envelope, ⚙…) have no accessible name at all; cards, dots and badges built from `Border` / `Ellipse` have no automation peer | grep of `TerminalApp` (2026-10-22) | UI Automation can find text and named controls only. §6.3 adds names, ids and accessible state. |
 | `AgentSetTitledTip` (95 call sites) and `AgentSetTip` (239) set every tooltip | `AgentTipHelpers.h:483,622` | One edit there names most glyph buttons for UI Automation AND screen readers. |
 | The terminal is UI Automation class `TermControl`, type Text, with TextPattern | `TermControlAutomationPeer.cpp:275-283` | A test reads a tab's screen through UI Automation, independently of Agentmaster's draft detector. |
-| Managed sessions run under `pwsh.exe` when PowerShell 7 is on PATH, else Windows PowerShell 5.1 | `ClaudeSpawn.cpp:3618` `ResolvePwshLauncher` | The test machine installs PowerShell 7 (the common user setup); a 5.1-only lane covers the fallback. |
+| Managed sessions run under PowerShell 7's `pwsh.exe`; without one none starts, and a question offers to install it (POWERSHELL7.md) | `ClaudeSpawn.cpp` `FindPowerShell7` | The test machine has PowerShell 7 and registers it under App Paths (`provision.ps1 -Pwsh`), in the install lane too: there the question would open over the scenarios. |
 
 ---
 
@@ -413,7 +413,7 @@ memory_gb=6, cpus=4)`; deleted after each run (the user works and games on this 
 | Agentmaster build | the portable folder (`New-UnpackagedTerminalDistribution.ps1 -PortableMode`) copied to `C:\e2e\am\` | the unpackaged build users run; MSIX later for packaged-only features (toasts, AUMID) |
 | claude.exe | `downloads.claude.ai/claude-code-releases/<ver>/win32-x64/claude.exe`, verified against that version's `manifest.json` SHA-256, cached per version, copied to `%USERPROFILE%\.local\bin\` | where Agentmaster's `ResolveClaudeExe` looks |
 | Git for Windows (portable) | extracted to `C:\Program Files\Git` | Claude Code's Bash tool |
-| PowerShell 7 | the MSI or zip | the host Agentmaster prefers for managed sessions |
+| PowerShell 7 | the MSI or zip | every managed session runs in it |
 | Python venv | `pytest`, `comtypes`, `psutil`, `pillow` from cached wheels | the runner |
 | mockllm, amdriver, suites | copied from the repository at the tested commit | |
 

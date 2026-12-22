@@ -103,6 +103,47 @@ namespace Agentmaster
         }
     }
 
+    namespace
+    {
+        /// <summary>
+        /// Makes a search's result the engine's: the path sessions start with, the flag other threads read, and this process's PATH.
+        /// </summary>
+        /// <param name="e">The engine (its own init passes itself: SharedEngine() is not ready there).</param>
+        /// <param name="found">The result; `exe` "" = none.</param>
+        /// <param name="when">Why it was searched, for the log ("at start", "on a re-check").</param>
+        /// <returns>Whether there is one.</returns>
+        /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+        bool TakePowerShell7(Engine& e, const PowerShell7Found& found, const wchar_t* when)
+        {
+            const bool first = e.powerShell7SearchedTickMs == 0;
+            e.powerShell7SearchedTickMs = ::GetTickCount64();
+            if (first || e.pwshExePath != found.exe)
+            {
+                AppendStateLog(L"hooks.log",
+                               L"[pwsh7] " + std::wstring{ when } + L": " +
+                                   (found.exe.empty() ? std::wstring{ L"no PowerShell 7 on this PC, so no session can start" } :
+                                                        found.exe + L" (" + found.where + (found.version ? L", " + std::to_wstring(found.version->major) + L"." + std::to_wstring(found.version->minor) + L"." + std::to_wstring(found.version->build) : std::wstring{}) + L")") +
+                                   L"\n");
+            }
+            e.pwshExePath = found.exe;
+            e.powerShell7Ready.store(!found.exe.empty());
+            UsePowerShell7(found); // how a briefing's quotes are written depends on its version
+            if (!found.exe.empty() && ::SearchPathW(nullptr, L"pwsh.exe", nullptr, 0, nullptr, nullptr) == 0)
+            {
+                // Dormant tabs that were built while PowerShell was missing start a bare `pwsh.exe`, which CreateProcess looks for
+                // on THIS process's PATH; an installer changes only the PATH of programs that start later.
+                const size_t slash = found.exe.find_last_of(L"\\/");
+                std::wstring path(::GetEnvironmentVariableW(L"PATH", nullptr, 0), L'\0');
+                path.resize(path.empty() ? 0 : ::GetEnvironmentVariableW(L"PATH", path.data(), static_cast<DWORD>(path.size())));
+                if (slash != std::wstring::npos)
+                {
+                    ::SetEnvironmentVariableW(L"PATH", (path + (path.empty() ? L"" : L";") + found.exe.substr(0, slash)).c_str());
+                }
+            }
+            return !found.exe.empty();
+        }
+    }
+
     Engine& SharedEngine()
     {
         // Function-local static: C++ guarantees this initializer runs exactly once even if two
@@ -496,6 +537,11 @@ namespace Agentmaster
                 // runs (a path changed in the cog applies to the next report). The path's writer is the UI thread
                 // (RefreshClaudeExe); a report's worker copies it, as the Telegram search bridge's claudeExe does.
                 hooks.claudeExe = []() { return SharedEngine().claudeExePath; };
+                // POWERSHELL7.md: a phone's start is refused with the reason while the PC has no PowerShell 7. Asked on the bot's
+                // threads, so it looks for itself when the cached answer is no: the window's own gate finds the same one at the start.
+                hooks.startBlocked = []() {
+                    return PowerShell7Available() || !FindPowerShell7(LoadAppSettings().powerShell7Path).exe.empty() ? std::wstring{} : PowerShell7MissingText();
+                };
                 e->messaging = std::make_shared<Msg::MessagingService>(e->registry, e->scheduler, AgentmasterStateDir(), std::move(hooks));
                 // INTERACTIVE_TOOLS.md §6: the question registry, BEFORE Apply — the service becomes its acceptor when its bot runs,
                 // so a question hook that connects the moment the pipe opens (below) is already judged by it.
@@ -598,12 +644,11 @@ namespace Agentmaster
                 Startup::Phase(L"  ResolveCodexLauncher (PATH scan)", ::GetTickCount64() - _ts);
                 AppendStateLog(L"hooks.log", L"[engine] codex: " + (e->codexExePath.empty() ? std::wstring{ L"<not detected>" } : e->codexExePath) + L"\n");
                 // Resolve the PowerShell host that wraps every managed agent session (so quitting the
-                // agent drops to a live pwsh prompt at the cwd — BuildPwshHostedCommandline). pwsh.exe
-                // (PS7) on PATH, else Windows PowerShell; empty => the spawn falls back to the bare token.
+                // agent drops to a live pwsh prompt at the cwd — BuildPwshHostedCommandline). PowerShell 7
+                // only; none => no session starts and the first window asks to install it (POWERSHELL7.md).
                 _ts = ::GetTickCount64();
-                e->pwshExePath = ResolvePwshLauncher();
-                Startup::Phase(L"  ResolvePwshLauncher (PATH scan)", ::GetTickCount64() - _ts);
-                AppendStateLog(L"hooks.log", L"[engine] pwsh host: " + (e->pwshExePath.empty() ? std::wstring{ L"<not detected>" } : e->pwshExePath) + L"\n");
+                TakePowerShell7(*e, FindPowerShell7(LoadAppSettings().powerShell7Path), L"at start");
+                Startup::Phase(L"  FindPowerShell7", ::GetTickCount64() - _ts);
                 // Author the adoption shim, then prepend the shim dir for hand-typed `+`-tab self-wiring. (A PATH
                 // inherited from a tab already names a shim: ResolveRealClaude skips every one of them.)
                 _ts = ::GetTickCount64();
@@ -709,6 +754,38 @@ namespace Agentmaster
     bool ClaudeAvailable()
     {
         return !SharedEngine().claudeExePath.empty();
+    }
+
+    bool PowerShell7Available() noexcept
+    {
+        return SharedEngine().powerShell7Ready.load();
+    }
+
+    bool EnsurePowerShell7Available(bool searchNow)
+    {
+        auto& e = SharedEngine();
+        if (!e.pwshExePath.empty() && PowerShell7Usable(e.pwshExePath))
+        {
+            return true; // the usual case, a file check
+        }
+        const uint64_t now = ::GetTickCount64();
+        if (!searchNow && e.pwshExePath.empty() && now - e.powerShell7SearchedTickMs < 1000)
+        {
+            return false; // a bulk start asks once per tab, and nothing can have changed since the last search
+        }
+        return TakePowerShell7(e, FindPowerShell7(LoadAppSettings().powerShell7Path), L"on a re-check");
+    }
+
+    PowerShell7Found RefreshPowerShell7(std::wstring_view overridePath)
+    {
+        auto found = FindPowerShell7(overridePath);
+        TakePowerShell7(SharedEngine(), found, L"after a Settings save");
+        return found;
+    }
+
+    std::wstring PowerShell7MissingText()
+    {
+        return L"PowerShell 7 isn't installed on the PC, and sessions run in it. Open Agentmaster at the PC: it offers to install it.";
     }
 
     bool EnsureClaudeAvailable()

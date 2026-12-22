@@ -283,7 +283,7 @@ them).
    TUI-init Enter-eaten window (the Enter-retry class of problem does not exist here — a
    MULTI-LINE body is safe precisely because nothing is typed into the TUI: the whole document
    is ONE argv), and the prompt fires a real `UserPromptSubmit`, so state (`Running`) and the
-   Typed record ride the normal push path. PS-quoted via `PsDoubleQuote` (`` ` ``→` `` ``,
+   Typed record ride the normal push path. PS-quoted via `PsProgramArgument` = `PsDoubleQuote` (`` ` ``→` `` ``,
    `"`→`` `" ``, `$`→`` `$ ``) because the managed commandline is invoked by the pwsh host's `&`
    operator (`BuildPwshHostedCommandline`) — PowerShell parsing, not CreateProcessW, governs its
    args (a claude launch is never the `cmd /c` batch form: native-exe-only policy), and a PS
@@ -295,6 +295,9 @@ them).
    backtick before each, `PsSingleQuote` doubles each with itself, and `PsEscapedCost` counts them; the
    installer's twin (`PortableInstall.h` `PsQuote`) and the two places that quoted a path by hand use the
    same rule. `tests_powershell.cpp` proves it in the real PowerShells, a whole launch line included.
+   ⚠ **PowerShell 7.0 to 7.2 hand a plain `"` to a program unescaped** (7.3 does it right, 5.1 never did): there
+   `PsProgramArgument` adds the backslash claude's own argument parser takes away again, and `PsEscapedCost` counts it
+   (POWERSHELL7.md §1).
    **The size ceiling that forces the budget:** the
    prompt crosses TWO CreateProcessW hops capped at 32,767 chars each, and the binding one is the
    outer `-EncodedCommand` wrap — base64(UTF-16LE) costs ≈2.67× the pwsh script, so the script

@@ -862,6 +862,7 @@ namespace winrt::TerminalApp::implementation
             // Agentmaster ([startup] timing): the whole first-layout cost for THIS window. Compare to
             // the +Nms anchor to see how much launch time is window setup vs. the exe-side prelude.
             ::Agentmaster::Startup::Phase(L"first-layout TOTAL" + _wid, ::GetTickCount64() - _flStart);
+            _PowerShellAskAtStart(); // POWERSHELL7.md: a PC without PowerShell 7 can start no session, so its first start says so
 
             // Agentmaster (splash): do NOT dismiss the splash here. _OnFirstLayout returning only means
             // the restored tab OBJECTS were created — their TermControls + ConPTY claude.exe processes

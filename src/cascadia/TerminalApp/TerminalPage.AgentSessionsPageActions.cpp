@@ -125,7 +125,7 @@ namespace winrt::TerminalApp::implementation
                 }
             }))
         {
-            ::Agentmaster::LogNav(L"sessions resume-done (held \x2014 its folder is missing; the folder dialog decides)"); // pairs the BEGIN
+            ::Agentmaster::LogNav(L"sessions resume-done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)"); // pairs the BEGIN
             return {};
         }
         // Native-exe-only policy gate (auto-recovering): everything past here LAUNCHES a claude (seed an
@@ -205,7 +205,7 @@ namespace winrt::TerminalApp::implementation
                 }
             }))
         {
-            ::Agentmaster::LogNav(L"sessions fork-done (held \x2014 its folder is missing; the folder dialog decides)"); // pairs the BEGIN
+            ::Agentmaster::LogNav(L"sessions fork-done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)"); // pairs the BEGIN
             return {};
         }
         // Native-exe-only policy gate (auto-recovering): a fork is a claude launch (--fork-session).

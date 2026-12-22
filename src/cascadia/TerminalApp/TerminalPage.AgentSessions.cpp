@@ -417,7 +417,7 @@ namespace winrt::TerminalApp::implementation
                 }
             }))
         {
-            ::Agentmaster::LogNav(L"open-new claude done (held \x2014 the folder is missing; the folder dialog decides)"); // pairs the BEGIN
+            ::Agentmaster::LogNav(L"open-new claude done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)"); // pairs the BEGIN
             return {};
         }
         // Native-exe-only policy gate (auto-recovering). A page / tab-menu spawn that reaches here did
@@ -809,6 +809,12 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[handover-here] " + ::Agentmaster::ShortId(origin.id) + L" blocked - no native claude.exe\n");
             return {};
         }
+        if (!_PowerShellReady())
+        {
+            // POWERSHELL7.md: uninstalled under a running session. The origin tab stays as it is.
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[handover-here] " + ::Agentmaster::ShortId(origin.id) + L" blocked - no PowerShell 7\n");
+            return {};
+        }
         // Resolve the ORIGIN SESSION's pane specifically — by its connection's WT_SESSION == the
         // record's tabToken (the liveness sweep's discipline), NOT the tab's active/first pane: in
         // a user split the focused pane could be a sibling shell, and swapping THAT would replace
@@ -989,6 +995,14 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[launch-blocked] no native claude.exe; refusing to spawn \"" + std::wstring{ title } + L"\"\n");
             _NoteRemoteLaunchRefusal(::Agentmaster::RemoteLaunchResult::ClaudeMissing, {});
+            return nullptr;
+        }
+        // POWERSHELL7.md: the same backstop for PowerShell 7, behind the doors that ask. A window's restore is let through: its tabs
+        // are made without starting, and each waits for its own turn at a door.
+        if (!_relaunchingRestoredWindowTab && !_PowerShellReady())
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[launch-blocked] no PowerShell 7; refusing to spawn \"" + std::wstring{ title } + L"\"\n");
+            _NoteRemoteLaunchRefusal(::Agentmaster::RemoteLaunchResult::Failed, ::Agentmaster::PowerShell7MissingText());
             return nullptr;
         }
 
@@ -2641,7 +2655,7 @@ namespace winrt::TerminalApp::implementation
                 }
             }))
         {
-            ::Agentmaster::LogNav(L"open-new codex done (held \x2014 the folder is missing; the folder dialog decides)");
+            ::Agentmaster::LogNav(L"open-new codex done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)");
             return;
         }
         const auto spawnedTab = _LaunchCodexSession(workingDir, title, std::nullopt, {}, insertPosition);
@@ -2657,6 +2671,13 @@ namespace winrt::TerminalApp::implementation
     {
         if (!_sessionRegistry)
         {
+            return nullptr;
+        }
+        // POWERSHELL7.md: Codex is hosted in PowerShell 7 as well; the same backstop as _LaunchClaudeSession's.
+        if (!_relaunchingRestoredWindowTab && !_PowerShellReady())
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[launch-blocked] no PowerShell 7; refusing to spawn codex \"" + std::wstring{ title } + L"\"\n");
+            _NoteRemoteLaunchRefusal(::Agentmaster::RemoteLaunchResult::Failed, ::Agentmaster::PowerShell7MissingText());
             return nullptr;
         }
 
@@ -2827,6 +2848,16 @@ namespace winrt::TerminalApp::implementation
     // both the resume AND the fork on the rollout still existing.
     void TerminalPage::_AdoptExternalCodex(uint32_t pid, winrt::hstring cwd, bool fork)
     {
+        // POWERSHELL7.md: adopting starts a session here; the one outside goes on untouched while this waits.
+        if (!_PowerShellGatePasses(L"adopting a Codex session", [weak = get_weak(), pid, cwd, fork]() {
+                if (const auto self = weak.get())
+                {
+                    self->_AdoptExternalCodex(pid, cwd, fork);
+                }
+            }))
+        {
+            return;
+        }
         const std::wstring dir{ cwd };
         const int64_t start = ::Agentmaster::ProcessStartUnixMs(pid);
         const std::wstring uuid = ::Agentmaster::ResolveCodexSession(dir, start).sessionId;
@@ -2887,6 +2918,16 @@ namespace winrt::TerminalApp::implementation
     // found".
     void TerminalPage::_AdoptExternalClaude(uint32_t pid, winrt::hstring cwd, bool fork)
     {
+        // POWERSHELL7.md: adopting starts a session here; the one outside goes on untouched while this waits.
+        if (!_PowerShellGatePasses(L"adopting a Claude session", [weak = get_weak(), pid, cwd, fork]() {
+                if (const auto self = weak.get())
+                {
+                    self->_AdoptExternalClaude(pid, cwd, fork);
+                }
+            }))
+        {
+            return;
+        }
         // Native-exe-only policy gate (auto-recovering): adopt resumes/forks the external's conversation
         // into a NEW managed claude (a launch). The Manager's external-row Adopt already gates with the
         // rich modal upstream, so when Claude is missing this is reached only via non-Manager callers —
@@ -5204,6 +5245,16 @@ namespace winrt::TerminalApp::implementation
         if (!src)
         {
             return false; // not a known managed session
+        }
+        // POWERSHELL7.md: a fork is a start. Held = handled (true): the caller must not duplicate the tab in some other way.
+        if (!_PowerShellGatePasses(L"a fork of " + ::Agentmaster::ShortId(sourceId), [weak = get_weak(), sourceId, insertPosition, modelOverride, forkTurn]() {
+                if (const auto self = weak.get())
+                {
+                    self->_ForkManagedSessionById(sourceId, insertPosition, modelOverride, nullptr, forkTurn);
+                }
+            }))
+        {
+            return true;
         }
         // Nav audit BEGIN: the user forked a LIVE managed session (the WT tab "Fork session" / _DuplicateTab,
         // or the board/tree "Fork session" menu). Logs the SOURCE + kind before the launch; the matching

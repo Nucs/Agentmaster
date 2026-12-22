@@ -362,6 +362,7 @@
          AppendStateLog (ClaudeSpawn.cpp) and the startup timer (StartupTiming.h): one per log file, closed after 250 ms of quiet. -->
     <ClInclude Include="AgentMaster\LogAppender.h" />
     <ClInclude Include="AgentMaster\PowerShellQuote.h" />
+    <ClInclude Include="AgentMaster\PowerShell7Install.h" />
     <ClInclude Include="AgentMaster\SummaryPacing.h" />
     <!-- Agentmaster (PERSISTENCE.md section 21): the window record's NORMAL rectangle rules (pure, std-only), shared with the
          window host (AppHost.cpp in WindowsTerminal.exe captures and re-applies the rectangle). -->
@@ -547,6 +548,12 @@
       <DependentUpon>TerminalPage.xaml</DependentUpon>
       <SubType>Code</SubType>
     </ClCompile>
+    <!-- Agentmaster (POWERSHELL7.md): THE POWERSHELL 7 GATE - no session starts without it: the question with the install inside, what
+         waits for it, and the start's own question. The search is AgentMaster/ClaudeSpawn.cpp, the install AgentMaster/PowerShell7Install.cpp. -->
+    <ClCompile Include="TerminalPage.AgentPowerShell.cpp">
+      <DependentUpon>TerminalPage.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </ClCompile>
     <!-- Agentmaster (HOOKS.md "Background work a restart stopped - the wake"): the window's half of the wake - the watch a resume,
          restart or park arms, the reads on a worker, the send of "Resume" through the agentmaster-link mod once the session rests.
          The pure reading is AgentMaster/BackgroundWorkWake.h. -->
@@ -655,6 +662,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="AgentMaster\HooksBridge.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="AgentMaster\PowerShell7Install.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="AgentMaster\ClaudeSpawn.cpp">

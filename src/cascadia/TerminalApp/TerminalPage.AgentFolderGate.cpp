@@ -192,6 +192,12 @@ namespace winrt::TerminalApp::implementation
     {
         try
         {
+            // POWERSHELL7.md: without PowerShell 7 no session starts at all, whatever its folder. Asked first, and never overridden:
+            // the held start runs this gate again once it is there, with the folder still to be judged.
+            if (!_PowerShellGatePasses(what, [proceed]() { proceed(std::wstring{}); }))
+            {
+                return false;
+            }
             if (folder.empty())
             {
                 return true; // no folder recorded: nothing to judge (the start behaves as it always did)

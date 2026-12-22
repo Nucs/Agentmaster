@@ -3261,6 +3261,54 @@ namespace winrt::TerminalApp::implementation
         bool _OpenBackgroundSessionTab(const std::wstring& sessionId);
         bool _ActivateDormantSession(const std::wstring& sessionId); // Agentmaster (eager-init): start a DORMANT session's claude IN PLACE (no focus change) via TermControl::InitializeWithSize + SetStarted(true); returns true if it woke one (false: not hosted here / already started). UI thread.
 
+        // ===== Agentmaster (POWERSHELL7.md): THE POWERSHELL 7 GATE — TerminalPage.AgentPowerShell.cpp ========================
+        // Sessions run inside PowerShell 7, and none starts without it: a start made by hand asks to install it and goes on by itself
+        // afterwards, what starts by itself waits, the phone is refused with the reason. The missing-folder gate below asks this one
+        // first, so every start that passes it passes both. State is TU-local. UI thread only, every one of them.
+
+        /// <summary>Whether PowerShell 7 is there, looking again when it was not (EnsurePowerShell7Available). When it has just turned
+        /// up, everything that waited for it starts (_PowerShellArrived).</summary>
+        /// <returns>True when sessions can start.</returns>
+        /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+        bool _PowerShellReady();
+        /// <summary>
+        /// The gate of a start made by hand. True: go on. False: held — the question opens on the next tick, and
+        /// <paramref name="go"/> runs once PowerShell 7 is there. A phone's start and an automatic restart open no dialog: they are
+        /// refused with the reason, and <paramref name="go"/> is dropped.
+        /// </summary>
+        /// <param name="what">What the start is, for the log ("its resume").</param>
+        /// <param name="go">Runs the start again.</param>
+        /// <param name="key">What the held start replaces. "" = the last session the user tried to start, of which one is kept; a bulk
+        /// start names itself and its window, so each window's goes on.</param>
+        /// <returns>True when the caller starts now. Never throws: a failure is logged (Rule #18) and answers true.</returns>
+        /// <remarks>⚠ A caller that returns early on false must not have changed anything yet.</remarks>
+        bool _PowerShellGatePasses(const std::wstring& what, std::function<void()> go, const std::wstring& key = {});
+        /// <summary>A reopened window's focused tab: true when it is a session's and PowerShell 7 is missing, so the reopen shows the
+        /// Agent Manager page instead of entering (and so starting) it. It is entered once PowerShell 7 is there, unless the user
+        /// went elsewhere meanwhile.</summary>
+        /// <param name="tab">The tab the record names as focused.</param>
+        /// <returns>True when it waits. Never throws (logged, Rule #18).</returns>
+        bool _PowerShellRestoreFocusWaits(const winrt::TerminalApp::Tab& tab);
+        /// <summary>The first start without PowerShell 7 asks, once per run and until "Not now" (AppSettings::powerShell7AskAtStart).
+        /// Every window calls it after its first layout; the one in front asks.</summary>
+        /// <returns>Nothing (fire and forget); never throws (logged, Rule #18).</returns>
+        winrt::fire_and_forget _PowerShellAskAtStart();
+        /// <summary>The question, and the install inside it: what is missing, [Install PowerShell 7], then the progress, then ready or
+        /// what went wrong. Opened while an install runs, it shows that one. One in the whole app at a time.</summary>
+        /// <param name="atStart">True for the start's own question, whose "Not now" is remembered.</param>
+        /// <returns>Nothing (fire and forget); never throws (logged, Rule #18).</returns>
+        winrt::fire_and_forget _PowerShellAsk(bool atStart);
+        /// <summary>PowerShell 7 has just turned up: starts what waited, and refreshes this window's Settings.</summary>
+        void _PowerShellArrived() noexcept;
+        /// <summary>The path in Settings was saved: sessions use it from now on, and what waited starts if it is the first one.</summary>
+        /// <param name="path">AppSettings::powerShell7Path.</param>
+        void _PowerShellPathChanged(const std::wstring& path) noexcept;
+        /// <summary>Hears the installer for the rest of the process, whatever window started it. Called again, it does nothing.</summary>
+        /// <exception cref="std::bad_alloc">If the listener cannot be stored.</exception>
+        void _PowerShellListenToInstaller();
+        /// <summary>"Not now" at a start: saved, and told to every window.</summary>
+        void _PowerShellRememberNotNow() noexcept;
+
         // ===== Agentmaster (FOLDER_GATE.md): THE MISSING-FOLDER GATE — TerminalPage.AgentFolderGate.cpp ======================
         // A start in a working folder that was moved, renamed or deleted fails ("Could not access starting directory",
         // 0x8007010B). Every start made by hand asks first ([Choose the folder…] [Start anyway] [Cancel]); the automatic starts
@@ -3268,7 +3316,8 @@ namespace winrt::TerminalApp::implementation
         // purged build). UI thread only, every one of them.
 
         /// <summary>
-        /// The gate every start made by hand passes first. Answers true when the start may go on now: no folder recorded, the
+        /// The gate every start made by hand passes first (after the PowerShell 7 gate, which it asks before anything else: that one
+        /// may hold the start too). Answers true when the start may go on now: no folder recorded, the
         /// folder is there, or "Start anyway" approved this session (or folder) within the last minute. Otherwise holds it and
         /// answers false: a phone launch records the reason for Telegram (_NoteRemoteLaunchRefusal), an automatic restart
         /// records it (_connectionLostRestartRefusal), and a start made at the PC asks on the next tick (_FolderGateAsk) —

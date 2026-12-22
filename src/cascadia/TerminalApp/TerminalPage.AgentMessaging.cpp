@@ -48,7 +48,11 @@ namespace winrt::TerminalApp::implementation
                 // queued remote prompt can be delivered (the queue resumes by itself on SetStarted).
                 // Agentmaster (FOLDER_GATE.md): never in a folder that is gone — a phone start opens no dialog at the PC; the bot
                 // checks the folder itself and tells the topic (MessagingService::_startDormantTab), this is the PC's belt.
-                if (_FolderGateSkipsAutomaticStart(sessionId, L"Telegram", false))
+                if (!_PowerShellReady())
+                {
+                    answer = L"powershell-missing"; // POWERSHELL7.md: the bot asked before it came here; this is the PC's belt
+                }
+                else if (_FolderGateSkipsAutomaticStart(sessionId, L"Telegram", false))
                 {
                     answer = L"folder-missing";
                 }

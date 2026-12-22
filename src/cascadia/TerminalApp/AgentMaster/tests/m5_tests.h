@@ -526,6 +526,9 @@ std::wstring PowerShellScriptArgs(const std::wstring& script);
 // tests_claude_shim.cpp — HOOKS.md "The claude shim": the generated claude.cmd and POSIX claude, run in the real cmd, both
 // PowerShells and Git Bash with awkward prompts and folders; the permission switch; and that no shim is taken for a real claude.
 void TestClaudeShim();
+// tests_powershell7.cpp — POWERSHELL7.md: the search for PowerShell 7 on scratch folders, and its install as a state machine whose
+// outside world is replaced (nothing is downloaded, elevated or installed); the signature check on real files of this PC.
+void TestPowerShell7();
 // tests_commands.cpp — the FABRICATED /handover session: the design's expected transcript shape
 // (echo -> Write -> tool_result -> end_turn, real ISO timestamps) driven end-to-end through the
 // REAL parser + the _readDelta feed mapping + the DEFAULT disk probe; scenarios: happy path,

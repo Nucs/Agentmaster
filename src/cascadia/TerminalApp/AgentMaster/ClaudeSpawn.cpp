@@ -13,6 +13,7 @@
 // version.lib. Linked from HERE (the Updater.h #pragma idiom) because every binary that compiles this
 // TU — TerminalApp.dll, the m5 test harness, agentmaster-cli — would otherwise need its own link edit.
 #pragma comment(lib, "version.lib")
+#pragma comment(lib, "advapi32.lib") // RegGetValueW: FindPowerShell7's App Paths
 
 #include <algorithm> // std::all_of — BuildPwshHostedCommandline's token-variable name guard; std::replace — ExtendedLengthPathIfLong
 #include <atomic> // Agentmaster (perf): AgentmasterStateDir's rate-limited directory re-assert
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <tuple> // FindPowerShell7In ranks versions
 #include <unordered_map>
 #include <vector>
 
@@ -324,8 +326,55 @@ namespace Agentmaster
         return out;
     }
 
+    namespace
+    {
+        /// <summary>Whether the PowerShell sessions run in escapes a double quote for a program by itself (UsePowerShell7). True
+        /// until the engine has found one: every PowerShell since 7.3 does.</summary>
+        std::atomic<bool> g_powerShellPassesQuotes{ true };
+
+        /// <summary>
+        /// Escapes a text's plain double quotes for the command line a C program splits into its arguments: a quote gets a
+        /// backslash, and the backslashes right in front of it are doubled. The typographic quotes mean nothing there.
+        /// </summary>
+        /// <param name="text">The text.</param>
+        /// <returns>It, longer by one character per quote and per backslash in front of one.</returns>
+        /// <exception cref="std::bad_alloc">If it cannot be allocated.</exception>
+        std::wstring EscapeQuotesForPrograms(std::wstring_view text)
+        {
+            std::wstring out;
+            out.reserve(text.size() + 16);
+            size_t backslashes = 0; // the run that ends just before this character
+            for (const wchar_t c : text)
+            {
+                if (c == L'"')
+                {
+                    out.append(backslashes + 1, L'\\'); // the run stands in `out` once already
+                }
+                backslashes = c == L'\\' ? backslashes + 1 : 0;
+                out.push_back(c);
+            }
+            return out;
+        }
+    }
+
+    void UsePowerShell7(const PowerShell7Found& found) noexcept
+    {
+        g_powerShellPassesQuotes.store(!found.version || found.version->major > 7 || (found.version->major == 7 && found.version->minor >= 3));
+    }
+
+    std::wstring PsProgramArgument(std::wstring_view text)
+    {
+        return g_powerShellPassesQuotes.load() ? PsDoubleQuote(text) : PsDoubleQuote(EscapeQuotesForPrograms(text));
+    }
+
     size_t PsEscapedCost(std::wstring_view text)
     {
+        std::wstring escaped;
+        if (!g_powerShellPassesQuotes.load())
+        {
+            escaped = EscapeQuotesForPrograms(text); // what PsProgramArgument writes on an old PowerShell
+            text = escaped;
+        }
         // The cost model MUST mirror PsDoubleQuote above: exactly ` $ and the four double quotes
         // cost two (the backtick escape), everything else is one char. Tested against PsDoubleQuote
         // so they can't drift.
@@ -836,13 +885,13 @@ exit 0
 
         // Initial prompt (Agentmaster, COMMANDS.md — the /handover successor): the trailing
         // POSITIONAL prompt claude submits as the session's first turn on startup. Appended LAST
-        // (claude's arg parser takes the positional after any flags), PS-double-quoted — the
+        // (claude's arg parser takes the positional after any flags), quoted for PowerShell — the
         // managed commandline is invoked by the pwsh host's `&` operator, so PowerShell parsing
         // governs it (a claude launch is never the `cmd /c` batch form below: the native-exe-only
         // policy resolves a real claude.exe, and the empty-launcher fallback is a bare token).
         if (!initialPrompt.empty())
         {
-            cmd += L" " + PsDoubleQuote(initialPrompt);
+            cmd += L" " + PsProgramArgument(initialPrompt);
         }
 
         if (batch)
@@ -2293,9 +2342,9 @@ exit 0
         }
         if (!launch.appendSystemPrompt.empty())
         {
-            // PsDoubleQuote: the managed command line is parsed by PowerShell (the pwsh host's `&`), so a
+            // PsProgramArgument: the managed command line is parsed by PowerShell (the pwsh host's `&`), so a
             // note carrying $, ` or " must be escaped or it would expand / end the argument early.
-            add(L"--append-system-prompt " + PsDoubleQuote(launch.appendSystemPrompt));
+            add(L"--append-system-prompt " + PsProgramArgument(launch.appendSystemPrompt));
         }
         add(launch.extraArgs); // the user's own arguments, verbatim (the compile step refused Agentmaster's flags)
         return out;
@@ -3865,64 +3914,6 @@ send - nothing is submitted until the user presses Enter in that tab.
         return {};
     }
 
-    std::wstring ResolvePwshLauncher()
-    {
-        // Prefer pwsh.exe (PowerShell 7) on PATH — mirror ResolveRealClaude's PATH walk.
-        const std::wstring path = GetEnvW(L"PATH");
-        size_t start = 0;
-        while (start <= path.size())
-        {
-            size_t sc = path.find(L';', start);
-            if (sc == std::wstring::npos)
-            {
-                sc = path.size();
-            }
-            std::wstring dir = path.substr(start, sc - start);
-            start = sc + 1;
-            // Trim surrounding quotes / whitespace, skip empties.
-            while (!dir.empty() && (dir.front() == L'"' || dir.front() == L' '))
-            {
-                dir.erase(dir.begin());
-            }
-            while (!dir.empty() && (dir.back() == L'"' || dir.back() == L' '))
-            {
-                dir.pop_back();
-            }
-            if (dir.empty())
-            {
-                continue;
-            }
-            if (dir.back() != L'\\' && dir.back() != L'/')
-            {
-                dir.push_back(L'\\');
-            }
-            const std::wstring cand = dir + L"pwsh.exe";
-            const DWORD attr = ::GetFileAttributesW(cand.c_str());
-            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0)
-            {
-                return cand;
-            }
-        }
-        // Fall back to Windows PowerShell, always present under System32.
-        wchar_t sys[MAX_PATH];
-        const UINT n = ::GetSystemDirectoryW(sys, MAX_PATH);
-        if (n > 0 && n < MAX_PATH)
-        {
-            std::wstring cand{ sys, n };
-            if (cand.back() != L'\\' && cand.back() != L'/')
-            {
-                cand.push_back(L'\\');
-            }
-            cand += L"WindowsPowerShell\\v1.0\\powershell.exe";
-            const DWORD attr = ::GetFileAttributesW(cand.c_str());
-            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0)
-            {
-                return cand;
-            }
-        }
-        return {};
-    }
-
     bool ClaudeVersionSupportsExecFormHooks(const ClaudeFileVersion& v) noexcept
     {
         // Exec-form hooks (`args`) shipped in Claude Code 2.1.139. Compare major, then minor, then build;
@@ -4006,8 +3997,8 @@ send - nothing is submitted until the user presses Enter in that tab.
             }
         }
         // A trimmed Windows without 5.1 (rare): take whatever PowerShell the session host uses — pwsh.exe
-        // on PATH first, and ResolvePwshLauncher itself falls back to System32 (already missed above).
-        return ResolvePwshLauncher();
+        // in any of its places.
+        return FindPowerShell7({}).exe;
     }
 
     std::wstring SelectHookExecHost(std::wstring_view claudeExePath)
@@ -4453,6 +4444,191 @@ amLog "tab start released: $why"
             start = sc + 1;
         }
         return ResolveClaudeExeIn(overridePath, dirs, GetEnvW(L"USERPROFILE"));
+    }
+
+    namespace
+    {
+        /// <summary>The value Windows starts pwsh.exe by, whichever folder it was installed into (the registry's App Paths).</summary>
+        /// <param name="root">HKEY_LOCAL_MACHINE, where Microsoft's installer writes it, or HKEY_CURRENT_USER.</param>
+        /// <returns>The full path; "" when there is none.</returns>
+        /// <exception cref="std::bad_alloc">If it cannot be allocated.</exception>
+        std::wstring RegisteredPwsh(HKEY root)
+        {
+            wchar_t file[MAX_PATH * 2]{};
+            DWORD bytes = sizeof(file);
+            return ::RegGetValueW(root, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pwsh.exe", nullptr, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, file, &bytes) == ERROR_SUCCESS ? std::wstring{ file } : std::wstring{};
+        }
+
+        /// <summary>The folders Microsoft's installer makes one folder per version in: Program Files\PowerShell, this PC's own first,
+        /// then the one for ARM and the one for 32-bit programs.</summary>
+        /// <returns>The folders, there or not. The first two are the same one in a 64-bit process.</returns>
+        /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+        std::vector<std::wstring> PowerShellVersionFolders()
+        {
+            std::vector<std::wstring> folders;
+            for (const auto* variable : { L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(Arm)", L"ProgramFiles(x86)" })
+            {
+                if (auto base = GetEnvW(variable); !base.empty())
+                {
+                    folders.push_back(std::move(base) + L"\\PowerShell");
+                }
+            }
+            return folders;
+        }
+
+        /// <summary>Whether Windows Installer is copying this pwsh.exe's files right now, or already taking them away.</summary>
+        /// <param name="exe">The full path.</param>
+        /// <returns>True when it must not be started yet.</returns>
+        /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+        bool InstallerAtWorkOn(const std::wstring& exe)
+        {
+            // Windows Installer's own mark for a running installation. A program without administrator rights can see it, and it is
+            // gone the moment the installation ends (measured). Only looked at, never taken: another installer waits for it.
+            const HANDLE running = ::OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\_MSIExecute");
+            if (!running && ::GetLastError() != ERROR_ACCESS_DENIED)
+            {
+                return false; // nearly always
+            }
+            if (running)
+            {
+                ::CloseHandle(running);
+            }
+            // It may install some other program. PowerShell's installer registers pwsh.exe when every file is there, and takes that
+            // back before it removes the first one.
+            const auto same = [](std::wstring_view a, std::wstring_view b) {
+                return a.size() == b.size() && ::CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+            };
+            const auto folders = PowerShellVersionFolders();
+            const bool installed = std::any_of(folders.begin(), folders.end(), [&](const std::wstring& folder) {
+                return exe.size() > folder.size() && exe[folder.size()] == L'\\' && same(std::wstring_view{ exe }.substr(0, folder.size()), folder);
+            });
+            return installed && !same(exe, RegisteredPwsh(HKEY_LOCAL_MACHINE));
+        }
+    }
+
+    PowerShell7Found FindPowerShell7In(std::wstring_view overridePath, const PowerShell7Places& places, const std::function<std::optional<ClaudeFileVersion>(const std::wstring&)>& versionOf)
+    {
+        // One file: taken when it is there, is a pwsh.exe, is not known to be older than 7, and is installed completely. A file that
+        // says no version is taken as well: the Store's alias is one, and the Store keeps it current.
+        const auto take = [&versionOf, &places](const std::wstring& exe, std::wstring_view where) {
+            PowerShell7Found found;
+            const size_t slash = exe.find_last_of(L"\\/");
+            const std::wstring_view leaf = std::wstring_view{ exe }.substr(slash == std::wstring::npos ? 0 : slash + 1);
+            constexpr std::wstring_view kName = L"pwsh"; // pwsh.exe, and pwsh-preview.exe
+            if (leaf.size() <= kName.size() || ::CompareStringOrdinal(leaf.data(), static_cast<int>(kName.size()), kName.data(), static_cast<int>(kName.size()), TRUE) != CSTR_EQUAL ||
+                !EndsWithExeCI(exe) || !FileExistsNotDir(exe))
+            {
+                return found;
+            }
+            const auto version = versionOf ? versionOf(exe) : ReadClaudeFileVersion(exe);
+            if (version && version->major < 7)
+            {
+                return found; // PowerShell Core 6
+            }
+            if (places.unfinished && places.unfinished(exe))
+            {
+                return found;
+            }
+            found.exe = exe;
+            found.version = version;
+            found.where = where;
+            return found;
+        };
+
+        if (!overridePath.empty())
+        {
+            if (auto found = take(std::wstring{ overridePath }, L"set in Settings"); !found.exe.empty())
+            {
+                return found;
+            }
+        }
+        for (const auto& raw : places.pathFolders)
+        {
+            const std::wstring folder = NormalizeDir(raw);
+            if (folder.empty())
+            {
+                continue;
+            }
+            if (auto found = take(folder + L"pwsh.exe", L"on PATH"); !found.exe.empty())
+            {
+                return found;
+            }
+        }
+        for (const auto& folder : places.versionFolders)
+        {
+            PowerShell7Found best;
+            bool bestIsPreview = false;
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it{ std::filesystem::path{ folder }, ec }, end; !ec && it != end; it.increment(ec))
+            {
+                auto found = take((it->path() / L"pwsh.exe").wstring(), L"in Program Files");
+                if (found.exe.empty())
+                {
+                    continue;
+                }
+                const bool preview = it->path().filename().wstring().find(L"preview") != std::wstring::npos; // "7-preview"
+                const auto rank = [](const PowerShell7Found& f) {
+                    const ClaudeFileVersion v = f.version.value_or(ClaudeFileVersion{});
+                    return std::make_tuple(v.major, v.minor, v.build);
+                };
+                if (best.exe.empty() || (bestIsPreview && !preview) || (bestIsPreview == preview && rank(best) < rank(found)))
+                {
+                    best = std::move(found);
+                    bestIsPreview = preview;
+                }
+            }
+            if (!best.exe.empty())
+            {
+                return best; // this PC's own Program Files comes before the 32-bit one, whatever that holds
+            }
+        }
+        for (const auto& [where, file] : places.files)
+        {
+            if (auto found = take(file, where); !found.exe.empty())
+            {
+                return found;
+            }
+        }
+        return {};
+    }
+
+    PowerShell7Found FindPowerShell7(std::wstring_view overridePath)
+    {
+        PowerShell7Places places;
+        const std::wstring path = GetEnvW(L"PATH");
+        for (size_t start = 0; start <= path.size();)
+        {
+            const size_t end = (std::min)(path.find(L';', start), path.size());
+            places.pathFolders.push_back(path.substr(start, end - start));
+            start = end + 1;
+        }
+        // A folder or file under one of Windows' variables; "" when the variable is not set.
+        const auto under = [](const wchar_t* variable, std::wstring_view tail) {
+            const std::wstring base = GetEnvW(variable);
+            return base.empty() ? std::wstring{} : base + L"\\" + std::wstring{ tail };
+        };
+        places.versionFolders = PowerShellVersionFolders();
+        places.unfinished = InstallerAtWorkOn;
+        // An installer that was given a folder of its own still registers the program.
+        for (const HKEY root : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER })
+        {
+            places.files.emplace_back(L"registered with Windows", RegisteredPwsh(root));
+        }
+        const std::wstring_view store = L"from the Microsoft Store";
+        places.files.emplace_back(store, under(L"LOCALAPPDATA", L"Microsoft\\WindowsApps\\Microsoft.PowerShell_8wekyb3d8bbwe\\pwsh.exe"));
+        places.files.emplace_back(store, under(L"LOCALAPPDATA", L"Microsoft\\WindowsApps\\pwsh.exe"));
+        places.files.emplace_back(L"a .NET tool", under(L"USERPROFILE", L".dotnet\\tools\\pwsh.exe"));
+        // scoop: the program itself before its shim, which would stand between the tab and PowerShell.
+        places.files.emplace_back(L"from scoop", under(L"USERPROFILE", L"scoop\\apps\\pwsh\\current\\pwsh.exe"));
+        places.files.emplace_back(L"from scoop", under(L"USERPROFILE", L"scoop\\shims\\pwsh.exe"));
+        places.files.emplace_back(L"from scoop", under(L"ProgramData", L"scoop\\apps\\pwsh\\current\\pwsh.exe"));
+        places.files.emplace_back(L"a preview from the Microsoft Store", under(L"LOCALAPPDATA", L"Microsoft\\WindowsApps\\Microsoft.PowerShellPreview_8wekyb3d8bbwe\\pwsh.exe"));
+        return FindPowerShell7In(overridePath, places);
+    }
+
+    bool PowerShell7Usable(const std::wstring& exe)
+    {
+        return FileExistsNotDir(exe) && !InstallerAtWorkOn(exe);
     }
 
     std::wstring NpmClaudeLauncherInPath(const std::vector<std::wstring>& pathDirs, std::wstring_view excludeDir)

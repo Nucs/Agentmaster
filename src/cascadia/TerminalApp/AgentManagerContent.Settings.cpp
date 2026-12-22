@@ -1533,6 +1533,45 @@ namespace winrt::TerminalApp::implementation
         });
         panel.Children().Append(_setClaudeInstallBtn);
 
+        // POWERSHELL 7 (POWERSHELL7.md §4): the PowerShell every session runs in. The button is the same question a start without one
+        // asks; the path is the way out on a PC where nothing may be installed.
+        panel.Children().Append(SettingsSeparator(L"POWERSHELL 7 (every session runs in it)"));
+        _setPowerShell7Status = Text(L"", 12, false, 0.85);
+        _setPowerShell7Status.TextWrapping(TextWrapping::Wrap);
+        AgentSetTitledTip(_setPowerShell7Status, L"The PowerShell 7 sessions run in", L"Found on your PATH, in Program Files, from the Microsoft Store, scoop or a .NET tool, or named below. Its program is pwsh.exe; powershell.exe is the old Windows PowerShell 5.1, which sessions never use.");
+        panel.Children().Append(_setPowerShell7Status);
+        _setPowerShell7Path = TextBox{};
+        _setPowerShell7Path.Header(winrt::box_value(L"Use this pwsh.exe"));
+        _setPowerShell7Path.PlaceholderText(L"blank \x2014 find it by itself; or a full path to pwsh.exe");
+        AgentSetTip(_setPowerShell7Path, L"Name a pwsh.exe instead of letting Agentmaster find one, for example from Microsoft's ZIP, which needs no administrator rights. A path that is gone, or is no PowerShell 7, is passed over. Applies to sessions started from now on.");
+        AgentSetAutomationId(_setPowerShell7Path, L"am.settings.powerShell7Path");
+        panel.Children().Append(_setPowerShell7Path);
+        {
+            auto browse = Button{};
+            browse.Content(winrt::box_value(L"Browse for pwsh.exe\x2026"));
+            AgentSetTip(browse, L"Pick pwsh.exe with a file dialog. Save applies it.");
+            browse.Click([weak = get_weak()](const IInspectable&, const RoutedEventArgs&) {
+                if (const auto self = weak.get())
+                {
+                    self->_BrowseForPwsh();
+                }
+            });
+            panel.Children().Append(browse);
+        }
+        _setPowerShell7Install = Button{};
+        _setPowerShell7Install.Content(winrt::box_value(L"Install PowerShell 7\x2026"));
+        _setPowerShell7Install.Margin(Thickness{ 0, 6, 0, 0 });
+        _setPowerShell7Install.Visibility(Visibility::Collapsed);
+        AgentSetTip(_setPowerShell7Install, L"Download Microsoft's own installer and run it. Windows asks for administrator rights.");
+        AgentSetAutomationId(_setPowerShell7Install, L"am.settings.powerShell7Install");
+        _setPowerShell7Install.Click([weak = get_weak()](const IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weak.get(); self && self->_powerShell7InstallHandler)
+            {
+                self->_powerShell7InstallHandler();
+            }
+        });
+        panel.Children().Append(_setPowerShell7Install);
+
         // MODS IN CLAUDE TABS (BUNDLED_MODS.md): a switch per Claude Code mod this build ships, ON by default; each one
         // that is on loads into every Claude tab Agentmaster starts (--plugin-dir). The status line below says what the
         // next launch does with each, from the switches' CURRENT positions (each flip recomputes it), before Save.
@@ -3410,6 +3449,11 @@ namespace winrt::TerminalApp::implementation
             const auto& exe = ::Agentmaster::SharedEngine().claudeExePath;
             _setClaudeDetected.Text(winrt::hstring{ exe.empty() ? std::wstring{ L"Detected: none \x2014 Claude launch/fork/resume is disabled until a native claude.exe is found" } : (L"Detected: " + exe) });
         }
+        if (_setPowerShell7Path)
+        {
+            _setPowerShell7Path.Text(winrt::hstring{ _appSettings.powerShell7Path });
+        }
+        RefreshPowerShell7Row();
         if (_setClaudeInstallBtn)
         {
             // Offer the one-click fix only when a native claude.exe is missing; label it for the situation.
@@ -4839,6 +4883,14 @@ namespace winrt::TerminalApp::implementation
         // ENV_VARS.md: global editor -> _appSettings.env; flush the per-directory draft -> dir-env.json.
         _SaveEnvVarsArea();
         _SavePresetsArea(); // PRESETS: launch-presets.json + typed keys into Windows Credential Manager
+        if (_setPowerShell7Path)
+        {
+            // Explorer's "Copy as path" puts quotes around it.
+            std::wstring p{ _setPowerShell7Path.Text() };
+            const auto first = p.find_first_not_of(L" \t\"");
+            const auto last = p.find_last_not_of(L" \t\"");
+            _appSettings.powerShell7Path = first == std::wstring::npos ? std::wstring{} : p.substr(first, last - first + 1);
+        }
         if (_setClaudeExePath)
         {
             std::wstring p{ _setClaudeExePath.Text() };
@@ -5623,6 +5675,7 @@ namespace winrt::TerminalApp::implementation
             _appSettings.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Sess hover panel's scopes — written by their own RMW, never this form
             _appSettings.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab; // the header ⌖ toggle's own RMW — this form never edits it
             _appSettings.sidePanelFilterSections = disk.sidePanelFilterSections; // the funnel panel's expanded sections: a section header's own RMW (SIDE_PANEL.md §2l) — this form never edits it
+            _appSettings.powerShell7AskAtStart = disk.powerShell7AskAtStart; // the PowerShell 7 question's own "Not now" (POWERSHELL7.md)
             _appSettings.autoHideTabRow = disk.autoHideTabRow; // the auto-hiding tab row: its switch here and the strip's ▾ menu item are instant-apply writers (TerminalPage::_SetTabRowAutoHide) — this form's Save never writes it
         }
         // MESSAGING.md: commit the bot token to Windows Credential Manager BEFORE the sink runs, so the engine
@@ -5677,6 +5730,7 @@ namespace winrt::TerminalApp::implementation
             // settings.json, the durable record).
             ::Agentmaster::LogNav(std::wstring{ L"settings-save skipPerms=" } + (_appSettings.skipPermissions ? L"1" : L"0") +
                                   L" shimSkipPerms=" + (_appSettings.shimSkipPermissions ? L"1" : L"0") +
+                                  L" pwsh7=" + (_appSettings.powerShell7Path.empty() ? std::wstring{ L"(auto)" } : _appSettings.powerShell7Path) +
                                   L" trustWorkspace=" + (_appSettings.trustWorkspaceOnLaunch ? L"1" : L"0") +
                                   L" model=" + (_appSettings.model.empty() ? std::wstring{ L"(default)" } : _appSettings.model) +
                                   L" autorunner=" + ::Agentmaster::AutorunnerModeLabel(_appSettings.defaultAutorunnerMode) + /* the machine word: Off / Full */
@@ -8630,6 +8684,60 @@ namespace winrt::TerminalApp::implementation
         });
     }
 
+    void AgentManagerContent::RefreshPowerShell7Row()
+    {
+        if (!_setPowerShell7Status || !_setPowerShell7Install)
+        {
+            return; // the cog was never opened in this window
+        }
+        const auto found = ::Agentmaster::FindPowerShell7(_appSettings.powerShell7Path);
+        std::wstring text;
+        if (found.exe.empty())
+        {
+            text = L"Not installed \x2014 no session can start without it.";
+        }
+        else
+        {
+            text = L"Sessions run in " + found.exe + L" (" + found.where;
+            if (found.version)
+            {
+                text += L", version " + std::to_wstring(found.version->major) + L"." + std::to_wstring(found.version->minor) + L"." + std::to_wstring(found.version->build);
+            }
+            text += L").";
+            if (!_appSettings.powerShell7Path.empty() && found.where != L"set in Settings")
+            {
+                text += L" The path below names no PowerShell 7, so it is not used.";
+            }
+        }
+        _setPowerShell7Status.Text(winrt::hstring{ text });
+        _setPowerShell7Install.Visibility(found.exe.empty() ? Visibility::Visible : Visibility::Collapsed);
+    }
+
+    void AgentManagerContent::_BrowseForPwsh()
+    {
+        if (!_dispatcher)
+        {
+            return;
+        }
+        // Off the click's tick, because a COM modal needs the message pump; and through a weak reference, because the window may be
+        // closed while the dialog is up.
+        _dispatcher.TryEnqueue([weak = get_weak()]() {
+            try
+            {
+                const auto picked = PickProgram(::GetActiveWindow(), L"pwsh.exe", L"Locate PowerShell 7's pwsh.exe");
+                const auto self = weak.get();
+                if (self && self->_setPowerShell7Path && picked && !picked->empty())
+                {
+                    self->_setPowerShell7Path.Text(winrt::hstring{ *picked });
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentManagerContent::_BrowseForPwsh"); // Rule #18. Recovery: the box stays as it was
+            }
+        });
+    }
+
     void AgentManagerContent::_BrowseForClaudeExe(bool fromSettings)
     {
         if (!_dispatcher)
@@ -8639,7 +8747,7 @@ namespace winrt::TerminalApp::implementation
         // Defer off the click tick, then run the COM modal (it needs the message pump — the XAML-Islands
         // rule the profile picker follows). A picked .exe becomes the persisted override + re-resolves.
         _dispatcher.TryEnqueue([this, fromSettings]() {
-            const auto picked = PickClaudeExe(::GetActiveWindow());
+            const auto picked = PickProgram(::GetActiveWindow(), L"claude.exe", L"Locate claude.exe (the native build)");
             if (!picked || picked->empty())
             {
                 return;

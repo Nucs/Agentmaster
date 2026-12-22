@@ -388,6 +388,12 @@ namespace winrt::TerminalApp::implementation
         // "[exc] AgentManagerContent window catch-up"); a queue that refuses the item (the window is
         // closing) leaves the lens dirty for the next show or activation.
         void NoteWindowActivated(bool activated);
+        /// <summary>Sets what the Settings button "Install PowerShell 7" does (POWERSHELL7.md §4): the page opens its question.</summary>
+        /// <param name="handler">The page's function; must be callable for as long as this content lives.</param>
+        void SetPowerShell7InstallHandler(std::function<void()> handler) { _powerShell7InstallHandler = std::move(handler); }
+        /// <summary>Rewrites the PowerShell 7 rows of the Settings from what sessions run in now. Before the cog was built, nothing.</summary>
+        /// <exception cref="winrt::hresult_error">If a control refuses the text.</exception>
+        void RefreshPowerShell7Row();
         // Agentmaster (Linked Lenses — the per-tab -> Manager sync): select a managed session in the
         // lens from OUTSIDE. The page calls this when the user switches to that session's terminal tab,
         // so returning to the Manager tab shows the session you were just in selected (board card + tree
@@ -1313,6 +1319,8 @@ namespace winrt::TerminalApp::implementation
         // and re-validates the launch box if claude is now available. Runs the Win32 modal OFF the click
         // tick (the XAML-Islands deferral rule). `fromSettings` true => also refresh the Settings fields.
         void _BrowseForClaudeExe(bool fromSettings);
+        /// <summary>"Browse for pwsh.exe…": a file dialog that fills the path box. Saved with the form, like a typed path.</summary>
+        void _BrowseForPwsh();
 
         // Agentmaster (FAVORITES.md): the Archived overlay/page + their methods were removed — the
         // Sessions browser is the sole history view (closed sessions stay there, resumable, starred).
@@ -1919,6 +1927,13 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setSkipPermissions{ nullptr };
         /// <summary>The cog's switch for AppSettings::shimSkipPermissions (a claude typed in a tab); null until the cog is built.</summary>
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setShimSkipPermissions{ nullptr };
+        /// <summary>The cog's PowerShell 7 rows (POWERSHELL7.md §4): what sessions run in, the path the user may name, and the install
+        /// button, shown only while there is none. Null until the cog is built.</summary>
+        winrt::Windows::UI::Xaml::Controls::TextBlock _setPowerShell7Status{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBox _setPowerShell7Path{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::Button _setPowerShell7Install{ nullptr };
+        /// <summary>Opens the window's install question (SetPowerShell7InstallHandler).</summary>
+        std::function<void()> _powerShell7InstallHandler;
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTrustWorkspace{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBox _setModel{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBox _setLaunchModels{ nullptr }; // launch-model picker: multi-line "Display name | model-id" list (one per line) feeding every "Open New Session Here" / "Fork session" submenu

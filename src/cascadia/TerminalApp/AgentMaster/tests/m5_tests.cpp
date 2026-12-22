@@ -200,6 +200,7 @@ int wmain(int argc, wchar_t** argv)
     TestNestedClaudes();
     TestPowerShellQuotes();
     TestClaudeShim();
+    TestPowerShell7();
     TestTabDragMath();
     TestTabStripReveal();
     TestKeyedListDiff(); // SIDE_PANEL.md §2c — the side panel card list's order planner (tests_sidepanel.cpp)
