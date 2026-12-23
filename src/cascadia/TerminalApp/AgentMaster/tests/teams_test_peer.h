@@ -273,6 +273,24 @@ namespace Agentmaster::Teams
             _failStatus = httpStatus;
         }
 
+        /// <summary>
+        /// Makes the next calls of one kind be CARRIED OUT and then answered with nothing: the request reached Graph, and
+        /// its answer never reached the PC (a timeout, a sleep). What the read before a retry is for (TEAMS_CHANNEL.md
+        /// §15.10). FailNext is the other half: a call that never reached Graph.
+        /// </summary>
+        /// <param name="count">How many such calls.</param>
+        /// <param name="method">Their method ("POST", "PATCH").</param>
+        /// <param name="pathEnd">What their path ends with, the query aside: "/replies" is a reply's post, "/messages" a
+        /// root's post; "" = any path.</param>
+        /// <exception cref="std::bad_alloc">If the words cannot be stored.</exception>
+        void LoseAnswers(int count, const std::wstring& method, const std::wstring& pathEnd)
+        {
+            std::lock_guard lk{ _lock };
+            _loseCount = count;
+            _loseMethod = method;
+            _losePathEnd = pathEnd;
+        }
+
         // ----- what the tests look at -----
 
         /// <summary>One message by its id.</summary>
@@ -419,6 +437,14 @@ namespace Agentmaster::Teams
                 }
                 r.serverDateMs = _clockMs;
                 _route(std::wstring{ method }, *requestPath, body, r);
+                if (_loseCount > 0 && method == _loseMethod && _pathEndsWith(*requestPath, _losePathEnd))
+                {
+                    // The call was carried out; its answer is lost on the way (LoseAnswers): no status, no body, no Date.
+                    --_loseCount;
+                    r = GraphResult{};
+                    r.transportFailed = true;
+                    r.description = L"the answer was lost (the stand-in)";
+                }
             }
             catch (...)
             {
@@ -496,6 +522,16 @@ namespace Agentmaster::Teams
         static std::wstring _withoutQuery(const std::wstring& pathAndQuery)
         {
             return pathAndQuery.substr(0, pathAndQuery.find(L'?'));
+        }
+
+        /// <summary>Does a path, its query aside, end with some text ("" = every path does)?</summary>
+        /// <param name="pathAndQuery">The path, with or without a query.</param>
+        /// <param name="end">The ending looked for.</param>
+        /// <returns>True when the path ends with it.</returns>
+        static bool _pathEndsWith(std::wstring_view pathAndQuery, std::wstring_view end) noexcept
+        {
+            const std::wstring_view path = pathAndQuery.substr(0, pathAndQuery.find(L'?'));
+            return path.size() >= end.size() && path.substr(path.size() - end.size()) == end;
         }
 
         /// <summary>A message by its id (`_lock` held).</summary>
@@ -767,6 +803,38 @@ namespace Agentmaster::Teams
                 r.body = _json(*_find(id));
                 return;
             }
+            if (segs.empty() && method == L"GET")
+            {
+                // The channel's messages: its ROOTS, the thread that changed last first — Graph sorts them "by the last
+                // modified date of the entire reply chain" —, `$top` of them at most (20 when not said, 50 at most), from
+                // `$skiptoken` on.
+                std::vector<const Post*> roots;
+                for (const Post& p : _posts)
+                {
+                    if (p.rootId.empty())
+                    {
+                        roots.push_back(&p);
+                    }
+                }
+                std::stable_sort(roots.begin(), roots.end(), [](const Post* a, const Post* b) { return a->changed > b->changed; });
+                const size_t top = static_cast<size_t>((std::min)(uint64_t{ 50 }, (std::max)(uint64_t{ 1 }, _queryNumber(query, L"$top=", 20))));
+                const size_t skip = static_cast<size_t>(_queryNumber(query, L"$skiptoken=", 0));
+                json::Value value = json::Value::MkArr();
+                for (size_t k = skip; k < roots.size() && k < skip + top; ++k)
+                {
+                    value.Push(_json(*roots[k]));
+                }
+                json::Value page = json::Value::MkObj();
+                page.Set(L"value", std::move(value));
+                if (skip + top < roots.size())
+                {
+                    page.Set(L"@odata.nextLink",
+                             json::Value::MkStr(L"https://graph.microsoft.com" + _base + L"?$top=" + std::to_wstring(top) + L"&$skiptoken=" + std::to_wstring(skip + top)));
+                }
+                r.httpStatus = 200;
+                r.body = std::move(page);
+                return;
+            }
             if (segs.size() == 1 && segs[0] == L"delta" && method == L"GET")
             {
                 // Every root that changed since the token's counter (a first sync: every root), oldest change first.
@@ -926,6 +994,12 @@ namespace Agentmaster::Teams
         int _failNext{ 0 };
         /// <summary>The status they answer (0 = no answer).</summary>
         int _failStatus{ 0 };
+        /// <summary>How many calls are still carried out and then left unanswered (LoseAnswers).</summary>
+        int _loseCount{ 0 };
+        /// <summary>The method of the calls whose answers are lost.</summary>
+        std::wstring _loseMethod;
+        /// <summary>What the path of such a call ends with ("" = any).</summary>
+        std::wstring _losePathEnd;
     };
 
     /// <summary>
@@ -1231,6 +1305,10 @@ namespace Agentmaster::Teams
             s._lastOwnerActionMs = 0;
             s._pollStartMs = 0;
             s._prevPollStartMs = 0;
+            // M11, part 2: when the last drawing-only card edit went, and which posts' answers came.
+            s._lastSlowCardEditMs = 0;
+            s._answeredPostMs.clear();
+            s._lastThreadsStepMs = 0;
         }
 
         /// <summary>Runs one poll, as the poll thread does: the channel's delta, and every changed root handled.</summary>
@@ -1394,6 +1472,74 @@ namespace Agentmaster::Teams
             {
                 entry.second -= byMs;
             }
+        }
+
+        // ----- M11, part 2: the card's rules, the status emoji, the read before a retry (TEAMS_CHANNEL.md §15.10) -----
+
+        /// <summary>
+        /// One pass of the threads' step, as the tick runs it for an install that works: every open session's card, mirror
+        /// and approval notice, the closed sessions' threads, the prompts' status emoji. It keeps a 2-s gap by `nowMs`.
+        /// ⚠ A thread without a transcript path makes the step look for the session's transcript in the machine's Claude
+        /// Code folders: a test gives its threads a path (one that does not exist reads as "nothing to mirror").
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If a snapshot or a post cannot be built.</exception>
+        static void ThreadsStep(TeamsService& s, int64_t nowMs)
+        {
+            s._threadsStep(nowMs);
+        }
+
+        /// <summary>The card's step for one session, with a record the test made (no registry is read, no color square).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="session">The session as the registry would give it (its thread must exist for anything to happen).</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        /// <param name="canEdit">A source can edit.</param>
+        /// <returns>True when nothing more is to be done for the card now (TeamsService::_cardStep).</returns>
+        /// <exception cref="std::bad_alloc">If the card cannot be built.</exception>
+        static bool CardStep(TeamsService& s, const SessionInfo& session, int64_t nowMs, bool canEdit = true)
+        {
+            return s._cardStep(session, L"", nowMs, canEdit);
+        }
+
+        /// <summary>One pass of the prompts' status follows, as the threads' step ends with.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms): a prompt's wait is counted to it.</param>
+        static void TrackStep(TeamsService& s, int64_t nowMs)
+        {
+            s._trackStep(nowMs);
+        }
+
+        /// <summary>How many prompts from Teams are followed now.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t Follows(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._tracks.size();
+        }
+
+        /// <summary>
+        /// Says when this run started, as a start that long ago would have: the start-up hold on "closed" and the first
+        /// minutes without drawing-only card edits both count from it (§15.10).
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="startedMs">The start (Unix ms, the PC's clock).</param>
+        static void SetStartedMs(TeamsService& s, int64_t startedMs)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._startedMs = startedMs;
+        }
+
+        /// <summary>Queues a reply of the mirror's whose answer moves the thread's transcript cursor, as a live post does.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session (its thread must exist).</param>
+        /// <param name="html">The reply's Teams HTML.</param>
+        /// <param name="commitTo">Where the cursor moves once the post is answered.</param>
+        /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
+        static void PostReplyCommitting(TeamsService& s, const std::wstring& sessionId, const std::wstring& html, int64_t commitTo)
+        {
+            s._postReply(sessionId, html, AlertKind::None, OutboxPriority::Mirror, commitTo);
         }
     };
 }

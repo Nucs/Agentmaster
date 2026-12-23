@@ -52,6 +52,7 @@
 
 #include "InterruptedTurns.h" // ForkTurnChoice: what a fork question's answers launch (section 23)
 #include "Json.h"
+#include "MessagingCardEdits.h" // DecideCardEdit, CardContextWorthAnEdit: which card edits are worth a call (section 17; the Telegram bot's own rules, called, not copied)
 #include "MessagingModels.h" // StateGlyph, StateLabel, TopicDisplayName, TgTitleColorSquare, TgEscapeHtml, CardButtonFacts
 #include "SessionModels.h"
 #include "Sha256.h" // Sha256Hex: an install's id in the channel (section 25)
@@ -742,7 +743,7 @@ namespace Agentmaster::Teams
 
     // Agentmaster's own STATUS reactions on the owner's prompts (§6.1). None of them is an action on any kind of message, so
     // a status reaction that reads as the owner's (Agentmaster writes as the owner) can never run an action.
-    inline constexpr std::wstring_view kEmojiSeen = L"\U0001F440"; // 👀 queued, seen by Agentmaster
+    inline constexpr std::wstring_view kEmojiSeen = L"\U0001F440"; // 👀 queued, and waiting for longer than kPromptSeenAfterMs (a prompt that goes at once never shows it)
     inline constexpr std::wstring_view kEmojiWorking = L"\U0001F468\u200D\U0001F4BB"; // 👨‍💻 its turn is running
     inline constexpr std::wstring_view kEmojiFromQueue = L"\U0001FAE1"; // 🫡 sent from the queue (it waited)
     inline constexpr std::wstring_view kEmojiDone = L"\U0001F44C"; // 👌 its turn ended; an action was done
@@ -1290,6 +1291,13 @@ namespace Agentmaster::Teams
         SessionState state{ SessionState::Idle };
         /// <summary>Since when, as the owner reads it ("since 14:09"); "" = not shown.</summary>
         std::wstring sinceWord;
+        /// <summary>
+        /// The moment `sinceWord` names, as a count of whole minutes since 1970 (0 = not shown). The FACT behind the word
+        /// (TEAMS_CHANNEL.md §15.10): the word itself changes at midnight ("since 14:09" becomes "since 22 Dec 14:09") while
+        /// the moment does not, and an edit that only writes the same moment differently is not worth a call of its own
+        /// (CardFactsHash reads this, never the word).
+        /// </summary>
+        int64_t sinceMinute{ 0 };
         /// <summary>The session's title.</summary>
         std::wstring title;
         /// <summary>The tab color ("#RRGGBB"; "" = none).</summary>
@@ -1483,6 +1491,76 @@ namespace Agentmaster::Teams
     {
         // A separator that neither part contains keeps "ab"+"c" and "a"+"bc" apart.
         return Fnv1a64(body, Fnv1a64(L"\x1F", Fnv1a64(subject)));
+    }
+
+    /// <summary>
+    /// The hash of a card's FACTS (TEAMS_CHANNEL.md §15.10; the Telegram bot's CardExtras::factsOnly): what must differ
+    /// before a card whose text changed is worth an edit of its own. In it, each as the card SHOWS it: the state, open or
+    /// closed, the moment "since" names (its minute, not its word), the title, the color square, the folder, the branch,
+    /// the runner with its waiting prompts, and the kept first prompt.
+    /// </summary>
+    /// <remarks>
+    /// Left out, because each has a rule of its own (DecideCardStep): the model, the effort and the context size (a
+    /// restart loses them until the transcript is read again, and the size ticks while a turn runs); how the "since"
+    /// moment is written (the word gains a date at midnight); and the card's own legend line — it is a hint of what the
+    /// emoji do on this session now, and a press is judged by the session's state at that moment whatever the line says.
+    /// A change of one of these alone waits for the card's next real change, or goes one card at a time.
+    /// </remarks>
+    /// <param name="f">What the card shows.</param>
+    /// <returns>The hash; never 0 (in a thread's row 0 stands for "not known": Thread::cardFactsHash).</returns>
+    /// <exception cref="std::bad_alloc">If the facts cannot be put together.</exception>
+    inline uint64_t CardFactsHash(const CardFacts& f)
+    {
+        // One text with a separator that no fact contains, so two facts can never run together into another card's text.
+        std::wstring t;
+        const auto add = [&t](std::wstring_view part) {
+            t += part;
+            t += L'\x1F';
+        };
+        add(Msg::StateLabel(f.state));
+        add(f.live ? L"open" : L"closed");
+        add(std::to_wstring(f.sinceMinute));
+        add(Msg::TgOneLineTitle(f.title.empty() ? std::wstring_view{ L"session" } : std::wstring_view{ f.title }));
+        add(Msg::TgTitleColorSquare(f.colorHex));
+        add(f.folder);
+        add(f.branch);
+        add(f.runnerAuto ? L"auto" : L"paused");
+        add(std::to_wstring(f.queued));
+        add(Msg::detail::TgPrefixUnits(f.firstPrompt, kCardFirstPromptMaxChars));
+        const uint64_t h = Fnv1a64(t);
+        return h == 0 ? 1 : h;
+    }
+
+    /// <summary>
+    /// What one post or edit puts on a card (TEAMS_CHANNEL.md §15.10; the Telegram bot's Msg::CardFace): what the card's
+    /// step compares, and what the thread's row records once GRAPH took the write (Thread::cardHash, cardFactsHash,
+    /// stateLine, cardModel, cardEffort, cardContextK). A queued write records nothing: "shown" is what Graph answered.
+    /// </summary>
+    struct CardFace
+    {
+        /// <summary>CardHash of the subject and the body: the card's whole text.</summary>
+        uint64_t hash{ 0 };
+        /// <summary>CardFactsHash of what the card shows.</summary>
+        uint64_t factsHash{ 0 };
+        /// <summary>The subject: the thread's name in the channel, which is also its state line.</summary>
+        std::wstring subject;
+        /// <summary>The place line's model, effort and context size, as the card shows them.</summary>
+        Msg::CardPlaceFacts place;
+    };
+
+    /// <summary>
+    /// Puts the place line's three facts on a card (§15.10): the model, the effort and the context size as the caller
+    /// decided them — the session's own, with each one that this run has not read yet taken from what the card showed last
+    /// (CardPlaceFactsForThread).
+    /// </summary>
+    /// <param name="f">The card's facts (changed in place).</param>
+    /// <param name="place">The place facts to show (an empty model or effort, or a size of 0, is left out of the card).</param>
+    /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+    inline void ApplyCardPlace(CardFacts& f, const Msg::CardPlaceFacts& place)
+    {
+        f.model = place.model;
+        f.effort = place.effort;
+        f.contextWord = place.contextK > 0 ? std::to_wstring(place.contextK) + L"K" : std::wstring{};
     }
 
     // ===== 5. Post bodies ===================================================================================================
@@ -2623,6 +2701,34 @@ namespace Agentmaster::Teams
         std::wstring webUrl;
         /// <summary>The card's last posted hash (CardHash); 0 = not posted.</summary>
         uint64_t cardHash{ 0 };
+        /// <summary>
+        /// The FACTS of the card Graph last took (CardFactsHash, TEAMS_CHANNEL.md §15.10); 0 = not known (a row written
+        /// before this member, or a post of the owner's that became the card): the card's next difference then counts as a
+        /// changed fact, and is edited once.
+        /// </summary>
+        uint64_t cardFactsHash{ 0 };
+        /// <summary>
+        /// The thread's STATE LINE as the channel shows it now: the root's subject as Graph last took it, or — while no
+        /// source can edit (§4.2) — the line last told in a reply. "" = not known. Kept in the row so that a start tells
+        /// no state line a second time.
+        /// </summary>
+        std::wstring stateLine;
+        /// <summary>
+        /// The model the card shows ("" = none): one of the three facts a restart loses until the session's transcript was
+        /// read again (the Telegram bot's TopicRecord::cardModel, MESSAGING.md §21.67). The card's next render takes it
+        /// where this run does not know the session's own yet (CardPlaceFactsForThread), so a start edits no card.
+        /// </summary>
+        std::wstring cardModel;
+        /// <summary>The effort the card shows ("" = none); as cardModel. Known of a running claude only.</summary>
+        std::wstring cardEffort;
+        /// <summary>The context size the card shows, in thousands of tokens (0 = none); as cardModel.</summary>
+        int64_t cardContextK{ 0 };
+        /// <summary>
+        /// When the thread of a CLOSED session was finished (Unix ms; 0 = it is not): its card says "closed" (Graph took
+        /// it) and its transcript is mirrored to its end. From then on the thread is not visited (§15.10: a closed
+        /// session's card is written once and never again) — until the session is open again, which clears this.
+        /// </summary>
+        int64_t closedShownMs{ 0 };
         /// <summary>When the thread was made (Unix ms).</summary>
         int64_t createdMs{ 0 };
         /// <summary>When the card was last edited (Unix ms).</summary>
@@ -2877,6 +2983,14 @@ namespace Agentmaster::Teams
             o.Set(L"rootId", json::Value::MkStr(t.rootId));
             o.Set(L"webUrl", json::Value::MkStr(t.webUrl));
             o.Set(L"cardHash", json::Value::MkStr(detail::HexU64(t.cardHash)));
+            // §15.10: what the card Graph last took shows — its facts, its state line, the three place facts a restart
+            // loses — and when a closed session's thread was finished.
+            o.Set(L"cardFactsHash", json::Value::MkStr(detail::HexU64(t.cardFactsHash)));
+            o.Set(L"stateLine", json::Value::MkStr(t.stateLine));
+            o.Set(L"cardModel", json::Value::MkStr(t.cardModel));
+            o.Set(L"cardEffort", json::Value::MkStr(t.cardEffort));
+            o.Set(L"cardContextK", json::Value::MkNum(static_cast<double>(t.cardContextK)));
+            o.Set(L"closedShownMs", json::Value::MkNum(static_cast<double>(t.closedShownMs)));
             o.Set(L"createdMs", json::Value::MkNum(static_cast<double>(t.createdMs)));
             o.Set(L"lastCardEditMs", json::Value::MkNum(static_cast<double>(t.lastCardEditMs)));
             o.Set(L"transcriptPath", json::Value::MkStr(t.transcriptPath));
@@ -2991,6 +3105,14 @@ namespace Agentmaster::Teams
                 }
                 t.webUrl = o.StrAt(L"webUrl");
                 t.cardHash = detail::ParseHexU64(o.StrAt(L"cardHash"));
+                // A row written before these members reads them as "not known" and "not finished": its card's next
+                // difference is edited once, and a closed session's thread is finished again (one look, no post).
+                t.cardFactsHash = detail::ParseHexU64(o.StrAt(L"cardFactsHash"));
+                t.stateLine = o.StrAt(L"stateLine");
+                t.cardModel = o.StrAt(L"cardModel");
+                t.cardEffort = o.StrAt(L"cardEffort");
+                t.cardContextK = o.I64At(L"cardContextK");
+                t.closedShownMs = o.I64At(L"closedShownMs");
                 t.createdMs = o.I64At(L"createdMs");
                 t.lastCardEditMs = o.I64At(L"lastCardEditMs");
                 t.transcriptPath = o.StrAt(L"transcriptPath");
@@ -4148,6 +4270,24 @@ namespace Agentmaster::Teams
     /// <summary>A card is edited at most this often (§5); the changes in between are merged into the next edit.</summary>
     inline constexpr int64_t kCardEditGapMs = 10'000;
     /// <summary>
+    /// Edits that only DRAW the same facts differently keep this far apart across the whole channel (TEAMS_CHANNEL.md
+    /// §15.10; the Telegram bot's slow lane, MESSAGING.md §21.67): one card per 10 s, so a change that comes to every card
+    /// at once — a new day, a start after which every tab is parked — never fills the outbox. Nobody waits for one.
+    /// </summary>
+    inline constexpr int64_t kCardSlowEditGapMs = 10'000;
+    /// <summary>
+    /// The START-UP HOLD (TEAMS_CHANNEL.md §15.10; the Telegram bot's own, MESSAGING.md §21.4, with its two times): at an
+    /// app start every session reads "not open" until its window has re-homed its tabs. For this long after the
+    /// connector's start, a thread whose session was not seen open in this run is not taken for closed — or the first
+    /// pass of every start would edit every card to "closed", and the next minute edit it back.
+    /// </summary>
+    inline constexpr int64_t kStartupCloseHoldMinMs = 120LL * 1000;
+    /// <summary>
+    /// The hold also lasts while a window still restores its tabs (ServiceHooks::windowsRestoring), up to this long after
+    /// the start: a window that never finishes must not hold the cards for ever.
+    /// </summary>
+    inline constexpr int64_t kStartupCloseHoldCapMs = 30LL * 60 * 1000;
+    /// <summary>
     /// A question or a plan posted this recently already told the owner that Claude needs them: the approval notice of the
     /// same moment is not posted (one alert, §6.4).
     /// </summary>
@@ -4182,9 +4322,11 @@ namespace Agentmaster::Teams
     /// </summary>
     /// <param name="s">The session (a record whose queue holds at least its open prompts: SnapshotLiveForScan, Get).</param>
     /// <param name="colorHex">The tab's color ("" = none).</param>
-    /// <param name="nowMs">The clock (the since-word drops its date on the same day).</param>
+    /// <param name="nowMs">The clock (an OPEN session's since-word drops its date on the same day; a closed session's
+    /// always names the day).</param>
     /// <param name="firstPrompt">The owner's post this card replaced (§9.1; "" = none).</param>
-    /// <returns>The facts.</returns>
+    /// <returns>The facts. The model, the effort and the context size are the session's own as this run knows them: the
+    /// card's step replaces them with ApplyCardPlace, so that what a restart lost is taken from the card itself.</returns>
     /// <exception cref="std::bad_alloc">If the texts cannot be allocated.</exception>
     inline CardFacts CardFactsFromSession(const SessionInfo& s, std::wstring_view colorHex, int64_t nowMs, std::wstring_view firstPrompt = {})
     {
@@ -4192,7 +4334,10 @@ namespace Agentmaster::Teams
         f.state = s.state;
         if (const int64_t since = Msg::CardStateSinceMs(s); since > 0 && nowMs >= since)
         {
-            f.sinceWord = L"since " + Msg::TgClockText(since, nowMs);
+            // A CLOSED session's card names the day too, whatever today is (TgClockText against time 0, which is never
+            // "today"): that card is written once and never again (§15.10), so it must read right on every later day.
+            f.sinceWord = L"since " + Msg::TgClockText(since, s.live ? nowMs : 0);
+            f.sinceMinute = since / 60'000; // the fact behind the word (CardFactsHash): it does not change at midnight
         }
         f.title = s.title.empty() ? s.id.substr(0, 8) : s.title;
         f.colorHex = std::wstring{ colorHex };
@@ -4217,6 +4362,185 @@ namespace Agentmaster::Teams
         f.firstPrompt = std::wstring{ firstPrompt };
         f.buttons = Msg::CardButtonFactsFor(s);
         return f;
+    }
+
+    /// <summary>
+    /// The place line's facts for a thread's card (TEAMS_CHANNEL.md §15.10): the session's own model, effort and context
+    /// size, and for each one that this run has not read yet, what the card showed last (Thread::cardModel, cardEffort,
+    /// cardContextK). It is the Telegram bot's rule (Msg::CardPlaceFactsFor), called with this card's memory: the model the
+    /// card showed goes before the launch model, an unknown effort and an unknown size are filled from the card.
+    /// </summary>
+    /// <remarks>
+    /// Without it every start would edit every card: the model of the newest reply, the effort and the context size are
+    /// read from the running claude and its transcript and are not saved with the session, so the first render after a
+    /// start would show a card with fewer facts than the one in the channel. The remembered facts are only as old as the
+    /// card, which shows them anyway.
+    /// </remarks>
+    /// <param name="s">The session.</param>
+    /// <param name="t">Its thread (what the card showed last).</param>
+    /// <returns>The facts to show.</returns>
+    /// <exception cref="std::bad_alloc">If a copy cannot be allocated.</exception>
+    inline Msg::CardPlaceFacts CardPlaceFactsForThread(const SessionInfo& s, const Thread& t)
+    {
+        Msg::TopicRecord shown; // only the three members the rule reads are set
+        shown.cardModel = t.cardModel;
+        shown.cardEffort = t.cardEffort;
+        shown.cardContextK = t.cardContextK;
+        return Msg::CardPlaceFactsFor(s, shown);
+    }
+
+    /// <summary>
+    /// Records in a thread's row the card that GRAPH just took (§15.10): its hash, its facts, its state line and its three
+    /// place facts. Called from a write's successful answer only — a queued write records nothing, so "what the card
+    /// shows" is never ahead of the channel.
+    /// </summary>
+    /// <param name="t">The thread's row (changed in place).</param>
+    /// <param name="face">The card the write carried.</param>
+    /// <exception cref="std::bad_alloc">If a text cannot be copied.</exception>
+    inline void RecordCardFace(Thread& t, const CardFace& face)
+    {
+        t.cardHash = face.hash;
+        t.cardFactsHash = face.factsHash;
+        t.stateLine = face.subject;
+        t.cardModel = face.place.model;
+        t.cardEffort = face.place.effort;
+        t.cardContextK = face.place.contextK;
+    }
+
+    /// <summary>What the card's step does about a card whose text differs from what Graph last took (DecideCardStep).</summary>
+    enum class CardStepVerdict
+    {
+        /// <summary>Edit it now: a fact changed, or the context size is worth a call, and the card's own gap has passed.</summary>
+        Edit,
+        /// <summary>Worth an edit, but not yet: one is in the outbox already, or the card's gap has not passed. A later pass decides again.</summary>
+        Wait,
+        /// <summary>Only how the same facts are drawn differs: one card at a time across the channel (SlowCardEditDue).</summary>
+        Slow,
+        /// <summary>Not worth a call: the card stays as it is, and its next real change brings the difference along.</summary>
+        Leave
+    };
+
+    /// <summary>What decides DecideCardStep: the card as it is wanted, against the card Graph last took.</summary>
+    struct CardStepFacts
+    {
+        /// <summary>An edit of this card is in the outbox: its answer says what the card shows then.</summary>
+        bool editQueued{ false };
+        /// <summary>The card's facts differ from the ones Graph last took (CardFactsHash against Thread::cardFactsHash).</summary>
+        bool factsChanged{ false };
+        /// <summary>The session is closed: its card is written for a changed FACT only (it says "closed" then), never for a
+        /// number or for how something is drawn (§15.10: written once and never again).</summary>
+        bool closed{ false };
+        /// <summary>The context size to show, in thousands of tokens (0 = unknown).</summary>
+        int64_t contextK{ 0 };
+        /// <summary>The context size the card shows (0 = none).</summary>
+        int64_t shownContextK{ 0 };
+        /// <summary>The session is in no turn and its context size has stood still for Msg::kCardContextSettleMs.</summary>
+        bool contextSettled{ false };
+        /// <summary>How long ago the card was last edited (ms).</summary>
+        int64_t sinceLastEditMs{ 0 };
+    };
+
+    /// <summary>
+    /// Whether, and when, a card whose text differs from what Graph last took is worth an edit (TEAMS_CHANNEL.md §15.10):
+    /// the Telegram bot's rule (Msg::DecideCardEdit, MESSAGING.md §21.67) with this channel's facts. A changed FACT is
+    /// edited, at most once per card per kCardEditGapMs. The context size alone is worth a call when it moved by
+    /// Msg::kCardContextStepK while its session works, or by anything once the session rests and the number stood still;
+    /// until then it rides along with the card's next change. Anything else — the same facts drawn differently: a new
+    /// day's date in "since", a place fact that came back after a restart, the legend line of a tab that was parked — goes
+    /// one card at a time (Slow).
+    /// </summary>
+    /// <remarks>
+    /// Call it only for a card that differs: equal texts need no decision. Teams has none of the Telegram card's other
+    /// inputs — no button waits for the edit, no draft is quoted, and the card is the thread's root, never posted again —
+    /// so those stay at their defaults, and no change skips the card's gap (§15.10: one edit per card per 10 s).
+    /// </remarks>
+    /// <param name="f">The card.</param>
+    /// <returns>The verdict.</returns>
+    inline CardStepVerdict DecideCardStep(const CardStepFacts& f) noexcept
+    {
+        if (f.editQueued)
+        {
+            return CardStepVerdict::Wait;
+        }
+        if (f.closed && !f.factsChanged)
+        {
+            return CardStepVerdict::Leave;
+        }
+        Msg::CardEditInput in;
+        in.factsChanged = f.factsChanged;
+        in.contextK = f.contextK;
+        in.shownContextK = f.shownContextK;
+        in.contextSettled = f.contextSettled;
+        in.gapPassed = f.sinceLastEditMs >= kCardEditGapMs;
+        switch (Msg::DecideCardEdit(in))
+        {
+        case Msg::CardEditVerdict::Now:
+            return CardStepVerdict::Edit;
+        case Msg::CardEditVerdict::Later:
+            return CardStepVerdict::Wait;
+        case Msg::CardEditVerdict::Slow:
+            return CardStepVerdict::Slow;
+        case Msg::CardEditVerdict::Ride:
+        default:
+            return CardStepVerdict::Leave;
+        }
+    }
+
+    /// <summary>
+    /// May a drawing-only edit of a card go now (§15.10, CardStepVerdict::Slow)? One card at a time across the channel:
+    /// not while another such edit still waits in the outbox, not sooner than kCardSlowEditGapMs after the last one was
+    /// queued, not in the first Msg::kCardSlowEditsOpenMs of a run (the sessions' states and facts settle in the first
+    /// minutes: the windows re-home their tabs, the scanner reads every transcript), and never inside the card's own gap.
+    /// </summary>
+    /// <param name="sinceStartMs">How long ago this run of the connector started.</param>
+    /// <param name="sinceLastSlowEditMs">How long ago the last drawing-only edit was queued (a large value = never).</param>
+    /// <param name="slowEditWaits">A drawing-only edit is still in the outbox.</param>
+    /// <param name="sinceLastEditMs">How long ago THIS card was last edited.</param>
+    /// <returns>True when the edit may be queued.</returns>
+    inline bool SlowCardEditDue(int64_t sinceStartMs, int64_t sinceLastSlowEditMs, bool slowEditWaits, int64_t sinceLastEditMs) noexcept
+    {
+        return !slowEditWaits && sinceStartMs >= Msg::kCardSlowEditsOpenMs && sinceLastSlowEditMs >= kCardSlowEditGapMs && sinceLastEditMs >= kCardEditGapMs;
+    }
+
+    /// <summary>What decides whether a thread's session that is not open now is CLOSED (ThreadSessionIsClosed).</summary>
+    struct ClosedThreadFacts
+    {
+        /// <summary>The session was seen open in this run: it had its tab, and left.</summary>
+        bool seenOpenThisRun{ false };
+        /// <summary>How long ago this run of the connector started (ms).</summary>
+        int64_t sinceStartMs{ 0 };
+        /// <summary>How many windows have not finished restoring their tabs (ServiceHooks::windowsRestoring; 0 = none, or
+        /// the host does not say).</summary>
+        size_t windowsRestoring{ 0 };
+        /// <summary>A window holds a saved tab of the session that its restore could not bring back (ServiceHooks::sessionHeld,
+        /// PERSISTENCE.md §16): the session reads "not open" only because its tab could not be made.</summary>
+        bool heldByAWindow{ false };
+    };
+
+    /// <summary>
+    /// Is a thread's session, which is not in the open set now, CLOSED (TEAMS_CHANNEL.md §15.10)? Only then is its card
+    /// edited to "closed" and its transcript finished. The Telegram bot's two holds (MESSAGING.md §21.4, PERSISTENCE.md
+    /// §16): a session a window still holds is never closed; a session that was open in this run and left is closed at
+    /// once; any other one — it was not seen open yet — is closed only after the start-up hold (kStartupCloseHoldMinMs,
+    /// and while a window still restores its tabs, up to kStartupCloseHoldCapMs).
+    /// </summary>
+    /// <param name="f">The facts.</param>
+    /// <returns>True when the session is closed.</returns>
+    inline bool ThreadSessionIsClosed(const ClosedThreadFacts& f) noexcept
+    {
+        if (f.heldByAWindow)
+        {
+            return false;
+        }
+        if (f.seenOpenThisRun)
+        {
+            return true;
+        }
+        if (f.sinceStartMs < kStartupCloseHoldMinMs)
+        {
+            return false;
+        }
+        return !(f.windowsRestoring > 0 && f.sinceStartMs < kStartupCloseHoldCapMs);
     }
 
     /// <summary>The turn's final reply as a post (§6.1): "🤖 Claude · 14:05", then the reply's Markdown as Teams HTML.</summary>
@@ -4863,6 +5187,33 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
+    /// How long a prompt from Teams must have waited before 👀 is put on the owner's reply (TEAMS_CHANNEL.md §15.10). A
+    /// prompt that goes at once never shows it: its first emoji is 👨‍💻 when its turn starts, so its whole follow costs 3
+    /// calls (set 👨‍💻, remove it, set 👌) where v1 made 5 (👀 set and removed first).
+    /// </summary>
+    inline constexpr int64_t kPromptSeenAfterMs = 5'000;
+
+    /// <summary>
+    /// The status emoji a prompt's follow puts on the owner's reply NOW (§15.10), from the one its queue entry asks for
+    /// (PromptReactionFor): 👀 only once the prompt has waited longer than kPromptSeenAfterMs with nothing shown yet; every
+    /// other emoji at once.
+    /// </summary>
+    /// <param name="wanted">PromptReactionFor's emoji.</param>
+    /// <param name="shown">The emoji on the reply now ("" = none yet).</param>
+    /// <param name="waitedMs">How long ago the prompt was queued.</param>
+    /// <returns>The emoji the reply should show now; "" = nothing is set yet (the caller changes an emoji only when the
+    /// answer is not empty and differs from `shown`).</returns>
+    /// <exception cref="std::bad_alloc">If the emoji cannot be allocated.</exception>
+    inline std::wstring PromptStatusToShow(std::wstring_view wanted, std::wstring_view shown, int64_t waitedMs)
+    {
+        if (shown.empty() && waitedMs <= kPromptSeenAfterMs && SameEmoji(wanted, kEmojiSeen))
+        {
+            return {};
+        }
+        return std::wstring{ wanted };
+    }
+
+    /// <summary>
     /// The answer to a reply of the owner's that was old when it was first read (§7.4, §15.9, Telegram's backlog rule:
     /// AgeVerdict::Offer): it is not run; it is offered, quoted, to send now (✅) or drop (❌). The service watches the answer
     /// (MessageKind::Backlog). Why it is old is not said, because the connector cannot know it: Agentmaster was closed, the
@@ -4971,6 +5322,91 @@ namespace Agentmaster::Teams
             any = true;
         }
         return any ? h : 0;
+    }
+
+    /// <summary>
+    /// The fingerprint of a queued post, from its JSON as it is sent (BuildPostJson and BuildImagePostJson put the signed
+    /// HTML in `body.content`): what a read of the channel is compared with when the send got no answer (FindSentPost).
+    /// </summary>
+    /// <param name="postJson">The post's JSON body.</param>
+    /// <returns>The fingerprint; 0 when the JSON is no post or its text holds no letter or digit.</returns>
+    /// <exception cref="std::bad_alloc">If the plain text cannot be allocated.</exception>
+    inline uint64_t PostFingerprintOfBody(const json::Value& postJson)
+    {
+        const json::Value* body = postJson.type == json::Value::Type::Obj ? postJson.Find(L"body") : nullptr;
+        return body ? PostFingerprint(PlainTextFromTeamsHtml(body->StrAt(L"content"))) : 0;
+    }
+
+    /// <summary>
+    /// How far before a send's start a message may have been written and still be that send's post (FindSentPost): Graph's
+    /// clock is taken from the Date header of its answers, which counts whole seconds, and an answer takes a moment to
+    /// arrive.
+    /// </summary>
+    inline constexpr int64_t kSentPostSlackMs = 5'000;
+
+    /// <summary>
+    /// Finds, on one page of messages, the post of a send that got NO ANSWER (TEAMS_CHANNEL.md §15.10): a timeout, a
+    /// sleep of the PC or a gateway's error says nothing about whether Graph stored the post, and a post sent a second
+    /// time is a second message in the channel. So before the next try the place the post goes to is read — a thread's
+    /// newest replies, or the channel's newest roots — and a message there is the post when ALL of this holds: it is the
+    /// owner's plain message (every post of Agentmaster's is, to Graph) of the same kind (a reply, or a root); its text
+    /// starts with a sign; it was written after the send's FIRST try began, by Graph's clock (kSentPostSlackMs before it at
+    /// the earliest); its text has the post's fingerprint; and its id is not one of the posts whose own answers came.
+    /// </summary>
+    /// <remarks>
+    /// The last test keeps two posts with the same words apart (two equal answers a few seconds apart): the first one's
+    /// answer came in this run, so its id is known, and it is never taken for the second. Of several messages that fit,
+    /// the OLDEST is the post (the first try made it). A post whose text holds no letter or digit has no fingerprint and is
+    /// never found: it is sent again, as every post was before this rule.
+    /// </remarks>
+    /// <param name="pageBody">The page read: `…/messages/{root}/replies?$top=50` for a reply, `…/messages?$top=50` for a root.</param>
+    /// <param name="ownerId">The owner's object id ("" = not known: nothing is found).</param>
+    /// <param name="fingerprint">PostFingerprintOfBody of the queued post (0 = none: nothing is found).</param>
+    /// <param name="sendBeganMs">Graph's time when the send's first try began (Unix ms).</param>
+    /// <param name="answeredPostIds">The posts whose OWN answers came in this run, by message id (TeamsService::_answeredPostMs).
+    /// ⚠ Not the journal (ChannelState::ownPosts): a read of the channel can put this very post into the journal by its
+    /// fingerprint before the look runs, and the look must still find it.</param>
+    /// <param name="wantRoot">The queued post is a root (true) or a reply (false).</param>
+    /// <returns>The message's JSON inside `pageBody` — the answer the send would have got —, or null when the post is not
+    /// on the page.</returns>
+    /// <exception cref="std::bad_alloc">If a message cannot be read into memory.</exception>
+    inline const json::Value* FindSentPost(const json::Value& pageBody, std::wstring_view ownerId, uint64_t fingerprint, int64_t sendBeganMs,
+                                           const std::map<std::wstring, int64_t>& answeredPostIds, bool wantRoot)
+    {
+        if (fingerprint == 0 || ownerId.empty())
+        {
+            return nullptr;
+        }
+        const json::Value* value = pageBody.type == json::Value::Type::Obj ? pageBody.Find(L"value") : nullptr;
+        if (!value || value->type != json::Value::Type::Arr)
+        {
+            return nullptr;
+        }
+        const json::Value* found = nullptr;
+        int64_t foundMs = 0;
+        for (const json::Value& v : value->arr)
+        {
+            const InboundMessage m = ParseInboundMessage(v);
+            if (m.id.empty() || m.deleted || m.messageType != L"message" || m.fromUserId != ownerId || m.replyToId.empty() != wantRoot)
+            {
+                continue;
+            }
+            // A message with no time (0) cannot be shown to be younger than the send, so it is never the post.
+            if (m.createdMs < sendBeganMs - kSentPostSlackMs || !StartsWithSign(m.text) || answeredPostIds.find(m.id) != answeredPostIds.end())
+            {
+                continue;
+            }
+            if (PostFingerprint(m.text) != fingerprint)
+            {
+                continue;
+            }
+            if (!found || m.createdMs < foundMs)
+            {
+                found = &v;
+                foundMs = m.createdMs;
+            }
+        }
+        return found;
     }
 
     /// <summary>A span the owner reads ("45 s", "12 min", "3 h", "2 d"): how old a backlog reply is.</summary>

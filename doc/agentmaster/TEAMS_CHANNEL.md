@@ -724,12 +724,53 @@ moment where that is too much. The last gates are the functions that hand words 
   starts with a sign, was created after the send began (Graph's clock) and has the post's fingerprint (`PostFingerprint`
   of its plain text) is the post: the send is done, its id goes into the thread's memory, and its cursor commit happens
   as for an answered send. Only when it is not there is the post sent again. A root post is looked for among the
-  channel's newest roots the same way.
+  channel's newest roots the same way. The exact rule (`FindSentPost`, `TeamsService::_lookForSentPost`):
+  - **Which failures:** no answer at all, and a 5xx (a gateway's error can follow a stored post). A 401, a 403 and a
+    429 are answers that say the post was not made: no look. Only a message POST is looked for; an edit and an emoji
+    are sent again, because a second one changes nothing.
+  - **Which message is the post:** the owner's plain message of the same kind (a reply, or a root) whose text starts
+    with a sign, that was written at the earliest 5 s before the send's FIRST try began, has the fingerprint of the body
+    as it was sent (the @mention of an alert included), and is no post whose own answer came in this run. The last test
+    keeps two posts with the same words apart. Of several that fit, the oldest is the post.
+  - **Where:** a reply on one page of its thread's newest 50 replies; a root on the channel's newest 50 roots (Graph
+    sorts them by the last change of each thread), and on a second page when the first does not hold it.
+  - **A look that fails** (no answer, a 429, a 5xx) sends nothing: it counts as an attempt and is made again after the
+    back-off. A write that is given up looks one last time first.
+  - **No reader** (an install that only posts): nothing can look, so the post is sent again. This is the one case that
+    can still post twice. A post with no letter and no digit has no fingerprint and is sent again too.
 - **A card edit must be worth its call** (the Telegram bot's rules, MESSAGING.md §21.67): a card is edited only when its
   text differs from what Graph confirmed; a start edits no card; a closed session's card is written once (`closedShownMs`
-  is in the thread's row) and never again; one edit per card per 10 s; after alerts and replies in the queue.
+  is in the thread's row) and never again; one edit per card per 10 s; after alerts and replies in the queue. The exact
+  rule (`DecideCardStep`, which calls the Telegram bot's `Msg::DecideCardEdit`):
+  - **"Shown" is what Graph took.** The thread's row records a card only from a write's successful answer
+    (`RecordCardFace`): its text's hash, the hash of its FACTS, its state line, and its model, effort and context size.
+  - **A fact** (`CardFactsHash`): the state, open or closed, the moment "since" names, the title, the color square, the
+    folder, the branch, the runner and its waiting prompts, the kept first prompt. A changed fact is edited, at most
+    once per card per 10 s; changes inside the 10 s merge into the next edit.
+  - **What a restart loses** (the model of the newest reply, the effort, the context size: read from the running claude
+    and its transcript, not saved with the session) is taken from the row where the run does not know it yet
+    (`CardPlaceFactsForThread`, the Telegram bot's `CardPlaceFactsFor`). So the first render after a start says what the
+    card in the channel says.
+  - **The context size** alone is worth a call when it moved 25K while its session works, or by anything once the
+    session rests and the number stood still for 30 s. Until then it rides along with the card's next edit.
+  - **The same facts drawn differently** — a new day's date in "since", a place fact that came back, the card's own
+    legend line after its tab was parked — go one card at a time: one such edit per 10 s across the channel, behind
+    every other write (`OutboxPriority::Drawing`), and none in a run's first 3 minutes (`SlowCardEditDue`). So a start
+    after which every tab is parked, and midnight, cost one call per 10 s and delay nothing.
+  - **Closed is not "not open".** At an app start every session reads not open until its window has re-homed its tabs.
+    A thread whose session was not seen open in this run is not taken for closed in the run's first 2 minutes, nor
+    while a window still restores its tabs (30 minutes at most); a session whose tab could not be made is held by its
+    window and is never closed (`ThreadSessionIsClosed`: the Telegram bot's start-up hold and window hold). A session
+    that was open in this run and left is closed at once.
+  - **A closed session's thread is finished once**: its card says "closed" (and names the day in "since", so it reads
+    right on every later day), its transcript is mirrored to its end, and every post of the mirror was answered. Then
+    the row gets `closedShownMs` and the thread is not visited again, whatever its session's record says later. A
+    session that is open again is followed again.
+  - **With no source that can edit**, a state line that the thread does not show yet is told in one reply, and the row
+    keeps it (`Thread::stateLine`): a start tells no line a second time.
 - **The status emoji on the owner's reply:** 👀 only when the prompt has waited longer than 5 s; then 👨‍💻 while its turn
-  runs; then 👌 or ⚠️. A prompt that goes at once costs 3 calls (v1: 5).
+  runs; then 👌 or ⚠️. A prompt that goes at once costs 3 calls (v1: 5). (`PromptStatusToShow`, `kPromptSeenAfterMs`;
+  `/steer` follows the same rule.)
 - **The history replay** stays whole. Measured on 2026-12-23 on a PC's 118 sessions of 7 days: 130 posts in all (the
   newest 20 turns alone: 126). With `teamsVerbose` the replay still carries no tool lines; they show for live turns only.
 - **A failure is told where the owner is.** The app's sign-in is lost (a refused refresh): one post under the legend
@@ -749,9 +790,10 @@ moment where that is too much. The last gates are the functions that hand words 
   which is how that store cuts a document into rows: one row per thread, one head row for the rest. A save writes the
   rows that changed. The Teams state never ran anywhere, so nothing is migrated; a `state-<8 hex>.json` found beside it
   is ignored.
-- **What a thread's row holds:** the root's id and link, the card's confirmed hash, the transcript's path and cursor,
-  `historyDone`, the seen ids and the floor (§15.8), the root's reactions at the last read, the first prompt, and
-  `closedAtMs` / `closedShownMs`.
+- **What a thread's row holds:** the root's id and link, the card's confirmed hash, the hash of its facts, its state
+  line and its model, effort and context size (§15.10), the transcript's path and cursor, `historyDone`, the seen ids
+  and the floor (§15.8), the root's reactions at the last read, the first prompt, and `closedAtMs` / `closedShownMs`
+  (`closedShownMs` since M11; `closedAtMs` comes with the 30 days of M12).
 - **A closed session's row leaves the store 30 days after it closed.** Its thread stays in Teams. A session resumed
   later gets a new thread.
 - **A card's footer** names the install's label and the session's first 8 characters. At a first sync with no thread
@@ -807,7 +849,7 @@ moment where that is too much. The last gates are the functions that hand words 
 |---|---|---|---|
 | M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8, without its last two rules: M11); the age rule and the emoji rule (§15.9) | yes (§15.15; not compiled: D-C11) | the m5 harness (at home); O9, O15 |
 | M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10, without the PC's notification: M16) | yes (§15.15; not compiled: D-C11) | the harness; two installs, live |
-| M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | part 1, the poll (§15.7, §15.8, the queue's insert rule): yes (§15.15; not compiled: D-C11). The rest: no | the harness; O10, O12; a count of requests in the log |
+| M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | part 1, the poll (§15.7, §15.8, the queue's insert rule): yes. Part 2, the read before a retry, the card rules, the status emoji (§15.10): yes (§15.15; not compiled: D-C11). The rest (the tick's shared records, §15.11): no | the harness; O10, O12; a count of requests in the log |
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | no | the harness |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
@@ -845,8 +887,8 @@ moment where that is too much. The last gates are the functions that hand words 
   replies too. A message that is not of type `message` (a system message, an object with no type) is nobody's words.
   The legend post names the three signs and says that a message of the owner's must not start with one.
 - **Two belts stay under it:** the journal of post ids (`ChannelState::ownPosts`: test 4 of §15.2, until M12 moves that
-  list into the thread's row) and the 10-minute fingerprint of a queued post (`_isRecentOwnPost`, until M11 moves the
-  fingerprint to the read before a retry).
+  list into the thread's row) and the 10-minute fingerprint of a queued post (`_isRecentOwnPost`; M11's read before a
+  retry takes its own fingerprint from the queued body, and this belt stays).
 - **The text reader's emoji.** `PlainTextFromTeamsHtml` writes the `alt` text of an `<emoji>` element and of an `<img>`
   whose `itemtype` names an emoji (`detail::TagAttribute`).
 - **Graph's clock (§15.5).** `GraphResult::serverDateMs` (the `Date` header), `_noteServerClock` after every call,
@@ -953,3 +995,46 @@ moment where that is too much. The last gates are the functions that hand words 
 - **What the owner sees differently:** an answer in Teams is read within 5 s for 10 minutes after an alert or after
   their own last action, within 20 s for the hour after that, within 60 s later; the channel's read costs about 7,700
   polls a day on the example day of the decision page, where v1 made 17,280.
+
+**M11, part 2: the card, the status emoji, the read before a retry (2026-12-23; not compiled, D-C11).**
+
+- **The card's rules (§15.10).** Pure, in `TeamsModels.h`: `CardFactsHash` (and `CardFacts::sinceMinute`, the fact
+  behind the "since" word), `CardFace`, `ApplyCardPlace`, `CardPlaceFactsForThread`, `RecordCardFace`,
+  `DecideCardStep` (`CardStepFacts`, `CardStepVerdict`), `SlowCardEditDue`, `ThreadSessionIsClosed`
+  (`ClosedThreadFacts`). `TeamsModels.h` includes the Telegram bot's `MessagingCardEdits.h` and calls its rules
+  (`Msg::DecideCardEdit`, `Msg::CardPlaceFactsFor`, the 25K step, the 30-s settle, the 3 minutes before the slow lane
+  opens). In the service: `_cardStep` (the place facts from the row, the verdict, the slow lane), `_onCardEdited` and
+  `_onRootPosted` (they record the card's face), `OutboxPriority::Drawing`, `_lastSlowCardEditMs`.
+- **The thread's row** gained `cardFactsHash`, `stateLine`, `cardModel`, `cardEffort`, `cardContextK` and
+  `closedShownMs`. A row from before reads them as "not known" and "not finished": its card's next difference is
+  edited once.
+- **Closed sessions.** `_threadsStep` asks `ThreadSessionIsClosed` for every thread whose session is not open
+  (`ThreadRuntime::seenOpen`, `ServiceHooks::windowsRestoring`, `ServiceHooks::sessionHeld`). A closed one runs
+  `_mirrorStep` and `_cardStep` until both say "nothing more": `_mirrorStep` and `_liveStep` return whether the mirror
+  is at rest (every line read, nothing held, and the committed cursor at every commit the mirror asked for:
+  `ThreadRuntime::commitWanted`). Then `Thread::closedShownMs` is set and the thread is skipped. A closed session's
+  card names the day in "since" (`CardFactsFromSession`).
+- **The status emoji (§15.10).** `kPromptSeenAfterMs`, `PromptStatusToShow`; `_trackPrompt` starts a follow with no
+  emoji, and `_trackStep` puts the first one.
+- **The read before a retry (§15.10).** `FindSentPost`, `PostFingerprintOfBody`, `kSentPostSlackMs` (pure);
+  `OutboxItem::sendBeganMs` and `lookBeforeRetry`; `_sendOne` looks first when the try before it got no answer or a 5xx,
+  and once more before it gives a post up; `_lookForSentPost` reads the place (`SentPostLook`: found, not there, could
+  not look); `_noteAnsweredPost` / `_answeredPostMs` are the posts whose own answers came in this run. `_readGet` now
+  takes its read slot under the lock, because the send thread reads too.
+- **The harness.** The stand-in loses an answer after it carried the call out (`LoseAnswers`) and lists the channel's
+  roots by their last change. The peer runs the threads' step, the card's step and the follows' step.
+  `tests_teams.cpp`: `TestTeamsCardRules`, `TestTeamsSentPost`, the status emoji's rule, the row's round trip.
+  `tests_teams_service.cpp`: scenarios 23 to 26 (the status emoji; the card's rules; a closed session's thread and the
+  start-up hold; the read before a retry).
+- **Found on the way, in the code this part read:**
+  - No start-up hold existed. At an app start every session is loaded as not open, so the first pass of the threads'
+    step would have edited EVERY card to "closed", and the next minute back.
+  - "The closed card was shown" was kept in memory only: every start visited every closed session's thread again.
+  - A closed session's history replay could stop for good: the replay ran only until the card said "closed".
+  - With no source that can edit, every start told every thread's state line again (the line told was in memory only).
+  - A read of the channel can put a post into the journal by its fingerprint before that post's retry looks for it. The
+    look therefore rules out only the posts whose own answers came, never the journal.
+  - The header of `TeamsService.h` still named the v1 poll times.
+- **What the owner sees differently:** the eyes on a reply only when the prompt waits; no card changes at a start; a
+  card's context size in steps of 25K while Claude works, exact when it rests; a closed session's card with its day;
+  after a start with parked tabs, each card's own legend line catches up one card per 10 s.

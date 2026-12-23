@@ -51,6 +51,22 @@
 //  21. a watched reply among a thread's newest replies costs no request of its own: its emoji come with the page;
 //  22. the pace's triggers are an alert that Agentmaster posts and the owner's own action — not a silent post, not
 //      another user's reply, not an emoji that means nothing.
+//
+// What milestone M11 pins here (its second part: the card, the status emoji, the read before a retry — §15.10):
+//  23. the status emoji on the owner's reply: nothing at once; 👨‍💻 as the first emoji of a prompt that goes at once (3
+//      calls for its whole follow), 👀 only for one that has waited longer than 5 s (5 calls);
+//  24. a card is edited for a changed FACT, once per 10 s; a start edits no card (the model, the effort and the context
+//      size a restart loses are taken from the card's row); a context size that ticks costs no call until it moved 25K
+//      or its session rests; the same facts drawn differently go one card at a time, and not in a run's first minutes;
+//      with no editor a state line is told once, and not again after a restart;
+//  25. a closed session: inside the start-up hold a session that is not open is not closed (no card is edited at a
+//      start); one that was open and left is closed with one edit, its thread is finished, and it is never visited
+//      again until its session is open again; a window that still restores, and a window that holds the tab, keep it
+//      from closing;
+//  26. a post whose answer was lost is looked for before it is sent again: a reply among its thread's replies, a root
+//      among the channel's roots — found, it is not sent a second time and its commit happens; not found, it is sent
+//      again; another post with the same words is never taken for it; a failed look is made again; an edit is simply
+//      sent again; an install that cannot read sends again, as before.
 
 #include "m5_tests.h"
 
@@ -96,8 +112,10 @@ namespace
 
         /// <summary>Builds the rig.</summary>
         /// <param name="clockSkewMs">The channel's clock minus the PC's (0 = the same; Graph's clock may differ from the PC's).</param>
+        /// <param name="hooks">The window-hosted seams the service gets (none by default: no window; a test of the start-up
+        /// hold gives `windowsRestoring` and `sessionHeld`). What a hook captures must outlive the rig.</param>
         /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
-        explicit Rig(int64_t clockSkewMs = 0)
+        explicit Rig(int64_t clockSkewMs = 0, Msg::ServiceHooks hooks = {})
         {
             SessionInfo s = MakeSession(kSession, SessionState::WaitingForInput);
             s.live = true;
@@ -108,9 +126,9 @@ namespace
             {
                 channel->SetClock(T::TeamsNowMs() + clockSkewMs);
             }
-            // No scheduler and no window-hosted seams: a prompt from Teams is queued and nothing sends it; an action that
-            // needs a window is answered "Not available here".
-            service = std::make_shared<T::TeamsService>(registry, nullptr, L"C:\\am-teams-harness-profile", Msg::ServiceHooks{});
+            // No scheduler and (unless the test gives some) no window-hosted seams: a prompt from Teams is queued and nothing
+            // sends it; an action that needs a window is answered "Not available here".
+            service = std::make_shared<T::TeamsService>(registry, nullptr, L"C:\\am-teams-harness-profile", std::move(hooks));
             T::Owner owner;
             owner.id = kOwner;
             owner.name = L"Test Owner";
@@ -220,13 +238,14 @@ namespace
         {
             CHECK(s->queue[0].remoteSource == L"teams:" + reply, "teams service: the prompt names the reply it came from");
         }
-        CHECK(rig.OwnerEmojiOn(reply, T::kEmojiSeen), "teams service: the reply gets its status emoji");
+        CHECK(Peer::Follows(*rig.service) == 1 && !rig.OwnerEmojiOn(reply, T::kEmojiSeen),
+              "teams service: the prompt's status is followed, with no emoji on the reply while it has not waited (§15.10)");
         const T::ChannelState state = Peer::State(*rig.service);
         CHECK(state.threads.count(kSession) == 1 && state.threads.at(kSession).seen.size() == 1 && state.threads.at(kSession).seen[0].id == reply &&
                   state.threads.at(kSession).seen[0].kind == T::InboundKind::Owner,
               "teams service: the reply is in the thread's memory, as the owner's");
 
-        // The next poll lists the thread again (the status emoji changed it): the reply is not taken a second time.
+        // The next poll: the reply is not taken a second time.
         rig.PollAndSend();
         CHECK(rig.PromptsFromTeams().size() == 1, "teams service: a second poll queues nothing more");
 
@@ -1191,6 +1210,338 @@ namespace
         rig.PollAndSend();
         CHECK(Peer::LastOwnerActionMs(*rig.service) > 0, "teams pace: the owner's reply is a trigger");
     }
+
+    /// <summary>23. The status emoji on the owner's reply: the eyes only for a prompt that has waited (TEAMS_CHANNEL.md §15.10).</summary>
+    void TestStatusEmoji()
+    {
+        // The prompt's turn starts, then ends: what the scheduler and the hooks do to the queue entry and the session.
+        const auto turnRuns = [](Rig& rig) {
+            rig.registry->Update(kSession, [](SessionInfo& s) {
+                for (QueuedPrompt& q : s.queue)
+                {
+                    q.status = PromptStatus::Sent;
+                    q.echoed = true;
+                }
+                s.state = SessionState::Running;
+            });
+        };
+        const auto turnEnds = [](Rig& rig) { rig.registry->Update(kSession, [](SessionInfo& s) { s.state = SessionState::WaitingForInput; }); };
+        // A prompt that goes at once: its first emoji is the working one, and its whole follow costs three calls.
+        {
+            Rig rig;
+            const std::wstring reply = rig.OwnerReplies(L"fix the build");
+            CHECK(rig.PollAndSend() == 0 && Peer::Follows(*rig.service) == 1, "teams status: a queued prompt is followed, and nothing is put on the reply yet");
+            const int64_t t0 = T::TeamsNowMs();
+            Peer::TrackStep(*rig.service, t0 + 2'000);
+            CHECK(Peer::Drain(*rig.service) == 0 && !rig.OwnerEmojiOn(reply, T::kEmojiSeen), "teams status: no eyes in a prompt's first 5 s");
+            turnRuns(rig);
+            Peer::TrackStep(*rig.service, t0 + 3'000);
+            CHECK(Peer::Drain(*rig.service) == 1 && rig.OwnerEmojiOn(reply, T::kEmojiWorking), "teams status: its turn runs: the first emoji is the working one");
+            turnEnds(rig);
+            Peer::TrackStep(*rig.service, t0 + 60'000);
+            CHECK(Peer::Drain(*rig.service) == 2 && rig.OwnerEmojiOn(reply, T::kEmojiDone) && !rig.OwnerEmojiOn(reply, T::kEmojiWorking),
+                  "teams status: its turn ended: done takes the working emoji's place");
+            CHECK(rig.channel->Calls(L"POST", L"Reaction") == 3 && Peer::Follows(*rig.service) == 0, "teams status: a prompt that goes at once costs three calls, and its follow ends");
+        }
+        // A prompt that waits: the eyes after 5 s, then the same follow — five calls.
+        {
+            Rig rig;
+            const std::wstring reply = rig.OwnerReplies(L"and then deploy it");
+            rig.PollAndSend();
+            const int64_t t0 = T::TeamsNowMs();
+            Peer::TrackStep(*rig.service, t0 + T::kPromptSeenAfterMs + 1'000);
+            CHECK(Peer::Drain(*rig.service) == 1 && rig.OwnerEmojiOn(reply, T::kEmojiSeen), "teams status: a prompt that has waited longer than 5 s gets the eyes");
+            Peer::TrackStep(*rig.service, t0 + 20'000);
+            CHECK(Peer::Drain(*rig.service) == 0, "teams status: once");
+            turnRuns(rig);
+            Peer::TrackStep(*rig.service, t0 + 30'000);
+            CHECK(Peer::Drain(*rig.service) == 2 && rig.OwnerEmojiOn(reply, T::kEmojiWorking) && !rig.OwnerEmojiOn(reply, T::kEmojiSeen),
+                  "teams status: when its turn runs, working takes the eyes' place");
+            turnEnds(rig);
+            Peer::TrackStep(*rig.service, t0 + 90'000);
+            Peer::Drain(*rig.service);
+            CHECK(rig.OwnerEmojiOn(reply, T::kEmojiDone) && rig.channel->Calls(L"POST", L"Reaction") == 5, "teams status: a prompt that waited costs five calls");
+        }
+    }
+
+    /// <summary>
+    /// A session record for the card's tests, made by hand (no registry): open, started, at rest, with NO time stamp —
+    /// so its card has no "since" word, and nothing in the test depends on the day or on a clock.
+    /// </summary>
+    /// <param name="id">The session's id (its thread must exist in the service).</param>
+    /// <returns>The record.</returns>
+    /// <exception cref="std::bad_alloc">If the record cannot be allocated.</exception>
+    SessionInfo CardSession(const std::wstring& id)
+    {
+        SessionInfo s = MakeSession(id, SessionState::WaitingForInput);
+        s.live = true;
+        s.started = true;
+        return s;
+    }
+
+    /// <summary>24. A card edit must be worth its call (TEAMS_CHANNEL.md §15.10).</summary>
+    void TestCardRules()
+    {
+        const int64_t kMinute = 60'000;
+        // The clock a card's step is given: the PC's, moved on. A card's last edit is stamped with the PC's clock when
+        // its answer comes, so "ten seconds after the last edit" is the PC's clock plus ten seconds at least.
+        const auto later = [](int64_t laterMs) { return T::TeamsNowMs() + laterMs; };
+        {
+            Rig rig;
+            const auto edits = [&rig] { return rig.channel->Calls(L"PATCH", L""); };
+            const auto row = [&rig] { return Peer::State(*rig.service).threads.at(kSession); };
+            Peer::SetStartedMs(*rig.service, T::TeamsNowMs() - 10 * kMinute); // a run that is ten minutes old: the slow lane is open
+            SessionInfo s = CardSession(kSession);
+
+            // The first card of a thread whose row knows no card yet: one edit, and the row records what Graph took.
+            CHECK(!Peer::CardStep(*rig.service, s, later(0)) && Peer::Drain(*rig.service) == 1 && edits() == 1, "teams card: a card the row does not know is written");
+            const T::Thread first = row();
+            const auto shown = rig.channel->Get(rig.root);
+            CHECK(first.cardHash != 0 && first.cardFactsHash != 0 && !first.stateLine.empty() && shown && shown->subject == first.stateLine,
+                  "teams card: the row records the card Graph took: its text, its facts, its state line");
+            CHECK(Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Queued(*rig.service) == 0, "teams card: a card that says what the session says costs nothing");
+
+            // The scanner reads the transcript: the model, the effort and the context size arrive. No fact changed, so the
+            // card goes by the slow lane — and the row remembers the three.
+            s.currentModel = L"claude-opus-5-5";
+            s.effort = L"max";
+            s.contextTokens = 182'000;
+            Peer::CardStep(*rig.service, s, later(20'000));
+            CHECK(Peer::Drain(*rig.service) == 1 && edits() == 2, "teams card: the place facts that arrive are drawn by one slow edit");
+            CHECK(row().cardModel == L"opus-5-5" && row().cardEffort == L"max" && row().cardContextK == 182 && row().cardFactsHash == first.cardFactsHash,
+                  "teams card: the row remembers the model, the effort and the size; the facts are the same");
+
+            // A START: the run forgets everything, and the session's record comes back without its three transient facts.
+            Peer::ForgetRun(*rig.service);
+            const SessionInfo restarted = CardSession(kSession);
+            CHECK(Peer::CardStep(*rig.service, restarted, later(20'000)) && Peer::Queued(*rig.service) == 0 && edits() == 2,
+                  "teams card: a start edits no card: what the restart lost is taken from the card's own row");
+            const auto afterStart = rig.channel->Get(rig.root);
+            CHECK(afterStart && afterStart->html.find(L"opus-5-5") != std::wstring::npos && afterStart->html.find(L"182K") != std::wstring::npos,
+                  "teams card: the card in the channel still shows them");
+
+            // A changed fact is one edit; a second change inside the card's 10 s waits and merges.
+            s.state = SessionState::Running;
+            CHECK(!Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Drain(*rig.service) == 1 && edits() == 3, "teams card: a state change is edited");
+            s.state = SessionState::WaitingForInput;
+            CHECK(!Peer::CardStep(*rig.service, s, later(5'000)) && Peer::Queued(*rig.service) == 0, "teams card: a change 5 s after the last edit waits");
+            CHECK(!Peer::CardStep(*rig.service, s, later(11'000)) && Peer::Drain(*rig.service) == 1 && edits() == 4, "teams card: and is one edit when the card's 10 s have passed");
+
+            // The context size of a working session ticks: no call until it moved 25K.
+            s.state = SessionState::Running;
+            Peer::CardStep(*rig.service, s, later(20'000));
+            CHECK(Peer::Drain(*rig.service) == 1 && edits() == 5, "teams card: the session runs again (a fact)");
+            s.contextTokens = 190'000;
+            CHECK(Peer::CardStep(*rig.service, s, later(40'000)) && Peer::Queued(*rig.service) == 0, "teams card: a context size that ticks while the session works costs no call");
+            s.contextTokens = 207'000;
+            CHECK(!Peer::CardStep(*rig.service, s, later(60'000)) && Peer::Drain(*rig.service) == 1 && edits() == 6 && row().cardContextK == 207,
+                  "teams card: 25K further the card shows the new size");
+            // At rest the exact size is shown, once the number has stood still for 30 s.
+            s.state = SessionState::WaitingForInput;
+            s.contextTokens = 215'000;
+            Peer::CardStep(*rig.service, s, later(20'000));
+            CHECK(Peer::Drain(*rig.service) == 1 && edits() == 7 && row().cardContextK == 215, "teams card: a state change brings the size of that moment along");
+            s.contextTokens = 219'000;
+            const int64_t moved = later(40'000);
+            CHECK(Peer::CardStep(*rig.service, s, moved) && Peer::Queued(*rig.service) == 0, "teams card: a size that just moved waits, at rest too");
+            CHECK(!Peer::CardStep(*rig.service, s, moved + Msg::kCardContextSettleMs) && Peer::Drain(*rig.service) == 1 && edits() == 8 && row().cardContextK == 219,
+                  "teams card: after 30 s of standing still a session at rest gets its exact size");
+        }
+        // The same facts drawn differently go one card at a time across the channel, and not in a run's first minutes.
+        {
+            FleetRig fleet{ 2 };
+            const auto edits = [&fleet] { return fleet.channel->Calls(L"PATCH", L""); };
+            const auto wakeOn = [&fleet](size_t k) {
+                const auto root = fleet.channel->Get(fleet.roots[k]);
+                return root && root->html.find(T::kEmojiWake) != std::wstring::npos;
+            };
+            SessionInfo a = CardSession(fleet.sessions[0]);
+            SessionInfo b = CardSession(fleet.sessions[1]);
+            Peer::CardStep(*fleet.service, a, later(0));
+            Peer::CardStep(*fleet.service, b, later(0));
+            CHECK(Peer::Drain(*fleet.service) == 2 && edits() == 2 && !wakeOn(0) && !wakeOn(1), "teams card: two open tabs' cards are written");
+            // Both tabs are parked: the state is the same, only the card's own legend line differs (a parked tab is woken).
+            a.started = false;
+            b.started = false;
+            CHECK(Peer::CardStep(*fleet.service, a, later(20'000)) && Peer::Queued(*fleet.service) == 0, "teams card: no drawing-only edit in a run's first minutes");
+            Peer::SetStartedMs(*fleet.service, T::TeamsNowMs() - 10 * kMinute);
+            const int64_t t = later(20'000);
+            Peer::CardStep(*fleet.service, a, t);
+            Peer::CardStep(*fleet.service, b, t);
+            CHECK(Peer::Drain(*fleet.service) == 1 && edits() == 3 && wakeOn(0) && !wakeOn(1), "teams card: of two cards that are only drawn differently, one goes");
+            CHECK(Peer::CardStep(*fleet.service, b, t + T::kCardSlowEditGapMs - 1'000) && Peer::Queued(*fleet.service) == 0, "teams card: the next one not inside 10 s");
+            Peer::CardStep(*fleet.service, b, t + T::kCardSlowEditGapMs);
+            CHECK(Peer::Drain(*fleet.service) == 1 && edits() == 4 && wakeOn(1), "teams card: and then it goes");
+        }
+        // No source can edit: the state line is told in a reply, once — and not again after a restart.
+        {
+            Rig rig;
+            SessionInfo s = CardSession(kSession);
+            CHECK(Peer::CardStep(*rig.service, s, later(0), false) && Peer::Drain(*rig.service) == 1 && rig.channel->Replies(rig.root).size() == 1,
+                  "teams card: with no editor the state line is told in a reply");
+            CHECK(!Peer::State(*rig.service).threads.at(kSession).stateLine.empty() && rig.channel->Calls(L"PATCH", L"") == 0, "teams card: the row keeps the line told; nothing is edited");
+            CHECK(Peer::CardStep(*rig.service, s, later(20'000), false) && Peer::Queued(*rig.service) == 0, "teams card: the same line is not told again");
+            Peer::ForgetRun(*rig.service);
+            CHECK(Peer::CardStep(*rig.service, s, later(20'000), false) && Peer::Queued(*rig.service) == 0, "teams card: nor after a restart");
+            s.state = SessionState::Running;
+            Peer::CardStep(*rig.service, s, later(20'000), false);
+            CHECK(Peer::Drain(*rig.service) == 1 && rig.channel->Replies(rig.root).size() == 2, "teams card: a new state line is one more reply");
+        }
+    }
+
+    /// <summary>25. A closed session's thread, and the start-up hold (TEAMS_CHANNEL.md §15.10).</summary>
+    void TestClosedThreads()
+    {
+        // What the hosting windows say (ServiceHooks): declared before the rig, whose service calls them.
+        size_t restoring = 0;
+        bool held = false;
+        Msg::ServiceHooks hooks;
+        hooks.windowsRestoring = [&restoring] { return restoring; };
+        hooks.sessionHeld = [&held](const std::wstring&) { return held; };
+        Rig rig{ 0, hooks };
+        // The session's turn stamps are fixed, so the card's "since" does not move when the test flips the record; and
+        // the thread's transcript is a file that does not exist ("nothing to mirror"), so no step looks into the
+        // machine's Claude Code folders.
+        const int64_t base = T::TeamsNowMs();
+        rig.registry->Update(kSession, [base](SessionInfo& s) {
+            s.turnStartUnixMs = base - 120'000;
+            s.turnEndUnixMs = base - 60'000;
+        });
+        Peer::EditState(*rig.service, [](T::ChannelState& st) { st.threads[kSession].transcriptPath = L"C:\\am-teams-harness-profile\\no-such-transcript.jsonl"; });
+        int64_t tick = base;
+        // One pass of the threads' step, 11 s after the one before, and the writes it queued.
+        const auto step = [&rig, &tick] {
+            tick += 11'000;
+            Peer::ThreadsStep(*rig.service, tick);
+            return Peer::Drain(*rig.service);
+        };
+        const auto edits = [&rig] { return rig.channel->Calls(L"PATCH", L""); };
+        const auto closedMark = [&rig] { return Peer::State(*rig.service).threads.at(kSession).closedShownMs; };
+        const auto saysClosed = [&rig] {
+            const auto root = rig.channel->Get(rig.root);
+            return root && root->html.find(L"closed") != std::wstring::npos;
+        };
+        const auto setOpen = [&rig](bool isOpen) { rig.registry->Update(kSession, [isOpen](SessionInfo& s) { s.live = isOpen; }); };
+
+        CHECK(step() == 1 && edits() == 1 && !saysClosed(), "teams closed: an open session's card is written");
+        CHECK(step() == 0, "teams closed: and not again while nothing changes");
+
+        // A START: every session reads "not open" until its window has re-homed its tabs.
+        Peer::ForgetRun(*rig.service);
+        setOpen(false);
+        CHECK(step() == 0 && edits() == 1 && closedMark() == 0, "teams closed: inside the start-up hold a session that is not open is not closed: no card is edited");
+        setOpen(true);
+        CHECK(step() == 0 && edits() == 1, "teams closed: when its tab is back, the card says what it said: a start edits no card");
+
+        // The owner closes the tab: one edit, the thread is finished, and it costs nothing from then on.
+        setOpen(false);
+        CHECK(step() == 1 && edits() == 2 && saysClosed(), "teams closed: a session that was open in this run and left is closed: one edit");
+        CHECK(step() == 0 && closedMark() > 0, "teams closed: the next pass finishes the thread, and its row says so");
+        rig.registry->Update(kSession, [](SessionInfo& s) { s.title = L"renamed meanwhile"; }); // (a title without the word the card's state line is looked for by)
+        CHECK(step() == 0 && step() == 0 && edits() == 2, "teams closed: a finished thread is not visited again, whatever its session's record says");
+
+        // Open again: followed again.
+        setOpen(true);
+        CHECK(step() == 1 && edits() == 3 && closedMark() == 0 && !saysClosed(), "teams closed: a session opened again is followed again, and its card says open");
+
+        // A session that does not come back after a start is closed when the hold ends — not while a window still restores
+        // its tabs, and not while a window holds the tab it could not make.
+        Peer::ForgetRun(*rig.service);
+        setOpen(false);
+        Peer::SetStartedMs(*rig.service, tick - T::kStartupCloseHoldMinMs);
+        restoring = 1;
+        CHECK(step() == 0 && edits() == 3, "teams closed: while a window still restores its tabs nothing is closed");
+        restoring = 0;
+        held = true;
+        CHECK(step() == 0 && edits() == 3, "teams closed: a session whose window holds its tab is not closed");
+        held = false;
+        CHECK(step() == 1 && edits() == 4 && saysClosed(), "teams closed: after the hold a session that did not come back is closed");
+    }
+
+    /// <summary>26. A post whose answer was lost is looked for before it is sent again (TEAMS_CHANNEL.md §15.10).</summary>
+    void TestReadBeforeRetry()
+    {
+        const std::wstring claudeSays = L"<b>\U0001F916 Claude</b><br>All 48 tests pass.";
+        // A reply that reached the channel, whose answer never reached the PC: found, not sent again, and committed.
+        {
+            Rig rig;
+            rig.channel->LoseAnswers(1, L"POST", L"/replies");
+            Peer::PostReplyCommitting(*rig.service, kSession, claudeSays, 4242);
+            CHECK(Peer::Drain(*rig.service) == 2, "teams retry: the post, then the look that found it");
+            const auto replies = rig.channel->Replies(rig.root);
+            CHECK(replies.size() == 1 && rig.channel->Calls(L"POST", L"/replies") == 1, "teams retry: a post whose answer was lost is not sent a second time");
+            const T::ChannelState state = Peer::State(*rig.service);
+            CHECK(replies.size() == 1 && state.ownPosts.count(replies[0].id) == 1 && state.threads.at(kSession).transcriptOffset == 4242,
+                  "teams retry: it is journaled, and its commit happens as for an answered send");
+        }
+        // A send that never reached Graph: the look finds nothing, and the post is sent again.
+        {
+            Rig rig;
+            rig.channel->FailNext(1, 0);
+            Peer::PostReply(*rig.service, kSession, claudeSays);
+            Peer::Drain(*rig.service);
+            CHECK(rig.channel->Replies(rig.root).size() == 1 && rig.channel->Calls(L"POST", L"/replies") == 2, "teams retry: a post that is not in the channel is sent again");
+        }
+        // The same words twice: the first post, whose own answer came, is never taken for the second.
+        {
+            Rig rig;
+            Peer::PostReply(*rig.service, kSession, L"<i>Dropped.</i>");
+            CHECK(Peer::Drain(*rig.service) == 1, "teams retry: the first of two equal posts goes out");
+            rig.channel->LoseAnswers(1, L"POST", L"/replies");
+            Peer::PostReply(*rig.service, kSession, L"<i>Dropped.</i>");
+            Peer::Drain(*rig.service);
+            CHECK(rig.channel->Replies(rig.root).size() == 2 && rig.channel->Calls(L"POST", L"/replies") == 2,
+                  "teams retry: the second one's lost answer is settled by the second message, not by the first");
+            // And when the second never reached Graph, the first is not taken for it: it is sent.
+            rig.channel->FailNext(1, 0);
+            Peer::PostReply(*rig.service, kSession, L"<i>Dropped.</i>");
+            Peer::Drain(*rig.service);
+            CHECK(rig.channel->Replies(rig.root).size() == 3, "teams retry: a post that is not there is sent, however many alike are");
+        }
+        // The look itself fails: nothing is sent blind; the look is made again.
+        {
+            Rig rig;
+            rig.channel->LoseAnswers(1, L"POST", L"/replies");
+            rig.channel->FailAfter(1, 1, 503); // the post is answered (and lost); the look after it fails once
+            Peer::PostReply(*rig.service, kSession, claudeSays);
+            CHECK(Peer::Drain(*rig.service) == 3, "teams retry: the post, a look that failed, the look that found it");
+            CHECK(rig.channel->Replies(rig.root).size() == 1 && rig.channel->Calls(L"POST", L"/replies") == 1, "teams retry: a failed look sends nothing");
+        }
+        // An edit is simply sent again: a second one changes nothing, so nothing is read for it.
+        {
+            Rig rig;
+            const SessionInfo s = CardSession(kSession);
+            const size_t reads = rig.channel->Calls(L"GET", L"");
+            rig.channel->LoseAnswers(1, L"PATCH", L"");
+            Peer::CardStep(*rig.service, s, T::TeamsNowMs());
+            CHECK(Peer::Drain(*rig.service) == 2 && rig.channel->Calls(L"PATCH", L"") == 2 && rig.channel->Calls(L"GET", L"") == reads,
+                  "teams retry: an edit whose answer was lost is sent again, with no look");
+        }
+        // An install that cannot read cannot look: the post is sent again, as before this rule.
+        {
+            Rig rig;
+            Peer::SetTokenScopes(*rig.service, { L"ChannelMessage.Send" });
+            rig.channel->LoseAnswers(1, L"POST", L"/replies");
+            Peer::PostReply(*rig.service, kSession, claudeSays);
+            Peer::Drain(*rig.service);
+            CHECK(rig.channel->Replies(rig.root).size() == 2, "teams retry: with no reader the post is sent again (the one case that can still post twice)");
+        }
+        // A ROOT post: the legend's answer is lost; it is found among the channel's roots, and no second legend is made.
+        {
+            const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+            Install a{ channel, L"PC-A" };
+            a.Tick();
+            a.Send();
+            a.Poll(); // the kind is read, the channel is looked through: no legend
+            channel->LoseAnswers(1, L"POST", L"/messages");
+            a.Tick();
+            a.Send();
+            const auto legends = channel->RootsWithSubject(std::wstring{ T::kLegendSubject });
+            CHECK(legends.size() == 1 && a.Where() == T::Hold::Working && Peer::State(*a.service).legendId == (legends.empty() ? std::wstring{} : legends[0].id),
+                  "teams retry: a root post whose answer was lost is found among the channel's roots: one legend, and the install works");
+            CHECK(!legends.empty() && channel->Replies(legends[0].id).size() == 1, "teams retry: and its lease hangs under it");
+        }
+    }
 }
 
 void TestTeamsService()
@@ -1219,4 +1570,8 @@ void TestTeamsService()
     TestFailedReadIsRetried();
     TestWatchedReplyFromThePage();
     TestPaceTriggers();
+    TestStatusEmoji();
+    TestCardRules();
+    TestClosedThreads();
+    TestReadBeforeRetry();
 }
