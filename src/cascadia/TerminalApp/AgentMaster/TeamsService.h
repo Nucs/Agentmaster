@@ -115,6 +115,12 @@ namespace Agentmaster::Teams
         /// <summary>A 401 already renewed its token once.</summary>
         bool renewedToken{ false };
         /// <summary>
+        /// It goes out also while this install is silent (TEAMS_CHANNEL.md §15.3): only the write that ends or settles the
+        /// hold is one — this install's own lease (a Take over), and the edit that folds a second legend. Every other write
+        /// of a silent install is dropped when it is queued.
+        /// </summary>
+        bool evenSilent{ false };
+        /// <summary>
         /// The final answer, on the send thread, with no service lock held (empty = none wanted). Not called for a call the stop
         /// aborted: the service is going away.
         /// </summary>
@@ -236,6 +242,16 @@ namespace Agentmaster::Teams
         /// <summary>The cog's Sign out: the app's stored sign-in is deleted (Credential Manager). Never throws.</summary>
         void SignOut() noexcept;
 
+        /// <summary>
+        /// The cog's Take over (TEAMS_CHANNEL.md §15.3, D-C13): this install posts a new lease under the legend and works in
+        /// the channel from then on; the install that held it reads the newer lease at its next poll and goes silent. Asked
+        /// on the tick thread; does nothing while no legend is known (there is no channel to take) and in a channel whose
+        /// kind refused the connector; an install that holds the channel already posts its lease once more. Never throws.
+        /// </summary>
+        /// <remarks>The owner's click, never the connector's own choice: two installs that each took the channel back by
+        /// themselves would post leases for ever.</remarks>
+        void RequestTakeOver() noexcept;
+
     private:
         /// <summary>
         /// The m5 harness's way into the service (tests\teams_test_peer.h, as Messaging.h's MessagingServiceTestPeer): it puts
@@ -304,8 +320,16 @@ namespace Agentmaster::Teams
         /// <summary>How one poll went.</summary>
         enum class PollOutcome
         {
-            /// <summary>No source can read (or the service stops): the next poll waits 30 s.</summary>
+            /// <summary>
+            /// Nothing here reads the channel: no source can, the install is silent (§15.3) or was refused by the channel's
+            /// kind (§15.4), `teamsInbound` is "none" (§15.6), or the service stops. The next poll looks again in 30 s.
+            /// </summary>
             NoReader,
+            /// <summary>
+            /// The start's checks have not said yet whether this install may read (the channel's kind is not decided,
+            /// §15.4): the next poll looks again in 2 s. Nothing was read.
+            /// </summary>
+            NotReady,
             /// <summary>The channel was read; nothing changed.</summary>
             Unchanged,
             /// <summary>The channel was read; something changed.</summary>
@@ -360,8 +384,101 @@ namespace Agentmaster::Teams
         void _signInStep(int64_t nowMs);
         /// <summary>The legend's step (§5): posts it when it is missing; edits its fleet board at most once a minute when it changed.</summary>
         /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <param name="onlyPost">Only post a missing legend, never edit one: while the start's checks run, the legend that is
+        /// there may be another install's (§15.3), and a channel with no legend needs one for the lease to hang under.</param>
         /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
-        void _legendStep(int64_t nowMs);
+        void _legendStep(int64_t nowMs, bool onlyPost = false);
+        /// <summary>
+        /// The tick's part of the start's checks (§15.4, §15.3), and their verdict: the channel's kind (_kindStep), the hold
+        /// (_holdStep), and — while the checks run in a channel that was read whole and holds no legend — the legend the
+        /// lease hangs under (_legendStep, post only).
+        /// </summary>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <returns>True when this install WORKS in the channel: only then does the tick do the channel's work (the threads,
+        /// the legend's board, the Search root, the notices). False while the checks run, for a silent install and for one
+        /// the channel's kind refused.</returns>
+        /// <exception cref="std::bad_alloc">If a request or a post cannot be built.</exception>
+        bool _startChecksStep(int64_t nowMs);
+        /// <summary>
+        /// The channel's kind (§15.4), on the tick thread: GET the channel's facts with each source that holds a scope for
+        /// it (the router's choice first; a refusal moves on to the next). A channel that is not private is refused
+        /// (Hold::NotPrivate) unless `teamsAllowSharedChannel`; a kind no source could read is "unknown", and the connector
+        /// runs. With no token at all, or no answer, it asks again later.
+        /// </summary>
+        /// <remarks>
+        /// A kind that Graph NAMED stands for the whole run. A kind nobody could read is decided only after a source that
+        /// the settings name, and that is not here yet, had kKindWaitForSourceMs to arrive (the Azure CLI's token comes from
+        /// a background run: without the wait the first token would decide, and the check would be skipped); and it is
+        /// asked again whenever a source comes that was not asked. ⚠ So a run that began with an unknown kind can be stopped
+        /// later (Hold::NotPrivate) when a later source reads that the channel is not private: its queue is dropped then.
+        /// </remarks>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
+        void _kindStep(int64_t nowMs);
+        /// <summary>
+        /// The tick's part of the start's checks (§15.3): a connector that cannot read (no reading source, or `teamsInbound`
+        /// "none") cannot see a lease, so it starts to work as a mirror once the channel's kind allows it; and the owner's
+        /// Take over is posted (RequestTakeOver) — not while no legend is known, and not in a channel whose kind refused
+        /// the connector.
+        /// </summary>
+        /// <exception cref="std::bad_alloc">If the lease cannot be built.</exception>
+        void _holdStep();
+        /// <summary>
+        /// Who holds the channel (§15.3), on the poll thread: the legend's replies are read, newest first, until a lease is
+        /// found (LeasesInPage). No lease = the channel is free: this install works and posts one. The newest is this
+        /// install's = it works (a silent install works again: the lease that silenced it is gone). The newest is another
+        /// install's = it goes silent (_goSilent). A legend that is gone (404) leaves the state: this install's own is posted
+        /// again by the tick; after the HOLDER's, a silent install makes the start's search again.
+        /// </summary>
+        /// <returns>True when this install may work in the channel; false when it is silent, or when the legend's thread
+        /// could not be read (the next poll asks again).</returns>
+        /// <exception cref="std::bad_alloc">If the replies cannot be read into memory.</exception>
+        bool _leaseStep();
+        /// <summary>
+        /// Queues this install's lease as a reply under the legend (LeaseHtml). Its answer makes the install the holder —
+        /// only when the post it hangs under is still the legend then (a lease under a legend that was folded meanwhile
+        /// names nobody).
+        /// </summary>
+        /// <param name="ownersWord">The owner asked for it (Take over): it goes out also while this install is silent
+        /// (OutboxItem::evenSilent) and survives a _goSilent. False = the connector's own lease (a free channel, a legend it
+        /// just made): never posted by a silent install, and dropped with the queue when the install goes silent — an
+        /// install that READ that another one holds the channel does not take it by itself.</param>
+        /// <exception cref="std::bad_alloc">If the lease cannot be built.</exception>
+        void _postLease(bool ownersWord = false);
+        /// <summary>
+        /// Another install holds the channel (§15.3): this one posts nothing and reads nothing from now on, but the newest
+        /// lease every kSilentRecheckMs. Every queued write is dropped except the ones that settle the hold
+        /// (OutboxItem::evenSilent), and what the run had in flight is forgotten (as a start forgets it), so a later Take
+        /// over begins clean. Never throws.
+        /// </summary>
+        /// <param name="holder">The newest lease: who holds the channel.</param>
+        void _goSilent(const LeaseInfo& holder) noexcept;
+        /// <summary>
+        /// A root the poll read while this install does not work yet (§15.3): at a first start in a channel (no legend in the
+        /// state) a legend that is there already is looked for — the OLDEST root that is one is adopted, so no second legend
+        /// is posted —, and every other root is kept (_heldRoots) until the lease says whether this install may act on it.
+        /// </summary>
+        /// <param name="root">The root as the delta gave it.</param>
+        /// <exception cref="std::bad_alloc">If the root cannot be kept.</exception>
+        void _notWorkingRoot(const InboundMessage& root);
+        /// <summary>
+        /// A second legend in the channel (§15.3): two installs started in an empty channel at the same moment and each posted
+        /// one (or a mirror posted one before it could read). The OLDER post is the legend; two posts of one millisecond are
+        /// told apart by their ids. When the other one is older, this install's own legend is edited down to a dot (a board
+        /// edit of it that still waits leaves the queue first), the older one is adopted, and its leases decide who works.
+        /// An install that works with no legend of its own yet adopts the one it meets.
+        /// </summary>
+        /// <param name="root">The other legend, as the delta gave it.</param>
+        /// <exception cref="std::bad_alloc">If the edit cannot be built.</exception>
+        void _legendRival(const InboundMessage& root);
+        /// <summary>
+        /// Tells the owner, where they are, that the connector lost the ability to read the channel or to edit its posts, and
+        /// that it is back (§15.10): one reply under the legend per loss (an @mention for the lost reader), one per end.
+        /// Tick thread, while the install works.
+        /// </summary>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If a notice cannot be built.</exception>
+        void _capabilityStep(int64_t nowMs);
         /// <summary>The legend post's answer (on the send thread): keeps its id and journals it, or schedules a new try.</summary>
         /// <param name="r">The answer.</param>
         /// <param name="boardHash">The board the post carried.</param>
@@ -921,8 +1038,12 @@ namespace Agentmaster::Teams
         /// <param name="rootId">The post.</param>
         /// <param name="html">The reply's Teams HTML.</param>
         /// <param name="onDone">Called with the answer, on the send thread with no service lock held (may be empty).</param>
+        /// <param name="alert">Why the reply alerts the owner (None = silent, as every reply under a post was before §15.10's
+        /// notices: a lost reader is told with an @mention).</param>
+        /// <param name="evenSilent">It goes out also while this install is silent (OutboxItem::evenSilent): its own lease only.</param>
         /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
-        void _postToRoot(const std::wstring& rootId, const std::wstring& html, std::function<void(const GraphResult&)> onDone);
+        void _postToRoot(const std::wstring& rootId, const std::wstring& html, std::function<void(const GraphResult&)> onDone, AlertKind alert = AlertKind::None,
+                         bool evenSilent = false);
         /// <summary>❌ on a queued prompt: taken out of the queue while it is still Pending; the answer says which happened.</summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="promptId">The prompt.</param>
@@ -1124,6 +1245,70 @@ namespace Agentmaster::Teams
         /// or Azure CLI is asked. ⚠ Never set in the app: only teams_test_peer.h sets it, on a service that was never started.
         /// </summary>
         std::optional<AccessToken> _testAppToken;
+
+        /// <summary>
+        /// This install as the channel names it (§15.3): its id and its label, from the computer's name and the profile's
+        /// folder. Set once in the constructor (the harness sets another one, to put two installs on one channel).
+        /// </summary>
+        InstallIdentity _install;
+        /// <summary>Where the start's checks stand (§15.3, §15.4): nothing is posted or acted on unless it is Working. Under _mtx.</summary>
+        Hold _hold{ Hold::Checking };
+        /// <summary>The channel's kind, once _kindDecided. Under _mtx.</summary>
+        ChannelKind _channelKind{ ChannelKind::Unknown };
+        /// <summary>The channel's kind was asked and the answer applied (allowed, or Hold::NotPrivate). Under _mtx.</summary>
+        bool _kindDecided{ false };
+        /// <summary>
+        /// The kind is asked again from this time on (Unix ms): after a call that got no answer, or while the start waits
+        /// for a source that is not here yet (_kindStep). Under _mtx.
+        /// </summary>
+        int64_t _kindRetryAtMs{ 0 };
+        /// <summary>
+        /// The sources that were there when the kind was decided, as bits (kSourceBitApp, kSourceBitCli): a kind that nobody
+        /// could read is asked again only when a source comes that is not in here (ShouldAskChannelKind). Under _mtx.
+        /// </summary>
+        unsigned _kindAskedWith{ 0 };
+        /// <summary>
+        /// Hold::Silent: when the legend's newest lease was last read (Unix ms, the PC's clock): it is read again
+        /// kSilentRecheckMs later (_pollOnce). Under _mtx.
+        /// </summary>
+        int64_t _silentCheckedMs{ 0 };
+        /// <summary>
+        /// This run read the whole channel once without a legend in its state (§15.3): a legend that was there is adopted by
+        /// now, and none found means the tick may post one. Under _mtx.
+        /// </summary>
+        bool _channelSearched{ false };
+        /// <summary>The oldest legend the search has met so far (its id and Graph's time of it; "" = none yet). Under _mtx.</summary>
+        std::wstring _legendCandidateId;
+        /// <summary>See _legendCandidateId.</summary>
+        int64_t _legendCandidateMs{ 0 };
+        /// <summary>The lease under the legend was read and decided in this run. Under _mtx.</summary>
+        bool _leaseDecided{ false };
+        /// <summary>This install's lease is in the outbox. Under _mtx.</summary>
+        bool _leasePosting{ false };
+        /// <summary>Hold::Silent: the install that holds the channel (the newest lease). Under _mtx.</summary>
+        LeaseInfo _holder;
+        /// <summary>The owner pressed Take over (RequestTakeOver): the tick posts this install's lease. Under _mtx.</summary>
+        bool _takeOverWanted{ false };
+        /// <summary>
+        /// The roots the poll read while this install did not work yet: handled once it works (the lease is this install's),
+        /// dropped when it goes silent. Under _mtx.
+        /// </summary>
+        std::vector<InboundMessage> _heldRoots;
+        /// <summary>
+        /// Where the channel's read goes on while the start's checks run ("" = from the state's link). In memory only: the
+        /// roots it is past wait in _heldRoots, and a link that is SAVED past roots nobody handled would lose them when the
+        /// run ends first. The state's link moves again once the install works. Under _mtx.
+        /// </summary>
+        std::wstring _checkingLink;
+        /// <summary>
+        /// The poll thread should poll now, whatever its pace says: the start's checks are done, the channel was taken over.
+        /// Set under _mtx with a notify; the poll loop's wait ends on it and clears it.
+        /// </summary>
+        bool _pollNow{ false };
+        /// <summary>Since when no source can read, in this run (Unix ms; 0 = one can): §15.10's grace. The tick thread's only.</summary>
+        int64_t _readLostSinceMs{ 0 };
+        /// <summary>Since when no source can edit, in this run (Unix ms; 0 = one can). The tick thread's only.</summary>
+        int64_t _editLostSinceMs{ 0 };
         /// <summary>When the owner last acted in Teams (a reply, a reaction; Unix ms): the poll runs every 5 s for 2 minutes.</summary>
         int64_t _lastOwnerActionMs{ 0 };
         /// <summary>When the channel last changed (Unix ms): an hour without a change slows the poll to 90 s.</summary>

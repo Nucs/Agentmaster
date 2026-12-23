@@ -4005,8 +4005,16 @@ namespace Agentmaster
         //    Agentmaster:messaging:teams:<profile leaf>, TeamsAuth.h), never in this file.
         //  - teamsUseAzureCli: the Azure CLI's token is used too — the only one of the two that can EDIT a post (default ON).
         //  - teamsVerbose: tool lines are mirrored as well as prompts and replies (default OFF).
-        //  - teamsForeignMarkers: space-separated prefixes of OTHER tools' posts in the same channel; a new post that starts with
-        //    one never opens a session (default the robot emoji, U+1F916).
+        //  - teamsForeignMarkers: space-separated prefixes of OTHER tools' posts in the same channel; a new post or a reply that
+        //    starts with one is never the owner's words (default the robot emoji, U+1F916).
+        //  - teamsSoleMemberConfirmed (TEAMS_CHANNEL.md §15.4): the owner's word that they are the channel's ONLY member. The
+        //    connector does not start without it (default OFF): every post reads as the owner's own words, and Graph does not
+        //    let these tokens read the member list, so nobody but the owner can know.
+        //  - teamsAllowSharedChannel (§15.4): lets the connector run in a channel that is not private (a standard channel is
+        //    open to its whole team, a shared one to other teams). Default OFF: such a channel is refused.
+        //  - teamsInbound (§15.6): how much the owner's Teams account may do on the PC — "all" (prompts, commands and emoji
+        //    actions; the default), "actions" (emoji actions only: no words reach Claude), "none" (a mirror with alerts:
+        //    nothing is read). Anything else reads as "all".
         bool teamsEnabled{ false };
         std::wstring teamsTeamId{};
         std::wstring teamsChannelId{};
@@ -4015,6 +4023,9 @@ namespace Agentmaster
         bool teamsUseAzureCli{ true };
         bool teamsVerbose{ false };
         std::wstring teamsForeignMarkers{ L"\U0001F916" };
+        bool teamsSoleMemberConfirmed{ false };
+        bool teamsAllowSharedChannel{ false };
+        std::wstring teamsInbound{ L"all" };
     };
 
     // Agentmaster (MESSAGING.md D25): clamp the idle grace into 0..1440 minutes (a day); garbage falls back

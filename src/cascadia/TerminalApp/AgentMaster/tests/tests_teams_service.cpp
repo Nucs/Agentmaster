@@ -22,6 +22,23 @@
 //   7. the owner's NEW POST is handled once: its step when it is young, an offer when it is hours old (✅ starts the step),
 //      nothing when it is days old — and nothing for a signed root, another user's post, or a post handled before a restart;
 //   8. a long reply that is split keeps its sign on every part (§15.2).
+//
+// What milestone M10 pins here:
+//   9. ONE install works in a channel (§15.3): the first one posts the legend and its lease; a second one finds the
+//      legend, reads the lease and is silent (it posts nothing and reads nothing); the owner's Take over moves the channel,
+//      and the old holder goes silent at its next poll; a deleted lease gives the channel back to the lease before it;
+//  10. two installs that start at one moment post two legends: the older one is the legend, the other is folded to a dot,
+//      and one install holds the channel;
+//  11. a restart with its state, and a start with its state LOST, find the legend and the install's own lease: no second
+//      legend, no second lease;
+//  12. a silent install whose holder's legend is gone makes the start's search again, and takes a channel nobody holds;
+//  13. the channel's KIND (§15.4): a channel that is not private is refused before anything is read or posted, unless the
+//      owner allowed it; a kind nobody could read is unknown and the connector runs; a call with no answer decides nothing;
+//  14. an install that cannot read works as a mirror with no lease, and asks for the lease when a reader comes;
+//  15. `teamsInbound` (§15.6): with "actions" no words from Teams act — a reply, a command, an old reply, a new post — and
+//      each is answered once; an emoji still acts; with "none" the channel is not read at all;
+//  16. a lost reader is told under the legend once, after its grace, with an @mention, and its end once; so is a lost
+//      editor, without the mention (§15.10).
 
 #include "m5_tests.h"
 
@@ -487,6 +504,454 @@ namespace
         rig.PollAndSend();
         CHECK(rig.PromptsFromTeams().empty(), "teams service: no part of a split reply comes back as a prompt");
     }
+
+    /// <summary>
+    /// One INSTALL of Agentmaster on a stand-in channel whose start's checks are still to run (TEAMS_CHANNEL.md §15.3,
+    /// §15.4): a service of its own with an identity of its own and an empty fleet, and the three threads' work done by
+    /// hand — Tick (the tick thread), Send (the send thread), Poll (the poll thread). Several of them on ONE channel are
+    /// several PCs in one channel: every write of each is the same owner's, as in Teams.
+    /// </summary>
+    struct Install
+    {
+        /// <summary>The install's fleet: empty (the legend's board lists nothing).</summary>
+        std::shared_ptr<SessionRegistry> registry{ std::make_shared<SessionRegistry>() };
+        /// <summary>The service (never started: the peer runs its steps).</summary>
+        std::shared_ptr<T::TeamsService> service;
+        /// <summary>Who this install is in the channel.</summary>
+        T::InstallIdentity identity;
+        /// <summary>The tick's clock (Unix ms): every Tick moves it on, so the steps that keep a gap find their gap over.</summary>
+        int64_t tickMs{ 0 };
+
+        /// <summary>Makes an install on a channel. Two installs made for one computer name are the SAME install (one id).</summary>
+        /// <param name="channel">The stand-in channel (shared by every install of a test).</param>
+        /// <param name="computer">The computer's name: with the fixed profile path it makes the install's id.</param>
+        /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
+        Install(const std::shared_ptr<T::FakeChannel>& channel, const std::wstring& computer)
+        {
+            identity = T::InstallIdentityOf(computer, L"C:\\Users\\me\\.agentmaster");
+            // No scheduler and no window-hosted seams, as the Rig.
+            service = std::make_shared<T::TeamsService>(registry, nullptr, L"C:\\am-teams-harness-" + computer, Msg::ServiceHooks{});
+            T::Owner owner;
+            owner.id = kOwner;
+            owner.name = L"Test Owner";
+            Peer::ArmAtStart(*service, channel, kTeam, kChannel, owner, identity);
+            tickMs = T::TeamsNowMs();
+        }
+
+        /// <summary>One pass of the tick's start checks and, for an install that works, of its notices and its legend.</summary>
+        /// <param name="laterMs">How far the tick's clock moves first (10 s: past the legend's 5-s build gap).</param>
+        /// <returns>True when the install works in the channel after the checks.</returns>
+        /// <exception cref="std::bad_alloc">If a request or a post cannot be built.</exception>
+        bool Tick(int64_t laterMs = 10'000)
+        {
+            tickMs += laterMs;
+            return Peer::Tick(*service, tickMs);
+        }
+
+        /// <summary>Sends every queued write, and the writes their answers queue.</summary>
+        /// <returns>How many calls were made.</returns>
+        size_t Send()
+        {
+            return Peer::Drain(*service);
+        }
+
+        /// <summary>One poll.</summary>
+        /// <returns>True when the channel was read.</returns>
+        /// <exception cref="std::bad_alloc">If a page cannot be read into memory.</exception>
+        bool Poll()
+        {
+            return Peer::Poll(*service);
+        }
+
+        /// <summary>One round of all three threads: a tick, the sends, a poll, the sends.</summary>
+        /// <exception cref="std::bad_alloc">If a step cannot allocate.</exception>
+        void Round()
+        {
+            Tick();
+            Send();
+            Poll();
+            Send();
+        }
+
+        /// <summary>Where the install's start checks stand.</summary>
+        /// <returns>The hold.</returns>
+        T::Hold Where() const
+        {
+            return Peer::HoldOf(*service);
+        }
+    };
+
+    /// <summary>How many posts and replies were made in a channel, by anyone's connector (never an edit or a reaction).</summary>
+    /// <param name="channel">The stand-in channel.</param>
+    /// <returns>The count of POST calls whose path ends in "/messages" or "/replies".</returns>
+    size_t PostsMade(const T::FakeChannel& channel)
+    {
+        return channel.Calls(L"POST", L"") - channel.Calls(L"POST", L"Reaction");
+    }
+
+    /// <summary>9. One install works in a channel; Take over moves it; a deleted lease gives it back (TEAMS_CHANNEL.md §15.3).</summary>
+    void TestOneInstallPerChannel()
+    {
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        const std::wstring legendSubject{ T::kLegendSubject };
+
+        // The first install in an empty channel: it asks the channel's kind, reads the channel whole, finds no legend,
+        // posts one, and takes the channel with a lease under it.
+        Install a{ channel, L"PC-A" };
+        CHECK(a.Where() == T::Hold::Checking && !a.Tick(), "teams install: a start works nowhere before its checks");
+        CHECK(Peer::KindDecided(*a.service) && Peer::KindOf(*a.service) == T::ChannelKind::Private, "teams install: the first tick reads the channel's kind");
+        CHECK(a.Send() == 0, "teams install: and posts nothing yet (the channel was not looked through)");
+        CHECK(a.Poll(), "teams install: the first poll reads the channel");
+        CHECK(channel->RootsWithSubject(legendSubject).empty() && a.Where() == T::Hold::Checking, "teams install: an empty channel: still checking");
+        a.Tick();
+        CHECK(a.Send() == 2, "teams install: the next tick posts the legend, and its answer posts the lease");
+        const auto legends = channel->RootsWithSubject(legendSubject);
+        CHECK(legends.size() == 1 && a.Where() == T::Hold::Working, "teams install: one legend, and the install works");
+        const std::wstring legend = legends.empty() ? std::wstring{} : legends[0].id;
+        const auto leasesOfA = channel->Replies(legend);
+        const auto leaseOfA = leasesOfA.empty() ? std::nullopt : T::ParseLease(T::PlainTextFromTeamsHtml(leasesOfA[0].html));
+        CHECK(leasesOfA.size() == 1 && leaseOfA.has_value() && leaseOfA->id == a.identity.id && leaseOfA->label == a.identity.label,
+              "teams install: its lease hangs under the legend and names it");
+        CHECK(a.Poll(), "teams install: its next poll reads its own lease");
+        CHECK(a.Where() == T::Hold::Working && a.Send() == 0, "teams install: and it goes on working, with nothing more to post");
+        const size_t postsOfA = PostsMade(*channel);
+        CHECK(postsOfA == 2, "teams install: two posts in all: the legend and the lease");
+
+        // A second install starts in the same channel: it finds the legend, reads the lease, and is SILENT.
+        Install b{ channel, L"PC-B" };
+        b.Round();
+        b.Round();
+        CHECK(b.Where() == T::Hold::Silent, "teams install: a second install is silent: another one holds the channel");
+        CHECK(Peer::HolderOf(*b.service).id == a.identity.id && Peer::HolderOf(*b.service).label == a.identity.label, "teams install: it knows who holds it");
+        CHECK(channel->RootsWithSubject(legendSubject).size() == 1, "teams install: it posted no second legend");
+        CHECK(PostsMade(*channel) == postsOfA && channel->Calls(L"PATCH", L"") == 0, "teams install: it wrote nothing at all");
+        CHECK(Peer::State(*b.service).legendId == legend, "teams install: the legend it found is the legend in its state");
+        const size_t readsSoFar = channel->Calls(L"GET", L"");
+        b.Round();
+        CHECK(channel->Calls(L"GET", L"") == readsSoFar && b.Where() == T::Hold::Silent, "teams install: a silent install reads nothing of the channel between its looks at the lease");
+
+        // The owner presses Take over at the second install: it posts its lease, and works from the lease's answer on.
+        b.service->RequestTakeOver();
+        b.Tick();
+        CHECK(b.Send() == 1, "teams install: Take over posts one lease");
+        CHECK(b.Where() == T::Hold::Working, "teams install: and the install works");
+        const auto afterTakeOver = channel->Replies(legend);
+        const auto newest = afterTakeOver.empty() ? std::nullopt : T::ParseLease(T::PlainTextFromTeamsHtml(afterTakeOver.back().html));
+        CHECK(afterTakeOver.size() == 2 && newest.has_value() && newest->id == b.identity.id, "teams install: the newest lease is the second install's");
+
+        // The first install reads the newer lease at its next poll, and goes silent.
+        a.Round();
+        CHECK(a.Where() == T::Hold::Silent && Peer::HolderOf(*a.service).id == b.identity.id, "teams install: the old holder reads the newer lease and goes silent");
+        b.Round();
+        CHECK(b.Where() == T::Hold::Working, "teams install: the new holder reads its own lease and goes on");
+        const size_t postsAfterMove = PostsMade(*channel);
+        a.Round();
+        b.Round();
+        CHECK(PostsMade(*channel) == postsAfterMove && postsAfterMove == postsOfA + 1, "teams install: neither posts a lease by itself after that");
+
+        // The owner deletes the newer lease in Teams: the lease before it holds again. The silent install sees that at
+        // its next look at the lease (every few minutes), and the other one at its next poll.
+        channel->UserDeletes(afterTakeOver.empty() ? std::wstring{} : afterTakeOver.back().id);
+        Peer::MakeSilentRecheckDue(*a.service);
+        a.Round();
+        CHECK(a.Where() == T::Hold::Working, "teams install: with the newer lease deleted, the lease before it holds again");
+        b.Round();
+        CHECK(b.Where() == T::Hold::Silent && Peer::HolderOf(*b.service).id == a.identity.id, "teams install: and the other install goes silent");
+        CHECK(PostsMade(*channel) == postsAfterMove, "teams install: no lease was posted for that");
+    }
+
+    /// <summary>10. Two legends posted at one moment: the older one is the legend (TEAMS_CHANNEL.md §15.3).</summary>
+    void TestTwoLegendsAtOnce()
+    {
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        const std::wstring legendSubject{ T::kLegendSubject };
+        Install a{ channel, L"PC-A" };
+        Install b{ channel, L"PC-B" };
+        // Both start in the empty channel at the same moment: each reads it whole and finds no legend...
+        a.Round();
+        b.Round();
+        // ...and each posts one, before either sees the other's.
+        a.Tick();
+        b.Tick();
+        a.Send();
+        b.Send();
+        const auto two = channel->RootsWithSubject(legendSubject);
+        CHECK(two.size() == 2 && a.Where() == T::Hold::Working && b.Where() == T::Hold::Working, "teams install: two installs that start at one moment post two legends");
+        const std::wstring older = two.size() == 2 ? two[0].id : std::wstring{};
+        const std::wstring younger = two.size() == 2 ? two[1].id : std::wstring{};
+
+        // The install whose legend is the OLDER one keeps it, and does nothing about the other.
+        a.Poll();
+        CHECK(a.Send() == 0 && a.Where() == T::Hold::Working && Peer::State(*a.service).legendId == older, "teams install: the install of the older legend keeps it");
+
+        // The other one folds its own legend down to a dot, takes the older one, and reads its lease: silent.
+        b.Poll();
+        CHECK(Peer::State(*b.service).legendId == older && b.Where() == T::Hold::Silent, "teams install: the install of the younger legend takes the older one, whose lease silences it");
+        CHECK(b.Send() == 1, "teams install: the one write a silent install still makes is the fold of its own legend");
+        const auto folded = channel->Get(younger);
+        CHECK(folded.has_value() && folded->subject == L"\u00B7" && T::SignOf(T::PlainTextFromTeamsHtml(folded->html)) == T::kSignAgentmaster,
+              "teams install: the younger legend is a signed dot now");
+        CHECK(channel->RootsWithSubject(legendSubject).size() == 1, "teams install: one legend is left");
+
+        // Nothing more happens: the folded post is nobody's new post.
+        const size_t posts = PostsMade(*channel);
+        a.Round();
+        b.Round();
+        CHECK(PostsMade(*channel) == posts && a.Where() == T::Hold::Working && b.Where() == T::Hold::Silent, "teams install: and the channel has one holder");
+        CHECK(channel->Replies(younger).size() == 1, "teams install: nothing was posted under the folded legend (its install's first lease stays there, and decides nothing)");
+    }
+
+    /// <summary>11. A restart, and a start with a lost state, find the legend and the install's own lease (TEAMS_CHANNEL.md §15.3).</summary>
+    void TestInstallKeepsItsChannel()
+    {
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        const std::wstring legendSubject{ T::kLegendSubject };
+        Install first{ channel, L"PC-A" };
+        first.Round();
+        first.Round();
+        first.Round();
+        const T::ChannelState saved = Peer::State(*first.service);
+        const size_t posts = PostsMade(*channel);
+        CHECK(first.Where() == T::Hold::Working && !saved.legendId.empty() && saved.legendCreatedMs > 0 && posts == 2, "teams install: the first run made the legend and the lease");
+
+        // The same install starts again with its state (the same PC and profile: the same id).
+        Install again{ channel, L"PC-A" };
+        Peer::EditState(*again.service, [&saved](T::ChannelState& st) { st = saved; });
+        CHECK(!again.Tick() && again.Send() == 0, "teams install: a restart posts nothing before it read the lease");
+        CHECK(again.Poll() && again.Where() == T::Hold::Working, "teams install: its first poll reads its own lease, and it works");
+        CHECK(again.Send() == 0 && PostsMade(*channel) == posts, "teams install: with no new legend and no new lease");
+
+        // The same install starts with its state LOST: the legend in the channel is found, and the lease under it is its own.
+        Install lost{ channel, L"PC-A" };
+        lost.Round();
+        lost.Round();
+        CHECK(lost.Where() == T::Hold::Working && Peer::State(*lost.service).legendId == saved.legendId, "teams install: a lost state finds the legend again, and the install's own lease");
+        CHECK(channel->RootsWithSubject(legendSubject).size() == 1 && PostsMade(*channel) == posts, "teams install: and posts no second legend and no second lease");
+    }
+
+    /// <summary>12. A silent install whose holder's legend is gone searches again, and takes a channel nobody holds (TEAMS_CHANNEL.md §15.3).</summary>
+    void TestSilentInstallAndGoneLegend()
+    {
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        const std::wstring legendSubject{ T::kLegendSubject };
+        Install a{ channel, L"PC-A" };
+        a.Round();
+        a.Round();
+        Install b{ channel, L"PC-B" };
+        b.Round();
+        b.Round();
+        CHECK(a.Where() == T::Hold::Working && b.Where() == T::Hold::Silent, "teams install: one holder, one silent install");
+
+        // The holder's legend is removed for good (the owner deleted it), and the holder does not run any more.
+        channel->Purge(Peer::State(*a.service).legendId);
+        Peer::MakeSilentRecheckDue(*b.service);
+        CHECK(!b.Poll(), "teams install: the silent install's look at the lease finds the legend gone");
+        CHECK(b.Where() == T::Hold::Checking && Peer::State(*b.service).legendId.empty(), "teams install: it makes the start's search again");
+        b.Round();
+        CHECK(channel->RootsWithSubject(legendSubject).empty() && b.Where() == T::Hold::Checking, "teams install: the search finds no new legend of the holder's");
+        b.Tick();
+        CHECK(b.Send() == 2 && b.Where() == T::Hold::Working, "teams install: so it posts one, with its lease, and takes the channel that nobody holds");
+        CHECK(channel->RootsWithSubject(legendSubject).size() == 1, "teams install: one legend again");
+    }
+
+    /// <summary>13. The channel's kind decides before anything is read or posted (TEAMS_CHANNEL.md §15.4).</summary>
+    void TestChannelKind()
+    {
+        // A standard channel is refused: nothing is read, nothing is posted.
+        {
+            const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+            channel->SetKind(L"standard");
+            Install a{ channel, L"PC-A" };
+            a.Round();
+            a.Round();
+            a.Round();
+            CHECK(a.Where() == T::Hold::NotPrivate && Peer::KindOf(*a.service) == T::ChannelKind::Standard, "teams kind: a channel that is not private is refused");
+            CHECK(channel->Calls(L"POST", L"") == 0 && channel->Calls(L"GET", L"/delta") == 0, "teams kind: nothing is posted there, and nothing of it is read");
+            CHECK(channel->Calls(L"GET", L"membershipType") == 1, "teams kind: the kind is asked once");
+            a.service->RequestTakeOver();
+            a.Round();
+            CHECK(channel->Calls(L"POST", L"") == 0 && a.Where() == T::Hold::NotPrivate, "teams kind: a Take over cannot lift the refusal");
+        }
+        // The owner allowed it: it runs, as in a private channel.
+        {
+            const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+            channel->SetKind(L"shared");
+            Install a{ channel, L"PC-A" };
+            Peer::SetChannelRules(*a.service, true, T::InboundMode::All);
+            a.Round();
+            a.Round();
+            CHECK(a.Where() == T::Hold::Working && Peer::KindOf(*a.service) == T::ChannelKind::Shared, "teams kind: with teamsAllowSharedChannel it works in a shared channel");
+        }
+        // No token may read the kind (a refusal): the kind is unknown, and it runs.
+        {
+            const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+            channel->SetKind(L"standard");
+            channel->SetKindStatus(403);
+            Install a{ channel, L"PC-A" };
+            a.Round();
+            a.Round();
+            a.Round();
+            CHECK(Peer::KindDecided(*a.service) && Peer::KindOf(*a.service) == T::ChannelKind::Unknown && a.Where() == T::Hold::Working,
+                  "teams kind: a kind nobody could read is unknown, and the connector runs");
+            CHECK(channel->Calls(L"GET", L"membershipType") == 1, "teams kind: the source that was refused is not asked again");
+        }
+        // A token without any scope for it: no call is made.
+        {
+            const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+            Install a{ channel, L"PC-A" };
+            Peer::SetTokenScopes(*a.service, { L"ChannelMessage.Send", L"ChannelMessage.Read.All", L"ChannelMessage.ReadWrite" });
+            a.Round();
+            CHECK(Peer::KindDecided(*a.service) && Peer::KindOf(*a.service) == T::ChannelKind::Unknown && channel->Calls(L"GET", L"membershipType") == 0,
+                  "teams kind: a token with no scope for the kind makes no call: unknown");
+        }
+        // A call with no answer says nothing about the channel: the checks stay open, and the kind is asked again later.
+        {
+            const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+            Install a{ channel, L"PC-A" };
+            channel->FailNext(1, 503);
+            CHECK(!a.Tick() && !Peer::KindDecided(*a.service), "teams kind: a failed call decides nothing");
+            CHECK(!a.Poll() && channel->Calls(L"GET", L"/delta") == 0, "teams kind: and nothing of the channel is read meanwhile");
+            a.Tick();
+            CHECK(!Peer::KindDecided(*a.service) && channel->Calls(L"GET", L"membershipType") == 1, "teams kind: it is not asked again at once");
+            a.Tick();
+            CHECK(Peer::KindDecided(*a.service) && Peer::KindOf(*a.service) == T::ChannelKind::Private && channel->Calls(L"GET", L"membershipType") == 2,
+                  "teams kind: it is asked again later, and answered");
+        }
+    }
+
+    /// <summary>14. An install that cannot read is a mirror with no lease; a reader that comes later asks for the lease (TEAMS_CHANNEL.md §15.3).</summary>
+    void TestMirrorTakesNoLease()
+    {
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        const std::wstring legendSubject{ T::kLegendSubject };
+        Install m{ channel, L"PC-M" };
+        // Nothing here can read: a token that posts and edits only, as the Azure CLI's alone.
+        Peer::SetTokenScopes(*m.service, { L"ChannelMessage.Send", L"ChannelMessage.ReadWrite", L"Channel.ReadBasic.All" });
+        Peer::SetRouting(*m.service, L"the app", L"the app", L"", L"");
+        CHECK(m.Tick(), "teams mirror: an install that cannot read works as a mirror once the channel's kind is known");
+        CHECK(m.Send() == 1, "teams mirror: it posts the legend");
+        const auto legends = channel->RootsWithSubject(legendSubject);
+        const std::wstring legend = legends.empty() ? std::wstring{} : legends[0].id;
+        CHECK(legends.size() == 1 && channel->Replies(legend).empty(), "teams mirror: and no lease (it cannot see one)");
+        CHECK(!m.Poll() && channel->Calls(L"GET", L"/delta") == 0 && channel->Calls(L"GET", L"/replies") == 0, "teams mirror: it reads nothing of the channel");
+
+        // A reader comes (the owner signed in to the app): the poll asks who holds the channel. Nobody does: it is taken.
+        Peer::SetTokenScopes(*m.service, { L"ChannelMessage.Send", L"ChannelMessage.Read.All", L"ChannelMessage.ReadWrite", L"Channel.ReadBasic.All" });
+        Peer::SetRouting(*m.service, L"the app", L"the app", L"the app", L"the app");
+        CHECK(m.Poll(), "teams mirror: with a reader the channel is read");
+        CHECK(m.Send() == 1 && m.Where() == T::Hold::Working, "teams mirror: and the free channel is taken with one lease");
+        const auto leases = channel->Replies(legend);
+        CHECK(leases.size() == 1 && T::ParseLease(T::PlainTextFromTeamsHtml(leases.empty() ? std::wstring{} : leases[0].html)).has_value(),
+              "teams mirror: the lease hangs under its legend");
+    }
+
+    /// <summary>15a. `teamsInbound: actions`: no words from Teams act, emoji do (TEAMS_CHANNEL.md §15.6).</summary>
+    void TestInboundActionsOnly()
+    {
+        const std::wstring offLine = L"Prompts from Teams are switched off";
+        const std::wstring noSession = L"Sessions are not opened from Teams";
+        Rig rig;
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+        // A reply in the thread: answered with one line, never queued.
+        rig.OwnerReplies(L"fix the build");
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams().empty(), "teams inbound: with emoji actions only, a reply is not a prompt");
+        CHECK(rig.channel->RepliesHolding(rig.root, offLine) == 1, "teams inbound: it is answered with one line that says so");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, offLine) == 1 && rig.PromptsFromTeams().empty(), "teams inbound: once");
+        // A command is words too.
+        rig.OwnerReplies(L"/status");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, offLine) == 2, "teams inbound: a command is words too");
+        // An old reply is not offered either: an offer's yes would send its words.
+        rig.OwnerReplies(L"deploy it", 11 * 60'000);
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Written") == 0 && rig.channel->RepliesHolding(rig.root, offLine) == 3,
+              "teams inbound: an old reply is answered the same way, and not offered");
+        // An emoji on the card still acts (the harness has no window, so the action answers that).
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiEsc);
+        rig.PollAndSend();
+        CHECK(!rig.OwnerEmojiOn(rig.root, T::kEmojiEsc) && rig.channel->RepliesHolding(rig.root, L"Not available here") == 1, "teams inbound: an emoji on the card still acts");
+        // A new post opens no session: its words would be the first prompt.
+        const std::wstring post = rig.channel->UserPosts(kOwner, L"<p>build the importer</p>");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(post, noSession) == 1 && rig.channel->RepliesHolding(post, kNoWindowAnswer) == 0, "teams inbound: a new post is answered, and no step starts");
+        rig.PollAndSend();
+        CHECK(rig.channel->Replies(post).size() == 1, "teams inbound: once");
+        const std::wstring older = rig.channel->UserPosts(kOwner, L"<p>refactor the parser</p>", rig.channel->Clock() - 2 * 3'600'000);
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(older, noSession) == 1 && rig.channel->RepliesHolding(older, L"This post was written") == 0,
+              "teams inbound: an old post is answered the same way, and not offered");
+        CHECK(rig.PromptsFromTeams().empty(), "teams inbound: none of it reached the session");
+        // Switched back to everything: the owner's next reply is a prompt again.
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::All);
+        rig.OwnerReplies(L"now run the tests");
+        rig.PollAndSend();
+        const auto prompts = rig.PromptsFromTeams();
+        CHECK(prompts.size() == 1 && prompts[0] == L"now run the tests", "teams inbound: with all, the owner's reply is a prompt again");
+    }
+
+    /// <summary>15b. `teamsInbound: none`: the channel is not read at all, and the mirror still posts (TEAMS_CHANNEL.md §15.6).</summary>
+    void TestInboundNone()
+    {
+        Rig rig;
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::None);
+        const size_t reads = rig.channel->Calls(L"GET", L"");
+        rig.OwnerReplies(L"fix the build");
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiEsc);
+        CHECK(!Peer::Poll(*rig.service) && rig.channel->Calls(L"GET", L"") == reads, "teams inbound: with none, the channel is not read");
+        CHECK(Peer::Drain(*rig.service) == 0 && rig.PromptsFromTeams().empty() && rig.OwnerEmojiOn(rig.root, T::kEmojiEsc), "teams inbound: nothing the owner does in Teams acts");
+        Peer::PostReply(*rig.service, kSession, L"<b>\U0001F916 Claude</b><br>done");
+        CHECK(Peer::Drain(*rig.service) == 1, "teams inbound: the mirror still posts");
+    }
+
+    /// <summary>16. A lost reader, and a lost editor, are told under the legend: once, after a grace, and their end once (TEAMS_CHANNEL.md §15.10).</summary>
+    void TestLostCapabilityIsTold()
+    {
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        Install a{ channel, L"PC-A" };
+        Peer::SetClientId(*a.service, L"11111111-2222-3333-4444-555555555555"); // an app is configured: this install is expected to read
+        a.Round();
+        a.Round();
+        a.Round();
+        const std::wstring legend = Peer::State(*a.service).legendId;
+        CHECK(a.Where() == T::Hold::Working && !legend.empty() && Peer::State(*a.service).couldRead && Peer::State(*a.service).couldEdit,
+              "teams notices: a working install remembers that it could read and edit here");
+
+        // The reader is lost (the app's sign-in was refused): after the grace, one notice under the legend, with an @mention.
+        Peer::SetRouting(*a.service, L"the app", L"the app", L"", L"the app");
+        a.Tick();
+        CHECK(a.Send() == 0, "teams notices: a loss that just began is not told (a token's renewal looks the same)");
+        a.Tick(T::kCapabilityLossGraceMs);
+        CHECK(a.Send() == 1 && channel->RepliesHolding(legend, L"cannot read your replies") == 1, "teams notices: after its grace the lost reader is told under the legend");
+        const auto notices = channel->Replies(legend);
+        CHECK(!notices.empty() && notices.back().html.find(L"<at id=\"0\">") != std::wstring::npos, "teams notices: it @mentions the owner, so Teams notifies them");
+        a.Tick();
+        a.Tick(T::kCapabilityLossGraceMs);
+        CHECK(a.Send() == 0 && Peer::State(*a.service).toldReadLost, "teams notices: the loss is told once");
+
+        // The reader is back: told once.
+        Peer::SetRouting(*a.service, L"the app", L"the app", L"the app", L"the app");
+        a.Tick();
+        CHECK(a.Send() == 1 && channel->RepliesHolding(legend, L"reads your replies again") == 1 && !Peer::State(*a.service).toldReadLost, "teams notices: its end is told once");
+        a.Tick();
+        CHECK(a.Send() == 0, "teams notices: and not again");
+
+        // The editor: its notices are for an install with the Azure CLI switched on, and carry no @mention.
+        Peer::SetRouting(*a.service, L"the app", L"", L"the app", L"the app");
+        const int64_t t0 = a.tickMs + 1'000;
+        Peer::CapabilityStep(*a.service, t0, true);
+        CHECK(a.Send() == 0, "teams notices: a lost editor waits out its grace too");
+        Peer::CapabilityStep(*a.service, t0 + T::kCapabilityLossGraceMs, true);
+        CHECK(a.Send() == 1 && channel->RepliesHolding(legend, L"cannot edit its posts") == 1, "teams notices: then it is told once");
+        const auto afterEdit = channel->Replies(legend);
+        CHECK(!afterEdit.empty() && afterEdit.back().html.find(L"<at id=") == std::wstring::npos, "teams notices: without an @mention (the cards only stay as they are)");
+        Peer::CapabilityStep(*a.service, t0 + 2 * T::kCapabilityLossGraceMs, true);
+        CHECK(a.Send() == 0, "teams notices: and not again");
+        Peer::SetRouting(*a.service, L"the app", L"the app", L"the app", L"the app");
+        Peer::CapabilityStep(*a.service, t0 + 2 * T::kCapabilityLossGraceMs + 1'000, true);
+        CHECK(a.Send() == 1 && channel->RepliesHolding(legend, L"edits its cards again") == 1, "teams notices: and its end once");
+    }
 }
 
 void TestTeamsService()
@@ -500,4 +965,13 @@ void TestTeamsService()
     TestCardEmojiRule();
     TestNewPostByAge();
     TestSplitReplyKeepsSign();
+    TestOneInstallPerChannel();
+    TestTwoLegendsAtOnce();
+    TestInstallKeepsItsChannel();
+    TestSilentInstallAndGoneLegend();
+    TestChannelKind();
+    TestMirrorTakesNoLease();
+    TestInboundActionsOnly();
+    TestInboundNone();
+    TestLostCapabilityIsTold();
 }

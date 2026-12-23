@@ -1209,6 +1209,11 @@ namespace Agentmaster
         o.Set(L"teamsUseAzureCli", json::Value::MkBool(s.teamsUseAzureCli));
         o.Set(L"teamsVerbose", json::Value::MkBool(s.teamsVerbose));
         o.Set(L"teamsForeignMarkers", json::Value::MkStr(s.teamsForeignMarkers));
+        // TEAMS_CHANNEL.md §15.4 / §15.6: the owner's word that the channel is theirs alone, the switch for a channel that
+        // is not private, and how much the owner's Teams account may do on the PC.
+        o.Set(L"teamsSoleMemberConfirmed", json::Value::MkBool(s.teamsSoleMemberConfirmed));
+        o.Set(L"teamsAllowSharedChannel", json::Value::MkBool(s.teamsAllowSharedChannel));
+        o.Set(L"teamsInbound", json::Value::MkStr(s.teamsInbound));
         return o;
     }
 
@@ -1689,6 +1694,10 @@ namespace Agentmaster
         s.teamsUseAzureCli = v.BoolAt(L"teamsUseAzureCli", true);
         s.teamsVerbose = v.BoolAt(L"teamsVerbose", false);
         s.teamsForeignMarkers = v.StrAt(L"teamsForeignMarkers", L"\U0001F916");
+        // TEAMS_CHANNEL.md §15.4 / §15.6. A missing key reads as its default: not confirmed, a private channel only, "all".
+        s.teamsSoleMemberConfirmed = v.BoolAt(L"teamsSoleMemberConfirmed", false);
+        s.teamsAllowSharedChannel = v.BoolAt(L"teamsAllowSharedChannel", false);
+        s.teamsInbound = v.StrAt(L"teamsInbound", L"all");
         return s;
     }
 

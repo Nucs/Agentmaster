@@ -54,6 +54,7 @@
 #include "Json.h"
 #include "MessagingModels.h" // StateGlyph, StateLabel, TopicDisplayName, TgTitleColorSquare, TgEscapeHtml, CardButtonFacts
 #include "SessionModels.h"
+#include "Sha256.h" // Sha256Hex: an install's id in the channel (section 25)
 
 namespace Agentmaster::Teams
 {
@@ -2041,13 +2042,23 @@ namespace Agentmaster::Teams
         /// <summary>Upload a file to OneDrive.</summary>
         Upload,
         /// <summary>Delete (softDelete) a message.</summary>
-        Delete
+        Delete,
+        /// <summary>
+        /// Read the channel's own facts — its kind, `membershipType` — with GET /teams/{team}/channels/{channel}
+        /// (TEAMS_CHANNEL.md §15.4). Not a read of messages: other scopes allow it.
+        /// </summary>
+        ReadMeta
     };
 
     /// <summary>
     /// The scopes that let a token make a kind of call, best first (§4.2, as MEASURED: `Group.ReadWrite.All` posts and edits
     /// but is refused for reads and reactions, although the docs list it for reads).
     /// </summary>
+    /// <remarks>
+    /// ReadMeta's scopes are the ones Microsoft documents for "Get channel"; the last one is the one that was MEASURED to
+    /// work (the Azure CLI's token, TEAMS_CHANNEL.md §15.14). A token that holds one of them and is still refused (403)
+    /// only makes the channel's kind unknown: the connector then runs and says so (§15.4).
+    /// </remarks>
     /// <param name="op">The kind of call.</param>
     /// <returns>The scopes (a static table).</returns>
     inline const std::vector<std::wstring_view>& ScopesFor(GraphOp op)
@@ -2058,6 +2069,8 @@ namespace Agentmaster::Teams
         static const std::vector<std::wstring_view> react{ L"ChannelMessage.Send" };
         static const std::vector<std::wstring_view> upload{ L"Files.ReadWrite", L"Files.ReadWrite.All" };
         static const std::vector<std::wstring_view> remove{ L"ChannelMessage.ReadWrite" };
+        static const std::vector<std::wstring_view> meta{ L"Channel.ReadBasic.All", L"ChannelSettings.Read.All", L"ChannelSettings.ReadWrite.All", L"Group.Read.All",
+                                                          L"Group.ReadWrite.All" };
         switch (op)
         {
         case GraphOp::Post:
@@ -2070,6 +2083,8 @@ namespace Agentmaster::Teams
             return react;
         case GraphOp::Upload:
             return upload;
+        case GraphOp::ReadMeta:
+            return meta;
         case GraphOp::Delete:
         default:
             return remove;
@@ -2093,6 +2108,8 @@ namespace Agentmaster::Teams
             return L"react";
         case GraphOp::Upload:
             return L"upload";
+        case GraphOp::ReadMeta:
+            return L"read the channel's kind";
         case GraphOp::Delete:
         default:
             return L"delete";
@@ -2574,6 +2591,19 @@ namespace Agentmaster::Teams
         /// after a restart nothing in memory says that it was handled. Entries leave after kDoneRootKeepMs.
         /// </summary>
         std::map<std::wstring, int64_t> doneRoots;
+        /// <summary>
+        /// When Graph says the legend post was written (Unix ms; 0 = not known): when two installs posted a legend at the
+        /// same moment, the OLDER post is the legend (TEAMS_CHANNEL.md §15.3).
+        /// </summary>
+        int64_t legendCreatedMs{ 0 };
+        /// <summary>The connector could READ this channel at some time (§15.10): only then is "it cannot read" a loss to tell.</summary>
+        bool couldRead{ false };
+        /// <summary>The connector could EDIT in this channel at some time (§15.10).</summary>
+        bool couldEdit{ false };
+        /// <summary>The owner was told that the connector cannot read (told once per loss; its end is told once, and clears this).</summary>
+        bool toldReadLost{ false };
+        /// <summary>The owner was told that the connector cannot edit (as toldReadLost).</summary>
+        bool toldEditLost{ false };
     };
 
     /// <summary>A message kind's word in the state file.</summary>
@@ -2801,6 +2831,12 @@ namespace Agentmaster::Teams
             done.Push(std::move(o));
         }
         root.Set(L"doneRoots", std::move(done));
+        // §15.3 / §15.10: the legend's own time, and what the owner was told about a lost reader or editor.
+        root.Set(L"legendCreatedMs", json::Value::MkNum(static_cast<double>(s.legendCreatedMs)));
+        root.Set(L"couldRead", json::Value::MkBool(s.couldRead));
+        root.Set(L"couldEdit", json::Value::MkBool(s.couldEdit));
+        root.Set(L"toldReadLost", json::Value::MkBool(s.toldReadLost));
+        root.Set(L"toldEditLost", json::Value::MkBool(s.toldEditLost));
         return root;
     }
 
@@ -2928,6 +2964,11 @@ namespace Agentmaster::Teams
                 }
             }
         }
+        s.legendCreatedMs = v.I64At(L"legendCreatedMs");
+        s.couldRead = v.BoolAt(L"couldRead");
+        s.couldEdit = v.BoolAt(L"couldEdit");
+        s.toldReadLost = v.BoolAt(L"toldReadLost");
+        s.toldEditLost = v.BoolAt(L"toldEditLost");
         return s;
     }
 
@@ -3675,6 +3716,21 @@ namespace Agentmaster::Teams
         bool legendPosted{ false };
         /// <summary>The newest problem, one line ("" = none).</summary>
         std::wstring problem;
+        /// <summary>
+        /// teamsSoleMemberConfirmed (TEAMS_CHANNEL.md §15.4). Without the owner's word the connector does not start, and the
+        /// line says what to do. True by default, so a caller that does not know the setting changes nothing.
+        /// </summary>
+        bool soleMemberConfirmed{ true };
+        /// <summary>
+        /// Why the RUNNING connector does no work, as a whole sentence ("" = it works): the channel's kind refused it,
+        /// another install holds the channel, or the start's checks still run (§15.3, §15.4; HeldLine).
+        /// </summary>
+        std::wstring held;
+        /// <summary>
+        /// What is said after the routing: that the channel's kind is not known, what `teamsInbound` switched off
+        /// (StatusNotes). Empty, or parts that each start with " · ".
+        /// </summary>
+        std::wstring notes;
     };
 
     /// <summary>
@@ -3694,6 +3750,12 @@ namespace Agentmaster::Teams
         {
             return L"Teams: set the team and the channel (teamsTeamId, teamsChannelId)";
         }
+        if (!f.soleMemberConfirmed)
+        {
+            // §15.4: every post reads as the owner's own words, so the connector waits for the owner's word about who else
+            // can read them.
+            return L"Teams: not started. Confirm in Settings that you are the only member of the channel (teamsSoleMemberConfirmed)";
+        }
         std::wstring s = L"Teams: ";
         if (!f.running)
         {
@@ -3710,7 +3772,11 @@ namespace Agentmaster::Teams
                 }
                 s += L" · ";
             }
-            if (f.postsBy.empty())
+            if (!f.held.empty())
+            {
+                s += f.held; // §15.3, §15.4: it runs, and does no work — the reason stands in place of the routing
+            }
+            else if (f.postsBy.empty())
             {
                 s += L"nothing can post yet (sign in to the app, or run az login)";
             }
@@ -3751,6 +3817,7 @@ namespace Agentmaster::Teams
                 {
                     s += L" · the legend is not posted yet";
                 }
+                s += f.notes;
             }
         }
         if (!f.problem.empty())
@@ -3811,6 +3878,67 @@ namespace Agentmaster::Teams
         }
     }
 
+    /// <summary>How much the owner's Teams account may do on the PC (`teamsInbound`, TEAMS_CHANNEL.md §15.6).</summary>
+    enum class InboundMode
+    {
+        /// <summary>Prompts, commands and emoji actions (the default).</summary>
+        All,
+        /// <summary>
+        /// Emoji actions only. No WORDS written in Teams reach the PC: a reply in a session's thread is answered with one
+        /// line and not sent, a new post opens no session (its words would be the first prompt), and a request in the Search
+        /// thread is not run. Every emoji that acts still acts, a fork's included: an emoji carries no words.
+        /// </summary>
+        Actions,
+        /// <summary>A mirror with alerts: nothing the owner does in Teams acts, and the channel is not read.</summary>
+        None
+    };
+
+    /// <summary>The mode a `teamsInbound` setting names. Compared without case; anything unknown is All, the default.</summary>
+    /// <param name="word">The setting ("all", "actions", "none").</param>
+    /// <returns>The mode.</returns>
+    inline InboundMode InboundModeFromWord(std::wstring_view word) noexcept
+    {
+        const std::wstring_view trimmed = [&]() {
+            size_t a = 0;
+            size_t b = word.size();
+            while (a < b && detail::IsSpace(word[a]))
+            {
+                ++a;
+            }
+            while (b > a && detail::IsSpace(word[b - 1]))
+            {
+                --b;
+            }
+            return word.substr(a, b - a);
+        }();
+        if (detail::EqualsAsciiNoCase(trimmed, L"actions"))
+        {
+            return InboundMode::Actions;
+        }
+        if (detail::EqualsAsciiNoCase(trimmed, L"none"))
+        {
+            return InboundMode::None;
+        }
+        return InboundMode::All;
+    }
+
+    /// <summary>A mode's word in the settings file and the status line.</summary>
+    /// <param name="mode">The mode.</param>
+    /// <returns>"all", "actions" or "none" (a static string).</returns>
+    inline const wchar_t* InboundModeWord(InboundMode mode) noexcept
+    {
+        switch (mode)
+        {
+        case InboundMode::Actions:
+            return L"actions";
+        case InboundMode::None:
+            return L"none";
+        case InboundMode::All:
+        default:
+            return L"all";
+        }
+    }
+
     /// <summary>The settings the service runs with (§10): AppSettings' teams* members, read at each Apply.</summary>
     struct TeamsConfig
     {
@@ -3830,6 +3958,12 @@ namespace Agentmaster::Teams
         bool verbose{ false };
         /// <summary>teamsForeignMarkers.</summary>
         std::wstring foreignMarkers;
+        /// <summary>teamsSoleMemberConfirmed: the owner's word that they are the channel's only member (§15.4).</summary>
+        bool soleMemberConfirmed{ false };
+        /// <summary>teamsAllowSharedChannel: a channel that is not private is accepted (§15.4).</summary>
+        bool allowSharedChannel{ false };
+        /// <summary>teamsInbound: how much the owner's Teams account may do (§15.6).</summary>
+        InboundMode inbound{ InboundMode::All };
     };
 
     /// <summary>
@@ -3856,21 +3990,30 @@ namespace Agentmaster::Teams
         c.useAzureCli = s.teamsUseAzureCli;
         c.verbose = s.teamsVerbose;
         c.foreignMarkers = s.teamsForeignMarkers;
+        c.soleMemberConfirmed = s.teamsSoleMemberConfirmed;
+        c.allowSharedChannel = s.teamsAllowSharedChannel;
+        c.inbound = InboundModeFromWord(s.teamsInbound);
         return c;
     }
 
-    /// <summary>Should the service run with this config? Switched on, with a team and a channel.</summary>
+    /// <summary>
+    /// Should the service run with this config? Switched on, with a team and a channel, and with the owner's word that
+    /// they are the channel's only member (§15.4): every post reads as the owner's own words, and nothing but that word
+    /// says who else can read them.
+    /// </summary>
     /// <param name="c">The config.</param>
     /// <returns>True when the threads should run.</returns>
     inline bool WantsToRun(const TeamsConfig& c) noexcept
     {
-        return c.enabled && !c.teamId.empty() && !c.channelId.empty();
+        return c.enabled && !c.teamId.empty() && !c.channelId.empty() && c.soleMemberConfirmed;
     }
 
     /// <summary>
     /// Does a running service have to stop and start again for a new config? Another channel (another state file and other
-    /// threads), another app or tenant (another identity), or the Azure CLI switched (the router's sources). Verbose and the
-    /// foreign markers apply while it runs.
+    /// threads), another app or tenant (another identity), the Azure CLI switched (the router's sources), the switch for a
+    /// channel that is not private (the start's check of the channel's kind runs again, §15.4), or reading switched on or
+    /// off (`teamsInbound` to or from "none": the start's checks differ with and without a reader, §15.6). Verbose, the
+    /// foreign markers and a change between "all" and "actions" apply while it runs.
     /// </summary>
     /// <param name="running">The config the service runs with.</param>
     /// <param name="next">The new config.</param>
@@ -3878,7 +4021,8 @@ namespace Agentmaster::Teams
     inline bool RestartNeeded(const TeamsConfig& running, const TeamsConfig& next) noexcept
     {
         return running.teamId != next.teamId || running.channelId != next.channelId || running.clientId != next.clientId || running.tenant != next.tenant ||
-               running.useAzureCli != next.useAzureCli;
+               running.useAzureCli != next.useAzureCli || running.allowSharedChannel != next.allowSharedChannel ||
+               (running.inbound == InboundMode::None) != (next.inbound == InboundMode::None);
     }
 
     // ===== 17. Threads, the card and the mirror =============================================================================
@@ -5449,5 +5593,498 @@ namespace Agentmaster::Teams
         }
         r.text = t;
         return r;
+    }
+
+    // ===== 25. One install per channel, the channel's kind, how much Teams may do, lost capabilities =======================
+    //
+    // TEAMS_CHANNEL.md §15.3 (D-C13), §15.4, §15.6, §15.10. Everything here decides or formats; TeamsService does the calls.
+
+    /// <summary>An install of Agentmaster as a channel names it (§15.3).</summary>
+    struct InstallIdentity
+    {
+        /// <summary>
+        /// Its id: the first 8 hex characters of the SHA-256 of the lowercased computer name, '|', and the profile folder's
+        /// normalized path. A lost state file does not change it.
+        /// </summary>
+        std::wstring id;
+        /// <summary>What the owner reads: the computer's name and the profile folder's last segment ("WORK-PC · .agentmaster").</summary>
+        std::wstring label;
+    };
+
+    /// <summary>
+    /// The identity of an install (§15.3), from two facts that outlive a lost state file. The engine allows ONE live
+    /// Agentmaster per profile on a machine, so two running installs never share an id; the dev and the production install
+    /// of one PC have two profiles, and so two ids.
+    /// </summary>
+    /// <param name="computerName">The computer's name ("" = not known: the label says "this PC").</param>
+    /// <param name="profileDir">The active profile's folder.</param>
+    /// <returns>The identity.</returns>
+    /// <exception cref="std::bad_alloc">If the texts cannot be allocated.</exception>
+    inline InstallIdentity InstallIdentityOf(std::wstring_view computerName, std::wstring_view profileDir)
+    {
+        // The profile's path in ONE spelling: '\' for every separator, none at the end, ASCII letters lowered (the
+        // file system compares without case, and the same folder must give the same id however it was typed).
+        std::wstring path;
+        path.reserve(profileDir.size());
+        for (const wchar_t c : profileDir)
+        {
+            path.push_back(c == L'/' ? L'\\' : detail::AsciiLower(c));
+        }
+        while (!path.empty() && (path.back() == L'\\' || detail::IsSpace(path.back())))
+        {
+            path.pop_back();
+        }
+        std::wstring name;
+        name.reserve(computerName.size());
+        for (const wchar_t c : detail::Trim(computerName))
+        {
+            name.push_back(detail::AsciiLower(c));
+        }
+        InstallIdentity identity;
+        identity.id = Utf16FromUtf8(Sha256Hex(Utf8FromUtf16(name + L"|" + path))).substr(0, 8);
+        const size_t slash = path.find_last_of(L'\\');
+        // The label keeps the letters as they were typed: it is for the owner's eyes, and decides nothing.
+        std::wstring leaf{ profileDir };
+        while (!leaf.empty() && (leaf.back() == L'\\' || leaf.back() == L'/' || detail::IsSpace(leaf.back())))
+        {
+            leaf.pop_back();
+        }
+        if (slash != std::wstring::npos && slash + 1 < leaf.size())
+        {
+            leaf = leaf.substr(slash + 1);
+        }
+        const std::wstring shownName = detail::Trim(computerName);
+        identity.label = (shownName.empty() ? std::wstring{ L"this PC" } : shownName) + L" \x00B7 " + (leaf.empty() ? std::wstring{ L"profile" } : leaf);
+        return identity;
+    }
+
+    /// <summary>🔑 what a lease reply shows after the sign (§15.3).</summary>
+    inline constexpr std::wstring_view kLeaseKey = L"\U0001F511";
+    /// <summary>The words between an install's label and the time in a lease reply: the reader finds the label by them.</summary>
+    inline constexpr std::wstring_view kLeaseHolds = L" holds this channel since ";
+
+    /// <summary>What a lease reply says (§15.3).</summary>
+    struct LeaseInfo
+    {
+        /// <summary>The holding install's id (8 hex characters).</summary>
+        std::wstring id;
+        /// <summary>Its label ("WORK-PC · .agentmaster").</summary>
+        std::wstring label;
+        /// <summary>Since when it holds the channel, as the lease says it ("2026-12-23 14:05").</summary>
+        std::wstring since;
+    };
+
+    /// <summary>
+    /// A lease reply (§15.3): "🔑 &lt;label&gt; holds this channel since &lt;time&gt; · &lt;id&gt;". The sender signs it
+    /// (⚙️), like every post. It is posted under the legend; the NEWEST one names the install that may work in the channel.
+    /// There is no heartbeat: a lease costs one post, and moving it is the owner's click (Take over).
+    /// </summary>
+    /// <param name="install">The install that takes the channel.</param>
+    /// <param name="sinceWord">The time, as the owner reads it.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring LeaseHtml(const InstallIdentity& install, std::wstring_view sinceWord)
+    {
+        return std::wstring{ kLeaseKey } + L" <b>" + Msg::TgEscapeHtml(install.label) + L"</b>" + std::wstring{ kLeaseHolds } + Msg::TgEscapeHtml(sinceWord) + L" \x00B7 <code>" +
+               install.id + L"</code>";
+    }
+
+    /// <summary>
+    /// Reads a lease reply's plain text back (LeaseHtml's inverse). It must start with Agentmaster's sign and the key, and
+    /// end with a middle dot and 8 hex digits; the label is what stands between the key and "holds this channel since".
+    /// </summary>
+    /// <param name="plainText">The reply's plain text (PlainTextFromTeamsHtml).</param>
+    /// <returns>The lease; nothing for a text that is no lease.</returns>
+    /// <exception cref="std::bad_alloc">If the texts cannot be allocated.</exception>
+    inline std::optional<LeaseInfo> ParseLease(std::wstring_view plainText)
+    {
+        // Teams may store a space beside an element as a no-break space: one spelling of a space for the searches below.
+        std::wstring t{ plainText };
+        std::replace(t.begin(), t.end(), L'\x00A0', L' ');
+        if (SignOf(t) != kSignAgentmaster)
+        {
+            return std::nullopt;
+        }
+        const size_t key = t.find(kLeaseKey);
+        if (key == std::wstring::npos || NormalizeEmoji(detail::Trim(std::wstring_view{ t }.substr(0, key))) != NormalizeEmoji(kSignAgentmaster))
+        {
+            return std::nullopt; // the key must come right after the sign: any other post that names a key is no lease
+        }
+        const size_t holds = t.find(kLeaseHolds, key);
+        const size_t dot = t.rfind(L'\x00B7');
+        if (holds == std::wstring::npos || dot == std::wstring::npos || dot < holds + kLeaseHolds.size())
+        {
+            return std::nullopt;
+        }
+        LeaseInfo lease;
+        lease.label = detail::Trim(std::wstring_view{ t }.substr(key + kLeaseKey.size(), holds - key - kLeaseKey.size()));
+        lease.since = detail::Trim(std::wstring_view{ t }.substr(holds + kLeaseHolds.size(), dot - holds - kLeaseHolds.size()));
+        lease.id = detail::Trim(std::wstring_view{ t }.substr(dot + 1));
+        const bool hexId = lease.id.size() == 8 && std::all_of(lease.id.begin(), lease.id.end(), [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); });
+        if (!hexId || lease.label.empty())
+        {
+            return std::nullopt;
+        }
+        return lease;
+    }
+
+    /// <summary>
+    /// The leases in one page of the legend's replies (`value`, newest first), newest first. Only the OWNER's messages count
+    /// (an install posts as the owner; another member of the team cannot write a lease), and a deleted one does not: when the
+    /// owner deletes a lease reply in Teams, the lease before it holds again.
+    /// </summary>
+    /// <param name="body">The page's body.</param>
+    /// <param name="ownerId">The owner's object id ("" = not known: no lease counts).</param>
+    /// <returns>The leases, newest first.</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<LeaseInfo> LeasesInPage(const json::Value& body, std::wstring_view ownerId)
+    {
+        std::vector<LeaseInfo> out;
+        const json::Value* value = body.type == json::Value::Type::Obj ? body.Find(L"value") : nullptr;
+        if (!value || value->type != json::Value::Type::Arr || ownerId.empty())
+        {
+            return out;
+        }
+        for (const json::Value& r : value->arr)
+        {
+            const InboundMessage m = ParseInboundMessage(r);
+            if (m.deleted || m.messageType != L"message" || m.fromUserId != ownerId)
+            {
+                continue;
+            }
+            if (auto lease = ParseLease(m.text))
+            {
+                out.push_back(std::move(*lease));
+            }
+        }
+        return out;
+    }
+
+    /// <summary>Who holds the channel, for one install (§15.3).</summary>
+    enum class LeaseVerdict
+    {
+        /// <summary>No lease is posted: the channel is free, and this install takes it (it posts a lease).</summary>
+        Free,
+        /// <summary>The newest lease is this install's: it works.</summary>
+        Mine,
+        /// <summary>The newest lease names another install: this one is silent until the owner presses Take over.</summary>
+        Other
+    };
+
+    /// <summary>Reads the verdict from the newest lease (§15.3).</summary>
+    /// <param name="newest">The newest lease under the legend; nothing when there is none.</param>
+    /// <param name="myId">This install's id.</param>
+    /// <returns>The verdict.</returns>
+    inline LeaseVerdict DecideLease(const std::optional<LeaseInfo>& newest, std::wstring_view myId) noexcept
+    {
+        if (!newest)
+        {
+            return LeaseVerdict::Free;
+        }
+        return newest->id == myId ? LeaseVerdict::Mine : LeaseVerdict::Other;
+    }
+
+    /// <summary>What kind of channel the connector was pointed at (Graph's `membershipType`, §15.4).</summary>
+    enum class ChannelKind
+    {
+        /// <summary>Not known: no token could read it.</summary>
+        Unknown,
+        /// <summary>A private channel: only its members read it.</summary>
+        Private,
+        /// <summary>A standard channel: open to its whole team.</summary>
+        Standard,
+        /// <summary>A shared channel: open to people of other teams too.</summary>
+        Shared
+    };
+
+    /// <summary>A channel's kind from Graph's word. Compared without case; any other word is Unknown.</summary>
+    /// <param name="membershipType">"private", "standard" or "shared".</param>
+    /// <returns>The kind.</returns>
+    inline ChannelKind ChannelKindFromWord(std::wstring_view membershipType) noexcept
+    {
+        if (detail::EqualsAsciiNoCase(membershipType, L"private"))
+        {
+            return ChannelKind::Private;
+        }
+        if (detail::EqualsAsciiNoCase(membershipType, L"standard"))
+        {
+            return ChannelKind::Standard;
+        }
+        if (detail::EqualsAsciiNoCase(membershipType, L"shared"))
+        {
+            return ChannelKind::Shared;
+        }
+        return ChannelKind::Unknown;
+    }
+
+    /// <summary>A kind's word for the status line and the log.</summary>
+    /// <param name="kind">The kind.</param>
+    /// <returns>The word (a static string).</returns>
+    inline const wchar_t* ChannelKindWord(ChannelKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case ChannelKind::Private:
+            return L"private";
+        case ChannelKind::Standard:
+            return L"standard";
+        case ChannelKind::Shared:
+            return L"shared";
+        case ChannelKind::Unknown:
+        default:
+            return L"unknown";
+        }
+    }
+
+    /// <summary>The channel's own facts: "/v1.0/teams/{team}/channels/{channel}?$select=membershipType" (§15.4).</summary>
+    /// <param name="teamId">The team.</param>
+    /// <param name="channelId">The channel.</param>
+    /// <returns>The path.</returns>
+    /// <exception cref="std::bad_alloc">If the path cannot be allocated.</exception>
+    inline std::wstring ChannelFactsPath(std::wstring_view teamId, std::wstring_view channelId)
+    {
+        return L"/v1.0/teams/" + PathSegment(teamId) + L"/channels/" + PathSegment(channelId) + L"?$select=membershipType";
+    }
+
+    /// <summary>
+    /// May the connector work in a channel of this kind (§15.4)? A private one, yes. One whose kind nobody could read, yes
+    /// (the status line then says that it is not known). A standard or a shared one only with `teamsAllowSharedChannel`:
+    /// every post there reads as the owner's own words to people the owner did not choose.
+    /// </summary>
+    /// <param name="kind">The channel's kind.</param>
+    /// <param name="allowShared">teamsAllowSharedChannel.</param>
+    /// <returns>True when it may work there.</returns>
+    inline bool ChannelKindAllowed(ChannelKind kind, bool allowShared) noexcept
+    {
+        return kind == ChannelKind::Private || kind == ChannelKind::Unknown || allowShared;
+    }
+
+    /// <summary>The app's token, as a bit in a set of token sources (§15.4: which sources were there when the kind was asked).</summary>
+    inline constexpr unsigned kSourceBitApp = 1u;
+    /// <summary>The Azure CLI's token, as a bit in a set of token sources.</summary>
+    inline constexpr unsigned kSourceBitCli = 2u;
+
+    /// <summary>
+    /// How long a start waits for a source that the settings name and that is not here yet before it runs with a kind that
+    /// nobody could read (§15.4). The Azure CLI's token comes from a background run and the app's from a sign-in; the one
+    /// that is late may be the only one that can read the kind, and a start that did not wait would skip the check.
+    /// </summary>
+    inline constexpr int64_t kKindWaitForSourceMs = 30'000;
+
+    /// <summary>
+    /// Is the channel's kind to be asked now (§15.4)? Not without a token. Once at a start. And again for a kind that
+    /// nobody could read, when a source is here that was not asked (the owner signed in, the Azure CLI's token arrived). A
+    /// kind that Graph named stands for the whole run.
+    /// </summary>
+    /// <param name="decided">The kind was decided in this run.</param>
+    /// <param name="known">The kind as it was decided.</param>
+    /// <param name="sourcesHere">The sources that have a token now (kSourceBitApp, kSourceBitCli).</param>
+    /// <param name="sourcesAsked">The sources that were there when the kind was decided.</param>
+    /// <returns>True when it is asked now.</returns>
+    inline bool ShouldAskChannelKind(bool decided, ChannelKind known, unsigned sourcesHere, unsigned sourcesAsked) noexcept
+    {
+        if (sourcesHere == 0)
+        {
+            return false; // nothing is signed in yet: nothing works anyway
+        }
+        if (!decided)
+        {
+            return true;
+        }
+        return known == ChannelKind::Unknown && (sourcesHere & ~sourcesAsked) != 0;
+    }
+
+    /// <summary>
+    /// Does a start wait before it decides "the kind is not known" (§15.4)? Yes while a source that the settings name has
+    /// no token yet and the run is younger than kKindWaitForSourceMs. Asked only when nobody here could read the kind.
+    /// </summary>
+    /// <param name="cliWanted">teamsUseAzureCli.</param>
+    /// <param name="appWanted">An app is configured (teamsClientId).</param>
+    /// <param name="sourcesHere">The sources that have a token now (kSourceBitApp, kSourceBitCli).</param>
+    /// <param name="sinceStartMs">How long the run lasts (ms).</param>
+    /// <returns>True when the decision waits.</returns>
+    inline bool ShouldWaitForKindSource(bool cliWanted, bool appWanted, unsigned sourcesHere, int64_t sinceStartMs) noexcept
+    {
+        const bool awaited = (cliWanted && (sourcesHere & kSourceBitCli) == 0) || (appWanted && (sourcesHere & kSourceBitApp) == 0);
+        return awaited && sinceStartMs < kKindWaitForSourceMs;
+    }
+
+    /// <summary>Where a running connector stands with the start's checks (§15.3, §15.4).</summary>
+    enum class Hold
+    {
+        /// <summary>The checks still run (the channel's kind, the search for a legend, the lease): no work yet.</summary>
+        Checking,
+        /// <summary>It works: it holds the channel, or it cannot read and only mirrors.</summary>
+        Working,
+        /// <summary>The channel's kind refused it.</summary>
+        NotPrivate,
+        /// <summary>Another install holds the channel: it posts nothing and reads nothing.</summary>
+        Silent
+    };
+
+    /// <summary>The status line's sentence for a connector that runs and does no work (StatusFacts::held; "" while it works).</summary>
+    /// <param name="hold">Where it stands.</param>
+    /// <param name="kind">The channel's kind (for NotPrivate).</param>
+    /// <param name="holder">The install that holds the channel (for Silent).</param>
+    /// <returns>The sentence.</returns>
+    /// <exception cref="std::bad_alloc">If the sentence cannot be allocated.</exception>
+    inline std::wstring HeldLine(Hold hold, ChannelKind kind, const LeaseInfo& holder)
+    {
+        switch (hold)
+        {
+        case Hold::Checking:
+            return L"checking the channel (its kind, and which install holds it)";
+        case Hold::NotPrivate:
+            return std::wstring{ L"not started: the channel is " } + ChannelKindWord(kind) +
+                   (kind == ChannelKind::Shared ? L" (people of other teams read it)" : L" (its whole team reads it)") +
+                   L". Use a private channel, or allow this one (teamsAllowSharedChannel)";
+        case Hold::Silent:
+            return L"silent: " + (holder.label.empty() ? std::wstring{ L"another install" } : holder.label) + L" holds this channel" +
+                   (holder.since.empty() ? std::wstring{} : L" since " + holder.since) + L". Press Take over to work here instead";
+        case Hold::Working:
+        default:
+            return {};
+        }
+    }
+
+    /// <summary>The status line's notes for a connector that works (StatusFacts::notes): each part starts with " · ".</summary>
+    /// <param name="kind">The channel's kind (Unknown is said; a channel that is not private and was allowed is said too).</param>
+    /// <param name="inbound">teamsInbound (anything but All is said).</param>
+    /// <returns>The notes ("" = nothing to say).</returns>
+    /// <exception cref="std::bad_alloc">If the notes cannot be allocated.</exception>
+    inline std::wstring StatusNotes(ChannelKind kind, InboundMode inbound)
+    {
+        std::wstring notes;
+        if (kind == ChannelKind::Unknown)
+        {
+            notes += L" \x00B7 the channel's kind is not known (no token could read it)";
+        }
+        else if (kind != ChannelKind::Private)
+        {
+            notes += std::wstring{ L" \x00B7 the channel is " } + ChannelKindWord(kind) + L" (allowed in the settings)";
+        }
+        if (inbound == InboundMode::Actions)
+        {
+            notes += L" \x00B7 inbound: emoji actions only (no words from Teams reach Claude)";
+        }
+        else if (inbound == InboundMode::None)
+        {
+            notes += L" \x00B7 inbound: none (a mirror: nothing in Teams is read)";
+        }
+        return notes;
+    }
+
+    /// <summary>The answer to a reply in a session's thread while `teamsInbound` is "actions" (§15.6): the words were not sent.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring InboundOffReplyHtml()
+    {
+        return L"<i>Prompts from Teams are switched off on this PC (teamsInbound: actions): your words were not sent. The emoji on the card still act.</i>";
+    }
+
+    /// <summary>
+    /// The answer to a new post while `teamsInbound` is "actions" (§15.6): the post's words would be a session's first
+    /// prompt, so no session is opened from it.
+    /// </summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring InboundOffPostHtml()
+    {
+        return L"<i>Sessions are not opened from Teams on this PC now (teamsInbound: actions): open it at the PC.</i>";
+    }
+
+    /// <summary>The answer to a reply in the Search thread while `teamsInbound` is "actions" (§15.6): the request was not run.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring InboundOffSearchHtml()
+    {
+        return L"<i>Requests from Teams are switched off on this PC (teamsInbound: actions): this one was not run.</i>";
+    }
+
+    /// <summary>A capability that is gone for this long is told to the owner (§15.10): a token's renewal or a short loss of the network is not.</summary>
+    inline constexpr int64_t kCapabilityLossGraceMs = 2 * 60'000;
+
+    /// <summary>What to tell the owner about one capability — reading, or editing — at a tick (§15.10).</summary>
+    enum class CapabilityNotice
+    {
+        /// <summary>Nothing.</summary>
+        None,
+        /// <summary>It is lost: told once per loss.</summary>
+        Lost,
+        /// <summary>It is back after a told loss: told once.</summary>
+        Back
+    };
+
+    /// <summary>
+    /// Decides the notice for one capability (§15.10). A loss is told only when the connector HAD the capability in this
+    /// channel at some time (a first start that waits for its sign-in lost nothing), when the loss lasted
+    /// kCapabilityLossGraceMs, and once; its end is told once, to an owner who was told the loss.
+    /// </summary>
+    /// <param name="canNow">The router has a source for it now.</param>
+    /// <param name="couldBefore">It worked in this channel at some time (ChannelState::couldRead / couldEdit).</param>
+    /// <param name="toldLost">The loss was told and its end was not (ChannelState::toldReadLost / toldEditLost).</param>
+    /// <param name="lostSinceMs">Since when it is gone in this run (Unix ms; 0 = it is not gone, or not seen gone yet).</param>
+    /// <param name="nowMs">The clock (Unix ms).</param>
+    /// <returns>The notice.</returns>
+    inline CapabilityNotice DecideCapabilityNotice(bool canNow, bool couldBefore, bool toldLost, int64_t lostSinceMs, int64_t nowMs) noexcept
+    {
+        if (canNow)
+        {
+            return toldLost ? CapabilityNotice::Back : CapabilityNotice::None;
+        }
+        if (couldBefore && !toldLost && lostSinceMs > 0 && nowMs - lostSinceMs >= kCapabilityLossGraceMs)
+        {
+            return CapabilityNotice::Lost;
+        }
+        return CapabilityNotice::None;
+    }
+
+    /// <summary>The notice that the connector cannot read the channel any more (§15.10): posted under the legend with an @mention.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the notice cannot be allocated.</exception>
+    inline std::wstring ReadLostNoticeHtml()
+    {
+        return std::wstring{ kEmojiWarn } + L" <b>Agentmaster cannot read your replies.</b> Sign in again at the PC (Settings, Messaging, Teams: Sign in). Until then this "
+                                            L"channel is a mirror: nothing you write or react here acts.";
+    }
+
+    /// <summary>The notice that reading works again, after ReadLostNoticeHtml was posted (§15.10).</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the notice cannot be allocated.</exception>
+    inline std::wstring ReadBackNoticeHtml()
+    {
+        return std::wstring{ kEmojiYes } + L" Agentmaster reads your replies again.";
+    }
+
+    /// <summary>The notice that the connector cannot edit its posts any more (§15.10): the cards stay as they are.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the notice cannot be allocated.</exception>
+    inline std::wstring EditLostNoticeHtml()
+    {
+        return std::wstring{ kEmojiWarn } + L" Agentmaster cannot edit its posts now (the Azure CLI's sign-in is gone: run <code>az login</code> at the PC). The cards stay "
+                                            L"as they are, and a session's state changes are posted as replies.";
+    }
+
+    /// <summary>The notice that editing works again, after EditLostNoticeHtml was posted (§15.10).</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the notice cannot be allocated.</exception>
+    inline std::wstring EditBackNoticeHtml()
+    {
+        return std::wstring{ kEmojiYes } + L" Agentmaster edits its cards again.";
+    }
+
+    /// <summary>
+    /// Is a root a legend post (§15.3)? The owner's, a plain message, with the legend's subject and Agentmaster's sign.
+    /// At a first start in a channel such a root is adopted instead of posting a second legend, and of two legends the
+    /// older one is the legend.
+    /// </summary>
+    /// <param name="m">The root as the delta gave it.</param>
+    /// <param name="ownerId">The owner's object id.</param>
+    /// <returns>True for a legend post.</returns>
+    /// <exception cref="std::bad_alloc">If a normalized form cannot be allocated.</exception>
+    inline bool IsLegendRoot(const InboundMessage& m, std::wstring_view ownerId)
+    {
+        return m.replyToId.empty() && !m.deleted && m.messageType == L"message" && !ownerId.empty() && m.fromUserId == ownerId && m.subject == kLegendSubject &&
+               SignOf(m.text) == kSignAgentmaster;
     }
 }

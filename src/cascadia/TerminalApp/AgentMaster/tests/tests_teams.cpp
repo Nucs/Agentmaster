@@ -490,6 +490,17 @@ namespace
         CHECK(!T::PickTokenFor(T::GraphOp::Read, sources, none).has_value(), "teams: no app token, no reads");
         CHECK(T::PickTokenFor(T::GraphOp::Post, sources, none).value_or(9) == 0, "teams: no app token, posts by the Azure CLI");
         CHECK(std::wstring{ T::GraphOpWord(T::GraphOp::Edit) } == L"edit", "teams: the call's word");
+
+        // TEAMS_CHANNEL.md §15.4: the channel's own facts (its kind) are read with other scopes than its messages are.
+        sources[1].available = true;
+        CHECK(T::ScopeRank({ L"ChannelMessage.Read.All" }, T::GraphOp::ReadMeta) == -1, "teams: the scope that reads messages does not read the channel's kind");
+        CHECK(T::ScopeRank({ L"Group.ReadWrite.All" }, T::GraphOp::ReadMeta) == 4 && T::ScopeRank({ L"Channel.ReadBasic.All" }, T::GraphOp::ReadMeta) == 0,
+              "teams: the kind's scopes, the least one first, the Azure CLI's measured one last");
+        CHECK(T::PickTokenFor(T::GraphOp::ReadMeta, sources, none).value_or(9) == 0, "teams: the kind is read by the Azure CLI when the app holds no scope for it");
+        CHECK(!T::PickTokenFor(T::GraphOp::ReadMeta, sources, { { 0, T::GraphOp::ReadMeta } }).has_value(), "teams: and by nobody once that source was refused");
+        sources[1].scopes.push_back(L"Channel.ReadBasic.All");
+        CHECK(T::PickTokenFor(T::GraphOp::ReadMeta, sources, none).value_or(9) == 1, "teams: a source with the better scope reads it");
+        CHECK(std::wstring{ T::GraphOpWord(T::GraphOp::ReadMeta) } == L"read the channel's kind", "teams: the kind call's word");
     }
 
     /// <summary>Pins the inbound messages (§10).</summary>
@@ -584,6 +595,10 @@ namespace
         s.ownReactions.push_back({ L"200", T::NormalizeEmoji(T::kEmojiDone), 1'795'000'000'500LL });
         s.legendReactions = { R(T::kEmojiNew, L"owner", 11) };
         s.doneRoots[L"400"] = 1'795'000'000'700LL; // §15.9: a new post that had its step or its offer
+        // §15.3 / §15.10: the legend's own time, and what the owner was told about a lost reader or editor.
+        s.legendCreatedMs = 1'795'000'000'100LL;
+        s.couldRead = true;
+        s.toldEditLost = true;
 
         const auto back = json::Parse(json::Dump(T::ChannelStateToJson(s)));
         CHECK(back.has_value(), "teams: the state's JSON parses");
@@ -615,6 +630,13 @@ namespace
             CHECK(r->ownReactions.size() == 1 && r->ownReactions[0].messageId == L"200", "teams: the reactions journal");
             CHECK(r->legendReactions.size() == 1, "teams: the legend's reactions");
             CHECK(r->doneRoots.size() == 1 && r->doneRoots.count(L"400") == 1 && r->doneRoots.at(L"400") == 1'795'000'000'700LL, "teams: the handled new posts round-trip");
+            CHECK(r->legendCreatedMs == 1'795'000'000'100LL, "teams: the legend's own time round-trips");
+            CHECK(r->couldRead && !r->couldEdit && !r->toldReadLost && r->toldEditLost, "teams: what worked here, and what the owner was told is lost, round-trip");
+        }
+        if (const auto empty = T::ChannelStateFromJson(json::Value::MkObj()))
+        {
+            CHECK(empty->legendCreatedMs == 0 && !empty->couldRead && !empty->couldEdit && !empty->toldReadLost && !empty->toldEditLost,
+                  "teams: a state written before these members reads them as not known and not told");
         }
 
         // A row written before the thread's memory existed (v1): its one time mark becomes the floor, one millisecond later,
@@ -888,6 +910,33 @@ namespace
         CHECK(T::BuildStatusLine(f) ==
                   L"Teams: on as Owner · 2 threads · posts by the app, no edits, no reads (a mirror only), no reactions · the legend is not posted yet",
               "teams: on, the degraded features named");
+
+        // TEAMS_CHANNEL.md §15.6 / §15.4: what is switched off, and a kind nobody could read, are said after the routing.
+        f.notes = T::StatusNotes(T::ChannelKind::Unknown, T::InboundMode::Actions);
+        CHECK(T::BuildStatusLine(f) ==
+                  L"Teams: on as Owner · 2 threads · posts by the app, no edits, no reads (a mirror only), no reactions · the legend is not posted yet · the "
+                  L"channel's kind is not known (no token could read it) · inbound: emoji actions only (no words from Teams reach Claude)",
+              "teams: the notes follow the routing");
+        f.notes.clear();
+        // §15.3 / §15.4: a connector that runs and does no work says why, in place of the routing.
+        T::LeaseInfo holder;
+        holder.id = L"4b2952cd";
+        holder.label = L"HOME-PC · .agentmaster";
+        holder.since = L"2026-12-23 14:05";
+        f.held = T::HeldLine(T::Hold::Silent, T::ChannelKind::Private, holder);
+        CHECK(T::BuildStatusLine(f) == L"Teams: silent: HOME-PC · .agentmaster holds this channel since 2026-12-23 14:05. Press Take over to work here instead",
+              "teams: a silent install names the holder and the way out");
+        f.held = T::HeldLine(T::Hold::NotPrivate, T::ChannelKind::Standard, T::LeaseInfo{});
+        f.problem = L"x";
+        CHECK(T::BuildStatusLine(f) ==
+                  L"Teams: not started: the channel is standard (its whole team reads it). Use a private channel, or allow this one (teamsAllowSharedChannel) · x",
+              "teams: a channel that is not private, with the newest problem after it");
+        f.problem.clear();
+        f.held.clear();
+        // §15.4: without the owner's word that the channel is theirs alone, nothing starts, and the line says what to do.
+        f.soleMemberConfirmed = false;
+        CHECK(T::BuildStatusLine(f) == L"Teams: not started. Confirm in Settings that you are the only member of the channel (teamsSoleMemberConfirmed)",
+              "teams: the owner's confirmation is asked for before anything else of a set channel");
     }
 
     /// <summary>Pins the connector's settings (§10): what a settings.json written before them reads as, and a round trip.</summary>
@@ -898,6 +947,8 @@ namespace
               "teams: absent settings read as off, no channel, no app");
         CHECK(fresh.teamsTenantId == L"organizations" && fresh.teamsUseAzureCli && !fresh.teamsVerbose && fresh.teamsForeignMarkers == L"\U0001F916",
               "teams: absent settings read as the shared tenant, the Azure CLI on, no tool lines, the robot marker");
+        CHECK(!fresh.teamsSoleMemberConfirmed && !fresh.teamsAllowSharedChannel && fresh.teamsInbound == L"all",
+              "teams: absent settings read as not confirmed, a private channel only, and every inbound kind");
         AppSettings s;
         s.teamsEnabled = true;
         s.teamsTeamId = L"team";
@@ -907,11 +958,16 @@ namespace
         s.teamsUseAzureCli = false;
         s.teamsVerbose = true;
         s.teamsForeignMarkers = L"[bot] \U0001F916";
+        s.teamsSoleMemberConfirmed = true;
+        s.teamsAllowSharedChannel = true;
+        s.teamsInbound = L"actions";
         const AppSettings back = AppSettingsFromJson(ToJson(s));
         CHECK(back.teamsEnabled && back.teamsTeamId == L"team" && back.teamsChannelId == L"19:c@thread.tacv2" && back.teamsClientId == s.teamsClientId,
               "teams: the switch, the channel and the app round-trip");
         CHECK(back.teamsTenantId == L"tenant-1" && !back.teamsUseAzureCli && back.teamsVerbose && back.teamsForeignMarkers == s.teamsForeignMarkers,
               "teams: the tenant, the Azure CLI switch, verbose and the markers round-trip");
+        CHECK(back.teamsSoleMemberConfirmed && back.teamsAllowSharedChannel && back.teamsInbound == L"actions",
+              "teams: the confirmation, the shared-channel switch and the inbound mode round-trip");
 
         AppSettings pasted = s;
         pasted.teamsTeamId = L" team\r\n";
@@ -925,17 +981,22 @@ namespace
         CHECK(T::TeamsConfigFrom(linked).channelId == L"19:c@thread.tacv2", "teams: a channel id copied from a link is decoded");
         CHECK(T::detail::PercentDecodeAscii(L"a%4 b%zz c%E2%9C") == L"a%4 b%zz c%E2%9C" && T::detail::PercentDecodeAscii(L"%41%3A") == L"A:",
               "teams: only whole ASCII escapes are decoded");
-        CHECK(T::WantsToRun(c), "teams: on with a team and a channel runs");
+        CHECK(c.soleMemberConfirmed && c.allowSharedChannel && c.inbound == T::InboundMode::Actions, "teams: the three v2 settings reach the config");
+        CHECK(T::WantsToRun(c), "teams: on with a team, a channel and the owner's confirmation runs");
         T::TeamsConfig off = c;
         off.enabled = false;
         CHECK(!T::WantsToRun(off), "teams: off does not run");
         T::TeamsConfig noChannel = c;
         noChannel.channelId.clear();
         CHECK(!T::WantsToRun(noChannel), "teams: no channel does not run");
+        T::TeamsConfig unconfirmed = c;
+        unconfirmed.soleMemberConfirmed = false;
+        CHECK(!T::WantsToRun(unconfirmed), "teams: without the owner's word that the channel is theirs alone, it does not run");
         T::TeamsConfig live = c;
         live.verbose = !c.verbose;
         live.foreignMarkers = L"x";
-        CHECK(!T::RestartNeeded(c, live), "teams: verbose and the markers apply while running");
+        live.inbound = T::InboundMode::All;
+        CHECK(!T::RestartNeeded(c, live), "teams: verbose, the markers and a change between all and actions apply while running");
         T::TeamsConfig other = c;
         other.channelId = L"19:d@thread.tacv2";
         CHECK(T::RestartNeeded(c, other), "teams: another channel restarts");
@@ -945,6 +1006,22 @@ namespace
         other = c;
         other.useAzureCli = !c.useAzureCli;
         CHECK(T::RestartNeeded(c, other), "teams: the Azure CLI switch restarts");
+        other = c;
+        other.allowSharedChannel = !c.allowSharedChannel;
+        CHECK(T::RestartNeeded(c, other), "teams: the shared-channel switch restarts (the start's check of the kind runs again)");
+        other = c;
+        other.inbound = T::InboundMode::None;
+        CHECK(T::RestartNeeded(c, other) && T::RestartNeeded(other, c), "teams: reading switched off or on restarts");
+
+        // teamsInbound's words (§15.6): anything unknown is the default.
+        CHECK(T::InboundModeFromWord(L"all") == T::InboundMode::All && T::InboundModeFromWord(L" Actions\n") == T::InboundMode::Actions &&
+                  T::InboundModeFromWord(L"NONE") == T::InboundMode::None,
+              "teams: the three inbound words, any case, blanks aside");
+        CHECK(T::InboundModeFromWord(L"") == T::InboundMode::All && T::InboundModeFromWord(L"off") == T::InboundMode::All, "teams: no word, or an unknown one, is all");
+        for (const T::InboundMode mode : { T::InboundMode::All, T::InboundMode::Actions, T::InboundMode::None })
+        {
+            CHECK(T::InboundModeFromWord(T::InboundModeWord(mode)) == mode, "teams: every inbound mode round-trips by word");
+        }
 
         std::vector<T::FleetLine> fleet(1);
         fleet[0].title = L"one";
@@ -1770,6 +1847,154 @@ namespace
         CHECK(T::NewOwnerReplies(page, L"owner", none, ms10).size() == 2, "teams: without the marker list only the sign is known");
         CHECK(T::kRepliesPerRead == 50 && T::kMaxReplyPagesPerRead == 10 && T::kThreadSeenMax == 100, "teams: a page of 50, 10 pages, a memory of 100");
     }
+
+    /// <summary>
+    /// Pins section 25 (TEAMS_CHANNEL.md §15.3, §15.4, §15.6, §15.10): an install's identity; the lease reply, its reader
+    /// and who holds the channel; the channel's kind and when it is asked; what a legend post is; the sentences of a
+    /// connector that runs without working; the answers of a mode that takes no words; and when a lost capability is told.
+    /// </summary>
+    void TestTeamsInstalls()
+    {
+        // 1. An install's identity: the computer's name and the profile's folder, however they are spelled.
+        const T::InstallIdentity work = T::InstallIdentityOf(L"WORK-PC", L"C:\\Users\\me\\.agentmaster");
+        CHECK(work.id == L"875f83b1", "teams: an install's id is the first 8 hex digits of SHA-256(lowered name | normalized path)");
+        CHECK(work.label == L"WORK-PC \u00B7 .agentmaster", "teams: its label is the computer's name and the profile folder's last segment");
+        CHECK(T::InstallIdentityOf(L" work-pc ", L"C:/Users/me/.agentmaster/").id == work.id, "teams: case, slashes, a trailing slash and blanks do not change the id");
+        CHECK(T::InstallIdentityOf(L"WORK-PC", L"C:\\Users\\me\\.agentmaster-dev").id == L"27243d98", "teams: another profile on the same PC is another install");
+        CHECK(T::InstallIdentityOf(L"HOME-PC", L"C:\\Users\\me\\.agentmaster").id == L"4b2952cd", "teams: the same profile path on another PC is another install");
+        CHECK(T::InstallIdentityOf(L"", L"C:\\Users\\me\\.agentmaster").label == L"this PC \u00B7 .agentmaster", "teams: an unknown computer name reads as this PC");
+        CHECK(T::InstallIdentityOf(L"PC", L"").label == L"PC \u00B7 profile", "teams: an empty profile folder still has a label");
+        CHECK(T::InstallIdentityOf(L"PC", L"D:\\").label == L"PC \u00B7 D:", "teams: a profile that is a drive's root is named by the drive");
+
+        // 2. The lease reply and its reader.
+        const std::wstring leaseHtml = T::LeaseHtml(work, L"2026-12-23 14:05");
+        CHECK(leaseHtml == L"\U0001F511 <b>WORK-PC \u00B7 .agentmaster</b> holds this channel since 2026-12-23 14:05 \u00B7 <code>875f83b1</code>", "teams: the lease reply's words");
+        const auto lease = T::ParseLease(T::PlainTextFromTeamsHtml(T::SignedPostHtml(leaseHtml)));
+        CHECK(lease.has_value() && lease->id == work.id && lease->label == work.label && lease->since == L"2026-12-23 14:05", "teams: a posted lease reads back: id, label, time");
+        T::InstallIdentity odd;
+        odd.id = L"0a1b2c3d";
+        odd.label = L"R&D <PC> \u00B7 my profile";
+        const auto oddLease = T::ParseLease(T::PlainTextFromTeamsHtml(T::SignedPostHtml(T::LeaseHtml(odd, L"2026-12-23 09:00"))));
+        CHECK(oddLease.has_value() && oddLease->label == odd.label && oddLease->id == L"0a1b2c3d", "teams: a label with HTML's own characters survives the post and the read");
+        // As Teams may store it: no selector on the sign, and no-break spaces beside the elements.
+        CHECK(T::ParseLease(L"\u2699\u00A0\U0001F511\u00A0WORK-PC \u00B7 .agentmaster holds this channel since 2026-12-23 14:05\u00A0\u00B7 875f83b1").has_value(),
+              "teams: a lease is read with no selector on the sign and with no-break spaces");
+        CHECK(!T::ParseLease(L"\U0001F511 WORK-PC holds this channel since 2026-12-23 14:05 \u00B7 875f83b1").has_value(), "teams: words with no sign are no lease (they are the owner's own)");
+        CHECK(!T::ParseLease(L"\u2699\uFE0F Opening a session \u00B7 875f83b1").has_value(), "teams: a signed post with no key is no lease");
+        CHECK(!T::ParseLease(L"\u2699\uFE0F note: \U0001F511 PC holds this channel since now \u00B7 875f83b1").has_value(), "teams: the key must come right after the sign");
+        CHECK(!T::ParseLease(L"\u2699\uFE0F \U0001F511 PC holds this channel since now \u00B7 875F83B1").has_value(), "teams: an id that is not 8 lowercase hex digits is no lease");
+        CHECK(!T::ParseLease(L"\u2699\uFE0F \U0001F511 PC holds this channel since now \u00B7 875f83").has_value(), "teams: nor a shorter one");
+        CHECK(!T::ParseLease(L"\u2699\uFE0F \U0001F511 holds this channel since now \u00B7 875f83b1").has_value(), "teams: a lease names its install");
+        CHECK(!T::ParseLease(L"\u2699\uFE0F \U0001F511 PC \u00B7 profile holds this channel since now 875f83b1").has_value(), "teams: the id stands after the last middle dot");
+        CHECK(!T::ParseLease(L"").has_value(), "teams: nothing is no lease");
+
+        // The leases in a page of the legend's replies: the owner's, not deleted, newest first.
+        T::InstallIdentity home;
+        home.id = L"4b2952cd";
+        home.label = L"HOME-PC \u00B7 .agentmaster";
+        json::Value gone = ReplyJson(L"5", L"2026-12-23T14:50:00Z", L"owner", L"");
+        gone.Set(L"deletedDateTime", json::Value::MkStr(L"2026-12-23T14:51:00Z"));
+        std::vector<json::Value> leaseReplies;
+        leaseReplies.push_back(std::move(gone));
+        leaseReplies.push_back(ReplyJson(L"4", L"2026-12-23T14:40:00Z", L"someone", T::SignedPostHtml(T::LeaseHtml(odd, L"2026-12-23 14:40"))));
+        leaseReplies.push_back(ReplyJson(L"3", L"2026-12-23T14:30:00Z", L"owner", T::SignedPostHtml(T::LeaseHtml(home, L"2026-12-23 14:30"))));
+        leaseReplies.push_back(ReplyJson(L"2", L"2026-12-23T14:20:00Z", L"owner", T::SignedPostHtml(T::ReadLostNoticeHtml())));
+        leaseReplies.push_back(ReplyJson(L"1", L"2026-12-23T14:05:00Z", L"owner", T::SignedPostHtml(leaseHtml)));
+        const json::Value leasePage = PageJson(std::move(leaseReplies), L"");
+        const std::vector<T::LeaseInfo> leases = T::LeasesInPage(leasePage, L"owner");
+        CHECK(leases.size() == 2, "teams: a page's leases are the owner's: not a deleted one, not another user's, not a notice");
+        if (leases.size() == 2)
+        {
+            CHECK(leases[0].id == home.id && leases[0].since == L"2026-12-23 14:30" && leases[1].id == work.id, "teams: newest first");
+            CHECK(T::DecideLease(leases[0], home.id) == T::LeaseVerdict::Mine && T::DecideLease(leases[0], work.id) == T::LeaseVerdict::Other,
+                  "teams: the newest lease names the holder: its install works, every other one is silent");
+        }
+        CHECK(T::DecideLease(std::nullopt, work.id) == T::LeaseVerdict::Free, "teams: no lease: the channel is free");
+        CHECK(T::LeasesInPage(leasePage, L"").empty() && T::LeasesInPage(json::Value::MkArr(), L"owner").empty(), "teams: with no known owner, or no page, there is no lease");
+
+        // 3. The channel's kind, and when it is asked.
+        CHECK(T::ChannelKindFromWord(L"private") == T::ChannelKind::Private && T::ChannelKindFromWord(L"Standard") == T::ChannelKind::Standard &&
+                  T::ChannelKindFromWord(L"SHARED") == T::ChannelKind::Shared,
+              "teams: Graph's three words, any case");
+        CHECK(T::ChannelKindFromWord(L"") == T::ChannelKind::Unknown && T::ChannelKindFromWord(L"unknownFutureValue") == T::ChannelKind::Unknown,
+              "teams: no word, or a word of a later Graph, is unknown");
+        CHECK(std::wstring{ T::ChannelKindWord(T::ChannelKind::Shared) } == L"shared" && std::wstring{ T::ChannelKindWord(T::ChannelKind::Unknown) } == L"unknown", "teams: a kind's word");
+        CHECK(T::ChannelKindAllowed(T::ChannelKind::Private, false) && T::ChannelKindAllowed(T::ChannelKind::Unknown, false),
+              "teams: a private channel, and one whose kind nobody could read, are worked in");
+        CHECK(!T::ChannelKindAllowed(T::ChannelKind::Standard, false) && !T::ChannelKindAllowed(T::ChannelKind::Shared, false), "teams: a standard and a shared channel are refused");
+        CHECK(T::ChannelKindAllowed(T::ChannelKind::Standard, true) && T::ChannelKindAllowed(T::ChannelKind::Shared, true), "teams: unless the owner allowed them");
+        const std::wstring factsPath = T::ChannelFactsPath(L"team", L"19:c@thread.tacv2");
+        CHECK(factsPath == L"/v1.0/teams/team/channels/19:c@thread.tacv2?$select=membershipType", "teams: the channel's facts path");
+        CHECK(T::GraphRequestPath(factsPath).has_value(), "teams: and it passes the guard of the Graph addresses");
+        const unsigned app = T::kSourceBitApp;
+        const unsigned cli = T::kSourceBitCli;
+        CHECK(!T::ShouldAskChannelKind(false, T::ChannelKind::Unknown, 0, 0), "teams: with no token the kind is not asked");
+        CHECK(T::ShouldAskChannelKind(false, T::ChannelKind::Unknown, app, 0), "teams: it is asked at a start, with the first token");
+        CHECK(!T::ShouldAskChannelKind(true, T::ChannelKind::Private, app | cli, app), "teams: a kind that Graph named stands for the run, whoever comes later");
+        CHECK(!T::ShouldAskChannelKind(true, T::ChannelKind::Unknown, app, app) && !T::ShouldAskChannelKind(true, T::ChannelKind::Unknown, app, app | cli),
+              "teams: an unknown kind is not asked again of the sources that were asked");
+        CHECK(T::ShouldAskChannelKind(true, T::ChannelKind::Unknown, app | cli, app), "teams: it is asked again when a source comes that was not asked");
+        CHECK(T::ShouldWaitForKindSource(true, false, app, 0) && T::ShouldWaitForKindSource(true, false, app, T::kKindWaitForSourceMs - 1),
+              "teams: an unknown kind waits for the Azure CLI's token while the run is young");
+        CHECK(!T::ShouldWaitForKindSource(true, false, app, T::kKindWaitForSourceMs), "teams: and no longer than that");
+        CHECK(T::ShouldWaitForKindSource(false, true, cli, 0), "teams: or for the app's token, when an app is configured");
+        CHECK(!T::ShouldWaitForKindSource(true, true, app | cli, 0) && !T::ShouldWaitForKindSource(false, false, app, 0),
+              "teams: it waits for nobody when every source the settings name is here");
+
+        // 4. What a legend post is: the owner's plain root with the legend's subject and Agentmaster's sign.
+        T::InboundMessage legend = Said(L"100", L"owner", L"\u2699\uFE0F The fleet, and what every emoji does");
+        legend.subject = std::wstring{ T::kLegendSubject };
+        CHECK(T::IsLegendRoot(legend, L"owner"), "teams: a signed root of the owner's with the legend's subject is a legend");
+        CHECK(!T::IsLegendRoot(legend, L"someone") && !T::IsLegendRoot(legend, L""), "teams: not for another owner, and not while no owner is known");
+        T::InboundMessage folded = legend;
+        folded.subject = L"\u00B7";
+        CHECK(!T::IsLegendRoot(folded, L"owner"), "teams: a legend that was edited down to a dot is no legend any more");
+        T::InboundMessage typed = legend;
+        typed.text = L"The fleet";
+        CHECK(!T::IsLegendRoot(typed, L"owner"), "teams: the owner's own post with that subject, and no sign, is not one");
+        T::InboundMessage reply = legend;
+        reply.replyToId = L"7";
+        T::InboundMessage removed = legend;
+        removed.deleted = true;
+        CHECK(!T::IsLegendRoot(reply, L"owner") && !T::IsLegendRoot(removed, L"owner"), "teams: nor a reply, nor a deleted post");
+
+        // 5. A connector that runs without working says why; one that works says what is off.
+        const T::LeaseInfo nobody{};
+        CHECK(T::HeldLine(T::Hold::Working, T::ChannelKind::Private, nobody).empty(), "teams: a working connector has no such sentence");
+        CHECK(T::HeldLine(T::Hold::Checking, T::ChannelKind::Unknown, nobody) == L"checking the channel (its kind, and which install holds it)", "teams: while the checks run");
+        CHECK(T::HeldLine(T::Hold::NotPrivate, T::ChannelKind::Shared, nobody) ==
+                  L"not started: the channel is shared (people of other teams read it). Use a private channel, or allow this one (teamsAllowSharedChannel)",
+              "teams: a shared channel names who reads it");
+        CHECK(T::HeldLine(T::Hold::Silent, T::ChannelKind::Private, nobody) == L"silent: another install holds this channel. Press Take over to work here instead",
+              "teams: a holder whose lease could not be read is another install");
+        CHECK(T::StatusNotes(T::ChannelKind::Private, T::InboundMode::All).empty(), "teams: a private channel with everything on needs no note");
+        CHECK(T::StatusNotes(T::ChannelKind::Standard, T::InboundMode::None) ==
+                  L" \u00B7 the channel is standard (allowed in the settings) \u00B7 inbound: none (a mirror: nothing in Teams is read)",
+              "teams: an allowed channel that is not private, and a mirror, are said");
+
+        // 6. The answers of a mode that takes no words (teamsInbound: actions) name the setting, and differ by place.
+        CHECK(T::InboundOffReplyHtml().find(L"teamsInbound") != std::wstring::npos && T::InboundOffReplyHtml().find(L"not sent") != std::wstring::npos,
+              "teams: a reply in a thread hears that its words were not sent, and why");
+        CHECK(T::InboundOffPostHtml().find(L"teamsInbound") != std::wstring::npos && T::InboundOffSearchHtml().find(L"teamsInbound") != std::wstring::npos,
+              "teams: so do a new post and a request in the Search thread");
+        CHECK(T::InboundOffReplyHtml() != T::InboundOffPostHtml() && T::InboundOffPostHtml() != T::InboundOffSearchHtml(), "teams: each place has its own words");
+
+        // 7. A lost capability is told once it HAD worked here, after its grace, once; and its end once.
+        const int64_t now = 1'795'000'000'000LL;
+        const int64_t grace = T::kCapabilityLossGraceMs;
+        CHECK(T::DecideCapabilityNotice(true, true, false, 0, now) == T::CapabilityNotice::None, "teams: a capability that is there: nothing to tell");
+        CHECK(T::DecideCapabilityNotice(false, false, false, now - 10 * grace, now) == T::CapabilityNotice::None,
+              "teams: one that never worked in this channel is no loss (a first start waits for its sign-in)");
+        CHECK(T::DecideCapabilityNotice(false, true, false, now - (grace - 1), now) == T::CapabilityNotice::None, "teams: a loss younger than its grace is not told (a token's renewal)");
+        CHECK(T::DecideCapabilityNotice(false, true, false, now - grace, now) == T::CapabilityNotice::Lost, "teams: a loss as old as its grace is told");
+        CHECK(T::DecideCapabilityNotice(false, true, true, now - 10 * grace, now) == T::CapabilityNotice::None, "teams: and only once");
+        CHECK(T::DecideCapabilityNotice(false, true, false, 0, now) == T::CapabilityNotice::None, "teams: a loss with no start time is not told yet");
+        CHECK(T::DecideCapabilityNotice(true, true, true, 0, now) == T::CapabilityNotice::Back, "teams: its end is told to an owner who was told the loss");
+        CHECK(T::DecideCapabilityNotice(true, false, true, 0, now) == T::CapabilityNotice::Back, "teams: whatever else the state says");
+        CHECK(T::SignOf(T::PlainTextFromTeamsHtml(T::SignedPostHtml(T::ReadLostNoticeHtml()))) == T::kSignAgentmaster && T::ReadLostNoticeHtml().find(L"Sign in again") != std::wstring::npos,
+              "teams: the lost reader's notice is Agentmaster's, and says what to do");
+        CHECK(T::EditLostNoticeHtml().find(L"az login") != std::wstring::npos && T::ReadBackNoticeHtml() != T::EditBackNoticeHtml(), "teams: the lost editor's notice names the fix; each end has its words");
+    }
 }
 
 void TestTeams()
@@ -1801,4 +2026,5 @@ void TestTeams()
     TestTeamsSigns();
     TestTeamsAge();
     TestTeamsThreadRead();
+    TestTeamsInstalls();
 }
