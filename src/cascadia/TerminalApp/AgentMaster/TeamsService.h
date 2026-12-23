@@ -345,6 +345,34 @@ namespace Agentmaster::Teams
             /// <summary>No source can edit (§4.2): the state line queued as a reply in this run (the row's Thread::stateLine
             /// has it once Graph took the reply).</summary>
             std::wstring lastStateLine;
+            /// <summary>
+            /// The session's record for which the card was last found SETTLED (TEAMS_CHANNEL.md §15.11): the card in the
+            /// channel said exactly what that record says. The registry hands out one shared lean record per session and
+            /// makes a new one only after a write (SharedLiveForScan), so the SAME pointer at a later pass means nobody wrote
+            /// the session since — and the card is not built again. Null = not settled (the card's step runs). Reset by
+            /// every answer of a card edit, so a card is always looked at again after a write to it.
+            /// </summary>
+            std::shared_ptr<const SessionInfo> cardSettledRecord;
+            /// <summary>The tab color the settled card was built with (the color index is read again every 30 s).</summary>
+            std::wstring cardSettledColor;
+            /// <summary>The local day the settled card was built on (Msg::TgDayKey): at midnight "since 14:09" gains its date.</summary>
+            int64_t cardSettledDayKey{ 0 };
+            /// <summary>Whether a source could edit when the card settled: an editor that comes or goes changes what the step does.</summary>
+            bool cardSettledCanEdit{ false };
+            /// <summary>
+            /// The live mirror's last read reached the transcript's end (§15.11): while the transcript watch says that
+            /// nothing was written since (the same epoch and sequence), the pass asks the file system nothing
+            /// (MirrorReadCanBeSkipped).
+            /// </summary>
+            bool followCaughtUp{ false };
+            /// <summary>The transcript that read was of (a new path is read at once).</summary>
+            std::wstring followPath;
+            /// <summary>The watch's index epoch at that read (a new epoch = everything was indexed again: read).</summary>
+            uint64_t followSeenEpoch{ 0 };
+            /// <summary>The watch's change counter of this session's transcript at that read.</summary>
+            uint64_t followSeenTranscriptSeq{ 0 };
+            /// <summary>When the transcript was last asked for (Unix ms): at most kMirrorResyncMs go by without a look.</summary>
+            int64_t followLastStatMs{ 0 };
         };
 
         /// <summary>A prompt the owner sent from Teams whose status is shown on their reply (§2: 👀 → 👨‍💻 → 👌).</summary>
@@ -389,6 +417,26 @@ namespace Agentmaster::Teams
             bool fullSync{ false };
             /// <summary>How many times its read failed (a page that could not be read): after kThreadReadMaxFailures it is given up.</summary>
             int failedReads{ 0 };
+        };
+
+        /// <summary>How a session's card stands after its step (_cardStep).</summary>
+        enum class CardStepResult
+        {
+            /// <summary>
+            /// The card in the channel says exactly what the session says (or there is no thread; or no source can edit and
+            /// the state line is told). Nothing changes until one of the card's inputs does — the session's record, its
+            /// color, the day, whether a source can edit —, so the threads' step does not build the card again until then
+            /// (§15.11).
+            /// </summary>
+            Settled,
+            /// <summary>
+            /// A difference stays that is not worth a call NOW: a context size that ticks or has not stood still yet, the
+            /// same facts drawn differently whose turn in the slow lane has not come, an edit the send thread holds for a
+            /// card that is no longer wanted. Nothing to do in this pass; a later pass looks again.
+            /// </summary>
+            Left,
+            /// <summary>An edit is due (the card's gap) or on its way.</summary>
+            Pending
         };
 
         /// <summary>What one read of a session's thread found (§15.8), between its pages and the handling of the owner's replies.</summary>
@@ -616,11 +664,14 @@ namespace Agentmaster::Teams
         /// <param name="colorHex">Its tab color.</param>
         /// <param name="nowMs">The clock (Unix ms).</param>
         /// <param name="canEdit">A source can edit.</param>
-        /// <returns>True when nothing more is to be done for the card now: it shows the session as it is, or what differs
-        /// is not worth a call (CardStepVerdict::Leave, and Slow for a card whose turn has not come). False while an edit
-        /// is due or on its way. A closed session's thread is finished only on a true.</returns>
+        /// <returns>How the card stands (CardStepResult). A closed session's thread is finished on anything but Pending.</returns>
         /// <exception cref="std::bad_alloc">If the card cannot be built.</exception>
-        bool _cardStep(const SessionInfo& s, const std::wstring& colorHex, int64_t nowMs, bool canEdit);
+        /// <remarks>
+        /// A queued edit whose card is no longer wanted — the session went somewhere and came back to what the channel
+        /// shows — is taken out of the outbox again: no call (the Telegram bot's rule, MESSAGING.md §21.67). An edit the
+        /// send thread took already is waited for.
+        /// </remarks>
+        CardStepResult _cardStep(const SessionInfo& s, const std::wstring& colorHex, int64_t nowMs, bool canEdit);
         /// <summary>A card edit's answer (on the send thread): on a success the row records what the card shows now; a 404
         /// means the owner deleted the thread, so its record goes and the next pass makes a new one.</summary>
         /// <param name="r">The answer.</param>

@@ -4502,6 +4502,45 @@ namespace Agentmaster::Teams
         return !slowEditWaits && sinceStartMs >= Msg::kCardSlowEditsOpenMs && sinceLastSlowEditMs >= kCardSlowEditGapMs && sinceLastEditMs >= kCardEditGapMs;
     }
 
+    /// <summary>
+    /// A thread's transcript is asked for at least this often, also while the transcript watch says that nothing was
+    /// written to it (TEAMS_CHANNEL.md §15.11; the Telegram bot's kFollowResyncMs): a belt under the watch.
+    /// </summary>
+    inline constexpr int64_t kMirrorResyncMs = 30'000;
+
+    /// <summary>What decides whether a pass of the live mirror may leave a thread's transcript alone (MirrorReadCanBeSkipped).</summary>
+    struct MirrorFollowFacts
+    {
+        /// <summary>The transcript watch is healthy: it reports every change to every transcript (TranscriptWatchStamp::healthy).</summary>
+        bool watchHealthy{ false };
+        /// <summary>The mirror's last read reached the transcript's end (no torn last line, no capped read, no failed read).</summary>
+        bool caughtUp{ false };
+        /// <summary>The mirror holds a text or a narrative: the session's STATE can make it the final reply with no new line in the file.</summary>
+        bool holdsSomething{ false };
+        /// <summary>The thread still reads the transcript that read was of.</summary>
+        bool samePath{ false };
+        /// <summary>The watch's index was not built again since that read (the same epoch).</summary>
+        bool sameEpoch{ false };
+        /// <summary>The watch counted no change to this session's transcript since that read (the same sequence).</summary>
+        bool sameTranscriptSeq{ false };
+        /// <summary>How long ago the transcript was last asked for (ms).</summary>
+        int64_t sinceLastLookMs{ 0 };
+    };
+
+    /// <summary>
+    /// May a pass of the live mirror leave a thread's transcript alone — no stat, no read (TEAMS_CHANNEL.md §15.11; the
+    /// Telegram bot's follow, PRESSURE_POINTS.md §6)? Only when the watch is healthy and counted no change since a read
+    /// that reached the file's end, nothing is held, and the file was asked for less than kMirrorResyncMs ago. Without the
+    /// watch (it starts, an outage, a host that has none) every pass asks the file, as before.
+    /// </summary>
+    /// <param name="f">The facts. The watch's stamp must be taken BEFORE the read it is compared with later: a change that
+    /// lands during a read moves the sequence again, and the next pass reads.</param>
+    /// <returns>True when the pass may skip the transcript.</returns>
+    inline bool MirrorReadCanBeSkipped(const MirrorFollowFacts& f) noexcept
+    {
+        return f.watchHealthy && f.caughtUp && !f.holdsSomething && f.samePath && f.sameEpoch && f.sameTranscriptSeq && f.sinceLastLookMs < kMirrorResyncMs;
+    }
+
     /// <summary>What decides whether a thread's session that is not open now is CLOSED (ThreadSessionIsClosed).</summary>
     struct ClosedThreadFacts
     {
