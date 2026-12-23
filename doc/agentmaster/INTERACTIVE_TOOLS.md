@@ -751,13 +751,13 @@ quoted strings (`tools/interactive-tools-probe/grepbin.py`). Byte offsets in 2.1
 | Piece | Where | What it does |
 |---|---|---|
 | The question hook | `ClaudeSpawn.cpp` `BuildAskHookScript` → `<profile>\agentmaster-ask.ps1` (UTF-8 BOM, pure-ASCII body) | Windows PowerShell 5.1, spawned directly (exec form). Reads the payload from the raw stdin stream as UTF-8; leaves at once with no output for a subagent (`agent_id`), another tool, or no pipe (`CCMGR_HOOK_PIPE`, else `<profile>\bridge.json`). Else it sends ONE request line `{"v":1,"hookPid":…,"claudePid":0,"payload":<as claude wrote it>}` over the ASK pipe FIRST, then looks its parent claude up (Win32_Process) and waits for one reply line (an async read polled every 2 s). A decision is printed as UTF-8 bytes; "{}", a broken pipe, the parent's exit or 24 h print nothing. Every path exits 0. |
-| Its wiring | `BuildHooksSettingsJson(…, execHost, askScriptPath)`, called by `MaterializeSharedHookFiles` (the shared file) and `MaterializeLaunchSettingsFile` (a preset's) | A NINTH entry, `"PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": <powershell.exe>, "args": [-NoProfile, -NonInteractive, -ExecutionPolicy, Bypass, -File, <script>], "timeout": 86400 }] }]`. Only while `AppSettings::messagingEnabled`, and only in exec form (claude ≥ 2.1.139). The shared file is rewritten at engine init, every spawn and the cog's Save, so turning the bot on reaches the claudes that START afterwards. Without it the file is the eight-event file, byte for byte. |
-| The pipe | `HooksBridge.{h,cpp}`: `AskBridge`, `AskRegistry` | `\\.\pipe\agentmaster.<pid>.ask`, duplex, a listener and one worker thread per waiting helper. The request line is bounded (1 MiB, 10 s). The registry's ACCEPTOR decides at the door; a refused request hears "{}" at once. A worker waits for its reply, the helper's departure (a one-byte probe read) or Stop ("{}"). States: Open → Answered → Delivered / Released, or Gone. |
+| Its wiring | `BuildHooksSettingsJson(…, execHost, askScriptPath)`, called by `MaterializeSharedHookFiles` (the shared file) and `MaterializeLaunchSettingsFile` (a preset's) | A NINTH entry, `"PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": <powershell.exe>, "args": [-NoProfile, -NonInteractive, -ExecutionPolicy, Bypass, -File, <script>], "timeout": 86400 }] }]`. Only while a connector can answer a question (`QuestionHookWanted`: `AppSettings::messagingEnabled`, or `teamsEnabled` unless `teamsInbound` is `none`; §10.7), and only in exec form (claude ≥ 2.1.139). The shared file is rewritten at engine init, every spawn and the cog's Save, so turning a connector on reaches the claudes that START afterwards. Without it the file is the eight-event file, byte for byte. |
+| The pipe | `HooksBridge.{h,cpp}`: `AskBridge`, `AskRegistry` | `\\.\pipe\agentmaster.<pid>.ask`, duplex, a listener and one worker thread per waiting helper. The request line is bounded (1 MiB, 10 s). The registry's ACCEPTORS decide at the door — one per connector (§10.7) —, and a request that none takes hears "{}" at once. A worker waits for its reply, the helper's departure (a one-byte probe read) or Stop ("{}"). States: Open → Answered → Delivered / Released, or Gone. |
 | The pure core | `AskQuestion.h` (header-only, `Agentmaster::Msg`) | The request parser and its signature (== the mirror's question item text); the answers composed as `nJ` composes them, with `Tct`'s multi-select join, `_0t`'s "(notes only)" and the picked preview's echo; the bounds; the allow / deny lines as ASCII JSON; "Chat about this" (`R4e`); the card's model, steps, callback data, text routing, texts, buttons; the previews' sheet (a `ScreenSnapshot`). |
 | The preview rules | `ClaudeInvisibleChars.{h,cpp}` | `ClassifyClaudeQuestionPreview` (`G5`: None / Withheld / Full), `ClaudeQuestionPreviewEcho` (`Nl` = `zet`), `ClaudeCellWidth`. |
 | The service | `Messaging.Questions.cpp` (a third TU of `MessagingService`; its block at the end of `Messaging.h`), hooks in `Messaging.cpp` and `Messaging.Inbound.cpp` | The acceptor; `_questionsTick` (new requests → cards; every card's watch, request, topic and clocks; finished cards forgotten after 30 min; the plain questions whose 8 s ran out); the card's post and edits (an edit renders the card AGAIN right before its call, so it always shows the latest state); `_onQuestionTap`; `_takeQuestionText` (the typed answer or note, the "answer or next prompt?" question). |
 | S0 | `MessagingModels.h` `ClassifyTranscriptLine` | The answer item carries each question's NOTE (`toolUseResult.annotations[q].notes`): "(notes only)" reads as `📝 <note>`, a pick with a note as `<label>\n📝 <note>`. Live and in a history replay. |
-| The engine | `Engine.{h,cpp}` | `asks` (the registry) is handed to the service before its first Apply; `askBridge` starts with the hook pipe, also while the bot is off (a hook then hears "{}" at once). |
+| The engine | `Engine.{h,cpp}` | `asks` (the registry) is handed to each messaging service before its first Apply (the Telegram bot, and the Teams connector: §10.7); `askBridge` starts with the hook pipe, also while every connector is off (a hook then hears "{}" at once). |
 | Tests | `tests/tests_ask.cpp` (`TestAskQuestion`) | §10.4. |
 
 ### 10.2 How a question travels
@@ -782,9 +782,10 @@ quoted strings (`tools/interactive-tools-probe/grepbin.py`). Byte offsets in 2.1
    - the session ends (no longer live): released at once, ⏹ its session ended;
    - the topic is made again (a recreation): the open card is posted anew in the new topic; the topic gone: released
      after 30 s;
-   - the bot stops: every open request is released; the PC keeps every dialog;
-   - a decision refused by the registry (the PC was first by a hair): the card says so, and the watch then names the PC's
-     answer.
+   - the bot stops: it lets go of every open request (§10.7: released when no other connector holds it); the PC keeps
+     every dialog;
+   - a decision refused by the registry (the PC, or another connector, was first by a hair): the card says so, and the
+     watch then names the answer.
 
 ### 10.3 The card, and where the build differs from the design (§6, §7)
 
@@ -930,6 +931,40 @@ deduplicated by tool_use id; `--real-only` leaves out the probes' sessions): 1,0
 
 **Owed after the build:** the phone checks of MESSAGING.md §21.30 (the tab row with four and five tabs on the phone, the
 review, Cancel, a reply), and a dialog the AFK timer resolves while a card is open.
+
+### 10.7 Several connectors on one registry (2026-12-24; not compiled, not in a build)
+
+The Teams connector answers questions too (TEAMS_CHANNEL.md §15.12, §15.15 M13), so the registry serves more than one
+messaging service. The hook, the helper and the pipe are as §10.1 describes them: ONE helper waits per dialog, whatever
+the number of connectors.
+
+- **Names.** Each connector takes part under a name (`kAskConnectorTelegram`, `kAskConnectorTeams`) and sets its own
+  acceptor and listener: `SetAcceptor(connector, …)`, `SetListener(connector, …)`.
+- **The door.** `AskRegistry::Open` asks every acceptor. The request is recorded when at least one takes it
+  (`AskEntryInfo::takenBy`), and every connector that took it HOLDS it. An acceptor that throws refuses for its own
+  connector only. `Snapshot(connector)` lists what that connector holds: a request only the other connector took is not
+  its to show, to release or to forget.
+- **The first decision wins.** `Answer(id, connector, line)` is refused once the request is no longer open; the request
+  names the connector whose decision it took (`AskEntryInfo::answeredBy`, `AnsweredBy(id)`), and `AskAnsweredWhere` gives
+  the other connector its words ("in Teams", "in Telegram"). The Telegram card then reads "✅ Answered in Teams"; the
+  Teams thread's answer line ends with "answered in Telegram".
+- **Three ways out of a hold:**
+  - `Release(id, why)` is a FACT about the dialog (answered at the PC, its session ended, its questions cannot be
+    read): the helper hears "{}" whoever else holds the request;
+  - `Withdraw(id, connector, why)` says that THIS connector cannot show or answer it any more (it stops, the session has
+    no topic or thread, its thread is gone): the helper hears "{}" only when no other connector holds the request;
+  - `Forget(id, connector)` says that the connector is done with a finished request: the entry is dropped when nobody
+    holds it (at the last Forget or Withdraw, or at the worker's own note when every holder let go before the reply was
+    written).
+  ⚠ A new caller that means "I cannot show it" must Withdraw. A Release there takes the question away from the other
+  connector, which may be showing it.
+- **Listeners.** Every connector's listener is called after every change, whichever connector holds the request: one
+  connector's answer wakes the other one's tick. ⚠ A connector calls the registry under none of its own locks: the
+  registry calls each listener with no lock held, and a listener takes its service's lock.
+- **The hook's wiring.** `QuestionHookWanted(settings)` (`ClaudeSpawn.h`): `messagingEnabled`, or `teamsEnabled` unless
+  `teamsInbound` is `none` (a mirror can answer nothing). Both writers of the hooks settings ask it.
+- **Tests.** `tests_ask.cpp` `TestAskConnectors` (who takes a request, the first decision and its name, Withdraw
+  against Release, Forget, an entry nobody holds); the Teams side is in `tests_teams.cpp` and `tests_teams_service.cpp`.
 
 ## 11. Question tools beyond AskUserQuestion (2026-11-14; the state only, Telegram is the next phase)
 

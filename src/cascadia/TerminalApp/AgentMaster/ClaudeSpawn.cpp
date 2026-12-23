@@ -2297,11 +2297,12 @@ exit 0
         // shared: whichever claude starts next snapshots it (hooks are captured at claude's start).
         const std::wstring execHost = SelectHookExecHost(claudeExePath);
         // The QUESTION hook (INTERACTIVE_TOOLS.md §6): written beside the forwarder (BOM: a non-ASCII profile path, as above) and
-        // wired only while the Telegram bot is on — nothing else can answer a question from elsewhere, and a dialog then needs no
+        // wired only while a connector that can answer a question is on (QuestionHookWanted: the Telegram bot, or the Teams
+        // connector unless it is a mirror) — nothing else can answer a question from elsewhere, and a dialog then needs no
         // helper process at all. Its write failing leaves the file without the hook (the dialogs stay with the PC), never without
         // the forwarder's events.
         std::wstring askFwd;
-        if (settings.messagingEnabled && !execHost.empty())
+        if (QuestionHookWanted(settings) && !execHost.empty())
         {
             const std::wstring askPath = AskHookScriptPath(stateDir);
             if (WriteFileUtf8(askPath, std::wstring(1, static_cast<wchar_t>(0xFEFF)) + BuildAskHookScript(stateDir)))
@@ -2319,6 +2320,49 @@ exit 0
     std::wstring AskHookScriptPath(const std::wstring& stateDir)
     {
         return stateDir + L"\\agentmaster-ask.ps1";
+    }
+
+    bool QuestionHookWanted(const AppSettings& settings) noexcept
+    {
+        if (settings.messagingEnabled)
+        {
+            return true; // the Telegram bot shows every question as a card
+        }
+        if (!settings.teamsEnabled)
+        {
+            return false;
+        }
+        // The Teams connector answers questions unless `teamsInbound` is "none" (a mirror: TEAMS_CHANNEL.md §15.6). The word is
+        // read by TeamsModels.h InboundModeFromWord's own rule — white space at both ends dropped, ASCII letters compared
+        // without case, anything unknown is "all" — repeated here in its smallest form, because this TU is also compiled into
+        // programs that do not carry the connector's headers (the CLI). The m5 suite holds the two rules together.
+        const std::wstring& word = settings.teamsInbound;
+        const auto isSpace = [](wchar_t c) noexcept { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == L'\xA0'; };
+        size_t first = 0;
+        size_t last = word.size();
+        while (first < last && isSpace(word[first]))
+        {
+            ++first;
+        }
+        while (last > first && isSpace(word[last - 1]))
+        {
+            --last;
+        }
+        static constexpr std::wstring_view kNone{ L"none" };
+        if (last - first != kNone.size())
+        {
+            return true;
+        }
+        for (size_t k = 0; k < kNone.size(); ++k)
+        {
+            const wchar_t c = word[first + k];
+            const wchar_t lower = (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c;
+            if (lower != kNone[k])
+            {
+                return true;
+            }
+        }
+        return false; // "none": nothing the owner does in Teams acts, so nothing there can answer a question
     }
 
     std::wstring RenderLaunchExtraArgs(const CompiledClaudeLaunch& launch)
@@ -2393,7 +2437,7 @@ exit 0
         // The question hook rides a preset launch too, under the shared file's rule (MaterializeSharedHookFiles wrote the script;
         // it is referenced only when the file is there, so a failed script write never points claude at nothing).
         std::wstring askFwd;
-        if (settings.messagingEnabled && !execHost.empty())
+        if (QuestionHookWanted(settings) && !execHost.empty())
         {
             const std::wstring askPath = AskHookScriptPath(stateDir);
             if (::GetFileAttributesW(askPath.c_str()) != INVALID_FILE_ATTRIBUTES)

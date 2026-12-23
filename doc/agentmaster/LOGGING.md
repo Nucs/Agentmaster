@@ -162,7 +162,14 @@ file while its lines come:
     <sid8> -> opened <new sid8> | no window took it | <RemoteLaunchResultName>`. 🔎 Search (§9.3): `remote teams search -> asked
     (turn N, M chars) | answered (N sessions) | failed | cleared`, `remote teams search pick <n> <sid8> -> open already | resume
     asked | no window took it`, `remote teams search resume <sid8> -> <RemoteLaunchResultName>`, and `[teams] posting the
-    Search thread's root`.
+    Search thread's root`. Claude's questions (§15.12): `remote teams question <sid8> -> <action>[ (too late) | (not a
+    question of this run)]` for an emoji on a question's reply, `remote teams question <sid8> -> typed reply taken | not
+    taken`, `remote teams question <sid8> -> answered | cancelled[ (too late)]`, and the dialog's own lines `[teams] <sid8>
+    question <n>: shown in its thread (N question(s)[, no alert: …]) | decision handed to the hook (N of M question(s)
+    answered, B bytes | cancel) | TOO LATE (…)[: it was answered in Telegram first] | answered from Teams | answered in
+    Telegram | ended (<why>)` — counts and sizes only, never the owner's words. The card's raw Enter (§15.9): `remote teams
+    enter-key <sid8> -> asked the hosting window`, then `-> pressed (it met: prompt | empty | menu | no-box | unknown) |
+    not-running | not-claude | busy | failed`, or `-> held (…)`, `-> repeated (…)`, `-> no-answer (…)` with no window asked.
   - **Prompt Queue:** `queue`, `queue-pop`, `send-now` (delivered or rolled back), `autorunner -> Off|Full`,
     `pause-all`, `template-save`, `template-apply` (one session, or every session in a folder with the
     count), `compose pull-draft`.

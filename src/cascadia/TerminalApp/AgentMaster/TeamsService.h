@@ -40,6 +40,12 @@
 // store that was lost costs no second thread: every card names its install and its session on its last line, and a run
 // with no thread row takes its own cards back (_noteCard, _adoptStep).
 //
+// QUESTIONS (M13, TEAMS_CHANNEL.md §15.12): a question dialog of Claude Code reaches the connector through the engine's
+// ask registry (SetAskRegistry), in which it takes part under its own name beside the Telegram bot. Each question is a
+// reply in the session's thread, answered by number emoji or by words; the first decision wins, at the PC or in either
+// connector, and the mirror's answer line says where it was given. Also since M13: the card's ↩️ is the RAW Enter key
+// (§15.9), and the approval notice carries the screen as a picture when the hosting window gives it in time.
+//
 // Every entry point is no-throw (a failure is logged and the status line says it); every catch logs (Rule #18). Nothing runs
 // on a UI thread: Apply and Stop join the threads, which never wait long (an HTTP call in flight is aborted, and the Azure
 // CLI's run is detached).
@@ -73,6 +79,8 @@ namespace Agentmaster
 {
     class SessionRegistry;
     class Scheduler;
+    class AskRegistry; // §15.12: the open question dialogs whose hook waits for an answer (HooksBridge.h)
+    struct AskEntryInfo; // one of them, as AskRegistry::Snapshot shows it (HooksBridge.h)
 }
 
 namespace Agentmaster::Teams
@@ -270,6 +278,16 @@ namespace Agentmaster::Teams
         /// <param name="factory">The factory (empty = none).</param>
         void SetSearchFactory(Msg::SearchBridgeFactory factory) noexcept;
 
+        /// <summary>
+        /// Sets the question registry (TEAMS_CHANNEL.md §15.12): the engine's AskRegistry, in which this connector takes
+        /// part under its own name (kAskConnectorTeams) beside the Telegram bot. A question dialog of Claude Code that the
+        /// registry hands over is then shown in the session's thread and answered there by emoji and by words. Set once per
+        /// process by the engine, BEFORE the first Apply. Without one (the test harness, unless a test sets one) nothing
+        /// is answered from Teams, and the mirror posts each question as before, to be answered at the PC. Never throws.
+        /// </summary>
+        /// <param name="registry">The registry (null = none).</param>
+        void SetAskRegistry(std::shared_ptr<AskRegistry> registry) noexcept;
+
         /// <summary>The cog's Sign in: a new device code is asked on the tick thread (it replaces one that waits). Never throws.</summary>
         void RequestSignIn() noexcept;
 
@@ -324,6 +342,12 @@ namespace Agentmaster::Teams
             int64_t lastResolveMs{ 0 };
             /// <summary>When a "needs you" post (a question, a plan, an approval) was last queued (Unix ms).</summary>
             int64_t lastNeedsYouMs{ 0 };
+            /// <summary>
+            /// When the APPROVAL notice was last queued (Unix ms; 0 = not in this run). A question dialog that opens within
+            /// kNeedsYouQuietMs of it posts its questions without a second alert (§15.12): the notice of that moment was
+            /// about this very dialog, and its picture shows it.
+            /// </summary>
+            int64_t lastApprovalAlertMs{ 0 };
             /// <summary>The state the last pass saw (an approval alerts on ENTERING NeedsApproval).</summary>
             SessionState lastState{ SessionState::Idle };
             /// <summary>`lastState` holds a pass's value.</summary>
@@ -428,6 +452,84 @@ namespace Agentmaster::Teams
             bool fullSync{ false };
             /// <summary>How many times its read failed (a page that could not be read): after kThreadReadMaxFailures it is given up.</summary>
             int failedReads{ 0 };
+        };
+
+        /// <summary>
+        /// One AskUserQuestion dialog of a session that this connector shows in the session's thread (TEAMS_CHANNEL.md
+        /// §15.12): a reply per question, each watched for the owner's number emoji, and — for several questions or a
+        /// question of several picks — the answers step. In memory only: its request lives in this process's ask registry,
+        /// and the question hook's pipe ends with the process; a restart leaves the dialog to the PC. Under `_mtx`.
+        /// </summary>
+        struct QuestionDialog
+        {
+            /// <summary>Where the dialog is in its life.</summary>
+            enum class Phase
+            {
+                /// <summary>The dialog waits for the owner: picks and words are taken.</summary>
+                Open,
+                /// <summary>This connector's decision was handed to the registry: nothing more is taken.</summary>
+                Sent,
+                /// <summary>It ended (answered here or elsewhere, dismissed, its session or its thread gone): kept
+                /// kQuestionKeepMs for the answer line's "where" and for a late emoji's answer.</summary>
+                Ended
+            };
+            /// <summary>The request's id in the ask registry.</summary>
+            uint64_t askId{ 0 };
+            /// <summary>The dialog's key in its replies' watches (MakeQuestionKey: this run and the request).</summary>
+            std::wstring key;
+            /// <summary>The session that asks.</summary>
+            std::wstring sessionId;
+            /// <summary>The root of the thread its replies went into.</summary>
+            std::wstring rootId;
+            /// <summary>The call's input as the request carried it: the decision is this plus the answers.</summary>
+            json::Value toolInput;
+            /// <summary>The questions and what the owner chose so far.</summary>
+            QuestionAnswers answers;
+            /// <summary>The questions' content key (Msg::AskQuestionsSignature): the transcript's question item has the same text.</summary>
+            std::wstring signature;
+            /// <summary>The transcript's tool_use id of the dialog, once the mirror met its question ("" = not yet): its result names it.</summary>
+            std::wstring toolUseId;
+            /// <summary>When the request arrived (the registry's time, Unix ms).</summary>
+            int64_t openedMs{ 0 };
+            /// <summary>Where it is in its life.</summary>
+            Phase phase{ Phase::Open };
+            /// <summary>The answers step's reply ("" = not posted yet, or the dialog has no step).</summary>
+            std::wstring stepId;
+            /// <summary>What the step shows, or will show once its queued post or edit is answered ("" = no step was built).</summary>
+            std::wstring stepHtml;
+            /// <summary>The step's first post is in the outbox: a change meanwhile is shown by an edit, or a new post, once its id is known.</summary>
+            bool stepPosting{ false };
+            /// <summary>The answers changed while the step's post was in the outbox: the step is shown anew when that post is answered.</summary>
+            bool stepStale{ false };
+            /// <summary>When this connector's decision was handed to the hook (the PC's clock, Unix ms; 0 = it gave none).</summary>
+            int64_t sentMs{ 0 };
+            /// <summary>This connector's decision was the cancel (the PC's Esc), not an answer.</summary>
+            bool cancelled{ false };
+            /// <summary>This connector's decision won the request (AskEntryInfo::answeredBy names it).</summary>
+            bool byTeams{ false };
+            /// <summary>Another connector's decision won it, in words ("in Telegram"; "" = none did).</summary>
+            std::wstring elsewhere;
+            /// <summary>When the winning decision was handed to the hook (0 = no connector decided: the PC did, or nobody).</summary>
+            int64_t decisionMs{ 0 };
+            /// <summary>When the dialog ended (Unix ms; 0 = it has not): it is forgotten kQuestionKeepMs later.</summary>
+            int64_t endedMs{ 0 };
+            /// <summary>The request was let go of, released or forgotten in the registry (done once).</summary>
+            bool registryDone{ false };
+        };
+
+        /// <summary>
+        /// An approval notice that waits for the picture of the screen (TEAMS_CHANNEL.md §15.12): the session started to
+        /// wait for an approval, the hosting window was asked for its screen, and the notice is posted with the picture
+        /// when it is drawn — or without it after kApprovalScreenWaitMs. In memory only. Under `_mtx`.
+        /// </summary>
+        struct ApprovalAlert
+        {
+            /// <summary>When the tick saw the session enter Needs approval (Unix ms).</summary>
+            int64_t sinceMs{ 0 };
+            /// <summary>The picture's answer is in: `png` holds it, or it is empty (no window, a screen that cannot be drawn).</summary>
+            bool ready{ false };
+            /// <summary>The screen as a PNG ("" = none).</summary>
+            std::string png;
         };
 
         /// <summary>How a session's card stands after its step (_cardStep).</summary>
@@ -691,13 +793,34 @@ namespace Agentmaster::Teams
         /// <param name="rootId">The root that was edited.</param>
         void _onCardEdited(const GraphResult& r, const std::wstring& sessionId, const CardFace& face, const std::wstring& rootId) noexcept;
         /// <summary>
-        /// The approval notice (§6.4): on ENTERING NeedsApproval (a recent change, not a state restored at a start), one
-        /// NeedsYou post — unless a question or a plan alerted moments before.
+        /// The approval notice's first half (§6.4, §15.12): on ENTERING NeedsApproval (a recent change, not a state restored
+        /// at a start) — unless a question or a plan alerted moments before, or a question dialog of the session is shown —
+        /// the notice is PLANNED (_approvalAlerts) and the hosting window is asked for its screen. _approvalAlertsStep posts
+        /// it, with the picture when it came in time.
         /// </summary>
         /// <param name="s">The session.</param>
         /// <param name="nowMs">The clock (Unix ms).</param>
-        /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
+        /// <exception cref="std::bad_alloc">If the plan cannot be stored.</exception>
         void _approvalStep(const SessionInfo& s, int64_t nowMs);
+        /// <summary>
+        /// The approval notice's second half (§15.12): each planned notice whose picture is in, or whose wait
+        /// (kApprovalScreenWaitMs) is over, is posted as ONE NeedsYou alert — a picture post with the notice as its caption,
+        /// or the notice alone. Not posted at all when the session no longer waits for an approval (the owner answered at
+        /// the PC meanwhile), or when a question or a plan alerted since the plan (one alert per "needs you").
+        /// </summary>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If a post cannot be built.</exception>
+        void _approvalAlertsStep(int64_t nowMs);
+        /// <summary>
+        /// The hosting window's answer for a planned approval notice (§15.12), on that window's UI thread: the styled screen
+        /// snapshot is drawn on a worker (never on the UI thread: tens of milliseconds), the picture is put into the plan,
+        /// and the tick is woken to post it. A snapshot that does not parse, or a screen that cannot be drawn, puts an empty
+        /// picture there: the notice then goes alone. Never throws.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="sinceMs">The plan the answer is for (ApprovalAlert::sinceMs): an answer for an older plan is dropped.</param>
+        /// <param name="snapshot">The window's "screen-snapshot" answer ("" = nothing came).</param>
+        void _onApprovalScreen(const std::wstring& sessionId, int64_t sinceMs, std::wstring snapshot) noexcept;
         /// <summary>The transcript's step for one thread: its path looked up when unknown, then the history replay until it is
         /// done, the live mirror after it.</summary>
         /// <param name="s">The session.</param>
@@ -951,11 +1074,32 @@ namespace Agentmaster::Teams
         /// <param name="sessionId">The session.</param>
         /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
         void _escTeams(const std::wstring& sessionId);
-        /// <summary>/enter (and M5's ↩️): ONE Enter on the prompt waiting in the box, read back by the hosting window.</summary>
+        /// <summary>
+        /// The typed /enter: ONE Enter on the prompt waiting in the box, read back by the hosting window — never into a menu,
+        /// a dialog or an empty box (Msg::kPressEnterAction). The card's ↩️ is NOT this since M13: it is the raw key
+        /// (_enterKeyTeams).
+        /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="args">Words after /enter (any = the usage line: an Enter must not go with words that go nowhere).</param>
         /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
         void _enterTeams(const std::wstring& sessionId, const std::wstring& args);
+        /// <summary>
+        /// The card's ↩️ (§15.9, the Telegram card's ⏎ of MESSAGING.md §21.61): the RAW Enter key — one Enter whatever the
+        /// screen shows (Msg::kPressEnterKeyAction). It submits the prompt in the box, or takes the highlighted choice of a
+        /// dialog, a permission prompt included; the answer in the thread says what the key met (the window's read right
+        /// before it), because the owner cannot see the PC's screen.
+        /// </summary>
+        /// <remarks>
+        /// Refused before anything is written: a closed session; a tab that reads no key (parked, an exited claude, Codex:
+        /// Msg::DecideRemoteEnterKey); a tab whose resume waits at the conversation hold's gate (OBSERVER.md §22: an Enter
+        /// there means "start a second claude on this conversation anyway", which is never a key's to decide); and a second
+        /// Enter within Msg::kRemoteEnterKeyGapMs of the last one (a double press must stay ONE key: the second would go
+        /// into whatever the first opened). ⚠ The hosting window judges the press again on its UI thread (a delivery or a
+        /// draft swap that owns the box refuses it): never write the key from here.
+        /// </remarks>
+        /// <param name="sessionId">The session.</param>
+        /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
+        void _enterKeyTeams(const std::wstring& sessionId);
         /// <summary>/deactivate (and M5's 🌙): parks the tab at rest; during a turn it asks first (M5's confirm).</summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="cutOffTurn">The owner confirmed: a turn in flight may be cut off.</param>
@@ -1031,6 +1175,8 @@ namespace Agentmaster::Teams
         /// The watched replies under a changed root (§7.2: a confirm, a backlog offer, a queued prompt in a session's thread; the
         /// offer under an old new post, §15.9): each one read, its owner's new emoji acted on by its kind — once: the first
         /// meaningful emoji ends the watch. An emoji the watch's kind gives no meaning stays on the reply.
+        /// A QUESTION's reply (§15.12) is the exception to "once": it takes every pick the owner sets (several for a
+        /// question of several picks), and its watch stays until its dialog ends (_questionReaction).
         /// </summary>
         /// <param name="rootId">The root the watched replies are under (a watch names its root, so no session is needed).</param>
         /// <param name="page">The thread's newest replies when the caller just read them (§15.8: a reply's emoji come with its
@@ -1046,6 +1192,151 @@ namespace Agentmaster::Teams
         /// <param name="emoji">The owner's emoji.</param>
         /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
         void _watchedAction(const Watched& w, Action a, const std::wstring& emoji);
+
+        // ===== Claude's questions, answered from Teams (TEAMS_CHANNEL.md §15.12) ==========================================
+        //
+        // A question dialog of Claude Code reaches the connector through the ask registry (SetAskRegistry), beside the
+        // dialog at the PC. The TICK turns each request this connector took into a DIALOG (_questionsStep): one reply per
+        // question in the session's thread, each watched, and the answers step for several questions or several picks.
+        // The POLL thread takes the owner's emoji (_questionReaction) and words (_questionText); the answer is composed as
+        // the PC composes it and handed to the registry, whose first decision wins. The transcript's question and its
+        // result reach the dialogs through the live mirror's two callbacks (_questionForMirror, _questionResultForMirror).
+        //
+        // ⚠ LOCKS: no registry call is made under `_mtx`. The registry calls every connector's listener after a change
+        // (Answer, Release, Withdraw), and this connector's listener takes `_mtx` (_wake): a call under it would deadlock.
+
+        /// <summary>
+        /// Becomes the registry's acceptor for this run (called at the start, and by SetAskRegistry while running): from now
+        /// on a question that this connector can show is taken at the door (_acceptsAsk). The dialogs of a stopped run are
+        /// forgotten here (their requests were let go of at the stop).
+        /// </summary>
+        /// <exception cref="std::bad_alloc">If the acceptor cannot be stored.</exception>
+        void _questionsStart();
+        /// <summary>
+        /// The stop's half: this connector takes no question at the door any more, and lets go of every request it holds
+        /// (AskRegistry::Withdraw: a question the Telegram bot also shows stays open there; one only this connector held
+        /// goes back to the PC). Never throws.
+        /// </summary>
+        void _questionsStop() noexcept;
+        /// <summary>
+        /// The acceptor (an ask worker thread): can this connector show and answer a question of this session now? It runs
+        /// and works in its channel (§15.3), something reads and posts (a mirror takes nothing the owner does: §15.6), and
+        /// the session is an open Claude Code session. Never throws: a failure refuses, and the PC answers as before.
+        /// </summary>
+        /// <param name="sessionId">The hook payload's session id.</param>
+        /// <returns>True when the request is taken.</returns>
+        bool _acceptsAsk(const std::wstring& sessionId) const noexcept;
+        /// <summary>
+        /// The tick's questions pass (§15.12): a request this connector took and has not looked at becomes a dialog in its
+        /// session's thread (a session without a thread is waited for kQuestionNoThreadMs, then let go of); each dialog
+        /// follows its request (answered elsewhere, gone, its session ended, its thread gone); ended dialogs are forgotten
+        /// after kQuestionKeepMs, and the registry's finished requests with them. Never throws.
+        /// </summary>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <param name="works">This install works in its channel now (_startChecksStep). False — it went silent, or its
+        /// channel's kind refused it — lets go of every request it holds and ends its dialogs: it can show nothing.</param>
+        void _questionsStep(int64_t nowMs, bool works) noexcept;
+        /// <summary>
+        /// Makes a request a dialog and queues its replies (§15.12): the session's transcript is read first (so what stands
+        /// before the question in the transcript is in the thread before it, and the mirror's question item finds the dialog
+        /// and posts nothing), then one reply per question — the first with the alert, unless the approval notice alerted
+        /// moments ago — and the answers step for a dialog that has one. Each reply is watched from its answer on.
+        /// </summary>
+        /// <param name="entry">The request, as the registry lists it.</param>
+        /// <param name="request">The request, parsed (its questions are not empty).</param>
+        /// <param name="rootId">The session's thread.</param>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If the dialog or a reply cannot be built.</exception>
+        void _openQuestionDialog(const AskEntryInfo& entry, Msg::AskRequest request, const std::wstring& rootId, int64_t nowMs);
+        /// <summary>
+        /// Shows a dialog's answers step as it is now (§15.12): the first time a reply (watched from its answer on); later
+        /// an edit of that reply when a source can edit, else a new reply — every step reply of a dialog stays watched, so
+        /// a ✅ on an older one sends the answers as they are now. Nothing is sent when the step already shows the answers.
+        /// </summary>
+        /// <param name="key">The dialog's key.</param>
+        /// <exception cref="std::bad_alloc">If the step cannot be built.</exception>
+        void _showQuestionStep(const std::wstring& key);
+        /// <summary>
+        /// One emoji the owner set on a reply of a dialog (§15.12), on the poll thread. The emoji is consumed. A number on a
+        /// question picks (or, on a question of several picks, toggles) that option; ✅ sends the answers as they are; ❌
+        /// cancels the question (the PC's Esc). An emoji on a reply whose dialog this run does not know, or that ended, is
+        /// answered once, and the watch goes.
+        /// </summary>
+        /// <param name="w">The watch (its payload names the dialog and which of its replies it is).</param>
+        /// <param name="ra">What the emoji means on a question (ActionForReaction).</param>
+        /// <param name="emoji">The owner's emoji.</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _questionReaction(const Watched& w, const ReactionAction& ra, const std::wstring& emoji);
+        /// <summary>
+        /// The owner's typed reply while a dialog of the session is open (§15.12), on the poll thread: "2: words" is their
+        /// own answer to question 2, words alone answer the first open question, numbers name options
+        /// (ParseQuestionReply, ApplyQuestionReply). A command (a text that starts with "/") is never taken.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="rootId">Its thread.</param>
+        /// <param name="m">The owner's reply (a status emoji is put on it when its words were taken).</param>
+        /// <param name="text">Its text, trimmed.</param>
+        /// <returns>True when the reply was the dialog's (taken, or answered with why not): the caller does nothing more
+        /// with it. False when no dialog of the session is open: the reply is a prompt or a command, as always.</returns>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        bool _questionText(const std::wstring& sessionId, const std::wstring& rootId, const InboundMessage& m, const std::wstring& text);
+        /// <summary>
+        /// What follows a pick or a reply that was applied to a dialog (§15.12): the owner is told what the act says, a
+        /// dialog that is complete is sent, and a dialog with a step shows the step anew.
+        /// </summary>
+        /// <param name="key">The dialog's key.</param>
+        /// <param name="sessionId">Its session (the answer goes into its thread).</param>
+        /// <param name="act">What the pick or the reply did.</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _afterQuestionAct(const std::wstring& key, const std::wstring& sessionId, const QuestionAct& act);
+        /// <summary>
+        /// Sends a dialog's answers to Claude Code, or its cancel (§15.12): the decision line is built
+        /// (BuildQuestionDecision, or the PC's Esc: Msg::BuildAskDeclineLine) and handed to the registry, whose first
+        /// decision wins. Taken: the dialog is sent, its watches go, and the mirror's answer line confirms what Claude got.
+        /// Too late (the PC or the other connector was first): the owner is told who was first. Nothing to send (no answer
+        /// yet, an answer past Claude Code's bounds): the owner is told why, and the dialog stays open.
+        /// </summary>
+        /// <param name="key">The dialog's key.</param>
+        /// <param name="cancel">Send the cancel instead of the answers.</param>
+        /// <exception cref="std::bad_alloc">If the decision or an answer cannot be built.</exception>
+        void _sendQuestionAnswers(const std::wstring& key, bool cancel);
+        /// <summary>
+        /// Takes a dialog out of the owner's hands (`_mtx` held): its replies' watches go — no emoji is read from them any
+        /// more — and its phase becomes `to`: Sent (this connector's decision was handed to the registry; the request's
+        /// next state says what came of it) or Ended (its end is stamped, and it is forgotten kQuestionKeepMs later). A
+        /// dialog that ended already is left as it is.
+        /// </summary>
+        /// <param name="d">The dialog.</param>
+        /// <param name="to">Sent or Ended.</param>
+        /// <param name="nowMs">The clock (Unix ms).</param>
+        void _closeQuestionDialogLocked(QuestionDialog& d, QuestionDialog::Phase to, int64_t nowMs);
+        /// <summary>A dialog of this run by its key (`_mtx` held).</summary>
+        /// <param name="key">The key (MakeQuestionKey).</param>
+        /// <returns>The dialog, or null when this run has none with that key (an earlier run's watch, or one forgotten after
+        /// its end). The pointer is good only while `_mtx` stays held.</returns>
+        QuestionDialog* _findDialogLocked(std::wstring_view key) noexcept;
+        /// <summary>
+        /// The live mirror's question callback (MirrorLines' `questionShown`, on the tick thread): what this connector does
+        /// with a question the mirror met in a session's transcript. A dialog of the session with the question's content
+        /// takes it (and learns the transcript's id of its call, by which its result is known later); with no dialog yet,
+        /// the mirror waits for the request while this connector can take one, and posts the question itself otherwise.
+        /// Never throws: a failure answers Post (the question is shown to be answered at the PC).
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="it">The question item (its text is the questions' content key, its id the call's).</param>
+        /// <returns>What the mirror does with the question.</returns>
+        QuestionShow _questionForMirror(const std::wstring& sessionId, const Msg::TopicItem& it) noexcept;
+        /// <summary>
+        /// The live mirror's result callback (MirrorLines' `questionResult`, on the tick thread): a tool result that names
+        /// its call. When the call is a dialog's, the dialog ends (its hook is released when it still waits: Claude Code does
+        /// not end the hook when the PC answers first), and for an ANSWER the words say where it was given
+        /// (QuestionAnsweredNote). Never throws.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="it">The result item (an Answer, or a ToolResult that is an error).</param>
+        /// <returns>For an answer of a dialog: "answered from Teams" / "answered in Telegram" / "answered at the PC"; ""
+        /// otherwise.</returns>
+        std::wstring _questionResultForMirror(const std::wstring& sessionId, const Msg::TopicItem& it) noexcept;
         /// <summary>
         /// One emoji the owner put on a session's card (§8): when the legend gives it a meaning on a card, it is consumed and
         /// its action runs (a confirm first where one is due); any other emoji is left where it is (§15.9).
@@ -1105,8 +1396,12 @@ namespace Agentmaster::Teams
         /// <param name="sessionId">The session (its thread must exist).</param>
         /// <param name="captionHtml">The caption (Teams HTML).</param>
         /// <param name="png">The picture.</param>
+        /// <param name="alert">Why the post alerts the owner (None = silent, the default; §15.12: the approval notice with
+        /// the screen is a NeedsYou alert). An alert is a trigger of the poll's pace, as for a reply of words (D-C14).</param>
+        /// <param name="priority">The post's place in the outbox (an answer by default; an alert's for the approval notice).</param>
         /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
-        void _postImage(const std::wstring& sessionId, const std::wstring& captionHtml, const std::string& png);
+        void _postImage(const std::wstring& sessionId, const std::wstring& captionHtml, const std::string& png, AlertKind alert = AlertKind::None,
+                        OutboxPriority priority = OutboxPriority::Answer);
         /// <summary>
         /// A new post of the owner (§9.1, D-C9): its folder step is posted as a reply (the folders sessions worked in, numbered)
         /// and watched (MessageKind::Step, the WizardData in its payload, for an hour). Once per post: in this run by
@@ -1764,6 +2059,26 @@ namespace Agentmaster::Teams
         bool _stateLoaded{ false };
         /// <summary>When an Esc was last asked for each session (Unix ms): a second within 3 s is refused (two Esc open Rewind).</summary>
         std::map<std::wstring, int64_t> _lastEscMs;
+        /// <summary>
+        /// When the card's ↩️ (the raw Enter key) was last asked for each session, on the MONOTONIC clock (GetTickCount64, ms):
+        /// a second one within Msg::kRemoteEnterKeyGapMs is refused, so a double press stays one key (§15.9). An entry is
+        /// taken back when the window wrote nothing. Under _mtx.
+        /// </summary>
+        std::map<std::wstring, int64_t> _lastEnterKeyMs;
+        /// <summary>
+        /// The question registry (SetAskRegistry; null = none: nothing is answered from Teams). Shared with the engine and the
+        /// Telegram bot. Under _mtx — copied under it, and CALLED outside it (see the questions' block above).
+        /// </summary>
+        std::shared_ptr<AskRegistry> _asks;
+        /// <summary>The question dialogs this run shows or showed (§15.12), oldest first. Under _mtx.</summary>
+        std::vector<QuestionDialog> _dialogs;
+        /// <summary>
+        /// The registry's requests this run has looked at (a dialog was made, or the request was let go of): a request is
+        /// turned into a dialog once. Ids the registry no longer lists leave the set. Under _mtx.
+        /// </summary>
+        std::set<uint64_t> _asksSeen;
+        /// <summary>The approval notices that wait for the screen's picture, by session (§15.12). Under _mtx.</summary>
+        std::map<std::wstring, ApprovalAlert> _approvalAlerts;
         /// <summary>
         /// The owner's posts this run started a new session for (§9.1): the post changes again with every reply under it (the
         /// step, "Opening…", a refusal) and must never start a second one. Kept for the run — a refused launch or an expired step

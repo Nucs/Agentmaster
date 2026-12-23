@@ -744,7 +744,7 @@ namespace Agentmaster::Msg
         Open, // the dialog waits; the card takes taps and text
         Sending, // the phone's answer is handed to the helper; waiting for the transcript to confirm it
         Answered, // answered from the phone (confirmed, or unconfirmed after kAskConfirmTimeoutMs)
-        AnsweredAtPc, // answered at the PC first
+        AnsweredAtPc, // answered somewhere else first: at the PC, or by another connector (AskCardModel::answeredWhere names it)
         Clarify, // the phone asked Claude to clarify ("Chat about this")
         Cancelled, // ✖ Cancel from the phone: the PC's Esc (Claude Code's STOP rejection with `interrupt`) — the turn ended
         Replied, // a free-form reply from the phone INSTEAD of the answers (Claude Code's own `response` field)
@@ -776,6 +776,12 @@ namespace Agentmaster::Msg
         bool confirmCancel{ false }; // ✖ Cancel was tapped: the card asks "cancel the question?" before it ends the turn
         int64_t outcomeAtMs{ 0 }; // when the card left Open (the final edit's clock)
         std::wstring atPcAnswer; // AnsweredAtPc / TimedOut: the answer (TimedOut: the selections made before the timeout) as the transcript recorded it
+        /// <summary>
+        /// AnsweredAtPc: where the answer came from when it was NOT the PC — another connector's decision won the request
+        /// (TEAMS_CHANNEL.md §15.12; HooksBridge.h AskAnsweredWhere: "in Teams"). "" = at the PC. The phase keeps its name:
+        /// for this card the answer came from somewhere else either way, and the transcript's own text of it is shown.
+        /// </summary>
+        std::wstring answeredWhere;
         std::wstring reply; // Replied: the free-form reply the phone sent instead of the answers
         int64_t timeoutMs{ 0 }; // TimedOut: Claude Code's idle timeout (`afkTimeoutMs`), for the card's "no answer within N s"
         std::wstring closedWhy; // Closed: why ("it was cancelled at the PC, or its session ended")
@@ -1654,7 +1660,8 @@ namespace Agentmaster::Msg
                 case AskCardPhase::Answered:
                     return L"\x2705 <b>Answered from Telegram</b>" + when + L"\n";
                 case AskCardPhase::AnsweredAtPc:
-                    return L"\x2705 <b>Answered at the PC</b>" + when + L"\n";
+                    // Another connector's answer names its place ("in Teams"); the PC's reads as before.
+                    return L"\x2705 <b>Answered " + (m.answeredWhere.empty() ? std::wstring{ L"at the PC" } : TgEscapeHtml(m.answeredWhere)) + L"</b>" + when + L"\n";
                 case AskCardPhase::Clarify:
                     return L"\U0001F4AC <b>You asked Claude to clarify</b>" + when + L"\n";
                 case AskCardPhase::Cancelled:

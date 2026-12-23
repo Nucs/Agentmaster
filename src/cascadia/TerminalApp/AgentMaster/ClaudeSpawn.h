@@ -1053,10 +1053,25 @@ namespace Agentmaster
     //                   is known; the last writer decides what the next claude snapshots at its start.
     // Returns {settingsPath, forwarderPath} in backslash form, or empty paths on I/O failure. Throws
     // nothing meaningful for the caller.
-    // ⚠ With `settings.messagingEnabled` and exec form it also writes the QUESTION hook (BuildAskHookScript, at
-    // AskHookScriptPath) and wires it as the file's PermissionRequest entry (INTERACTIVE_TOOLS.md §6): turning the Telegram bot
-    // on or off reaches the claudes that START after the next write (engine init, a spawn, the cog's Save).
+    // ⚠ While a connector can answer a question (QuestionHookWanted) and in exec form it also writes the QUESTION hook
+    // (BuildAskHookScript, at AskHookScriptPath) and wires it as the file's PermissionRequest entry (INTERACTIVE_TOOLS.md §6):
+    // turning the Telegram bot or the Teams connector on or off reaches the claudes that START after the next write (engine
+    // init, a spawn, the cog's Save).
     std::pair<std::wstring, std::wstring> MaterializeSharedHookFiles(const std::wstring& stateDir, const AppSettings& settings, std::wstring_view claudeExePath = {});
+
+    /// <summary>
+    /// Do the settings name a connector that can answer Claude Code's question dialogs, so that the question hook is worth
+    /// its helper process (one PowerShell per OPEN question, ~93 MB while it waits: INTERACTIVE_TOOLS.md §10.4)? The
+    /// Telegram bot (`messagingEnabled`), or the Teams connector (`teamsEnabled`) unless `teamsInbound` is "none" — a mirror
+    /// takes nothing the owner does in Teams, so it can answer nothing (TEAMS_CHANNEL.md §15.6, §15.12).
+    /// </summary>
+    /// <remarks>
+    /// The hook only makes an answer POSSIBLE: whether a running connector takes a given question is its acceptor's
+    /// decision at the door (AskRegistry::Open), and with no taker the helper hears "{}" at once and the PC answers.
+    /// </remarks>
+    /// <param name="settings">The cog's settings.</param>
+    /// <returns>True when the hook is to be written and wired.</returns>
+    bool QuestionHookWanted(const AppSettings& settings) noexcept;
 
     /// <summary>Where the question hook's script lives in a profile: &lt;stateDir&gt;\agentmaster-ask.ps1.</summary>
     /// <param name="stateDir">The ACTIVE profile directory.</param>

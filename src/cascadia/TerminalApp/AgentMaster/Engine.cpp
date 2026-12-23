@@ -554,6 +554,10 @@ namespace Agentmaster
                 e->messaging->SetAskRegistry(e->asks);
                 e->messaging->Apply(LoadAppSettings());
                 e->teams = std::make_shared<Teams::TeamsService>(e->registry, e->scheduler, AgentmasterStateDir(), std::move(teamsHooks));
+                // TEAMS_CHANNEL.md §15.12: the SAME question registry, under the Teams connector's own name, BEFORE Apply (as the
+                // bot above). A question is then shown by whichever connector takes it — both, when both run — and the first
+                // answer wins.
+                e->teams->SetAskRegistry(e->asks);
                 e->teams->Apply(LoadAppSettings());
             }
             // Keep the scanner ticking even with nothing live, so each window's liveness probe — which

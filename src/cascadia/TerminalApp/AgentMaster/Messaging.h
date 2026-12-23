@@ -4447,6 +4447,13 @@ namespace Agentmaster::Msg
             uint64_t askId{ 0 }; // the request the decision or the release goes to
             std::string decisionLine; // non-empty: hand this decision to the hook (AskRegistry::Answer)
             std::wstring releaseWhy; // non-empty: release the hook ("{}": the dialog stays with the PC), for this reason
+            /// <summary>
+            /// With `releaseWhy`: the reason is THIS BOT's alone (its topic is gone), not a fact about the dialog — so the
+            /// request is let go of (AskRegistry::Withdraw) and stays open for another connector that shows it
+            /// (TEAMS_CHANNEL.md §15.12). False = a fact (answered or dismissed at the PC, the session ended, Claude Code's
+            /// idle timeout): the hook is released for every connector (AskRegistry::Release).
+            /// </summary>
+            bool releaseOnlyHere{ false };
             AskTextTarget writePrompt{ AskTextTarget::None }; // post the ForceReply prompt that asks for this
             std::vector<int64_t> deleteMessages; // the bot's own transient messages to delete (a write prompt, an "answer or prompt?")
             int64_t reactTo{ 0 }; // the user's message whose text the card took: a 👌 on it

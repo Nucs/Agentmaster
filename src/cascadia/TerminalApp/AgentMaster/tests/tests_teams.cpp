@@ -55,19 +55,30 @@
 //      test), the card's footer and its reader (what a title or a first prompt says above it, no-break spaces, a card
 //      that says closed, the first prompt it keeps), whose card a root is, the candidates (the youngest card of a
 //      session), the sessions by their first 8 characters, when a card becomes a thread, the adopted row and its card's
-//      step, a read for the cards that starts over, and where a mirror takes a transcript up at its end.
+//      step, a read for the cards that starts over, and where a mirror takes a transcript up at its end;
+//  30. Claude's questions answered from Teams (§15.12): which dialog ends with the answers step, the legend line above
+//      each question, a question as a reply (its options numbered, a preview as a block), the step, a typed reply read
+//      ("2: words", "1,3", a time that is no question's number) and applied (the first open question, a note for a
+//      preview question, numbers that are options and numbers that are words), a pick applied (one pick answers, several
+//      toggle in tick order), the decision line, the watches' payload, where an answer came from; the live mirror's
+//      held question (taken by a dialog, posted when its time is up or when its answer follows, an old line that waits
+//      for nothing) and the answer's note; the approval notice with the screen and a picture post that alerts; the raw
+//      Enter's words; and when the question hook is wanted (ClaudeSpawn.h QuestionHookWanted against the connector's own
+//      reading of `teamsInbound`).
 // The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
 // checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
 #include "m5_tests.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "../ClaudeSpawn.h" // QuestionHookWanted: when the question hook is written (§15.12)
 #include "../MessagingStateDb.h" // SplitStateDocument, PlanStateDbWrite: how the row store cuts the state's document (§15.11)
 #include "../Persistence.h" // AppSettingsFromJson / ToJson: the connector's settings (§10)
 #include "../StateCompat.h" // LookedKeys, ExtractResidue: what a save carries on of a stored document (§15.11)
@@ -2735,6 +2746,489 @@ namespace
                   "teams footer: the footer ends the card's body, and is no fact of the card");
         }
     }
+
+    /// <summary>A question for the question tests: its header, its text and its options' labels.</summary>
+    /// <param name="header">The header ("" = none).</param>
+    /// <param name="text">The question's text (the key of its answer).</param>
+    /// <param name="labels">The options' labels, in order.</param>
+    /// <param name="multiSelect">It takes several picks.</param>
+    /// <returns>The question (no descriptions, no previews: a test adds what it needs).</returns>
+    /// <exception cref="std::bad_alloc">If the question cannot be allocated.</exception>
+    Msg::AskQuestion Question(const std::wstring& header, const std::wstring& text, const std::vector<std::wstring>& labels, bool multiSelect = false)
+    {
+        Msg::AskQuestion q;
+        q.header = header;
+        q.question = text;
+        q.multiSelect = multiSelect;
+        for (const std::wstring& label : labels)
+        {
+            Msg::AskOption option;
+            option.label = label;
+            q.options.push_back(std::move(option));
+        }
+        return q;
+    }
+
+    /// <summary>The answer a decision line carries for one question (the hook's ALLOW line, read back as JSON).</summary>
+    /// <param name="line">The decision line (ASCII JSON: BuildAskAllowLine).</param>
+    /// <param name="question">The question's text.</param>
+    /// <returns>The answer; "" when the line is no allow line or holds no answer for the question.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    std::wstring DecisionAnswer(const std::string& line, const std::wstring& question)
+    {
+        const auto root = json::Parse(std::wstring{ line.begin(), line.end() }); // ASCII only: each byte is its character
+        const json::Value* hook = root ? root->Find(L"hookSpecificOutput") : nullptr;
+        const json::Value* decision = hook ? hook->Find(L"decision") : nullptr;
+        const json::Value* updated = decision && decision->StrAt(L"behavior") == L"allow" ? decision->Find(L"updatedInput") : nullptr;
+        const json::Value* answers = updated ? updated->Find(L"answers") : nullptr;
+        return answers ? answers->StrAt(question) : std::wstring{};
+    }
+
+    /// <summary>
+    /// Pins section 27 (TEAMS_CHANNEL.md §15.12): Claude's questions answered from Teams — which dialog has the answers
+    /// step, the legend line, a question as a reply, the step, a typed reply read and applied, a pick applied, the decision,
+    /// the watches' payload, where an answer came from; the live mirror's held question and its answer's note; the
+    /// approval notice with the screen; the raw Enter's words; and when the question hook is wanted.
+    /// </summary>
+    void TestTeamsQuestions()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        const Msg::AskQuestion color = Question(L"Color", L"Which color?", { L"Red", L"Blue", L"Green" });
+        const Msg::AskQuestion extras = Question(L"Extras", L"Which extras?", { L"A", L"B", L"C" }, true);
+        Msg::AskQuestion preview = Question(L"Layout", L"Which layout?", { L"Left", L"Right" });
+        preview.previewLayout = true;
+        preview.options[0].preview = L"+--+\n|  |";
+        preview.options[0].previewKind = ClaudePreviewKind::Full;
+        preview.options[1].preview = L"x";
+        preview.options[1].previewKind = ClaudePreviewKind::Withheld;
+
+        // 1. Which dialog ends with the answers step.
+        CHECK(!T::QuestionDialogHasStep({ color }) && !T::QuestionDialogHasStep({ preview }) && !T::QuestionDialogHasStep({}),
+              "teams ask: one question of one pick has no step: the tap answers it");
+        CHECK(T::QuestionDialogHasStep({ color, extras }) && T::QuestionDialogHasStep({ extras }), "teams ask: several questions, or a question of several picks, end with the step");
+
+        // 2. The legend line: which emoji pick, how words are written for THIS question, the PC's dialog.
+        {
+            const std::wstring one = T::QuestionLegendLine(color, 0, 1);
+            CHECK(one.rfind(T::KeycapEmoji(1), 0) == 0 && one.find(T::KeycapEmoji(3) + L" pick ") != npos && one.find(T::KeycapEmoji(4)) == npos,
+                  "teams ask: the legend names the first and the last number emoji of the question");
+            CHECK(one.find(L"reply with words for your own answer") != npos && one.find(L": words") == npos, "teams ask: one question takes words with no number in front");
+            CHECK(one.size() > 25 && one.compare(one.size() - 25, 25, L"the PC's dialog works too") == 0, "teams ask: the legend ends with the PC's dialog");
+            const std::wstring second = T::QuestionLegendLine(extras, 1, 2);
+            CHECK(second.find(L" pick one or more ") != npos && second.find(L"2: words") != npos && second.find(L"to add your own answer") != npos,
+                  "teams ask: a question of several picks, in a dialog of several questions, takes \"2: words\"");
+            const std::wstring note = T::QuestionLegendLine(preview, 0, 1);
+            CHECK(note.find(L"to add a note") != npos && note.find(std::wstring{ T::kEmojiYes } + L" here sends a note alone") != npos,
+                  "teams ask: a preview question's words are its note, and one such question says how a note alone is sent");
+            CHECK(T::QuestionLegendLine(preview, 0, 2).find(L"sends a note alone") == npos, "teams ask: in a dialog with a step the step sends");
+            CHECK(T::QuestionLegendLine(Question(L"", L"Sure?", { L"Yes" }), 0, 1).rfind(T::KeycapEmoji(1) + L" pick ", 0) == 0, "teams ask: one option is one emoji");
+            CHECK(T::QuestionLegendLine(Question(L"", L"Say it", {}), 0, 1).rfind(L"reply with words", 0) == 0, "teams ask: a question with no option takes words only");
+        }
+
+        // 3. A question as a reply: Claude's sign, "(n of m)", the legend ABOVE the question, the options numbered.
+        {
+            const std::wstring post = T::AskQuestionPostHtml(extras, 1, 2);
+            CHECK(T::SignOf(T::PlainTextFromTeamsHtml(post)) == T::kSignClaude, "teams ask: the reply carries Claude's sign (Claude asks)");
+            CHECK(post.find(L"<b>Claude asks</b> (2 of 2)<br><i>") != npos, "teams ask: line 1 says which question of how many, and the legend follows");
+            CHECK(post.find(L"<br><i>") != npos && post.find(L"<br><b>Extras: Which extras?</b>") != npos && post.find(L"<br><i>") < post.find(L"<br><b>Extras: Which extras?</b>"),
+                  "teams ask: the legend stands above the question (D-C15)");
+            CHECK(post.find(L"<br>1. <b>A</b><br>2. <b>B</b><br>3. <b>C</b>") != npos, "teams ask: the options are numbered as the emoji name them");
+            const std::wstring single = T::AskQuestionPostHtml(color, 0, 1);
+            CHECK(single.find(L"<b>Claude asks</b><br><i>") != npos && single.find(L" of 1)") == npos, "teams ask: one question has no \"(1 of 1)\"");
+            Msg::AskQuestion described = color;
+            described.header.clear();
+            described.question = L"Which <one>?";
+            described.options[0].description = L"warm & bright";
+            const std::wstring withText = T::AskQuestionPostHtml(described, 0, 1);
+            CHECK(withText.find(L"<br><b>Which &lt;one&gt;?</b>") != npos && withText.find(L"warm &amp; bright") != npos, "teams ask: the question and a description are escaped");
+            const std::wstring withPreview = T::AskQuestionPostHtml(preview, 0, 1);
+            CHECK(withPreview.find(L"<pre>+--+\n|  |</pre>") != npos, "teams ask: a preview is a block of its own, its line breaks kept");
+            CHECK(withPreview.find(Msg::TgEscapeHtml(Msg::kAskWithheldPreviewText)) != npos, "teams ask: a withheld preview says so, in the PC's words");
+            Msg::AskQuestion longPreview = preview;
+            longPreview.options[0].preview = std::wstring(2000, L'x');
+            const std::wstring cut = T::AskQuestionPostHtml(longPreview, 0, 1);
+            CHECK(cut.find(std::wstring(T::kQuestionPreviewMaxChars, L'x') + L"\n") != npos && cut.find(std::wstring(T::kQuestionPreviewMaxChars + 1, L'x')) == npos,
+                  "teams ask: a long preview is cut");
+        }
+
+        // 4. The answers step.
+        {
+            T::QuestionAnswers a;
+            a.questions = { color, extras };
+            a.choices.resize(2);
+            std::wstring step = T::QuestionStepHtml(a);
+            CHECK(step.find(L"<b>Your answers</b> (0 of 2)") != npos && step.find(L"<br>1. Color") != npos && step.find(L"<br>2. Extras") != npos &&
+                      step.find(L"<i>no answer yet</i>") != npos,
+                  "teams ask: the step lists every question, an open one as \"no answer yet\"");
+            CHECK(step.find(T::kEmojiYes) != npos && step.find(T::kEmojiNo) != npos && step.find(L"send them") != npos && step.find(L"cancel the question") != npos,
+                  "teams ask: the step says what its two emoji do");
+            CHECK(T::SignOf(T::PlainTextFromTeamsHtml(T::SignedPostHtml(step))) == T::kSignAgentmaster, "teams ask: the step is Agentmaster's post");
+            a.choices[0].picks = { 1 };
+            a.choices[1].picks = { 2, 0 };
+            a.choices[1].otherText = L"my <own>";
+            step = T::QuestionStepHtml(a);
+            CHECK(step.find(L"(2 of 2)") != npos && step.find(L"<b>Blue</b>") != npos && step.find(L"<b>C, A, my &lt;own&gt;</b>") != npos && step.find(L"no answer yet") == npos,
+                  "teams ask: the step shows each answer as Claude gets it (several picks in tick order, the owner's words last)");
+            T::QuestionAnswers noted;
+            noted.questions = { preview };
+            noted.choices.resize(1);
+            noted.choices[0].note = L"  wider  ";
+            const std::wstring noteStep = T::QuestionStepHtml(noted);
+            CHECK(noteStep.find(L"(1 of 1)") != npos && noteStep.find(L"\U0001F4DD wider") != npos, "teams ask: a preview question's note is shown, and a note alone is an answer");
+            T::QuestionAnswers longAnswer;
+            longAnswer.questions = { color };
+            longAnswer.choices.resize(1);
+            longAnswer.choices[0].otherText = std::wstring(1000, L'z');
+            CHECK(T::QuestionStepHtml(longAnswer).find(std::wstring(T::kQuestionStepAnswerMaxChars, L'z')) == npos, "teams ask: a long answer is cut in the step (it goes to Claude whole)");
+        }
+
+        // 5. A typed reply, read.
+        {
+            T::QuestionReply r = T::ParseQuestionReply(L"  2: plus my own  ", 3);
+            CHECK(r.question == 1 && r.words == L"plus my own" && r.picks.empty(), "teams ask: \"2: words\" names question 2 and leaves the words");
+            r = T::ParseQuestionReply(L"just words", 3);
+            CHECK(r.question == T::kNoQuestion && r.words == L"just words" && r.picks.empty(), "teams ask: words alone name no question");
+            r = T::ParseQuestionReply(L"1,3", 3);
+            CHECK(r.question == T::kNoQuestion && r.picks == std::vector<int>({ 1, 3 }), "teams ask: \"1,3\" is two option numbers");
+            r = T::ParseQuestionReply(L"2: 1 3", 3);
+            CHECK(r.question == 1 && r.picks == std::vector<int>({ 1, 3 }) && r.words == L"1 3", "teams ask: \"2: 1 3\" names question 2 and two options");
+            r = T::ParseQuestionReply(L"2:30 works for me", 3);
+            CHECK(r.question == T::kNoQuestion && r.words == L"2:30 works for me" && r.picks.empty(), "teams ask: a time is no question's number");
+            r = T::ParseQuestionReply(L"10: I am not sure", 2);
+            CHECK(r.question == T::kNoQuestion && r.words == L"10: I am not sure" && r.picks.empty(), "teams ask: a number that names no question of the dialog is part of the words");
+            r = T::ParseQuestionReply(L"4: x", 3);
+            CHECK(r.question == T::kNoQuestion && r.words == L"4: x", "teams ask: no question 4 in a dialog of three");
+            r = T::ParseQuestionReply(L"0: x", 3);
+            CHECK(r.question == T::kNoQuestion, "teams ask: no question 0");
+            r = T::ParseQuestionReply(L"3:", 3);
+            CHECK(r.question == 2 && r.words.empty() && r.picks.empty(), "teams ask: a number and a colon alone carry no words");
+            r = T::ParseQuestionReply(L"2024", 3);
+            CHECK(r.picks.empty() && r.words == L"2024", "teams ask: a year is no option number");
+            r = T::ParseQuestionReply(L"2 apples", 3);
+            CHECK(r.question == T::kNoQuestion && r.picks.empty() && r.words == L"2 apples", "teams ask: a number followed by words is words");
+            r = T::ParseQuestionReply(L"   ", 3);
+            CHECK(r.question == T::kNoQuestion && r.picks.empty() && r.words.empty(), "teams ask: a blank reply is nothing");
+        }
+
+        // 6. A pick applied.
+        {
+            T::QuestionAnswers one;
+            one.questions = { color };
+            one.choices.resize(1);
+            T::QuestionAct act = T::ApplyQuestionPick(one, 0, 2);
+            CHECK(act.changed && act.send && one.choices[0].picks == std::vector<size_t>({ 1 }), "teams ask: one question, one pick: the tap answers it at once");
+            act = T::ApplyQuestionPick(one, 0, 9);
+            CHECK(!act.changed && !act.send && !act.say.empty() && one.choices[0].picks == std::vector<size_t>({ 1 }), "teams ask: a number the question has no option for changes nothing, and says so");
+            act = T::ApplyQuestionPick(one, 5, 1);
+            CHECK(!act.changed && !act.send, "teams ask: a question the dialog does not have changes nothing");
+            T::QuestionAnswers two;
+            two.questions = { color, extras };
+            two.choices.resize(2);
+            act = T::ApplyQuestionPick(two, 0, 1);
+            CHECK(act.changed && !act.send && two.choices[0].picks == std::vector<size_t>({ 0 }), "teams ask: in a dialog with a step a pick only changes the answers");
+            two.choices[0].otherText = L"mine";
+            act = T::ApplyQuestionPick(two, 0, 3);
+            CHECK(two.choices[0].picks == std::vector<size_t>({ 2 }) && two.choices[0].otherText.empty(), "teams ask: a pick replaces a pick, and the owner's own words");
+            T::ApplyQuestionPick(two, 1, 3);
+            T::ApplyQuestionPick(two, 1, 1);
+            CHECK(two.choices[1].picks == std::vector<size_t>({ 2, 0 }), "teams ask: several picks are kept in tick order");
+            act = T::ApplyQuestionPick(two, 1, 3);
+            CHECK(act.changed && !act.send && two.choices[1].picks == std::vector<size_t>({ 0 }), "teams ask: a number set again takes its pick out");
+        }
+
+        // 7. A typed reply applied.
+        {
+            T::QuestionAnswers open;
+            open.questions = { color, extras };
+            open.choices.resize(2);
+            T::QuestionAct act = T::ApplyQuestionReply(open, T::ParseQuestionReply(L"teal", 2));
+            CHECK(act.changed && !act.send && act.say.empty() && open.choices[0].otherText == L"teal" && T::FirstOpenQuestion(open) == 1,
+                  "teams ask: words with no number answer the first open question");
+            act = T::ApplyQuestionReply(open, T::ParseQuestionReply(L"1, 2", 2));
+            CHECK(act.changed && open.choices[1].picks == std::vector<size_t>({ 0, 1 }), "teams ask: numbers with no question go to the first open one, as picks");
+            act = T::ApplyQuestionReply(open, T::ParseQuestionReply(L"2: 1,3", 2));
+            CHECK(open.choices[1].picks == std::vector<size_t>({ 0, 1, 2 }), "teams ask: a typed number adds a pick and never takes one out");
+            act = T::ApplyQuestionReply(open, T::ParseQuestionReply(L"2: and a note", 2));
+            CHECK(act.changed && !act.send && open.choices[1].otherText == L"and a note" && open.choices[1].picks.size() == 3, "teams ask: the owner's words join the picks of a several-picks question");
+            act = T::ApplyQuestionReply(open, T::ParseQuestionReply(L"something else", 2));
+            CHECK(!act.changed && !act.say.empty() && open.choices[0].otherText == L"teal", "teams ask: with every question answered, words that name none are not taken, and the owner is told how");
+            act = T::ApplyQuestionReply(open, T::ParseQuestionReply(L"1: 2", 2));
+            CHECK(act.changed && !act.send && open.choices[0].picks == std::vector<size_t>({ 1 }) && open.choices[0].otherText.empty(), "teams ask: a named question's answer is replaced");
+            act = T::ApplyQuestionReply(open, T::ParseQuestionReply(L"1:", 2));
+            CHECK(!act.changed && !act.say.empty(), "teams ask: a number and a colon alone are answered with how to write it");
+
+            T::QuestionAnswers own;
+            own.questions = { color };
+            own.choices.resize(1);
+            act = T::ApplyQuestionReply(own, T::ParseQuestionReply(L"something of my own", 1));
+            CHECK(act.changed && act.send && own.choices[0].otherText == L"something of my own", "teams ask: one question: the owner's words answer it at once");
+            act = T::ApplyQuestionReply(own, T::ParseQuestionReply(L"or this", 1));
+            CHECK(act.changed && own.choices[0].otherText == L"or this", "teams ask: one question takes a second reply as its answer too");
+            own.choices[0] = Msg::AskChoice{};
+            act = T::ApplyQuestionReply(own, T::ParseQuestionReply(L"42", 1));
+            CHECK(act.send && own.choices[0].otherText == L"42" && own.choices[0].picks.empty(), "teams ask: a number that is no option is the owner's own answer");
+            act = T::ApplyQuestionReply(own, T::ParseQuestionReply(L"2", 1));
+            CHECK(act.send && own.choices[0].picks == std::vector<size_t>({ 1 }) && own.choices[0].otherText.empty(), "teams ask: a number that is an option is a pick");
+            own.choices[0] = Msg::AskChoice{};
+            act = T::ApplyQuestionReply(own, T::ParseQuestionReply(std::wstring(Msg::kAskAnswerMaxChars + 1, L'x'), 1));
+            CHECK(!act.changed && !act.send && !act.say.empty() && own.choices[0].otherText.empty(), "teams ask: words past Claude Code's bound are refused, never cut");
+
+            T::QuestionAnswers noted;
+            noted.questions = { preview };
+            noted.choices.resize(1);
+            act = T::ApplyQuestionReply(noted, T::ParseQuestionReply(L"make it wider", 1));
+            CHECK(act.changed && !act.send && noted.choices[0].note == L"make it wider" && !act.say.empty(), "teams ask: a preview question's words are its note, and a note alone sends nothing");
+            CHECK(Msg::AskAnswerFor(noted.questions[0], noted.choices[0]) == Msg::kAskNotesOnlyAnswer, "teams ask: a note without a pick is Claude Code's notes-only answer");
+            act = T::ApplyQuestionPick(noted, 0, 1);
+            CHECK(act.send && noted.choices[0].note == L"make it wider", "teams ask: a pick sends, and keeps the note");
+        }
+
+        // 8. The decision for the question hook.
+        {
+            const auto input = json::Parse(
+                LR"({"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red"},{"label":"Blue"},{"label":"Green"}],"multiSelect":false}]})");
+            CHECK(input.has_value(), "teams ask: the test's input parses");
+            if (input)
+            {
+                T::QuestionAnswers a;
+                a.questions = { color };
+                a.choices.resize(1);
+                T::QuestionDecision decision = T::BuildQuestionDecision(*input, a);
+                CHECK(decision.line.empty() && !decision.refusal.empty(), "teams ask: with no answer at all nothing is sent");
+                a.choices[0].picks = { 1 };
+                decision = T::BuildQuestionDecision(*input, a);
+                CHECK(decision.refusal.empty() && DecisionAnswer(decision.line, L"Which color?") == L"Blue", "teams ask: the decision is the hook's allow line with the picked label");
+                CHECK(decision.line.find('\n') == std::string::npos && std::all_of(decision.line.begin(), decision.line.end(), [](char c) { return static_cast<unsigned char>(c) < 0x7F; }),
+                      "teams ask: one line of pure ASCII");
+                a.choices[0].picks.clear();
+                a.choices[0].otherText = std::wstring(Msg::kAskAnswerMaxChars + 1, L'y');
+                decision = T::BuildQuestionDecision(*input, a);
+                CHECK(decision.line.empty() && !decision.refusal.empty(), "teams ask: an answer past Claude Code's bounds is not sent");
+            }
+        }
+
+        // 9. The watches' payload, and a dialog's key.
+        {
+            const std::wstring key = T::MakeQuestionKey(1'795'000'123'456LL, 17);
+            CHECK(key == L"123456-17" && key.find(L':') == npos, "teams ask: a dialog's key is its run and its request, with no colon");
+            CHECK(T::MakeQuestionKey(1'795'000'123'456LL, 18) != key && T::MakeQuestionKey(1'795'000'123'457LL, 17) != key, "teams ask: another request, or another run, is another key");
+            const auto question = T::ParseQuestionWatchPayload(T::QuestionWatchPayload(key, 2));
+            CHECK(question && question->key == key && !question->step && question->question == 2, "teams ask: a question's watch names its dialog and its question");
+            const auto step = T::ParseQuestionWatchPayload(T::QuestionStepPayload(key));
+            CHECK(step && step->key == key && step->step, "teams ask: the step's watch names its dialog");
+            CHECK(!T::ParseQuestionWatchPayload(L"") && !T::ParseQuestionWatchPayload(L"nokey") && !T::ParseQuestionWatchPayload(L"k:") && !T::ParseQuestionWatchPayload(L":1") &&
+                      !T::ParseQuestionWatchPayload(L"k:x1") && !T::ParseQuestionWatchPayload(L"k:1234"),
+                  "teams ask: a payload of another form names nothing");
+        }
+
+        // 10. Where an answer was given.
+        CHECK(T::QuestionAnsweredNote(true, L"", 1000, 1010) == L"answered from Teams", "teams ask: this connector's decision, and the result after it");
+        CHECK(T::QuestionAnsweredNote(true, L"", 5000, 1000) == L"answered at the PC", "teams ask: a result the transcript dates before the decision is the PC's");
+        CHECK(T::QuestionAnsweredNote(true, L"", 1000, 1000 - T::kQuestionResultSlackMs) == L"answered from Teams" &&
+                  T::QuestionAnsweredNote(true, L"", 1000, 999 - T::kQuestionResultSlackMs) == L"answered at the PC",
+              "teams ask: the clock's grain has its room, and no more");
+        CHECK(T::QuestionAnsweredNote(false, L"in Telegram", 0, 1000) == L"answered in Telegram", "teams ask: the other connector's answer is named");
+        CHECK(T::QuestionAnsweredNote(false, L"", 0, 1000) == L"answered at the PC" && T::QuestionAnsweredNote(true, L"", 0, 0) == L"answered from Teams",
+              "teams ask: no connector decided = the PC; a time that is not known decides nothing");
+
+        // 11. The live mirror and a question of the transcript.
+        {
+            using K = Msg::TopicItemKind;
+            using Shown = std::function<T::QuestionShow(const Msg::TopicItem&)>;
+            using Result = std::function<std::wstring(const Msg::TopicItem&)>;
+            const int64_t now = 1'795'000'000'000LL;
+            const int64_t fresh = now - 1000;
+            const int64_t alertSince = now - T::kAlertFreshMs;
+            Msg::TopicItem asked = Item(K::Question, L"Color: Which color?", fresh);
+            asked.toolUseId = L"toolu_1";
+            asked.options = { L"Red", L"Blue" };
+            Msg::TopicItem answer = Item(K::Answer, L"Blue", fresh + 4000);
+            answer.toolUseId = L"toolu_1";
+            const Shown wait = [](const Msg::TopicItem&) { return T::QuestionShow::Wait; };
+            // A dialog shows the question: the mirror posts nothing for it.
+            {
+                T::MirrorState st;
+                int calls = 0;
+                const Shown taken = [&calls](const Msg::TopicItem&) {
+                    ++calls;
+                    return T::QuestionShow::Taken;
+                };
+                const auto posts = T::MirrorLines(st, { Line(0, 100, Item(K::Prompt, L"p", fresh)), Line(100, 200, asked) }, 200, false, false, alertSince, now, {}, {}, taken);
+                CHECK(calls == 1 && posts.size() == 1 && !st.questionHeld, "teams ask mirror: a question that a dialog shows is not posted by the mirror");
+            }
+            // No dialog yet: a FRESH question waits for its request, and a dialog that takes it meanwhile ends the wait.
+            {
+                T::MirrorState st;
+                T::QuestionShow verdict = T::QuestionShow::Wait;
+                const Shown shown = [&verdict](const Msg::TopicItem&) { return verdict; };
+                auto posts = T::MirrorLines(st, { Line(100, 200, asked) }, 200, false, false, alertSince, now, {}, {}, shown);
+                CHECK(posts.empty() && st.questionHeld && st.questionAt == 100 && st.questionEnd == 200, "teams ask mirror: a fresh question waits for its dialog's request");
+                verdict = T::QuestionShow::Taken;
+                posts = T::MirrorLines(st, {}, 200, false, false, alertSince, now + 2000, {}, {}, shown);
+                CHECK(posts.empty() && !st.questionHeld, "teams ask mirror: the dialog took it: nothing is posted");
+            }
+            // No request comes: when its time is up the mirror posts it, to be answered at the PC.
+            {
+                T::MirrorState st;
+                auto posts = T::MirrorLines(st, { Line(100, 200, asked) }, 200, false, false, alertSince, now, {}, {}, wait);
+                posts = T::MirrorLines(st, {}, 200, false, false, alertSince, fresh + Msg::kAskPairWaitMs - 1, {}, {}, wait);
+                CHECK(posts.empty() && st.questionHeld, "teams ask mirror: within its time the question still waits");
+                posts = T::MirrorLines(st, {}, 200, false, false, alertSince, fresh + Msg::kAskPairWaitMs, {}, {}, wait);
+                CHECK(posts.size() == 1 && !st.questionHeld, "teams ask mirror: when its time is up the mirror posts the question");
+                if (posts.size() == 1)
+                {
+                    CHECK(posts[0].alert == T::AlertKind::NeedsYou && posts[0].commitTo == 200 && posts[0].html.find(L"1. Red<br>2. Blue") != npos &&
+                              posts[0].html.find(L"Answer it at the PC") != npos,
+                          "teams ask mirror: with its alert, its line's commit, and where it is answered");
+                }
+            }
+            // The answer follows before any request (the owner answered at the PC): the question first, then the answer.
+            {
+                T::MirrorState st;
+                std::vector<std::wstring> results;
+                const Result result = [&results](const Msg::TopicItem& item) {
+                    results.push_back(item.toolUseId);
+                    return std::wstring{ L"answered at the PC" };
+                };
+                auto posts = T::MirrorLines(st, { Line(100, 200, asked) }, 200, false, false, alertSince, now, {}, {}, wait, result);
+                posts = T::MirrorLines(st, { Line(200, 300, answer) }, 300, false, false, alertSince, now + 1000, {}, {}, wait, result);
+                CHECK(posts.size() == 2 && !st.questionHeld && results == std::vector<std::wstring>({ L"toolu_1" }), "teams ask mirror: the answer ends the wait, and its call is reported");
+                if (posts.size() == 2)
+                {
+                    CHECK(posts[0].html.find(L"Which color?") != npos && posts[0].commitTo == 200, "teams ask mirror: the question is posted first");
+                    CHECK(posts[1].html.find(L"Blue") != npos && posts[1].html.find(L"<br><i>answered at the PC</i>") != npos && posts[1].commitTo == 300,
+                          "teams ask mirror: then the answer, which says where it was given");
+                }
+            }
+            // Another tool's call and result beside the question do not end the wait; the question's own result does.
+            {
+                T::MirrorState st;
+                Msg::TopicItem call = Item(K::ToolCall, L"", fresh);
+                call.toolUseId = L"toolu_2";
+                call.summary = L"Bash: ls";
+                Msg::TopicItem otherResult = Item(K::ToolResult, L"", fresh);
+                otherResult.toolUseId = L"toolu_2";
+                Msg::TopicItem dismissed = Item(K::ToolResult, L"rejected", fresh + 3000);
+                dismissed.toolUseId = L"toolu_1";
+                dismissed.isError = true;
+                std::vector<std::wstring> results;
+                const Result result = [&results](const Msg::TopicItem& item) {
+                    results.push_back(item.toolUseId);
+                    return std::wstring{};
+                };
+                T::QuestionShow verdict = T::QuestionShow::Wait;
+                const Shown shown = [&verdict](const Msg::TopicItem&) { return verdict; };
+                auto posts = T::MirrorLines(st, { Line(100, 200, asked), Line(200, 300, call), Line(300, 400, otherResult) }, 400, false, false, alertSince, now, {}, {}, shown, result);
+                CHECK(posts.empty() && st.questionHeld && results == std::vector<std::wstring>({ L"toolu_2" }),
+                      "teams ask mirror: another tool's call and result do not end the wait (each result that names its call is reported)");
+                verdict = T::QuestionShow::Taken;
+                posts = T::MirrorLines(st, { Line(400, 500, dismissed) }, 500, false, false, alertSince, now + 3000, {}, {}, shown, result);
+                CHECK(posts.empty() && !st.questionHeld && results.size() == 2 && results[1] == L"toolu_1",
+                      "teams ask mirror: a dismissal is reported too, and a question its dialog took is not posted");
+            }
+            // An old line waits for nothing; nothing here can take a question = posted at once; a session at rest holds none.
+            {
+                Msg::TopicItem old = asked;
+                old.tsMs = now - Msg::kAskPairWaitMs - 1;
+                T::MirrorState st;
+                const auto posts = T::MirrorLines(st, { Line(0, 100, old) }, 100, false, false, alertSince, now, {}, {}, wait);
+                CHECK(posts.size() == 1 && !st.questionHeld && posts[0].html.find(L"Answer it at the PC") != npos, "teams ask mirror: an old line's request will not come: posted at once");
+                T::MirrorState st2;
+                const Shown postNow = [](const Msg::TopicItem&) { return T::QuestionShow::Post; };
+                const auto posts2 = T::MirrorLines(st2, { Line(0, 100, asked) }, 100, false, false, alertSince, now, {}, {}, postNow);
+                CHECK(posts2.size() == 1 && !st2.questionHeld, "teams ask mirror: nothing here takes a question: posted at once");
+                T::MirrorState st3;
+                T::MirrorLines(st3, { Line(0, 100, asked) }, 100, false, false, alertSince, now, {}, {}, wait);
+                const auto posts3 = T::MirrorLines(st3, {}, 100, true, false, alertSince, now + 1, {}, {}, wait);
+                CHECK(st3.questionHeld == false && posts3.size() == 1, "teams ask mirror: a session at rest waits in no dialog: the held question is posted");
+            }
+            // An answer with no dialog says nothing about where; and with no callbacks the mirror is as before M13.
+            {
+                T::MirrorState st;
+                const Result silent = [](const Msg::TopicItem&) { return std::wstring{}; };
+                const auto posts = T::MirrorLines(st, { Line(0, 100, answer) }, 100, false, false, alertSince, now, {}, {}, {}, silent);
+                CHECK(posts.size() == 1 && posts[0].html.find(L"<i>answered") == npos, "teams ask mirror: an answer of no dialog says nothing about where");
+                T::MirrorState plain;
+                const auto before = T::MirrorLines(plain, { Line(0, 100, asked) }, 100, false, false, alertSince, now);
+                CHECK(before.size() == 1 && before[0].html == T::QuestionPostHtml(asked) && !plain.questionHeld, "teams ask mirror: with no question registry a question is posted as before");
+            }
+        }
+
+        // 12. The approval notice, and a picture post that alerts.
+        {
+            const std::wstring withScreen = T::ApprovalPostHtml(true);
+            CHECK(withScreen.find(T::kEmojiEnter) != npos && withScreen.find(T::kEmojiEsc) != npos && withScreen.find(T::kEmojiScreen) == npos,
+                  "teams ask: the notice with the screen names the card's Enter and Esc, and not the screen emoji");
+            CHECK(T::ApprovalPostHtml(false).find(T::kEmojiScreen) != npos && T::ApprovalPostHtml().find(T::kEmojiEnter) != npos, "teams ask: without the picture it points to the screen emoji");
+            T::Owner owner;
+            owner.id = L"owner-1";
+            owner.name = L"Ada";
+            const json::Value alerting = T::BuildImagePostJson(withScreen, std::string("\x89PNG", 4), T::AlertKind::NeedsYou, owner);
+            const json::Value* body = alerting.Find(L"body");
+            const std::wstring content = body ? body->StrAt(L"content") : std::wstring{};
+            CHECK(alerting.StrAt(L"importance") == L"high" && alerting.Find(L"mentions") && alerting.Find(L"hostedContents"), "teams ask: a picture post that alerts carries the mention and the importance");
+            CHECK(content.find(L"<at id=\"0\">Ada</at>") != npos && content.find(L"<img ") != npos && content.find(L"<at id=") < content.find(L"<img "),
+                  "teams ask: the owner's name stands with the caption, before the picture");
+            CHECK(!T::BuildImagePostJson(L"x", std::string("x", 1)).Find(L"mentions") && !T::BuildImagePostJson(L"x", std::string("x", 1)).Find(L"importance"),
+                  "teams ask: a picture post is silent unless it is told to alert");
+            CHECK(!T::BuildImagePostJson(L"x", std::string("x", 1), T::AlertKind::NeedsYou, T::Owner{}).Find(L"mentions"), "teams ask: an alert without an owner stays silent");
+            CHECK(T::kApprovalScreenWaitMs == 6000, "teams ask: the notice waits 6 s for the picture");
+        }
+
+        // 13. The card's raw Enter: what the owner is told.
+        {
+            Msg::RemoteEnterKeyAnswer pressed;
+            pressed.result = Msg::RemoteEnterKeyResult::Pressed;
+            pressed.screen = Msg::RemoteEnterKeyScreen::Menu;
+            pressed.detail = L"1. Yes <b>";
+            const std::wstring menu = T::EnterKeyOutcomeHtml(pressed, SessionState::NeedsApproval);
+            CHECK(menu.find(L"highlighted choice") != npos && menu.find(L"&lt;b&gt;") != npos && menu.find(L"<b>") == npos, "teams enter: a dialog's highlighted choice is quoted, escaped");
+            pressed.screen = Msg::RemoteEnterKeyScreen::Prompt;
+            pressed.detail = L"fix it";
+            CHECK(T::EnterKeyOutcomeHtml(pressed, SessionState::Running).find(L"next step") != npos &&
+                      T::EnterKeyOutcomeHtml(pressed, SessionState::WaitingForInput).find(L"next step") == npos &&
+                      T::EnterKeyOutcomeHtml(pressed, SessionState::WaitingForInput).find(L"fix it") != npos,
+                  "teams enter: a prompt in the box is quoted, and a running turn takes it in at its next step");
+            pressed.screen = Msg::RemoteEnterKeyScreen::Unknown;
+            CHECK(T::EnterKeyOutcomeHtml(pressed, SessionState::Idle).find(T::kEmojiScreen) != npos, "teams enter: a screen nobody read points to the card's screen emoji");
+            Msg::RemoteEnterKeyAnswer refused;
+            refused.result = Msg::RemoteEnterKeyResult::Busy;
+            CHECK(T::EnterKeyOutcomeHtml(refused, SessionState::Idle).find(L"again in a few seconds") != npos, "teams enter: a busy box asks to press again");
+            refused.result = Msg::RemoteEnterKeyResult::Held;
+            CHECK(T::EnterKeyOutcomeHtml(refused, SessionState::Idle) == T::EnterKeyHeldHtml() && T::EnterKeyHeldHtml().find(L"Nothing was pressed") != npos,
+                  "teams enter: a tab at the hold's gate takes no key");
+            for (const Msg::RemoteEnterKeyResult result : { Msg::RemoteEnterKeyResult::NotRunning, Msg::RemoteEnterKeyResult::NotClaude, Msg::RemoteEnterKeyResult::Failed })
+            {
+                refused.result = result;
+                const std::wstring text = T::EnterKeyOutcomeHtml(refused, SessionState::Idle);
+                CHECK(!text.empty() && text.find(L"Enter pressed") == npos, "teams enter: a refusal claims no press");
+            }
+            CHECK(!T::EnterKeyRepeatedHtml().empty() && !T::EnterKeyUnansweredHtml().empty(), "teams enter: the repeated and the unanswered press have their words");
+            const auto& rows = T::LegendRows();
+            CHECK(rows.size() > 3 && T::SameEmoji(rows[3].emoji, T::kEmojiEnter) && std::wstring{ rows[3].action }.find(L"the key itself") != npos,
+                  "teams enter: the legend says that the card's Enter is the key itself");
+        }
+
+        // 14. When the question hook is wanted: the Telegram bot, or the Teams connector unless it is a mirror — read
+        //     by the connector's own rule for `teamsInbound`.
+        {
+            AppSettings settings;
+            CHECK(!QuestionHookWanted(settings), "teams ask: with both connectors off no question hook is written");
+            settings.messagingEnabled = true;
+            CHECK(QuestionHookWanted(settings), "teams ask: the Telegram bot wants the hook");
+            settings.messagingEnabled = false;
+            settings.teamsEnabled = true;
+            for (const wchar_t* word : { L"all", L"actions", L"none", L" NONE ", L"None", L"nonee", L"non", L"", L"\xA0none\xA0", L"anything" })
+            {
+                settings.teamsInbound = word;
+                CHECK(QuestionHookWanted(settings) == (T::InboundModeFromWord(word) != T::InboundMode::None),
+                      "teams ask: the hook's rule and the connector's read one `teamsInbound` word the same way");
+            }
+            settings.teamsInbound = L"none";
+            settings.teamsEnabled = false;
+            CHECK(!QuestionHookWanted(settings), "teams ask: the connector off wants no hook, whatever its word");
+        }
+    }
 }
 
 void TestTeams()
@@ -2771,4 +3265,5 @@ void TestTeams()
     TestTeamsTick();
     TestTeamsSentPost();
     TestTeamsRowStore();
+    TestTeamsQuestions();
 }

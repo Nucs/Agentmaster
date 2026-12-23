@@ -307,7 +307,12 @@ shows there; it is read again 2.5 s and 8 s after Sign in).
   one). Without it such a channel is refused before anything is read or posted.
 - `teamsInbound` (`all`): how much the owner's Teams account may do on the PC. `actions` = emoji actions only: no words
   written in Teams reach the PC (a reply and a request in the Search thread are answered with one line, a new post opens
-  no session). `none` = a mirror with alerts: the channel is not read. An unknown word reads as `all`.
+  no session; a question of Claude's is still answered by its number emoji, and a typed answer is not taken). `none` =
+  a mirror with alerts: the channel is not read. An unknown word reads as `all`.
+- **Claude's questions** (TEAMS_CHANNEL.md §15.12): with `teamsEnabled` on and `teamsInbound` other than `none`, the
+  question hook is written into the hooks settings, as `messagingEnabled` writes it for the Telegram bot
+  (INTERACTIVE_TOOLS.md §10.7). It reaches the claudes that START afterwards: a session that runs already shows its
+  questions in the thread to be answered at the PC, until it is restarted.
 - A session gets a thread by Telegram's rule, with Telegram's `messagingIdleGraceMinutes` (one setting for both).
 - Another channel, app, tenant or Azure CLI switch, the shared-channel switch, and `teamsInbound` to or from `none`
   restart the service; `teamsVerbose`, `teamsForeignMarkers` and a change between `all` and `actions` apply while it runs.

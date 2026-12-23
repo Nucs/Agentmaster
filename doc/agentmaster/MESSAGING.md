@@ -4556,6 +4556,12 @@ Tap an option to answer. A note goes with the option you tap — or alone, as yo
   clarify; ✖️ Cancelled from Telegram; 💬 Replied from Telegram — instead of answering (the reply); ⏱ No answer in time —
   Claude Code went on by itself after 1 min (what was selected before it); ⏹ No longer open here — it was closed at the
   PC / its session ended / its topic is gone.
+- **Answered in another connector** (INTERACTIVE_TOOLS.md §10.7; not in a build): the question registry serves the
+  Teams connector too, and the first answer wins. A question that was answered in the session's Teams thread reads
+  "✅ Answered in Teams · 14:03" on the card (`AskCardModel::answeredWhere`), also when the transcript shows no result
+  within 60 s of that answer; a tap on such a card, and an answer from the phone that came a moment too late, say "it
+  was answered in Teams". The bot's stop, a session with no topic and a topic that is gone let go of the request for
+  THIS bot only (`AskRegistry::Withdraw`): a question that Teams shows stays open there.
 - **The mirror around it:** the transcript's question item posts nothing while a card shows the dialog, and the answer
   item posts no "👤 You ↩ answer" line under a card that shows the answer. A question no hook offers within 8 s (a claude
   that started before the bot was on, or one older than 2.1.139) is posted show-only as before, with the reason and

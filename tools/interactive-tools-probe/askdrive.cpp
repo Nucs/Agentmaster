@@ -121,8 +121,9 @@ int wmain(int argc, wchar_t** argv)
     };
     WriteFileBytes(dir + L"\\settings.json", Utf8(BuildHooksSettingsJson(fwd(fwdPath), L"", true, true, host, fwd(askPath))));
 
+    // The registry serves several connectors (TEAMS_CHANNEL.md section 15.12): the probe stands in for the Telegram bot.
     auto reg = std::make_shared<AskRegistry>();
-    reg->SetAcceptor([](const std::wstring&) { return true; });
+    reg->SetAcceptor(kAskConnectorTelegram, [](const std::wstring&) { return true; });
     AskBridge bridge{ L"\\\\.\\pipe\\" + base + L".ask", reg };
     if (!bridge.Start())
     {
@@ -141,7 +142,7 @@ int wmain(int argc, wchar_t** argv)
             Log(dir, L"{\"ev\":\"stop\"}");
             break;
         }
-        const auto entries = reg->Snapshot();
+        const auto entries = reg->Snapshot(kAskConnectorTelegram);
         bool allDone = next >= actions.size();
         for (const auto& e : entries)
         {
@@ -276,7 +277,7 @@ int wmain(int argc, wchar_t** argv)
                 }
                 else
                 {
-                    ok = reg->Answer(e.id, line);
+                    ok = reg->Answer(e.id, kAskConnectorTelegram, line);
                 }
                 Log(dir, L"{\"ev\":\"decided\",\"id\":" + std::to_wstring(e.id) + L",\"action\":" + Q(action) + L",\"kind\":" + Q(kind) + L",\"ok\":" +
                              (ok ? L"true" : L"false") + L",\"session\":" + Q(req->sessionId) + L",\"hookPid\":" + std::to_wstring(req->hookPid) +
