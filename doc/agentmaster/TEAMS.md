@@ -1,6 +1,8 @@
 # Agentmaster — the fleet in Microsoft Teams
 
-> **Status: DESIGN ONLY (2026-11-18). Nothing is built.** This document translates every feature of the Telegram bot
+> **Status (2026-12-23): the bot shapes (T1, T2) are DESIGN ONLY, and nothing of them is built. The bot-less shape (T4)
+> is the connector of [`TEAMS_CHANNEL.md`](TEAMS_CHANNEL.md): its §13 and §15.13 say what is in the code, and that code
+> has not been compiled or run yet.** This document translates every feature of the Telegram bot
 > ([`SPEC.md`](../claude-code-telegram/SPEC.md), [`MESSAGING.md`](MESSAGING.md) §21) to Microsoft Teams. The platform facts
 > come from Microsoft's documentation as read on 2026-11-18 (§14 lists the pages). The tenant facts were read on
 > 2026-11-18 in a locked-down company tenant through Microsoft Graph as a normal user, read-only (§3). No bot could be
@@ -618,6 +620,12 @@ tokens took part:
 | O3 | The order of the two threads in the clients after the reply to the older thread | The thread with the newest reply moves to the end of the channel (posts layout). |
 | O4 | A reply from the phone in the thread: Agentmaster reads it with one GET | Works (the same read as #14). |
 | O5 | A Workflows flow ("when a Teams webhook request is received") that posts as the Workflows bot. Not needed: the @mention rings (#11). | Microsoft's pages disagree about the private channel ("under development" and "supported"); the chat works. |
+| O9 | How Graph stores an emoji at the start of a post: one sent through Graph, and one typed in the Teams client (the raw character, or an `<emoji>` element with the character in its `alt`). | The reader of TEAMS_CHANNEL.md §15.2 takes both forms; the check says which one Graph uses. |
+| O10 | How long after a reply is posted `replies` lists it, against the delta read that reports the thread's change. | Under 5 s (the delay of the second read, TEAMS_CHANNEL.md §15.8). |
+| O11 | An edited reply and a deleted reply: each brings its thread's root into the next delta read, and the deleted one shows `deletedDateTime`. | Both do (a reaction on a reply does, #14b). |
+| O12 | Are replies, edits and reactions three throttle budgets or one (Graph's page lists a limit per request kind, TEAMS_CHANNEL.md §15.14)? | Not known. One pacer for every write is the safe reading; three budgets would let writes go two to three times faster. |
+| O13 | The emoji that TEAMS_CHANNEL.md §15.12 adds to the legend, in the phone's picker: ▶️ 🔁 ✋ ⚡ ⏫. | In the Teams set (the owner picks them; Agentmaster only reads and removes them). |
+| O14 | The approval alert's picture (the terminal's screen, inline) on the phone. | Readable, or a thumbnail that opens full size. |
 
 ### 15.3 Verdict
 
