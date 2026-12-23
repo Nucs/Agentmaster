@@ -814,6 +814,15 @@ namespace winrt::TerminalApp::implementation
                         }
                     }
                 }
+                if (target && target->remoteTranscribing)
+                {
+                    // MESSAGING.md §21.65: the target is a Telegram voice note whose words are still being transcribed — there is
+                    // nothing to type yet, and it goes by itself the moment they are in (the scheduler holds everything behind it
+                    // until then). Said in a one-button notice instead of the confirm: a Send would have nothing to send.
+                    ::Agentmaster::LogNav(L"send-now " + ::Agentmaster::ShortId(_selectedId) + L" refused: a voice note still being transcribed");
+                    _ShowVoiceNoteNotYetNotice();
+                    return;
+                }
                 if (target)
                 {
                     preview = target->label.empty() ? target->text : target->label;
@@ -875,6 +884,7 @@ namespace winrt::TerminalApp::implementation
         else
         {
             const auto promptId = _selectedPromptId;
+            bool voiceNoteNotYet = false; // MESSAGING.md §21.65: the target became a voice note still being transcribed
             _registry->Update(_selectedId, [&](SessionInfo& s) {
                 QueuedPrompt* target = nullptr;
                 if (!promptId.empty())
@@ -899,6 +909,13 @@ namespace winrt::TerminalApp::implementation
                         }
                     }
                 }
+                if (target && target->remoteTranscribing)
+                {
+                    // MESSAGING.md §21.65: never marked Sent — it has no words yet (the confirm above checked the queue as it was;
+                    // a voice note may have taken the first place since). It goes by itself once its transcript fills it.
+                    voiceNoteNotYet = true;
+                    return;
+                }
                 if (target)
                 {
                     textToSend = target->text;
@@ -911,6 +928,13 @@ namespace winrt::TerminalApp::implementation
                     target->injectedAtUnixMs = 0; // fresh send -> injection evidence pending (DELIVERY.md §12)
                 }
             });
+            if (voiceNoteNotYet)
+            {
+                ::Agentmaster::LogNav(L"send-now " + ::Agentmaster::ShortId(_selectedId) + L" refused: a voice note still being transcribed");
+                _ShowVoiceNoteNotYetNotice();
+                _Refresh();
+                return;
+            }
         }
 
         if (!textToSend.empty())
@@ -959,6 +983,39 @@ namespace winrt::TerminalApp::implementation
         }
         _Refresh();
         _FocusPromptBox(); // Agentmaster: return focus to the editor so the user can keep composing
+    }
+
+    // Agentmaster (MESSAGING.md §21.65): the one-button notice Send now shows instead of sending when its target is a Telegram
+    // voice note whose words are still being transcribed. Such a prompt has an EMPTY text (its label says "transcribing"), so a
+    // Send would type nothing; it goes by itself the moment its transcript is in, and the scheduler holds everything queued
+    // behind it until then — the notice says exactly that, so the user knows the press was not lost. Buttons-only (a text box in
+    // a ContentDialog gets no keys under XAML Islands), built in code like every Agentmaster dialog, and NOT awaited: there is
+    // nothing to do after OK. A refusal to show (another ContentDialog is open) is logged and changes nothing else.
+    void AgentManagerContent::_ShowVoiceNoteNotYetNotice()
+    {
+        if (!_root)
+        {
+            return;
+        }
+        try
+        {
+            ContentDialog dialog;
+            dialog.Title(winrt::box_value(winrt::hstring{ L"Not yet: a voice note is being transcribed" }));
+            dialog.Content(winrt::box_value(winrt::hstring{
+                L"This prompt is a voice note sent from Telegram, and its words are still being transcribed, so there is nothing to type yet.\n\n"
+                L"It goes by itself the moment its words are in; nothing queued behind it goes first. Its ticket in the session's topic offers \x26A1 Steer, which sends it as soon as it can." }));
+            dialog.CloseButtonText(L"OK");
+            dialog.DefaultButton(ContentDialogButton::Close);
+            // The cog's XamlRoot while it is shown over a tab (SIDE_PANEL.md §2i), the page's otherwise — the _Confirm recipe.
+            dialog.XamlRoot(_DialogXamlRoot());
+            dialog.RequestedTheme(ElementTheme::Dark); // the Agent Manager UI is always dark (Conventions)
+            dialog.ShowAsync();
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no notice — the send was refused all the same, and the [nav] line above says why.
+            ::Agentmaster::AgentLogCaughtException(L"AgentManagerContent::_ShowVoiceNoteNotYetNotice");
+        }
     }
 
     // Agentmaster: return keyboard focus to the compose box after a queue/send — clicking the icon

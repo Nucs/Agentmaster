@@ -84,6 +84,11 @@ namespace TerminalApp
         void RequestExitFullscreen();
 
         Windows.Foundation.Size GetLaunchDimensions(UInt32 dpi);
+        // Agentmaster (PERSISTENCE.md §21): the window record's NORMAL rectangle for this launch, in screen pixels (Width 0 =
+        // none: no record or none in it, a size or position on the command line, WT's own persisted layout, a tear-out, or a
+        // saved size under the floor), and the DPI it was captured at. The window host applies it as the exact outer rect.
+        Windows.Foundation.Rect GetLaunchNormalRect();
+        UInt32 GetLaunchNormalRectDpi();
         Boolean CenterOnLaunch { get; };
 
         InitialPosition GetInitialPosition(Int64 defaultInitialX, Int64 defaultInitialY);
@@ -111,6 +116,23 @@ namespace TerminalApp
         Boolean TabRowAutoHideHold { get; };
         UInt32 TabRowPeekMs { get; };
         Boolean TabRowPeekInstant { get; };
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row", "Never from above the open side panel"): forwarded from
+        // TerminalPage; the AppHost hands them to NonClientIslandWindow::SetTitlebarAutoHide with the two above on every
+        // TabRowAutoHideChanged — how many DIPs from the window's left / right edge the top edge must NOT bring the row out
+        // (the open side panel's column and splitter, docked left or right); 0 = none.
+        Double TabRowNoRevealLeftDip { get; };
+        Double TabRowNoRevealRightDip { get; };
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the AppHost reports NonClientIslandWindow's
+        // TitlebarAwayChanged here — true when the auto-hiding row leaves, false once it is fully back — and the page keeps
+        // the tabs' tag ribbons (popups that cannot follow the row's slide) closed meanwhile.
+        void TabRowAwayChanged(Boolean away);
+        // Agentmaster (UI_THREAD.md section 20f, the pointer watches fed by the message loop): forwarded from TerminalPage —
+        // whether the page wants this window's pointer moves (its side panel is collapsed), re-read by the AppHost on
+        // ContentPointerMovesWantedChanged; and one move, handed over by the AppHost from the thread's message loop while
+        // the page wants them: x / y in the island's DIPs, in contact (a button held, a pen or a finger down), hovers (a
+        // mouse or a pen, not a finger).
+        Boolean ContentPointerMovesWanted { get; };
+        void ContentPointerMoved(Single x, Single y, Boolean inContact, Boolean hovers);
         Windows.UI.Xaml.Media.Brush TitlebarBrush { get; };
         Windows.UI.Xaml.Media.Brush FrameBrush { get; };
         void WindowActivated(Boolean activated);
@@ -144,8 +166,9 @@ namespace TerminalApp
         event Windows.Foundation.TypedEventHandler<Object, Object> SetTaskbarProgress;
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadCountChanged; // Agentmaster: re-read TaskbarUnreadCount
         event Windows.Foundation.TypedEventHandler<Object, Object> TaskbarUnreadFrameChanged; // Agentmaster: re-read TaskbarUnreadFrameArgb
-        event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold
+        event Windows.Foundation.TypedEventHandler<Object, Object> TabRowAutoHideChanged; // Agentmaster: re-read TabRowAutoHide + TabRowAutoHideHold + TabRowNoRevealLeftDip + TabRowNoRevealRightDip
         event Windows.Foundation.TypedEventHandler<Object, Object> TabRowPeekRequested; // Agentmaster: re-read TabRowPeekMs + TabRowPeekInstant
+        event Windows.Foundation.TypedEventHandler<Object, Object> ContentPointerMovesWantedChanged; // Agentmaster: re-read ContentPointerMovesWanted
         event Windows.Foundation.TypedEventHandler<Object, Object> IdentifyWindowsRequested;
         event Windows.Foundation.TypedEventHandler<Object, Object> IsQuakeWindowChanged;
         event Windows.Foundation.TypedEventHandler<Object, Object> SummonWindowRequested;

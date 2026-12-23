@@ -221,7 +221,8 @@ namespace Agentmaster
     // Encodes, in order: global pause; mode Off (the session is paused); the session is not open, or
     // its tab is DORMANT (its claude never started); not-ready (only Idle or WaitingForInput are
     // ready — see below); pause-on-human-input; maxAutoSends; the delivery gate; the box state;
-    // awaiting-injection-pickup guard; (no Pending => PlanDone); Manual-gate skip; question-guard
+    // awaiting-injection-pickup guard; (no Pending => PlanDone); a first waiting prompt that is a voice
+    // note still being transcribed (MESSAGING.md §21.65: hold, nothing behind it goes first); Manual-gate skip; question-guard
     // (None — the prompt stays queued and waits, exactly like a Running mid-turn); the STATE
     // SETTLE hold (kStateSettleMs — a TIMED hold, retryAfterMs set); minimum SEND SPACING
     // (kMinSendSpacingMs — a TIMED hold, retryAfterMs set); otherwise Send.
@@ -415,6 +416,18 @@ namespace Agentmaster
 
         const auto& item = s.queue[idx];
         plan.promptIndex = idx;
+
+        // MESSAGING.md §21.65: the first waiting prompt is a VOICE NOTE whose words are still being transcribed (it holds the
+        // note's place from its arrival). There is nothing to type yet, and nothing behind it may overtake it — the order the
+        // user sent their messages in is the queue's order. HOLD; no timer: the transcript's fill (or the note's removal) is a
+        // registry Update the Telegram service follows with RequestAdvance, and a removal by any other way notifies as well.
+        // Before the Manual gate: a held note must say WHY the queue waits ("manual gate" would send the reader looking for a
+        // gate nobody set).
+        if (item.remoteTranscribing)
+        {
+            plan.reason = L"voice note transcribing (its words are not in yet - nothing queued behind it goes first)";
+            return plan;
+        }
 
         if (item.gate == PromptGate::Manual)
         {

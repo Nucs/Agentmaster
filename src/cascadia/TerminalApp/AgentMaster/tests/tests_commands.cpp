@@ -830,7 +830,7 @@ void TestCommandWatch()
     // ---- BuildClaudeCommandline initial prompt + PsDoubleQuote ----
     {
         CHECK(PsDoubleQuote(L"plain text") == L"\"plain text\"", "PsDoubleQuote wraps");
-        CHECK(PsDoubleQuote(L"a$b`c\"d") == L"\"a`$b``c`\"d\"", "PsDoubleQuote backtick-escapes $, `, and \"");
+        CHECK(PsDoubleQuote(L"a$b`c\"d") == L"\"a`$b``c`\"d\"", "PsDoubleQuote backtick-escapes $, `, and \" (the typographic quotes: tests_powershell.cpp)");
         const std::wstring prompt = L"Read the handover document at K:\\r\\HANDOVER-x.md and continue the work it describes.";
         const auto base = BuildClaudeCommandline(L"C:/p/settings.json", L"sid-1", false, true, {}, L"C:\\bin\\claude.exe", {});
         const auto with = BuildClaudeCommandline(L"C:/p/settings.json", L"sid-1", false, true, {}, L"C:\\bin\\claude.exe", {}, prompt);

@@ -14,6 +14,7 @@
 #include "winrt/TerminalApp.h"
 #include "BasicPaneEvents.h"
 #include "AgentMaster/SessionModels.h"
+#include "AgentMaster/KeepAwake.h" // Agentmaster (AGENT_MANAGER.md "Keep Awake"): KeepAwakeMode — the Keep Awake button shows the app-wide hub's mode
 #include "AgentMaster/LaunchPresets.h" // Agentmaster (PRESETS, HARNESSES.md): LaunchPresetsConfig — the Presets tab's by-value draft
 #include "AgentMaster/LauncherRules.h" // Agentmaster (the launch row's kind chip): LaunchShellChoice — the shells provider's element type (pure, std-only)
 #include "AgentMaster/MessagingFileLinks.h" // Agentmaster (MESSAGING.md §21.32.4): FileLinkLanAddress — the cog's FILE LINKS dropdown (pure, no Windows header)
@@ -271,6 +272,16 @@ namespace winrt::TerminalApp::implementation
         //   paused — true == every session's automatic send is held (the button reads "Resume Prompt Queue Runner").
         //   throws — winrt::hresult_error if the XAML control rejects the content (not expected).
         void SetGlobalPauseShown(bool paused);
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): show the APP-WIDE Keep Awake on this window's toolbar button. The hub
+        // (::Agentmaster::SharedKeepAwake) owns the mode and the hold; the page calls this when it seeds the content and after
+        // every change any surface of any window makes (its hub listener's hop, TerminalPage::_ApplyKeepAwakeShown), so every
+        // window's button reads the same, and a click always steps from the mode the app really has. The button repaints only
+        // when the pair changes (_UpdateKeepAwakeButton is change-gated). UI thread only. The pair is remembered while the
+        // button is not built yet, and painted when it is.
+        //   mode   - the hub's mode.
+        //   held   - whether the hub holds the PC awake now (green), else amber for a mode that asks (KeepAwakeToneOf).
+        //   throws - winrt::hresult_error if the XAML control rejects its content or brushes (not expected).
+        void SetKeepAwakeShown(::Agentmaster::KeepAwakeMode mode, bool held);
         void SetSettings(const ::Agentmaster::AppSettings& settings); // seed the cog dialog's current values
         void SetSettingsHandler(std::function<void(::Agentmaster::AppSettings)> handler); // persist on Save
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the cog's "Auto-hide the tab row" switch is INSTANT-APPLY — a
@@ -359,6 +370,9 @@ namespace winrt::TerminalApp::implementation
         // (TerminalPage::_CreateAgentManagerPage), since the page starts off screen until Home shows it.
         // Hiding also takes down the page's description panel and its pending rest wait
         // (_managerLocalTip.Hide()), so the page comes back with the board's corner clear.
+        // Agentmaster (UI_THREAD.md §20g, item 7): and the Waiting-for-you countdown follows it — a hide stops its 1-s
+        // drainer, a show starts it again with the bars painted for now (_SyncProgressTimer; a failure there is logged and
+        // never escapes).
         //   visible - true when the window's Agent Manager page is on screen.
         // UI thread only. Throws what the catch-up rebuild throws (XAML element creation; std::bad_alloc).
         void SetLensVisible(bool visible);
@@ -374,6 +388,12 @@ namespace winrt::TerminalApp::implementation
         // "[exc] AgentManagerContent window catch-up"); a queue that refuses the item (the window is
         // closing) leaves the lens dirty for the next show or activation.
         void NoteWindowActivated(bool activated);
+        /// <summary>Sets what the Settings button "Install PowerShell 7" does (POWERSHELL7.md §4): the page opens its question.</summary>
+        /// <param name="handler">The page's function; must be callable for as long as this content lives.</param>
+        void SetPowerShell7InstallHandler(std::function<void()> handler) { _powerShell7InstallHandler = std::move(handler); }
+        /// <summary>Rewrites the PowerShell 7 rows of the Settings from what sessions run in now. Before the cog was built, nothing.</summary>
+        /// <exception cref="winrt::hresult_error">If a control refuses the text.</exception>
+        void RefreshPowerShell7Row();
         // Agentmaster (Linked Lenses — the per-tab -> Manager sync): select a managed session in the
         // lens from OUTSIDE. The page calls this when the user switches to that session's terminal tab,
         // so returning to the Manager tab shows the session you were just in selected (board card + tree
@@ -391,7 +411,8 @@ namespace winrt::TerminalApp::implementation
         // "selected/active" pill when nothing is hovered.
         winrt::hstring SelectedSessionId() const noexcept { return winrt::hstring{ _selectedId }; }
         // Agentmaster (SIDE PANEL): advance the GLOBAL Triage-Board card sort (AppSettings::boardSort,
-        // MOST ACTIVE -> NEWEST -> OLDEST -> A-Z -> wrap) — the SAME cycle + persist + re-sort path the
+        // MOST ACTIVE -> MOST RECENT -> NEWEST -> OLDEST -> A-Z -> wrap; it starts on its default, MOST RECENT,
+        // and a stray BY PID goes to that default) — the SAME cycle + persist + re-sort path the
         // board header's own sort toggle runs (_CycleBoardSort: mutate, persist via the settings sink
         // — which preserves out-of-form fields, saves settings.json, and broadcasts to other windows —
         // then refresh this lens). Exposed so the side panel's order button shared ONE sort spec with
@@ -508,15 +529,24 @@ namespace winrt::TerminalApp::implementation
         //   text   — the card's box text (a folder or a session id).
         //   throws — what a XAML property write throws on the UI thread (the page's callers are contained).
         void SetLaunchBoxText(const std::wstring& text);
-        // Agentmaster (the launcher panel's footer, TAB_STRIP.md "The + button: the launcher"): open the settings cog's overlay
-        // exactly as a click on ⚙ does (_ShowSettings: every control filled from the current settings, then shown). The
-        // caller shows the Agent Manager page first — the overlay lives on it (a cog last shown over the window's tab, closed
-        // since, is brought back onto the page first: SIDE_PANEL.md §2i). A no-op before the overlay is built. UI thread.
-        //   throws — what the overlay's XAML writes throw (the page's caller is contained).
+        // Agentmaster (SIDE_PANEL.md §2i "Settings over the tab"): open the settings cog's overlay ON THIS PAGE, exactly as a
+        // click on ⚙ does (_ShowSettings: every control filled from the current settings, then shown; a cog last shown over
+        // the window's tab, closed since, is brought back onto the page first). TerminalPage::_OpenAgentmasterSettingsInPlace
+        // calls it while this page is ON SCREEN — the side panel's ⋯ ▸ Settings, the tab row ▾ menu's and the "+" launcher
+        // footer's "Agentmaster settings" then open the page's own cog in place — and, after showing the page, as the
+        // fallback of a window whose side panel was never built (no terminal-column focus guard to keep a cog over a tab
+        // safe). ⚠ On a hidden page the cog opens where nobody sees it: show the page first. ⚠ An open cog is REFILLED from
+        // the settings, losing the user's unsaved edits: ask IsSettingsOverlayOpen first. A no-op before the overlay is built.
+        // UI thread.
+        //   throws — what the overlay's XAML writes throw (the page's callers contain it).
         void ShowSettingsOverlay();
         // Agentmaster (SIDE_PANEL.md §2i "Settings over the tab"): open the cog over a panel of the HOSTING WINDOW instead of
-        // over this page — the side panel's ⋯ ▸ Settings, so the tab on screen stays where it is (the user's request of
-        // 2026-11-20: "this will open settings in the tab we are at"). It is THE cog, moved, never a copy: one per window,
+        // over this page — every way to the settings outside this page's ⚙ (TerminalPage::_OpenAgentmasterSettingsInPlace:
+        // the side panel's ⋯ ▸ Settings, the tab row ▾ menu's and the "+" launcher footer's "Agentmaster settings"), so the
+        // tab on screen stays where it is (the user's requests of 2026-11-20, "this will open settings in the tab we are
+        // at", and 2026-11-26, "have settings open in-place"). The layer leaves _root through _MoveSettingsLayer, which finds
+        // it in _root's Children: the visual tree cannot name a parent that is off the live tree, as _root is whenever a tab
+        // is on screen. It is THE cog, moved, never a copy: one per window,
         // so its unsaved edits are the same wherever it shows. Its layer moves into `host` as host's LAST child (over
         // everything there), and its own Row 0 / RowSpan 99 / ColumnSpan 99 make it cover the whole grid — given
         // TerminalPage's ContentArea, the terminal, the splitter and the side panel. A cog left open on this page (the user
@@ -556,8 +586,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Control SettingsOverWindowFocusTarget() const noexcept;
         // Agentmaster (SIDE_PANEL.md §2i): what is on screen changed under a cog shown over the window (a tab switch, a
         // closed tab's successor, the Agent Manager page shown: TerminalPage::_ApplyAgentTabSelection). Put it back on this
-        // page STILL OPEN, its unsaved edits kept — the page shows it over itself, and ⋯ ▸ Settings brings it over a tab
-        // again. The stay over the window ends without a close, so its `closed` is dropped uncalled: the tab whose
+        // page STILL OPEN, its unsaved edits kept — the page shows it over itself, and any way to the settings outside the
+        // page (⋯ ▸ Settings, ▾ ▸ Agentmaster settings, the launcher footer's) brings it over a tab again, edits and all.
+        // The stay over the window ends without a close, so its `closed` is dropped uncalled: the tab whose
         // terminal it would give the keyboard back to has just left the screen.
         //   heldKeyboard — receives whether the cog held the keyboard as it moved (the caller then hands it to what is on
         //                  screen now); false when nothing was parked, or when it could not be read (logged).
@@ -673,13 +704,15 @@ namespace winrt::TerminalApp::implementation
         void _ToggleTreeScope();
         void _UpdateTreeScopeButton();
         // Agentmaster: Explorer Tree sort toggle, after the scope toggle, cycling NEWEST -> OLDEST ->
-        // MOST ACTIVE -> A-Z. The sort is a GLOBAL setting (AppSettings::treeSort): _CycleTreeSort
+        // MOST ACTIVE -> MOST RECENT -> A-Z -> BY PID (default MOST RECENT). The sort is a GLOBAL setting
+        // (AppSettings::treeSort): _CycleTreeSort
         // advances it, persists it through the settings sink (so every window + a relaunch pick it
         // up), and rebuilds; _UpdateTreeSortButton refreshes the toggle button's label.
         void _CycleTreeSort();
         void _UpdateTreeSortButton();
         // Agentmaster: Triage Board sort toggle, after the board's LOCAL/GLOBAL scope toggle, cycling
-        // MOST ACTIVE -> NEWEST -> OLDEST -> A-Z (the tree's set minus BY PID; default MOST ACTIVE). A
+        // MOST ACTIVE -> MOST RECENT -> NEWEST -> OLDEST -> A-Z (the tree's set minus BY PID; default
+        // MOST RECENT). A
         // SEPARATE GLOBAL setting from treeSort (AppSettings::boardSort): _CycleBoardSort advances +
         // persists it through the settings sink (shared by every window, adopted on relaunch) and
         // re-sorts the board; _UpdateBoardSortButton refreshes the toggle's label.
@@ -740,6 +773,13 @@ namespace winrt::TerminalApp::implementation
         void _OnAddPrompt();
         void _OnSendNow(); // the "!" icon — confirms, then _DoSendNow
         void _DoSendNow(); // actual inject, after the Send-now confirm
+        /// <summary>
+        /// MESSAGING.md §21.65: the one-button notice Send now shows INSTEAD of sending when its target is a Telegram voice note
+        /// whose words are still being transcribed (QueuedPrompt::remoteTranscribing: an empty text). It says the note goes by
+        /// itself the moment its words are in, so the press does not look lost. Not awaited; a dialog that cannot show (another
+        /// is open) is logged and changes nothing else. UI thread.
+        /// </summary>
+        void _ShowVoiceNoteNotYetNotice();
         // Agentmaster: after queueing / sending a prompt, return keyboard focus to the compose box
         // so the user can keep typing the next one (clicking the icon button stole focus). A no-op
         // if the box isn't built / present.
@@ -888,7 +928,27 @@ namespace winrt::TerminalApp::implementation
         // place (ScaleX = fraction of the waiting window still remaining) and start/stop the 1s timer
         // that drives it depending on whether any bar is tracked. _RebuildBoard re-seeds the tracks.
         void _UpdateCardProgress();
+        // Start the 1-s drainer (built lazily, its tick holding the page weakly) and paint every tracked bar for now — only
+        // while a bar is tracked AND the page is on screen (_lensVisible; UI_THREAD.md §20g, item 7); otherwise stop it.
+        // Called at the end of each board rebuild and by SetLensVisible. UI thread only. Throws winrt::hresult_error from
+        // a refused DispatcherTimer or ScaleTransform call.
         void _SyncProgressTimer();
+        // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe", 2026-12-04): one REALIZED
+        // board card of a virtualized state column, kept while its row stays near the viewport and its key stays the same.
+        // What _MakeCard registered for the card (its 30-s timing text, its countdown bar, its ⚡ state) lives here, so the
+        // page-wide lists those ticks walk (_cardTimingBinds, _cardProgress, _cardWarmShown, _boardCardsById) can be
+        // rebuilt from the realized cards alone (_RebuildBoardBookkeeping) — a kept card's _MakeCard did not run again.
+        struct BoardCardView
+        {
+            winrt::Windows::UI::Xaml::Controls::Button card{ nullptr };
+            uint64_t key{ 0 }; // the _BoardCardKey the card was built for
+            winrt::Windows::UI::Xaml::Controls::TextBlock timing{ nullptr }; // the "created …, active … ago" text (null: none)
+            winrt::Windows::UI::Xaml::Controls::Border progressBar{ nullptr }; // the Waiting-for-you countdown bar (null: none)
+            int64_t progressLastActivityUnixMs{ 0 }; // the countdown's anchor (CardProgress::lastActivityUnixMs)
+            int64_t progressTimeoutMs{ 0 }; // the countdown's full span (CardProgress::timeoutMs)
+            bool warmShown{ false }; // the card drew the ⚡ "still server-cached" glyph (_cardWarmShown)
+            bool heightPinned{ false }; // the card's Height was set to its column's measured stride (a measured card is natural)
+        };
         // Agentmaster (UI_THREAD.md §12 — the board's PERSISTENT columns): one Triage Board column. A window
         // builds each column ONCE, the first time a rebuild shows it, and keeps it for the window's life; a
         // rebuild only rewrites the header's count and refills `cards`. Until 2026-10-14 every rebuild made
@@ -915,6 +975,28 @@ namespace winrt::TerminalApp::implementation
             // External only: the collapsed state the column shows now (mirrors _externalCollapsed after a
             // rebuild), so a rebuild touches the chevron, the scroller and the alignment only on a change.
             bool shownCollapsed{ false };
+            // --- Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe"): a STATE column's
+            // card list is VIRTUALIZED and edited in place, the side panel's recipe (SIDE_PANEL.md §2f). `cards` holds
+            // [topSpacer][the realized cards][bottomSpacer]: only the rows near the column's viewport have cards
+            // (VirtualListWindow.h's planner), every row above them folds into the top spacer and every row below into
+            // the bottom one, at the column's stride — so the list is rowIds.size() * stride tall whichever rows are
+            // realized, and a scroll in flight never sees its extent move. A realized card stays while its row's key
+            // (_BoardCardKey) is the one it was built for; a changed key remakes that one card in place. The External
+            // census keeps a plain list (a handful of cards): `virtualized` false, no spacers.
+            bool virtualized{ false };
+            winrt::Windows::UI::Xaml::Controls::Border topSpacer{ nullptr }; // the rows above the realized range
+            winrt::Windows::UI::Xaml::Controls::Border bottomSpacer{ nullptr }; // the rows below it
+            std::vector<std::wstring> rowIds; // the column's sessions in board order (the last rebuild's)
+            std::vector<uint64_t> rowKeys; // each row's card key, parallel to rowIds
+            std::vector<size_t> rowSnapshot; // each row's index into _boardSnapshot (what a new card is built from), parallel to rowIds
+            size_t realizedFirst{ 0 }; // the realized rows [realizedFirst, realizedLast)
+            size_t realizedLast{ 0 };
+            std::vector<std::wstring> order; // the realized cards' ids in panel order, between the spacers (the plan's mirror)
+            std::unordered_map<std::wstring, BoardCardView> views; // id -> its realized card
+            double stride{ 0.0 }; // a card's measured height + its bottom margin; 0 until a card of this column was measured
+            bool errorColumn{ false }; // the Error column: its cards carry two more lines (the default stride differs)
+            bool realizing{ false }; // a pass is running: a spacer write's ViewChanged lands here and is dropped
+            bool realizeQueued{ false }; // a follow-up pass (to measure the cards a pass built) is queued
         };
         // Agentmaster (UI_THREAD.md §12): the persistent column for `key`, built on its first use with a
         // pinned header over a vertically scrolling card list. The column fills the board height, so a tall
@@ -953,6 +1035,58 @@ namespace winrt::TerminalApp::implementation
         //   throws — winrt::hresult_error from XAML construction / writes.
         void _FillExternalColumn(BoardColumnView& view);
         winrt::Windows::UI::Xaml::Controls::Button _MakeExternalCard(const ::Agentmaster::ExternalClaudeRow& ex);
+        // Agentmaster (UI_THREAD.md §20j item 4): the KEY of a session's board card — every fact _MakeCard draws, framed
+        // (BoardVirtualList.h's CardKeyBuilder): the title, the state, the selection, the resolved band color, dormancy,
+        // the recap, the tags and their colors, the draft (its first line, its staleness bucket, its paste refs, still or
+        // pulsing), the kind, both folders, the error, whether a timing line exists, the model and the context count, the
+        // queue badge and the runner's mode and hold, the ⚡ state, the countdown bar's anchor and span. NOT the timing
+        // text or the bar's fill: the 30-s tick and the 1-s drainer update those in place.
+        //   s       - the session (from _boardSnapshot).
+        //   warmNow - ServerCacheStillWarm for it now (the ⚡), computed once per rebuild by the caller.
+        //   returns - the key; equal keys = an identical card. Never throws (a failed lookup leaves its field empty).
+        uint64_t _BoardCardKey(const ::Agentmaster::SessionInfo& s, bool warmNow) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): bring one virtualized column's cards in step with its rows (the side
+        // panel's _SidePanelSyncRealizedCards, for a board column): measure the stride from the realized cards (once:
+        // after it, every card is pinned to it — the "one fixed height per column" of the owner's pick); plan the realized
+        // rows around `anchorRow` or from the viewport; keep each realized card whose key still matches, remake one whose
+        // key changed (in its place), build the new rows' cards from _boardSnapshot; move them into the range's order with
+        // the fewest removes / inserts / moves; size the spacers; queue a follow-up pass when cards were built (their
+        // heights are known only after layout).
+        //   view          - the column (virtualized; a plain column is left alone).
+        //   modelsChanged - the rows' keys may have changed (a rebuild): compare them; a scroll pass passes false.
+        //   anchorRow     - a row to realize around (BringSelectedIntoView), or ::Agentmaster::kNoAnchorRow.
+        //   returns       - false when the column ended out of step with its mirror (the caller resets it and retries).
+        //   throws        - winrt::hresult_error from XAML edits, std::bad_alloc; every caller contains it.
+        bool _SyncBoardColumnRealized(BoardColumnView& view, bool modelsChanged, size_t anchorRow);
+        // Agentmaster (UI_THREAD.md §20j item 4): drop every realized card of a column and put its panel back to
+        // [topSpacer][bottomSpacer] (a mirror that went out of step; the Error column leaving the board).
+        //   view   - the column.
+        //   throws - winrt::hresult_error from the panel edits (the callers contain it).
+        void _ResetBoardColumnCards(BoardColumnView& view);
+        // Agentmaster (UI_THREAD.md §20j item 4): rebuild the page-wide card lists the ticks walk — _cardTimingBinds,
+        // _cardProgress, _cardWarmShown, _boardCardsById — from the realized cards of every virtualized column (a kept
+        // card's _MakeCard did not run this time, so its entries come from its BoardCardView). Never throws (allocation
+        // failure is contained and logged: the ticks then skip a card until the next pass).
+        void _RebuildBoardBookkeeping() noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): a column's ScrollViewer moved, or its viewport changed size: plan again
+        // (a few multiplications) and run a pass only when the realized rows no longer cover the viewport's NEAR rows.
+        //   key - the column's key in _boardColumns. Never throws.
+        void _OnBoardColumnViewChanged(const std::wstring& key) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): queue ONE Low-priority pass for a column (after the layout pass that
+        // measures the cards a pass just built). Coalesced per column. Never throws.
+        //   key - the column's key.
+        void _QueueBoardColumnRealize(const std::wstring& key) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): run one realize pass outside a rebuild (a scroll, a follow-up measure, a
+        // reveal) and keep the page-wide card lists and the countdown timer in step. A pass that ends out of step resets
+        // the column and runs once more. Never throws (logged, Rule #18).
+        //   view      - the column.
+        //   why       - for the log line of a reset ("scroll", "measure", "reveal").
+        //   anchorRow - a row to realize around, or ::Agentmaster::kNoAnchorRow.
+        void _RunBoardColumnRealize(BoardColumnView& view, const wchar_t* why, size_t anchorRow) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): the last rebuild's live sessions, KEPT until the next one, so a card a
+        // scroll realizes later is built from the same data its row was keyed on (rowSnapshot indexes it). One copy of the
+        // live set, replaced by each _Refresh (which already made it).
+        std::vector<::Agentmaster::SessionInfo> _boardSnapshot;
 
         // Draggable pane splitters (resize + on-hover cursor + persisted sizes).
         // `vertical` == a vertical bar dividing the bottom COLUMNS (↔, resizes Tree/Plan);
@@ -1016,15 +1150,25 @@ namespace winrt::TerminalApp::implementation
         //   throws  — nothing.
         winrt::Windows::UI::Xaml::Controls::Panel _SettingsForeignHost() const noexcept;
         // Put one of the cog's layers (the overlay, the "Specify a model" prompt) into `target`, out of whatever Panel holds
-        // it now: an element has one parent, and appending one that has a parent throws.
+        // it now: an element has one parent, and appending one that has a parent throws ("Element is already the child of
+        // another element", 0x800F1000).
+        // ⚠ The panel that holds it is found through the panels' Children — this page's _root first — and only then through
+        // the visual tree. VisualTreeHelper::GetParent (and FrameworkElement::Parent) answer NULL for an element whose
+        // ancestors are out of the live tree, although the element still sits in its panel's Children (measured 2026-11-26
+        // in a XAML island: tools/xaml-offtree-parent-probe). _root is out of the live tree whenever a tab is on screen —
+        // exactly when the cog moves over the window's tab — so a move that asked the tree alone appended a still-parented
+        // layer and threw: the side panel's ⋯ ▸ Settings never once opened over a tab (production 0.8.0.18). The window's
+        // panel of a stay over the window is always in the live tree, so the tree does name it on the way home.
         //   layer  — the layer; null does nothing.
         //   target — the panel it must be in; null does nothing.
         //   index  — < 0: the layer must be target's LAST child (drawn over every sibling) — moved to the end even when target
         //            already holds it elsewhere; >= 0: the layer must be IN target — inserted at `index` (clamped to the end)
         //            when it is not, left where it is when it is.
-        //   throws — winrt::hresult_error from the collections, or E_UNEXPECTED (ours) when the current parent is not a
-        //            Panel — the layer is then left where it was. The callers contain it.
-        static void _MoveSettingsLayer(const winrt::Windows::UI::Xaml::UIElement& layer, const winrt::Windows::UI::Xaml::Controls::Panel& target, int32_t index);
+        //   throws — winrt::hresult_error from the collections (0x800F1000 when the layer sits in a panel that neither _root's
+        //            Children nor the live tree can name — no such panel exists by construction), or E_UNEXPECTED (ours) when
+        //            the visual parent is not a Panel — the layer is then left where it was. The callers contain it.
+        // Not static: it reads _root. UI thread only.
+        void _MoveSettingsLayer(const winrt::Windows::UI::Xaml::UIElement& layer, const winrt::Windows::UI::Xaml::Controls::Panel& target, int32_t index);
         // Bring the cog's layers back into _root at their own places: the overlay right BELOW the two modals that open over
         // it (the "Claude not detected" gate, built after it, and the "Specify a model" prompt), the prompt last (its place
         // since its first use). A layer already in _root stays where it is. No-op before the layout is built.
@@ -1175,18 +1319,25 @@ namespace winrt::TerminalApp::implementation
         // and re-validates the launch box if claude is now available. Runs the Win32 modal OFF the click
         // tick (the XAML-Islands deferral rule). `fromSettings` true => also refresh the Settings fields.
         void _BrowseForClaudeExe(bool fromSettings);
+        /// <summary>"Browse for pwsh.exe…": a file dialog that fills the path box. Saved with the form, like a typed path.</summary>
+        void _BrowseForPwsh();
 
         // Agentmaster (FAVORITES.md): the Archived overlay/page + their methods were removed — the
         // Sessions browser is the sole history view (closed sessions stay there, resumable, starred).
-        // Agentmaster: keep-awake control — a TRI-MODE button (Off / Always / While-Running).
-        // _CycleKeepAwake advances the mode (Off -> Always -> WhileRunning -> Off); _RefreshKeepAwakeHold
-        // computes the DESIRED execution-state hold for the current mode (Always => always hold; WhileRunning
-        // => hold iff a live session is actively Running) and, on a transition only, calls SetThreadExecutionState
-        // (ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED to hold, ES_CONTINUOUS alone to release). It is
-        // also called from _Refresh so WhileRunning tracks the fleet live; pass the already-fetched snapshot to
-        // avoid a second Snapshot() copy. _UpdateKeepAwakeButton repaints the button to reflect mode + hold.
-        void _CycleKeepAwake();
-        void _RefreshKeepAwakeHold(const std::vector<::Agentmaster::SessionInfo>* sessions = nullptr);
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the TRI-MODE Keep Awake button (Off / Always / While running) — a VIEW
+        // of the app-wide hub (::Agentmaster::SharedKeepAwake), like the side panel's ⋯ and the tab row's ▾ menu rows. The hub
+        // alone holds the PC awake (a Windows power request) and judges While running from the fleet; this page holds nothing
+        // and reads no fleet for it (it used to: a SetThreadExecutionState per window on the ONE UI thread every window shares,
+        // so one window's Off released another's hold, and a closed window could leave the PC awake unseen).
+        // A click steps the mode the button SHOWS (Off -> Always -> While running -> Off: KeepAwakeNextMode) and asks the hub
+        // to set it; the hub tells every window, which repaints through SetKeepAwakeShown. The button is also repainted at
+        // once from the hub here, so the click's own window never waits for the hop. Never throws (a failure is logged and the
+        // button keeps its previous look until the next change).
+        void _CycleKeepAwake() noexcept;
+        // Repaint the Keep Awake button for (_keepAwakeMode, _keepAwakeHeld): its glyph and word per mode, and its fill —
+        // default chrome for Off, green while the hub holds, amber while a mode asks but nothing is held. Change-gated on the
+        // pair (_keepAwakeRendered*), so SetKeepAwakeShown can be called after every hub change for free. A no-op until the
+        // button is built. Throws what setting the button's content or brushes throws (winrt::hresult_error; not expected).
         void _UpdateKeepAwakeButton();
         // Agentmaster (M10 Increment 3): the "Reopen Windows (N)" recover button. _UpdateReopenButton
         // sets its label to the recoverable-window count and shows it only when N>0; _OnReopenWindows
@@ -1438,7 +1589,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::TextBlock _boardScope{ nullptr }; // Agentmaster: "[scope: <dir>]" — shown ONLY while a directory is scoped (the old "[all directories]" placeholder is gone; it was display-only)
         winrt::Windows::UI::Xaml::Controls::Button _showAllBtn{ nullptr }; // Agentmaster: the board's "Show all" — collapsed while already showing all (empty scope), shown once a dir is scoped
         winrt::Windows::UI::Xaml::Controls::Button _boardScopeBtn{ nullptr }; // Agentmaster: the board's LOCAL/GLOBAL toggle after the "TRIAGE BOARD" title — same state as _treeScopeBtn (External reads GLOBAL)
-        winrt::Windows::UI::Xaml::Controls::Button _boardSortBtn{ nullptr }; // Agentmaster: the board's MOST ACTIVE/NEWEST/OLDEST/A-Z sort toggle after the scope toggle (global, persisted; AppSettings::boardSort, separate from _treeSortBtn)
+        winrt::Windows::UI::Xaml::Controls::Button _boardSortBtn{ nullptr }; // Agentmaster: the board's MOST ACTIVE/MOST RECENT/NEWEST/OLDEST/A-Z sort toggle after the scope toggle (global, persisted, default MOST RECENT; AppSettings::boardSort, separate from _treeSortBtn)
         winrt::Windows::UI::Xaml::Controls::Button _boardRefreshBtn{ nullptr }; // Agentmaster: the board's ↻ refresh button after the sort toggle (re-scan + redraw the whole tab; twin of _treeRefreshBtn)
         winrt::Windows::UI::Xaml::Controls::Button _clearSelBtn{ nullptr }; // Agentmaster: the board's "Clear" button next to LOCAL/GLOBAL — deselect the current card/row; hidden while nothing is selected (synced by _RebuildBoard, like _showAllBtn)
         // Agentmaster (bookmark tags): the board header's TAG FILTER chips row, mounted in the header
@@ -1449,9 +1600,96 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ScrollViewer _boardTagChipsScroll{ nullptr };
         winrt::Windows::UI::Xaml::Controls::StackPanel _boardTagChipsPanel{ nullptr };
         winrt::Windows::UI::Xaml::Controls::Button _treeScopeBtn{ nullptr }; // Agentmaster: the LOCAL/GLOBAL/EXTERNAL toggle after the "EXPLORER TREE" title
-        winrt::Windows::UI::Xaml::Controls::Button _treeSortBtn{ nullptr }; // Agentmaster: the NEWEST/OLDEST/MOST ACTIVE/A-Z sort toggle after the scope toggle (global, persisted)
+        winrt::Windows::UI::Xaml::Controls::Button _treeSortBtn{ nullptr }; // Agentmaster: the NEWEST/OLDEST/MOST ACTIVE/MOST RECENT/A-Z/BY PID sort toggle after the scope toggle (global, persisted, default MOST RECENT; AppSettings::treeSort)
         winrt::Windows::UI::Xaml::Controls::Button _treeRefreshBtn{ nullptr }; // Agentmaster: the ↻ refresh button after the sort toggle (reload the current scope's data)
         winrt::Windows::UI::Xaml::Controls::StackPanel _treeHost{ nullptr };
+        // --- Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe", 2026-12-04): the Explorer
+        // Tree (LOCAL / GLOBAL) VIRTUALIZED and edited in place, as the board's state columns. _RebuildTree computes the
+        // flat list of rows (_treeRows: folder headers, session rows, the rename box, the empty-tree message), each with a
+        // KEY (BoardVirtualList.h); the realize pass (_SyncTreeRealized) keeps only the rows near the viewport as elements
+        // between two spacers, keeps an element whose key still matches, and remakes or builds only what changed. Every
+        // row but the rename box is pinned to the tree's measured row height. The EXTERNAL scope keeps its plain list
+        // (_treeVirtualMode false: no spacers, _RebuildExternalTree appends as before).
+        struct TreeRowSpec
+        {
+            enum class Kind : uint8_t
+            {
+                Message, // the empty tree's one line (`dir` holds its text)
+                Header, // a working folder
+                Session, // a session row
+                Rename, // the in-place rename box standing in for a session's row
+            };
+            Kind kind{ Kind::Message };
+            std::wstring id; // "m:" / "h:<folder>" / "t:<session id>" / "r:<session id>": unique per row
+            uint64_t key{ 0 }; // equal key = the realized element is current
+            std::wstring dir; // Header: the folder; Message: the text
+            std::wstring prevDir; // Header: the header above it ("" for the topmost) — its click's collapse rule
+            int count{ 0 }; // Header: the open sessions in the folder
+            bool collapsed{ false }; // Header: folded
+            size_t snapshot{ 0 }; // Session / Rename: the session's index in _boardSnapshot
+            bool local{ true }; // Session: hosted by this window (GLOBAL scope shows the others with an "outside" pill)
+        };
+        struct TreeRowView
+        {
+            winrt::Windows::UI::Xaml::FrameworkElement element{ nullptr };
+            uint64_t key{ 0 };
+            winrt::Windows::UI::Xaml::Controls::TextBlock timing{ nullptr }; // a session row's 30-s timing text (null: none)
+            winrt::Windows::UI::Xaml::Controls::Button sessionButton{ nullptr }; // a session row's Button (the focus-restore map)
+            bool pinnable{ true }; // false for the rename box (it wraps and grows)
+            bool heightPinned{ false }; // the element's Height was set to the tree's measured stride
+        };
+        winrt::Windows::UI::Xaml::Controls::ScrollViewer _treeScroll{ nullptr }; // the tree's viewport (built with _treeHost)
+        winrt::Windows::UI::Xaml::Controls::Border _treeTopSpacer{ nullptr }; // the rows above the realized range
+        winrt::Windows::UI::Xaml::Controls::Border _treeBottomSpacer{ nullptr }; // the rows below it
+        bool _treeVirtualMode{ false }; // _treeHost holds [top spacer][rows][bottom spacer] (false: the EXTERNAL plain list)
+        std::vector<TreeRowSpec> _treeRows; // the last rebuild's rows, in tree order
+        std::vector<std::wstring> _treeOrder; // the realized rows' ids in panel order between the spacers (the mirror)
+        std::unordered_map<std::wstring, TreeRowView> _treeViews; // id -> its realized element
+        size_t _treeRealizedFirst{ 0 }; // the realized rows [first, last)
+        size_t _treeRealizedLast{ 0 };
+        double _treeStride{ 0.0 }; // a row's measured height; 0 until a row was measured (kTreeRowDefaultStride until then)
+        bool _treeRealizing{ false }; // a pass is running (a spacer write's ViewChanged is dropped)
+        bool _treeRealizeQueued{ false }; // a follow-up pass is queued
+        // The folder header of one row (the old _RebuildTree's header block, unchanged): ▸/▾, the path, the count; a click
+        // un-collapses, scopes, or collapses and scopes the folder above (spec.prevDir). Throws what XAML construction throws.
+        winrt::Windows::UI::Xaml::Controls::Button _MakeTreeHeader(const TreeRowSpec& spec);
+        // One session row (the old _RebuildTree's row block, unchanged): the state dot, the title, the codex and "outside"
+        // pills, the state label, the timing line, and its click / keys / menu. Registers its timing text in
+        // _rowTimingBinds and itself in _treeRowsById, as before (the pass copies both into its view).
+        //   s     - the session (from _boardSnapshot).
+        //   local - hosted by this window. Throws what XAML construction throws.
+        winrt::Windows::UI::Xaml::Controls::Button _MakeTreeSessionRow(const ::Agentmaster::SessionInfo& s, bool local);
+        // The in-place rename editor standing in for a session's row (the old block, unchanged); sets _renameBox.
+        winrt::Windows::UI::Xaml::Controls::TextBox _MakeTreeRenameBox(const ::Agentmaster::SessionInfo& s);
+        // Build the element of one row spec into a view (what it registered copied in). Throws what the builders throw.
+        TreeRowView _MakeTreeRowView(const TreeRowSpec& spec);
+        // The tree's realize pass: the board column pass for the tree (measure once and pin, plan, keep / remake / build,
+        // the fewest edits, the spacers, verify). Returns false when the panel ended out of step with its mirror.
+        //   modelsChanged - compare the rows' keys (a rebuild); a scroll pass passes false.
+        //   anchorRow     - a row to realize around (BringSelectedIntoView), or ::Agentmaster::kNoAnchorRow.
+        //   throws        - winrt::hresult_error from XAML edits, std::bad_alloc; the callers contain it.
+        bool _SyncTreeRealized(bool modelsChanged, size_t anchorRow);
+        // Drop every realized row and put _treeHost back to [top spacer][bottom spacer] (`virtualMode`), or empty (the
+        // EXTERNAL scope's plain list). Throws what the panel edits throw.
+        void _ResetTreeRows(bool virtualMode);
+        // Rebuild _rowTimingBinds and _treeRowsById from the realized rows (a kept row's builder did not run again).
+        // Never throws (an allocation failure is logged: the tick skips a row until the next pass).
+        void _RebuildTreeBookkeeping() noexcept;
+        // The tree's ScrollViewer moved: plan, and pass only when the realized rows no longer cover the viewport's NEAR
+        // rows. Never throws.
+        void _OnTreeViewChanged() noexcept;
+        // Queue ONE Low-priority tree pass (after the layout that sized the viewport or measured new rows). Never throws.
+        void _QueueTreeRealize() noexcept;
+        // Run one tree pass outside a rebuild (a scroll, a measure, a reveal); a pass that ends out of step resets the
+        // rows and runs once more. Never throws (logged).
+        //   why       - for the reset's log line.
+        //   anchorRow - a row to realize around, or ::Agentmaster::kNoAnchorRow.
+        void _RunTreeRealize(const wchar_t* why, size_t anchorRow) noexcept;
+        // Agentmaster (UI_THREAD.md §20j item 4): is a realize pass of the tree or of a board column running right now? A
+        // pass reads _boardSnapshot and its rows, so _Refresh never replaces them under one: a refresh that re-entered a
+        // pass (an element the pass removed handing focus on synchronously) is deferred to the next tick instead.
+        //   returns - true while a pass runs. Never throws.
+        bool _AnyRealizePassRunning() const noexcept;
         // Agentmaster: id -> the live board card / tree row Button, repopulated on every _Refresh
         // (cleared + refilled by _RebuildBoard / _RebuildTree). Used ONLY to RESTORE keyboard focus
         // onto the same card/row after a rebuild: _Refresh recreates every element on any registry
@@ -1626,17 +1864,17 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Button _reopenBtn{ nullptr }; // Agentmaster (M10): "Reopen Windows (N)" -> reopen saved-but-not-open windows (shown only when N>0)
         winrt::Windows::UI::Xaml::Controls::Button _activateAllBtn{ nullptr }; // Agentmaster (eager-init): "Activate All Tabs (N)" -> wake this window's dormant tabs (shown only when N>0)
         bool _activateAllBusy{ false }; // Agentmaster (eager-init pacing): true while the page's drip is waking this window's tabs — relabels/disables _activateAllBtn + disables _cwdBox (SetActivateAllBusy)
-        winrt::Windows::UI::Xaml::Controls::Button _keepAwakeBtn{ nullptr }; // Agentmaster: tri-mode "Keep Awake" button -> SetThreadExecutionState keeps the PC + display from sleeping
-        // Agentmaster: the user-selected keep-awake mode. Off = sleep normally; Always = always hold the
-        // execution-state flag; WhileRunning = hold ONLY while a live session is actively Running (so the
-        // machine can sleep once every agent is idle/waiting/done — and never mid-turn).
-        enum class KeepAwakeMode { Off, Always, WhileRunning };
-        KeepAwakeMode _keepAwakeMode{ KeepAwakeMode::Off };
-        bool _keepAwakeHeld{ false }; // whether SetThreadExecutionState is CURRENTLY holding the flag (drives transition-only OS calls + the button color)
-        // Last-rendered button appearance — _UpdateKeepAwakeButton repaints ONLY on a (mode, held) transition,
-        // so the frequent _Refresh -> _RefreshKeepAwakeHold calls don't rebuild the content + resources (or
-        // flicker the button) every tick. _keepAwakeRendered forces the very first paint.
-        KeepAwakeMode _keepAwakeRenderedMode{ KeepAwakeMode::Off };
+        winrt::Windows::UI::Xaml::Controls::Button _keepAwakeBtn{ nullptr }; // Agentmaster: the tri-mode "Keep Awake" button — a view of the app-wide hub (AGENT_MANAGER.md "Keep Awake")
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the hub's pair as this window last HEARD it — DISPLAY mirrors, written only
+        // by SetKeepAwakeShown (and by _CycleKeepAwake's immediate re-read of the hub). The hub owns the truth: Off = the PC
+        // sleeps as usual; Always = held awake while the app runs; While running = held only while an open session is Running,
+        // so the PC can still sleep once every agent rests. _keepAwakeHeld is the green/amber choice, never an OS flag here.
+        ::Agentmaster::KeepAwakeMode _keepAwakeMode{ ::Agentmaster::KeepAwakeMode::Off };
+        bool _keepAwakeHeld{ false };
+        // The pair the button was last PAINTED with — _UpdateKeepAwakeButton repaints only on a change, so the hub's notifications
+        // (one per change, in every window) never rebuild the content and its resources, or flicker the button, for nothing.
+        // _keepAwakeRendered forces the very first paint.
+        ::Agentmaster::KeepAwakeMode _keepAwakeRenderedMode{ ::Agentmaster::KeepAwakeMode::Off };
         bool _keepAwakeRenderedHeld{ false };
         bool _keepAwakeRendered{ false };
         // ---- "Claude not detected" overlay (native-exe-only policy gate) ----
@@ -1687,6 +1925,15 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ScrollViewer _settingsScroll{ nullptr }; // single scroller; its Content is the active tab's panel
         int _settingsActiveTab{ 0 }; // index of the showing tab (reset to 0 on each _ShowSettings)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setSkipPermissions{ nullptr };
+        /// <summary>The cog's switch for AppSettings::shimSkipPermissions (a claude typed in a tab); null until the cog is built.</summary>
+        winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setShimSkipPermissions{ nullptr };
+        /// <summary>The cog's PowerShell 7 rows (POWERSHELL7.md §4): what sessions run in, the path the user may name, and the install
+        /// button, shown only while there is none. Null until the cog is built.</summary>
+        winrt::Windows::UI::Xaml::Controls::TextBlock _setPowerShell7Status{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBox _setPowerShell7Path{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::Button _setPowerShell7Install{ nullptr };
+        /// <summary>Opens the window's install question (SetPowerShell7InstallHandler).</summary>
+        std::function<void()> _powerShell7InstallHandler;
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTrustWorkspace{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBox _setModel{ nullptr };
         winrt::Windows::UI::Xaml::Controls::TextBox _setLaunchModels{ nullptr }; // launch-model picker: multi-line "Display name | model-id" list (one per line) feeding every "Open New Session Here" / "Fork session" submenu
@@ -1705,6 +1952,7 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setCarryDraftOnFork{ nullptr }; // PENDING_INPUT.md §11 — the FORK CARRY: copy the source's unsent draft (pastes expanded) into a new fork's box; SESSIONS tab (not autorunner-gated — release builds fork too)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setResumeApiErrorTurns{ nullptr }; // HOOKS.md "API-error turns" — AppSettings::resumeApiErrorTurns: before a resume, rewind a turn an API error ended so the resumed claude continues it; SESSIONS tab, read fresh by each resume seam (no live push needed)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setAutoRestartConnectionLost{ nullptr }; // HOOKS.md "Connection lost mid-response — the automatic restart" — AppSettings::autoRestartOnConnectionLost: the hosting window restarts a session that died on "Connection lost mid-response" by itself, uninterrupted; SESSIONS tab, read live from each page's settings copy (the Save sink and the broadcast keep it current)
+        winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setWakeStoppedBackgroundWork{ nullptr }; // HOOKS.md "Background work a restart stopped — the wake" — AppSettings::wakeAfterStoppedBackgroundWork: the hosting window sends "Resume" (through the agentmaster-link mod, what stopped as a system-reminder) to a session whose last turn waited on background work a restart stopped; SESSIONS tab, read live from each window's settings copy at the arm and the send
         // SESSIONS.md §9.6 / SIDE_PANEL.md §2h — the AI search's PARK delay (SESSIONS tab, "AI SEARCH"): how many minutes the idle
         // search process lives after its last use (AppSettings::sessionsAiParkMinutes, 1..1440, blank -> 120). Read by the next
         // park that is armed (the Sessions page's last-page-out, the side panel's request end), so a Save needs no live push.
@@ -1719,6 +1967,13 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::TextBlock _setSessionDbStatus{ nullptr };
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setConfirmKill{ nullptr };
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setReapOrphans{ nullptr }; // OBSERVER.md §13a: shut down a session whose terminal host died (reapOrphanedSessions)
+        // AGENT_MANAGER.md "The low-RAM park": the Behavior tab's MEMORY boxes - the free-RAM line in MB (lowRamParkBelowMb,
+        // blank / 0 = never) and the quiet time in hours (lowRamParkIdleHours, blank -> 24). Read on Save through the clamps.
+        winrt::Windows::UI::Xaml::Controls::TextBox _setLowRamParkBelowMb{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBox _setLowRamParkIdleHours{ nullptr };
+        // AGENT_MANAGER.md "The low-RAM park" -> "Always" (the owner's pick of 2026-12-21): the MEMORY section's toggle that
+        // parks long-quiet sessions whatever the free RAM (idleParkAlways); the quiet-time box above is shared with it.
+        winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setIdleParkAlways{ nullptr };
         // PERSISTENCE.md §18: Behavior tab -> STARTUP, "When several windows were open at the last exit" — Ask every time /
         // Reopen them all / Start with a single window (AppSettings::reopenWindowsAtStart; item index == the enum's value).
         // Read by the app exe at the next start; the question's "Remember my choice" writes the same setting.
@@ -1750,6 +2005,10 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::CheckBox _setNotifyError{ nullptr }; // Running -> Error
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySuppressFocused{ nullptr }; // skip the toast when the session's tab is focused in the active window (default ON)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySound{ nullptr }; // play the Windows notification sound (OFF => <audio silent/>; default ON)
+        winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifyStyle{ nullptr }; // NOTIFICATIONS.md §11: 0 = Agentmaster's card (default), 1 = Windows' notification with the card's animated icon, 2 = Windows' notification as before the card (AppSettings::notificationStyle)
+        winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setNotifySummary{ nullptr }; // NOTIFICATIONS.md §11.4: the AI summary on each notification (AppSettings::notifySummary; default ON)
+        winrt::Windows::UI::Xaml::Controls::ComboBox _setNotifySummaryModel{ nullptr }; // its model: 0 = Haiku 5.5 (default), 1 = Sonnet 5.5, 2 = another id the file names (kept as is)
+        std::wstring _notifySummaryModelCustom; // the id the summary model's third item shows ("" = no third item)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTaskbarUnreadBadge{ nullptr }; // the unread-session count on the taskbar button (AppSettings::taskbarUnreadBadge, NOTIFICATIONS.md section 8; default ON; deliberately NOT greyed by the toast master)
         winrt::Windows::UI::Xaml::Controls::ToggleSwitch _setTaskbarUnreadFrame{ nullptr }; // the per-window frame on the taskbar / Alt+Tab preview of a window with unread tabs (AppSettings::taskbarUnreadThumbnailFrame, NOTIFICATIONS.md section 9; default ON; independent of the count and the toast master)
         // MESSAGING tab (MESSAGING.md — the fleet in Telegram): the master switch, the bot token (typed here, stored in
@@ -1966,6 +2225,38 @@ namespace winrt::TerminalApp::implementation
         // settings.json named — kept and written back as it is, so a Save never replaces an id the user chose outside the cog.
         winrt::Windows::UI::Xaml::Controls::ComboBox _setAiTitleModel{ nullptr };
         std::wstring _aiTitleModelCustom; // that model id ("" = none: the combo has its two items only)
+        // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): two always-shown multi-line boxes holding the
+        // SYSTEM PROMPT of each naming call — the first-prompt naming's (AppSettings::aiTitleInstructions) and Telegram's
+        // /retitle's (aiRetitleInstructions). Each opens on the stored text, or the built-in prompt while the key is empty, and its
+        // Save stores "" again when the box still holds the built-in text or nothing (AiTitleInstructionsToSave), so the default
+        // keeps following later builds. Under each box a status line (the built-in text / your own / empty) beside a Reset link
+        // that refills the box with the built-in prompt (form only: Save commits, Cancel discards).
+        winrt::Windows::UI::Xaml::Controls::TextBox _setAiTitleInstructions{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock _setAiTitleInstructionsStatus{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBox _setAiRetitleInstructions{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock _setAiRetitleInstructionsStatus{ nullptr };
+        /// <summary>
+        /// Builds one instructions box into the TAB TITLES section: a multi-line, wrapping, fixed-height TextBox (it scrolls inside
+        /// past ~9 lines — the user's pick "Shown, scrolls"), then a row with its status line and a "Reset to the default
+        /// instructions" link. The box starts EMPTY: _ShowSettings seeds it on every open (the stored text, else the built-in
+        /// prompt). Its TextChanged and the link's Click reach the page through a weak reference (the overlay is the page's own).
+        /// </summary>
+        /// <param name="panel">The Tabs &amp; Overlay panel the box, the row and nothing else are appended to.</param>
+        /// <param name="retitle">false = the first-prompt naming's box (AiTitleSystemPrompt); true = /retitle's
+        /// (AiRetitleSystemPrompt): its header, tip, Reset text and the [nav] log word.</param>
+        /// <param name="box">Receives the TextBox (one of the two members above).</param>
+        /// <param name="status">Receives the status TextBlock (one of the two members above).</param>
+        /// <exception cref="winrt::hresult_error">If a XAML element cannot be created or appended (the cog's build lets it pass,
+        /// as for every other control it builds).</exception>
+        void _BuildAiTitleInstructionsBox(const winrt::Windows::UI::Xaml::Controls::StackPanel& panel, bool retitle,
+                                          winrt::Windows::UI::Xaml::Controls::TextBox& box, winrt::Windows::UI::Xaml::Controls::TextBlock& status);
+        /// <summary>
+        /// Re-renders both boxes' status lines from their CURRENT (unsaved) text — "The default instructions." / "Your own
+        /// instructions — …" (amber) / "Empty: …" (JudgeAiTitleInstructions) — on every TextChanged, every Reset and the seed on
+        /// open. Null-safe: a box or line not built yet is skipped.
+        /// </summary>
+        /// <exception cref="winrt::hresult_error">If a XAML property cannot be set (not expected on the UI thread).</exception>
+        void _RefreshAiTitleInstructionsStatus();
         winrt::Windows::UI::Xaml::Controls::ComboBox _setFavoriteIcon{ nullptr }; // TABS: the FAVORITE marker glyph on a live session's tab — Crown (default) / Star (FAVORITES.md §5a); GLOBAL
         // TABS -> SIDE PANEL (SIDE_PANEL.md §2q): the collapsed side panel's card leather — item 0 Cognac & Cream (the default),
         // item 1 Charcoal & Silver (the SidePanelCardLeather order). GLOBAL; the Save sink and the cross-window broadcast re-skin

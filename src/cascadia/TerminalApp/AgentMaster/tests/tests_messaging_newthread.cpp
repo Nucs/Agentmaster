@@ -1217,11 +1217,16 @@ namespace
                   "W17: a chip without its value or a stop with one is no button; the older tags keep their meaning");
 
             // --- the timer table ---
-            CHECK((kNewThreadTimerCount == 7 && NewThreadTimerMs(0) == 0 && NewThreadTimerMs(1) == 3600000LL && NewThreadTimerMs(2) == 3 * 3600000LL &&
+            CHECK((kNewThreadTimerCount == 9 && NewThreadTimerMs(0) == 0 && NewThreadTimerMs(1) == 3600000LL && NewThreadTimerMs(2) == 3 * 3600000LL &&
                    NewThreadTimerMs(3) == 6 * 3600000LL && NewThreadTimerMs(4) == 16 * 3600000LL && NewThreadTimerMs(5) == 24 * 3600000LL &&
-                   NewThreadTimerMs(6) == 72 * 3600000LL && NewThreadTimerMs(7) == 0),
-                  "W17: Once, 1 h, 3 h, 6 h, 16 h, 24 h, 3 days; an index past the row is Once");
-            CHECK((NewThreadTimerLabel(4) == L"16 h" && NewThreadTimerLabel(6) == L"3 days" && NewThreadTimerLabel(99) == L"Once"), "W17: the chips' labels");
+                   NewThreadTimerMs(6) == 72 * 3600000LL && NewThreadTimerMs(7) == 7LL * 24 * 3600000 && NewThreadTimerMs(8) == 30LL * 24 * 3600000 &&
+                   NewThreadTimerMs(9) == 0),
+                  "W17: Once, 1 h, 3 h, 6 h, 16 h, 24 h, 3 days, then 1 week and 1 month at the END (older buttons keep their lengths); an index past the row is Once");
+            CHECK((NewThreadTimerLabel(4) == L"16 h" && NewThreadTimerLabel(6) == L"3 days" && NewThreadTimerLabel(7) == L"1 week" && NewThreadTimerLabel(8) == L"1 month" &&
+                   NewThreadTimerLabel(99) == L"Once"),
+                  "W17: the chips' labels");
+            CHECK((kNewThreadTimerMaxMs == 30LL * 24 * 3600000 && kNewThreadTimerMaxMs == NewThreadLongestTimerMs()),
+                  "W17: the cap a timer may run is the longest chip, 1 month = 30 days (it was 3 days before 1 week and 1 month came)");
 
             // --- the bot's timers ---
             const int64_t now = 1000000000LL;
@@ -1239,13 +1244,26 @@ namespace
             const NewThreadAutoPicks tb = NewThreadAutoPicksFromJson(tj, now);
             CHECK((tb.modelTarget == L"@mimo-pro" && tb.modelLabel == L"MiMo Pro" && tb.modelUntilMs == t.modelUntilMs && tb.windowUntilMs == t.windowUntilMs),
                   "W17: the running timers round-trip");
+            // The two long chips (2026-12-13): each timer runs its whole length — the old 3-day cap would have cut both, when set
+            // and again when read back from the state file.
+            NewThreadAutoPicks month;
+            SetNewThreadModelTimer(month, L"opus", L"Opus 5.5", now, NewThreadTimerMs(8));
+            SetNewThreadWindowTimer(month, now, NewThreadTimerMs(7));
+            CHECK((month.modelUntilMs == now + 30LL * 24 * 3600000 && month.windowUntilMs == now + 7LL * 24 * 3600000 &&
+                   NewThreadModelTimerActive(month, now + 29LL * 24 * 3600000) && NewThreadWindowTimerActive(month, now + 7LL * 24 * 3600000 - 1) &&
+                   !NewThreadWindowTimerActive(month, now + 7LL * 24 * 3600000) && !NewThreadModelTimerActive(month, now + 30LL * 24 * 3600000)),
+                  "W17: a 1-month timer runs 30 days and a 1-week one 7, not a moment longer, neither cut to 3 days");
+            const NewThreadAutoPicks monthBack = NewThreadAutoPicksFromJson(NewThreadAutoPicksToJson(month, now + 1000), now + 1000);
+            CHECK((monthBack.modelUntilMs == month.modelUntilMs && monthBack.windowUntilMs == month.windowUntilMs && monthBack.modelLabel == L"Opus 5.5"),
+                  "W17: the 1-month and 1-week timers keep their ends through the state file");
             const json::Value later = NewThreadAutoPicksToJson(t, now + 2 * 3600000LL);
             CHECK((later.Find(L"windowUntilMs") == nullptr && later.Find(L"modelUntilMs") != nullptr), "W17: a timer that ran out is not written");
             CHECK((NewThreadAutoPicksToJson(t, now + 7 * 3600000LL).type == json::Value::Type::Null), "W17: with no running timer nothing is written");
             auto garbled = json::Value::MkObj();
             garbled.Set(L"modelSetMs", json::Value::MkNum(static_cast<double>(now)));
-            garbled.Set(L"modelUntilMs", json::Value::MkNum(static_cast<double>(now + 30LL * 24 * 3600000)));
-            garbled.Set(L"windowUntilMs", json::Value::MkNum(static_cast<double>(now + 30LL * 24 * 3600000)));
+            // 400 days: past the 30-day cap of the longest chip (a 30-day end would now be a legal 1-month timer, not a garbled one).
+            garbled.Set(L"modelUntilMs", json::Value::MkNum(static_cast<double>(now + 400LL * 24 * 3600000)));
+            garbled.Set(L"windowUntilMs", json::Value::MkNum(static_cast<double>(now + 400LL * 24 * 3600000)));
             const NewThreadAutoPicks gb = NewThreadAutoPicksFromJson(garbled, now + 1000);
             CHECK((gb.modelUntilMs == now + kNewThreadTimerMaxMs && gb.windowUntilMs == now + 1000 + kNewThreadTimerMaxMs),
                   "W17: a file can never make a timer outlive the longest chip");
@@ -1270,8 +1288,26 @@ namespace
             NewThreadRecord mr = modelStep();
             NewThreadView mv = BuildNewThreadView(mr, now);
             CHECK((WzPress(mv.rows, L"Once").kind == K::ModelTimer && WzPress(mv.rows, L"16 h").kind == K::ModelTimer && WzPress(mv.rows, L"3 days").value == 6 &&
+                   WzPress(mv.rows, L"1 week").kind == K::ModelTimer && WzPress(mv.rows, L"1 week").value == 7 &&
+                   WzPress(mv.rows, L"1 month").kind == K::ModelTimer && WzPress(mv.rows, L"1 month").value == 8 &&
                    mv.html.find(L"Tap a time first") != std::wstring::npos),
-                  "W17: the model step shows the seven chips and says what they do");
+                  "W17: the model step shows the nine chips and says what they do");
+            // The row's own rule, four chips to a row, kept for nine (the owner's pick of 2026-12-14): 1 month alone on the third row.
+            std::vector<size_t> chipRowSizes;
+            std::wstring loneChipData;
+            for (const auto& row : mv.rows)
+            {
+                if (!row.empty() && ParseNewThreadCallbackData(row[0].data).kind == K::ModelTimer)
+                {
+                    chipRowSizes.push_back(row.size());
+                    if (row.size() == 1)
+                    {
+                        loneChipData = row[0].data;
+                    }
+                }
+            }
+            CHECK((chipRowSizes == std::vector<size_t>{ 4, 4, 1 } && loneChipData == L"nt:mt:8"),
+                  "W17: four chips to a row: Once 1 h 3 h 6 h / 16 h 24 h 3 days 1 week / 1 month alone");
             CHECK((ParseNewThreadCallbackData(mv.rows.back()[0].data).kind == K::BackToFolders), "W17: Back and Cancel stay the last row");
             NewThreadOutcome out = ApplyNewThreadButton(mr, WzPress(mv.rows, L"6 h"));
             CHECK((out.kind == O::Render && mr.wizard.modelTimer == 3 && !out.text.empty()), "W17: a chip arms the next choice (a render and a toast)");
@@ -1291,7 +1327,16 @@ namespace
                   "W17: a model tapped with a chip is kept by the bot for its length; the chip goes back to Once; the choice is the user's own");
             CHECK((ApplyNewThreadButton(mr, NewThreadAction{ K::ModelTimer, 1 }).kind == O::Stale), "W17: a model chip tapped at the window step is stale");
             NewThreadRecord past = modelStep();
-            CHECK((ApplyNewThreadButton(past, NewThreadAction{ K::ModelTimer, 7 }).kind == O::Stale && past.wizard.modelTimer == 0), "W17: a chip past the row is stale");
+            CHECK((ApplyNewThreadButton(past, NewThreadAction{ K::ModelTimer, 9 }).kind == O::Stale && past.wizard.modelTimer == 0), "W17: a chip past the row is stale");
+            NewThreadRecord monthStep = modelStep();
+            out = ApplyNewThreadButton(monthStep, WzPress(BuildNewThreadView(monthStep, now).rows, L"1 month"));
+            CHECK((out.kind == O::Render && monthStep.wizard.modelTimer == 8 && out.text.find(L"1 month") != std::wstring::npos),
+                  "W17: the 1 month chip (index 7 and 8 were past the row before) arms the next choice");
+            const NewThreadView monthView = BuildNewThreadView(monthStep, now);
+            CHECK((monthView.html.find(L"kept for every new session for 1 month") != std::wstring::npos), "W17: the step says the 1 month length");
+            out = ApplyNewThreadButton(monthStep, WzPress(monthView.rows, L"Opus"));
+            CHECK((out.kind == O::CollectWindows && out.modelTimerMs == 30LL * 24 * 3600000 && out.timedModelTarget == L"opus"),
+                  "W17: a model tapped with 1 month is kept for 30 days");
             NewThreadRecord def = modelStep();
             ApplyNewThreadButton(def, NewThreadAction{ K::ModelTimer, 1 });
             out = ApplyNewThreadButton(def, NewThreadAction{ K::ModelDefault, 0 });
@@ -1355,6 +1400,12 @@ namespace
             ApplyNewThreadButton(wt, NewThreadAction{ K::WindowTimer, 2 });
             out = ApplyNewThreadText(wt, L"window 1");
             CHECK((out.kind == O::Launch && out.windowTimerMs == 3 * 3600000LL && wt.wizard.windowId == L"{W1}"), "W17: a typed window number uses the chip like a tap");
+            NewThreadRecord wweek = windowStep();
+            CHECK((WzPress(BuildNewThreadView(wweek, now).rows, L"1 week").kind == K::WindowTimer), "W17: the window step has the 1 week chip too");
+            ApplyNewThreadButton(wweek, NewThreadAction{ K::WindowTimer, 7 });
+            out = ApplyNewThreadText(wweek, L"window 2");
+            CHECK((out.kind == O::Launch && out.windowTimerMs == 7LL * 24 * 3600000 && wweek.wizard.windowId == L"{W2}"),
+                  "W17: a window picked with 1 week skips the window step for 7 days");
 
             NewThreadAutoPicks wrun;
             SetNewThreadWindowTimer(wrun, now, NewThreadTimerMs(2));
@@ -1430,6 +1481,12 @@ namespace
             paused.wizard.autoPicksOff = true;
             ctx.timers = t;
             CHECK((BuildNewThreadView(paused, now, ctx).html.find(L"paused for this thread") != std::wstring::npos), "W17: a thread whose launch did not go through says its timers are paused");
+            NewThreadViewContext monthCtx;
+            monthCtx.timers = month; // the 1-month model timer and the 1-week window timer, set at `now`
+            const NewThreadView monthFolder = BuildNewThreadView(fr, now + 3600000LL, monthCtx);
+            CHECK((monthFolder.html.find(L"Opus 5.5") != std::wstring::npos && monthFolder.html.find(L"29d23h left") != std::wstring::npos &&
+                   monthFolder.html.find(L"6d23h left") != std::wstring::npos),
+                  "W17: an hour in, the folder step counts the 1-month and the 1-week timers down in days");
             CHECK((ApplyNewThreadButton(fr, NewThreadAction{ K::StopModelAuto, 0 }).kind == O::StopTimer && ApplyNewThreadButton(mr, NewThreadAction{ K::StopWindowAuto, 0 }).stopWindowTimer),
                   "W17: a stop is taken at any step");
             CHECK((BuildNewThreadTimerStopRows(false, false).empty() && BuildNewThreadTimerStopRows(true, false)[0].size() == 1 && BuildNewThreadTimerStopRows(true, true)[0].size() == 2),
@@ -1457,6 +1514,14 @@ namespace
             pw.autoPicksOff = true;
             const NewThreadWizard pb = NewThreadWizardFromJson(NewThreadWizardToJson(pw));
             CHECK((pb.modelTimer == 4 && pb.windowTimer == 2 && pb.modelTimed && pb.windowTimed && pb.autoPicksOff), "W17: the wizard's chips, timed marks and latch round-trip");
+            NewThreadWizard longChips;
+            longChips.modelTimer = 8;
+            longChips.windowTimer = 7;
+            const NewThreadWizard longBack = NewThreadWizardFromJson(NewThreadWizardToJson(longChips));
+            CHECK((longBack.modelTimer == 8 && longBack.windowTimer == 7), "W17: a wizard saved with 1 month and 1 week armed reads them back after a restart");
+            auto firstPast = NewThreadWizardToJson(NewThreadWizard{});
+            firstPast.Set(L"windowTimer", json::Value::MkNum(static_cast<double>(kNewThreadTimerCount)));
+            CHECK((NewThreadWizardFromJson(firstPast).windowTimer == 0), "W17: the first index past the row (9) reads as Once");
             auto oldWizard = NewThreadWizardToJson(NewThreadWizard{});
             oldWizard.Set(L"modelTimer", json::Value::MkNum(99));
             const NewThreadWizard ob = NewThreadWizardFromJson(oldWizard);

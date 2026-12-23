@@ -190,10 +190,13 @@ namespace
         winrt::TerminalApp::implementation::RobustCopyTextToClipboard(text);
     }
 
-    // Agentmaster (native-exe-only policy): a modal file picker for locating claude.exe. COM is already
-    // initialized STA on the XAML-Islands UI thread; CALL THIS OFF THE CLICK TICK (a COM modal needs the
+    // Agentmaster (native-exe-only policy): a modal file picker for locating one program (claude.exe, pwsh.exe). COM is
+    // already initialized STA on the XAML-Islands UI thread; CALL THIS OFF THE CLICK TICK (a COM modal needs the
     // message pump — the same rule the profile picker follows). Empty optional on cancel/failure.
-    std::optional<std::wstring> PickClaudeExe(HWND owner)
+    //   owner — the window that owns the dialog.
+    //   leaf  — the program's file name, the dialog's first filter.
+    //   title — the dialog's title.
+    std::optional<std::wstring> PickProgram(HWND owner, const wchar_t* leaf, const wchar_t* title)
     {
         winrt::com_ptr<IFileOpenDialog> dlg;
         if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dlg.put()))))
@@ -201,18 +204,18 @@ namespace
             return std::nullopt;
         }
         const COMDLG_FILTERSPEC filters[] = {
-            { L"claude.exe", L"claude.exe" },
+            { leaf, leaf },
             { L"Executables (*.exe)", L"*.exe" },
             { L"All files (*.*)", L"*.*" },
         };
         dlg->SetFileTypes(static_cast<UINT>(sizeof(filters) / sizeof(filters[0])), filters);
-        dlg->SetTitle(L"Locate claude.exe (the native build)");
+        dlg->SetTitle(title);
         FILEOPENDIALOGOPTIONS opts{};
         dlg->GetOptions(&opts);
         dlg->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
         // Through DialogEcho (CLI.md §2b) like every dialog we open; in the running app no caller is attached, so this
         // is the plain Show.
-        if (FAILED(::Agentmaster::DialogEcho::ShowFileDialog(dlg.get(), owner, L"Locate claude.exe (the native build)", L"file")))
+        if (FAILED(::Agentmaster::DialogEcho::ShowFileDialog(dlg.get(), owner, title, L"file")))
         {
             return std::nullopt; // user canceled
         }

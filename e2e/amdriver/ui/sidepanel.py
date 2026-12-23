@@ -33,14 +33,19 @@ then "codex", "unread", "unsent draft", "cache warm", "tags: …", "selected" as
 The ⋯ menu (SIDE_PANEL.md §2i; a build of 2026-11-03 or later — NOT in 0.8.x): the header line is only '+' · 'Sum' ·
 '⋯' (button "More options", am.side.more). The ⋯ opens a MenuFlyout whose items keep the ids of the buttons they
 replaced: 'Scroll to the selected tab' (am.side.scrollToTab, a ToggleMenuFlyoutItem: its toggle state is the setting) ·
-'Card scope: LOCAL' ▸ (am.side.scope; entries am.side.scope.local / .global) · 'Card order: MOST ACTIVE' ▸ (am.side.sort;
-entries am.side.sort.<active | recent | newest | oldest | alpha>, the settings.json tokens) · a separator (not reported) ·
+'Card scope: LOCAL' ▸ (am.side.scope; entries am.side.scope.local / .global) · 'Card order: <the order's word>' ▸
+(MOST RECENT unless settings.json's boardSort stores another; am.side.sort; entries am.side.sort.<active | recent |
+newest | oldest | alpha>, the settings.json tokens) · a separator (not reported) ·
 'Dock on the right' / 'Dock on the left' (am.side.dock) · 'Collapse the side panel' (am.side.collapse). The panel's own
 methods (scope, toggle_scope, set_scope, flip_dock, collapse) work on both header shapes: through the ⋯ menu when the
 build has it, through the old buttons otherwise. A build of 2026-11-20 or later (NOT BUILT on that day) ends the menu with
 a second separator and 'Settings' (am.side.settings): the Agent Manager's settings card shown OVER the tab on screen
 (SIDE_PANEL.md §2i "Settings over the tab") — the tab stays selected, the card's controls join the window's content tree
-(its title text "Agentmaster Settings", its "Cancel" / "Save" buttons), and the keyboard goes into its first top tab.
+(its title text "Agentmaster Settings", its "Cancel" / "Save" buttons), and the keyboard goes into its first top tab. A
+build of 2026-11-24 or later (NOT BUILT on that day) has 'Sessions…' (am.side.sessions) right above Settings, after the
+same separator: the tab row ▾ menu's item, copied — the Sessions browser over the whole window (the page the Agent
+Manager toolbar's "Sessions" opens, sessions.SessionsPage), the tab still selected under it, the keyboard in its search
+box; its Back returns to the tab. ⚠ Not the header's "Sess" toggle (SESS_ID, am.side.sess).
 
 The line MIRRORS with the dock (the user's layout of 2026-11-04, a build of that day or later): ⋯ sits at the window's
 edge, so docked right the line reads '+' · 'Sum' · '⋯' (right-aligned) and docked left '⋯' · 'Sum' · '+' (left-aligned),
@@ -66,6 +71,14 @@ am.side.filterRow.count 'N of M'; a chip's words am.side.chip.<folder.N | state 
 favorite | active | text>, its ✕ <chip id>.remove, am.side.filterRow.clear). In AI mode the count line still shows the
 AI view's words.
 
+THE STATS ROW (SIDE_PANEL.md §2s; a build of 2026-11-26 or later — NOT BUILT on that day): the row under the filter box
+shows ALWAYS in card mode, as two lines. The first is the stats line: a circle per state with sessions, each a button
+'am.side.stats.<running|waiting|approval|error|idle|done>' named '<State>, N sessions' whose click toggles that state in By
+State (ItemStatus 'checked' / 'checked; paused' / 'not listed' / ''), the closed sessions' half-filled dot while Closed lists
+them (a text, 'am.side.stats.closed', named 'closed, N sessions'), then the count — still 'am.side.filterRow.count' —
+reading 'N sessions', or 'N of M' while a filter is picked or text typed. The chips, Pause filter and Clear are the second
+line, shown only while a filter is picked or text typed. stats_circles / stats_count / stats_circle read them.
+
 PAUSE FILTER / RESUME FILTER and a chip's click (SIDE_PANEL.md §2l; a build of 2026-11-12 or later — NOT BUILT on that
 day): a filter can be OFF without being dropped. Each chip's body is a button, <chip id>.toggle (named 'Pause the filter
 <words>' / 'Resume the filter <words>'; ItemStatus 'paused' while that filter is off), and a link stands before Clear,
@@ -79,9 +92,12 @@ THE CARD'S FILTER MENU (SIDE_PANEL.md §2l; a build of 2026-11-12 or later — N
 right-click menu has 'Filter' under Tags (CARD_FILTER_ID), a submenu of the card's own values: Folder (a submenu: the
 card's folder, each folder above it, then '<leaf> (exactly)'), 'State: <state>', 'Tag: <tag>' per tag or 'Untagged',
 'Branch: <branch>', 'Fork family', and — while the row holds a chip — 'Pause filter' / 'Resume filter' and 'Clear all
-filters'. A pick STARTS THE FILTER OVER: exactly that one chip is left, and the filter box is emptied. The line that is
-the whole filter has ItemStatus 'checked' and its words start with '✓ '; a click on it drops the filter. Branch and fork
-family are chips of their own (am.side.chip.branch, am.side.chip.family). An AI search result card's menu has no Filter.
+filters'. A pick ADDS to the filter (a build of 2026-11-28 or later; before, a pick STARTED THE FILTER OVER: one chip
+left, the filter box emptied): the other chips and the typed text stay, a second pick of one kind widens that kind's
+chip ('Running or Waiting for you'). A line whose pick is in effect has ItemStatus 'checked' and its words start with
+'✓ ' — several lines can be checked at once —; a click on it takes that one pick out. Branch and fork family are chips of
+their own (am.side.chip.branch, am.side.chip.family), each ONE chip naming every branch / family picked. An AI search
+result card's menu has no Filter.
 
 THE COLLAPSED STRIP HIDES ITSELF (SIDE_PANEL.md §2m; a build of 2026-11-12 or later): a collapsed panel takes no column.
 Its 20 px strip floats over the content's docked edge, hidden, and shows while the pointer is within 40 px of it (60 px
@@ -127,13 +143,15 @@ strip hides itself and shows while the pointer is near; the status is empty whil
 MORE_ID = "am.side.more"
 """The header's ⋯ button (a build with the ⋯ menu, SIDE_PANEL.md §2i) by AutomationId."""
 MORE_ITEM_IDS = {"dock": "am.side.dock", "scroll": "am.side.scrollToTab", "scope": "am.side.scope",
-                 "order": "am.side.sort", "collapse": "am.side.collapse", "settings": "am.side.settings"}
+                 "order": "am.side.sort", "collapse": "am.side.collapse", "sessions": "am.side.sessions",
+                 "settings": "am.side.settings"}
 """The ⋯ menu's items by what they do -> their AutomationIds (the ids of the header buttons they replaced; Settings' is new,
-2026-11-20)."""
-MORE_ITEM_ORDER = ["scroll", "scope", "order", "dock", "collapse", "settings"]
+2026-11-20, and Sessions…' 2026-11-24)."""
+MORE_ITEM_ORDER = ["scroll", "scope", "order", "dock", "collapse", "sessions", "settings"]
 """The ⋯ menu's items top to bottom (the user's order of 2026-11-04: the dock moved below the separator, before the
-collapse; Settings last, below a second separator, since 2026-11-20 — a build before that ends with the collapse; the
-separators are not reported). The 2026-11-03 build listed the dock first."""
+collapse; Settings last, below a second separator, since 2026-11-20 — a build before that ends with the collapse; Sessions…
+right above Settings, below the same separator, since 2026-11-24 — a build from 2026-11-20 to 2026-11-23 has Settings
+alone there; the separators are not reported). The 2026-11-03 build listed the dock first."""
 SETTINGS_CARD_TITLE = "Agentmaster Settings"
 """The settings card's title text (a text element in the window's content tree while the card shows — over the Agent
 Manager page from its ⚙, or over the tab on screen from ⋯ ▸ Settings; a closed card is out of the tree)."""
@@ -143,6 +161,13 @@ SETTINGS_TAB_NAMES = ("Sessions", "Presets", "Prompt Queue Runner", "Behavior", 
 keyboard on it when the card opens over a tab."""
 FUNNEL_ID = "am.side.funnel"
 """The header's filter button (the funnel, SIDE_PANEL.md §2l; a build of 2026-11-08 or later) by AutomationId."""
+SESS_ID = "am.side.sess"
+"""The header's "Sess" toggle (SIDE_PANEL.md §2r; a build of 2026-11-23 or later) by AutomationId — its face reads "Closed" on
+a build of 2026-11-26 or later (SIDE_PANEL.md §2s), "Sess" before: named "Closed sessions" either way, its
+ItemStatus "on" / "off". On, the closed sessions follow the open cards below a divider whose words are the element
+'am.side.history.divider' ("CLOSED · N"); each closed card's title ItemStatus starts with "closed"; the list's last line is
+'am.side.history.footer'. Resting on it opens its hover panel: 'am.side.sess.count', 'am.side.sess.index' and the scope rows
+'am.side.sess.scope.<paths|prompts|replies|fuzzy>' (ItemStatus "checked" / "unchecked")."""
 FILTER_BOX_ID = "am.side.filter"
 """The filter box by AutomationId: since the filters (SIDE_PANEL.md §2l) its ItemStatus holds the old count line's words."""
 PAUSE_LINK_ID = "am.side.filterRow.pause"
@@ -154,17 +179,28 @@ CHIP_ID_PREFIX = "am.side.chip."
 switches the filter off and on; ItemStatus 'paused' while off), `...<kind>.remove` its ✕."""
 CHIP_PART_SUFFIXES = (".remove", ".toggle")
 """The id endings of a chip's BUTTONS: an id that starts with CHIP_ID_PREFIX and ends in none of these is a chip's words."""
+STATS_ID_PREFIX = "am.side.stats."
+"""The stats line's circles (SIDE_PANEL.md §2s; a build of 2026-11-26 or later): `<prefix><By State token>` a state's
+circle (a button: its click toggles the state in By State), `<prefix>closed` the closed sessions' circle (a text: no
+click). A circle with no session is collapsed (absent from UI Automation), unless its state is picked."""
+STATS_COUNT_ID = "am.side.filterRow.count"
+"""The stats line's count after the circles: 'N sessions', or 'N of M' while a filter is picked or text is typed (the chips
+row's own count's id, kept: on a build before 2026-11-26 it shows only while the chips row does, always 'N of M')."""
+STATS_COUNT_RE = re.compile(r", (\d+) sessions?$")
+"""A circle's accessible name ends in its count: 'Running, 4 sessions', 'closed, 1 session'."""
 CARD_FILTER_ID = "am.side.cardFilter"
 """A session card's right-click menu ▸ Filter, under Tags (SIDE_PANEL.md §2l "The card's Filter menu"; a build of
 2026-11-12 or later). Its lines' ids are this plus: '.folder' (the Folder submenu), '.folder.<N>' (N = the level, 0 = the
 card's own folder), '.folder.exact', '.state', '.tag.<folded name>', '.untagged', '.branch', '.family', '.pause', '.clear'.
 A pick line's ItemStatus is 'checked' while it is the whole filter (its words then start with '✓ ')."""
-HEADER_ORDER = {"right": ["am.side.launch", FUNNEL_ID, "am.side.sum", MORE_ID],
-                "left": [MORE_ID, "am.side.sum", FUNNEL_ID, "am.side.launch"]}
+HEADER_ORDER = {"right": ["am.side.launch", FUNNEL_ID, SESS_ID, "am.side.sum", MORE_ID],
+                "left": [MORE_ID, "am.side.sum", SESS_ID, FUNNEL_ID, "am.side.launch"]}
 """The header line's buttons LEFT TO RIGHT on screen, per dock side -> their AutomationIds: the line mirrors with the dock,
 ⋯ always at the window's edge (the user's layout of 2026-11-04; header_buttons reads it), '+' always the innermost and the
-funnel beside it (the user's swap of 2026-11-10, SIDE_PANEL.md §2l). A build of 2026-11-08 to 2026-11-10 has the funnel
-innermost ('⋯ Sum + ⏷'); a build before the filters shows the three-button line without FUNNEL_ID."""
+funnel beside it (the user's swap of 2026-11-10, SIDE_PANEL.md §2l), "Sess" right of "Sum" docked left and its mirror docked
+right (the user's "To the right to Sum", 2026-11-23, SIDE_PANEL.md §2r). A build before 2026-11-23 has no SESS_ID ('⋯ Sum ⏷
++'); a build of 2026-11-08 to 2026-11-10 has the funnel innermost ('⋯ Sum + ⏷'); a build before the filters shows the
+three-button line without FUNNEL_ID."""
 ORDER_TOKENS = {"MOST ACTIVE": "active", "MOST RECENT": "recent", "NEWEST": "newest", "OLDEST": "oldest", "A–Z": "alpha"}
 """The Card order submenu's words, top to bottom -> the settings.json `boardSort` token (its entry is am.side.sort.<token>)."""
 
@@ -563,6 +599,27 @@ class SidePanel:
         self.choose_more(MORE_ITEM_IDS["settings"])
         return wait_until(self.settings_card, 10.0, what="the settings card")
 
+    def open_sessions(self, timeout_s: float = 20.0):
+        """⋯ ▸ Sessions… (a build of 2026-11-24 or later): the Sessions browser over the whole window — the tab row ▾ menu's
+        item, copied right above Settings (SIDE_PANEL.md §2i "Sessions…"). Unlike SessionsPage.open (the Agent Manager
+        toolbar's "Sessions"), it opens the page from where the window is: over a tab, the tab stays selected under it.
+
+        Args:
+            timeout_s: How long the page may take to show (its build is deferred; its rows render after a gather).
+        Returns:
+            The window's SessionsPage, once its Back button shows.
+        Raises:
+            LookupError: As choose_more (a build without the item: no 'am.side.sessions' in the menu).
+            WaitTimeout: When the app never logged `[nav] sessions-page shown`, or the page never showed.
+        """
+        page = self.window.sessions
+        mark = self.window.app.profile.hooks.mark()
+        self.choose_more(MORE_ITEM_IDS["sessions"])
+        # The nav line pairs the open with this choice (a page already shown before the mark would not satisfy it).
+        self.window.app.profile.hooks.wait(r"\[nav\] sessions-page shown", since=mark, timeout_s=timeout_s)
+        wait_until(page.showing, timeout_s, what="the Sessions page")
+        return page
+
     def sum_on(self) -> bool:
         """Whether Sum is on (the summary shows under the cards).
 
@@ -659,6 +716,51 @@ class SidePanel:
         """
         toggles = [k for k in self.controls() if k.automation_id.startswith(CHIP_ID_PREFIX) and k.automation_id.endswith(".toggle") and k.item_status == "paused"]
         return [k.automation_id[len(CHIP_ID_PREFIX):-len(".toggle")] for k in sorted(toggles, key=lambda k: (k.rect[1], k.rect[0]))]
+
+    def stats_circles(self) -> dict[str, tuple[int, str]]:
+        """The stats line's circles, left to right (SIDE_PANEL.md §2s): each circle's token -> (its count, its ItemStatus).
+
+        A state's token is its By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done'); its status is
+        'checked' (picked, the state filter applying), 'checked; paused' (picked, the filter paused or its chip off), 'not
+        listed' (dimmed: the state filter applies and does not pick it) or ''. The closed circle's token is 'closed', its status
+        always ''. A state with no session has no circle unless it is picked.
+
+        Returns:
+            The circles in screen order (a dict keeps insertion order); a count that could not be read from the name is -1.
+            {} on a build before the stats row, while the panel is collapsed, and in AI mode (the row is hidden there).
+        """
+        found = [k for k in self.controls() if k.automation_id.startswith(STATS_ID_PREFIX)]
+        circles: dict[str, tuple[int, str]] = {}
+        for k in sorted(found, key=lambda k: (k.rect[1], k.rect[0])):
+            m = STATS_COUNT_RE.search(k.name)
+            circles[k.automation_id[len(STATS_ID_PREFIX):]] = (int(m.group(1)) if m else -1, k.item_status)
+        return circles
+
+    def stats_count(self) -> str:
+        """The stats line's count words (SIDE_PANEL.md §2s): '12 sessions', or '7 of 12' while a filter is picked or typed.
+
+        Returns:
+            The words; "" while the row is hidden (a collapsed panel, AI mode, a panel whose first list update has not run).
+        """
+        return next((k.name for k in self.controls() if k.automation_id == STATS_COUNT_ID), "")
+
+    def stats_circle(self, token: str) -> uia.Element:
+        """One state's circle button, to click (a click toggles that state in By State, after the app's double-click guard:
+        leave more than the system's double-click time between two clicks on the row).
+
+        Args:
+            token: The state's By State token ('running', 'waiting', 'approval', 'error', 'idle', 'done').
+        Returns:
+            The button (its name '<State>, N sessions', its ItemStatus as stats_circles reads it).
+        Raises:
+            LookupError: When the row shows no circle for that state (no session in it and not picked), or on a build before
+                the stats row. The closed circle is not a button: read it through stats_circles.
+        """
+        wanted = f"{STATS_ID_PREFIX}{token}"
+        for k in self.controls():
+            if k.automation_id == wanted and k.role == "button":
+                return k
+        raise LookupError(f"no stats circle {wanted}")
 
     def filter_box(self) -> uia.Element:
         """The filter box.

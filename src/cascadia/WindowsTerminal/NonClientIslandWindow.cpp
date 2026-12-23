@@ -451,6 +451,9 @@ void NonClientIslandWindow::_ResizeDragBarWindow() noexcept
     {
         SetWindowPos(_dragBarWindow.get(), HWND_BOTTOM, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE);
     }
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): every change of the row's away state passes through here (the
+    // drag bar window follows it), so this is where the page hears of it — it closes the tabs' tag ribbons while away.
+    _AutoHideNotifyAway();
 }
 
 // Method Description:
@@ -472,7 +475,7 @@ void NonClientIslandWindow::_OnDragBarSizeChanged(winrt::Windows::Foundation::II
     {
         try
         {
-            _titlebar.Translation(float3{ 0.0f, -static_cast<float>(_titlebar.ActualHeight()), 0.0f });
+            _titlebar.Translation(float3{ 0.0f, _AutoHideAwayY(), 0.0f });
         }
         catch (...)
         {
@@ -1435,7 +1438,8 @@ void NonClientIslandWindow::UseMica(const bool newValue, const double titlebarOp
 // switch itself changes the content's height, once each way.
 //
 // What decides "out" or "away" is the pure rule; this half only LOOKS (_AutoHideSample: the cursor against the window's
-// top-edge band and the row's band, the buttons, the keyboard focus, the open popups) and ACTS (_AutoHideSlide: a 0.15 s
+// top-edge band — less the no-reveal ends the page names, the open side panel's column — and the row's band, the buttons,
+// the keyboard focus, the open popups) and ACTS (_AutoHideSlide: a 0.15 s
 // composition slide of the Translation, or an instant move while Windows' animation effects are off; the drag bar window
 // and the hit test follow). It looks on events — a pointer move near the top, a press, a move over the frame border, a
 // size or mode change, the page's setting / hold / peek — and on one timer: every kTabRowWatchMs while the row is out (the
@@ -1465,9 +1469,43 @@ namespace
         }
         return false;
     }
+
+    // Agentmaster: a no-reveal end as the window host keeps it — a length in DIPs that is 0 or more and a number.
+    //   dip     - the page's value (TerminalWindow::TabRowNoReveal*Dip).
+    //   returns - `dip` when it is above 0, else 0 (a negative, zero or NaN value means "no end": the comparison with NaN
+    //             is false).
+    //   throws  - nothing.
+    double TabRowNoRevealEndDip(const double dip) noexcept
+    {
+        return dip > 0.0 ? dip : 0.0;
+    }
+
+    // Agentmaster: the [tabrow] words for the top edge's no-reveal ends, for the line logged when WHICH ends are quiet
+    // changes (the side panel opened, closed, or moved to the other edge), never for a width change alone.
+    //   leftDip, rightDip - the sanitized ends (TabRowNoRevealEndDip).
+    //   returns           - e.g. "the top edge never reveals the row over the left 312 DIPs (the open side panel)", or "the
+    //                       whole top edge reveals the row" with no end.
+    //   throws            - std::bad_alloc from building the text (the caller's catch contains it).
+    std::wstring TabRowNoRevealWords(const double leftDip, const double rightDip)
+    {
+        if (leftDip <= 0.0 && rightDip <= 0.0)
+        {
+            return L"the whole top edge reveals the row";
+        }
+        std::wstring words{ L"the top edge never reveals the row over" };
+        if (leftDip > 0.0)
+        {
+            words += L" the left " + std::to_wstring(static_cast<int64_t>(leftDip + 0.5)) + L" DIPs";
+        }
+        if (rightDip > 0.0)
+        {
+            words += std::wstring{ leftDip > 0.0 ? L" and" : L"" } + L" the right " + std::to_wstring(static_cast<int64_t>(rightDip + 0.5)) + L" DIPs";
+        }
+        return words + L" (the open side panel)";
+    }
 }
 
-void NonClientIslandWindow::SetTitlebarAutoHide(const bool enabled, const bool hold)
+void NonClientIslandWindow::SetTitlebarAutoHide(const bool enabled, const bool hold, const double noRevealLeftDip, const double noRevealRightDip)
 {
     if (!_titlebar || !_rootGrid)
     {
@@ -1480,6 +1518,20 @@ void NonClientIslandWindow::SetTitlebarAutoHide(const bool enabled, const bool h
         const bool newHold = enabled && hold;
         const bool holdChanged = newHold != _autoHideHold;
         _autoHideHold = newHold;
+        // The no-reveal ends (the page's open side panel): kept before any branch below, so a window that turns the setting
+        // on later already knows them. WHICH ends are quiet is what a reader of the log needs ("why did the row not come
+        // out?"); their width follows every window resize, so a width change alone logs nothing.
+        const double newNoRevealLeft = TabRowNoRevealEndDip(noRevealLeftDip);
+        const double newNoRevealRight = TabRowNoRevealEndDip(noRevealRightDip);
+        const bool noRevealMoved = newNoRevealLeft != _autoHideNoRevealLeftDip || newNoRevealRight != _autoHideNoRevealRightDip;
+        const bool noRevealSidesChanged = (newNoRevealLeft > 0.0) != (_autoHideNoRevealLeftDip > 0.0) ||
+                                          (newNoRevealRight > 0.0) != (_autoHideNoRevealRightDip > 0.0);
+        _autoHideNoRevealLeftDip = newNoRevealLeft;
+        _autoHideNoRevealRightDip = newNoRevealRight;
+        if (noRevealSidesChanged && enabled && !turningOn)
+        {
+            LogTabRow(TabRowNoRevealWords(newNoRevealLeft, newNoRevealRight)); // turning on names them in its own line below
+        }
         if (turningOn)
         {
             // Float the bar over the content row (or dock it, while held). It starts OUT: the rule then hides it
@@ -1495,7 +1547,10 @@ void NonClientIslandWindow::SetTitlebarAutoHide(const bool enabled, const bool h
             _AutoHideAttachInput();
             _ApplyTitlebarBackground();
             _ResizeDragBarWindow();
-            LogTabRow(newHold ? L"auto-hide on (held out, docked: the Agent Manager page is shown)" : L"auto-hide on");
+            // The quiet ends ride the same line when there are any, so the log says from the start where the edge works.
+            const bool anyNoReveal = newNoRevealLeft > 0.0 || newNoRevealRight > 0.0;
+            LogTabRow(std::wstring{ newHold ? L"auto-hide on (held out, docked: the Agent Manager page is shown)" : L"auto-hide on" } +
+                      (anyNoReveal ? L"; " + TabRowNoRevealWords(newNoRevealLeft, newNoRevealRight) : std::wstring{}));
         }
         else if (turningOff)
         {
@@ -1526,7 +1581,12 @@ void NonClientIslandWindow::SetTitlebarAutoHide(const bool enabled, const bool h
         }
         if (_autoHideEnabled)
         {
-            _AutoHideEvaluate(turningOn ? L"setting on" : L"hold");
+            // A rest that was running where an end now lies is cancelled by this look (the rule sees no edge there), and a
+            // pointer already resting where an end just went away starts its rest now.
+            _AutoHideEvaluate(turningOn               ? L"setting on" :
+                              holdChanged             ? L"hold" :
+                              noRevealMoved           ? L"the side panel moved" :
+                                                        L"hold");
         }
     }
     catch (...)
@@ -1562,6 +1622,15 @@ void NonClientIslandWindow::PeekTitlebar(const uint32_t durationMs, const bool i
 bool NonClientIslandWindow::_AutoHideRowAway() const noexcept
 {
     return _autoHideEnabled && (!_autoHide.shown || _autoHideSliding);
+}
+
+// Where the away row is parked: its own height plus kTabRowAwayExtraDip above the island's top (a Translation Y, DIPs),
+// so nothing the bar draws a little past its bottom edge stays on screen as a sliver at the window's top. Read fresh at
+// each use: the bar's height changes with the DPI and the cog's tab height (_OnDragBarSizeChanged re-parks it).
+// Throws what the XAML height read throws (the callers contain it).
+float NonClientIslandWindow::_AutoHideAwayY() const
+{
+    return -static_cast<float>(_titlebar.ActualHeight() + ::Agentmaster::kTabRowAwayExtraDip);
 }
 
 // Put the bar in the grid row its mode wants. FLOATING (auto-hide on, no hold): the content row, above the page by
@@ -1630,7 +1699,12 @@ void NonClientIslandWindow::_AutoHidePlace()
         const auto rowBottom = static_cast<int32_t>(island.top) + ::Agentmaster::TabRowDipToPixels(_titlebar.ActualHeight(), scale, 0);
         const auto x = static_cast<int32_t>(cursor.x);
         const auto y = static_cast<int32_t>(cursor.y);
-        in.atEdge = ::Agentmaster::TabRowBandContains(::Agentmaster::TabRowEdgeBand(left, top, right, scale), x, y);
+        // The edge band reveals only over the width the page's no-reveal ends leave (the user's request of 2026-11-28: never
+        // above the open side panel, whose header sits right under the edge). The stay band keeps the whole width: a row
+        // that is out stays while the pointer is anywhere in it, above the panel included (Home and the first tabs sit there
+        // when the panel is docked left, the caption buttons when it is docked right).
+        const auto reveal = ::Agentmaster::TabRowRevealSpan(left, right, scale, _autoHideNoRevealLeftDip, _autoHideNoRevealRightDip);
+        in.atEdge = ::Agentmaster::TabRowBandContains(::Agentmaster::TabRowEdgeBand(reveal.left, top, reveal.right, scale), x, y);
         in.inRow = ::Agentmaster::TabRowBandContains(::Agentmaster::TabRowStayBand(left, top, right, rowBottom, scale), x, y);
     }
 
@@ -1787,8 +1861,7 @@ void NonClientIslandWindow::_AutoHideApply(const ::Agentmaster::TabRowAutoHideSt
 // Throws what the XAML calls throw (the callers contain it). A refused animation falls back to the instant placement.
 void NonClientIslandWindow::_AutoHideSlide(const bool show, const bool animate)
 {
-    const float height = static_cast<float>(_titlebar.ActualHeight());
-    const float3 away{ 0.0f, -height, 0.0f };
+    const float3 away{ 0.0f, _AutoHideAwayY(), 0.0f };
     const float3 home{ 0.0f, 0.0f, 0.0f };
     const float3 target = show ? home : away;
     _titlebar.IsHitTestVisible(show);
@@ -1853,8 +1926,7 @@ void NonClientIslandWindow::_AutoHideSlideFinished() noexcept
     }
     try
     {
-        const float height = static_cast<float>(_titlebar.ActualHeight());
-        _titlebar.Translation(float3{ 0.0f, _autoHide.shown ? 0.0f : -height, 0.0f });
+        _titlebar.Translation(float3{ 0.0f, _autoHide.shown ? 0.0f : _AutoHideAwayY(), 0.0f });
     }
     catch (...)
     {
@@ -1896,6 +1968,28 @@ void NonClientIslandWindow::_AutoHideArmWatch(const uint64_t wakeAtMs, const uin
     _autoHideWatchArmed = ::SetTimer(hwnd, kTabRowWatchTimerId, period, nullptr) != 0;
 }
 
+// Tell the page (through the AppHost) when the row's away state changed: away = hidden or sliding (_AutoHideRowAway), back =
+// fully out, docked, or auto-hide off. Called by _ResizeDragBarWindow, which every change of that state runs (and which
+// also runs on every size change: a compare and nothing more then). The page keeps the tabs' tag ribbons closed while away.
+// Never throws: a handler's failure is logged and the next change raises again.
+void NonClientIslandWindow::_AutoHideNotifyAway() noexcept
+{
+    const bool away = _AutoHideRowAway();
+    if (away == _autoHideAwayRaised)
+    {
+        return;
+    }
+    _autoHideAwayRaised = away;
+    try
+    {
+        TitlebarAwayChanged.raise(away);
+    }
+    catch (...)
+    {
+        LogTabRowCaught(away ? L"telling the page the row is away" : L"telling the page the row is back");
+    }
+}
+
 // Kill both auto-hide timers. Never throws (KillTimer on a gone window just fails).
 void NonClientIslandWindow::_AutoHideStopTimers() noexcept
 {
@@ -1918,11 +2012,17 @@ void NonClientIslandWindow::_AutoHideShutdown() noexcept
         _autoHideLink->window = nullptr;
         _autoHideLink.reset();
     }
+    // The old root grid's move handler (if it still had one) stays registered on that grid, which goes away with it; the
+    // link cut above makes it do nothing. _autoHideLoopFeedsMoves is kept: the loop still feeds this window.
+    _autoHideMoveHandler = nullptr;
     _autoHideEnabled = false;
     _autoHideHold = false;
     _autoHide = ::Agentmaster::TabRowAutoHideState{};
     _autoHideSliding = false;
     _autoHidePress = AutoHidePress::None;
+    // Forgotten WITHOUT a raise: Close is tearing the page down, and a re-Initialize's page starts with its ribbons out
+    // (the state this flag means).
+    _autoHideAwayRaised = false;
 }
 
 // Register the pointer and focus handlers the rule's events come from, once per root grid (a later call is a no-op while
@@ -1937,14 +2037,23 @@ void NonClientIslandWindow::_AutoHideAttachInput()
     }
     auto link = std::make_shared<AutoHideLink>();
     link->window = this;
-    _rootGrid.AddHandler(UIElement::PointerMovedEvent(),
-                         winrt::box_value(XamlInput::PointerEventHandler{ [link](const winrt::Windows::Foundation::IInspectable&, const XamlInput::PointerRoutedEventArgs& e) {
-                             if (const auto self = link->window; self && self->_autoHideEnabled)
-                             {
-                                 self->_AutoHideOnPointerMoved(e);
-                             }
-                         } }),
-                         true);
+    // UI_THREAD.md §20f: the MOVE handler is only the fallback. Every handler on _rootGrid with handledEventsToo costs every
+    // pointer move over the terminal a raise, so the message loop feeds the move watch instead (AutoHideOnLoopPointerMove),
+    // and its first move removes this handler. Attached only while the loop has not fed this window yet (a re-Initialize
+    // after that attaches none), and boxed into a member so RemoveHandler can find it. It also stands aside once the loop
+    // feeds the window, in case its removal failed: a move is never judged twice.
+    _autoHideMoveHandler = nullptr;
+    if (!_autoHideLoopFeedsMoves)
+    {
+        auto moveHandler = winrt::box_value(XamlInput::PointerEventHandler{ [link](const winrt::Windows::Foundation::IInspectable&, const XamlInput::PointerRoutedEventArgs& e) {
+            if (const auto self = link->window; self && self->_autoHideEnabled && !self->_autoHideLoopFeedsMoves)
+            {
+                self->_AutoHideOnPointerMoved(e);
+            }
+        } });
+        _rootGrid.AddHandler(UIElement::PointerMovedEvent(), moveHandler, true);
+        _autoHideMoveHandler = std::move(moveHandler);
+    }
     _rootGrid.AddHandler(UIElement::PointerPressedEvent(),
                          winrt::box_value(XamlInput::PointerEventHandler{ [link](const winrt::Windows::Foundation::IInspectable&, const XamlInput::PointerRoutedEventArgs& e) {
                              if (const auto self = link->window; self && self->_autoHideEnabled)
@@ -1976,39 +2085,71 @@ void NonClientIslandWindow::_AutoHideAttachInput()
 }
 
 // A pointer move over the island. While the row is out the watch looks (a move here would cost a look per mouse event);
-// while it is away, only the top matters: a move near the top starts a rest, a move away from it cancels a rest or lifts a
-// dismissal, and every other move costs one coordinate read. A mouse or pen move also hands a finger-shown row back to
-// the cursor's rule. Never throws (contained and logged).
+// while it is away, only the revealing part of the top matters: a move near it starts a rest, a move away from it — down, or
+// sideways into a no-reveal end (the open side panel's column) — cancels a rest or lifts a dismissal, and every other move
+// costs one coordinate read (a move along the top of the open side panel too). A mouse or pen move also hands a
+// finger-shown row back to the cursor's rule. The rule both move paths share (UI_THREAD.md §20f): the XAML fallback below
+// and the message loop's AutoHideOnLoopPointerMove; each asks for the device and the position only when the rule needs it.
+// Throws what the reads throw (the callers contain and log it).
+//   isFinger - () -> bool: the move's device is a finger.
+//   pointAt  - () -> std::optional<Point>: the move in island DIPs (_rootGrid's coordinates); nullopt ignores the move.
+template <typename IsFinger, typename PointAt>
+void NonClientIslandWindow::_AutoHideOnMove(const IsFinger& isFinger, const PointAt& pointAt)
+{
+    if (_autoHide.shown && !_autoHide.touchShown)
+    {
+        return; // out, and no finger brought it: the watch decides, whatever the device (nothing is asked)
+    }
+    const bool finger = isFinger();
+    if (!finger && _autoHide.touchShown)
+    {
+        _autoHide = ::Agentmaster::TabRowAutoHideMouseMoved(_autoHide);
+    }
+    if (_autoHide.shown || finger)
+    {
+        return; // out: the watch decides; a finger's move is a drag (its taps count, in the press handler)
+    }
+    // DIPs from the island's top. A little more than the edge band: the band itself is checked in screen pixels by the
+    // look, this only decides whether a look is worth taking. Over a no-reveal end the look would find no edge, so a move
+    // there is "not near" — tested kTabRowNoRevealSlackDip inside the end (the island's width read only for a move that
+    // is near the top), so this DIP test never skips a look the look's pixel rule would reveal on. A rest running when the
+    // pointer slides into an end is therefore looked at, and cancelled, at once.
+    const auto position = pointAt();
+    if (!position)
+    {
+        return; // the position cannot be read (a window being torn down): no look on a guess
+    }
+    const auto y = position->Y;
+    const bool nearTop = y < static_cast<float>(::Agentmaster::kTabRowEdgeDip + 2.0) &&
+                         !::Agentmaster::TabRowInNoRevealEnd(position->X, _rootGrid.ActualWidth(), _autoHideNoRevealLeftDip, _autoHideNoRevealRightDip, ::Agentmaster::kTabRowNoRevealSlackDip);
+    if (_autoHide.edgeSinceMs != 0 || _autoHide.dismissed)
+    {
+        if (!nearTop)
+        {
+            _AutoHideEvaluate(L"move"); // left the top: cancel the rest, or lift the dismissal
+        }
+        return; // still at the top: the rest's own wake decides
+    }
+    if (nearTop)
+    {
+        _AutoHideEvaluate(L"move");
+    }
+}
+
+// A pointer move over the island, from XAML: the fallback, attached only until the message loop feeds this window
+// (UI_THREAD.md §20f). Never throws (contained and logged).
 //   e - the event (its device and position).
 void NonClientIslandWindow::_AutoHideOnPointerMoved(const XamlInput::PointerRoutedEventArgs& e)
 {
     try
     {
-        const bool finger = e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch;
-        if (!finger && _autoHide.touchShown)
-        {
-            _autoHide = ::Agentmaster::TabRowAutoHideMouseMoved(_autoHide);
-        }
-        if (_autoHide.shown || finger)
-        {
-            return; // out: the watch decides; a finger's move is a drag (its taps count, in the press handler)
-        }
-        // DIPs from the island's top. A little more than the edge band: the band itself is checked in screen pixels by the
-        // look, this only decides whether a look is worth taking.
-        const auto y = e.GetCurrentPoint(_rootGrid).Position().Y;
-        const bool nearTop = y < static_cast<float>(::Agentmaster::kTabRowEdgeDip + 2.0);
-        if (_autoHide.edgeSinceMs != 0 || _autoHide.dismissed)
-        {
-            if (!nearTop)
-            {
-                _AutoHideEvaluate(L"move"); // left the top: cancel the rest, or lift the dismissal
-            }
-            return; // still at the top: the rest's own wake decides
-        }
-        if (nearTop)
-        {
-            _AutoHideEvaluate(L"move");
-        }
+        _AutoHideOnMove(
+            [&e]() {
+                return e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch;
+            },
+            [&e, this]() -> std::optional<winrt::Windows::Foundation::Point> {
+                return e.GetCurrentPoint(_rootGrid).Position();
+            });
     }
     catch (...)
     {
@@ -2016,15 +2157,63 @@ void NonClientIslandWindow::_AutoHideOnPointerMoved(const XamlInput::PointerRout
     }
 }
 
+// Agentmaster (UI_THREAD.md §20f): see NonClientIslandWindow.h. The first call switches this window from the XAML move
+// handler to the loop: the handler is removed before XAML dispatches this move, so no move is judged by both, and the switch
+// is logged once per window (the evidence, after a build, that the loop feeds it).
+void NonClientIslandWindow::AutoHideOnLoopPointerMove(const MSG& msg) noexcept
+{
+    try
+    {
+        if (!_autoHideLoopFeedsMoves)
+        {
+            // Set first: a RemoveHandler that throws must not be retried at every move (the handler then stands aside by
+            // this flag, see _AutoHideAttachInput).
+            _autoHideLoopFeedsMoves = true;
+            const bool hadHandler = static_cast<bool>(_autoHideMoveHandler);
+            if (_autoHideMoveHandler && _rootGrid)
+            {
+                _rootGrid.RemoveHandler(UIElement::PointerMovedEvent(), _autoHideMoveHandler);
+            }
+            _autoHideMoveHandler = nullptr;
+            LogTabRow(hadHandler ? L"the message loop feeds the pointer moves (the XAML move handler removed)" : L"the message loop feeds the pointer moves");
+        }
+        if (!_autoHideEnabled)
+        {
+            return;
+        }
+        const auto pointerId = GET_POINTERID_WPARAM(msg.wParam);
+        const POINT screen{ GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam) };
+        _AutoHideOnMove(
+            [pointerId]() {
+                return IslandWindow::PointerIsTouch(pointerId);
+            },
+            [this, screen]() -> std::optional<winrt::Windows::Foundation::Point> {
+                float x = 0.0f;
+                float y = 0.0f;
+                if (!IslandDipsFromScreen(screen, x, y))
+                {
+                    return std::nullopt;
+                }
+                return winrt::Windows::Foundation::Point{ x, y };
+            });
+    }
+    catch (...)
+    {
+        LogTabRowCaught(L"a pointer move from the message loop");
+    }
+}
+
 // A press over the island: remember where it went down (the row, or the content), which is how a tab drag keeps the row
-// out and a selection pulled to the top never brings it. A FINGER's tap is the rule's own event: at the top it brings a
-// hidden row out; elsewhere it lets go of a row a finger brought. Never throws (contained and logged).
+// out and a selection pulled to the top never brings it. A FINGER's tap is the rule's own event: at the top — outside the
+// no-reveal ends, so a tap on the open side panel's header stays the header's — it brings a hidden row out; elsewhere it
+// lets go of a row a finger brought. Never throws (contained and logged).
 //   e - the event (its device and position).
 void NonClientIslandWindow::_AutoHideOnPointerPressed(const XamlInput::PointerRoutedEventArgs& e)
 {
     try
     {
-        const auto y = e.GetCurrentPoint(_rootGrid).Position().Y;
+        const auto position = e.GetCurrentPoint(_rootGrid).Position();
+        const auto y = position.Y;
         const bool onRow = _autoHide.shown && y < static_cast<float>(_titlebar.ActualHeight());
         _autoHidePress = onRow ? AutoHidePress::Row : AutoHidePress::Content;
         if (e.Pointer().PointerDeviceType() != winrt::Windows::Devices::Input::PointerDeviceType::Touch)
@@ -2036,7 +2225,9 @@ void NonClientIslandWindow::_AutoHideOnPointerPressed(const XamlInput::PointerRo
         {
             return;
         }
-        const bool atTouchEdge = y < static_cast<float>(::Agentmaster::kTabRowTouchEdgeDip);
+        // The exact DIP test (no slack): this answer is final, there is no pixel look after it.
+        const bool atTouchEdge = y < static_cast<float>(::Agentmaster::kTabRowTouchEdgeDip) &&
+                                 !::Agentmaster::TabRowInNoRevealEnd(position.X, _rootGrid.ActualWidth(), _autoHideNoRevealLeftDip, _autoHideNoRevealRightDip);
         _AutoHideApply(::Agentmaster::TabRowAutoHideFingerPress(_autoHide, in.nowMs, atTouchEdge, onRow), in, L"finger", true);
     }
     catch (...)
@@ -2055,7 +2246,8 @@ void NonClientIslandWindow::_AutoHideOnPointerReleased(const XamlInput::PointerR
 
 // WM_NCMOUSEMOVE / WM_MOUSEMOVE on the window itself (not the island): on a restored window, the pointer on the one-pixel
 // frame border row above the island — the first row of the top edge band, which no XAML event sees. Starts a look when the
-// row is away and no rest is running yet. Never throws.
+// row is away and no rest is running yet; the look applies the no-reveal ends itself, so a move along the border above the
+// open side panel finds no edge and starts nothing. Never throws.
 void NonClientIslandWindow::_AutoHideOnWindowPointer() noexcept
 {
     if (!_autoHideEnabled || _autoHide.shown || _autoHide.edgeSinceMs != 0)

@@ -40,13 +40,15 @@ namespace
     // in transcript content, so it's an unambiguous marker.
     constexpr wchar_t kSepMark = L'\x1F';
     // Agentmaster (the summary's conversation chain): the SESSION-separator sentinel. RenderSummaryBox
-    // emits it as `\x1E<full session id>` on a line of its own, right after the last prompt of an EARLIER
-    // session the current one continues — "the conversation up to here is <id>". The displayed panel
-    // turns each into a clickable rule naming the id's first 8 characters (a click copies the full id);
+    // emits it as `\x1E<full session id>` on a line of its own, at the boundary between the last prompt of an
+    // EARLIER session the current one continues and the first prompt of its successor — in the rows' time
+    // order right after that last prompt ("the conversation up to here is <id>"); drawn newest first
+    // (kSummaryListOrder, 2026-11-28) right ABOVE it, so the id names the part BELOW the rule. The displayed
+    // panel turns each into a clickable rule naming the id's first 8 characters (a click copies the full id);
     // the copyable summary into a plain-text rule carrying the full id. Both lead the id with "fork " when
-    // the session below is a fork of it (SummarySeparatorLabel, read from the separator's row — the line
-    // itself carries only the id). \x1E (ASCII Record Separator) never occurs in transcript content, and a
-    // session id never contains it.
+    // the session that continued it is a fork of it (SummarySeparatorLabel, read from the separator's row —
+    // the line itself carries only the id). \x1E (ASCII Record Separator) never occurs in transcript content,
+    // and a session id never contains it.
     constexpr wchar_t kSessionSepMark = L'\x1E';
     // Agentmaster (the summary's compaction lines, 2026-11-20): the COMPACTION-line sentinel. RenderSummaryBox
     // emits it as `\x1D<label>` on a line of its own wherever a /compact cut the conversation (a compaction row,
@@ -648,7 +650,19 @@ namespace
     // Agentmaster (the summary's conversation chain): `conversation` (BuildSummaryConversation) IS the
     // Messages section — every prompt numbered 1..N as ONE conversation, each earlier session closed by a
     // `kSessionSepMark + <full id>` line. It replaced the former per-segment "Previous session N" blocks.
-    std::wstring RenderSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryRow>& conversation)
+    // Agentmaster (the summary's message order, 2026-11-28): `order` is the end of the conversation the Messages
+    // section starts with — both callers (the displayed panel, _LoadSummaryAsync, and the copy, CopySummaryAsync)
+    // pass ::Agentmaster::kSummaryListOrder, NEWEST FIRST: the rows (kept in time order) are walked from the last to
+    // the first, the top line is the latest prompt, and the numbers count down to 1 — every prompt keeps the number
+    // it has in time order, so "Copy prompt N" and the ▸ jump still name it by that number. A separator or compaction
+    // row walks in the same mirror, so it still sits between the same two prompts (above the earlier part, now).
+    // Whoever matches the lines back to their rows walks the rows in this same order (SummaryDisplayIndex).
+    //   a .. truncate — as documented above (`full` the audience, `wrapNewlines` / `truncate` the GLOBAL toggles).
+    //   conversation  — the Messages rows, in time order (the order BuildSummaryConversation builds them in).
+    //   order         — which end of the Messages list is drawn on top.
+    // Returns the box text, sentinel lines included (the display and the copy each turn them into rules). Throws
+    // std::bad_alloc only; its callers contain it (a fire_and_forget each).
+    std::wstring RenderSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryRow>& conversation, ::Agentmaster::SummaryMessageOrder order)
     {
         std::wstring glyph = liveGlyph, label = liveLabel;
         const bool isPlan = a.hasPlanContent || a.hasExitPlanMode;
@@ -727,12 +741,18 @@ namespace
         // not this line, carries the link). Every prompt honors the wrap/truncate toggles alike — an earlier
         // session's prompt reads exactly like this session's. Each point a /compact cut the conversation is a
         // lone `kCompactionMark + <label>` line (the summary's compaction lines), which takes no number.
+        // The rows are walked in `order` (SummaryDisplayIndex): NewestFirst starts with the LAST row, and the numbers
+        // start at the prompt count and count down (SummaryMessageNumbering), so each prompt still shows the number
+        // OldestFirst gives it.
         if (!conversation.empty())
         {
             sep();
-            int n = 1;
-            for (const auto& row : conversation)
+            const size_t count = conversation.size();
+            const ::Agentmaster::SummaryNumbering numbering = ::Agentmaster::SummaryMessageNumbering(::Agentmaster::SummaryConversationPromptCount(conversation), order);
+            int n = numbering.first;
+            for (size_t k = 0; k < count; ++k)
             {
+                const SummaryRow& row = conversation[::Agentmaster::SummaryDisplayIndex(k, count, order)];
                 // A compaction row first: its text and sessionId are empty, so the prompt branch below would
                 // number it as an empty prompt.
                 if (!row.compactions.empty())
@@ -749,7 +769,8 @@ namespace
                     o += L"\n";
                     continue;
                 }
-                line(L" " + std::to_wstring(n++) + L". " + SummaryEscapeMsg(row.text, wrapNewlines, truncate));
+                line(L" " + std::to_wstring(n) + L". " + SummaryEscapeMsg(row.text, wrapNewlines, truncate));
+                n += numbering.step;
             }
         }
         // De-duplicate the file lists so each path appears in exactly ONE section. Precedence is
@@ -860,7 +881,12 @@ namespace
     // panel (full=false) shows ONLY the value-add the badge doesn't (the prompts), since the badge
     // already carries state / model·effort / branch; the copyable Summary (full=true) is the complete
     // box (header + id + Dir + Folder + Resume + Model + Branch + prompts).
-    std::wstring RenderCodexSummary(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full, bool wrapNewlines, bool truncate)
+    // Agentmaster (the summary's message order, 2026-11-28): `order` — both callers pass
+    // ::Agentmaster::kSummaryListOrder, NEWEST FIRST: the rollout's prompts are walked from the last to the first
+    // (SummaryDisplayIndex) and numbered down to 1, each keeping the number the rollout's order gives it — the rows
+    // CodexSummaryConversation built (in the rollout's order) are matched back to these lines in this same order.
+    // Returns the box text. Throws std::bad_alloc only; its callers contain it (a fire_and_forget each).
+    std::wstring RenderCodexSummary(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full, bool wrapNewlines, bool truncate, ::Agentmaster::SummaryMessageOrder order)
     {
         std::wstring o;
         const auto line = [&o](const std::wstring& s) { o += s; o += L"\n"; };
@@ -893,10 +919,14 @@ namespace
         if (!info.userPrompts.empty())
         {
             sep();
-            int i = 1;
-            for (const auto& m : info.userPrompts)
+            // In `order`: NewestFirst puts the latest prompt on top and counts the numbers down to 1.
+            const size_t count = info.userPrompts.size();
+            const ::Agentmaster::SummaryNumbering numbering = ::Agentmaster::SummaryMessageNumbering(static_cast<int>(count), order);
+            int i = numbering.first;
+            for (size_t k = 0; k < count; ++k)
             {
-                line(L" " + std::to_wstring(i++) + L". " + SummaryEscapeMsg(m, wrapNewlines, truncate));
+                line(L" " + std::to_wstring(i) + L". " + SummaryEscapeMsg(info.userPrompts[::Agentmaster::SummaryDisplayIndex(k, count, order)], wrapNewlines, truncate));
+                i += numbering.step;
             }
         }
         while (!o.empty() && o.back() == L'\n')
@@ -912,9 +942,12 @@ namespace
     // UI thread, render full=true, then hop back to copy. No-op if there's no transcript / nothing to copy.
     // Agentmaster (the summary's conversation chain): the Messages are ALWAYS the whole conversation (the
     // ⏮ toggle governs only the panel — a copy loses nothing), each earlier session closed by a plain
-    // "──── <full session id> ────" rule ("──── fork <full session id> ────" when the session below is a
-    // fork of it, the panel's rule by the same SummarySeparatorLabel). `registry` feeds the recorded
+    // "──── <full session id> ────" rule ("──── fork <full session id> ────" when the session that continued
+    // it is a fork of it, the panel's rule by the same SummarySeparatorLabel). `registry` feeds the recorded
     // /clear + /handover links and the earlier sessions' titles; null = on-disk links only.
+    // Agentmaster (the summary's message order, 2026-11-28 — the owner's pick "Everywhere"): the copied Messages
+    // read like the panel they were copied from, NEWEST FIRST (::Agentmaster::kSummaryListOrder) — the latest prompt
+    // on top, the numbers counting down to 1, each prompt keeping its number; the plain rules land mirrored with it.
     // `forkParentId` (Claude only; empty otherwise) is the session's fork source: a fork with no messages
     // of its own yet has no transcript, so its source's is summarized instead — exactly what the panel
     // shows for it (_LoadSummaryAsync), so Copy Summary is no longer a silent dead click on a fresh fork.
@@ -960,7 +993,7 @@ namespace
         {
             const auto info = ::Agentmaster::ReadCodexRolloutInfo(path, 0 /* whole file */, 200 /* prompts */);
             times = FormatTimesLine(info.createdUnixMs, 0 /* no last-user ts in a rollout */, info.lastActivityUnixMs);
-            text = RenderCodexSummary(info, id, cwd, path, resumeCmd, glyph, label, /*full*/ true, wrapNewlines, truncate);
+            text = RenderCodexSummary(info, id, cwd, path, resumeCmd, glyph, label, /*full*/ true, wrapNewlines, truncate, ::Agentmaster::kSummaryListOrder); // newest first, like the panel
         }
         else
         {
@@ -973,7 +1006,8 @@ namespace
                 return SummarySessionTitleOf(registry, sid);
             });
             // Keep the separators for the rule rewrite below: `conversation` ends with this block, and the
-            // rewrite runs after the times line is prepended.
+            // rewrite runs after the times line is prepended. Kept in TIME order (the conversation's own); the
+            // rewrite walks them in the order the box drew them (kSummaryListOrder), the way the panel does.
             for (const auto& row : conversation)
             {
                 if (!row.sessionId.empty())
@@ -1000,7 +1034,7 @@ namespace
                     planFile = ::Agentmaster::FindPlanFileInTranscript(parentPath);
                 }
             }
-            text = RenderSummaryBox(a, id, cwd, path, resumeCmd, glyph, label, planFile, /*full*/ true, wrapNewlines, truncate, conversation); // the COMPLETE copyable box always carries the whole conversation
+            text = RenderSummaryBox(a, id, cwd, path, resumeCmd, glyph, label, planFile, /*full*/ true, wrapNewlines, truncate, conversation, ::Agentmaster::kSummaryListOrder); // the COMPLETE copyable box always carries the whole conversation, newest first like the panel
         }
         if (text.empty() || !disp)
         {
@@ -1021,9 +1055,12 @@ namespace
         // reopens that earlier session; a fork's parent may have gone on past the fork since), so it is never
         // shortened here. Like the panel's rule, a fork's parent reads "fork <id>".
         // The row each line was rendered from is found the way the panel finds it (_SetSummaryContent's
-        // sepCursor): RenderSummaryBox wrote one `\x1E` line per separator row, in row order, so a line
-        // belongs to the NEXT row, and only when that row carries the line's id.
-        size_t sepCursor = 0;
+        // separator cursor): RenderSummaryBox wrote one `\x1E` line per separator row, in the order it drew the
+        // rows (kSummaryListOrder — newest first, so the LAST separator row's line comes first), so a line
+        // belongs to the NEXT row in that order, and only when that row carries the line's id. `sepLinesSeen`
+        // counts the separator lines matched so far, from the top; SummaryDisplayIndex turns it into the index
+        // of the row the next line must carry (the rows are kept in time order).
+        size_t sepLinesSeen = 0;
         for (size_t p = text.find(kSessionSepMark); p != std::wstring::npos; p = text.find(kSessionSepMark, p))
         {
             const size_t eol = text.find(L'\n', p);
@@ -1032,10 +1069,14 @@ namespace
             // A line no row matches keeps the bare id (the rule's form before the "fork" label); the cursor
             // then stays, so a later line still meets its own row.
             std::wstring name = sid;
-            if (sepCursor < separatorRows.size() && separatorRows[sepCursor].sessionId == sid)
+            if (sepLinesSeen < separatorRows.size())
             {
-                name = ::Agentmaster::SummarySeparatorLabel(separatorRows[sepCursor], 0); // 0 = the whole id
-                ++sepCursor;
+                const SummaryRow& expected = separatorRows[::Agentmaster::SummaryDisplayIndex(sepLinesSeen, separatorRows.size(), ::Agentmaster::kSummaryListOrder)];
+                if (expected.sessionId == sid)
+                {
+                    name = ::Agentmaster::SummarySeparatorLabel(expected, 0); // 0 = the whole id
+                    ++sepLinesSeen;
+                }
             }
             const std::wstring rule = std::wstring(4, L'\x2500') + L" " + name + L" " + std::wstring(4, L'\x2500'); // ──── <id> ──── or ──── fork <id> ────
             text.replace(p, idEnd - p, rule);

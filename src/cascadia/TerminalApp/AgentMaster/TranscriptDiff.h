@@ -24,7 +24,15 @@
 //     cell (DiffNumberDigits, DiffNumbersText), what a row says (DiffExpandLabel), a line as a text block may draw it
 //     (DiffDisplayLine), the fence info's two parts (SplitDiffInfo), a
 //     Bash row's count (TakeDiffRepeatCount), the five diffstat squares (DiffBarSquares), an outline entry's title
-//     (DiffOutlineTitle).
+//     (DiffOutlineTitle);
+//   * how the tab NAMES a file (DiffShownPath): relative to the session's folder, or - for a TEMPORARY file, one in a
+//     Claude Code session's scratchpad or in a temp folder - "temp/..." (the sixteenth ask, the user's pick "Scratchpad =
+//     temp/"), the mark the overlay's temp button hides by (IsDiffTempPath, kDiffTempPrefix), with the outline's short form
+//     of a name (DiffOutlineFileName) and the changed-back note's file (DiffNoNetChangeNotePath, kDiffNoNetChangeTail);
+//   * how the outline follows the page (the sixteenth ask's second change, the user's picks "Most of the screen" and
+//     "Glide to the top third"): which turn dominates the screen (DiffSpanShare, DiffDominantTurn with its hysteresis
+//     kDiffDominanceMargin), where the outline glides to (DiffOutlineTopThirdOffset), and the outline's dragged width
+//     (ClampDiffOutlineWidth and its limits).
 //
 // Every literal is ASCII with \x escapes (the repository's convention for wide literals). Never throws except
 // std::bad_alloc, which the callers' nets contain.
@@ -1157,5 +1165,366 @@ namespace Agentmaster
             }
         }
         return title;
+    }
+
+    // ---- temporary files: their "temp/" names (TRANSCRIPT_OVERLAY.md §3l "Temp files", the sixteenth ask) ----
+
+    // What every TEMPORARY file's shown name starts with on the Diff tab - a file in a Claude Code session's scratchpad, or
+    // in a temp folder (%TEMP%) - and the one mark the overlay tells temporary files apart by (IsDiffTempPath: the temp
+    // button hides exactly these). DiffShownPath never gives any other file a name that starts this way (a file of the
+    // session's own folder named "temp/..." is shown as "./temp/..."), so the prefix means "temporary" and nothing else.
+    inline constexpr std::wstring_view kDiffTempPrefix = L"temp/";
+
+    // The words of the note a file the turn changed back gets instead of its card: TranscriptTurns' DiffTurn writes
+    // "_<shown name>" + these + "_" (an italic paragraph), and the overlay finds a temporary file's note by them
+    // (DiffNoNetChangeNotePath). One constant for both sides, so the two can never drift apart.
+    inline constexpr std::wstring_view kDiffNoNetChangeTail = L": changed and changed back in this turn - no net change.";
+
+    // A folder or file path as a comparison key: separators as '/', lower-cased (this file system ignores case), the
+    // trailing separators trimmed - "C:\Users\Me\" and "c:/users/me" are one key. Only a KEY: a shown name keeps the
+    // path's own case (DiffShownPath cuts the original at the key's offsets, which match one for one).
+    // Parameters: path - the path.
+    // Returns the key ("" for an empty or separators-only path). Throws std::bad_alloc only.
+    inline std::wstring DiffPathFolderKey(std::wstring_view path)
+    {
+        std::wstring key{ path };
+        for (auto& ch : key)
+        {
+            ch = ch == L'\\' ? L'/' : static_cast<wchar_t>(std::towlower(ch));
+        }
+        while (!key.empty() && key.back() == L'/')
+        {
+            key.pop_back();
+        }
+        return key;
+    }
+
+    // Whether `segment` is a GUID in its 8-4-4-4-12 form (hex digits, either case): Claude Code names a session's folders
+    // by its session id, so a scratchpad is recognized by this shape and never by a folder that only happens to be
+    // called "scratchpad".
+    // Parameters: segment - one path segment.
+    // Returns true for a GUID. Never throws.
+    inline bool DiffIsGuidSegment(std::wstring_view segment) noexcept
+    {
+        if (segment.size() != 36)
+        {
+            return false;
+        }
+        for (size_t i = 0; i < segment.size(); ++i)
+        {
+            const wchar_t ch = segment[i];
+            if (i == 8 || i == 13 || i == 18 || i == 23)
+            {
+                if (ch != L'-')
+                {
+                    return false;
+                }
+                continue;
+            }
+            const bool hex = (ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f') || (ch >= L'A' && ch <= L'F');
+            if (!hex)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Where a file's name INSIDE a Claude Code session's scratchpad starts in `key`: the scratchpad is
+    // ".../claude/<project>/<session id>/scratchpad/" (<project> a hash or the folder spelled with dashes, <session id> a
+    // GUID; both layouts Claude Code has used), wherever it lies - under this process's %TEMP% or any other temp folder
+    // (CLAUDE_CODE_TMPDIR, another account's). Only the scratchpad: a session's other temp folders ("tasks", where a
+    // background command's output goes) are no scratchpad and get the plain %TEMP% name (the user's pick "Scratchpad =
+    // temp/").
+    // Parameters: key - the file's path as a DiffPathFolderKey (separators '/', lower case).
+    // Returns the offset of the first character after "scratchpad/", or npos when the file is in no scratchpad (or IS the
+    // folder itself: nothing after it). Never throws.
+    inline size_t DiffScratchpadRestStart(std::wstring_view key) noexcept
+    {
+        // The three segments before the one being looked at: [0] three back ("claude"), [1] two back (the project), [2]
+        // one back (the session id).
+        std::wstring_view back3;
+        std::wstring_view back2;
+        std::wstring_view back1;
+        size_t start = 0;
+        for (;;)
+        {
+            const size_t end = key.find(L'/', start);
+            if (end == std::wstring_view::npos)
+            {
+                return std::wstring_view::npos; // the last segment is the file's own name: never the scratchpad folder
+            }
+            const std::wstring_view segment = key.substr(start, end - start);
+            if (segment == L"scratchpad" && back3 == L"claude" && !back2.empty() && DiffIsGuidSegment(back1) && end + 1 < key.size())
+            {
+                return end + 1;
+            }
+            back3 = back2;
+            back2 = back1;
+            back1 = segment;
+            start = end + 1;
+        }
+    }
+
+    // The length of the DEFAULT per-user temp folder at the start of `key` - "<drive>:/users/<anyone>/appdata/local/temp",
+    // what %TEMP% is for every account unless someone moved it - or 0 when the key does not start with one. It catches a
+    // temp file the process's own %TEMP% does not (a session run under another account, a TEMP recorded in its 8.3 short
+    // form); a moved %TEMP% is caught by the roots DiffShownPath is handed instead.
+    // Parameters: key - the file's path as a DiffPathFolderKey.
+    // Returns the folder's length (no trailing '/'), or 0. Never throws.
+    inline size_t DiffUserTempRootLength(std::wstring_view key) noexcept
+    {
+        if (key.size() < 3 || !std::iswalpha(key[0]) || key[1] != L':' || key[2] != L'/')
+        {
+            return 0;
+        }
+        constexpr std::wstring_view users = L"users/";
+        if (key.substr(3, users.size()) != users)
+        {
+            return 0;
+        }
+        const size_t nameStart = 3 + users.size();
+        const size_t nameEnd = key.find(L'/', nameStart);
+        if (nameEnd == std::wstring_view::npos || nameEnd == nameStart)
+        {
+            return 0; // no account name, or nothing after it
+        }
+        constexpr std::wstring_view temp = L"/appdata/local/temp";
+        if (key.substr(nameEnd, temp.size()) != temp)
+        {
+            return 0;
+        }
+        const size_t length = nameEnd + temp.size();
+        // "…/temp" must end there: "…/temporary" is another folder.
+        return length == key.size() || key[length] == L'/' ? length : 0;
+    }
+
+    // Whether a shown name (a card's file, an outline entry's) names a TEMPORARY file: DiffShownPath gave it the
+    // kDiffTempPrefix. The overlay's temp button hides exactly these (and their changed-back notes).
+    // Parameters: shown - the name as the Diff tab shows it.
+    // Returns true for "temp/<something>". Never throws.
+    inline bool IsDiffTempPath(std::wstring_view shown) noexcept
+    {
+        return shown.size() > kDiffTempPrefix.size() && shown.substr(0, kDiffTempPrefix.size()) == kDiffTempPrefix;
+    }
+
+    // How the Diff tab NAMES a file (the "+++" line keeps the real path for Expand): separators as '/', and
+    //   1. a file in a Claude Code session's scratchpad: "temp/" + its path inside the scratchpad (DiffScratchpadRestStart)
+    //      - always, wherever the session works: a scratchpad is never the project;
+    //   2. otherwise the MOST SPECIFIC folder that holds it names it: the session's folder `cwd` (the path relative to it,
+    //      as before temp names existed), or a temp folder - one of `tempRoots` or the default per-user temp
+    //      (DiffUserTempRootLength) - giving "temp/" + the path inside it. So a session working in its home folder still
+    //      shows its %TEMP% files as temp/..., while a session working INSIDE %TEMP% (a probe, a test fixture) keeps its
+    //      own files relative - they are its project. A tie (the session works in %TEMP% itself) is temporary;
+    //   3. otherwise the whole path.
+    // A name of steps 2 and 3 that would start with "temp/" (any case: a project's own "temp" folder) is shown as
+    // "./temp/...", so kDiffTempPrefix only ever marks a temporary file.
+    // Parameters: path - the file as the call named it; cwd - the session's folder ("" when unknown); tempRoots - the
+    //             process's temp folders (TranscriptTurns' DiffTempRoots: %TEMP% and %TMP%, each also in its long form),
+    //             any spelling (normalized here).
+    // Returns the shown name. Throws std::bad_alloc only.
+    inline std::wstring DiffShownPath(std::wstring_view path, std::wstring_view cwd, const std::vector<std::wstring>& tempRoots)
+    {
+        std::wstring shown{ path };
+        std::replace(shown.begin(), shown.end(), L'\\', L'/');
+        // The key matches `shown` character for character (only case and separators differ), so an offset found in the
+        // key cuts the original-case name at the same place. Trailing separators are not trimmed here: a file path has none
+        // worth keeping, and trimming would shift nothing before them anyway.
+        std::wstring key = shown;
+        for (auto& ch : key)
+        {
+            ch = static_cast<wchar_t>(std::towlower(ch));
+        }
+        if (const size_t rest = DiffScratchpadRestStart(key); rest != std::wstring_view::npos)
+        {
+            return std::wstring{ kDiffTempPrefix } + shown.substr(rest);
+        }
+        size_t best = 0; // the longest folder that holds the file (its key's length), 0 = none
+        bool bestTemp = false;
+        const auto consider = [&](std::wstring_view folder, bool temporary) {
+            // A folder holds the file when the key goes on past it with a '/' and something after.
+            if (folder.empty() || key.size() <= folder.size() + 1 || key.compare(0, folder.size(), folder) != 0 || key[folder.size()] != L'/')
+            {
+                return;
+            }
+            if (folder.size() > best || (folder.size() == best && temporary))
+            {
+                best = folder.size();
+                bestTemp = temporary;
+            }
+        };
+        consider(DiffPathFolderKey(cwd), false);
+        for (const auto& root : tempRoots)
+        {
+            consider(DiffPathFolderKey(root), true);
+        }
+        if (const size_t userTemp = DiffUserTempRootLength(key); userTemp != 0)
+        {
+            consider(std::wstring_view{ key }.substr(0, userTemp), true);
+        }
+        if (best != 0)
+        {
+            shown.erase(0, best + 1);
+            if (bestTemp)
+            {
+                return std::wstring{ kDiffTempPrefix } + shown;
+            }
+        }
+        // Not temporary: a name that would read as one gets "./" (a project's own "Temp/" too, whatever its case - the prefix
+        // is ASCII, so lower-casing the name's first five characters compares them exactly).
+        if (shown.size() >= kDiffTempPrefix.size())
+        {
+            bool looksTemp = true;
+            for (size_t i = 0; i < kDiffTempPrefix.size(); ++i)
+            {
+                if (std::towlower(shown[i]) != kDiffTempPrefix[i])
+                {
+                    looksTemp = false;
+                    break;
+                }
+            }
+            if (looksTemp)
+            {
+                shown.insert(0, L"./");
+            }
+        }
+        return shown;
+    }
+
+    // An outline file entry's words (the column is narrow): the file's NAME - and for a temporary file "temp/" before it,
+    // "temp/…/" when it lies deeper than temp/ itself (the user's "But also on sidemenu": the outline says temp too; the
+    // entry's tooltip has the whole name).
+    // Parameters: shown - the name as the card shows it (DiffShownPath; a '\\' counts as a separator too).
+    // Returns the words. Throws std::bad_alloc only.
+    inline std::wstring DiffOutlineFileName(std::wstring_view shown)
+    {
+        const size_t slash = shown.find_last_of(L"/\\");
+        const std::wstring_view name = slash == std::wstring_view::npos ? shown : shown.substr(slash + 1);
+        if (!IsDiffTempPath(shown))
+        {
+            return std::wstring{ name };
+        }
+        if (slash + 1 == kDiffTempPrefix.size())
+        {
+            return std::wstring{ shown }; // right in temp/: the name is short already
+        }
+        return std::wstring{ kDiffTempPrefix } + L"\x2026/" + std::wstring{ name };
+    }
+
+    // The shown name a "changed back" note is about: `text` is the note's plain words (the paragraph's runs joined, its
+    // italics gone) - "<shown name>: changed and changed back in this turn - no net change." (kDiffNoNetChangeTail).
+    // Parameters: text - a paragraph's words.
+    // Returns the name, or "" when the text is no such note. Throws std::bad_alloc only.
+    inline std::wstring DiffNoNetChangeNotePath(std::wstring_view text)
+    {
+        if (text.size() <= kDiffNoNetChangeTail.size() || text.substr(text.size() - kDiffNoNetChangeTail.size()) != kDiffNoNetChangeTail)
+        {
+            return {};
+        }
+        return std::wstring{ text.substr(0, text.size() - kDiffNoNetChangeTail.size()) };
+    }
+
+    // ---- the outline follows the page (TRANSCRIPT_OVERLAY.md §3l "Scroll sync", the sixteenth ask's second change) ----
+
+    // One turn on the Diff page's screen: its index in the view's turn list and the share of the viewport's HEIGHT it
+    // covers (0..1).
+    struct DiffTurnOnScreen
+    {
+        size_t turn = 0;
+        double share = 0.0;
+    };
+
+    // How much more of the screen another turn must cover than the lit one before it takes the light: 15% of the
+    // viewport's height, the margin of the mockup the user picked from ("Most of the screen"). Without it two turns of
+    // about equal share would flip the light at every pixel of a scroll; with it a short turn passing through never steals
+    // the light and a long turn keeps it while it is read.
+    inline constexpr double kDiffDominanceMargin = 0.15;
+
+    // The share of the viewport [viewTop, viewTop + viewHeight) that the span [top, bottom) covers - 0 when they do not
+    // overlap or the viewport has no height (all four in the page's DIPs).
+    // Returns 0..1. Never throws.
+    inline double DiffSpanShare(double top, double bottom, double viewTop, double viewHeight) noexcept
+    {
+        if (!(viewHeight > 0.0) || !(bottom > top))
+        {
+            return 0.0; // also NaN: every comparison with it is false
+        }
+        const double overlap = (std::min)(bottom, viewTop + viewHeight) - (std::max)(top, viewTop);
+        return overlap > 0.0 ? (std::min)(1.0, overlap / viewHeight) : 0.0;
+    }
+
+    // The turn that DOMINATES the Diff page's screen - the one the outline lights (the user's pick "Most of the screen"):
+    // the turn covering the most of the viewport, except that the turn lit now keeps the light while it is still on screen
+    // and the best one covers less than `margin` more than it (the hysteresis that makes the change gentle). A turn left
+    // the screen, or none is lit: the best one, at once. Ties go to the upper turn (the first in `onScreen`).
+    // Parameters: onScreen - the turns with any part on screen, top to bottom (their shares; a 0 share counts as off
+    //             screen); current - the turn lit now (an index like DiffTurnOnScreen::turn), or npos; margin - the
+    //             hysteresis (kDiffDominanceMargin).
+    // Returns the turn to light (a DiffTurnOnScreen::turn), or npos when nothing is on screen. Never throws.
+    inline size_t DiffDominantTurn(const std::vector<DiffTurnOnScreen>& onScreen, size_t current, double margin = kDiffDominanceMargin) noexcept
+    {
+        constexpr size_t none = static_cast<size_t>(-1);
+        size_t best = none;
+        double bestShare = 0.0;
+        double currentShare = 0.0;
+        for (const auto& turn : onScreen)
+        {
+            if (turn.share > bestShare)
+            {
+                best = turn.turn;
+                bestShare = turn.share;
+            }
+            if (turn.turn == current)
+            {
+                currentShare = turn.share;
+            }
+        }
+        if (best == none)
+        {
+            return none;
+        }
+        if (current != none && currentShare > 0.0 && best != current && bestShare < currentShare + margin)
+        {
+            return current; // not dominant enough yet: the lit turn keeps it
+        }
+        return best;
+    }
+
+    // The outline column's width (DIPs): its default, the narrowest it may be dragged to (its header's words, the temp and
+    // sync buttons and a file's name still fit), and the most of the overlay's body it may take (the page keeps the rest).
+    inline constexpr double kDiffOutlineDefaultWidth = 240.0;
+    inline constexpr double kDiffOutlineMinWidth = 150.0;
+    inline constexpr double kDiffOutlineMaxShare = 0.6;
+    // The widest a remembered width is taken while the body's width is not known yet (before its first layout).
+    inline constexpr double kDiffOutlineMaxWidth = 1200.0;
+
+    // The outline's width for a wanted one (a drag, a remembered value): at least kDiffOutlineMinWidth, at most
+    // kDiffOutlineMaxShare of the body (`bodyWidth`; unknown - 0 or less - caps at kDiffOutlineMaxWidth); a width that is
+    // not a number, or 0 (the setting's "never dragged"), is the default.
+    // Parameters: wanted - the width asked for (DIPs); bodyWidth - the overlay body's width (DIPs), or 0 when unknown.
+    // Returns the width to use. Never throws.
+    inline double ClampDiffOutlineWidth(double wanted, double bodyWidth) noexcept
+    {
+        if (!(wanted > 0.0) || wanted > 1.0e6)
+        {
+            wanted = kDiffOutlineDefaultWidth; // 0 = never dragged; NaN, negative or absurd = a hand edit: the default
+        }
+        const double most = bodyWidth > 0.0 ? (std::max)(kDiffOutlineMinWidth, bodyWidth * kDiffOutlineMaxShare) : kDiffOutlineMaxWidth;
+        return std::clamp(wanted, kDiffOutlineMinWidth, most);
+    }
+
+    // Where the outline scrolls to put an entry a THIRD of the way down its viewport (the user's pick "Glide to the top
+    // third": the entries before the lit one stay in sight, and the ones after it too).
+    // Parameters: entryTop - the entry's top in the outline's content (DIPs); viewport - the outline's viewport height;
+    //             extent - how far the outline can scroll at most (its ScrollableHeight; less than 0 reads as 0).
+    // Returns the offset, within [0, extent]. Never throws.
+    inline double DiffOutlineTopThirdOffset(double entryTop, double viewport, double extent) noexcept
+    {
+        const double wanted = entryTop - (std::max)(0.0, viewport) / 3.0;
+        if (!(wanted > 0.0))
+        {
+            return 0.0; // above the top third already, or a NaN read (a clamp would pass NaN through)
+        }
+        return (std::min)(wanted, (std::max)(0.0, extent));
     }
 }

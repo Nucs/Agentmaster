@@ -416,6 +416,9 @@ namespace winrt::TerminalApp::implementation
             _managerHomeButton.Click({ get_weak(), &TerminalPage::_OnManagerHomeButtonClick });
             _managerHomeButton.PointerEntered({ get_weak(), &TerminalPage::_OnManagerHomeButtonPointerEntered });
         }
+        // Agentmaster (TAB_TRAIL.md): the tab row's ‹ › left of Home — Back / Forward through the tabs visited, across every
+        // window (a click steps; a right-click or a held press lists the stops that way). TerminalPage.AgentTabTrail.cpp.
+        _TabTrailWireButtons();
 
         if (_settings.GlobalSettings().ShowTabsInTitlebar())
         {
@@ -791,6 +794,9 @@ namespace winrt::TerminalApp::implementation
             // also runs the process-once SharedEngine wiring — the ResolveClaudeExe/Codex/pwsh PATH
             // scans + file materializations, themselves [startup]-timed inside Engine.cpp.)
             _InitAgentmasterEngine();
+            // Agentmaster (TAB_TRAIL.md): join the one process-wide tab trail (the first window reads tab-trail.json) — before
+            // the restore below, whose selections it records and whose shells it hands their saved stops.
+            _TabTrailRegisterWindow();
             // _windowId is known now — tag every later phase with it so multi-window reopens don't
             // blur together in the shared log.
             const std::wstring _wid = L" [win " + ::Agentmaster::ShortId(_windowId) + L"]";
@@ -856,6 +862,7 @@ namespace winrt::TerminalApp::implementation
             // Agentmaster ([startup] timing): the whole first-layout cost for THIS window. Compare to
             // the +Nms anchor to see how much launch time is window setup vs. the exe-side prelude.
             ::Agentmaster::Startup::Phase(L"first-layout TOTAL" + _wid, ::GetTickCount64() - _flStart);
+            _PowerShellAskAtStart(); // POWERSHELL7.md: a PC without PowerShell 7 can start no session, so its first start says so
 
             // Agentmaster (splash): do NOT dismiss the splash here. _OnFirstLayout returning only means
             // the restored tab OBJECTS were created — their TermControls + ConPTY claude.exe processes
@@ -997,6 +1004,20 @@ namespace winrt::TerminalApp::implementation
         // synchronous prologue — before the first co_await below — so exactly the batch _RestoreWindowTabs
         // started for a window that was on the Manager at exit owns it; no later batch can steal it.
         const bool agentShowManagerPageAtEnd = std::exchange(_showManagerPageAfterStartupBatch, false);
+        // Agentmaster (TAB_TRAIL.md): the same rule for the tab trail's latch — the batch _RestoreWindowTabs started hands the
+        // shells it re-makes to the trail's saved shell stops when it ends.
+        const bool agentTabTrailShellsAtEnd = std::exchange(_tabTrailShellsAfterStartupBatch, false);
+        // Agentmaster (PRESSURE_POINTS.md item 5): the SLICED restore's latch, taken here like the two above. The slices start
+        // when this batch ends - normally, at the Agent Manager page's early return, or by an exception (a scope guard in the
+        // coroutine frame, destroyed before `strong`) - so they never insert a tab before this batch's SwitchToTab, an index,
+        // has run.
+        auto agentRestoreSlices = std::exchange(_restoreSlicesAfterStartupBatch, nullptr);
+        auto agentStartRestoreSlices = wil::scope_exit([this, &agentRestoreSlices]() noexcept {
+            if (agentRestoreSlices)
+            {
+                _StartRestoreSlices(std::move(agentRestoreSlices));
+            }
+        });
 
         // If the caller provided a CWD, "switch" to that directory, then switch
         // back once we're done.
@@ -1044,6 +1065,13 @@ namespace winrt::TerminalApp::implementation
 
             _actionDispatch->DoAction(actions[i]);
             suspend = true;
+        }
+
+        // Agentmaster (TAB_TRAIL.md): every restored shell exists now — give the trail's saved shell stops their tabs (by place,
+        // the order the record re-made them in). Before the Manager page's show below, which returns early.
+        if (agentTabTrailShellsAtEnd)
+        {
+            _TabTrailNoteRestoredShells();
         }
 
         // Agentmaster (the Agent Manager PAGE): a reopened window that was on the Manager page at exit
@@ -2324,11 +2352,29 @@ namespace winrt::TerminalApp::implementation
     // tab (_SelectNextTab / _SelectTab), never cycle back onto it; every other key falls through to the
     // focused control, so typing / Enter in the boxes is untouched. Defined here (next to _KeyDownHandler)
     // so it shares the complete ControlKeyStates / KeyChord / ShortcutAction types.
+    // The transcript overlay borrows this root too (TRANSCRIPT_OVERLAY.md §5, §3m, §3n): while it is up, Esc
+    // steps back from its full screen or closes it, the transcript's own key (agentShowSessionTranscript, F4 by
+    // default) closes it, F11 (toggleFullscreen) flips its full screen, and the auto-repeat of a held
+    // transcript key is swallowed here on both sides of its toggle (_transcriptKeyRepeatLatchVk).
     void TerminalPage::_ManagerPaneNavPreviewKeyDown(const Windows::Foundation::IInspectable& /*sender*/, const Windows::UI::Xaml::Input::KeyRoutedEventArgs& e)
     {
         if (e.Handled())
         {
             return;
+        }
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the transcript key's press just CLOSED the overlay (the latch is set after
+        // the dispatch at the end of this handler), and the key may still be held down. Its auto-repeat key-downs would
+        // reach the terminal under the closed view, whose key binding opens the view again, so they are swallowed HERE,
+        // before any terminal sees them. Any other key-down ends the latch — a fresh press of the same key included, since
+        // its first key-down is no repeat — so a real press is never eaten. One compare per key while no latch is set.
+        if (_transcriptKeyRepeatLatchVk != 0)
+        {
+            if (e.KeyStatus().WasKeyDown && static_cast<uint16_t>(e.OriginalKey()) == _transcriptKeyRepeatLatchVk)
+            {
+                e.Handled(true);
+                return;
+            }
+            _transcriptKeyRepeatLatchVk = 0;
         }
         // Agentmaster (transcript overlay): while the overlay is up it owns the keyboard, wherever focus
         // happens to sit. Esc closes it HERE, at the tunneling root, so it can never fall through to a
@@ -2340,9 +2386,10 @@ namespace winrt::TerminalApp::implementation
         if (transcriptOpen && e.OriginalKey() == Windows::System::VirtualKey::Escape &&
             !_commandPaletteIs(Visibility::Visible) && !_suggestionsControlIs(Visibility::Visible))
         {
-            // The topmost thing first: an open level guide (the overlay's (i) panel) closes alone, and the
-            // next Esc closes the overlay.
-            if (!_DismissTranscriptLevelGuide())
+            // The topmost thing first: an open level guide (the overlay's (i) panel) closes alone; then, in
+            // full screen, Esc steps back to the card (TRANSCRIPT_OVERLAY.md §3n, the user's pick "Esc steps
+            // back" — the window is given back, the remembered choice kept); the next Esc closes the overlay.
+            if (!_DismissTranscriptLevelGuide() && !_LeaveTranscriptFullScreen())
             {
                 _CloseTranscriptOverlay(L"esc");
             }
@@ -2394,18 +2441,68 @@ namespace winrt::TerminalApp::implementation
         }
         // Only intercept TAB-SWITCHING actions at the tunneling stage; let everything else reach the
         // focused control so the Manager's text boxes keep their typing / Enter / caret keys.
-        switch (cmd.ActionAndArgs().Action())
+        const auto action = cmd.ActionAndArgs().Action();
+        switch (action)
         {
         case ShortcutAction::NextTab:
         case ShortcutAction::PrevTab:
         case ShortcutAction::SwitchToTab:
+        // Agentmaster (TAB_TRAIL.md): Back / Forward and the tab history list leave the page for a tab too, so they must beat a
+        // focused Manager box the same way.
+        case ShortcutAction::AgentTabTrailBack:
+        case ShortcutAction::AgentTabTrailForward:
+        case ShortcutAction::AgentTabTrailList:
             break;
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the transcript's own key (F4 by default) pressed again CLOSES the view it
+        // opened. While the view is up, every key lands in its card, which hands none on to the app — so this tunneling
+        // root is the one place that sees the key in time, wherever focus sits inside the card. Only while the view is
+        // OPEN: with it closed (here that means the Agent Manager page is on screen), the key belongs to the focused control
+        // — a ComboBox opens its list on F4 — and the action would have no tab to act on anyway.
+        case ShortcutAction::AgentShowSessionTranscript:
+            if (!transcriptOpen)
+            {
+                return;
+            }
+            // The OPENING press may still be held: a held key sends its key-down again and again, and only its first press
+            // acts. A repeat taken as a press would close the view, the next repeat would reach the terminal under it and
+            // open the view again (one tick later), and so on — the view would blink for as long as the key is held. So the
+            // repeats are swallowed here, and none reaches the card either. (The CLOSING press's repeats: the latch above.)
+            if (keyStatus.WasKeyDown)
+            {
+                e.Handled(true);
+                return;
+            }
+            break;
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): Windows Terminal's full-screen key (F11 and alt+enter by default) flips
+        // the TRANSCRIPT's full screen while it is open — its ⛶ button, remembered like it — instead of the window's alone:
+        // the transcript's view and the window's full screen go together. Taken here and never dispatched, because the
+        // action's own handler would make the window full screen behind a card that stays 94% × 84%. With the transcript
+        // closed (here: the Agent Manager page) the key keeps its own meaning — the page's KeyDown runs the action as ever.
+        // A held key's repeats are swallowed (each would flip it again), and the key never reaches the card.
+        case ShortcutAction::ToggleFullscreen:
+            if (!transcriptOpen)
+            {
+                return;
+            }
+            if (!keyStatus.WasKeyDown)
+            {
+                _ToggleTranscriptFullScreen(); // noexcept
+            }
+            e.Handled(true);
+            return;
         default:
             return;
         }
         if (_actionDispatch->DoAction(cmd.ActionAndArgs()))
         {
             e.Handled(true);
+            // Agentmaster (TRANSCRIPT_OVERLAY.md §3m): the transcript key just closed the view (that action is dispatched here only
+            // while the view is open, and its handler then closes it) — latch the key, so its repeats are swallowed at the top of
+            // this handler while it is still held.
+            if (action == ShortcutAction::AgentShowSessionTranscript)
+            {
+                _transcriptKeyRepeatLatchVk = static_cast<uint16_t>(vkey);
+            }
         }
     }
 
@@ -3113,133 +3210,153 @@ namespace winrt::TerminalApp::implementation
                 auto tab{ weakTab.get() };
                 if (page && tab)
                 {
-                    const auto sid = page->_ClaudeSessionForTab(*tab);
-                    const bool isSession = !sid.empty();
-                    // Agentmaster: resolve the session's agent so the "Copy >" submenu offers ONLY the
-                    // matching launch-CLI item (Codex CLI for a Codex session, Claude CLI otherwise).
-                    // Agentmaster (deactivate): also capture whether it is ADOPTED (external) — the
-                    // "Deactivate ▸" submenu below hides for those (their ConPTY is the user's shell).
-                    bool isCodex = false;
-                    bool isExternal = false;
-                    if (isSession && page->_sessionRegistry)
-                    {
-                        if (const auto info = page->_sessionRegistry->Get(sid))
-                        {
-                            isCodex = info->kind == ::Agentmaster::AgentKind::Codex;
-                            isExternal = info->external;
-                        }
-                    }
-                    tab->SetAgentCopyMenuVisible(isSession, isCodex);
-                    // Agentmaster (launch-model picker): (re)populate the "New Session Here" AND
-                    // "Fork session" model submenus from the LIVE settings list each open — the cog
-                    // edits it without a restart, and the tab's agent kind picks each form (a Codex
-                    // tab keeps both plain items: the models are Claude models, and neither a codex
-                    // spawn nor `codex fork` takes --model; a shell tab gets the New-Session submenu
-                    // — spawning Claude in its cwd — but keeps the plain "Fork session", which for it
-                    // is really WT's duplicate-tab). The Tab change-gates the rebuilds, so an
-                    // unchanged list costs only the one parse.
-                    const auto launchModels = ::Agentmaster::LaunchMenuEntries(page->_appSettings.launchModels);
-                    // The "Specify..." item's opener is the PAGE's prompt (a Tab has no visual root
-                    // of its own to host a modal in) — handed over here so the tab menu's submenus
-                    // show the very same card the Manager and Sessions surfaces do. Same for the
-                    // PRESETS "Add presets…" item: the page's opener, decided here at flyout-open
-                    // (empty while the user has any preset, so the item is left out).
-                    const auto addPresets = page->_AddPresetsOpener();
-                    tab->SetNewSessionModels(launchModels, isCodex, page->_ModelSpecifyOpener(), addPresets);
-                    tab->SetForkSessionModels(launchModels, isSession && !isCodex, page->_ModelSpecifyOpener(), addPresets);
-                    tab->SetAgentMarkUnreadVisible(isSession); // Agentmaster: "Mark Unread" is session-only too
-                    tab->SetAgentOpenInExplorerVisible(isSession); // Agentmaster: "Open In Explorer" is session-only too (opens the session's EFFECTIVE work dir — inferred → cwd — like the overlay Open Path)
-                    tab->SetAgentFavoriteState(isSession, isSession && ::Agentmaster::IsSessionFavorite(sid)); // Agentmaster (FAVORITES.md): session-only; label reflects the current star
-                    tab->SetAgentTagVisible(isSession); // Agentmaster (bookmark tags): "Tag" is session-only too
-                    // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under Rename — session-only; its label says
-                    // "Edit Note…" once the session has a note (one record-cache read per open, like the ★ above).
-                    tab->SetAgentNoteState(isSession, isSession && !::Agentmaster::GetSessionNote(sid).text.empty());
-                    // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"; the user's request of 2026-11-14): "Filter ▸"
-                    // right under Tags — the side panel card menu's Filter lines for THIS tab's session (its folder and the
-                    // folders above it, its state, its tags, its branch, its fork family; Pause / Resume and Clear while the
-                    // panel's filter row holds a chip), filled now from the session and the filter as they are, and hidden on
-                    // a tab with no managed session (sid empty), like Tags. Never throws (a failure hides the line, logged).
-                    page->_SidePanelFillTabFilterMenu(*tab, sid);
-                    // Agentmaster (tab color modes — NoColor/"Remove colors"): NO tab can be
-                    // recolored while the mode loads no colors — shell and Manager tabs included
-                    // ("remove colors" is strip-wide; a color set anyway would only be parked by
-                    // the _OnClaudeTabColorChanged chokepoint). Refresh the gray at open — the
-                    // GLOBAL mode can change after the sweep/seed that last set it.
-                    tab->SetColorPickerEnabled(page->_appSettings.tabColorMode != ::Agentmaster::TabColorMode::NoColor);
-                    // Agentmaster (eager-init): "Activate Tab" — shown ONLY when this session is DORMANT (its
-                    // claude hasn't started: the control is still NotConnected). Read the live control state
-                    // (the authority), so a tab that started since the last reconcile stops offering it.
-                    bool dormant = false;
-                    if (isSession)
-                    {
-                        if (const auto ctrl = page->_ControlForSession(sid))
-                        {
-                            dormant = ctrl.ConnectionState() == winrt::Microsoft::Terminal::TerminalConnection::ConnectionState::NotConnected;
-                        }
-                    }
-                    tab->SetAgentActivateVisible(dormant);
-                    // Agentmaster (Waiting-for-you + Error triage): the status-adaptive "Move to Idle/Done" /
-                    // "Move to Waiting-for-you" item — shown only when this session is in a triage state.
-                    // Waiting-for-you -> offer the demote ("Move to Idle/Done"); Error -> offer the same
-                    // demote as the error DISMISSAL (error-specific tooltip); Idle/Done -> offer the plain
-                    // promote ("Move to Waiting-for-you"); Running / NeedsApproval -> hidden.
-                    bool triageVisible = false;
-                    bool triageToIdle = false;
-                    bool triageFromError = false;
-                    if (isSession && page->_sessionRegistry)
-                    {
-                        if (const auto triageInfo = page->_sessionRegistry->Get(sid))
-                        {
-                            switch (triageInfo->state)
-                            {
-                            case ::Agentmaster::SessionState::WaitingForInput:
-                                triageVisible = true;
-                                triageToIdle = true;
-                                break;
-                            case ::Agentmaster::SessionState::Error:
-                                triageVisible = true;
-                                triageToIdle = true;
-                                triageFromError = true;
-                                break;
-                            case ::Agentmaster::SessionState::Idle:
-                            case ::Agentmaster::SessionState::Done:
-                                triageVisible = true;
-                                triageToIdle = false;
-                                break;
-                            default:
-                                break;
-                            }
-                        }
-                    }
-                    tab->SetAgentTriageMoveState(triageVisible, triageToIdle, triageFromError);
-                    // Agentmaster (FAVORITES.md): "★ Favorite & close all tabs" is a WINDOW-scope action —
-                    // show it whenever this window hosts >=1 managed session (not just when THIS tab is one),
-                    // since it stars every session in the window. Nothing to favorite otherwise -> hidden.
-                    tab->SetFavoriteAndCloseAllVisible(page->_WindowHasManagedSession());
-                    // Agentmaster: "Close > Of Same Folder" / "Other of Same Folder" are session-scoped
-                    // (they close every live session sharing THIS session's effective work dir) — shown
-                    // only when this tab IS a managed session.
-                    tab->SetAgentFolderCloseVisible(isSession);
-                    // Agentmaster (deactivate): the "Deactivate ▸" submenu directly above "Close ▸" —
-                    // shown for a managed session tab, but never an ADOPTED one (its ConPTY hosts the
-                    // user's own shell — not ours to swap a dormant connection into). `dormant`
-                    // (computed above for "Activate Tab") grays its "Deactivate Tab" item when this
-                    // session is already parked; the batch items stay clickable (other tabs may run).
-                    tab->SetAgentDeactivateState(isSession && !isExternal, dormant);
-                    // Agentmaster (deactivate — "Deactivate All Idle Tabs" and, since 2026-11-04, "Deactivate All
-                    // Waiting-for-you"): each grayed while no window holds a tab it would park — this window's list
-                    // (_StateTabsToDeactivate, the one the click acts on) or the other windows' (_StateSessionsElsewhere,
-                    // which the click offers under "All windows"; read only when this window has none), both through
-                    // _AnyStateTabToDeactivate with the item's state, the gate the session menu's provider uses too.
-                    // Counted only when the submenu shows at all, so a shell or adopted tab's menu pays nothing for
-                    // either.
-                    if (isSession && !isExternal)
-                    {
-                        tab->SetAgentDeactivateIdleEnabled(page->_AnyStateTabToDeactivate(::Agentmaster::SessionState::Idle));
-                        tab->SetAgentDeactivateWaitingEnabled(page->_AnyStateTabToDeactivate(::Agentmaster::SessionState::WaitingForInput));
-                    }
+                    // The lines are made ready by _PrepareTabContextMenu, which the notification card's copy of this menu
+                    // shares (NOTIFICATIONS.md §11.5, the card's right click), so a tab and its card show the same menu.
+                    page->_PrepareTabContextMenu(*tab);
                 }
             });
+        }
+    }
+
+    // Agentmaster: make THIS tab's context menu ready to show: which session lines show, their labels, the launch-model
+    // submenus, the Filter lines and the grays, read from the session and the settings as they are now. Two callers: the
+    // tab menu's own Opening (every right click on the tab, wired in _RegisterTabEvents above), and the notification card's
+    // right click, which shows a COPY of the menu made ready here (_ShowTabMenuOnNotificationCard, NOTIFICATIONS.md §11.5:
+    // the tab's menu itself belongs to the tab's window for good), so both always show the same lines. UI thread.
+    //   tab     - the tab whose menu is made ready (any tab of this window; a shell tab gets every session line hidden).
+    //   returns - nothing.
+    //   throws  - what its setters' XAML writes throw (winrt::hresult_error) and std::bad_alloc: the Opening lets that reach
+    //             XAML as it always did, and the card's caller contains it.
+    // PRESSURE_POINTS.md item 4 (stage 3): a tab's menu lines are built at its FIRST open, so this builds them first
+    // (Tab::EnsureContextMenu, once per tab, noexcept): the tab's own Opening may run after this one, and the card's copy
+    // reads the lines right after this returns. Every setter below needs the lines (each skips while they do not exist).
+    void TerminalPage::_PrepareTabContextMenu(Tab& tab)
+    {
+        tab.EnsureContextMenu();
+        const auto sid = _ClaudeSessionForTab(tab);
+        const bool isSession = !sid.empty();
+        // Agentmaster: resolve the session's agent so the "Copy >" submenu offers ONLY the
+        // matching launch-CLI item (Codex CLI for a Codex session, Claude CLI otherwise).
+        // Agentmaster (deactivate): also capture whether it is ADOPTED (external) — the
+        // "Deactivate ▸" submenu below hides for those (their ConPTY is the user's shell).
+        bool isCodex = false;
+        bool isExternal = false;
+        if (isSession && _sessionRegistry)
+        {
+            if (const auto info = _sessionRegistry->Get(sid))
+            {
+                isCodex = info->kind == ::Agentmaster::AgentKind::Codex;
+                isExternal = info->external;
+            }
+        }
+        tab.SetAgentCopyMenuVisible(isSession, isCodex);
+        // Agentmaster (launch-model picker): (re)populate the "New Session Here" AND
+        // "Fork session" model submenus from the LIVE settings list each open — the cog
+        // edits it without a restart, and the tab's agent kind picks each form (a Codex
+        // tab keeps both plain items: the models are Claude models, and neither a codex
+        // spawn nor `codex fork` takes --model; a shell tab gets the New-Session submenu
+        // — spawning Claude in its cwd — but keeps the plain "Fork session", which for it
+        // is really WT's duplicate-tab). The Tab change-gates the rebuilds, so an
+        // unchanged list costs only the one parse.
+        const auto launchModels = ::Agentmaster::LaunchMenuEntries(_appSettings.launchModels);
+        // The "Specify..." item's opener is the PAGE's prompt (a Tab has no visual root
+        // of its own to host a modal in) — handed over here so the tab menu's submenus
+        // show the very same card the Manager and Sessions surfaces do. Same for the
+        // PRESETS "Add presets…" item: the page's opener, decided here at flyout-open
+        // (empty while the user has any preset, so the item is left out).
+        const auto addPresets = _AddPresetsOpener();
+        tab.SetNewSessionModels(launchModels, isCodex, _ModelSpecifyOpener(), addPresets);
+        tab.SetForkSessionModels(launchModels, isSession && !isCodex, _ModelSpecifyOpener(), addPresets);
+        tab.SetAgentMarkUnreadVisible(isSession); // Agentmaster: "Mark Unread" is session-only too
+        tab.SetAgentOpenInExplorerVisible(isSession); // Agentmaster: "Open In Explorer" is session-only too (opens the session's EFFECTIVE work dir — inferred → cwd — like the overlay Open Path)
+        tab.SetAgentFavoriteState(isSession, isSession && ::Agentmaster::IsSessionFavorite(sid)); // Agentmaster (FAVORITES.md): session-only; label reflects the current star
+        tab.SetAgentTagVisible(isSession); // Agentmaster (bookmark tags): "Tag" is session-only too
+        // Agentmaster (SESSION_NOTES.md §3a): "Set Note… (F3)" right under Rename — session-only; its label says
+        // "Edit Note…" once the session has a note (one record-cache read per open, like the ★ above).
+        tab.SetAgentNoteState(isSession, isSession && !::Agentmaster::GetSessionNote(sid).text.empty());
+        // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"; the user's request of 2026-11-14): "Filter ▸"
+        // right under Tags — the side panel card menu's Filter lines for THIS tab's session (its folder and the
+        // folders above it, its state, its tags, its branch, its fork family; Pause / Resume and Clear while the
+        // panel's filter row holds a chip), filled now from the session and the filter as they are, and hidden on
+        // a tab with no managed session (sid empty), like Tags. Never throws (a failure hides the line, logged).
+        _SidePanelFillTabFilterMenu(tab, sid);
+        // Agentmaster (tab color modes — NoColor/"Remove colors"): NO tab can be
+        // recolored while the mode loads no colors — shell and Manager tabs included
+        // ("remove colors" is strip-wide; a color set anyway would only be parked by
+        // the _OnClaudeTabColorChanged chokepoint). Refresh the gray at open — the
+        // GLOBAL mode can change after the sweep/seed that last set it.
+        tab.SetColorPickerEnabled(_appSettings.tabColorMode != ::Agentmaster::TabColorMode::NoColor);
+        // Agentmaster (eager-init): "Activate Tab" — shown ONLY when this session is DORMANT (its
+        // claude hasn't started: the control is still NotConnected). Read the live control state
+        // (the authority), so a tab that started since the last reconcile stops offering it.
+        bool dormant = false;
+        if (isSession)
+        {
+            if (const auto ctrl = _ControlForSession(sid))
+            {
+                dormant = ctrl.ConnectionState() == winrt::Microsoft::Terminal::TerminalConnection::ConnectionState::NotConnected;
+            }
+        }
+        tab.SetAgentActivateVisible(dormant);
+        // Agentmaster (Waiting-for-you + Error triage): the status-adaptive "Move to Idle/Done" /
+        // "Move to Waiting-for-you" item — shown only when this session is in a triage state.
+        // Waiting-for-you -> offer the demote ("Move to Idle/Done"); Error -> offer the same
+        // demote as the error DISMISSAL (error-specific tooltip); Idle/Done -> offer the plain
+        // promote ("Move to Waiting-for-you"); Running / NeedsApproval -> hidden.
+        bool triageVisible = false;
+        bool triageToIdle = false;
+        bool triageFromError = false;
+        if (isSession && _sessionRegistry)
+        {
+            if (const auto triageInfo = _sessionRegistry->Get(sid))
+            {
+                switch (triageInfo->state)
+                {
+                case ::Agentmaster::SessionState::WaitingForInput:
+                    triageVisible = true;
+                    triageToIdle = true;
+                    break;
+                case ::Agentmaster::SessionState::Error:
+                    triageVisible = true;
+                    triageToIdle = true;
+                    triageFromError = true;
+                    break;
+                case ::Agentmaster::SessionState::Idle:
+                case ::Agentmaster::SessionState::Done:
+                    triageVisible = true;
+                    triageToIdle = false;
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+        tab.SetAgentTriageMoveState(triageVisible, triageToIdle, triageFromError);
+        // Agentmaster (FAVORITES.md): "★ Favorite & close all tabs" is a WINDOW-scope action —
+        // show it whenever this window hosts >=1 managed session (not just when THIS tab is one),
+        // since it stars every session in the window. Nothing to favorite otherwise -> hidden.
+        tab.SetFavoriteAndCloseAllVisible(_WindowHasManagedSession());
+        // Agentmaster: "Close > Of Same Folder" / "Other of Same Folder" are session-scoped
+        // (they close every live session sharing THIS session's effective work dir) — shown
+        // only when this tab IS a managed session.
+        tab.SetAgentFolderCloseVisible(isSession);
+        // Agentmaster (deactivate): the "Deactivate ▸" submenu directly above "Close ▸" —
+        // shown for a managed session tab, but never an ADOPTED one (its ConPTY hosts the
+        // user's own shell — not ours to swap a dormant connection into). `dormant`
+        // (computed above for "Activate Tab") grays its "Deactivate Tab" item when this
+        // session is already parked; the batch items stay clickable (other tabs may run).
+        tab.SetAgentDeactivateState(isSession && !isExternal, dormant);
+        // Agentmaster (deactivate — "Deactivate All Idle Tabs" and, since 2026-11-04, "Deactivate All
+        // Waiting-for-you"): each grayed while no window holds a tab it would park — this window's list
+        // (_StateTabsToDeactivate, the one the click acts on) or the other windows' (_StateSessionsElsewhere,
+        // which the click offers under "All windows"; read only when this window has none), both through
+        // _AnyStateTabToDeactivate with the item's state, the gate the session menu's provider uses too.
+        // Counted only when the submenu shows at all, so a shell or adopted tab's menu pays nothing for
+        // either.
+        if (isSession && !isExternal)
+        {
+            tab.SetAgentDeactivateIdleEnabled(_AnyStateTabToDeactivate(::Agentmaster::SessionState::Idle));
+            tab.SetAgentDeactivateWaitingEnabled(_AnyStateTabToDeactivate(::Agentmaster::SessionState::WaitingForInput));
         }
     }
 
@@ -3344,6 +3461,8 @@ namespace winrt::TerminalApp::implementation
             if (_commandPaletteIs(Visibility::Collapsed))
             {
                 _FocusActiveControl(nullptr, nullptr);
+                // Agentmaster (TAB_TRAIL.md): the tab switcher's previews are one stop, recorded now that it closed.
+                _TabTrailNotePaletteClosed();
             }
         });
         p.DispatchCommandRequested({ this, &TerminalPage::_OnDispatchCommandRequested });
@@ -3431,6 +3550,9 @@ namespace winrt::TerminalApp::implementation
         // destructor won't re-capture after the teardown-archive clears _claudeTabs (it would clobber).
         _FlushWindowRecord();
         _windowRecordTeardownFlushed = true;
+        // Agentmaster (TAB_TRAIL.md): save the tab trail while every window still holds its tabs, then freeze it — the
+        // teardown of the other windows in this quit (archived sessions, gone shells) must not rewrite what the next start reads.
+        _TabTrailFlushForTeardown(/*quitting*/ true);
 
         QuitRequested.raise(nullptr, nullptr);
     }
@@ -3679,6 +3801,9 @@ namespace winrt::TerminalApp::implementation
         // also pins the final move/resize past the 750ms autosave debounce (the close-flush, §13.5).
         _FlushWindowRecord();
         _windowRecordTeardownFlushed = true; // claimed the deterministic flush — the destructor must NOT re-capture (it would clobber this record after the archive below clears _claudeTabs)
+        // Agentmaster (TAB_TRAIL.md): save the tab trail while this window still holds its tabs (its shells' places are read
+        // now); the archive below then makes its sessions closed stops — dimmed in the lists, reopenable.
+        _TabTrailFlushForTeardown(/*quitting*/ false);
 
         // Agentmaster (lifecycle gap #1): archive this window's live sessions NOW — before the host
         // tears us down — so they don't linger as phantom cards on other windows or orphan claude.exe.
@@ -3982,6 +4107,10 @@ namespace winrt::TerminalApp::implementation
     {
         if (const auto tab{ _GetTabImpl(sender) })
         {
+            // Agentmaster (UI_THREAD.md §20e): a split, a pane closed or focused — the lanes' tab table walks this tab again at
+            // the next tick (its terminal panes or their order may have changed).
+            _LaneMarkTabDirty(sender);
+
             // Possibly update the icon of the tab.
             _UpdateTabIcon(*tab);
 
@@ -5338,6 +5467,27 @@ namespace winrt::TerminalApp::implementation
         // turn stopped on an API error (2026-11-06), is asked the same pair about that turn instead. The question
         // is async: it returns true while it is up, and its answer restarts this pane
         // (_RestartPaneWithTurnChoice). Every other restart goes on below exactly as before.
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a managed session whose folder is gone is asked about its folder
+        // FIRST, before any question about its turn: a restart there only fails. The answer runs this restart again.
+        if (paneContent && _sessionRegistry)
+        {
+            if (const auto control{ paneContent.GetTermControl() })
+            {
+                if (const auto managedId = _ManagedSessionForConnection(control.Connection()); !managedId.empty())
+                {
+                    if (const auto info = _sessionRegistry->GetWithoutQueue(managedId);
+                        info && !_FolderGatePasses(managedId, info->workingDir, L"its restart", [weak = get_weak(), paneContent](std::wstring) {
+                            if (const auto self = weak.get())
+                            {
+                                self->_restartPaneConnection(paneContent, nullptr);
+                            }
+                        }))
+                    {
+                        return;
+                    }
+                }
+            }
+        }
         if (_AskBeforeRestartIfInterrupted(paneContent))
         {
             return;
@@ -5360,6 +5510,7 @@ namespace winrt::TerminalApp::implementation
             const auto& termControl = paneContent.GetTermControl();
             termControl.HardResetWithoutErase();
             termControl.Connection(connection);
+            _LaneMarkAllDirty(); // Agentmaster (UI_THREAD.md §20e): the control's connection changed — the lanes' tab table walks it again
             connection.Start();
         }
     }
@@ -5668,6 +5819,9 @@ namespace winrt::TerminalApp::implementation
                 });
             }
         }
+        // Agentmaster (UI_THREAD.md §20i item 6): a minimized window's summary panels sleep (no timer, no transcript reads)
+        // and catch up when it is restored. noexcept, two change-gated calls.
+        _SyncSummaryViews();
     }
 
     // Method Description:
@@ -6750,6 +6904,33 @@ namespace winrt::TerminalApp::implementation
     // - <none>
     void TerminalPage::_updatePaneResources(const winrt::Windows::UI::Xaml::ElementTheme& requestedTheme)
     {
+        // Agentmaster (UI_THREAD.md §20d): keep the brush object the panes already hold whenever the new one would paint the
+        // same. _updateThemeColors calls this on every tab switch, window (de)activation and terminal background change, and
+        // then hands _paneResources to EVERY pane of EVERY tab (Pane::UpdateResources). A new SolidColorBrush each time gave
+        // ~960 tabs' pane borders a new object per tab switch (the old one's destruction a search of XAML's process-wide
+        // event table) although nothing had changed; with the same objects, Pane::UpdateResources finds the brushes it
+        // already holds and skips its refresh. "The same" = equal color and opacity: a brush from the resources can come
+        // back as a new object for the same values, and an equal brush paints identically. A null candidate (a resource
+        // that is not a SolidColorBrush) is taken as it is, exactly as before.
+        //   keepIfSame(current, candidate) - returns current when both exist and paint alike, else candidate. Never throws
+        //   beyond what a brush's property reads throw (none for a live SolidColorBrush).
+        //   keepOrMake(current, color)     - the same for a brush made from a plain color: current when it already paints
+        //   that color at full opacity, else a new SolidColorBrush (made only then).
+        const auto keepIfSame = [](const SolidColorBrush& current, const SolidColorBrush& candidate) -> SolidColorBrush {
+            if (current && candidate && current.Color() == candidate.Color() && current.Opacity() == candidate.Opacity())
+            {
+                return current;
+            }
+            return candidate;
+        };
+        const auto keepOrMake = [](const SolidColorBrush& current, const Color& color) -> SolidColorBrush {
+            if (current && current.Color() == color && current.Opacity() == 1.0)
+            {
+                return current;
+            }
+            return SolidColorBrush(color);
+        };
+
         const auto res = Application::Current().Resources();
         const auto accentColorKey = winrt::box_value(L"SystemAccentColor");
         if (res.HasKey(accentColorKey))
@@ -6759,14 +6940,14 @@ namespace winrt::TerminalApp::implementation
             // Transparent as the color, so we don't do this process again on
             // the next pane (by leaving s_focusedBorderBrush nullptr)
             auto actualColor = winrt::unbox_value_or<Color>(colorFromResources, Colors::Black());
-            _paneResources.focusedBorderBrush = SolidColorBrush(actualColor);
+            _paneResources.focusedBorderBrush = keepOrMake(_paneResources.focusedBorderBrush, actualColor);
         }
         else
         {
             // DON'T use Transparent here - if it's "Transparent", then it won't
             // be able to hittest for clicks, and then clicking on the border
             // will eat focus.
-            _paneResources.focusedBorderBrush = SolidColorBrush{ Colors::Black() };
+            _paneResources.focusedBorderBrush = keepOrMake(_paneResources.focusedBorderBrush, Colors::Black());
         }
 
         const auto unfocusedBorderBrushKey = winrt::box_value(L"UnfocusedBorderBrush");
@@ -6776,14 +6957,14 @@ namespace winrt::TerminalApp::implementation
             // the requestedTheme, not just the value from the resources (which
             // might not respect the settings' requested theme)
             auto obj = ThemeLookup(res, requestedTheme, unfocusedBorderBrushKey);
-            _paneResources.unfocusedBorderBrush = obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>();
+            _paneResources.unfocusedBorderBrush = keepIfSame(_paneResources.unfocusedBorderBrush, obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>());
         }
         else
         {
             // DON'T use Transparent here - if it's "Transparent", then it won't
             // be able to hittest for clicks, and then clicking on the border
             // will eat focus.
-            _paneResources.unfocusedBorderBrush = SolidColorBrush{ Colors::Black() };
+            _paneResources.unfocusedBorderBrush = keepOrMake(_paneResources.unfocusedBorderBrush, Colors::Black());
         }
 
         const auto broadcastColorKey = winrt::box_value(L"BroadcastPaneBorderColor");
@@ -6791,14 +6972,14 @@ namespace winrt::TerminalApp::implementation
         {
             // MAKE SURE TO USE ThemeLookup
             auto obj = ThemeLookup(res, requestedTheme, broadcastColorKey);
-            _paneResources.broadcastBorderBrush = obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>();
+            _paneResources.broadcastBorderBrush = keepIfSame(_paneResources.broadcastBorderBrush, obj.try_as<winrt::Windows::UI::Xaml::Media::SolidColorBrush>());
         }
         else
         {
             // DON'T use Transparent here - if it's "Transparent", then it won't
             // be able to hittest for clicks, and then clicking on the border
             // will eat focus.
-            _paneResources.broadcastBorderBrush = SolidColorBrush{ Colors::Black() };
+            _paneResources.broadcastBorderBrush = keepOrMake(_paneResources.broadcastBorderBrush, Colors::Black());
         }
     }
 
@@ -6915,6 +7096,11 @@ namespace winrt::TerminalApp::implementation
         {
             _managerPage->NoteWindowActivated(activated);
         }
+
+        // Agentmaster (UI_THREAD.md §20i item 6): the summary panels that follow the window — the side panel's summary and the
+        // selected tab's badge panel — re-analyze a growing transcript at most every 30 s in a background window and every
+        // max(5 s, 4 x the last analysis) in the active one; tell them which this window is now. noexcept, two change-gated calls.
+        _SyncSummaryViews();
 
         _adjustProcessPriorityThrottled->Run();
 

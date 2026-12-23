@@ -1,0 +1,20 @@
+# key level label [etw] [timeoutSec]
+# The 73-turn TraderLab session's Diff tab inside a WPR CPU trace: the hotspot profile.
+b8bba36f diff L73-diff-etw etw 1800
+# The Diff tab on every size.
+0fcfcae8 diff S50-diff 1800
+8da2a63d diff M50-diff 2400
+b8bba36f diff L73-diff-2 1800
+# The text levels on the 73-turn session.
+b8bba36f default L73-default 1800
+b8bba36f max L73-max 1800
+b8bba36f compact L73-compact 1800
+b8bba36f minimal L73-minimal 1800
+b8bba36f user-only L73-user-only 1800
+# The giants: 207 turns / 481 MB and 152 turns / 496 MB.
+7bc49f4b minimal XXL152-minimal 1800
+7bc49f4b default XXL152-default 2400
+9ad57a4c default XL207-default 2400
+7bc49f4b diff XXL152-diff 3600
+9ad57a4c diff XL207-diff 3600
+7bc49f4b max XXL152-max 3600

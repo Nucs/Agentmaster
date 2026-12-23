@@ -13,7 +13,8 @@
 // (PROFILES.md §2c). A user who installed a copy of their OWN next to it (the per-user install, registered in
 // HKCU — for example the one the all-users update's "install the new version just for you" makes when no
 // administrator is at hand) would otherwise keep landing in the older shared copy, and the two would run on the
-// same data folder at once (the second start warns "profile in use").
+// same data folder at once (the second start warned "profile in use"; since 2026-11-23 it exits at the profile's guard,
+// PROFILES.md §2e — either way the user's own copy would never run).
 //
 // THE RULE: when the shared copy starts for a user who has an install of their own, it passes the launch on to
 // that copy, with the same arguments, and exits — the app (PortableInstall.h EnsureInstallDecidedAtStartup,

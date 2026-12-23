@@ -16,6 +16,7 @@
 #include "../TerminalSettingsAppAdapterLib/TerminalSettings.h"
 
 #include "AgentMaster/Persistence.h" // Agentmaster (M10): LoadWindowRecords + WindowGeometry (geometry restore)
+#include "AgentMaster/WindowNormalRect.h" // Agentmaster (PERSISTENCE.md §21): the normal rectangle's floor (RestoreSizeUsable*)
 
 using namespace winrt::Windows::ApplicationModel;
 using namespace winrt::Windows::ApplicationModel::DataTransfer;
@@ -737,8 +738,14 @@ namespace winrt::TerminalApp::implementation
         {
             if (const auto g = _AgentmasterRestoreGeometry(); g && g->hasSize)
             {
-                proposedSize.Width = static_cast<float>(g->width) * scale;
-                proposedSize.Height = static_cast<float>(g->height) * scale;
+                // Agentmaster (PERSISTENCE.md §21): a saved size under the floor (400 x 300 DIPs — the old drift shrank one
+                // window to 10 px, where its terminal could not start) is not restored: the window gets the default size below
+                // instead. The launch mode still applies either way (it decides the title bar's 40 px).
+                if (::Agentmaster::RestoreSizeUsableDip(g->width, g->height))
+                {
+                    proposedSize.Width = static_cast<float>(g->width) * scale;
+                    proposedSize.Height = static_cast<float>(g->height) * scale;
+                }
                 if (!g->launchMode.empty())
                 {
                     focusMode = (g->launchMode == L"focus" || g->launchMode == L"maximizedFocus");
@@ -804,6 +811,64 @@ namespace winrt::TerminalApp::implementation
         }
 
         return proposedSize;
+    }
+
+    // See TerminalWindow.h. The precedence mirrors GetLaunchDimensions / GetInitialPosition: a tear-out's content bounds, the
+    // command line's --size / --pos and WT's own persisted layout all outrank the record, so with any of them the record's
+    // rectangle is not offered (each would otherwise be overridden by an exact outer rect).
+    winrt::Windows::Foundation::Rect TerminalWindow::GetLaunchNormalRect() noexcept
+    {
+        try
+        {
+            if (_contentBounds)
+            {
+                return {}; // a torn-out tab's new window: placed where the drag dropped it
+            }
+            if (_appArgs && (_appArgs->ParsedArgs().GetSize().has_value() || _appArgs->ParsedArgs().GetPosition().has_value()))
+            {
+                return {}; // the command line asked for a size or a place
+            }
+            if (const auto layout = LoadPersistedLayout(); layout && (layout.InitialSize() || layout.InitialPosition()))
+            {
+                return {}; // WT's own persisted layout (off in our DefaultProfile mode) keeps its precedence
+            }
+            const auto g = _AgentmasterRestoreGeometry();
+            if (!g || !g->hasNormalRect)
+            {
+                return {}; // no record, or one an older build wrote: the old path (x/y + GetLaunchDimensions) restores it
+            }
+            if (!::Agentmaster::RestoreSizeUsable(g->normalWidth, g->normalHeight, static_cast<uint32_t>(g->normalDpi)))
+            {
+                return {}; // under the floor: the old path, whose own floor gives the default size
+            }
+            return winrt::Windows::Foundation::Rect{ static_cast<float>(g->normalLeft),
+                                                     static_cast<float>(g->normalTop),
+                                                     static_cast<float>(g->normalWidth),
+                                                     static_cast<float>(g->normalHeight) };
+        }
+        catch (...)
+        {
+            // The window then opens by the old path; nothing is lost but the exact rect (Rule #18: logged).
+            LOG_CAUGHT_EXCEPTION();
+            return {};
+        }
+    }
+
+    // See TerminalWindow.h.
+    uint32_t TerminalWindow::GetLaunchNormalRectDpi() noexcept
+    {
+        try
+        {
+            if (const auto g = _AgentmasterRestoreGeometry(); g && g->hasNormalRect)
+            {
+                return static_cast<uint32_t>(g->normalDpi);
+            }
+        }
+        catch (...)
+        {
+            LOG_CAUGHT_EXCEPTION(); // Rule #18; the default DPI then answers
+        }
+        return ::Agentmaster::kDefaultScreenDpi;
     }
 
     // Method Description:
@@ -1181,6 +1246,59 @@ namespace winrt::TerminalApp::implementation
     bool TerminalWindow::TabRowPeekInstant()
     {
         return _root ? _root->TabRowPeekInstant() : false;
+    }
+
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row", "Never from above the open side panel"): the top edge's no-reveal
+    // ends the AppHost re-reads on TabRowAutoHideChanged — how many DIPs from the window's left / right edge the page's open
+    // side panel takes, where resting at the top must not bring the row out. Before the page exists there is no panel: 0
+    // (the whole edge reveals), and the page raises the event once its panel is laid out.
+    // Returns: the page's value, or 0 without a page. Never throws (member loads on the page).
+    double TerminalWindow::TabRowNoRevealLeftDip()
+    {
+        return _root ? _root->TabRowNoRevealLeftDip() : 0.0;
+    }
+
+    double TerminalWindow::TabRowNoRevealRightDip()
+    {
+        return _root ? _root->TabRowNoRevealRightDip() : 0.0;
+    }
+
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's report that its auto-hiding row left or came
+    // fully back, relayed by the AppHost. Ignoring it before the page exists loses nothing: auto-hide is turned on BY the
+    // page (TabRowAutoHideChanged, at its first layout), so the row cannot be away before there is a page — and the page
+    // starts in the state of a row that is back (every ribbon's "away" flag false).
+    //   away - true when the row left, false once it is fully back.
+    void TerminalWindow::TabRowAwayChanged(bool away)
+    {
+        if (_root)
+        {
+            _root->TabRowAwayChanged(away);
+        }
+    }
+
+    // Agentmaster (UI_THREAD.md §20f, the pointer watches fed by the message loop): whether the page wants this window's
+    // pointer moves — its side panel is collapsed, and the collapsed card is judged at every move. The AppHost re-reads it
+    // on ContentPointerMovesWantedChanged and, while it is true, hands each move to ContentPointerMoved below. Before the
+    // page exists there is no panel: false, and the page raises the event once its panel is laid out.
+    //   returns - the page's answer, or false without a page. Never throws (a member load on the page).
+    bool TerminalWindow::ContentPointerMovesWanted()
+    {
+        return _root ? _root->ContentPointerMovesWanted() : false;
+    }
+
+    // Agentmaster (UI_THREAD.md §20f): one pointer move over this window, from the thread's message loop (before XAML sees
+    // it), relayed by the AppHost while the page wants moves. Dropping it before the page exists loses nothing: a page
+    // that does not exist has no collapsed card to show.
+    //   x, y      - the pointer in the island's DIPs (the XAML root's coordinates).
+    //   inContact - a mouse button is held, or a pen or a finger is down.
+    //   hovers    - the device moves the cursor (a mouse or a pen); false for a finger.
+    //   throws    - nothing: the page's handler is noexcept.
+    void TerminalWindow::ContentPointerMoved(float x, float y, bool inContact, bool hovers)
+    {
+        if (_root)
+        {
+            _root->ContentPointerMoved(x, y, inContact, hovers);
+        }
     }
 
     winrt::Windows::UI::Xaml::Media::Brush TerminalWindow::TitlebarBrush()

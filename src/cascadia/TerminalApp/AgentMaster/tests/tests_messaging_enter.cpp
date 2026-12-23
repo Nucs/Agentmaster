@@ -101,6 +101,10 @@ void TestMessagingEnter()
         CHECK(kPressEnterAction == L"press-enter" && kPressEnterAction != kPressEscAction && kPressEnterAction != kDeactivateAction &&
                   kPressEnterAction != kMenuAnswerAction && kPressEnterAction != kMenuScreenAction,
               "the window action word, distinct from Esc's, Deactivate's and the menu card's");
+        // MESSAGING.md 21.61: the card's raw Enter key is a window action of its own - the guarded press (only on a prompt, never into
+        // a menu) and the raw key (whatever the screen shows) must never be confused for one another.
+        CHECK(kPressEnterAction != kPressEnterKeyAction && kPressEnterKeyAction != kMenuAnswerAction && kPressEnterKeyAction != kMenuScreenAction,
+              "the card's raw Enter (press-enter-key) is not /enter's guarded press, nor a menu card's action");
         CHECK(kDeliveryGateEnterTag.size() > 1 && kDeliveryGateEnterTag.front() == L'#' && kDeliveryGateEnterTag != kDeliveryGateClearTag &&
                   kDeliveryGateEnterTag != kDeliveryGateFillTag,
               "the gate's tag is a reserved one ('#', never a prompt id) and differs from the mail move's and the fill's");
@@ -310,6 +314,8 @@ void TestMessagingEnter()
         const std::wstring menuBare = RemoteEnterOutcomeHtml(RemoteEnterAnswer{ RemoteEnterResult::MenuOpen, {} }, SessionState::NeedsApproval);
         CHECK(Has(menuNamed, L"1. Yes") && Has(menuNamed, L"nothing was pressed") && !Has(menuBare, L"()") && Has(menuBare, L"nothing was pressed"),
               "a menu: the highlighted option named when it was read, never an empty pair of brackets, and nothing pressed");
+        CHECK(Has(menuNamed, L"\x23CE Enter presses the key anyway") && Has(menuBare, L"\x238B Esc closes a dialog"),
+              "a menu: the line names the card's way out (Esc closes it) and its raw Enter key (21.61), which presses anyway");
         CHECK(Has(RemoteEnterOutcomeHtml(RemoteEnterAnswer{ RemoteEnterResult::NotRunning, {} }, SessionState::Idle), L"/activate") &&
                   Has(RemoteEnterOutcomeHtml(RemoteEnterAnswer{ RemoteEnterResult::Busy, {} }, SessionState::Idle), L"/enter again") &&
                   Has(RemoteEnterOutcomeHtml(RemoteEnterAnswer{ RemoteEnterResult::NoBox, {} }, SessionState::Idle), L"/screenimage") &&

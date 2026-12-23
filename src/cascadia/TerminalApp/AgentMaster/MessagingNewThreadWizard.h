@@ -37,7 +37,7 @@
 // first prompt, the dialog answered with the option chosen here (NewThreadWizard::extraFolders, NewThreadAddDirCommand).
 //
 // THE TIMED PICKS (§21.58, "the timed picks" below): a ⏱ row on the model and the window step keeps the pick the user makes NEXT
-// for every new session for a while (1 h … 3 days) — the user's "allow flowing creation". While the bot's timer runs, the step is
+// for every new session for a while (1 h … 1 month) — the user's "allow flowing creation". While the bot's timer runs, the step is
 // skipped: the model step takes the kept model (ApplyNewThreadModelTimer), the window step its ⭐ Default, the window of the
 // folder's newest tab (ApplyNewThreadWindowsTimed). The folder step shows what runs, with ⏹ (BuildNewThreadTimerStopRows); a launch
 // that did not go through turns the timers off for its thread (NewThreadWizard::autoPicksOff).
@@ -1082,14 +1082,18 @@ namespace Agentmaster::Msg
     // or auto pick a certain answer but to actually, for a certain amount of time, allow flowing creation. … the window picking. I
     // think that one should be automatically picking the last location a session has been created in that working directory".
     //
-    // A ⏱ row on the model step and on the window step: a timer chosen there (Once, 1 h, 3 h, 6 h, 16 h, 24 h, 3 days) keeps the
-    // pick the user makes NEXT on that step for every new session, until it runs out. While it runs, the step is skipped — the
-    // model step takes the kept model; the window step takes its ⭐ Default, the window of the folder's newest open tab, right after
-    // that tab (BuildNewThreadWindowPlan, the user's choice of 2026-11-17: "the folder's newest tab"). The two timers are separate.
-    // The folder step, still asked every time, says what is running and offers ⏹ to stop it; the "🚀 Opening …" line marks what a
-    // timer picked (⏱) and carries the same ⏹. A launch that did not go through turns the timers off for ITS thread
-    // (NewThreadWizard::autoPicksOff), so a refusal is never retried by a timer. The timers are the bot's, persisted in state.json
-    // (MessagingState::newThreadAutoPicks, NewThreadAutoPicksToJson).
+    // The user's addition (2026-12-13): "we have three days, one day … I need a one week and a one month … in addition" — the
+    // chips 1 week and 1 month at the row's end, laid out by the row's own rule, four to a row (the owner's pick of 2026-12-14
+    // from rendered phone mocks, over a 3 × 3 grid: "4 per row (today's rule)", so 1 month sits alone on a third row).
+    //
+    // A ⏱ row on the model step and on the window step: a timer chosen there (Once, 1 h, 3 h, 6 h, 16 h, 24 h, 3 days, 1 week,
+    // 1 month) keeps the pick the user makes NEXT on that step for every new session, until it runs out. While it runs, the step
+    // is skipped — the model step takes the kept model; the window step takes its ⭐ Default, the window of the folder's newest
+    // open tab, right after that tab (BuildNewThreadWindowPlan, the user's choice of 2026-11-17: "the folder's newest tab"). The
+    // two timers are separate. The folder step, still asked every time, says what is running and offers ⏹ to stop it; the
+    // "🚀 Opening …" line marks what a timer picked (⏱) and carries the same ⏹. A launch that did not go through turns the timers
+    // off for ITS thread (NewThreadWizard::autoPicksOff), so a refusal is never retried by a timer. The timers are the bot's,
+    // persisted in state.json (MessagingState::newThreadAutoPicks, NewThreadAutoPicksToJson).
 
     /// <summary>One choice of the ⏱ row: its label and how long it keeps the pick (0 = Once: this session only, no timer).</summary>
     struct NewThreadTimerChoice
@@ -1100,10 +1104,19 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// The ⏱ row's choices, in the row's order — the user's 6 h, 16 h and 24 h with "a couple of other layers" (1 h, 3 h and 3
-    /// days, the user's picks of 2026-11-17). The INDEX is what a chip's button carries (NewThreadAction::ModelTimer /
-    /// WindowTimer) and what a wizard persists (NewThreadWizard::modelTimer): a new choice goes at the END, so a button or a file
-    /// of an older build still names the same length.
+    /// days, the user's picks of 2026-11-17), then 1 week and 1 month (the user's addition of 2026-12-13). The INDEX is what a
+    /// chip's button carries (NewThreadAction::ModelTimer / WindowTimer) and what a wizard persists (NewThreadWizard::modelTimer):
+    /// a new choice goes at the END, so a button or a file of an older build still names the same length.
     /// </summary>
+    /// <remarks>
+    /// ⚠ The row is laid out by its own rule, four chips to a row (detail::NewThreadTimerRows): nine chips make 4 + 4 + 1, with
+    /// 1 month alone on the third row — the owner's pick, kept on purpose. A tenth chip would join it there.
+    /// ⚠ 1 month is a FIXED 30 days, like every chip a constant length: a calendar month would make the chip's length depend on
+    /// the day it is tapped, and the folder step's "left" line (TgShortSpan) reads "29d23h left" either way.
+    /// ⚠ An older build knows only the first seven chips: it reads a 1 week / 1 month button as stale (an index past its row) and
+    /// cuts a 1 week / 1 month timer in the state file to its own longest chip, 3 days from the timer's setting
+    /// (NewThreadAutoPicksFromJson), never longer.
+    /// </remarks>
     inline constexpr NewThreadTimerChoice kNewThreadTimers[] = {
         { L"Once", 0 },
         { L"1 h", int64_t{ 1 } * 60 * 60 * 1000 },
@@ -1112,12 +1125,37 @@ namespace Agentmaster::Msg
         { L"16 h", int64_t{ 16 } * 60 * 60 * 1000 },
         { L"24 h", int64_t{ 24 } * 60 * 60 * 1000 },
         { L"3 days", int64_t{ 3 } * 24 * 60 * 60 * 1000 },
+        { L"1 week", int64_t{ 7 } * 24 * 60 * 60 * 1000 }, // 2026-12-13
+        { L"1 month", int64_t{ 30 } * 24 * 60 * 60 * 1000 }, // 2026-12-13: 30 days (see the remarks)
     };
     // How many chips the ⏱ row offers (the table's size).
     inline constexpr size_t kNewThreadTimerCount = sizeof(kNewThreadTimers) / sizeof(kNewThreadTimers[0]);
-    // The longest timer any file may hold: the longest chip. A state file naming a later end (a garbled stamp, a clock that was
-    // wrong when it was set) is cut to this from its setting, so a timer can never outlive the longest one the user could choose.
-    inline constexpr int64_t kNewThreadTimerMaxMs = int64_t{ 3 } * 24 * 60 * 60 * 1000;
+    // The longest timer any file may hold: the longest chip (1 month, 30 days). A state file naming a later end (a garbled stamp,
+    // a clock that was wrong when it was set) is cut to this from its setting, so a timer can never outlive the longest one the
+    // user could choose. ⚠ It must grow with the table: a cap shorter than a chip would cut that chip's timer short when it is
+    // set (SetNewThreadModelTimer) and again when it is read back — the static_assert below refuses such a build.
+    inline constexpr int64_t kNewThreadTimerMaxMs = int64_t{ 30 } * 24 * 60 * 60 * 1000;
+
+    /// <summary>
+    /// The longest chip of the ⏱ row (kNewThreadTimers), worked out at compile time — what kNewThreadTimerMaxMs must equal.
+    /// </summary>
+    /// <returns>The greatest length in the table, in ms (0 only for a table of Once alone).</returns>
+    /// <remarks>
+    /// Exists for the static_assert that follows it: the cap is spelled out as its own constant (a reader sees "30 days" where
+    /// the bound is applied), and this check makes a chip added later without raising the cap — or a cap raised past every chip,
+    /// which would let a garbled file keep a timer longer than any the user could choose — fail the build instead of a timer.
+    /// </remarks>
+    constexpr int64_t NewThreadLongestTimerMs() noexcept
+    {
+        int64_t longest = 0;
+        for (const NewThreadTimerChoice& choice : kNewThreadTimers)
+        {
+            longest = choice.ms > longest ? choice.ms : longest; // a plain comparison: nothing for <windows.h>'s max macro to catch
+        }
+        return longest;
+    }
+    static_assert(kNewThreadTimerMaxMs == NewThreadLongestTimerMs(),
+                  "kNewThreadTimerMaxMs must be the longest chip of kNewThreadTimers: raise (or lower) it with the table");
 
     /// <summary>A ⏱ chip's length (kNewThreadTimers): 0 for Once and for an index past the row (a stale or forged button).</summary>
     /// <param name="index">The chip's index.</param>
@@ -3058,10 +3096,17 @@ namespace Agentmaster::Msg
     namespace detail
     {
         /// <summary>
-        /// §21.58: the ⏱ chips of the model or the window step — Once, then every length of kNewThreadTimers, four to the first row
-        /// and the rest on the second (seven chips: two rows that fit a phone). The chosen chip carries ✓; an unchosen Once carries
-        /// ⏱, so the row reads as a timer at a glance.
+        /// §21.58: the ⏱ chips of the model or the window step — Once, then every length of kNewThreadTimers, four to a row, the
+        /// last row taking what is left. The chosen chip carries ✓; an unchosen Once carries ⏱, so the row reads as a timer at a
+        /// glance.
         /// </summary>
+        /// <remarks>
+        /// Nine chips make three rows: Once · 1 h · 3 h · 6 h / 16 h · 24 h · 3 days · 1 week / 1 month alone, full width. The owner
+        /// kept this rule when 1 week and 1 month came (2026-12-14, phone mocks of three layouts). Measured in headless Edge with
+        /// Telegram for Android's button model (15 px labels, 5 px between buttons, a label cut 10 px short of its button; Segoe UI
+        /// standing in for Roboto), whichever chip is chosen: four to a row cut no label on a 412-dp phone, and only a chosen
+        /// "✓ 3 days" or "✓ 1 week" on a 360-dp one; five to a row cut "1 month" even at 412 dp.
+        /// </remarks>
         /// <param name="kind">ModelTimer or WindowTimer (what the chips' buttons carry).</param>
         /// <param name="selected">The chip chosen now (NewThreadWizard::modelTimer / windowTimer).</param>
         /// <returns>The rows.</returns>

@@ -28,6 +28,18 @@
 //     (re-read TabRowAutoHide + TabRowAutoHideHold) and TabRowPeekRequested (re-read TabRowPeekMs + TabRowPeekInstant).
 //   - The setting needs tabs in the title bar (Windows Terminal's showTabsInTitlebar, its default): with the system title
 //     bar there is no row the window could slide, so this page tells the host "off" and the ▾ item is disabled with why.
+//   - THE TAG RIBBONS (the user's report of 2026-11-23: "When we hide and a tab has tags then the tag shows at the top"):
+//     each tagged tab's ribbons are a parented popup drawn in the island's popup root, which does not follow its tab when
+//     the window host slides the bar away by a render transform — it stayed open at the tab's old bottom edge, over the
+//     terminal. The window host now reports the row's away state (NonClientIslandWindow::TitlebarAwayChanged → AppHost →
+//     TerminalWindow → TabRowAwayChanged), and every tab header keeps its ribbons closed while away and re-places them
+//     once the row is fully back (TabHeaderControl::SetTagRibbonsAway).
+//   - NEVER FROM ABOVE THE OPEN SIDE PANEL (the user's request of 2026-11-28: "When sidemenu is open but top bar is
+//     auto-collapsed, dont let top bar open if its above side menu"): the panel's header sits right under the window's top
+//     edge, so this page names the edge's NO-REVEAL ENDS — the expanded panel's column and splitter, at the edge it is
+//     docked to (_TabRowNoRevealEnds) — and sends them with the setting and the hold (TabRowAutoHideChanged →
+//     TabRowNoRevealLeftDip / TabRowNoRevealRightDip). The window host narrows its edge band by them; a row that is out
+//     still stays while the pointer is anywhere in it.
 
 #include "pch.h"
 #include "TerminalPage.h"
@@ -35,6 +47,7 @@
 #include "AgentAutomation.h" // AgentSetAutomationId — am.strip.menu, am.strip.menu.autoHide (E2E_TESTING.md §6.3)
 #include "AgentCatchLog.h" // AgentLogCaughtException (Rule #18)
 #include "AgentManagerContent.h" // ShowSettingsOverlay, SyncTabRowAutoHideSwitch — the cog's matching switch
+#include "TabHeaderControl.h" // get_self -> SetTagRibbonsAway: the tabs' tag ribbons stay closed while the row is away
 #include "AgentTipHelpers.h" // AgentSetTip / AgentSetTitledTip — the shared tooltip host (never a per-element ToolTip)
 #include "AgentMaster/ClaudeSpawn.h" // LogNav
 #include "AgentMaster/Engine.h" // BroadcastSettingsChanged
@@ -42,6 +55,8 @@
 #include "AgentMaster/TabRowAutoHide.h" // kTabRowPeekMs, kTabRowLauncherPeekMs
 
 #include <array> // kTabRowMenuColorKeys
+#include <cmath> // std::abs — the no-reveal ends' half-DIP change gate (_ApplyTabRowAutoHide)
+#include <utility> // std::pair — the no-reveal ends (_TabRowNoRevealEnds)
 
 using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
@@ -53,6 +68,7 @@ namespace
     constexpr const wchar_t* kTabRowMenuSessionsGlyph = L"\xE81C"; // History — the launcher footer's Sessions… glyph
     constexpr const wchar_t* kTabRowMenuSettingsGlyph = L"\xE713"; // Setting — the launcher footer's Agentmaster settings glyph
     constexpr const wchar_t* kTabRowMenuTerminalGlyph = L"\xE756"; // CommandPrompt — the launcher footer's Windows Terminal glyph
+    constexpr const wchar_t* kTabRowMenuTabHistoryGlyph = L"\xE823"; // Recent — Tab history… (TAB_TRAIL.md), apart from Sessions…'s History
 
     // A ▾ menu item's icon: `glyph` in the strip's icon font.
     //   glyph   - one of the kTabRowMenu*Glyph code points.
@@ -94,11 +110,26 @@ namespace winrt::TerminalApp::implementation
         return _tabRowPeekInstant;
     }
 
+    // Returns: how many DIPs from the window's left edge the top edge must not bring the row out (the open side panel docked
+    // left), as last told; 0 = none. Never throws.
+    double TerminalPage::TabRowNoRevealLeftDip() const noexcept
+    {
+        return _tabRowNoRevealLeftApplied;
+    }
+
+    // Returns: the same from the window's right edge (the open side panel docked right), as last told; 0 = none. Never throws.
+    double TerminalPage::TabRowNoRevealRightDip() const noexcept
+    {
+        return _tabRowNoRevealRightApplied;
+    }
+
     // ---- The setting, the hold, the peeks --------------------------------------------------------------------------
 
     // See TerminalPage.h. On = the setting AND tabs in the title bar (the only window that has a row to slide); held = on AND
-    // the Agent Manager page on screen. The raise reaches the AppHost synchronously, which reads both back and calls
-    // NonClientIslandWindow::SetTitlebarAutoHide — XAML and Win32 calls on this window only, never back into this page.
+    // the Agent Manager page on screen; the no-reveal ends = the open side panel's span (_TabRowNoRevealEnds), measured only
+    // while on — off, the window host never reads them, and a window without auto-hide pays no XAML read per layout apply.
+    // The raise reaches the AppHost synchronously, which reads all four back and calls NonClientIslandWindow::
+    // SetTitlebarAutoHide — XAML and Win32 calls on this window only, never back into this page.
     void TerminalPage::_ApplyTabRowAutoHide() noexcept
     {
         try
@@ -106,18 +137,65 @@ namespace winrt::TerminalApp::implementation
             const bool inTitlebar = _settings && _settings.GlobalSettings().ShowTabsInTitlebar();
             const bool on = _appSettings.autoHideTabRow && inTitlebar;
             const bool hold = on && _managerPageVisible;
-            if (on == _tabRowAutoHideApplied && hold == _tabRowAutoHideHoldApplied)
+            const auto [noRevealLeft, noRevealRight] = on ? _TabRowNoRevealEnds() : std::pair<double, double>{ 0.0, 0.0 };
+            // An end that moved by less than half a DIP is no change: the window host's band rounds to whole pixels anyway,
+            // and a raise costs it a look. Compared against the value last RAISED, so small steps cannot drift past it.
+            const bool endsMoved = std::abs(noRevealLeft - _tabRowNoRevealLeftApplied) >= 0.5 ||
+                                   std::abs(noRevealRight - _tabRowNoRevealRightApplied) >= 0.5;
+            if (on == _tabRowAutoHideApplied && hold == _tabRowAutoHideHoldApplied && !endsMoved)
             {
                 return; // nothing changed for the window host
             }
             _tabRowAutoHideApplied = on;
             _tabRowAutoHideHoldApplied = hold;
+            _tabRowNoRevealLeftApplied = noRevealLeft;
+            _tabRowNoRevealRightApplied = noRevealRight;
             TabRowAutoHideChanged.raise(*this, nullptr);
         }
         catch (...)
         {
             // The window host keeps what it had (the row as it was); the next apply retries (Rule #18: logged).
             ::Agentmaster::AgentLogCaughtException(L"_ApplyTabRowAutoHide");
+        }
+    }
+
+    // See TerminalPage.h. The panel's column is column 0 docked left and column 2 docked right, the splitter column 1
+    // (_SidePanelApplyDock); _SidePanelApplyLayout gives both pixel widths while the panel is expanded and 0 while it is
+    // collapsed, so only a PIXEL width counts here — a star or Auto column (the XAML's seed, before the first apply) is not
+    // the panel's measured column and counts as none.
+    std::pair<double, double> TerminalPage::_TabRowNoRevealEnds() noexcept
+    {
+        // The cheap gates first: no XAML read for a window whose panel is not open, or is under the Sessions page.
+        if (!_sidePanelBuilt || _sidePanelCollapsed || _sessionsPageVisible.load(std::memory_order_relaxed))
+        {
+            return { 0.0, 0.0 };
+        }
+        try
+        {
+            const auto area = ContentArea();
+            if (!area)
+            {
+                return { 0.0, 0.0 };
+            }
+            const auto cols = area.ColumnDefinitions();
+            if (cols.Size() < 3)
+            {
+                return { 0.0, 0.0 }; // the XAML's three-column contract broken: no column to measure
+            }
+            const auto pixels = [](const ColumnDefinition& col) {
+                const auto width = col.Width();
+                return (width.GridUnitType == GridUnitType::Pixel && width.Value > 0.0) ? width.Value : 0.0;
+            };
+            const bool left = _appSettings.sidePanelOnLeft;
+            const double span = pixels(cols.GetAt(left ? 0u : 2u)) + pixels(cols.GetAt(1u));
+            return left ? std::pair<double, double>{ span, 0.0 } : std::pair<double, double>{ 0.0, span };
+        }
+        catch (...)
+        {
+            // Answer "none": the row then reveals above the panel too (the behavior without this rule) until the next apply
+            // measures again. Recorded (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_TabRowNoRevealEnds");
+            return { 0.0, 0.0 };
         }
     }
 
@@ -186,6 +264,61 @@ namespace winrt::TerminalApp::implementation
         {
             // The row simply does not peek this time (Rule #18: logged).
             ::Agentmaster::AgentLogCaughtException(L"_PeekTabRow");
+        }
+    }
+
+    // ---- The tag ribbons while the row is away ------------------------------------------------------------------------
+
+    // See TerminalPage.h. Every tab, not only the tagged ones: an untagged header must know the state too, so a tag added
+    // while the row is away does not open its ribbons over the terminal. A header acts only on a change and only when tagged
+    // (SetTagRibbonsAway), so a hide / reveal costs one flag write per tab.
+    //   away - true when the row left, false once it is fully back.
+    void TerminalPage::TabRowAwayChanged(const bool away) noexcept
+    {
+        if (_tabRowAway == away)
+        {
+            return;
+        }
+        _tabRowAway = away;
+        try
+        {
+            for (const auto& tab : _tabs)
+            {
+                if (tab)
+                {
+                    _ApplyTabRowAwayToHeader(tab.TabViewItem());
+                }
+            }
+        }
+        catch (...)
+        {
+            // A tab whose header the walk did not reach keeps its ribbons as they were until the next change (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"TabRowAwayChanged");
+        }
+    }
+
+    // See TerminalPage.h.
+    //   tabViewItem - the tab's item; its Header is the tab's TabHeaderControl.
+    void TerminalPage::_ApplyTabRowAwayToHeader(const winrt::Microsoft::UI::Xaml::Controls::TabViewItem& tabViewItem) noexcept
+    {
+        if (!tabViewItem)
+        {
+            return;
+        }
+        try
+        {
+            if (const auto header = tabViewItem.Header().try_as<winrt::TerminalApp::TabHeaderControl>())
+            {
+                if (const auto impl = winrt::get_self<implementation::TabHeaderControl>(header))
+                {
+                    impl->SetTagRibbonsAway(_tabRowAway);
+                }
+            }
+        }
+        catch (...)
+        {
+            // This tab's ribbons keep their state until the next change (Rule #18: logged).
+            ::Agentmaster::AgentLogCaughtException(L"_ApplyTabRowAwayToHeader");
         }
     }
 
@@ -312,7 +445,7 @@ namespace winrt::TerminalApp::implementation
             AgentSetAutomationId(_tabRowMenuButton, L"am.strip.menu");
             AgentSetTitledTip(_tabRowMenuButton,
                               L"Tab row menu",
-                              L"Auto-hide the tab row (the tabs, Home, + and \x25BE and the window buttons), the Sessions browser, Agentmaster's settings, and Windows Terminal's own Settings, Command palette and About.");
+                              L"Auto-hide the tab row (the tabs, Home, + and \x25BE and the window buttons), Tab history, Keep awake (Off, Always or While running: keeps this PC from sleeping), the Sessions browser, Agentmaster's settings, and Windows Terminal's own Settings, Command palette and About.");
             MenuFlyout menu{};
             menu.Placement(winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft);
             menu.Opening([weakThis = get_weak()](const IInspectable& sender, const IInspectable&) {
@@ -359,7 +492,9 @@ namespace winrt::TerminalApp::implementation
         autoHide.IsChecked(autoHideOn);
         autoHide.Icon(TabRowMenuGlyph(kTabRowMenuAutoHideGlyph));
         AgentSetAutomationId(autoHide, L"am.strip.menu.autoHide");
-        std::wstring tip{ L"Hide this row \x2014 the tabs, Home, + and \x25BE, and the minimize / maximize / close buttons \x2014 like the Windows taskbar's auto-hide: rest the pointer at the window's top edge and it slides out over the terminal (which never resizes); it slides away 0.6 s after the pointer leaves it. It stays while a menu from it is open, and while the Agent Manager page is shown; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Alt+1\x2026" L"9 show it for a moment.\nThe same switch as Agentmaster settings \x203A Tabs & Overlay \x203A TAB STRIP. Saved globally \x2014 every window follows it at once." };
+        // The words name the one place the edge does not work (TAB_STRIP.md "Never from above the open side panel"), so a
+        // rest there that brings nothing is not read as a broken setting.
+        std::wstring tip{ L"Hide this row \x2014 the tabs, Home, + and \x25BE, and the minimize / maximize / close buttons \x2014 like the Windows taskbar's auto-hide: rest the pointer at the window's top edge and it slides out over the terminal (which never resizes); it slides away 0.6 s after the pointer leaves it. Above the open side panel the edge does nothing, so the panel's header stays reachable. It stays while a menu from it is open, and while the Agent Manager page is shown; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Alt+1\x2026" L"9 show it for a moment.\nThe same switch as Agentmaster settings \x203A Tabs & Overlay \x203A TAB STRIP. Saved globally \x2014 every window follows it at once." };
         if (!inTitlebar)
         {
             // Without tabs in the title bar the window wears the system title bar, which cannot slide away.
@@ -383,7 +518,40 @@ namespace winrt::TerminalApp::implementation
         menu.Items().Append(autoHide);
         menu.Items().Append(MenuFlyoutSeparator{});
 
-        // Sessions… — the Sessions browser (the launcher footer's first link).
+        // Tab history… (TAB_TRAIL.md, the user's pick of 2026-11-25 "History list"): every tab visited in every window, newest
+        // first, with "you are here", what lies ahead and behind, and closed sessions to reopen — opened under this ▾ button.
+        // Its key (none by default) shows on the right when the user binds one (agentTabTrailList).
+        MenuFlyoutItem tabHistory{};
+        tabHistory.Text(L"Tab history\x2026");
+        tabHistory.Icon(TabRowMenuGlyph(kTabRowMenuTabHistoryGlyph));
+        AgentSetAutomationId(tabHistory, L"am.strip.menu.tabHistory");
+        AgentSetTip(tabHistory, L"Every tab you visited, in every window, newest first: where you are, what lies ahead and behind (Back and Forward walk it), and closed sessions to reopen.");
+        if (_settings)
+        {
+            if (const auto chord = _settings.ActionMap().GetKeyBindingForAction(L"Agentmaster.TabTrailList"))
+            {
+                _SetAcceleratorForMenuItem(tabHistory, chord);
+            }
+        }
+        tabHistory.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weakThis.get())
+            {
+                self->_TabRowRunMenuCommand(L"tab row menu: tab history", [](TerminalPage& page) { page._TabTrailOpenList(0, page._tabRowMenuButton, L"tab row menu"); });
+            }
+        });
+        menu.Items().Append(tabHistory);
+
+        // Keep awake — the app-wide Keep Awake as a segmented row, Off · Always · While running (AGENT_MANAGER.md "Keep Awake"; the
+        // user's request of 2026-12-04, "In sidemenu 3 dots icon and top bar V button, add a tristate Keep Awake we have in agent
+        // manager tab", and their picks the same day: a SEGMENTED row, right ABOVE Sessions…). The side panel's ⋯ menu carries the
+        // same row above its own Sessions… (_MakeKeepAwakeMenuItem builds both). AutomationId am.strip.menu.keepAwake, each
+        // segment's am.strip.menu.keepAwake.<off|always|whileRunning>. A pick runs AT the click, not a tick later like the commands
+        // here, and the menu stays open: it changes only colors, and the user watches the row change.
+        menu.Items().Append(_MakeKeepAwakeMenuItem(L"the tab row menu", L"am.strip.menu.keepAwake", std::nullopt));
+
+        // Sessions… — the Sessions browser (the launcher footer's first link). ⚠ The side panel's ⋯ menu carries a COPY of
+        // this item right above its Settings (_SidePanelFillMoreMenu, am.side.sessions; SIDE_PANEL.md §2i "Sessions…"): the same
+        // words, glyph, tip sentence and action — change both together.
         MenuFlyoutItem sessions{};
         sessions.Text(L"Sessions\x2026");
         sessions.Icon(TabRowMenuGlyph(kTabRowMenuSessionsGlyph));
@@ -397,26 +565,22 @@ namespace winrt::TerminalApp::implementation
         });
         menu.Items().Append(sessions);
 
-        // Agentmaster settings — the cog on the Agent Manager page (the launcher footer's second link).
+        // Agentmaster settings — the Agent Manager's cog IN PLACE (SIDE_PANEL.md §2i "Settings over the tab"; the user's request
+        // of 2026-11-26: "the V at the top bar (next to +) settings sends user to the agent manager page and it should not. In
+        // both cases have settings open in-place page like it does in agent manager page"): over the tab on screen, the tab
+        // staying selected, or the page's own cog while the Agent Manager page is on screen — never a switch to the page. The
+        // one seam the side panel's ⋯ ▸ Settings and the launcher footer's link share (_OpenAgentmasterSettingsInPlace), one
+        // tick after the click like every command here. The menu hands the focus back to this ▾ as it closes, and the ▾ lies
+        // inside the tab strip, so the cog's close gives the keyboard to the current tab (AgentCaptureFocusReturn's rule).
         MenuFlyoutItem settings{};
         settings.Text(L"Agentmaster settings");
         settings.Icon(TabRowMenuGlyph(kTabRowMenuSettingsGlyph));
         AgentSetAutomationId(settings, L"am.strip.menu.settings");
-        AgentSetTip(settings, L"Open Agentmaster's settings (the \x2699 of the Agent Manager page): sessions, presets, the Prompt Queue Runner, tabs, messaging\x2026");
+        AgentSetTip(settings, L"Open Agentmaster's settings (the \x2699 of the Agent Manager page) right here, over the tab on screen: sessions, presets, the Prompt Queue Runner, tabs, messaging\x2026 Save, Cancel or a click outside the card brings you back to the tab, the keyboard in its terminal. On the Agent Manager page they open over the page.");
         settings.Click([weakThis](const IInspectable&, const RoutedEventArgs&) {
             if (const auto self = weakThis.get())
             {
-                self->_TabRowRunMenuCommand(L"tab row menu: agentmaster settings", [](TerminalPage& page) {
-                    // The cog lives on the Agent Manager page: show the page, then open the cog over it.
-                    page._ShowManagerPage(L"tab row menu: agentmaster settings");
-                    if (const auto ipc = page._agentManagerContent.get())
-                    {
-                        if (auto* const mgr = winrt::get_self<implementation::AgentManagerContent>(ipc))
-                        {
-                            mgr->ShowSettingsOverlay();
-                        }
-                    }
-                });
+                self->_TabRowRunMenuCommand(L"tab row menu: agentmaster settings", [](TerminalPage& page) { page._OpenAgentmasterSettingsInPlace(L"tab row menu"); });
             }
         });
         menu.Items().Append(settings);

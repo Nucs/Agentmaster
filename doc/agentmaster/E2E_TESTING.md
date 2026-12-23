@@ -234,7 +234,7 @@ number). The spike mock is one stdlib-only Python file (~520 lines with its docu
 | Agentmaster's own surfaces set about ten accessible names (the Home button, the side panel's launch button, the transcript overlay's controls) and no AutomationId; glyph buttons (eye, `!`, envelope, ⚙…) have no accessible name at all; cards, dots and badges built from `Border` / `Ellipse` have no automation peer | grep of `TerminalApp` (2026-10-22) | UI Automation can find text and named controls only. §6.3 adds names, ids and accessible state. |
 | `AgentSetTitledTip` (95 call sites) and `AgentSetTip` (239) set every tooltip | `AgentTipHelpers.h:483,622` | One edit there names most glyph buttons for UI Automation AND screen readers. |
 | The terminal is UI Automation class `TermControl`, type Text, with TextPattern | `TermControlAutomationPeer.cpp:275-283` | A test reads a tab's screen through UI Automation, independently of Agentmaster's draft detector. |
-| Managed sessions run under `pwsh.exe` when PowerShell 7 is on PATH, else Windows PowerShell 5.1 | `ClaudeSpawn.cpp:3618` `ResolvePwshLauncher` | The test machine installs PowerShell 7 (the common user setup); a 5.1-only lane covers the fallback. |
+| Managed sessions run under PowerShell 7's `pwsh.exe`; without one none starts, and a question offers to install it (POWERSHELL7.md) | `ClaudeSpawn.cpp` `FindPowerShell7` | The test machine has PowerShell 7 and registers it under App Paths (`provision.ps1 -Pwsh`), in the install lane too: there the question would open over the scenarios. |
 
 ---
 
@@ -413,7 +413,7 @@ memory_gb=6, cpus=4)`; deleted after each run (the user works and games on this 
 | Agentmaster build | the portable folder (`New-UnpackagedTerminalDistribution.ps1 -PortableMode`) copied to `C:\e2e\am\` | the unpackaged build users run; MSIX later for packaged-only features (toasts, AUMID) |
 | claude.exe | `downloads.claude.ai/claude-code-releases/<ver>/win32-x64/claude.exe`, verified against that version's `manifest.json` SHA-256, cached per version, copied to `%USERPROFILE%\.local\bin\` | where Agentmaster's `ResolveClaudeExe` looks |
 | Git for Windows (portable) | extracted to `C:\Program Files\Git` | Claude Code's Bash tool |
-| PowerShell 7 | the MSI or zip | the host Agentmaster prefers for managed sessions |
+| PowerShell 7 | the MSI or zip | every managed session runs in it |
 | Python venv | `pytest`, `comtypes`, `psutil`, `pillow` from cached wheels | the runner |
 | mockllm, amdriver, suites | copied from the repository at the tested commit | |
 
@@ -537,7 +537,8 @@ differs from the plan above, and why:
   `am.mgr.queue.row.<promptKey>`, `am.tab.<key>` (the `TabViewItem`; cleared when the tab stops hosting a session),
   `am.badge.<key>.{mode,up,down,folder,mail,copy,pencil}`,
   `am.side.{launch,filter,sum,scope,sort,scrollToTab,dock,collapse,expand}`, `am.side.settings` (the `⋯` menu's last item,
-  2026-11-20, NOT BUILT), `am.side.card.<key>` (the card's title);
+  2026-11-20, NOT BUILT), `am.side.sessions` (the `⋯` menu's "Sessions…", right above Settings: the Sessions browser,
+  2026-11-24, NOT BUILT — ⚠ not `am.side.sess`, the header's "Sess" toggle), `am.side.card.<key>` (the card's title);
   the launcher (TAB_STRIP.md *The + button: the launcher*, 2026-11-14, NOT BUILT): `am.strip.new` (the tab strip's `+`),
   `am.launcher.kind` (the kind chip, named "What to launch: <kind>"), `am.launcher.{models,presets}` (the pill rows),
   `am.launcher.model.{default,specify,custom,<model id>}`, `am.launcher.preset.{add,<preset id>}` (the lit pill's ItemStatus
@@ -547,6 +548,15 @@ differs from the plan above, and why:
   auto-hide item is a check item: its toggle state is the setting) and `am.strip.menu.terminal.{settings,palette,about}`
   (a menu item exists only while its menu is open), and the cog's switch `am.settings.autoHideTabRow` (Tabs & Overlay ›
   TAB STRIP);
+  the tab trail (TAB_TRAIL.md, 2026-11-25, NOT BUILT): `am.strip.back` / `am.strip.forward` (the `‹` `›` left of Home,
+  named "Back" / "Forward"; ItemStatus `""` with somewhere to step, `closed sessions only`, or `nothing`), the `▾` menu's
+  `am.strip.menu.tabHistory`, and the lists' rows `am.strip.history.row.<index>` (the stop's index in the trail; ItemStatus
+  `current` or `closed`) with the half lists' footer `am.strip.history.all`;
+  Keep awake (AGENT_MANAGER.md *Keep Awake*, 2026-12-04, NOT BUILT): the `▾` menu's row `am.strip.menu.keepAwake` and the
+  side panel `⋯` menu's `am.side.keepAwake` (each a menu item named "Keep awake", ItemStatus the mode's word then
+  `holding the PC awake` / `waiting for a session` / `not holding (refused)`, e.g. `While running; holding the PC awake`),
+  with their segment buttons `<row id>.{off,always,whileRunning}` — a segment's click keeps the menu open; with the
+  fallback (a template XAML refused) the row is a submenu of three check items under the same ids;
   a card's session menu adds `am.side.pin` ("Pin to Top", right under Jump to Tab) and `am.side.unpin` ("Unpin", on a
   pinned card only) — SIDE_PANEL.md §2j, 2026-11-06, NOT BUILT; a menu item exists only while its menu is open;
   the session menu's Rename item is `am.sessionmenu.rename` on every surface ("Rename (F2)" on the board and the tree,
@@ -563,7 +573,10 @@ differs from the plan above, and why:
   `header_buttons`). From 2026-11-20 (NOT BUILT) the menu ends with a separator and `am.side.settings` ("Settings"): the
   Agent Manager's settings card over the tab on screen (SIDE_PANEL.md §2i *Settings over the tab*) — its controls then sit
   in the window's content tree (the title text "Agentmaster Settings", the "Cancel" / "Save" buttons, the top tabs named
-  by their words), the keyboard on its first top tab;
+  by their words), the keyboard on its first top tab. From 2026-11-24 (NOT BUILT) `am.side.sessions` ("Sessions…") stands
+  right above it, after the same separator: the Sessions browser over the window (the tab row `▾` menu's
+  `am.strip.menu.sessions`, copied), its controls in the window's content tree like the page's from the Agent Manager
+  toolbar (the "←  Back" button, the search box named "search for sessions"), the keyboard in that box;
   the side panel's AI search (SIDE_PANEL.md §2h; in dev 0.0.1.42 and production 0.8.0.9): `am.side.ai` (the filter box's
   AI toggle, named by its "AI"; with its view off, its ItemStatus is the toggle's signal — "request running", "answer
   waiting", "failure waiting", none at rest — 2026-11-19, NOT BUILT; the Sessions page's AI toggle carries the same words),
@@ -573,6 +586,13 @@ differs from the plan above, and why:
   loading icon, named "The AI search is working" — in the tree only while it shows, i.e. while a request runs or the
   process starts),
   `am.side.ai.result.<key>` (a result card's title; its item status is the state word or "closed", the tags, "selected");
+  the side panel's "Sess" history (SIDE_PANEL.md §2r, 2026-11-23, NOT BUILT): `am.side.sess` (the header toggle right of
+  Sum, named "Closed sessions"; ItemStatus "on" / "off"), the divider's words `am.side.history.divider` ("CLOSED · N", on the
+  first closed card), the list's last line `am.side.history.footer` (only while it shows); a closed card keeps the session
+  card's `am.side.card.<key>` and its item status starts with "closed"; the hover panel (an in-window popup, open only while
+  the pointer rests on Sess or the panel — UI Automation cannot hover, so a test moves the real pointer) holds
+  `am.side.sess.count`, `am.side.sess.index` and the scope rows `am.side.sess.scope.<paths|prompts|replies|fuzzy>`
+  (ItemStatus "checked" / "unchecked");
   the side panel's FILTERS (SIDE_PANEL.md §2l, 2026-11-08, NOT BUILT): `am.side.funnel` (the header's fourth button —
   the innermost until the user's swap of 2026-11-10 put it between `am.side.launch` and Sum (NOT BUILT); a Fluent
   icon with no text, like `+` since then — named "Filter the cards"; ItemStatus "N filters on" while lit), its panel's rows (an in-window popup, open
@@ -591,15 +611,35 @@ differs from the plan above, and why:
   filters on, M paused". The card's Filter menu (2026-11-12, NOT BUILT; a side panel session card's right-click menu, under
   Tags): the line `am.side.cardFilter` and, in its submenus (open only while pointed at), `am.side.cardFilter.{folder,
   folder.<N>, folder.exact, state, tag.<folded name>, untagged, branch, family, pause, clear}` (N = the folder's level, 0 =
-  the card's own folder; a pick line's ItemStatus is "checked" while it is the whole filter, and its words then start
-  with ✓), with the two chips it adds, `am.side.chip.branch` and `am.side.chip.family`. Since 2026-11-14 (NOT BUILT) the
-  Folder line `…folder` is a pick of its own (a click on it picks the card's folder with its subfolders) and its
-  ItemStatus is "checked" while that is the whole filter; a TAB's right-click menu has the same Filter line under its
+  the card's own folder; a pick line's ItemStatus is "checked" while its pick is in effect — since 2026-11-28 (NOT BUILT)
+  a pick ADDS to the filter, so several lines can be checked at once; before, "checked" meant the line was the whole
+  filter —, and its words then start with ✓), with the two chips it adds, `am.side.chip.branch` and `am.side.chip.family`
+  (each one chip naming every branch / family picked). Since 2026-11-14 (NOT BUILT) the Folder line `…folder` is a pick
+  of its own (a click on it adds the card's folder with its subfolders) and its ItemStatus is "checked" while that pick
+  is in effect; a TAB's right-click menu has the same Filter line under its
   Tags, with the stem `am.tabmenu.filter` (`am.tabmenu.filter.{folder, folder.<N>, folder.exact, state, tag.<folded
   name>, untagged, branch, family, pause, clear}`; set when the menu opens, absent on a shell tab — SIDE_PANEL.md §2l *The
   Folder line's own click, and the tab menu's Filter*). From the filters' build the card mode
   shows NO count line: its words
   ("2 sessions in this window", "1 of 3 sessions across all windows") are the filter box's (`am.side.filter`) ItemStatus.
+  The STATS ROW (SIDE_PANEL.md §2s, 2026-11-26, NOT BUILT): the row under the filter box shows ALWAYS in card mode — its
+  first line a circle per state with sessions, each a button `am.side.stats.<running|waiting|approval|error|idle|done>`
+  (named "<State>, N sessions"; its click toggles that state in By State; ItemStatus "checked" picked and applying,
+  "checked; paused" picked but not applying, "not listed" dimmed, else nothing; a state with no session has no circle —
+  collapsed, absent from UI Automation — unless picked), the closed sessions' circle `am.side.stats.closed` (a TEXT, its
+  number, named "closed, N sessions"; no click), and the count, still `am.side.filterRow.count`, reading "N sessions" or
+  — while a filter is picked or text typed — "N of M" (so the count's presence no longer says that a filter is on); the
+  chips, `am.side.filterRow.pause` and `am.side.filterRow.clear` are its second line, shown only while a filter is picked
+  or text typed. The header's `am.side.sess` keeps its id and name; its face reads "Closed".
+  NOT — leave out (SIDE_PANEL.md §2l "NOT: leave out", 2026-12-05, NOT BUILT): each pick row of the funnel's panel that
+  stands for a value (a state, a tag, Untagged, a flag, an Active within window — not "Any time") holds a ⊘ button
+  `<that row's id>.not` (named "Leave out <words>"; ItemStatus "checked" while its value is left out — the row's own
+  ItemStatus then reads "left out"), and so does each By Folder submenu line, `am.side.filter.folderMenu.folder.<N>.not`; a
+  NOT chip is `am.side.chip.<notFolder.N|notState|notTag|notDraft|notUnread|notPinned|notFavorite|notActive|notBranch|notFamily>`
+  (+ `.toggle` / `.remove`; its words element is named by its WHOLE words, "not active in 1 h" — the chip draws its "not"
+  apart); a card's / tab's Filter menu adds, under a disabled header `<stem>.not` ("Leave out"), the lines `<stem>.not.{folder,
+  folder.<N>, folder.exact, state, tag.<folded name>, untagged, branch, family}`; a stats circle's RIGHT-click
+  (ContextRequested) leaves its state out — its ItemStatus "left out" / "left out; paused".
   Home keeps its XAML id `ManagerHomeButton` (an x:Name is never overridden).
 - **Item status built:** the tab — the state word, then not started, unread, unsent draft, favorite, cache warm,
   "selected on the Agent Manager page" (the Linked-Lenses pill, MGR-05 phase 2) and "tags: …", composed by `Tab` from

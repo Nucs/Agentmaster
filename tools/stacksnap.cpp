@@ -30,6 +30,12 @@
 //            leaf first, with source lines), the exclusive leaf histogram, the waits, and writes every
 //            stack in "folded" form (root;...;leaf count, inline frames expanded) to
 //            stacksnap_<pid>_<tid>.folded in the current directory for grep / flame-graph use.
+//            It also writes stacksnap_<pid>_<tid>.timeline: one line per sample, in time order —
+//            "HH:MM:SS.mmm<TAB>C|K|W<TAB>folded stack" (C on-CPU, K in a kernel call, W waiting; a
+//            waiting sample carries no stack, to keep the file small). The local wall-clock time is
+//            taken just before the capture, so a stall the app logged (hooks.log's [ui-latency]
+//            lines carry the same clock) can be matched to the exact samples inside it: the folded
+//            file says what is costly on average, the timeline says what ran during one long wait.
 //
 // Symbols: the search path is the target's executable directory (the release layout ships its PDBs
 // next to the binaries; dbghelp checks each PDB's GUID+age, so a stale PDB is ignored, never
@@ -710,6 +716,8 @@ namespace
         {
             SampledThread thread;                     // the open thread (handle closed after its report)
             std::vector<std::vector<ULONG64>> stacks; // one raw walk per sample, leaf first
+            std::vector<ULONGLONG> times;             // each stack's capture time (UTC FILETIME ticks), same index
+                                                      // as `stacks`: the .timeline file's clock
             double cpu0 = 0;                          // thread CPU ms at the run start (-1 = unreadable)
             double cpuMs = 0;                         // thread CPU ms inside the run — the ground truth the
                                                       // on-CPU sample share should roughly match
@@ -741,6 +749,14 @@ namespace
             return 1;
         }
 
+        // The pause between rounds is a HIGH-RESOLUTION waitable timer. A plain Sleep(periodMs) rounds up to Windows'
+        // default 15.6-ms tick, so every round lands ON the tick — the same instant the target's own timers wake its
+        // thread — and the samples alias with its timer-driven work (a 5-s run read 3 % busy samples where
+        // GetThreadTimes said 6 %). timeBeginPeriod(1) is no cure: Windows 11 may not honor it for a process with no
+        // visible window — measured 2026-12-04, a 5-s run sampled every 4-5 ms, the next 15-min run every ~16 ms.
+        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803+) waits about periodMs on its own, without changing the
+        // machine's timer resolution. A system without it (creation fails) falls back to Sleep, ~16-ms spacing.
+        HANDLE pauseTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         LARGE_INTEGER frequency{}, start{}, now{};
         QueryPerformanceFrequency(&frequency);
         QueryPerformanceCounter(&start);
@@ -757,6 +773,10 @@ namespace
             for (auto& p : profiles)
             {
                 LARGE_INTEGER q0{}, q1{}, q2{};
+                // The wall clock BEFORE the capture: the moment the thread's registers are read is what the
+                // timeline must line up with the app's own log stamps (the walk after it can take a while).
+                FILETIME capturedAt{};
+                GetSystemTimePreciseAsFileTime(&capturedAt);
                 QueryPerformanceCounter(&q0);
                 const bool captured = CaptureStack(p.thread, copy);
                 QueryPerformanceCounter(&q1);
@@ -767,6 +787,7 @@ namespace
                 {
                     p.stackBytesMax = (std::max)(p.stackBytesMax, copy.bytes.size());
                     p.stacks.push_back(WalkCopy(p.thread, copy));
+                    p.times.push_back((ULONGLONG(capturedAt.dwHighDateTime) << 32) | capturedAt.dwLowDateTime);
                     QueryPerformanceCounter(&q2);
                     const double walkMs = double(q2.QuadPart - q1.QuadPart) * 1000.0 / double(frequency.QuadPart);
                     p.walkMsTotal += walkMs;
@@ -780,7 +801,17 @@ namespace
             ++rounds;
             // The walk's own cost (first-touch module loads included) delays the next round; only
             // this process waits — the target never does.
-            Sleep(static_cast<DWORD>(periodMs));
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(periodMs) * 10000; // relative, in 100-ns units
+            if (!pauseTimer || !SetWaitableTimer(pauseTimer, &due, 0, nullptr, nullptr, FALSE) ||
+                WaitForSingleObject(pauseTimer, INFINITE) != WAIT_OBJECT_0)
+            {
+                Sleep(static_cast<DWORD>(periodMs)); // no high-resolution timer: the tick-bound pause (see above)
+            }
+        }
+        if (pauseTimer)
+        {
+            CloseHandle(pauseTimer);
         }
         QueryPerformanceCounter(&now);
         const double wallSeconds = double(now.QuadPart - start.QuadPart) / double(frequency.QuadPart);
@@ -796,11 +827,37 @@ namespace
             const size_t total = p.stacks.size();
             size_t onCpu = 0, kernelCall = 0, waiting = 0;
             std::map<std::wstring, int> inclusiveAll, inclusiveOurs, leafAll, collapsed, waitLeaves, folded;
-            for (const auto& pcs : p.stacks)
+            // The timeline (see the file header): opened before the walk over the samples so each line is written
+            // in capture order; a file that cannot be opened only loses the timeline, never the report.
+            wchar_t timelinePath[MAX_PATH];
+            swprintf_s(timelinePath, L"stacksnap_%lu_%lu.timeline", pid, p.thread.tid);
+            FILE* timeline = nullptr;
+            if (_wfopen_s(&timeline, timelinePath, L"w, ccs=UTF-8") != 0)
             {
+                timeline = nullptr;
+            }
+            for (size_t index = 0; index < p.stacks.size(); ++index)
+            {
+                const auto& pcs = p.stacks[index];
+                // The sample's local wall-clock time, "HH:MM:SS.mmm" like hooks.log's stamps.
+                wchar_t when[16] = L"??:??:??.???";
+                if (index < p.times.size())
+                {
+                    FILETIME utc{ static_cast<DWORD>(p.times[index] & 0xFFFFFFFFull), static_cast<DWORD>(p.times[index] >> 32) };
+                    FILETIME local{};
+                    SYSTEMTIME st{};
+                    if (FileTimeToLocalFileTime(&utc, &local) && FileTimeToSystemTime(&local, &st))
+                    {
+                        swprintf_s(when, L"%02u:%02u:%02u.%03u", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+                    }
+                }
                 const auto stack = symbols.Logical(pcs);
                 if (stack.empty())
                 {
+                    if (timeline)
+                    {
+                        fwprintf(timeline, L"%s\t?\t\n", when);
+                    }
                     continue;
                 }
                 const auto& leaf = *stack.front();
@@ -818,6 +875,19 @@ namespace
                     }
                 }
                 folded[fold]++;
+                if (timeline)
+                {
+                    // A waiting sample's stack is the message pump or a lock: its class is the information, and
+                    // leaving its stack out keeps a long run's file small (the folded file keeps it).
+                    if (cls == SampleClass::Waiting)
+                    {
+                        fwprintf(timeline, L"%s\tW\t\n", when);
+                    }
+                    else
+                    {
+                        fwprintf(timeline, L"%s\t%c\t%s\n", when, cls == SampleClass::OnCpu ? L'C' : L'K', fold.c_str());
+                    }
+                }
                 if (cls == SampleClass::Waiting)
                 {
                     ++waiting;
@@ -866,8 +936,16 @@ namespace
                 }
                 collapsed[signature]++;
             }
+            if (timeline)
+            {
+                fclose(timeline);
+            }
             const size_t busy = onCpu + kernelCall;
             wprintf(L"\n================================================================================\n");
+            if (timeline)
+            {
+                wprintf(L"timeline: %s\n", timelinePath);
+            }
             wprintf(L"tid %lu: %zu samples in %.1fs (%lld rounds, pause %dms, %d capture failures)\n", p.thread.tid, total, wallSeconds, rounds,
                     periodMs, p.captureFails);
             wprintf(L"thread CPU in window: %.0f ms = %.1f ms/s (%.1f%% of one core)\n", p.cpuMs, p.cpuMs / wallSeconds, p.cpuMs / wallSeconds / 10);

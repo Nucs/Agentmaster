@@ -913,6 +913,13 @@ namespace winrt::TerminalApp::implementation
             // Mark the page logically OPEN so leaving + returning to the Manager page restores it as left
             // (the tab-switch seam only collapses; this intent is what tells it to re-open on return).
             self->_SetAgentPageOverlayOpenIntent(&self->_sessionsPageVisible, true);
+            // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the page now covers the side panel, so the
+            // auto-hiding tab row may come out from the whole top edge again (_TabRowNoRevealEnds answers none while it
+            // shows). Change-gated, noexcept.
+            self->_ApplyTabRowAutoHide();
+            // Agentmaster (UI_THREAD.md §20i item 6): the side panel's summary is covered too — it sleeps until the page closes.
+            // Change-gated, noexcept.
+            self->_SidePanelSyncSummaryView();
             ::Agentmaster::LogNav(L"sessions-page shown"); // END (pairs with open-begin): the page is up; rows render async next
             if (self->_sessionsSearchBox)
             {
@@ -951,6 +958,12 @@ namespace winrt::TerminalApp::implementation
                 self->_sessionsLocalTip.Hide();
                 self->_sessionsPageHost.Visibility(Visibility::Collapsed);
                 self->_sessionsPageVisible.store(false, std::memory_order_relaxed);
+                // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the side panel is on screen again, so
+                // the top edge above it stops revealing the auto-hidden tab row. Change-gated, noexcept.
+                self->_ApplyTabRowAutoHide();
+                // Agentmaster (UI_THREAD.md §20i item 6): the side panel's summary is on screen again — it wakes and catches up.
+                // Change-gated, noexcept.
+                self->_SidePanelSyncSummaryView();
                 // Agentmaster (the AI search): this page does not show it any more. When no window's
                 // page does, the agent frees its session index and parks its process.
                 self->_SessionsAiNotePageShown(false);
@@ -3067,7 +3080,11 @@ namespace winrt::TerminalApp::implementation
                         planFile = ::Agentmaster::FindPlanFileInTranscript(parentPath);
                     }
                 }
-                text = ::Agentmaster::RenderSessionSummaryBox(a, sessionId, dir, path, L"claude --resume " + sessionId, L"" /* no live glyph */, L"" /* empty label => header only for plan */, planFile, /*full*/ true, wrapNewlines, truncate);
+                // Newest first, like every summary list (kSummaryListOrder — the owner's pick of 2026-11-28,
+                // "Everywhere"): the detail box's latest message is its first numbered line and the numbers count
+                // down to 1, each message keeping the number it has in time order. No conversation rows here (null):
+                // the box lists the part after the last /compact, as it always has.
+                text = ::Agentmaster::RenderSessionSummaryBox(a, sessionId, dir, path, L"claude --resume " + sessionId, L"" /* no live glyph */, L"" /* empty label => header only for plan */, planFile, /*full*/ true, wrapNewlines, truncate, nullptr /* the classic list */, ::Agentmaster::kSummaryListOrder);
             }
         }
         catch (...)

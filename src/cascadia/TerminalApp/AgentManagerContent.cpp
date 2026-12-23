@@ -473,6 +473,13 @@ namespace winrt::TerminalApp::implementation
             _pauseBtn.Content(winrt::box_value(paused ? L"Resume Prompt Queue Runner" : L"Pause Prompt Queue Runner"));
         }
     }
+    void AgentManagerContent::SetKeepAwakeShown(::Agentmaster::KeepAwakeMode mode, bool held)
+    {
+        // The mirrors first, so a click that lands before the button exists still steps from the app's mode.
+        _keepAwakeMode = mode;
+        _keepAwakeHeld = held;
+        _UpdateKeepAwakeButton(); // change-gated, and a no-op until the button is built
+    }
     void AgentManagerContent::SetReopenWindowsHandler(std::function<void()> handler)
     {
         _reopenWindowsHandler = std::move(handler);
@@ -746,6 +753,18 @@ namespace winrt::TerminalApp::implementation
         {
             _Refresh();
         }
+        // Agentmaster (UI_THREAD.md §20g, item 7): the Waiting-for-you countdown follows the page — stopped while it is
+        // hidden, started again (its bars painted for now) when it shows. Contained: this runs inside the tab-switch funnel,
+        // and a refused timer must not cut the switch short; the bars then simply hold still until the next rebuild syncs
+        // the drainer again (Rule #18).
+        try
+        {
+            _SyncProgressTimer();
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"AgentManagerContent::SetLensVisible: the countdown's drainer");
+        }
     }
 
     // Agentmaster (UI_THREAD.md §18): see the header. Queued, not run inline: WindowActivated runs inside the
@@ -924,6 +943,42 @@ namespace winrt::TerminalApp::implementation
             if (!self || self->_selectedId.empty())
             {
                 return;
+            }
+            // Agentmaster (UI_THREAD.md §20j item 4): a virtualized column has cards only near its viewport, so the
+            // selected session's card may not exist: realize its column around its row first (RowsAroundRow), then the
+            // layout below gives the card its place and StartBringIntoView scrolls to it. Noexcept.
+            for (auto& [key, column] : self->_boardColumns)
+            {
+                if (!column.virtualized)
+                {
+                    continue;
+                }
+                const auto pos = std::find(column.rowIds.begin(), column.rowIds.end(), self->_selectedId);
+                if (pos != column.rowIds.end())
+                {
+                    const auto row = static_cast<size_t>(pos - column.rowIds.begin());
+                    if (row < column.realizedFirst || row >= column.realizedLast)
+                    {
+                        self->_RunBoardColumnRealize(column, L"reveal", row);
+                    }
+                    break; // a session has one card on the board
+                }
+            }
+            // The tree's twin: its row may not exist either (UI_THREAD.md §20j item 4).
+            if (self->_treeVirtualMode)
+            {
+                const std::wstring rowId = L"t:" + self->_selectedId;
+                for (size_t row = 0; row < self->_treeRows.size(); ++row)
+                {
+                    if (self->_treeRows[row].id == rowId)
+                    {
+                        if (row < self->_treeRealizedFirst || row >= self->_treeRealizedLast)
+                        {
+                            self->_RunTreeRealize(L"reveal", row); // noexcept
+                        }
+                        break;
+                    }
+                }
             }
             if (self->_boardHost)
             {
@@ -1406,16 +1461,15 @@ namespace winrt::TerminalApp::implementation
             _sessionsBtn.Click([this](const IInspectable&, const RoutedEventArgs&) { if (_openSessionsHandler) { _openSessionsHandler(); } });
             actionsRow.Children().Append(_sessionsBtn);
 
-            // Agentmaster: tri-mode "Keep Awake" button — prevents the PC (and display) from sleeping
-            // while a long unattended run is in flight, mirroring the user's stay-awake.ps1. It calls
-            // SetThreadExecutionState from this (persistent) UI thread, so ES_CONTINUOUS holds the flag
-            // until released — no timer/loop needed (the per-thread state persists for the thread's life).
-            // Click cycles Off -> Always -> While-Running; While-Running holds only while a session is
-            // actively working (re-evaluated each _Refresh) so the machine can still sleep when all idle.
+            // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the tri-mode "Keep Awake" button — keeps the PC (and its
+            // display) from sleeping through a long unattended run, mirroring the user's stay-awake.ps1. A VIEW of the
+            // app-wide hub (::Agentmaster::SharedKeepAwake), which alone holds the PC awake (a Windows power request) and
+            // judges While running from the fleet: a click steps Off -> Always -> While running -> Off and asks the hub,
+            // and every window's button and its ⋯ and ▾ menu rows follow (SetKeepAwakeShown).
             _keepAwakeBtn = Button{};
             _keepAwakeBtn.FontSize(11);
             _keepAwakeBtn.Padding(Thickness{ 8, 1, 8, 1 });
-            AgentSetTitledTip(_keepAwakeBtn, L"Keep awake", L"Stop this PC (and its display) from sleeping through a long unattended run. Click to cycle: Off \x2192 Always \x2192 While Running \x2014 While Running holds only while a session is actively working, so the machine can still sleep once every agent goes idle. The hold is released when you set it Off or close the window.");
+            AgentSetTitledTip(_keepAwakeBtn, L"Keep awake", L"Stop this PC (and its display) from sleeping through a long unattended run. Click to cycle: Off \x2192 Always \x2192 While Running \x2014 While Running holds only while a session is actively working, so the machine can still sleep once every agent goes idle.\nGreen: holding the PC awake now. Amber: While Running, waiting for a session to run.\nOne switch for the whole app: every window's button, and the Keep awake row of its side panel's \x22EF menu and its tab row's \x25BE menu, show and change the same mode. Agentmaster starts with it Off.");
             _keepAwakeBtn.Click([this](const IInspectable&, const RoutedEventArgs&) { _CycleKeepAwake(); });
             actionsRow.Children().Append(_keepAwakeBtn);
             _UpdateKeepAwakeButton();
@@ -1473,14 +1527,14 @@ namespace winrt::TerminalApp::implementation
             // Tree's scope-then-sort layout). Cycles MOST ACTIVE -> MOST RECENT -> NEWEST -> OLDEST -> A-Z
             // (the tree's set minus BY PID — host/shell grouping is meaningless once cards split across
             // state columns; MOST RECENT = the newest turn boundary or needs-approval edge only, see ExplorerSort::MostRecent).
-            // Default MOST ACTIVE. A SEPARATE global setting from the tree's sort (AppSettings::boardSort),
+            // Default MOST RECENT (a saved profile keeps the order it stored). A SEPARATE global setting from the tree's sort (AppSettings::boardSort),
             // so each remembers its own; persisted + shared by every window (the changing window re-sorts
             // live; others adopt on next launch — the treeSort idiom). _CycleBoardSort advances + persists
             // through the settings sink; _UpdateBoardSortButton paints the label.
             _boardSortBtn = Button{};
             _boardSortBtn.FontSize(11);
             _boardSortBtn.Padding(Thickness{ 8, 1, 8, 1 });
-            AgentSetTitledTip(_boardSortBtn, L"Card sort", L"Order the cards within each column. Click to cycle: MOST ACTIVE (most recent activity first, running sessions on top \x2014 the default) \xB7 MOST RECENT (by the last turn boundary or approval only: when you last sent a turn, the assistant last finished one, or the session last asked for a permission or an answer or got yours \x2014 tool calls and subagent work never move it) \xB7 NEWEST \xB7 OLDEST \xB7 A\x2013Z. Saved, and shared by every window and the side panel; separate from the Explorer Tree's own sort.");
+            AgentSetTitledTip(_boardSortBtn, L"Card sort", L"Order the cards within each column. Click to cycle: MOST ACTIVE (most recent activity first, running sessions on top) \xB7 MOST RECENT (by the last turn boundary or approval only: when you last sent a turn, the assistant last finished one, or the session last asked for a permission or an answer or got yours \x2014 tool calls and subagent work never move it; the default) \xB7 NEWEST \xB7 OLDEST \xB7 A\x2013Z. Saved, and shared by every window and the side panel; separate from the Explorer Tree's own sort.");
             _boardSortBtn.Click([this](const IInspectable&, const RoutedEventArgs&) { _CycleBoardSort(); });
             header.Children().Append(_boardSortBtn);
             _UpdateBoardSortButton();
@@ -1633,10 +1687,11 @@ namespace winrt::TerminalApp::implementation
                 // Orders the directory groups AND the rows within
                 // each, in every scope (LOCAL/GLOBAL/EXTERNAL). GLOBAL setting: a click persists it
                 // (AppSettings::treeSort) so the choice survives restart and applies to new windows.
+                // Default MOST RECENT (a saved profile keeps the order it stored).
                 _treeSortBtn = Button{};
                 _treeSortBtn.FontSize(11);
                 _treeSortBtn.Padding(Thickness{ 8, 1, 8, 1 });
-                AgentSetTitledTip(_treeSortBtn, L"Sort order", L"Order both the directory groups and the sessions inside them. Click to cycle: NEWEST \xB7 OLDEST \xB7 MOST ACTIVE (running sessions first) \xB7 MOST RECENT (by the last turn boundary or approval only: when you last sent a turn, the assistant last finished one, or the session last asked for a permission or an answer or got yours \x2014 tool calls and subagent work never move it) \xB7 A\x2013Z \xB7 BY PID (group rows by the terminal window hosting them). Applies to every scope; saved, and shared by every window.");
+                AgentSetTitledTip(_treeSortBtn, L"Sort order", L"Order both the directory groups and the sessions inside them. Click to cycle: NEWEST \xB7 OLDEST \xB7 MOST ACTIVE (running sessions first) \xB7 MOST RECENT (by the last turn boundary or approval only: when you last sent a turn, the assistant last finished one, or the session last asked for a permission or an answer or got yours \x2014 tool calls and subagent work never move it; the default) \xB7 A\x2013Z \xB7 BY PID (group rows by the terminal window hosting them). Applies to every scope; saved, and shared by every window.");
                 _treeSortBtn.Click([this](const IInspectable&, const RoutedEventArgs&) { _CycleTreeSort(); });
                 hdrow.Children().Append(_treeSortBtn);
                 _UpdateTreeSortButton();
@@ -1667,6 +1722,30 @@ namespace winrt::TerminalApp::implementation
                 auto sv = ScrollViewer{};
                 sv.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
                 sv.Content(_treeHost);
+                // Agentmaster (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe"): the tree is
+                // VIRTUALIZED — its viewport and its two spacers are kept for the page's life (_SyncTreeRealized; the
+                // spacers take no input). A scroll re-plans and passes only when the realized rows no longer cover the
+                // viewport; a resize queues one pass after the layout that sized it (SizeChanged is layout-driven). WEAK:
+                // the ScrollViewer lives as long as the page.
+                _treeScroll = sv;
+                _treeTopSpacer = Border{};
+                _treeBottomSpacer = Border{};
+                _treeTopSpacer.Height(0.0);
+                _treeBottomSpacer.Height(0.0);
+                _treeTopSpacer.IsHitTestVisible(false);
+                _treeBottomSpacer.IsHitTestVisible(false);
+                sv.ViewChanged([weak = get_weak()](const IInspectable&, const ScrollViewerViewChangedEventArgs&) {
+                    if (const auto self = weak.get())
+                    {
+                        self->_OnTreeViewChanged(); // noexcept
+                    }
+                });
+                sv.SizeChanged([weak = get_weak()](const IInspectable&, const SizeChangedEventArgs&) {
+                    if (const auto self = weak.get())
+                    {
+                        self->_QueueTreeRealize(); // noexcept
+                    }
+                });
                 Grid::SetRow(sv, 1);
                 outer.Children().Append(sv);
 
@@ -2319,12 +2398,12 @@ namespace winrt::TerminalApp::implementation
         // recreate would be spent on pixels nobody sees — and it IS spent on the ONE UI thread every window
         // shares, right in the path of the terminal tab the user is actually typing in. Record the request
         // and return; the page's SetLensVisible(true) runs the single catch-up rebuild when the Manager page
-        // comes back. The only _Refresh side effect that matters off-screen — the keep-awake hold (a SYSTEM
-        // state, not a pixel) — is re-evaluated here so WhileRunning keeps tracking the fleet while hidden.
+        // comes back. Nothing off-screen is owed any more: the keep-awake hold, the one system state this
+        // used to re-judge here (a deep copy of every live session per refresh, in every window), is the
+        // app-wide hub's now (AGENT_MANAGER.md "Keep Awake"), which watches the registry itself.
         if (!_lensVisible)
         {
             _refreshDirty = true;
-            _RefreshKeepAwakeHold(nullptr);
             return;
         }
         // Agentmaster (UI_THREAD.md §18 — the background-window rebuild tax, 2026-11-13): the page is "on
@@ -2333,14 +2412,12 @@ namespace winrt::TerminalApp::implementation
         // working window), each rebuilding its board for 1.1-2.5 s at every registry change (928 live
         // sessions: changes never stop), and the ONE UI thread every window shares froze each time: the
         // reported "interacting with tabs or creating a tab freezes the UI". Nobody can see such a page, so
-        // it is treated like a hidden one: marked dirty (with the keep-awake hold kept tracking the fleet,
-        // as above), and NoteWindowActivated(true) runs the one catch-up when the window comes forward. A
-        // refresh the user's own click on this page asks for always passes: the click made the window the
-        // foreground window first.
+        // it is treated like a hidden one: marked dirty, and NoteWindowActivated(true) runs the one catch-up
+        // when the window comes forward. A refresh the user's own click on this page asks for always passes:
+        // the click made the window the foreground window first.
         if (_windowForegroundProvider && !_windowForegroundProvider())
         {
             _refreshDirty = true;
-            _RefreshKeepAwakeHold(nullptr);
             return;
         }
         _refreshDirty = false;
@@ -2386,19 +2463,43 @@ namespace winrt::TerminalApp::implementation
         // exclusively (the board + tree filter on s.live, the plan shows "select a session" for a closed
         // one, dormant == live && !started, keep-awake looks at live Running) — the full Snapshot deep-
         // copied the 800+ archived records (every string + every queued prompt) per refresh for nothing.
-        std::vector<SessionInfo> sessions;
+        // Agentmaster (UI_THREAD.md §20j item 4): never inside a realize pass — it reads _boardSnapshot and its rows, which
+        // this refresh replaces. Such a refresh (an element a pass removed handing focus on synchronously) runs on the next
+        // tick instead, after the pass; the page stays marked dirty meanwhile.
+        if (_AnyRealizePassRunning())
+        {
+            _refreshDirty = true;
+            if (_dispatcher)
+            {
+                _dispatcher.TryEnqueue(winrt::Windows::System::DispatcherQueuePriority::Low, [weak = get_weak()]() {
+                    if (const auto self = weak.get())
+                    {
+                        self->_Refresh();
+                    }
+                });
+            }
+            return;
+        }
+        // Agentmaster (UI_THREAD.md §20j item 4): KEPT in _boardSnapshot until the next refresh — the virtualized board
+        // columns build a card a scroll brings near the viewport later from the same data its row was keyed on
+        // (BoardColumnView::rowSnapshot indexes this vector), so `sessions` below IS the member.
         if (_registry)
         {
-            sessions = _registry->SnapshotLive();
+            _boardSnapshot = _registry->SnapshotLive();
         }
+        else
+        {
+            _boardSnapshot.clear();
+        }
+        const std::vector<SessionInfo>& sessions = _boardSnapshot;
         _cardTimingBinds.clear(); // re-seeded by _MakeCard (the 30s tick rewrites these in place)
         _cardWarmShown.clear();
         _RebuildBoard(sessions);
         _SyncProgressTimer(); // Agentmaster: run the 1s countdown-bar drainer iff any Waiting-for-you bar is now tracked
         // Agentmaster (tags perf, 2026-10-10): a BOARD-ONLY refresh stops here. Its one caller is
         // NoteTagsChanged — a bookmark tag shows on the board's cards and header chips and nowhere below,
-        // so the tree, the plan, the Summary tab, the two toolbar counts and the keep-awake hold are left
-        // exactly as the last full rebuild made them (their elements, scroll offsets and focus included).
+        // so the tree, the plan, the Summary tab and the two toolbar counts are left exactly as the last
+        // full rebuild made them (their elements, scroll offsets and focus included).
         // The focus-restore step after this block still runs: it puts focus back on a rebuilt CARD, and
         // a tree row that held it was never torn down.
         if (!boardOnly)
@@ -2408,7 +2509,7 @@ namespace winrt::TerminalApp::implementation
             _RefreshSummaryTab(); // Agentmaster: refresh the Summary tab (cheap; no-op unless that tab is active)
             _UpdateReopenButton();
             _UpdateActivateAllButton(); // Agentmaster (eager-init): recount this window's dormant tabs -> label + show/hide
-            _RefreshKeepAwakeHold(&sessions); // Agentmaster: WhileRunning mode tracks the fleet live (no-op for Off/Always)
+            // (The Keep Awake button needs nothing here: the app-wide hub repaints it through SetKeepAwakeShown.)
         }
 
         // Re-focus the same card/row if a tagged one held focus and still exists post-rebuild (it may

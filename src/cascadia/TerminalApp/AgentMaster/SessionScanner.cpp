@@ -311,6 +311,14 @@ namespace Agentmaster
                 {
                     out.compactPostTokens = 0;
                 }
+                // Agentmaster (HOOKS.md, the automatic restart's 2026-11-25 KEEP HEALING design): a REAL reply — usage, not an
+                // API-error row, not the "<synthetic>" pseudo-model (the error rows and the resume placeholder carry it) —
+                // carries its own timestamp, the fold's SessionInfo::lastRealReplyUnixMs ("the API answered"). Only for such
+                // lines: the parse is per line, and every other assistant line has no use for it.
+                if (ev.tokens > 0 && !ev.apiError && ev.model != L"<synthetic>")
+                {
+                    ev.lineTsMs = ParseTranscriptTimestamp(obj.StrAt(L"timestamp"));
+                }
                 out.events.push_back(std::move(ev));
             }
             else if (type == L"user")
@@ -574,6 +582,12 @@ namespace Agentmaster
                 auto watcher = std::make_unique<TranscriptWatcher>(projects);
                 watcher->Start([this]() { Wake(); });
                 _watcher = std::move(watcher);
+                // Agentmaster (PRESSURE_POINTS.md §6): the watcher's index answers transcript lookups for the whole process —
+                // the Telegram tick, the observer lanes, the UI — instead of each walking every project folder (311 on the
+                // 2026-12-04 fleet) or stat'ing a transcript on every tick. Published only once it runs, withdrawn in Stop()
+                // before it is destroyed; until its first index lands it answers "not healthy", and every reader walks.
+                PublishProcessTranscriptWatcher(_watcher.get());
+                SetTranscriptIndexLookup(&LookupProcessTranscriptIndex);
             }
             catch (...)
             {
@@ -603,6 +617,10 @@ namespace Agentmaster
         // start is still torn down.
         if (_watcher)
         {
+            // Agentmaster (PRESSURE_POINTS.md §6): withdraw it from the process FIRST — the withdrawal waits for every lookup in
+            // flight on other threads, so none can still be inside the watcher when it stops and goes. The installed lookup
+            // stays: with nothing published it answers "unknown", and every reader walks the folders again.
+            WithdrawProcessTranscriptWatcher(_watcher.get());
             _watcher->Stop();
             _watcher.reset();
         }
@@ -720,17 +738,24 @@ namespace Agentmaster
         // recap, pendingInput and pendingPasteRefs empty. ⚠ Code below must read this snapshot's queue only for
         // open prompts (ScanNeedsFreshTail, the lost-send pre-filter, ShouldWarnOnBoxNotVisible) and never read
         // those four texts from it; it Gets the fresh record before it changes anything (the existing pattern).
-        const auto sessions = _registry->SnapshotLiveForScan();
+        // Agentmaster (PRESSURE_POINTS.md §6): and SHARED — the registry keeps one immutable lean copy per live record and makes
+        // a new one only for a record written since the last pass (SessionRegistry::SharedLiveForScan, Record::Mut). The
+        // reconcile below still runs for EVERY live session every pass, exactly as before (the time-driven synths need it);
+        // what no longer happens is copying ~1,200 unchanged records three times a second (≈59 % of this thread on 2026-12-03).
+        const auto sessions = _registry->SharedLiveForScan();
 
         bool anyLive = false;
         bool anyRunning = false;
-        for (const auto& s : sessions)
+        size_t liveCount = 0;
+        for (const auto& sp : sessions)
         {
+            const SessionInfo& s = *sp;
             if (!s.live)
             {
                 continue; // archived: no running claude, the transcript is static -> skip
             }
             anyLive = true;
+            ++liveCount;
             if (s.state == SessionState::Running)
             {
                 anyRunning = true;
@@ -740,19 +765,24 @@ namespace Agentmaster
         }
 
         // Drop tail cursors for sessions that are gone / archived (bounded memory).
-        if (!_scan.empty())
+        // Agentmaster (PRESSURE_POINTS.md §6): only when there IS one to drop. The loop above made a cursor for every live
+        // session (_reconcileSession's first statement), so _scan holds at least the live set; holding exactly as many entries
+        // means it holds nothing else. The walk below compared every cursor with every session (~1,200 × ~1,200 id compares a
+        // pass); it now runs only on the pass after a session left, and finds the live ones through a set.
+        if (_scan.size() > liveCount)
         {
+            std::unordered_set<std::wstring_view> liveIds;
+            liveIds.reserve(liveCount);
+            for (const auto& sp : sessions)
+            {
+                if (sp->live)
+                {
+                    liveIds.insert(sp->id); // views into the shared records, which `sessions` keeps alive for this pass
+                }
+            }
             for (auto it = _scan.begin(); it != _scan.end();)
             {
-                bool live = false;
-                for (const auto& s : sessions)
-                {
-                    if (s.live && s.id == it->first)
-                    {
-                        live = true;
-                        break;
-                    }
-                }
+                const bool live = liveIds.contains(std::wstring_view{ it->first });
                 if (!live)
                 {
                     if (_commandWatch)
@@ -795,8 +825,9 @@ namespace Agentmaster
                 {
                     return false; // the turn is over (the boundary itself fed OnTurnEnd)
                 }
-                for (const auto& s : sessions)
+                for (const auto& sp : sessions)
                 {
+                    const SessionInfo& s = *sp;
                     if (s.live && s.id == sid)
                     {
                         return s.pid != 0 ? ProcessAlive(s.pid) : PresenceIsWorking(s.presenceStatus);
@@ -835,18 +866,13 @@ namespace Agentmaster
             {
                 // The index answers from memory. "" is AUTHORITATIVE (no transcript exists yet: never prompted);
                 // the transcript's creation arrives as a notification that re-wakes this scanner.
+                // Agentmaster (PRESSURE_POINTS.md §6): the belt under that "" is the watcher's own AUDIT now — every ten
+                // minutes it re-lists the folders once for every session at once, confirms each disagreement a few
+                // seconds later and corrects the index ([watch] audit lines in scanner.log). It replaced a per-session
+                // cross-check here that walked every project folder once a minute for each session without a transcript
+                // (87 sessions × 311 folders ≈ 450 file probes a second on the 2026-12-04 fleet) and, in weeks of
+                // scanner.log in both profiles, never once logged an "index missed".
                 st.path = _watcher->Resolve(s.id);
-                if (st.path.empty() && passNow >= st.nextResolveMs)
-                {
-                    // Belt, not a hot path: once a minute per still-unresolved session, check the index against
-                    // the classic walk. A hit means the index missed a file, so log it for the next investigation.
-                    st.nextResolveMs = passNow + kScanIndexCrossCheckMs;
-                    if (std::wstring walked = ResolveClaudeTranscriptPath(s.id); !walked.empty())
-                    {
-                        AppendStateLog(L"scanner.log", L"[watch] index missed " + s.id + L" (found by the folder walk: " + walked + L")\n");
-                        st.path = std::move(walked);
-                    }
-                }
             }
             else if (passNow >= st.nextResolveMs)
             {
@@ -1267,6 +1293,15 @@ namespace Agentmaster
         // that call waiting; everything else keeps quietForMs (the recon-block call site says why). A writing
         // subagent still delays it (the fold above), and a compaction still stands it down (below).
         int64_t questionQuietForMs = quietForMs;
+        // Agentmaster (BACKGROUND WORK AT THE ERROR — HOOKS.md "Connection lost mid-response — the automatic restart", the user's
+        // "What if we have a shell running?" of 2026-12-21): the clock recon-error's settle reads is the PARENT transcript's own
+        // quiet — never the subagent fold above, never the working-heartbeat override below. An API-error row at the active leaf is
+        // the turn's end (Claude Code writes it only once it gave up), but Claude Code 2.1.322's heartbeat keeps reading "shell"
+        // while a background shell runs and "busy" while a background agent / teammate / workflow does (its `delegatedActive`),
+        // and a background agent writes its side files for as long as it works: under either clock such a session read Running
+        // over a dead turn for as long as the work ran — forever for a dev server. Only the compaction window still stands it down
+        // (ApiErrorSettleQuietMs, applied with the window below).
+        int64_t apiErrorQuietForMs = ApiErrorSettleQuietMs(parentQuietMs, false);
         if (presenceWorking)
         {
             quietForMs = 0; // claude self-reports working (a turn OR a live shell job) — the transcript may be momentarily quiet, the work is not over
@@ -1284,6 +1319,7 @@ namespace Agentmaster
         {
             quietForMs = 0;
             questionQuietForMs = 0; // the compaction window stands recon-block down too, as it always did
+            apiErrorQuietForMs = ApiErrorSettleQuietMs(parentQuietMs, true); // and recon-error, as it always did (2026-12-21: its own clock)
         }
 
         // Subagent/fork activity reconciliation — the EXTERNAL-WORK mirror of recon-run above.
@@ -1364,7 +1400,9 @@ namespace Agentmaster
         // tailCurrent: an error line consumed MID-catch-up is history, not the tail — never Error off it.
         // NowMs() bounds the supersession hold (kScanPromptLandingGraceMs): a retry that never reached the
         // transcript re-asserts Error once the grace passes, instead of being held forever.
-        if (tailCurrent && ShouldSynthesizeError(s.state, errorIsActiveLeaf, quietForMs, s.turns.lastPromptUnixMs, tailWriteMs, NowMs()))
+        // The settle reads apiErrorQuietForMs (2026-12-21): a background shell's "shell" heartbeat, a background agent's "busy" or
+        // its side-file writes no longer hide the error — only the compaction window does (see where the clock is taken).
+        if (tailCurrent && ShouldSynthesizeError(s.state, errorIsActiveLeaf, apiErrorQuietForMs, s.turns.lastPromptUnixMs, tailWriteMs, NowMs()))
         {
             const auto fresh = _registry->Get(s.id);
             // Manual dismissal gate (the triage "Move to Idle/Done" on an Error card): the user
@@ -2128,6 +2166,21 @@ namespace Agentmaster
                     const std::wstring mdl = ev.model;
                     _registry->Update(s.id, [&mdl](SessionInfo& ss) { ss.currentModel = mdl; });
                 }
+                // Agentmaster (HOOKS.md, the automatic restart's 2026-11-25 KEEP HEALING design): the newest REAL reply's own
+                // time (the parser stamps lineTsMs only on such lines). QUIET, like the per-line mirrors above: the restart's
+                // watch reads it on its own clock (every registry change and liveness tick), so it needs no notify of its own,
+                // and a streaming turn must not raise one per line. Grows only — an older line replayed later never lowers it.
+                if (ev.lineTsMs > st.lastRealReplyUnixMs)
+                {
+                    st.lastRealReplyUnixMs = ev.lineTsMs;
+                    const int64_t replyMs = ev.lineTsMs;
+                    _registry->UpdateQuiet(s.id, [replyMs](SessionInfo& ss) {
+                        if (replyMs > ss.lastRealReplyUnixMs)
+                        {
+                            ss.lastRealReplyUnixMs = replyMs;
+                        }
+                    });
+                }
                 // COMMANDS.md feeds: this message's file-writing tool_use paths (the markdown
                 // await's match signal) and — when its stop_reason is TERMINAL — a turn boundary
                 // (unmatched sightings age a turn; see kCommandAwaitMaxTurnEnds). Order matters:
@@ -2415,8 +2468,8 @@ namespace Agentmaster
                 }
                 catch (...)
                 {
-                    // Forensics: the per-window liveness probe fan-out — it ticks _ObserverProbe,
-                    // _ReconcileClaudeTabs, _SweepClaudeLiveness and _ScanPendingInput. A throw here
+                    // Forensics: the per-window liveness probe fan-out — it ticks the lanes (_RunAgentLanesTick:
+                    // the reconcile, the observer probe, the liveness sweep, the pending scan). A throw here
                     // silently stops THAT window binding new tabs at all.
                     LogSwallowedException(L"SessionScanner liveness probe");
                 }

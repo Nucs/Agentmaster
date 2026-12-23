@@ -40,7 +40,7 @@ it), `AgentLaunchBar.{h,cpp}` (the launch row), `TabManagement.cpp` (closing tab
 - `_MakePane` refuses an `agentManager` pane: there is never a second Manager.
 - **Toolbar:** the title row (the brand, the launch row, Launch · Fork · Reopen Windows (N) (`_reopenBtn`,
   shown while N > 0) · Activate All Tabs (N)) over the actions row (the window name (*The window name*) · ⚙ ·
-  Sessions · Keep Awake · Pause Prompt Queue Runner).
+  Sessions · Keep Awake (app-wide: *Keep Awake*) · Pause Prompt Queue Runner).
 - The page is always dark (CLAUDE.md *Conventions*).
 
 ## The window name
@@ -86,6 +86,64 @@ it), `AgentLaunchBar.{h,cpp}` (the launch row), `TabManagement.cpp` (closing tab
   Sessions page) describe a named window by its name and take it as their `window` argument (SESSIONS.md §9.14).
 - Logs: `[window-name]` (every change, the record's apply), `[nav] window-rename …` (the header's commit, the
   window menu's open).
+
+## Keep Awake
+
+2026-12-04, NOT BUILT. The user's request: "In sidemenu 3 dots icon and top bar V button, add a tristate "Keep Awake" we
+have in agent manager tab", and their picks the same day (four questions with live mock-ups): a SEGMENTED row; right above
+Sessions… in both menus; ONE mode for the whole app, Off at every start — "everywhere app-wide, including in agent manager
+tab"; no mark outside the menus ("as today, none in new").
+
+- **What it is:** one APP-WIDE mode that keeps this PC and its display from sleeping through a long unattended run:
+  - **Off** — the PC sleeps as usual. Every start begins Off: the mode is never saved.
+  - **Always** — held for as long as the app runs.
+  - **While running** — held only while an OPEN session is Running, so the PC can still sleep once every session
+    rests. A closed session never counts.
+- **Where it shows** (every surface shows and changes the same mode):
+  - the Agent Manager toolbar's button (`am.mgr.toolbar.keepAwake`): a click steps Off → Always → While running → Off
+    (`KeepAwakeNextMode`); it reads Keep Awake / Awake On / Running Awake with the mode's icon — moon U+E708, power
+    button U+E7E8, play U+E768 (`KeepAwakeModeGlyph`); green while the PC is held awake, amber while a mode asks but
+    nothing is held (While running with no session running, or a hold Windows refused), the default chrome for Off;
+  - the side panel's `⋯` menu (`am.side.keepAwake`, SIDE_PANEL.md §2i) and the tab row's `▾` menu
+    (`am.strip.menu.keepAwake`, TAB_STRIP.md), right above Sessions…: one row, "Keep awake" with the mode's icon (tinted
+    green / amber), then three segments, **Off · Always · While running** (`<row id>.<off|always|whileRunning>`), the
+    current one filled like the button (Off's in a neutral gray). A segment's click takes effect at once and the menu
+    STAYS OPEN; a click on the row's icon or label does nothing; with the keyboard the row is one menu line: ← / → step
+    the segments (`KeepAwakeStepMode`, stopping at the ends), Enter closes the menu. The row's ItemStatus: "While
+    running; holding the PC awake", "…; waiting for a session", "Always; not holding (refused)", "Off".
+- **One owner:** the hub in `AgentMaster/KeepAwake.{h,cpp}` (`SharedKeepAwake()`, a process-lifetime singleton attached
+  to the registry by `SharedEngine`) holds the mode and the hold; no surface holds anything. Each window registers a
+  listener at engine init (`_keepAwakeListenerToken`, removed in `~TerminalPage`) that hops to its UI thread and repaints
+  its button and its live menu rows (`TerminalPage::_ApplyKeepAwakeShown`, which re-reads the hub, so out-of-order hops
+  end on the true state); a new Agent Manager page is seeded at wiring (`SetKeepAwakeShown`); a row's own pick repaints
+  at once (`_PickKeepAwakeFromMenu`).
+- **The hold** is a Windows POWER REQUEST (`PowerCreateRequest` + `PowerSetRequest` SystemRequired and DisplayRequired,
+  the pair `ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED` asked for): owned by the process, set and cleared from any thread,
+  ended with the process, and listed by `powercfg /requests` under SYSTEM and DISPLAY — "Agentmaster Keep Awake: Always"
+  or "Agentmaster Keep Awake: While running - a Claude Code session is running". A change of words (a switch between the
+  two holding modes) makes the new request before ending the old one, so the hold never lapses in between.
+- **While running** re-judges after registry changes: the hub's one registry observer arms a one-shot thread-pool timer
+  (`kKeepAwakeCoalesceMs`, 500 ms) while the mode is While running, and the timer reads the fleet fresh
+  (`SharedLiveForScan`: the shared lean records, pointer copies on a quiet fleet) — never the notification's own
+  snapshot, because notifications from several threads arrive in any order. Off and Always never read the fleet. A pick
+  re-judges at once, on the picking thread, so the clicked surface turns green or amber in the same click.
+- **A refused hold** (Windows said no) looks amber and is not asked again until the hub stops wanting a hold (Off, or no
+  session running) or the words change with the mode, so a refusal never repeats, with its log line, twice a second.
+- **Why one owner:** every window runs on the WindowEmperor's ONE UI thread, and each Agent Manager page used to hold the
+  PC itself with `SetThreadExecutionState` — a per-THREAD flag — from its own per-window mode. So switching one window to
+  Off released the hold another window had set (whose button stayed green), and a window closed while it held left the
+  PC awake with no button showing it. Each hidden page also deep-copied every live session at every registry refresh to
+  judge While running (UI_THREAD.md §11b, §18c); the hub's coalesced lean read replaces that.
+- **Fallback:** if XAML cannot load the row's template (`XamlReader`: the row is a `MenuFlyoutItem` drawn through a
+  `ContentPresenter` of its `Tag`, because a `MenuFlyout` takes only `MenuFlyoutItemBase` items), the menus show
+  "Keep awake: <mode> ▸" with three check items instead (logged `[exc] keep-awake menu row: the row template`).
+- **Logs** (hooks.log): `[keep-awake] mode <a> -> <b> (from <surface>)` per real change (`the Agent Manager button`,
+  `the side panel menu`, `the tab row menu`), `[keep-awake] hold on (mode …)` / `hold off (mode …)`, and the backend's
+  failures (`PowerCreateRequest failed (error N)`, …).
+- **Tests:** `tests_keepawake.cpp` — the pure rule, and the hub on a FAKE power backend over a real registry (no test
+  keeps the machine awake). Live checks owed: both menus' rows (a click keeps the menu open, ← / →, Enter), two windows
+  following one pick, `powercfg /requests` listing the hold with its words, the PC not sleeping in Always, and sleeping
+  in While running once every session rests.
 
 ## Home and the jump-back arrow
 
@@ -175,7 +233,9 @@ it), `AgentLaunchBar.{h,cpp}` (the launch row), `TabManagement.cpp` (closing tab
   mid-turn tool calls and side-file writes never move it; no Running pin) · A–Z · BY PID (externals by
   their host shell's pid, managed sessions by the claude pid; then most active). It orders folders and
   rows in every scope (`SortKey` / `MakeSortKey` / `SortKeyLess`); the board and side panel share
-  `boardSort` (MOST ACTIVE · MOST RECENT · NEWEST · OLDEST · A–Z).
+  `boardSort` (MOST ACTIVE · MOST RECENT · NEWEST · OLDEST · A–Z). Both start on **MOST RECENT** (the
+  `AppSettings` defaults, an absent key and an unknown stored word alike); a click steps on from there
+  (the tree to A–Z, the board to NEWEST), and a profile that saved its settings keeps the order it stored.
 - **A new session or fork sorts at the top:** the launch seam (`_LaunchClaudeSession` /
   `_LaunchCodexSession`, not on restore) stamps its `lastActivityUnixMs` with its creation time.
 - **↻** (`_treeRefreshBtn`) redraws at once and fires `_RefreshObserverData`: a full Fleet Observer
@@ -422,6 +482,40 @@ tags, queue and runner mode, and the conversation resumes when the tab is entere
   `deactivate-waiting-answer`, per tab `[deactivate] <sid8> … parked dormant …`, and the `[retired-host]`
   lines.
 
+### The low-RAM park
+
+The owner's rule of 2026-12-04 (PRESSURE_POINTS.md item 2, their pick "Park when RAM runs low" with "and only if
+session is idle and uninteracted for 24h since becoming idle (or since last interacted +24h)"): while the PC's FREE
+RAM is under `lowRamParkBelowMb` (Behavior ▸ MEMORY; 0 = never, the default), Agentmaster parks the session tab that has
+been quiet the longest — exactly as Deactivate Tab parks it (`_DeactivateManagedTab`, unchanged) — one tab a minute
+across every window, until the RAM is back above the line. A session of ~1 GB (claude.exe) plus its MCP servers
+and shells comes back per park; the cost is a 3–5 s wake the next time the tab is entered.
+
+- **Who may go** (`LowRamPark.h`, pure, `TestLowRamPark`): a live, started, own (not adopted) Claude session at rest
+  (Idle or Waiting-for-you), whose claude reports itself `idle` in its presence heartbeat (`busy`, `shell` — a
+  background shell, maybe a dev server the park would kill —, `waiting` and unknown keep it), not pinned in Telegram,
+  with no delivery in flight, no Pending or unechoed Sent prompt in its queue (read from a full `Get` of the one
+  candidate: the lean copy's empty queue means "not copied"), not the tab its window shows, and QUIET for
+  `lowRamParkIdleHours` (24 by default): the latest of its last activity (`lastActivityUnixMs`: when it became idle),
+  the owner's last visit (`readUnixMs`) and last prompt (`turns.lastPromptUnixMs`). No stamp at all, or one in the
+  future, keeps the tab. A tab is never forced off by a clock change.
+- **When:** each window's liveness sweep (~2.5 s) calls `_MaybeParkIdleTabForLowRam` at its end (after the sweep's own
+  erases, never while it walks `_claudeTabs`); the setting, then the window's 30-s throttle (`kLowRamParkCheckMs`), then
+  one `GlobalMemoryStatusEx` (`ullAvailPhys`) decide whether it looks at any tab. The quietest parkable tab of THAT window
+  is parked only when the window's compare-exchange moves `Engine::lowRamParkLastUnixMs` to now, so the whole process
+  parks at most one tab per `kLowRamParkGapMs` (60 s) and the RAM reading settles before the next.
+- **Waking** is Deactivate's: entering the tab resumes the conversation (draft re-typed, queue and runner mode kept).
+- **Logs:** `[low-ram park] <sid8> free RAM <N> MB < <line> MB; quiet <h> h (>= <hours> h); <k> kept for a queued
+  prompt - deactivating`, `[nav] low-ram park begin / end … parked|skipped`, then the park's own `[deactivate]` lines.
+- **"Always" (`idleParkAlways`, Behavior ▸ MEMORY's first switch; off by default; the owner's pick of 2026-12-21, "Always,
+  after 24 quiet hours"):** the same park without the RAM condition — every check judges the window's tabs with the same
+  rules, quiet time and pacing (`IdleParkWanted`). Why: every dormant tab the owner visits starts its claude and nothing
+  stopped it again; production's run of 12-15 → 12-20 ended with 41 sessions running, 34 of them untouched for over a
+  day (~45 GB of commit with their MCP servers), and the UI froze at its end with the rest of the PC. Replayed from that
+  run's log, the rule ends with 7 running (peak 22) and costs 5 resumes in 5 days (8 hours: 4 running, 18 resumes; a cap of
+  12: 12 running, 6 resumes). Logged `[idle park] <sid8> quiet <h> h (>= <hours> h); free RAM <N> MB; <k> kept for a
+  queued prompt - deactivating` and `[nav] idle park begin / end …` (a crossed RAM line still logs `[low-ram park]`).
+
 ## The Prompt Queue
 
 - A tab beside the read-only **Summary** tab (the `[Summary | Prompt Queue]` toggle,
@@ -505,11 +599,28 @@ tags, queue and runner mode, and the conversation resumes when the tab is entere
   another window marks itself dirty too, and catches up once when its window is activated
   (`NoteWindowActivated`, queued at Low priority behind the activation's own paint; UI_THREAD.md §18). Until then
   a background window's board shows the state it last drew.
-- ⚠ Opening the page pays that catch-up synchronously, with the root already in the live tree: every card and
-  row is destroyed and made again, ~5 ms per session in scope (583 cards + 583 rows ≈ 3.2 s, most of it destroying
-  the old ones; 5–11 s at times), and each element that enters, leaves or dies also walks XAML's 32-slot event
-  table (UI_THREAD.md §15). `SetExternalClaudes` rebuilds a page that is up at once, unpaced (in the foreground
-  window only: a minimized or background window's page waits for its window, §18).
+- **Virtualized and edited in place** (UI_THREAD.md §20j item 4; the owner's pick "The side panel's full recipe",
+  2026-12-04; the side panel's recipe, SIDE_PANEL.md §2f). Each STATE column of the board and the Explorer Tree
+  (LOCAL / GLOBAL) holds only the cards / rows near its viewport — `[top spacer][realized][bottom spacer]`, the
+  planner `VirtualListWindow.h`, the fewest edits `KeyedListDiff.h` — and every card or row has a KEY
+  (`BoardVirtualList.h`'s `CardKeyBuilder`: every fact it draws, framed): a refresh keeps each realized element
+  whose key still matches, remakes a changed one in its place, and builds only rows that scroll near the viewport.
+  So a show (Home) touches only what changed while the page was hidden. The pieces: `_RebuildBoard` writes each
+  column's rows (ids, keys, `_boardSnapshot` indexes) and `_SyncBoardColumnRealized` realizes them;
+  `_RebuildTree` writes `_treeRows` (`TreeRowSpec`: folder headers, session rows, the rename box, the empty-tree
+  line — folders grouped ONCE by `NormDirKey`) and `_SyncTreeRealized` realizes them; `_boardSnapshot` (the
+  refresh's `SnapshotLive`) is kept until the next refresh, so a row a scroll brings in is built from the data its
+  key was computed from; the ticks' lists (`_cardTimingBinds`, `_cardProgress`, `_cardWarmShown`,
+  `_boardCardsById`, `_rowTimingBinds`, `_treeRowsById`) are rebuilt from the realized elements after each pass;
+  `BringSelectedIntoView` realizes the selected card's and row's rows first (`RowsAroundRow`); a refresh that
+  re-entered a pass is deferred a tick (`_AnyRealizePassRunning`). The External column and the EXTERNAL tree keep
+  plain lists (a handful of rows).
+- **One card height per column:** the stride is measured once per column from the first realized cards and
+  every card is pinned to it; so a card's optional parts no longer change its height — the tag strip, the timing,
+  model and queue rows are always there (empty when they have nothing), the unsent draft's dots lead the queue row,
+  the codex pill sits beside the folder, and in the Error column the reason is clamped to two lines (its tooltip
+  has all of it). Tree rows (not the rename box) are pinned to the tree's measured row height.
+- `SetExternalClaudes` goes through the paced path (`_RefreshFromRegistryEvent`) like every registry change.
 - Live sessions only (`SessionRegistry::SnapshotLive()`); menus are built lazily (`_MakeLazySessionMenu`,
   `_MakeLazyExternalMenu`, filled in `Opening`); `LoadDirColors` is cached by the file's (size, mtime);
   `AgentmasterStateDir()` re-asserts its folder at most every 2 s; the package family name is memoized;

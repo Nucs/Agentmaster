@@ -183,6 +183,16 @@ namespace Agentmaster
         // NextSessionState tell a compaction's SessionStart (the SAME conversation continuing — often
         // mid-turn) from a real (re)start, instead of demoting a Running turn to Idle.
         std::wstring source;
+        // Engine-internal (never on the wire): the claude process that ran the hook, read by HooksBridge from the pipe client's
+        // process id (ResolveHookSender). The wire cannot carry it: a `claude -p` an agent runs inherits the tab's WT_SESSION and
+        // our hooks, so every field above looks like the tab's own. SessionRegistry::OnHookEvent drops the hooks of such a nested
+        // run by it (HOOKS.md "Nested claudes"). 0 = unknown (a synthesized message, a process that was gone): judged as before.
+        uint32_t claudePid{ 0 };
+        // Engine-internal: that claude's creation time (Unix ms, 0 = unread). With the pid it names one process for good.
+        int64_t claudeStartUnixMs{ 0 };
+        // Engine-internal: another claude stands above it in the process tree. Decides only while no hook of the tab's own
+        // claude was seen yet.
+        bool insideAnotherClaude{ false };
         // Engine-internal (never on the wire): set ONLY by the SessionScanner's missed-Stop
         // reconciliation. That Stop is synthesized from a ≥2s-QUIESCENT transcript whose last
         // assistant message ended the turn, so it is authoritative "the conversation is idle

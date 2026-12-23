@@ -9,7 +9,9 @@
 #include "LaunchPresets.h" // PERSISTENCE.md §17: launch-presets.json's round trip (LaunchPresetsConfigFromJson / ...ToJson; pure, Json.h only)
 #include "ProcessInspect.h" // ReadGitBranchForDir — the configured DeriveSessionTitle's Branch* techniques
 #include "SidePanelPins.h" // SIDE_PANEL.md §2j: IsSidePanelPinStamp — which side panel pin stamps sessions.json writes and reads back
+#include "SidePanelCardReach.h" // SIDE_PANEL.md §2t: SidePanelCardDayText / SidePanelCardDayFromText / SidePanelCardDaysFromNumber — a window record's collapsed-card count
 #include "SidePanelFilters.h" // SIDE_PANEL.md §2l: SidePanelFiltersToJson / SidePanelFiltersFromJson — a window record's side panel filters
+#include "SidePanelHistory.h" // SIDE_PANEL.md §2r: SidePanelHistoryScopeTokens / ParseSidePanelHistoryScopeTokens — the "Sess" scopes, stored as tokens
 #include "StateBackups.h" // PERSISTENCE.md §17: the writer identity, the shadow paths, the repair's state snapshot
 #include "StateCompat.h" // PERSISTENCE.md §17: the residue (unknown fields kept) and the older-writer repair
 
@@ -245,6 +247,8 @@ namespace Agentmaster
     }
     ExplorerSort ExplorerSortFromString(std::wstring_view s)
     {
+        if (s == L"newest")
+            return ExplorerSort::Newest;
         if (s == L"oldest")
             return ExplorerSort::Oldest;
         if (s == L"active")
@@ -255,7 +259,10 @@ namespace Agentmaster
             return ExplorerSort::Alpha;
         if (s == L"pid")
             return ExplorerSort::ByPid;
-        return ExplorerSort::Newest;
+        // A word this build does not know (a hand edit, a newer build's order) reads as the default of BOTH sorts that
+        // store this token — treeSort and boardSort start on MostRecent — so an unreadable choice shows the same order a
+        // fresh profile does. "newest" is matched by name above: it no longer falls through to here.
+        return ExplorerSort::MostRecent;
     }
 
     std::wstring ToString(TabRenameCommitMode m)
@@ -814,6 +821,15 @@ namespace Agentmaster
         {
             o.Set(L"stopForkedTurn", json::Value::MkBool(true));
         }
+        // Agentmaster (PERSISTENCE.md §14 "A busy session no run started" — SessionModels.h SessionInfo::busyAtAppRestart): the
+        // session was busy when Agentmaster last went down and no claude has run it since, so the next start's restore wake still
+        // starts it although its state saves as the normalized Idle. Written only while it is set AND the session is not started
+        // (a claude that runs it spends the mark; the second test guards a start the registry did not see), and omitted
+        // otherwise, so every other record is byte-unchanged.
+        if (s.busyAtAppRestart && !s.started)
+        {
+            o.Set(L"busyAtAppRestart", json::Value::MkBool(true));
+        }
         // Agentmaster (the summary's conversation chain — SessionModels.h SessionInfo::continuedFromId):
         // the session this one continues when Agentmaster SAW it happen (a /clear in the same tab, a
         // /handover origin) — no transcript records it, so this record is the only durable copy, and the
@@ -842,6 +858,16 @@ namespace Agentmaster
         auto q = json::Value::MkArr();
         for (const auto& p : s.queue)
         {
+            // Agentmaster (MESSAGING.md §21.65): a voice note whose words are still being transcribed is left out of EVERY save —
+            // this one function feeds both the fleet store's rows (FleetSplitRows) and sessions.json. Its transcription lives only
+            // in this process (the Telegram service's voice job), so a copy on disk could never be filled after a crash or a
+            // restart: it would sit Pending with no words, and the scheduler holds the queue behind it. Left out, a restart loses
+            // the note exactly as before §21.65, and the store sees the prompt only once its words are in (the fill clears the flag
+            // and the next write records it like any other prompt).
+            if (p.remoteTranscribing)
+            {
+                continue;
+            }
             q.Push(ToJson(p));
         }
         o.Set(L"queue", std::move(q));
@@ -878,6 +904,7 @@ namespace Agentmaster
         s.codexSessionId = v.StrAt(L"codexSessionId");
         s.forkParentId = v.StrAt(L"forkParentId"); // PERSISTED: the fork SOURCE, for re-forking a never-messaged fork on restore (absent => "")
         s.stopForkedTurn = v.BoolAt(L"stopForkedTurn"); // PERSISTED (HOOKS.md "Interrupted turns"): the "Fork interrupted" answer, re-armed at the next start (absent => false)
+        s.busyAtAppRestart = v.BoolAt(L"busyAtAppRestart"); // PERSISTED (PERSISTENCE.md §14): busy when Agentmaster last went down, no claude since — the app start's load folds it back in (absent => false)
         s.continuedFromId = v.StrAt(L"continuedFromId"); // PERSISTED (the summary's conversation chain): the /clear predecessor or /handover origin Agentmaster recorded (absent => "")
         s.continuedVia = v.StrAt(L"continuedVia"); // how it continued: "clear" | "handover" (absent => "")
         s.pendingInput = v.StrAt(L"pendingInput"); // PERSISTED (PENDING_INPUT.md §5): the unsent input-box draft memory (absent => "")
@@ -936,6 +963,9 @@ namespace Agentmaster
     {
         auto o = json::Value::MkObj();
         o.Set(L"skipPermissions", json::Value::MkBool(s.skipPermissions));
+        o.Set(L"shimSkipPermissions", json::Value::MkBool(s.shimSkipPermissions));
+        o.Set(L"powerShell7Path", json::Value::MkStr(s.powerShell7Path));
+        o.Set(L"powerShell7AskAtStart", json::Value::MkBool(s.powerShell7AskAtStart));
         o.Set(L"trustWorkspaceOnLaunch", json::Value::MkBool(s.trustWorkspaceOnLaunch));
         o.Set(L"model", json::Value::MkStr(s.model));
         o.Set(L"launchModels", json::Value::MkStr(s.launchModels));
@@ -954,8 +984,13 @@ namespace Agentmaster
         o.Set(L"carryDraftOnFork", json::Value::MkBool(s.carryDraftOnFork)); // PENDING_INPUT.md §11 — the fork carry
         o.Set(L"resumeApiErrorTurns", json::Value::MkBool(s.resumeApiErrorTurns)); // HOOKS.md "API-error turns" — the rewind before a resume
         o.Set(L"autoRestartOnConnectionLost", json::Value::MkBool(s.autoRestartOnConnectionLost)); // HOOKS.md "Connection lost mid-response — the automatic restart"
+        o.Set(L"wakeAfterStoppedBackgroundWork", json::Value::MkBool(s.wakeAfterStoppedBackgroundWork)); // HOOKS.md "Background work a restart stopped — the wake"
         o.Set(L"confirmBeforeKill", json::Value::MkBool(s.confirmBeforeKill));
         o.Set(L"reapOrphanedSessions", json::Value::MkBool(s.reapOrphanedSessions));
+        // AGENT_MANAGER.md "The low-RAM park": saved clamped, as every reader reads them (0 = off).
+        o.Set(L"lowRamParkBelowMb", json::Value::MkNum(ClampLowRamParkBelowMb(s.lowRamParkBelowMb)));
+        o.Set(L"lowRamParkIdleHours", json::Value::MkNum(ClampLowRamParkIdleHours(s.lowRamParkIdleHours)));
+        o.Set(L"idleParkAlways", json::Value::MkBool(s.idleParkAlways)); // the park's "Always" mode (the owner's pick of 2026-12-21)
         o.Set(L"uiStallAutoRestart", json::Value::MkBool(s.uiStallAutoRestart));
         // PERSISTENCE.md §18: several windows at start (the cog's Behavior -> STARTUP; also written before the engine exists by
         // the startup question's "Remember my choice", ReopenWindowsPrompt.h) — the word, through the ONE shared spelling.
@@ -1006,6 +1041,12 @@ namespace Agentmaster
         o.Set(L"tabColorPickerAdvancedOpen", json::Value::MkBool(s.tabColorPickerAdvancedOpen));
         o.Set(L"transcriptOverlayLevel", json::Value::MkStr(s.transcriptOverlayLevel)); // the level the transcript overlay opens at (the overlay's own RMW)
         o.Set(L"transcriptOverlayWrapLines", json::Value::MkBool(s.transcriptOverlayWrapLines)); // the transcript overlay's ↵ line-wrap toggle (the overlay's own RMW)
+        o.Set(L"transcriptOverlayShowChain", json::Value::MkBool(s.transcriptOverlayShowChain)); // the transcript overlay's chain toggle (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3p)
+        o.Set(L"transcriptOverlayFullScreen", json::Value::MkBool(s.transcriptOverlayFullScreen)); // the transcript overlay's ⛶ full-screen toggle (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3n)
+        o.Set(L"transcriptOverlayDiffShowTemp", json::Value::MkBool(s.transcriptOverlayDiffShowTemp)); // the Diff tab's temp button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Temp files")
+        o.Set(L"transcriptOverlayDiffSyncOutline", json::Value::MkBool(s.transcriptOverlayDiffSyncOutline)); // the Diff tab's sync button (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3l "Scroll sync")
+        o.Set(L"transcriptOverlayDiffOutlineWidth", json::Value::MkNum(s.transcriptOverlayDiffOutlineWidth)); // the Diff outline's dragged width, 0 = default (the overlay's own RMW)
+        o.Set(L"transcriptOverlayCodeTheme", json::Value::MkStr(s.transcriptOverlayCodeTheme)); // the code highlighting theme's id (the overlay's own RMW; TRANSCRIPT_OVERLAY.md §3o)
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, written verbatim (a name
         // this build does not know stays: a newer build's box keeps its tick). The overlay's own RMW, per click.
         const auto boxNames = [](const std::vector<std::wstring>& names) {
@@ -1044,8 +1085,15 @@ namespace Agentmaster
         o.Set(L"sidePanelCollapsed", json::Value::MkBool(s.sidePanelCollapsed));
         o.Set(L"sidePanelSummaryHidden", json::Value::MkBool(s.sidePanelSummaryHidden)); // the "Sum" toggle OFF (cards show the rich session tooltip) — a new-window default like the collapse
         o.Set(L"sidePanelAiMode", json::Value::MkBool(s.sidePanelAiMode)); // the filter box's "AI" toggle ON (the card area shows the AI search) — a new-window default like "Sum"
+        // The header's "Sess" toggle and its hover panel's scopes (SIDE_PANEL.md §2r) — new-window defaults like "Sum". The scopes
+        // are written as their TOKENS ("paths prompts"; "" = none), never the bit mask.
+        o.Set(L"sidePanelHistory", json::Value::MkBool(s.sidePanelHistory));
+        o.Set(L"sidePanelHistoryScopes", json::Value::MkStr(SidePanelHistoryScopeTokens(s.sidePanelHistoryScopes)));
         // The header ⌖ toggle — a GLOBAL behavior preference (no per-window copy), not a new-window default.
         o.Set(L"sidePanelScrollToSelectedTab", json::Value::MkBool(s.sidePanelScrollToSelectedTab));
+        // The funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember") — GLOBAL, written as the sections'
+        // tokens ("state tag active"; "" = every section folded), never the mask's number.
+        o.Set(L"sidePanelFilterSections", json::Value::MkStr(SidePanelFilterSectionTokens(s.sidePanelFilterSections)));
         // The collapsed card's leather (SIDE_PANEL.md §2q) — a cog FORM setting, GLOBAL; written as its word, never the integer.
         o.Set(std::wstring{ kSidePanelCardLeatherKey }, json::Value::MkStr(std::wstring{ SidePanelCardLeatherToken(s.sidePanelCardLeather) }));
         o.Set(L"allowUpdatePrerelease", json::Value::MkBool(s.allowUpdatePrerelease));
@@ -1064,6 +1112,9 @@ namespace Agentmaster
         o.Set(L"notifySound", json::Value::MkBool(s.notifySound));
         o.Set(L"taskbarUnreadBadge", json::Value::MkBool(s.taskbarUnreadBadge)); // the taskbar-button unread count (NOTIFICATIONS.md section 8)
         o.Set(L"taskbarUnreadThumbnailFrame", json::Value::MkBool(s.taskbarUnreadThumbnailFrame)); // the per-window taskbar preview frame (NOTIFICATIONS.md section 9)
+        o.Set(L"notificationStyle", json::Value::MkStr(s.notificationStyle)); // "card" / "windows" / "original" (NOTIFICATIONS.md section 11)
+        o.Set(L"notifySummary", json::Value::MkBool(s.notifySummary)); // the AI summary on a notification (NOTIFICATIONS.md section 11.4)
+        o.Set(L"notifySummaryModel", json::Value::MkStr(s.notifySummaryModel));
         auto hidden = json::Value::MkArr();
         for (const auto& id : s.hiddenSessionIds)
         {
@@ -1145,6 +1196,10 @@ namespace Agentmaster
         o.Set(L"aiTitleTelegramSessions", json::Value::MkBool(s.aiTitleTelegramSessions));
         o.Set(L"aiTitleOtherSessions", json::Value::MkBool(s.aiTitleOtherSessions));
         o.Set(L"aiTitleModel", json::Value::MkStr(s.aiTitleModel));
+        // AI_TITLES.md §7a: the user's own instructions for the two naming calls, written as kept — "" (the built-in prompt) too,
+        // so the file says plainly which call follows Agentmaster's wording. Multi-line text is one JSON string ("\n" escaped).
+        o.Set(L"aiTitleInstructions", json::Value::MkStr(s.aiTitleInstructions));
+        o.Set(L"aiRetitleInstructions", json::Value::MkStr(s.aiRetitleInstructions));
         // TEAMS_CHANNEL.md §10: the Teams connector (the app's refresh token is in Credential Manager, never here).
         o.Set(L"teamsEnabled", json::Value::MkBool(s.teamsEnabled));
         o.Set(L"teamsTeamId", json::Value::MkStr(s.teamsTeamId));
@@ -1161,6 +1216,9 @@ namespace Agentmaster
     {
         AppSettings s; // any missing field keeps the struct default (== prior hardcoded behavior)
         s.skipPermissions = v.BoolAt(L"skipPermissions", true);
+        s.shimSkipPermissions = v.BoolAt(L"shimSkipPermissions", true); // absent => true: what the shim always did
+        s.powerShell7Path = v.StrAt(L"powerShell7Path");
+        s.powerShell7AskAtStart = v.BoolAt(L"powerShell7AskAtStart", true);
         // Absent => true: pre-trusting the workspace is what keeps an unattended tab off Claude's
         // startup trust modal, so an existing settings.json adopts it (there is nothing to preserve —
         // the dialog was never a feature anyone chose).
@@ -1211,8 +1269,13 @@ namespace Agentmaster
         s.carryDraftOnFork = v.BoolAt(L"carryDraftOnFork", true); // absent (a pre-§11 settings.json) => ON, the default
         s.resumeApiErrorTurns = v.BoolAt(L"resumeApiErrorTurns", true); // absent (every settings.json before the rewind existed) => ON, the default
         s.autoRestartOnConnectionLost = v.BoolAt(L"autoRestartOnConnectionLost", true); // absent (every settings.json before the automatic restart existed) => ON, the default
+        s.wakeAfterStoppedBackgroundWork = v.BoolAt(L"wakeAfterStoppedBackgroundWork", true); // absent (every settings.json before the wake existed) => ON, the default
         s.confirmBeforeKill = v.BoolAt(L"confirmBeforeKill", true);
         s.reapOrphanedSessions = v.BoolAt(L"reapOrphanedSessions", true);
+        // AGENT_MANAGER.md "The low-RAM park": absent (every settings.json before the feature) => off and 24 hours.
+        s.lowRamParkBelowMb = ClampLowRamParkBelowMb(v.U32At(L"lowRamParkBelowMb", 0));
+        s.lowRamParkIdleHours = ClampLowRamParkIdleHours(v.U32At(L"lowRamParkIdleHours", 24));
+        s.idleParkAlways = v.BoolAt(L"idleParkAlways", false); // absent (every settings.json before 2026-12-21) => the RAM line alone, as before
         s.uiStallAutoRestart = v.BoolAt(L"uiStallAutoRestart", true);
         // PERSISTENCE.md §18: absent (every settings.json before the setting) or an unknown word => Ask, the question as before.
         s.reopenWindowsAtStart = ReopenWindowsAtStartFromToken(v.StrAt(kReopenWindowsAtStartKey));
@@ -1307,6 +1370,26 @@ namespace Agentmaster
         // The transcript overlay's ↵ line-wrap toggle (absent => ON: long lines wrap, the view as it was
         // before the toggle existed).
         s.transcriptOverlayWrapLines = v.BoolAt(L"transcriptOverlayWrapLines", true);
+        // The transcript overlay's chain toggle (TRANSCRIPT_OVERLAY.md §3p; absent => ON: every session of the chain shows, the
+        // view as it was before the toggle existed - the user's "checked by default").
+        s.transcriptOverlayShowChain = v.BoolAt(L"transcriptOverlayShowChain", true);
+        // The transcript overlay's ⛶ full-screen toggle (TRANSCRIPT_OVERLAY.md §3n; absent => OFF: the 94% × 84% card, the
+        // view as it was before the toggle existed).
+        s.transcriptOverlayFullScreen = v.BoolAt(L"transcriptOverlayFullScreen", false);
+        // The Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files"; absent => ON: every file shows, the tab as it
+        // was before the button existed).
+        s.transcriptOverlayDiffShowTemp = v.BoolAt(L"transcriptOverlayDiffShowTemp", true);
+        // The Diff tab's sync button (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"; absent => ON, the user's "checked by default")
+        // and its outline's dragged width (absent, negative or not a number => 0 = the default width; the overlay clamps
+        // every value it uses, so a huge hand edit only makes the outline as wide as allowed).
+        s.transcriptOverlayDiffSyncOutline = v.BoolAt(L"transcriptOverlayDiffSyncOutline", true);
+        {
+            const double width = v.NumAt(L"transcriptOverlayDiffOutlineWidth", 0.0);
+            s.transcriptOverlayDiffOutlineWidth = width > 0.0 ? width : 0.0;
+        }
+        // The code highlighting theme (TRANSCRIPT_OVERLAY.md §3o; absent => "rider-dark", the user's default). Kept verbatim:
+        // an id this build does not know draws in the default (FindCodeTheme) and stays on disk for the build that knows it.
+        s.transcriptOverlayCodeTheme = v.StrAt(L"transcriptOverlayCodeTheme", L"rider-dark");
         // The transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j): each tab's ticked box names, kept verbatim - the
         // overlay maps the names it knows and ignores the rest, so a newer build's box (or a hand edit) never breaks an open.
         // Absent (every settings.json from before the tabs) => empty => every box clear, the tab's side of Minimal. An entry
@@ -1343,11 +1426,14 @@ namespace Agentmaster
         s.sessionDbRefreshSeconds = ClampSessionDbRefreshSeconds(v.U32At(L"sessionDbRefreshSeconds", 5));
         s.sessionDbThreads = ClampSessionDbThreads(v.U32At(L"sessionDbThreads", 4));
         s.sessionDbMemoryMb = ClampSessionDbMemoryMb(v.U32At(L"sessionDbMemoryMb", 1024));
-        s.treeSort = ExplorerSortFromString(v.StrAt(L"treeSort", L"newest"));
-        // Triage Board sort (a separate global from treeSort). Absent => the board's MostActive default
-        // (most-recently-active first). A stored "pid" would deserialize fine but the board never
-        // produces it (its cycle skips ByPid), so it can only arrive via a hand-edit.
-        s.boardSort = ExplorerSortFromString(v.StrAt(L"boardSort", L"active"));
+        // Explorer Tree sort. Absent => the tree's MostRecent default (AppSettings::treeSort), the token a fresh
+        // AppSettings would write. A stored token always wins, "newest" (the earlier default) included.
+        s.treeSort = ExplorerSortFromString(v.StrAt(L"treeSort", L"recent"));
+        // Triage Board sort (a separate global from treeSort; the side panel's card order too). Absent => the
+        // board's MostRecent default (AppSettings::boardSort); a stored token wins, "active" (the earlier default)
+        // included. A stored "pid" would deserialize fine but the board never produces it (its cycle skips ByPid),
+        // so it can only arrive via a hand-edit.
+        s.boardSort = ExplorerSortFromString(v.StrAt(L"boardSort", L"recent"));
         // Manager Auto-Testing pane tab (Agentmaster): absent => Summary (true), the default tab.
         // MIGRATION: renamed from "flightPlanShowsSummary" (Flight Plan -> Auto Testing). Fall back
         // to the old key when the new one is absent so a pre-rename choice survives.
@@ -1390,10 +1476,28 @@ namespace Agentmaster
             s.sidePanelCollapsed = v.BoolAt(L"sidePanelCollapsed", false); // absent => expanded
             s.sidePanelSummaryHidden = v.BoolAt(L"sidePanelSummaryHidden", false); // absent => the summary area shown (the pre-toggle layout)
             s.sidePanelAiMode = v.BoolAt(L"sidePanelAiMode", false); // absent => the session cards (the pre-toggle layout); a new window opens in AI mode only after someone left one there last
+            // The "Sess" toggle (SIDE_PANEL.md §2r): absent => off (the open cards alone, the list before the toggle). Its scopes:
+            // the stored tokens, read leniently (an unknown token is skipped, a non-string reads as none), so a damaged value can
+            // only search less widely.
+            s.sidePanelHistory = v.BoolAt(L"sidePanelHistory", false);
+            s.sidePanelHistoryScopes = ParseSidePanelHistoryScopeTokens(v.StrAt(L"sidePanelHistoryScopes"));
             // The ⌖ scroll-to-selected-tab toggle: absent => ON, the SAME value as the struct default, so a
             // settings.json from before the toggle existed behaves exactly like a missing file. A PRESENT
             // false is the user's explicit OFF and wins.
             s.sidePanelScrollToSelectedTab = v.BoolAt(L"sidePanelScrollToSelectedTab", true);
+            // The funnel panel's expanded sections (SIDE_PANEL.md §2l "The sections remember"): ABSENT (a file from before the
+            // setting) => the default, Active within open — the SAME value as the struct default, so a pre-setting file and a
+            // missing file behave alike; PRESENT => its tokens, read leniently (an unknown token is skipped), and a present ""
+            // is the user's "every section folded", which wins. A non-string value reads as absent (a hand edit's damage
+            // falls back to the default rather than folding everything).
+            if (const auto* sections = v.Find(L"sidePanelFilterSections"); sections && sections->type == json::Value::Type::Str)
+            {
+                s.sidePanelFilterSections = ParseSidePanelFilterSectionTokens(sections->str);
+            }
+            else
+            {
+                s.sidePanelFilterSections = kDefaultSidePanelFilterSections;
+            }
             // The collapsed card's leather (SIDE_PANEL.md §2q): a word; absent, empty or unknown (a hand edit, a newer
             // build's leather) => Cognac, the struct default, so a file from before the setting draws the default card.
             s.sidePanelCardLeather = SidePanelCardLeatherFromToken(v.StrAt(kSidePanelCardLeatherKey));
@@ -1423,6 +1527,14 @@ namespace Agentmaster
         // The per-window taskbar preview frame (NOTIFICATIONS.md section 9): absent in every older settings.json, so
         // missing => ON, the badge's rule — existing installs get the frame, with the cog switch to turn it off.
         s.taskbarUnreadThumbnailFrame = v.BoolAt(L"taskbarUnreadThumbnailFrame", true);
+        // NOTIFICATIONS.md section 11 (2026-11-27): the notification's style and its AI summary. Absent in every older
+        // settings.json: missing => the user's picks of that day — Agentmaster's own card, a summary written by Haiku 5.5.
+        // The style word is kept as stored (ParseNotificationStyle reads anything but "windows" or "original" as the card, so a
+        // garbled or newer word can never switch the style); an empty model reads as the default through
+        // NotifySummaryModelOrDefault.
+        s.notificationStyle = v.StrAt(L"notificationStyle", L"card");
+        s.notifySummary = v.BoolAt(L"notifySummary", true);
+        s.notifySummaryModel = v.StrAt(L"notifySummaryModel", L"claude-haiku-5-5");
         if (const auto* h = v.Find(L"hiddenSessionIds"); h && h->type == json::Value::Type::Arr)
         {
             for (const auto& e : h->arr)
@@ -1561,6 +1673,12 @@ namespace Agentmaster
         s.aiTitleTelegramSessions = v.BoolAt(L"aiTitleTelegramSessions", true);
         s.aiTitleOtherSessions = v.BoolAt(L"aiTitleOtherSessions", false);
         s.aiTitleModel = v.StrAt(L"aiTitleModel", L"claude-sonnet-5-5");
+        // AI_TITLES.md §7a. Absent or "" => the built-in prompts. A hand-edited text is kept exactly as written here: the naming
+        // call and the cog normalize it when they use it (AiTitleInstructionsOrDefault: LF line breaks, the length cap), so this
+        // loader needs nothing of AiSessionTitle.h, and the other writers' read-modify-writes of settings.json carry the text as
+        // it is; only the cog's Save writes it back normalized (AiTitleInstructionsToSave, from what its box shows).
+        s.aiTitleInstructions = v.StrAt(L"aiTitleInstructions");
+        s.aiRetitleInstructions = v.StrAt(L"aiRetitleInstructions");
         // TEAMS_CHANNEL.md §10: absent => off, no channel, no app, the shared "organizations" tenant, the Azure CLI used, no tool
         // lines, other tools' posts known by the robot emoji (each default reproduces a settings.json written before the connector).
         s.teamsEnabled = v.BoolAt(L"teamsEnabled", false);
@@ -1604,6 +1722,17 @@ namespace Agentmaster
         o.Set(L"width", json::Value::MkNum(g.width));
         o.Set(L"height", json::Value::MkNum(g.height));
         o.Set(L"launchMode", json::Value::MkStr(g.launchMode));
+        // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle — written only when captured, so a record without one
+        // reads exactly as an older build wrote it; an older build keeps these members as its residue (PERSISTENCE.md §17).
+        if (g.hasNormalRect)
+        {
+            o.Set(L"hasNormalRect", json::Value::MkBool(true));
+            o.Set(L"normalLeft", json::Value::MkNum(g.normalLeft));
+            o.Set(L"normalTop", json::Value::MkNum(g.normalTop));
+            o.Set(L"normalWidth", json::Value::MkNum(g.normalWidth));
+            o.Set(L"normalHeight", json::Value::MkNum(g.normalHeight));
+            o.Set(L"normalDpi", json::Value::MkNum(g.normalDpi));
+        }
         return o;
     }
 
@@ -1617,6 +1746,18 @@ namespace Agentmaster
         g.width = v.NumAt(L"width", 0);
         g.height = v.NumAt(L"height", 0);
         g.launchMode = v.StrAt(L"launchMode");
+        // Agentmaster (PERSISTENCE.md §21): the normal rectangle, trusted only whole — a flag without a positive size, or a DPI
+        // that is not a real one, reads as "none" (the restore then takes the older fields), never as a 0-px window.
+        g.hasNormalRect = v.BoolAt(L"hasNormalRect", false);
+        g.normalLeft = v.NumAt(L"normalLeft", 0);
+        g.normalTop = v.NumAt(L"normalTop", 0);
+        g.normalWidth = v.NumAt(L"normalWidth", 0);
+        g.normalHeight = v.NumAt(L"normalHeight", 0);
+        g.normalDpi = v.NumAt(L"normalDpi", 96);
+        if (!(g.normalWidth > 0 && g.normalHeight > 0 && g.normalDpi >= 48 && g.normalDpi <= 1536))
+        {
+            g.hasNormalRect = false;
+        }
         return g;
     }
 
@@ -1768,6 +1909,17 @@ namespace Agentmaster
         {
             o.Set(L"sidePanelAiMode", json::Value::MkBool(w.sidePanelAiMode != 0)); // the filter box's "AI" toggle — per-window choice (absent == follow the global default)
         }
+        // The "Sess" toggle and its scopes (SIDE_PANEL.md §2r): each written only once this window made its choice (the
+        // tri-state's set values), so a window that never touched them keeps a record byte-identical to a pre-feature one and
+        // keeps following the global defaults. The scopes as tokens: "" is a real choice (no scope), the absent key is "unset".
+        if (w.sidePanelHistory >= 0)
+        {
+            o.Set(L"sidePanelHistory", json::Value::MkBool(w.sidePanelHistory != 0));
+        }
+        if (w.sidePanelHistoryScopes >= 0)
+        {
+            o.Set(L"sidePanelHistoryScopes", json::Value::MkStr(SidePanelHistoryScopeTokens(static_cast<uint32_t>(w.sidePanelHistoryScopes))));
+        }
         // The card-list SCOPE is a plain per-window bool with a FIXED default (LOCAL) and NO global
         // default to fall back to — so only a GLOBAL choice is worth a key: omitting `false` keeps a
         // never-flipped window's record byte-identical to a pre-feature one, and a reader can only
@@ -1782,6 +1934,16 @@ namespace Agentmaster
         if (SidePanelFiltersActive(w.sidePanelFilters))
         {
             o.Set(L"sidePanelFilters", SidePanelFiltersToJson(NormalizeSidePanelFilters(w.sidePanelFilters)));
+        }
+        // The collapsed card's REACH (SIDE_PANEL.md §2t): this window's count of the distinct local days it was used with its
+        // panel collapsed since the panel was last open, and the day the count last moved. Both keys together, and only once
+        // the count has moved — a window whose card never counted a day keeps a record byte-identical to a pre-feature one,
+        // and an absent pair reads as 0 days (the whole edge). The day as its "yyyy-mm-dd" text, so the file says which day
+        // in words; the count clamped like the reader clamps it, so what is written always reads back the same.
+        if (w.sidePanelCardLastDay > 0 || w.sidePanelCardDaysUnopened > 0)
+        {
+            o.Set(L"sidePanelCardLastDay", json::Value::MkStr(SidePanelCardDayText(w.sidePanelCardLastDay)));
+            o.Set(L"sidePanelCardDaysUnopened", json::Value::MkNum(static_cast<double>(SidePanelCardDaysFromNumber(static_cast<double>(w.sidePanelCardDaysUnopened)))));
         }
         return o;
     }
@@ -1837,6 +1999,17 @@ namespace Agentmaster
             {
                 w.sidePanelAiMode = v.BoolAt(L"sidePanelAiMode", false) ? 1 : 0;
             }
+            // The "Sess" toggle (SIDE_PANEL.md §2r): the same tri-state rule — only a PRESENT bool is this window's choice.
+            if (const auto* h = v.Find(L"sidePanelHistory"); h && h->type == json::Value::Type::Bool)
+            {
+                w.sidePanelHistory = v.BoolAt(L"sidePanelHistory", false) ? 1 : 0;
+            }
+            // Its scopes: only a PRESENT string is this window's choice (an empty one = no scope); absent or another type stays
+            // -1 and follows the global default. Unknown tokens are skipped (ParseSidePanelHistoryScopeTokens), never an error.
+            if (const auto* sc = v.Find(L"sidePanelHistoryScopes"); sc && sc->type == json::Value::Type::Str)
+            {
+                w.sidePanelHistoryScopes = static_cast<int>(ParseSidePanelHistoryScopeTokens(sc->str));
+            }
             // Card-list scope: absent (a pre-feature record / a never-flipped window) or anything but a
             // true bool reads LOCAL — the fixed per-window default; there is no global setting for it
             // by design (SIDE_PANEL.md §4), so nothing else is consulted.
@@ -1849,6 +2022,13 @@ namespace Agentmaster
             {
                 w.sidePanelFilters = SidePanelFiltersFromJson(*f);
             }
+            // The collapsed card's REACH (SIDE_PANEL.md §2t): absent (a pre-feature record, a window whose card never counted
+            // a day) reads 0 / 0 — the whole edge. Read independently and forgivingly: a day that is not exactly
+            // "yyyy-mm-dd" of a real date reads "no day" (the next day of use counts), a count that is not a number, negative
+            // or fractional reads bounded (SidePanelCardDaysFromNumber), so a damaged record can only bring the whole edge
+            // back sooner, never hide the card.
+            w.sidePanelCardLastDay = SidePanelCardDayFromText(v.StrAt(L"sidePanelCardLastDay"));
+            w.sidePanelCardDaysUnopened = SidePanelCardDaysFromNumber(v.NumAt(L"sidePanelCardDaysUnopened", 0.0));
         }
         if (const auto* m = v.Find(L"manager"); m && m->type == json::Value::Type::Obj)
         {
@@ -2083,6 +2263,13 @@ namespace Agentmaster
     json::Value FilterFoldersRoundTrip(const json::Value& disk)
     {
         return FilterFoldersDocument(FilterFoldersFromDocument(disk));
+    }
+
+    json::Value TabTrailRoundTrip(const json::Value& disk)
+    {
+        // No shell lookup: a document read from disk names every shell by its saved place (pending), which the writer keeps
+        // as it is, so nothing here needs a live tab — and a round trip runs where no window exists (the start's repair).
+        return TabTrailDocument(TabTrailFromDocument(disk), {});
     }
 
     namespace
@@ -3645,6 +3832,9 @@ namespace Agentmaster
                 L"sessions[].pendingInput",       L"sessions[].pendingInputUnixMs", L"sessions[].pendingPasteRefs",
                 L"sessions[].lastMessageWasQuestion", L"sessions[].stopForkedTurn", L"sessions[].forkParentId",
                 L"sessions[].aiTitlePendingFrom",
+                // PERSISTENCE.md §14: a one-shot mark the app spends when the session's claude starts — never brought back from
+                // the shadow, or a session that started since would be started again at the next app start.
+                L"sessions[].busyAtAppRestart",
             };
             std::vector<RepairTarget> targets = {
                 { profileDir + L"\\sessions.json", L"sessions.json", &SessionsRoundTrip, true, &kSessionsVolatile },
@@ -3659,6 +3849,9 @@ namespace Agentmaster
                 { profileDir + L"\\dir-colors.json", L"dir-colors.json", &DirColorsRoundTrip, true, nullptr },
                 { profileDir + L"\\dir-env.json", L"dir-env.json", &DirEnvRoundTrip, true, nullptr },
                 { profileDir + L"\\launch-presets.json", L"launch-presets.json", &LaunchPresetsRoundTrip, false, nullptr },
+                // keepDropped false, as filter-folders.json: the trail's loader drops stops on purpose (the cap, a merged
+                // neighbor, a gone shell). TAB_TRAIL.md.
+                { profileDir + L"\\tab-trail.json", L"tab-trail.json", &TabTrailRoundTrip, false, nullptr },
             };
             // Every window record (the windows the older build saved; a record it deleted stays deleted).
             WIN32_FIND_DATAW fd{};
@@ -4011,6 +4204,37 @@ namespace Agentmaster
     std::vector<SidePanelFolderFilter> RememberFilterFolderPicks(const std::vector<SidePanelFolderFilter>& picks, bool onlyMissing)
     {
         return RememberFilterFolderPicksIn(AgentmasterStateDir(), picks, onlyMissing);
+    }
+
+    TabTrail LoadTabTrailIn(const std::wstring& profileDir)
+    {
+        // ReadStateFileUtf8, not ReadAllUtf8: an Unreadable read marks the file, so the trail's next save copies it aside before
+        // replacing it (PERSISTENCE.md §15) — the in-memory trail that save writes started empty BECAUSE the file could not
+        // be read, and it must not silently take the old one's place.
+        const StateFileRead read = ReadStateFileUtf8(profileDir + L"\\tab-trail.json");
+        if (read.status != StateFileStatus::Read)
+        {
+            return {};
+        }
+        const auto parsed = json::Parse(read.text);
+        if (!parsed)
+        {
+            return {}; // text that does not parse: no trail (the writer's guard copies such a file aside at the next save)
+        }
+        return TabTrailFromDocument(*parsed);
+    }
+    TabTrail LoadTabTrail()
+    {
+        return LoadTabTrailIn(AgentmasterStateDir());
+    }
+    bool SaveTabTrailIn(const std::wstring& profileDir, json::Value document)
+    {
+        // keepDropped false: the loader drops stops on purpose (see the declaration), so a dropped stop stays dropped.
+        return WriteStateDocumentIn(profileDir, profileDir + L"\\tab-trail.json", std::move(document), &TabTrailRoundTrip, /*keepDroppedElements*/ false);
+    }
+    bool SaveTabTrail(json::Value document)
+    {
+        return SaveTabTrailIn(AgentmasterStateDir(), std::move(document));
     }
 
     void SaveModelList(const std::vector<std::wstring>& models)
@@ -5612,6 +5836,12 @@ namespace Agentmaster
         t.name = name;
         for (const auto& src : queue)
         {
+            // Agentmaster (MESSAGING.md §21.65): a voice note still being transcribed has no words yet (its text is empty, its label
+            // only says "transcribing"): copied into a template it would be applied later as an EMPTY prompt the runner sends.
+            if (src.remoteTranscribing)
+            {
+                continue;
+            }
             QueuedPrompt p;
             p.label = src.label;
             p.text = src.text;

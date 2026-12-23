@@ -8,17 +8,19 @@ per-tab overlay's components, so it carries their business logic verbatim instea
 ## 1. Layout
 
 Shown in the DEFAULT dock (LEFT); the header's `⋯` ▸ **Dock on the right** flips it to the mirror image (dock
-RIGHT), which also flips the header's button line (`⋯ Sum ⏷ +` from the left edge here, `+ ⏷ Sum ⋯` against the right
-edge docked right — `⋯` always at the window's edge, §2i; `⏷` is the funnel, the filters' button, §2l) and the collapse
+RIGHT), which also flips the header's button line (`⋯ Sum Closed ⏷ +` from the left edge here, `+ ⏷ Closed Sum ⋯` against
+the right edge docked right — `⋯` always at the window's edge, §2i; `⏷` is the funnel, the filters' button, §2l; **Closed**
+lists the closed sessions below the open cards, §2r — its face read "Sess" until §2s) and the collapse
 symbols (the menu's `«` here and the collapsed leather card's chevron `›` — the collapse always points toward the docked edge, the card's chevron away from it).
 
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][+][⏷]                │ ▌│                                  │  ← header line 1 (at the window's edge, mirrored with the dock):
+│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │  ← header line 1 (at the window's edge, mirrored with the dock):
 │                               │ ▌│                                  │    ⋯ menu (§2i: ⌖, scope, order, dock, collapse, settings) / summary area (§2d) / + launcher (§2e) / ⏷ filters (§2l)
 │ [filter sessions…]            │ ▌│                                  │  ← header line 2: the filter box, full width
-│ 3 of 12 [📁 x ✕][● Running ✕]  │ ▌│        terminal content          │  ← the chips row: ONLY while a filter narrows the list (§2l)
+│ ● 4 ● 1 ● 5 ● 2   3 of 12      │ ▌│                                  │  ← the STATS LINE: always in card mode — a circle per state + "N of M" / "N sessions" (§2s)
+│ [📁 x ✕][● Running ✕] Clear   │ ▌│        terminal content          │  ← the chips line: ONLY while a filter is picked or text typed (§2l)
 │ ┌───────────────────────────┐ │ ▌│          (TabContent)            │
 │ │ session CARDS             │ │ ▌│                                  │  ← TOP area (own scroll)
 │ └───────────────────────────┘ │ ▌│                                  │
@@ -38,9 +40,10 @@ the panel:
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][+][⏷]                │ ▌│                                  │  ← "Sum" OFF (unchecked)
+│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │  ← "Sum" OFF (unchecked)
 │ [filter sessions…]            │ ▌│                                  │
-│ (the chips row, when filtered)│ ▌│                                  │
+│ ● 4 ● 1 ● 5 ● 2   12 sessions  │ ▌│                                  │  ← the stats line (§2s); the chips line under it when filtered
+│ (the chips line, when filtered)│ ▌│                                  │
 │ ┌───────────────────────────┐ │ ▌│ ┌──────────────────────────────┐ │  ← hover a card: the session's RICH card
 │ │ card                      │ │ ▌│ │ ● title         folder/branch│ │    opens beside the panel (left of it
 │ │ card  (hovered)           │ │ ▌│ │ state · ago · why            │ │    when the panel is docked RIGHT),
@@ -58,9 +61,9 @@ model's answer and its list of sessions instead of the session cards; the summar
 ```
 ┌ tab row ────────────────────────────────────────────────────────────┐
 ├───────────────────────────────┬──┬──────────────────────────────────┤
-│ [⋯][Sum][+][⏷]                │ ▌│                                  │
+│ [⋯][Sum][Closed][⏷][+]        │ ▌│                                  │
 │ [describe a session, Enter[AI]]│ ▌│                                  │  ← the filter box is the REQUEST line (AI checked)
-│ 3 sessions found              │ ▌│                                  │  ← the count line speaks for the AI view
+│ 3 sessions found              │ ▌│                                  │  ← the count line speaks for the AI view (the stats + chips row hides)
 │ ╭───────────────────────────╮ │ ▌│                                  │
 │ │● ❯ the tab drag crash  [⊘]│ │ ▌│                                  │  ← the strip: request, plan / answer,
 │ │  Three sessions are a… [⎘]│ │ ▌│                                  │    "thinking low  ctx 18K / 200K", ⊘ = start over, ⎘ = copy (§2h)
@@ -80,20 +83,35 @@ model's answer and its list of sessions instead of the session cards; the summar
   0 until `_InitAgentSidePanel` runs, so a build without the panel renders the pre-feature layout.
 - The whole panel forces the Agentmaster DARK theme (explicit fills, `RequestedTheme(Dark)`).
 - The header's line of buttons is the **funnel** (the filters, §2l), **+** (the launcher, §2e), **Sum** (the
-  summary-area toggle, §2d) and **⋯** (§2i), a menu holding **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
+  summary-area toggle, §2d), **Closed** (the closed sessions below the open cards, loaded as the list scrolls, and its hover
+  panel: the history's count and the text's extra scopes — §2r; it read "Sess" until §2s) and **⋯** (§2i), a menu holding **Scroll to the selected tab** (`⌖`, §2a), **Card scope ▸** (LOCAL /
   GLOBAL, §2), **Card order ▸** (§2), then below a separator **Dock on the right / left** (`⇄`) and
   **Collapse the side panel**, which gives the panel's whole column back to the terminal. What is left is a
   small LEATHER CARD (12 × 40 DIPs, 80 DIPs below the terminal's top, Cognac & Cream or Charcoal & Silver) that FLOATS
-  over the terminal's docked edge and hides itself: it shows while the pointer is within 25 DIPs of it, and a click on
-  it brings the panel back (§2m, §2q). Last, below a second separator,
-  **Settings** (the Agent Manager's cog): Agentmaster's settings card over the tab on screen (§2i *Settings over the tab*).
+  over the terminal's docked edge and hides itself: it shows while the pointer is within 25 DIPs of it — of its edge band at
+  any height, or, once the window's panel went unopened for more than 5 days of use, within 15 DIPs of the card itself
+  (§2t) — and a click on it brings the panel back (§2m, §2q). Last, below a second separator, **Sessions…** (the Sessions browser, the tab row
+  `▾` menu's item copied — §2i *Sessions…*) and
+  **Settings** (the Agent Manager's cog): Agentmaster's settings card over the tab on screen (§2i *Settings over the tab*;
+  the tab row `▾` menu's and the `+` launcher footer's "Agentmaster settings" open it the same way since 2026-11-26).
 - The header is **two lines** (one 2-row grid): the buttons, at the panel's OUTER end (the window's
   edge) and in a line that mirrors with the dock — `⋯ Sum ⏷ +` left-aligned docked left, `+ ⏷ Sum ⋯`
   right-aligned docked right, so `⋯` is always outermost (§2i) and `+` innermost with the funnel beside it (the user's
   swap of 2026-11-10, §2l *The header's swap and one icon size*) — over the filter box,
   which spans every column. Sharing one line with the buttons, the box was squeezed toward its minimum on a narrow panel
-  while the buttons kept their natural widths.
-- **Two font sizes.** The worded button (Sum) is 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
+  while the buttons kept their natural widths. (Since §2r and §2s the line also holds Closed, right of Sum docked left:
+  `⋯ Sum Closed ⏷ +` / `+ ⏷ Closed Sum ⋯`; it needs 190.7 DIPs, so the panel is never narrower than 192, `kSidePanelMinPx`.)
+- **The auto-hiding tab row never comes out above the open panel** (2026-11-28, NOT BUILT yet; the user's request: "When
+  sidemenu is open but top bar is auto-collapsed, dont let top bar open if its above side menu"; TAB_STRIP.md *Never from
+  above the open side panel*): with `autoHideTabRow` on, the window's top edge above the EXPANDED panel's column and its
+  splitter brings nothing (no rest, no finger's tap), so the header line right under it stays the header's. Above the
+  terminal the edge works as before, and a row that came out stays while the pointer moves along it over the panel. Every
+  layout apply re-tells the window host the panel's width and dock (`_SidePanelApplyLayout` → `_ApplyTabRowAutoHide` →
+  `_TabRowNoRevealEnds`); a collapsed panel, and one under the Sessions page, quiets nothing.
+- **Under the filter box, the stats row** (§2s): a circle per state with sessions — the tab's dot in the state's color —
+  with its count, the closed sessions' half-filled dot, then "N sessions" / "N of M"; always in card mode. A click on a
+  state's circle toggles that state in the funnel's By State. The chips line (§2l) sits under it while a filter is on.
+- **Two font sizes.** The worded buttons (Sum, Closed) are 11 px; the ICON buttons (`+`, `⋯` and the funnel) are 12 px
   (the collapsed card draws its chevron as a Path, §2q)
   (`kSidePanelIconFontSize`, 2026-10-05 — they were 11 px, and a symbol reads smaller than a word at
   the same size). `+` and the funnel are Segoe Fluent Icons glyphs (*Add*, *Filter*) on ONE face
@@ -170,7 +188,8 @@ model's answer and its list of sessions instead of the session cards; the summar
   `AgentManagerContent::SetBoardSort` (the board's own `_CycleBoardSort` tail: persist through the settings sink,
   broadcast, re-sort the board) and applied with the board's own `MakeSortKey`/`SortKeyLess` — one sort
   spec, two surfaces, zero drift. The orders, in the board button's cycle sequence, are MOST ACTIVE · **MOST RECENT** ·
-  NEWEST · OLDEST · A–Z. **MOST RECENT** orders by the newest **turn boundary** only — `SessionInfo::turnStartUnixMs`
+  NEWEST · OLDEST · A–Z; **MOST RECENT is the default** (`boardSort`'s, shared with the board; a profile that saved its
+  settings keeps the order it stored). **MOST RECENT** orders by the newest **turn boundary** only — `SessionInfo::turnStartUnixMs`
   (the user's last prompt SENT: a prompt-carrying `UserPromptSubmit`, the scanner's pull-echo of a
   real prompt line, or the observer's transcript-tail read) and `turnEndUnixMs` (the assistant's
   last turn END: a real `Stop`, a terminal `stop_reason` line, or the `[Request interrupted…]`
@@ -435,9 +454,10 @@ twice a second while sessions changed, and once more every 30 s to move the "ago
   `LoadDirColorIndex()` snapshot for every card's band color (`ResolveSessionColorHex`'s 3-argument
   overload — the same precedence as the 2-argument one, through one shared template), the tags from
   the per-card cache (§2b), the dots' color, and Windows' animation switch.
-- **Hover and selection read the card's model**, not a registry copy: the hover ring takes the state
+- **Hover reads the card's model**, not a registry copy: the hover ring takes the state
   color of the state the card shows, and the card remembers that it is hovered
-  (`AgentSidePanelCardView::hovered`), so a state change repaints the ring in the new color.
+  (`AgentSidePanelCardView::hovered`), so a state change repaints the ring in the new color. The selection
+  ring is one soft white on every state (§2u), so a state change leaves it as it is.
 - **The timing texts** ride the same update: the periodic tick runs it after ~30 s without one, and
   only the texts whose value moved are written.
 - **Tested** (no build needed): `TestKeyedListDiff` (`tests/tests_sidepanel.cpp`) replays every plan
@@ -485,7 +505,9 @@ RIGHT of a left-docked panel and to the LEFT of a right-docked one.
   splitter and the summary host are collapsed; shown → the split fraction as before.
 - **The summary overlay works only while it can be seen**: `_SidePanelBindSummary` releases it while
   the area is hidden (its registry observer detaches, no more transcript analyses), and showing the
-  area again rebinds the current selection (a peek included).
+  area again rebinds the current selection (a peek included). With the area shown it still SLEEPS
+  while the panel is collapsed, under the Sessions page or in a minimized window (§3, *It sleeps
+  while nobody can see it*).
 
 **One host, extracted from Tab — not a copy.** The tooltip LIFECYCLE that lived inside `Tab` is now
 `AgentSessionToolTipHost` (`AgentSessionToolTip.{h,cpp}`), moved verbatim. `Tab` keeps one host for
@@ -517,7 +539,9 @@ waits for that session (`_tabTooltipSummaryWaiters[session][surface]`, each in i
 the open-swap grant and never kicks another analysis (the 2026-08-29 loop rule). The body's Messages are
 the WHOLE conversation, numbered 1..N like the summary panel's (every part before each `/compact` and the
 earlier sessions it continues, under labeled rules; HANDOVER_tab-tooltip.md §7) — until 2026-11-20 only the
-part after the last `/compact`, so a card compacted since its last prompt listed none. The wheel's offset
+part after the last `/compact`, so a card compacted since its last prompt listed none. Since 2026-11-28 (NOT
+BUILT yet) the card draws them NEWEST FIRST like every summary (`N. … 1.`, each keeping its number; the wheel
+reaches the older ones: TAB_OVERLAY.md §13e *Newest first*). The wheel's offset
 math, scrollbar sync and fade are the shared `_ScrollSessionToolTipBody`.
 
 **Surface keys.** The signature and the scroll state are kept per SURFACE: a tab's under its session
@@ -552,7 +576,12 @@ session never share a scroll position or a signature, while they DO share the on
    turning **Sum** back on just gives the texts back (from the card's current model).
 5. **The tag strip suspends it** (§2b): a ribbon or `+N` entry detaches the rich card.
 6. **No default tooltip to fall back to**: a session that is gone or archived at hover time clears
-   the host; the next list update removes the card anyway.
+   the host; the next list update removes the card anyway. ⚠ That clear runs inside the card's own
+   `PointerEntered` (the card of a session just closed from its menu is still listed for a moment), so
+   it is safe only because the host takes the `ToolTip` off one dispatcher tick later
+   (`AgentSessionToolTipHost::Detach`): taken off at once, it crashed production (2026-12-05,
+   HANDOVER_tab-tooltip.md §9 crash #8 — XAML's ToolTipService handler for the same raise still ran,
+   found no tooltip and fail-fasted the app).
 
 **Cost.** When a card is created in this mode, or the mode turns on, `_SidePanelArmCardToolTip`
 hosts a HEADER-ONLY card (no transcript read): enough for `ToolTipService` to have a tooltip
@@ -948,7 +977,7 @@ Before: an 8 DIP dot with no stroke, no ring, no crown, and the draft dots a sep
 
 | Indicator | The tab reads | The card reads | When the card follows |
 |---|---|---|---|
-| 3 dots | `SessionInfo::pendingInput` (the debounced draft, `_ScanPendingInput`) | the same field (`SnapshotLiveForCards` keeps it) | the list update the draft's appear / clear notify triggers (500 ms min gap, else the next ~2.5 s tick) |
+| 3 dots | `SessionInfo::pendingInput` (the debounced draft, the pending scan `_PendingScanStarted`) | the same field (`SnapshotLiveForCards` keeps it) | the list update the draft's appear / clear notify triggers (500 ms min gap, else the next ~2.5 s tick) |
 | flash ring | its window's `_flashingSessions ∪ _manualUnreadSessions` | the process-wide UNREAD CENSUS — every window publishes exactly that set (`PublishWindowUnreadSessions`), and `CurrentUnreadSessionIds` returns their union, sorted, so a GLOBAL list rings for other windows' tabs too | at once: the census's count sink hops into EVERY window, and the hop now also re-rings that window's cards (`_SidePanelNoteUnreadChanged`); a change that keeps the count (no sink hears it) is caught by the periodic tick |
 | fire | `ServerCacheStillWarm(info, cacheMin, now)`, polled every ~2.5 s (`_ScanCacheWarmTabs`) — warmth ENDS on a clock, which nothing pushes | the same predicate at every list update, and on every periodic tick for the REALIZED cards with a fresh lean read each (`GetWithoutQueue`) — the tab's poll, same cadence, right after it in the same liveness probe | the same tick as the tab's crown; a row a scroll realizes shows the value of the last list update until the next tick |
 
@@ -1366,11 +1395,13 @@ Docked LEFT (the default):
  ┌───────────────────────────────────┐
  │  ✓  ⌖  Scroll to the selected tab │
  │     ⧉  Card scope: LOCAL        › │──► ✓ LOCAL — this window's sessions
- │     ⇅  Card order: MOST ACTIVE  › │      GLOBAL — every window's sessions
+ │     ⇅  Card order: MOST RECENT  › │      GLOBAL — every window's sessions
  │ ───────────────────────────────── │
- │     ⇄  Dock on the right          │    Card order ›: ✓ MOST ACTIVE · MOST RECENT · NEWEST · OLDEST · A–Z
+ │     ⇄  Dock on the right          │    Card order ›: MOST ACTIVE · ✓ MOST RECENT · NEWEST · OLDEST · A–Z
  │     «  Collapse the side panel    │
  │ ───────────────────────────────── │
+ │     ☾  Keep awake [Off|Always|While running] │  (2026-12-04, NOT BUILT: the app-wide Keep Awake, a segmented row — below)
+ │     ⟲  Sessions…                  │    (2026-11-24, NOT BUILT: the Sessions browser, the tab row ▾ menu's item — below)
  │     ⚙  Settings                   │    (2026-11-20, NOT BUILT: the Agent Manager's cog over this tab — below)
  └───────────────────────────────────┘
 ```
@@ -1382,11 +1413,13 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
  ┌───────────────────────────────────┐
  │  ✓  ⌖  Scroll to the selected tab │
  │     ⧉  Card scope: LOCAL        › │
- │     ⇅  Card order: MOST ACTIVE  › │
+ │     ⇅  Card order: MOST RECENT  › │
  │ ───────────────────────────────── │
  │     ⇄  Dock on the left           │
  │     »  Collapse the side panel    │
  │ ───────────────────────────────── │
+ │     ☾  Keep awake [Off|Always|While running] │
+ │     ⟲  Sessions…                  │
  │     ⚙  Settings                   │
  └───────────────────────────────────┘
 ```
@@ -1399,17 +1432,32 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
      window, §2).
   3. **Card order: <the order> ▸** (`⇅`) — the five orders in the board cycle's sequence, the current one checked, each with
      a tooltip saying what it sorts by (`_SidePanelSetSort` → `AgentManagerContent::SetBoardSort`: GLOBAL, shared with the
-     Triage Board, §2). A stray stored BY PID reads MOST ACTIVE, as on the board, and a pick of MOST ACTIVE then sets it.
+     Triage Board, §2). MOST RECENT is the default (a profile that saved its settings keeps the order it stored). A stray
+     stored BY PID reads MOST ACTIVE, as on the board, and a pick of MOST ACTIVE then sets it.
   4. a separator, then **Dock on the right** / **Dock on the left** (`⇄`) — the dock flip (`_SidePanelFlipDock`, GLOBAL),
      worded as where the panel goes.
   5. **Collapse the side panel** (`«` docked left, `»` docked right — toward the docked edge, like the chevron it
      replaced); the strip's chevron brings the panel back.
-  6. a second separator, then **Settings** (`⚙`, 2026-11-20, NOT BUILT) — the Agent Manager's settings card over the tab
+  6. a second separator, then **Keep awake** (2026-12-04, NOT BUILT; the user's request "In sidemenu 3 dots icon and top bar
+     V button, add a tristate Keep Awake we have in agent manager tab", and their picks: a SEGMENTED row, right above
+     Sessions…) — the app-wide Keep Awake (AGENT_MANAGER.md *Keep Awake*): "Keep awake" with the mode's icon (moon, power
+     button, play — tinted green while the PC is held awake, amber while a mode asks but nothing is held; `☾` stands in for
+     it in the sketches above) and three segments, **Off · Always · While running**, the current one filled like the Agent
+     Manager button. A segment's click takes effect at once and the menu STAYS OPEN (unlike every other item here, it runs
+     at the click: it changes only colors); ← / → step the segments when the row has the keyboard. The tab row's `▾` menu
+     carries the same row above its own Sessions… (`_MakeKeepAwakeMenuItem` builds both). Ids `am.side.keepAwake` and
+     `am.side.keepAwake.<off|always|whileRunning>`.
+  7. **Sessions…** (2026-11-24, NOT BUILT) — the Sessions browser, the tab row `▾` menu's item
+     copied (*Sessions…*, below). Its icon is that item's own (the icon font's History, U+E81C, `SidePanelMenuIconGlyph`;
+     `⟲` stands in for it in the sketches above).
+  8. **Settings** (`⚙`, 2026-11-20; in production 0.8.0.18, where it never opened over a tab — fixed 2026-11-26, NOT
+     BUILT: *Settings over the tab*, *Why it never opened in 0.8.0.18*) — the Agent Manager's settings card over the tab
      on screen (*Settings over the tab*, below). Its icon is the Agent Manager page's own `⚙` (the icon font's Setting,
      U+E713, `SidePanelMenuIconGlyph` — not a Segoe UI Symbol text symbol like the five above).
 
   Above the first separator, the three items that change the card list; between the two, the two that move or shrink the
-  panel itself (and the header the menu hangs from); below the second, the app's settings — not about the panel at all.
+  panel itself (and the header the menu hangs from); below the second, the app's own — Keep awake (the PC's sleep, for the
+  whole app), then its pages, the Sessions browser and the settings — not about the panel at all.
 - **The line mirrors with the dock** (`_SidePanelApplyHeaderOrder`, run by every `_SidePanelApplyDock`: the panel's
   build — before its first frame, so a left-docked panel is never drawn with the build's docked-right seed —, a dock flip
   here and a settings broadcast that moved the dock): docked right `[ spacer * ][ + ][ Sum ][ ⋯ ]`, docked left
@@ -1443,17 +1491,21 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
 - **UI Automation** (E2E_TESTING.md §6.3): `⋯` is `am.side.more`, named "More options"; the items keep the ids of the buttons
   they replaced (`am.side.dock`, `am.side.scrollToTab`, `am.side.scope`, `am.side.sort`, `am.side.collapse` — ids are added,
   never renamed), the entries add `am.side.scope.<local|global>` and `am.side.sort.<active|recent|newest|oldest|alpha>`
-  (the settings.json tokens), and Settings is `am.side.settings` (2026-11-20). The e2e driver
+  (the settings.json tokens), Settings is `am.side.settings` (2026-11-20) and Sessions… is `am.side.sessions` (2026-11-24;
+  ⚠ not `am.side.sess`, the header's Sess toggle). The e2e driver
   (`e2e/amdriver/ui/sidepanel.py`) drives both header shapes — the menu when `am.side.more` exists, the 0.8.x buttons
   otherwise — and reads the line's order by screen position (`header_buttons`, `HEADER_ORDER`), since the tree order does
   not mirror; the flow is SP-10, its test `test_side_panel.py::test_more_menu_holds_the_header_controls`
   (`needs_fix("SP-F1")`: it checks the 2026-11-04 shape — the mirrored line in both docks, the menu's outer edge, the new
   item order — so a 2026-11-03 build fails it by design; since 2026-11-20 its list ends with Settings, SP-F5, so a build
-  before that fails phase 2 too). Settings itself is SP-19 (below).
+  before that fails phase 2 too; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that
+  fails phase 2 as well). Settings itself is SP-19 and Sessions… SP-20 (below).
 - **Files:** `TerminalPage.AgentSidePanel.cpp` (the button, `_SidePanelFillMoreMenu`, `_SidePanelRunMenuCommand`,
   `_SidePanelApplyHeaderOrder`, `_SidePanelSetScope`, `_SidePanelSetSort`, the `kSidePanel*Glyph` symbols,
-  `kSidePanelOrderChoices`; Settings: `_SidePanelOpenSettings`, `_SidePanelParkSettings`, the terminal column's focus
-  guard in `_InitAgentSidePanel`, `SidePanelMenuIconGlyph`), `TerminalPage.h` (`_sidePanelMoreBtn` replaced four button
+  `kSidePanelOrderChoices`; Settings: `_OpenAgentmasterSettingsInPlace`, `_ParkAgentmasterSettings`, the terminal column's focus
+  guard in `_InitAgentSidePanel`, `SidePanelMenuIconGlyph`; Sessions…: `kSidePanelSessionsGlyph`, its item in
+  `_SidePanelFillMoreMenu`, and the item it copies in `TerminalPage.AgentTabRow.cpp`'s `_TabRowMenuFill`; the page itself
+  is `TerminalPage.AgentSessionsPage.cpp`'s `_ShowSessionsPage`), `TerminalPage.h` (`_sidePanelMoreBtn` replaced four button
   members on 2026-11-03, and `_sidePanelHeader` — the header grid, kept for the mirror — is new on 2026-11-04: TerminalPage
   layout changes, so the next build must purge), `AgentManagerContent.{h,Tree.cpp}` (`SetBoardSort`; Settings: the cog's
   move, `AgentManagerContent.Settings.cpp`), `TerminalPage.AgentEngine.cpp` (the park, in `_ApplyAgentTabSelection`).
@@ -1463,7 +1515,8 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
   whole on a panel at its narrowest; `⋯`'s tip ("More options") opens after 3 s.
 - `⋯` opens the menu below it, hanging from its outer edge (the left edges aligned docked left, the right edges docked
   right), inside the panel; the items read `⌖` · Card scope › · Card order › · a separator · Dock on the right / left ·
-  Collapse; each item's symbol sits left of its text; the `⌖` item is checked while scroll-to-tab is on.
+  Collapse · a separator · Sessions… · Settings; each item's symbol sits left of its text; the `⌖` item is checked while
+  scroll-to-tab is on.
 - Card scope ▸ GLOBAL: the count line reads `… across all windows` and the header text `Card scope: GLOBAL`; a new window
   still starts LOCAL.
 - Card order ▸ NEWEST / OLDEST / A–Z: the cards re-sort at once, the Triage Board follows, settings.json `boardSort` changes,
@@ -1477,12 +1530,87 @@ Docked RIGHT (the mirror; the menu hangs from `⋯`'s right edge):
 - Esc closes the menu (and its submenu) without a change; no keystroke reaches the terminal; no
   `[exc] side panel more menu` line in hooks.log.
 
-#### Settings over the tab (2026-11-20, NOT BUILT)
+#### Sessions… (2026-11-24, NOT BUILT)
 
-The user's request: "In sidemenu 3 dots, put last a Settings with cog icon like in agent manager tab. this will open
-settings in the tab we are at". The other two ways to Agentmaster's settings outside the Agent Manager page — the tab row
-`▾` menu's and the `+` launcher footer's "Agentmaster settings" — SWITCH to the page and open its cog there; this one keeps
-the tab on screen. Those two are unchanged.
+The user's request: "\"Sessions\" button in drop menu, please copy it to the side menu 3 dots menu, right above
+Settings." The item is the tab row `▾` menu's **Sessions…** (`_TabRowMenuFill`; TAB_STRIP.md *Auto-hiding the tab row*),
+copied right above Settings, below the separator the two share: like Settings, it is about the app, not the panel.
+
+- **Copied whole**, so the three ways to the browser outside the Agent Manager page — the `▾` menu, the `+` launcher's
+  footer and this one — read and act as one: the words `Sessions…`; the icon, the icon font's History (U+E81C, the `▾`
+  item's and the footer's glyph: `kSidePanelSessionsGlyph`, drawn by `SidePanelMenuIconGlyph` like Settings' cog); the
+  tip's sentence word for word ("Open the Sessions browser: every Claude Code session on disk, to resume or fork a closed
+  one."); and the action, `_ShowSessionsPage`. ⚠ Change both items together (the `▾` item's comment says so too).
+- **Its own** are only what this menu asks of every item: the id `am.side.sessions`, a titled tip ("Sessions") that waits
+  the panel's 3 s (`kSidePanelButtonTipDelay`), and the one-tick defer (`_SidePanelRunMenuCommand(L"sessions", …)`; a
+  failure logs `[exc] side panel more menu: sessions`). It keeps no state: the item is the same at every open.
+- **What it opens:** the Sessions browser (SESSIONS.md), one per window, a `Root` child above `ContentArea` — so it covers
+  the side panel and the terminal and leaves the tab row showing — from a tab and from the Agent Manager page alike. Over a
+  tab, the tab stays selected under it (Home not lit, the window title the tab's), and its Back returns to the tab ("Close
+  the Sessions browser and return to the tab you came from"). The page's own rules hold, unchanged: it builds and shows one
+  tick after the call (the page-open crash class) and puts the keyboard in its search box; every tab switch collapses it,
+  and, still logically open, it comes back the next time the Agent Manager page shows (`_DismissAgentPageOverlays` /
+  `_RestoreAgentPageOverlays`).
+- **The keyboard:** two hops — the menu's command tick, then the page's own deferred show — so the search box takes the
+  keyboard only after the closing menu has handed the focus back (a menu returns the focus as it closes, right after the
+  item's Click).
+- **Not Sess:** the header's **Sess** toggle (§2r, `am.side.sess`) lists the closed sessions below the cards, inside the
+  panel; this item opens the full-window page, with its search, filters and Resume here / Fork here.
+- **Tests:** flow SP-20, `test_side_panel.py::test_more_menu_sessions_opens_the_browser` (`needs_fix("SP-F7")`; written
+  2026-11-24, never run), and SP-10's item list (the driver's `MORE_ITEM_ORDER`).
+
+**Check after the build:** `⋯` shows Sessions… right above Settings, the History clock left of its words, its tip after
+3 s; from a tab it opens the Sessions browser over the window, the tab still selected and the keyboard in its search box (a
+typed letter filters the rows); Back returns to the tab; from the Agent Manager page it opens over the page, as the
+toolbar's "Sessions" does; no `[exc] side panel more menu: sessions` line in hooks.log.
+
+#### Settings over the tab (2026-11-20; in production 0.8.0.18, where it never opened; fixed, and the `▾` menu and the launcher joined it, 2026-11-26, NOT BUILT)
+
+The user's requests: "In sidemenu 3 dots, put last a Settings with cog icon like in agent manager tab. this will open
+settings in the tab we are at" (2026-11-20), then "settings in sidemenu's menu just doesn't work. also the V at the top bar
+(next to +) settings sends user to the agent manager page and it should not. In both cases have settings open in-place
+page like it does in agent manager page" (2026-11-26). Every way to Agentmaster's settings outside the Agent Manager page's
+own `⚙` now opens them IN PLACE, through one seam, `TerminalPage::_OpenAgentmasterSettingsInPlace(origin)`:
+
+| Way | Item | Origin in the logs |
+|---|---|---|
+| the side panel's `⋯` menu | **Settings** (`am.side.settings`) | `side panel` |
+| the tab row's `▾` menu | **Agentmaster settings** (`am.strip.menu.settings`, `TerminalPage.AgentTabRow.cpp`) | `tab row menu` |
+| the `+` launcher card's footer | **Agentmaster settings** (`am.launcher.settings`) | `launcher` |
+
+None of them switches what is on screen any more: on a tab the card opens over the tab, on the Agent Manager page it is
+the page's own cog. Before 2026-11-26 the `▾` menu's and the launcher's items showed the Agent Manager page first and
+opened its cog there.
+
+##### Why it never opened in 0.8.0.18
+
+Production 0.8.0.18 (built from 911912c7f on 2026-11-23) holds the 2026-11-20 code, and every `⋯ ▸ Settings` over a tab
+logged, in `~\.agentmaster\hooks.log`:
+
+```
+[exc] ShowSettingsOverlayIn: the cog could not be shown over the window: swallowed winrt::hresult_error hr=0x800F1000 msg="Element is already the child of another element." tid=0x72B0 (no crash)
+[nav] sidepanel settings open over the tab
+```
+
+(06:59:26 and 08:44:47 on 2026-11-26; the `[nav]` line follows the failure because the open contains it). The throw site,
+symbolized against that build's `TerminalApp.pdb` (`tools/diasym.exe`), is the `Append` in
+`AgentManagerContent::_MoveSettingsLayer`, called by `ShowSettingsOverlayIn` from `_SidePanelOpenSettings`.
+
+**The cause:** the move asked `VisualTreeHelper::GetParent` which panel held the layer, took it out of that panel, then
+appended it to `ContentArea`. In system XAML, `GetParent` (and `FrameworkElement::Parent`) answer NULL for an element whose
+ancestors are out of the live tree, although the element is still in its panel's `Children`. The layer's home, the page's
+`_root`, is out of the live tree whenever a tab is on screen, which is the only time the cog moves over a tab. So nothing
+was removed, and the append of a still-parented element threw. `tools/xaml-offtree-parent-probe/` reproduces it in a hidden
+XAML island: GetParent is null after the page is swapped out (and on a page never shown), `root.Children` still holds the
+layer, and the move fails with the same 0x800F1000. The move works only while the page is on screen.
+
+On the way back the move was right: the window's content area is always live, so `GetParent` names it there.
+`ShowSettingsOverlayIn`'s catch put the cog back on the hidden page, so the click seemed to do nothing. The cog's
+"Specify a model" prompt failed the same way over a tab (`_PlaceSpecifyModelLayer`, contained by `_PromptForModel`).
+
+**The fix:** `_MoveSettingsLayer` (no longer static) takes the layer out of `_root` through `_root.Children()` first, and
+asks the visual tree only when `_root` does not hold it (the window's live panel, on the way home). The 2026-11-20
+check was a `cl /Zs` compile only (below), which cannot see this runtime behavior, and the e2e test SP-19 was never run.
 
 ```
 ┌ tab row (stays live) ──────────────────────────────────────────────────────┐
@@ -1503,16 +1631,34 @@ the tab on screen. Those two are unchanged.
   920-DIP card centers in the window — where the card and its description panel (140 DIP left of it) fit better than on the
   page, whose column the side panel narrows. The tab row stays live: the tab stays selected, `_managerPageVisible` stays
   false, and the window title stays the tab's.
-- **On the Agent Manager page** the item opens the page's own cog in place, exactly as its `⚙` does
+- **On the Agent Manager page** each of the three opens the page's own cog in place, exactly as its `⚙` does
   (`ShowSettingsOverlay`) — or does nothing when it is open already, so the user's unsaved edits are never refilled.
+- **Over the Sessions browser** (2026-11-26): the browser is a `Root` child laid over rows 1-2, ABOVE `ContentArea`, so a
+  cog opened in place under it would be unseen yet take the keyboard. The `▾` menu (the tab row stays live) and the launcher
+  card (a popup) both reach the seam while it shows; `⋯` cannot, the browser covers the panel. The newest request wins: the
+  browser closes as its Back closes it (`_HideSessionsPage`, `[nav] sessions-page close (agentmaster-settings from the …)`;
+  its search, rows and selection stay in memory for its next open), and the settings open over what it covered — the tab,
+  or the page. The focus capture then skips the browser (a box in a page about to collapse is no place to go back to).
+  Before 2026-11-26 the `▾` menu's and the launcher's switch to the page brought a logically open browser back over the
+  page (`_RestoreAgentPageOverlays`), and the cog opened under it.
+- **No side panel, no card over a tab:** the terminal column's focus guard (below) is registered by `_InitAgentSidePanel`.
+  In a window whose panel never got built (its build failed, logged there), the seam falls back to what the `▾` menu and the
+  launcher did before: it shows the page, then its cog (`[nav] agentmaster-settings on the agent manager page (from the …;
+  no side panel, so not over the tab)`). Never in practice: every window with a fleet builds the panel.
 - **A fresh open fills every control from the settings** (`_ShowSettings`: the first top tab, the silent update check). A
   cog left OPEN on the page — the user left the page with it open, or a tab switch parked it (below) — moves over with its
   unsaved edits and is NOT refilled.
 - **The keyboard** (TCM-K2's class: a keystroke that reaches the terminal under the card goes to claude — an Esc interrupts
   a running turn, Enter submits its draft):
   - **into the card at the open** — its active top tab's button, one dispatcher tick after the open
-    (`_QueueSettingsKeyboardIn`); where it was is captured first (`AgentCaptureFocusReturn`; normally the terminal, since
-    `⋯` is `IsTabStop` false and its menu handed the focus back);
+    (`_QueueSettingsKeyboardIn`); where it was is captured first (`AgentCaptureFocusReturn`), one tick after the click that
+    asked, once the asking menu or card handed the focus back:
+    - after `⋯`: normally the terminal (`⋯` is `IsTabStop` false, and its menu hands the focus back to it);
+    - after `▾`: the `▾` button, which the click focused and its menu hands back to. It lies inside the tab strip
+      (`TabView.TabStripFooter`), so the capture answers "the current tab", its terminal;
+    - after the launcher: the terminal. The card's close (`_SidePanelCloseLaunchCard`) queues the keyboard's return to the
+      current tab at LOW priority when the card held it. The footer queues the seam at Low too, after that return (one
+      priority runs in queue order), so the capture sees the terminal;
   - **kept out of the terminal while the card shows** — the terminal column's FOCUS GUARD (a `GettingFocus` handler on
     `TabContent`, handledEventsToo, registered in `_InitAgentSidePanel`): every focus arrival in the column goes into the
     card instead (`AgentManagerContent::SettingsOverWindowFocusTarget`, null — the guard off — whenever the card is not on
@@ -1526,40 +1672,53 @@ the tab on screen. Those two are unchanged.
     (`_ReturnKeyboardAfterPanel`: the terminal it came from, else the current tab; a `[focus] Agentmaster settings over the
     tab closed: …` line in hooks.log).
   - **Esc does nothing in the card** (as on the page: the cog has no Esc handling), and reaches nothing behind it.
-- **A change of what is on screen parks it** (`_ApplyAgentTabSelection` → `_SidePanelParkSettings` →
+- **A change of what is on screen parks it** (`_ApplyAgentTabSelection` → `_ParkAgentmasterSettings` →
   `AgentManagerContent::ParkSettingsOverlay`): a tab switch, a closed tab's successor, Home / the Agent Manager page shown,
   a Deactivate that shows the page — the card goes back onto the Agent Manager page STILL OPEN with its unsaved edits (never
   a Cancel: what was typed is never lost to a Ctrl+Tab; never a Save: a half-edited form is not committed by a switch).
-  On the page it shows over the page at once; from a tab, the page shows it whenever the user comes back to it, and `⋯` ▸
-  Settings brings it over a tab again. When the card held the keyboard as it moved (the guard kept the switch's own focus
-  move out of the terminal), the keyboard goes to what is on screen now (`_FocusCurrentTab`; `[focus] Agentmaster settings
-  parked: …`). The tab row's `▾` / the launcher footer's "Agentmaster settings" show the page first, which parks a card over
-  a tab, then refill it — their own behavior, unchanged. The Sessions page does NOT park it: it opens OVER the card (a Root
-  child above `ContentArea`), the card waits under it, and the guard keeps the keyboard out of the terminal when the page
-  closes.
+  On the page it shows over the page at once; from a tab, the page shows it whenever the user comes back to it, and any of
+  the three ways brings it over a tab again, edits and all. When the card held the keyboard as it moved (the guard kept the
+  switch's own focus move out of the terminal), the keyboard goes to what is on screen now (`_FocusCurrentTab`; `[focus]
+  Agentmaster settings parked: …`). A request while the card is already over the tab (the `▾` menu and the launcher stay
+  reachable above its dim) only gives the keyboard back to the card. The Sessions page does NOT park it: it opens OVER the
+  card (a Root child above `ContentArea`), the card waits under it, and the guard keeps the keyboard out of the terminal when
+  the page closes.
 - **Where the layer lives:** while it is over the window, `_settingsForeignHost` (a weak reference to `ContentArea`) and
   `_settingsForeignClosed` (the window's callback) say so — a close or a park clears both FIRST, before the keyboard moves.
   A closed card STAYS in `ContentArea`, collapsed: moving it at its own close would take it out of the tree inside its own
   Save / Cancel Click or its dim's Tapped (the tree-change-in-a-pointer-handler class). The next open moves it:
   `ShowSettingsOverlayIn` to the window's area, `_ShowSettings` (the page's `⚙`, `ShowSettingsOverlay`) back into `_root` —
   inserted right BELOW the "Claude not detected" gate and the "Specify a model" prompt (`_ReturnSettingsLayersHome`), its
-  place since `_BuildLayout`, so those two still open over it.
-- **What the card opens follows it** (the page's `_root` is out of the live tree while a tab shows, and an element out of
-  the tree has no `XamlRoot`):
+  place since `_BuildLayout`, so those two still open over it. Every move is `_MoveSettingsLayer`'s, and it finds the panel
+  that holds a layer through `_root.Children()` FIRST and the visual tree only after: the tree cannot name `_root` while it
+  is off the live tree (*Why it never opened in 0.8.0.18*), and the window's area, where the layer sits on its way home, is
+  always live.
+- **What the card opens follows it** (the page's `_root` is out of the live tree while a tab shows; an element there has no
+  `XamlRoot` when the page was never shown, and keeps a stale one when it was shown and then swapped out — the 2026-11-26
+  probe's stage 2b — so neither is a window to open anything in):
   - its confirms (`_Confirm` / `_ConfirmChoice`: "Uninstall Agentmaster?", "Enable nightly updates?", the handover
     definitions' Reinstall) take the card's `XamlRoot` (`_DialogXamlRoot`); their bare `catch (...)` now logs (Rule #18);
   - its "Specify a model" prompt (the Commands tab's successor-model "Specify…") opens in the window's area OVER the card
     (`_PlaceSpecifyModelLayer`), and when it closes with the keyboard in it, the keyboard goes back into the card
     (`_HideSpecifyModel`) — without it the focus manager could drop the keyboard on the side panel or the tab strip;
   - the Tabs & Overlay tab's opacity slider measures its drag against its own track, not `_root`.
-- **Logs:** `[nav] sidepanel settings open over the tab` / `closed over the tab` / `on the agent manager page` /
-  `parked on the agent manager page, still open (<why>)`; the `[focus]` lines above; failures `[exc] side panel more menu:
-  settings`, `ShowSettingsOverlayIn: …`, `ParkSettingsOverlay: …`, `sidepanel settings: the terminal column's focus guard`.
-- **Purge:** AgentManagerContent gained two data members (`_settingsForeignHost`, `_settingsForeignClosed`): the next
-  build must purge (several commits before this one owe a purge anyway).
-- **Verified without a build:** `cl /Zs` of the 4 changed units and 10 more that include the two changed headers against the
-  release worktree's PCH (`Q:\tmp\am-release-wt`, ad89700e3), and 5 planted errors — one inside each new piece — each
-  failing at its line. The e2e test (SP-19, `needs_fix("SP-F5")`) is written and never run.
+- **Logs** (2026-11-26; the origin is `side panel`, `tab row menu` or `launcher`): `[nav] agentmaster-settings open over the
+  tab (from the <origin>)` / `closed over the tab (opened from the <origin>)` / `on the agent manager page (from the
+  <origin>)` / `parked on the agent manager page, still open (<why>)`, and `[nav] sessions-page close (agentmaster-settings
+  from the <origin>)` when the browser made way; the `[focus]` lines above; failures `[exc] side panel more menu: settings`,
+  `tab row menu command: tab row menu: agentmaster settings`, `launcher: agentmaster settings in place`,
+  `ShowSettingsOverlayIn: …`, `ParkSettingsOverlay: …`, `agentmaster settings over the tab: the terminal column's focus
+  guard`. Before 2026-11-26 (0.8.0.18) the `[nav]` lines read `sidepanel settings …`.
+- **Purge:** AgentManagerContent gained two data members (`_settingsForeignHost`, `_settingsForeignClosed`) on 2026-11-20:
+  a build of the 2026-11-26 fix must purge anyway (several commits before it owe one). The fix itself adds no data member
+  (it renames two TerminalPage members and makes `_MoveSettingsLayer` an instance member).
+- **Verified without a build:** 2026-11-20, `cl /Zs` of the 4 changed units and 10 more that include the two changed headers
+  against the release worktree's PCH (`Q:\tmp\am-release-wt`, ad89700e3), and 5 planted errors, each failing at its line.
+  A compile check, it could not see the runtime failure above. 2026-11-26: `tools/xaml-offtree-parent-probe` proves the
+  XAML behavior and the fixed move in a live island. The 4 changed units were `/Zs`-checked in two shadows (HEAD, and HEAD
+  with the change) against that worktree's projection and a PCH rebuilt into scratch: no diagnostic in either, and one
+  planted unknown member per unit failed with C2039 at its line. The e2e test (SP-19, `needs_fix("SP-F5")`) is still never
+  run.
 
 **Check after the build** (a purged build):
 - `⋯` ends with a separator and **Settings**, its icon the Agent Manager's `⚙` (the same cog, not a text symbol); its tip
@@ -1580,7 +1739,19 @@ the tab on screen. Those two are unchanged.
 - Open it over a tab, then ▾ ▸ Sessions…: the Sessions page opens over it; close the page → the card is back over the tab,
   the keyboard in the card, not the terminal.
 - On the Agent Manager page: ⋯ ▸ Settings opens the page's own cog (the side panel undimmed), exactly as `⚙`.
-- No `[exc]` line for any of it in hooks.log.
+- 2026-11-26 — the same, from the tab row: on a Claude tab, `▾` ▸ Agentmaster settings opens the card over the tab (Home
+  does not light, the tab stays selected); Cancel → the keyboard back in the tab's terminal. On the Agent Manager page it
+  opens the page's own cog.
+- From the launcher: the strip's `+` ▸ the footer's Agentmaster settings → the card closes and the settings card opens over
+  the tab; Cancel → the keyboard in the terminal.
+- With the card open over a tab, `▾` ▸ Agentmaster settings again: still one card, the keyboard in it.
+- Over the Sessions browser (opened from a tab with `▾` ▸ Sessions…): `▾` ▸ Agentmaster settings closes the browser and
+  shows the card over the tab; Cancel → the tab's terminal. The same from the Agent Manager page's Sessions: the page's
+  cog shows, the browser gone.
+- Commands ▸ a successor model's "Specify…" over a tab (the prompt's own path through `_MoveSettingsLayer`): it opens over
+  the card.
+- No `[exc]` line for any of it in hooks.log — above all no `ShowSettingsOverlayIn: … Element is already the child of
+  another element.`
 
 ### 2j. Pin to Top — a card's right-click pins it at the top of the list (2026-11-06, NOT BUILT yet)
 
@@ -1756,7 +1927,7 @@ same, in the window that hosts the card's tab.
     strip of the window they were used in.
   - No `[exc] _SidePanelLaunchNextToTab` line in hooks.log.
 
-### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet)
+### 2l. The filters — the funnel, its panel, By Folder and the chips row (2026-11-08; in dev 0.0.1.44 and production 0.8.0.12) — By Folder's hover submenu (2026-11-10, NOT BUILT yet) — Pause filter, Resume filter and a chip's click (2026-11-12, NOT BUILT yet) — the card's Filter menu (2026-11-12, NOT BUILT yet) — the Folder line's own click and the tab menu's Filter (2026-11-14, NOT BUILT yet) — a pick from a card's or a tab's Filter menu ADDS to the filter (2026-11-28, NOT BUILT yet) — NOT: leave out, a ⊘ beside each row (2026-12-05, NOT BUILT yet)
 
 The user's request: "In sidemenu, we need to introduce ability to filter, Filter by folder and even have like the +, but a
 button for FILTER and in it have menu appear on click and then By Folder -> <the picker of +>. The row below the filter with
@@ -1818,11 +1989,25 @@ Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the 
   tick after it opens (Up / Down walk the rows — XY focus —, Tab cycles inside, Enter / Space pick), and focus returns to
   the current tab when it closes while holding it. **A section opens in place of a submenu** — By State ▸, By Tag ▸ and
   Active within ▸ are header rows whose click (or Enter) expands or folds their rows under them (`⌄` / `›`), so a pick
-  never closes or moves anything; which sections are open is remembered for the window's life (`_sidePanelFilterExpanded`).
+  never closes or moves anything; which sections are open is ONE app-wide memory (*The sections remember*, below).
   The rows are rebuilt at every open from the live fleet (`_SidePanelFillFilterPanel`); a pick rewrites every row's check
   and count IN PLACE (`_SidePanelRefreshFilterPanel`), so the row under the pointer stays put. 248 DIP wide, scrolling
   inside the window's height (a long tag list). A pick runs one tick after its click (the clicked Button must not leave the
   tree inside its own Click).
+- **The sections remember** (2026-12-04, NOT BUILT; the user's request: "make the expandable items in the sidemenu's filter
+  to remember their collapsed/expanded state across all windows so if i open active it stays open for all windows", and
+  "make Active within expanded by default"): which of By State, By Tag and Active within are open is ONE memory for every
+  window and every start, the GLOBAL setting `sidePanelFilterSections` (SETTINGS.md) — a mask of the three sections' facet
+  bits, stored as their tokens (`state tag active`; `""` = every section folded). **Default: Active within open**, By State
+  and By Tag folded (`kDefaultSidePanelFilterSections`): a settings.json without the key opens Active within; a stored `""`
+  is the user's own "all folded" and wins. A header's click (or Enter) folds or expands its section from the state THAT
+  panel shows (`_SidePanelToggleFilterSection`: `SidePanelToggleFilterSection`, then a freshest-disk read-modify-write of
+  the one field, then a broadcast of the struct just read), so every other window's panel opens the same way at its next
+  open — a panel already open in another window keeps its rows until it reopens. Every fill reads the window's
+  `_appSettings` (`_SidePanelFillFilterPanel`, `_SidePanelRefreshFilterPanel`); both cog-Save preserve blocks restore the
+  field from disk (the cog never edits it). Logs `[nav] sidepanel filter section <token> -> open|folded`. Tests:
+  `TestSidePanelFilters` (the toggle, the tokens both ways, every mask's round trip) and `TestAppSettings` (both default
+  paths, a stored `""`, a damaged value, the stored form).
 - **The counts** beside each row are faceted (`_SidePanelFilterCensus`): how many sessions of the panel's scope (LOCAL /
   GLOBAL) that pass the typed text would be listed with that pick, every OTHER filter as it is
   (`SidePanelPassesAllBut`). A section header shows what is picked in it ("2 on", "1 h"); By Folder… shows how many
@@ -1853,7 +2038,9 @@ Docked left (docked right the line mirrors: `+ ⏷ Sum ⋯`; the funnel was the 
   "(exactly)"); picking a folder already there in any spelling only changes its choice. A folder keeps a session when it
   covers the session's working folder OR its inferred one (the Sessions page's §10 rule). The card closes like the `+` card
   (an outside press, Escape, a tab switch, a collapse, a dock flip) and after its pick.
-- **The chips row** (`_sidePanelFilterRow`, row 1 of the panel, in the count line's place): shown in card mode ONLY while
+- **The chips row** (`_sidePanelFilterRow`, row 1 of the panel, in the count line's place; since §2s, 2026-11-26, the row is
+  the STATS LINE — always shown in card mode, holding "N of M" after the state circles — over the CHIPS LINE, which keeps the
+  rule below without the count): shown in card mode ONLY while
   something narrows the list — a filter, or text typed in the filter box — and then: **"N of M"** (its tip names the scope),
   **one chip per filter** in the facets' order — each picked folder (its leaf, "(exactly)" when unchecked), the states
   ("Running or Waiting for you"), the tags ("release or untagged"), each flag, the window ("active in 1 h"), the typed text
@@ -2211,6 +2398,12 @@ same day to the three design questions (asked with mockups):
 
 #### The card's Filter menu (2026-11-12, NOT BUILT yet)
 
+> **2026-11-28: a pick no longer starts the filter over — it ADDS** (*A pick adds to the filter* below; the user's "ALL
+> those filters there should not be replacing but appending themselves to existing filter"). The "Start over" answer, the
+> checked "whole filter" line, the emptied filter box, the one-value Branch / Fork family and the `start over with …` log
+> lines described in this subsection are superseded there; the lines, their order, the folders, the two facets' matching
+> and the fork family's links are unchanged.
+
 The user's request: "Now add filters to right-click menu on cards. You need to suggest me what we can put there". Six
 suggestions were shown as mockups; their answers the same day:
 
@@ -2380,6 +2573,10 @@ suggestions were shown as mockups; their answers the same day:
 
 #### The Folder line's own click, and the tab menu's Filter (2026-11-14, NOT BUILT yet)
 
+> **2026-11-28:** where this subsection says a line "starts the filter over" or "drops" it, read *A pick adds to the
+> filter* below: the Folder line's click ADDS the folder (a checked Folder line takes it out), and a tab menu's lines add
+> as a card menu's do. The click itself, the submenu, the tab menu's line and "Show the result" are unchanged.
+
 The user's two requests of 2026-11-14:
 1. "In sidemenu, right clicking a card and clicking Filter->, If i click Folder -> then i should get the full working dir
    opened, i dont have to go to -> items."
@@ -2482,11 +2679,219 @@ Their answers the same day (asked with mockups):
     stays with the request in the box; turning AI off later shows the filter.
   - No `[exc] … Folder line …` / `_SidePanelFillTabFilterMenu` / `_SidePanelShowCardsForTabMenu` line in hooks.log.
 
+#### A pick adds to the filter — a card's and a tab's Filter menus (2026-11-28, NOT BUILT yet)
+
+The user's requests of 2026-11-28: "When I right click a card in sidemenu and pick filter, ALL those filters there should
+not be replacing but appending themselves to existing filter", then, while it was being made, "Also tab menu context
+filter should be fixed". It replaces the 11-12 "Start over" (*The card's Filter menu* above). Nothing was asked back:
+"ALL" settled the one open point — Branch and Fork family held one value each, so a second pick of either would still
+have replaced the first; both hold several values now — and the menu stays the regular right-click menu it was.
+
+```
+ before (11-12 "start over")                       now (a pick adds)
+ row: [Running] [e2e] "login"                      row: [Running] [e2e] "login"
+ a card ▸ Filter ▸ Tag: release                    a card ▸ Filter ▸ Tag: release
+ row: [release]               (the box emptied)    row: [Running] [e2e] [release] "login"
+ another card ▸ Filter ▸ Branch: main, then        another card ▸ Filter ▸ Branch: main, then
+ a third ▸ Branch: agentmaster → [⎇ agentmaster]   a third ▸ Branch: agentmaster → [⎇ main or agentmaster]
+```
+
+- **What a line does** (`SidePanelApplyCardPick`, one rule for both menus; its answer `SidePanelCardPickOutcome`):
+  - **Added** — the pick was not in the filter: it joins it, as a funnel pick would. Every other pick, every chip's switch
+    and the typed text stay. A pick of a kind already picked WIDENS that kind (OR: "Running or Waiting for you", two
+    folders, two tags, two branches, two families); a pick of another kind narrows the list together with the rest
+    (AND). A folder already picked with its OTHER choice takes this one in its place (one folder is one pick, as in the
+    folder card).
+  - **Removed** — the pick was IN EFFECT (in the filter, its chip on, the row not paused): its line showed **✓**, and the
+    click takes THAT pick out — one state, one tag, one folder, one branch, one family —, never the facet's other picks.
+  - **SwitchedOn** — the pick was in the filter but off (its chip dimmed, or the row paused): its line showed no ✓, and the
+    click switches its chip on.
+  - Whatever is added or switched on also resumes a paused row (the user's "A pick resumes", 2026-11-12).
+- **The check** (`SidePanelCardPickApplies`; `SidePanelCardPickPicked` for "in the filter at all"): ✓ on every line whose
+  pick is in effect, several at once now (State, a Tag and Folder can all be checked); the Folder line itself and its
+  submenu's first line together, as before. Judged by identity: a folder by its key AND its choice, a tag folded, a branch
+  exactly, a fork family by any id it goes by. The line's tip says which of the three its click will do.
+- **The typed text stays** in the filter box (the 11-12 rule emptied it, its text being a chip like the others), so the
+  writer is never told that the text chip moved (`textChipMoved` false). The tab menu's "Show the result" still keeps an
+  AI view whose box holds an unsent request: turning the view off would make that request the filter box's text, and the
+  cards would be filtered by the words of a request nobody sent.
+- **Branch and Fork family hold SEVERAL values** (`SidePanelFilters::branches`, `::forkFamiliesOf`; OR between them):
+  - ONE chip each, naming them all ("⎇ main or agentmaster", "fork family: Login page or Summary panel"; among several, a
+    family the registry no longer knows is named by its id's first 8 characters); its ✕ drops them all, like the State
+    chip's; a Filter line takes one out;
+  - the matcher lists a session on any picked branch (each still compared exactly); the families are the UNION of the
+    anchors' families, worked out in ONE walk over the links whatever their number (`SidePanelForkFamilies`,
+    `SidePanelWorkOutForkFamilies`), cached for the record's list of anchors (`_SidePanelForkFamilyIds`,
+    `_sidePanelForkFamilyAnchors`); the chip's names are one lean registry read per picked family;
+  - the **Fork family** line adds the card's own id. When the filter already names the card's family through other
+    members (picked from another fork's card), those anchors are the line's too (`SidePanelCardPick::familyAnchors`, filled
+    by the menu builder from the card's family): it reads ✓, and its click takes them ALL out — a family that two picks
+    turned out to name (the session index read the link between them later) goes in one click, never two.
+  - **Saved** (the window record's `sidePanelFilters`): ONE value exactly as before (`"branch": "main"`, `"forkFamilyOf":
+    "<id>"`), so a single pick writes the file a build of the one-value record wrote. Two or more add the whole list beside
+    the first: `"branches": ["main", "agentmaster"]`, `"forkFamiliesOf": [...]`. ⚠ Never the list alone and never
+    `"branch"` retyped into an array (PERSISTENCE.md §17: a newer build adds a key, never retypes one): a build that knows
+    only the one-value key reads — and filters by — the first value, and keeps the list as residue. The loader trusts the
+    list only while its FIRST entry is the one-value key's value (the same branch exactly, the same id folded), so an
+    older build's edit — another branch picked there (the head differs), the facet cleared there (no one-value key) — is
+    read as that edit. The list key is asked for at every load (`StateCompat.h`'s `LookedKeys`), so a stale list is never
+    kept as residue. Not caught: an older build that cleared the facet and then picked the list's first value again
+    brings the list's other values back (each a visible chip the user can drop).
+- **Logs:** `[nav] sidepanel filter <card menu | tab menu>: add <folder (with subfolders) | folder (exactly) | state | tag |
+  untagged | branch | fork family> -> N filters on`, `... switch on <kind> -> ...`, `... take out <kind> -> ...` (the
+  `start over with …` / `drop …` lines are gone); `... the Folder line's own click` and `clear (card menu)` as before. A
+  failure is an `[exc] _SidePanelApplyCardFilterPick` line, and the record is left as it was (the rule edits a copy).
+- **UI Automation** (E2E_TESTING.md §6.3): the ids are unchanged; a pick line's ItemStatus is "checked" while its pick is
+  in effect, so several lines can be checked at once.
+- **The menu still closes at each pick.** It is the shared right-click menu, and a MenuFlyout closes at every click: picks
+  from one card take one right-click each. A Filter that stays open would be a popup card in the submenu's place (the
+  funnel panel's recipe) — not built, not asked for.
+- **Not changed:** the funnel's panel (its picks always added), the chips' ✕ and click, Pause filter / Resume filter,
+  Clear all filters, the lines offered and their order, By Folder's pick history (a folder added or switched on from a
+  menu goes on top; one taken out does not), the fork index's refresh at a family pick (added or switched on).
+- **Tested** (no build): the m5 harness on an isolated copy of HEAD's TerminalApp folder with the six changed files
+  (`TestSidePanelFilters`: +57 / −21 CHECK statements — every kind added beside a busy filter, the check, the take-out of
+  one pick, the switch-on of a dimmed and of a paused pick, a folder's two lines, identity in any spelling, a family
+  named through other members taken out in one click, several branches and families through the record, the matcher, the
+  chips, the resume rule, the JSON — one value, several, a list an older build left stale or dropped, a list of the wrong
+  type — and normalizing, the union of several families) — 16,757 checks, 3 failures, the known `TestTaskbarBadge`
+  ones. `cl /Zs` with the clean Release worktree's recorded lines and a PCH rebuilt into scratch from its `/Yc` line:
+  `TerminalPage.AgentSidePanel.cpp` (TerminalAppLib, `/W3 /WX` + the `/we` list) and agentmaster-cli's `Persistence.cpp`
+  (`/W4 /WX`) — the only two units that include `SidePanelFilters.h` — pass; three planted controls fail where planted
+  (C2039 inside the new pick handler, C2338 on a symbol only the new header and the new record have, in both units).
+  ⚠ NOT tested: anything on screen, and no e2e test is written (flows/02 SP-17 and flows/23 TCM-10 are the specs).
+- **Check after the build** (purged anyway: `SessionModels.h`'s `SidePanelFilters` and `TerminalPage.h`'s members changed
+  — and earlier commits owe one):
+  - With State set from a card, right-click a card in another state ▸ Filter ▸ State: one chip "`<a>` or `<b>`";
+    right-click again: "✓ State: `<b>`"; its click leaves "`<a>`".
+  - Type a word in the filter box, then pick Tag: `<tag>` from a card: the word stays in the box (its chip too) and the tag
+    chip joins.
+  - Folder ▸ e2e, then Folder ▸ Agentmaster on another card: two folder chips. Folder ▸ e2e (exactly) on a card whose e2e
+    is picked with subfolders: the one e2e chip turns "(exactly)".
+  - Branch from two cards on different branches: one chip "⎇ `<a>` or `<b>`", both branches' sessions listed; its ✕ drops
+    both. Fork family from two unrelated forks: one chip naming both, both families listed; "✓ Fork family" on either
+    takes only that family out.
+  - Pause filter, then pick a line whose pick is in the filter: the row resumes. Dim a chip by a click, then pick its
+    line: it lights again, and another dimmed chip stays dimmed.
+  - From a tab's menu: all of the above, and the cards come on screen as before.
+  - Restart a window filtered by two branches: both come back; `windows/<id>.json` holds `"branch"` and `"branches"`.
+  - hooks.log: the nav lines read `add` / `switch on` / `take out`; no `[exc] _SidePanelApplyCardFilterPick`.
+
+#### NOT: leave out — a ⊘ beside each row, NOT chips, the menus' Leave out, the stats circles' right-click (2026-12-05, NOT BUILT yet)
+
+The user's request of 2026-12-05: "Suggest me via questions html tool how should we filter with a NOT, so we can NOT active
+somehow". Their picks the same day, from four questions with live mockups (each page a working side panel and funnel):
+
+| Question | Their pick | The others |
+|---|---|---|
+| How a NOT is set | **⊘ beside each row** — every pick row gets a ⊘ (dim until hovered); a filter can hold ✓ and ⊘ together | three-state rows (a 2nd click = NOT); an is / not switch on each chip; an "Inactive for" section for Active within only |
+| The Active NOT's words | **"not active in 1 h"** — the ✓ chip's words with "not" in front | "inactive for 1 h+"; "last active over 1 h ago" |
+| A NOT chip's look | **"not" + a red edge** | ⊘ on a red fill; a minus sign |
+| Where else a NOT is set | **+ menu + stats circles** — a card's / tab's Filter menu gets a LEAVE OUT group, and a right-click on a stats circle leaves its state out | the funnel's panel only; + the card menu alone |
+
+```
+ funnel's panel                         chips line                                stats row
+ ⌄ 🕐 Active within        not 1 h      ● 2  ● 4  ⊘● 2   7 of 12                  right-click ● Idle → ⊘● Idle 4
+   ○ Any time                           [🕐 not active in 1 h ✕]  Pause filter  Clear
+   ○ 15 minutes        3  ⊘
+   ⊘ 1 hour            5  ⊘  ← lit      a card's right-click ▸ Filter ▸
+   ○ 24 hours          8  ⊘               Folder ▸ · State: Done · Untagged · Branch: main · Fork family
+   ○ 7 days           11  ⊘               ─ Leave out
+                                          ⊘ Not in stoploss ▸ · ⊘ Not Done · ⊘ Not untagged · ⊘ Not on branch main · ⊘ Not this fork family
+```
+
+**THE RULE** (`SidePanelFilters.h`): every kind of filter has a ⊘ TWIN — a facet of its own (`SidePanelFacet::NotFolder …
+NotForkFamily`, appended after `ForkFamily`; `SidePanelFacetTwin` pairs them) that hides EXACTLY the sessions the same ✓
+pick alone would keep. So a closed session (in no state) is never hidden by ⊘ By State, an unknown activity never by ⊘
+Active within, an unknown branch never by ⊘ By Branch — the ✓ twin keeps none of them. A ⊘ narrows together (AND) with
+everything else; several ⊘ of one kind each hide theirs ("not wip or bug" hides both). **A value is ✓ or ⊘, never both:**
+every edit that picks one takes its twin out (`SidePanelToggleState` / `SidePanelToggleNotState`, `…Tag`, `…Untagged`,
+`SidePanelToggleFlag` / `SidePanelToggleNotFlag`, `SidePanelAddFolderFilter` / `SidePanelAddNotFolderFilter`), so the newest
+pick wins; normalizing a hand-edited record that holds both keeps the ✓ (`NormalizeSidePanelFilters`).
+
+**THE RANGE** (the user's "NOT active"): ✓ Active within 24 h + ⊘ 1 h lists the sessions active today but quiet this hour.
+A ⊘ window that is not SHORTER than the ✓ window would list nothing, so the newer pick replaces the older
+(`SidePanelSetActiveWithin`, `SidePanelSetNotActiveWithin`), and normalizing drops such a ⊘.
+
+- **The funnel's panel** (`_SidePanelFillFilterPanel`): every row that stands for a value — a state, a tag, Untagged, a flag,
+  an Active within window (not "Any time") — gets a **⊘** at its right end (`SidePanelMakeNotButton`: the symbol font's
+  U+2298, a flat square Button inside the row's Button, out of the tab order). Dim at rest (`kSidePanelNotRestOpacity`),
+  bright while the pointer is over its row, **lit** (the NOT fill) while its value is left out; the row's check column then
+  reads ⊘ and its words turn the NOT color (`SidePanelPaintRowWordsForNot`). Its click — or the **− key** (main or number
+  pad) on a focused row — is `_SidePanelOnFilterRowNot`: each kind's pure ⊘ toggle through the one writer. A section's
+  summary names its NOTs: "2 on, 1 not", "24 h, not 1 h". Ids: the row's id + `.not`.
+- **The counts stay "what a ✓ click would list"**: the click picks the row's value AND lifts that value's ⊘, so a row's
+  count leaves its facet and its twin out (`SidePanelPassesAllButMask(…, SidePanelFacetPairBits(…))`) — but keeps every OTHER
+  ⊘ of its kind: a tag row skips a session carrying another ⊘ tag (`SidePanelFilterMatcher::CarriesOtherNotTag`), an Active
+  row keeps a ⊘ window shorter than its own, a folder line skips a session another ⊘ folder covers (`OtherNotFolderCovers`),
+  and the folder card offers a session a ⊘ folder hides only under the folder whose pick would bring it back. "Any time"
+  drops the ✓ window alone, so it counts with the ⊘ window applied. A ⊘ tag keeps its row even when no counted session is
+  left carrying it.
+- **The chips** (`SidePanelFilterChips`): each ⊘ chip stands RIGHT AFTER its ✓ twin's place (folders, branch, family,
+  states, tags, flags, window); its words are the twin's (`SidePanelFilterChip::text`), and the chip draws a bold "**not**"
+  in the NOT color between its glyph and them, with the NOT edge (`kSidePanelNotEdge`) — the user's pick. Its whole words
+  ("not active in 1 h", "not wip or untagged", "not Idle or Done") are `SidePanelChipWords`: the accessible names, never the
+  nav trail. Its tooltip begins "Leaves out …". A ⊘ chip is a chip: its click switches it off and on (`offFacets`, a ⊘
+  folder's own `off`), its ✕ drops its ⊘ picks alone, Pause filter pauses it, and a ⊘ added resumes a paused row
+  (`SidePanelFiltersAfterPick`). Ids: `am.side.chip.notFolder.<n>`, `.notState`, `.notTag`, `.notDraft`, `.notUnread`,
+  `.notPinned`, `.notFavorite`, `.notActive`, `.notBranch`, `.notFamily` (+ `.toggle` / `.remove`).
+- **A card's and a tab's Filter menu** (`_SidePanelFillFilterLines`, 5b): under the ✓ lines, a separator and a disabled
+  **Leave out** header, then the NOT twin of every line — **Not in `<folder>` ▸** (the card's folder and each folder above it,
+  then "exactly"; a click on the line itself leaves out the card's whole working folder with its subfolders, the Folder
+  line's own rule), **Not `<state>`**, **Not tagged `<tag>`** per tag (or **Not untagged**), **Not on branch `<branch>`**,
+  **Not this fork family** — each with the ⊘ icon in the NOT color. The same three states as every line
+  (`SidePanelApplyCardPick` on a `negated` pick): checked = in effect (its click takes the NOT out), held but off (switched
+  on), else added — taking the value's ✓ out (a Fork family line takes out every anchor naming the card's family:
+  `SidePanelCardPick::twinFamilyAnchors`). A ✓ line's add takes its ⊘ out the same way. A folder left out never joins By
+  Folder's pick history. The 11-12 picks had declined "hide sessions like this"; this request brings it in. Ids: the stem +
+  `.not`, `.not.folder`, `.not.folder.<N>`, `.not.folder.exact`, `.not.state`, `.not.tag.<folded>`, `.not.untagged`,
+  `.not.branch`, `.not.family`.
+- **The stats circles** (`SidePanelStats.h`): a **right-click** on a state's circle (`ContextRequested`: a mouse's right
+  button, a pen's barrel, a finger's press-and-hold; marked handled) is `_SidePanelToggleStatsNotState` — the state row's ⊘.
+  A left-out circle wears the NOT ring (bright while its ⊘ applies, faint while paused or its chip is off:
+  `SidePanelStatsPick::NotApplied` / `NotOff`) over the NOT fill, a ⊘ before its number, and is never dimmed; its count is
+  what a click would bring back; it keeps its place at 0. Every state circle's tooltip ends with what the right-click does;
+  status "left out" / "left out; paused".
+- **By Folder's submenu**: every folder line gets the ⊘ too (`_SidePanelOnFolderMenuNot` → `SidePanelToggleNotFolderLine`);
+  a line shows ⊘ while its folder is left out, in the ⊘ pick's spelling and choice; the ⊘ folders the history lacks (a "Not
+  in" from a card) are listed under the checked ones (`SidePanelFolderMenuLines`). A line's own click on a left-out folder
+  picks it (its ⊘ goes).
+- **The record and the window file** (`SessionModels.h`'s `SidePanelFilters`): `notFolders`, `notStates`, `notTags`,
+  `notUntagged`, `notDraft` / `notUnread` / `notPinned` / `notFavorite`, `notActiveWithinMinutes`, `notBranches`,
+  `notForkFamiliesOf` — each saved under a NEW key of the same name (lists from the start), so an older build keeps them as
+  residue and applies none; a record with no ⊘ writes none of them. The ⊘ chips' switches go to their own **`"notOff"`**
+  (`kSidePanelNotOffFacetTokens`), never into `"off"`: an older build rewrites `"off"` from the tokens it knows at every
+  save, but keeps a key it never reads.
+- **The fork families**: the ⊘ families' members are worked out like the ✓ families', into their own cache
+  (`_SidePanelNotForkFamilyIds`, `_sidePanelNotForkFamily*` stamps); the index belt runs while either applies, and the
+  closed-sessions history query carries both sets.
+- **Tests:** `TestSidePanelFilters`' NOT blocks (the twins; THE RULE over 72,576 judged facts — every kind × every edge; the
+  range; the edits; picked vs applied; the counts' helpers; normalizing; the chips; their click, ✕, Resume and pick; the
+  JSON with an older build's view; the menu's LEAVE OUT lines; the submenu's lines) and `TestSidePanelStats`' NOT block.
+- **Live checks owed** (nothing here was run on a build):
+  - The funnel: ⊘ on 1 hour → the cards keep the ones quiet over an hour; the chip "🕐 **not** active in 1 h" with a red
+    edge; the row's ⊘ lit, its check ⊘, its words red; ⊘ again brings them back. − on a focused row does the same.
+  - ● 24 hours, then ⊘ 1 hour: a range (active today, quiet this hour); the section reads "24 h, not 1 h". ⊘ 24 hours over
+    ● 1 hour: the ● goes.
+  - ⊘ a tag, then ✓ another: "wip" ⊘ and "bug" ✓ in one By Tag; the bug row's count leaves out the bug+wip sessions.
+  - The NOT chip's click dims it (and the list widens); its ✕ drops it alone; Pause filter dims it; a ⊘ added resumes.
+  - Right-click a stats circle: the red ring and ⊘, the cards of that state gone, the circle's count kept; right-click
+    again: back. No menu opens over it.
+  - A card's right-click ▸ Filter ▸ Leave out ▸ Not Done / Not tagged … / Not in … ▸ (and the Not in line's own click) /
+    Not on branch … / Not this fork family; ✓ on the line takes it out. The same from a tab's menu brings the cards on screen.
+  - By Folder ▸ hover ▸ a line's ⊘: the folder left out, its line ⊘; a "Not in" folder from a card is listed there.
+  - Restart the window: every NOT and its switch come back; `windows/<id>.json` holds the `not*` keys and `"notOff"`.
+  - hooks.log: `sidepanel filter not state -> 1 filter on`, `card menu: add not state`, `stats not state`; no `[exc]`.
+
 ### 2m. The collapsed strip hides itself — it floats in when the pointer comes within 40 DIPs (2026-11-12; in dev 0.0.1.45 and production 0.8.0.16)
 
 > **2026-11-20: the strip became the LEATHER CARD (§2q)** — 12 × 40 DIPs, 80 DIPs below the content's top, the whole card
 > the button — and the reach became the user's 25 DIPs. The rule below holds for the card: read "the strip" as "the
 > card", "the chevron" as "the card", and 20 / 40 / 60 DIPs as 12 / 25 / 37.
+>
+> **2026-11-27: the reach narrows (§2t)** — a window whose panel went unopened for more than 5 days of use brings the card in
+> only within 15 DIPs of the card itself; the whole-edge "near" below is the reach of its first 5 days. The rule's events are
+> unchanged.
 
 The user's request: "When sidemenu is collapsed, we get a small strip with a button. The strip should autohide. If mouse
 comes close by 40pixels the strips appears." Their answer the same day to the one design question (asked with three live
@@ -2544,11 +2949,24 @@ mocks of the window, each following the mouse):
   | The watch finds the cursor away (below) | hides, or arms a strip that had stepped aside. It never shows the strip |
   | Just collapsed | shows for 1.5 s wherever the pointer is (`kSidePanelStripCollapseLingerMs`), so the user sees where the panel went; a press anywhere but the chevron ends that at once |
 
-- **Where the pointer is** (`_SidePanelStripOnPointer`): `ContentArea` gets a `PointerMoved` and a `PointerPressed`
-  handler through `AddHandler(…, handledEventsToo)` — the terminal marks its moves and presses Handled. Pointer events
-  are routed, so every move over the terminal, the Agent Manager page or the strip itself bubbles there; an element laid
-  over the terminal to catch the pointer would take its input. The handler's first test is "the panel is collapsed":
-  an expanded panel pays one flag read per event.
+- **Where the pointer is** — from the **message loop** for moves, from XAML for presses (UI_THREAD.md §20f, the owner's
+  pick "The loop feeds both watches", 2026-12-04). A handler on an ancestor with `handledEventsToo` costs EVERY pointer
+  move over the terminal a XAML raise (60–90 µs each in a VM, `tools/xaml-pointer-watch-probe`), so the card's two
+  `ContentArea` handlers (`_sidePanelStripMoveHandler` / `_sidePanelStripPressHandler`, boxed once at the build; the
+  terminal marks its moves and presses Handled, hence `handledEventsToo`) are attached ONLY while the panel is collapsed
+  (`_SidePanelUpdatePointerWatch`, from every `_SidePanelApplyLayout`):
+  - **Moves:** while collapsed the page answers `ContentPointerMovesWanted` true (raising
+    `ContentPointerMovesWantedChanged`), and the window host's message loop hands it every `WM_POINTERUPDATE` of the
+    window before XAML dispatches it (`WindowEmperor::_routeLoopPointerMove` → `AppHost::OnLoopPointerMove` →
+    `TerminalWindow` → `TerminalPage::ContentPointerMoved`, in the island's DIPs). The page subtracts the area's cached
+    origin in the island (`_sidePanelAreaOriginX/Y`: re-read at every layout apply while collapsed, corrected at every
+    press from the event's two points) and judges only a move inside the area, as the old handler heard only those.
+    The XAML move handler is the fallback: attached at a collapse only until the loop's first move reaches the page,
+    which removes it for the window's life (`_sidePanelLoopFeedsMoves`).
+  - **Presses:** the XAML press handler, while collapsed (it needs the event's own source: a press on the card's button).
+  - One judge for both (`_SidePanelStripJudge`: the day of use first, then "near" under the window's reach, the rule).
+  ⚠ A move over a popup above the area, or over the floating tab row, now counts (the loop sees every move of the
+  window; the old handler heard only those that bubbled to `ContentArea`): harmless, the card's zone is the area's edge.
 - **The watch** (`_SidePanelStripWatchTick`, a 200 ms `DispatcherTimer`): a pointer that leaves the window sends the
   content area no further event, so while the strip shows — or waits for the pointer to leave — the watch reads the mouse
   cursor (`_SidePanelStripCursorNear`: screen px → the window's client px → island DIPs → `ContentArea`-local,
@@ -2848,7 +3266,8 @@ following the pointer):
   `[exc] sidepanel card: skin`).
 - **The auto-hide** (§2m) is the same rule with the card's numbers: the card shows while the pointer is within **25 DIPs**
   of it horizontally — 37 DIPs from the docked edge — at ANY height (`kSidePanelStripRevealDistance`, the user's "25
-  DIP"; the card itself is only 40 DIPs tall, so the reach is the edge band, not a box around the card), lingers 1.5 s
+  DIP"; the card itself is only 40 DIPs tall, so the reach is the edge band, not a box around the card; from a window's 6th
+  day of use without opening its panel, only within 15 DIPs of the card itself, §2t), lingers 1.5 s
   after a collapse, steps aside at a press near the edge that is not on the card, and the watch hides it when the
   pointer leaves the window. A press on the card is the button's (`onButton`), and its click expands the panel.
 - **What it covers while it shows**: 12 × 40 DIPs, 80 DIPs down. Docked left, the terminal's 8 DIP padding and the left
@@ -2888,6 +3307,474 @@ following the pointer):
   - At 150% the grain's pebbles look the size they do at 100% (finer pixels), and the stitches stay crisp.
   - No `[exc] sidepanel card: skin` or `[exc] cog: the collapsed card's preview` line in hooks.log.
 
+### 2r. "Sess" — the closed sessions below the open cards, loaded as you scroll (2026-11-23, NOT BUILT yet)
+
+The user's request of 2026-11-23: *"To the right to Sum, add Sess for Session. This will enable mode that also shows searches
+tabs that are closed in this panel and so any filter i apply also applies on historical. and the side menu cards list will be
+virtualized and as I scroll we scroll ahead of time (asyncly) and insert a range. The idea is make the sidemenu become the
+sessions page just by searching."* Their picks the same day (design-ask with mockups, then a second question for the hover
+panel):
+
+| Question | Answer |
+|---|---|
+| Where the closed sessions go | **Below, closed only** — the open cards stay first, exactly as without Sess; a divider; then only the sessions with **no open tab anywhere** (a session open in another window shows in neither part while the scope is LOCAL; ⋯ ▸ Card scope ▸ GLOBAL lists it above) |
+| What the typed text matches | **Names, folders, branches, ids** — the open cards' own rule — and *"When Sess is hovered, show a modal"* |
+| What the hover panel holds | **Count, then scopes** — the history's count and the session index's state on top, then the Sessions page's optional scopes: touched files and folders, your prompts, Claude's replies and tool output, fuzzy |
+| How history loads | **Grows as you scroll** — a first range at once; the next range appended when the viewport comes within a screen of the end; the scrollbar grows with it |
+| How a closed card looks | **Dimmed** — the session card at 55 % opacity, its label "closed" |
+
+```
+┌ tab row ───────────────────────────────────────────────────────────┐
+├───────────────────────────────┬──┬─────────────────────────────────┤
+│ [⋯][Sum][Sess][⏷][+]          │ ▌│                                 │  ← "Sess" right of "Sum" (docked right: + ⏷ Sess Sum ⋯)
+│ [filter sessions…]            │ ▌│  ┌ Sess panel (resting on Sess) ─┐
+│ ┌───────────────────────────┐ │ ▌│  │ SESS · CLOSED SESSIONS        │
+│ │ ● open card               │ │ ▌│  │ 1,284 closed sessions · 120   │
+│ │ ● open card               │ │ ▌│  │ loaded · of 4,512 …           │
+│ └───────────────────────────┘ │ ▌│  │ The session index is complete │
+│ CLOSED · 1,284 ────────────── │ ▌│  │ ───────────────────────────── │  ← the divider band (on the first closed card)
+│ ┌ closed card (dimmed) ─────┐ │ ▌│  │ THE TEXT ALSO MATCHES         │
+│ │ ○ closed  created 3d …    │ │ ▌│  │ ✓ 📁📄 Files and folders …    │
+│ └───────────────────────────┘ │ ▌│  │   👤 Your prompts   background│
+│ … closed cards …              │ ▌│  │   🤖 Claude's replies …       │
+│ Loading 40 more… (120 of 1,284)│ ▌│  │   (F) Fuzzy  letters in order │  ← the list's last line, while a range is due
+└───────────────────────────────┴──┴─────────────────────────────────┘
+```
+
+**What it is.** The header's **Sess** (`_sidePanelSessBtn`, `am.side.sess`, named "Closed sessions"; ItemStatus `on` / `off`;
+its face reads **Closed** since §2s, the user's rename of 2026-11-26) is a ToggleButton in Sum's worded look (11 px, padding
+8,1,8,1), right of Sum: the line is `⋯ Sum Sess ⏷ +` docked left and
+`+ ⏷ Sess Sum ⋯` docked right (`_SidePanelApplyHeaderOrder`, six columns now). It is appended to the header's children after
+the funnel, so the order the e2e driver walked before it is kept (it reads the line by position; `HEADER_ORDER` has Sess).
+A click (`_SidePanelToggleHistory`) flips `_sidePanelHistoryOn`, logs `[nav] sidepanel sess -> on (closed sessions below the
+open cards)` / `-> off`, re-pins the button, persists like Sum (§4), and either asks for a query or drops the closed rows.
+
+**The rows.** Without Sess the list is the open cards (scope, text, funnel, order, pins — unchanged). With Sess the list update
+(`_SidePanelRebuildCards`) appends, below them, the latest query's first `loaded` closed rows, each with the card model the
+worker built; `_sidePanelOpenRowCount` says where the open rows end. A row whose session has a tab NOW (resumed since the query,
+in any window) is left out at once; the query that follows the live set's change brings the rest up to date (a signature of
+every live id, compared at every update). The ids stay unique (the planner's contract).
+
+**The query** (`_SidePanelHistoryStartQuery` → `_SidePanelHistoryQueryAsync` → `SidePanelBuildHistoryResult`, on a pool thread;
+only a weak page reference crosses the hop): the closed sessions are every Claude Code session the process's session index
+holds (`SharedSessionCatalogKeeper` — every transcript on disk, the Sessions page's universe; asked to refresh at most once a
+minute from here, since a refresh copies the whole index) plus the registry's archived Claude records it does not hold yet
+(`SessionRegistry::SnapshotArchivedForCards`, new: the archived records in the card copy — a session closed a minute ago shows
+at once), minus every session with a live record and every one hidden from the Sessions page ("Hide from list",
+`hiddenSessionIds`). A record that never had a turn (closed before its first prompt) is left out: there is nothing to resume or
+read. A row takes the registry's record when it has one (the managed title, the effective folder, the draft, the turn
+boundaries) and the transcript's own facts for the rest (`SessionSearchTitleOf` / `DirOf` / `CreatedMs` / `LastActivityMs`, the
+branch, the fork parent); its tags, ★ and note come from the session store's scan cache (`LoadAllSessionTags`,
+`LoadAllFavoriteSessions`, the `note` field). Then:
+
+- **The text** (`SidePanelHistory.h`): every term must hit the title, the folder (slash-insensitive), the branch or the id — a
+  whole GUID is an identity claim on the id or the fork parent — the open cards' rule term by term
+  (`SidePanelHistoryTermHitsNames`, the twin of `SidePanelSessionMatches`; ⚠ change both together). With **📁📄** a term may
+  also land on a touched path's folder or leaf (`SidePanelHistoryTermHitsPath`; the index's `pathsAccessed`, folded once per row
+  and only when a term missed the names). With **Fuzzy** a plain term matches its letters in order (quoted phrases and GUIDs
+  stay exact). The text is the text AS IT APPLIES (a paused row or a switched-off text chip constrains nothing, §2l).
+- **The filters**: the funnel's record, judged by the same `SidePanelFilterMatcher` over `SidePanelHistoryFactsOf` — a closed
+  session has no live state (`SidePanelFilterFacts::closed`, new: every By State pick hides it), is never unread and never
+  pinned (Unread and Pinned hide it), and its draft, ★, tags, activity (Active within), folders (By Folder, through its launch and
+  inferred folders), branch and fork family are judged like an open card's (the family's members from the list's own cache).
+- **The order**: the ⋯ ▸ Card order (`SidePanelHistoryLess`): MOST ACTIVE and BY PID by the last activity, MOST RECENT by the
+  newest turn boundary (`MostRecentSortKeyMs` for a record the registry knows, the last activity otherwise), NEWEST / OLDEST by
+  the creation time, A–Z by the title; an unknown time sorts last; ties by the title, then the id. Rows found only in a
+  conversation (tier 1, below) come after every other row.
+- **The models**: one `AgentSidePanelCardModel` per listed row (`SidePanelHistoryModelFor`: `closed` set, the band's color
+  resolved like the AI view's, the draft's dots still, no ring, no crown, no pin, the tip naming the gestures). At most 10,000
+  rows (`kSidePanelHistoryMaxRows`; the divider then reads "10,000+").
+
+A query runs on Sess on, a window's open with Sess on, a filter change (`_SidePanelSetFilters`), a card order change, a settings
+broadcast, the AI view closing, an expand that owed one, typing (debounced: the next keystroke within 0.2 s restarts the wait),
+a scope pick, the live set's change, and from the periodic tick's belt (`_SidePanelHistoryPeriodic`: a newer index published, a
+tag / note / favorite changed anywhere, a minute passed — the closed cards' "ago" texts age). A result is applied only while its
+generation is the newest; a window's first query, and any that took 250 ms or more, logs `[sidepanel] history query #N: …
+listed of … matched, … closed in all (index …) in … ms`.
+
+**"Grows as you scroll"** (`_SidePanelHistoryMaybeAppend`, `SidePanelHistoryNextLoaded`): the list holds the first 40 result rows
+(`kSidePanelHistoryFirstRange`); after every scroll plan and every realize pass, when the realized rows reach within one viewport
+of the last loaded row (the realized range already reaches a FAR margin past the viewport, so this is about two screens ahead)
+and the result has more, ONE Low-priority tick appends the next 40 (`kSidePanelHistoryRangeStep`) through a list update — the
+rows go at the END, so nothing above moves and a scroll in flight keeps its place; a thumb dragged to the end brings range after
+range, a tick at a time. A re-query of the same list (same text, filters and order) keeps the rows loaded; a new list starts from
+its first range. The list's LAST LINE (`_sidePanelCardsFooter`, the bottom spacer's child, `am.side.history.footer`) reads
+"Reading the closed sessions…" until the first result lands, "Loading 40 more… (120 of 1,284)" while a range is due, and
+"Searching the conversations… (N found so far)" while a content search runs; the realize pass adds its height to the bottom
+spacer while it shows.
+
+**The divider** ("CLOSED · 1,284", `SidePanelHistoryDividerText`, `am.side.history.divider`): a 20-DIP band in its own row over
+the first closed card (`SidePanelApplyCardHeaderBand`: the card's root Grid gets two rows; the band is a plain, not
+hit-testable Grid — no composition node, a press on it lands on the list). That card is the band's height taller than a row, so
+the virtual list's geometry counts the band once (`SidePanelListGeometry`): the viewport's offset is turned into the uniform
+offset the planner reads (`SidePanelUniformOffset`), the spacer on the band row's side holds the band while that row has no card
+(`SidePanelSpacersWithHeader`), and the stride is measured without it — the list is count × stride + band tall whichever rows
+are realized (tested), so the content never shifts when the first closed card enters or leaves the realized range.
+
+**A closed card** is the session card (`_SidePanelCreateCardView`) with `model.closed`: its label reads **closed** in the AI
+view's closed gray (`kSidePanelAiClosedColor`, its dot and its hover ring too, `SidePanelCardRingColor`; selected, it wears the
+soft-white ring of §2u), the whole card is dimmed (ONE
+group opacity of 0.55 on its root: one composition node per REALIZED closed card), its ItemStatus starts with "closed". Its
+gestures are a closed session's, judged at the gesture from what the card SHOWS (so a card whose session opened or closed since
+acts on what the user sees):
+
+- **click** (`_SidePanelHistoryClick`): a session the registry knows is selected — the summary area peeks it (the Manager lens
+  and the tab strip follow only one that is open now); one Agentmaster never opened opens its transcript in the reading view;
+- **double-click** (`_SidePanelHistoryOpen`, on a clean tick): a session open now jumps to its tab; a closed one is resumed as a
+  new tab in this window (`_ResumeSessionFromDisk`: transcript-gated, the "Claude not detected" gate); one whose folder is not
+  known opens its transcript; `[nav] sidepanel history-open <id8> -> …`;
+- **right-click**: the closed-session menu, now SHARED with the AI view's closed results (`_SidePanelMakeClosedSessionMenu`;
+  `_SidePanelAiMakeClosedResultMenu` hands it the AI view's facts): Resume here (Jump to Tab once it opened) · Fork here ▸ ·
+  Open New Session Here ▸ · Show Transcript · Copy ▸ Session Id / Folder Path, filled at open from the registry, else the
+  history's row (`_SidePanelHistoryFactsOf`).
+
+The tag ribbons and the note glyph work on a closed card as on an open one; ⌖ never targets one (a tab's session is open).
+With **Sum off** a closed card shows no card on hover: the rich card is an open tab's (`_UpdateSidePanelCardToolTip` clears it
+for an archived record), and the floating tip stays silent in that mode — a click shows the closed session's summary with Sum on.
+
+**The open cards with Sess on**: the typed text follows the scopes for them too — Fuzzy in their own names rule
+(`SidePanelSessionMatches`' new `fuzzy`), and an open session whose touched paths (judged by the query, on the record's names
+plus the transcript's paths) or whose conversation (the content search) matched passes as well
+(`_SidePanelHistoryOpenTextExtra`, only for the current query key).
+
+**The content scopes** (Your prompts, Claude's replies and tool output: `_SidePanelHistoryMaybeStartContentSearch` →
+`_SidePanelHistoryContentSearchAsync`): when the typed text has a plain term it was not searched for, a background search reads
+`history.jsonl` first (the 👤 accelerator, `SearchHistoryPrompts`), then the index's transcripts newest first, 150 at a time
+(`SearchTranscriptsSlow`, cancelled through a shared generation counter by a newer text, Sess off or the window's teardown);
+every range's hits go to the UI thread before the next range starts (`_SidePanelHistoryContentHits`) and re-query the history,
+so the sessions found join BELOW the others (tier 1) as they are found. `[nav] sidepanel sess content search -> N transcripts
+(scopes: …)` and `… done (N sessions matched)`.
+
+**The hover panel** (the user's "When Sess is hovered, show a modal"; their pick "Count, then scopes"): resting on Sess for
+Windows' menu delay (`SPI_GETMENUSHOWDELAY`, By Folder's submenu's rule) opens a Root()-parented popup card under the button,
+hung from its outer edge (`_SidePanelPlaceSessPanel`), clamped to the window. On top, "SESS · CLOSED SESSIONS": the count
+(`am.side.sess.count`: "1,284 closed sessions · 120 loaded · of 4,512 on this computer", or what Sess does while it is off) and
+the index's state (`am.side.sess.index`: being read / still being read (N so far) / complete (N); the content search's "N found");
+under a rule, "THE TEXT ALSO MATCHES": four rows (`am.side.sess.scope.<token>`, ItemStatus `checked` / `unchecked`) —
+📁📄 Files and folders it touched (instant), 👤 Your prompts (background), 🤖 Claude's replies and tool output (background,
+slow), (F) Fuzzy (letters in order) — each a flat Button (IsTabStop false) whose click flips its scope IN PLACE: the panel stays
+open while you pick (`_SidePanelToggleHistoryScope`, `[nav] sidepanel sess scope <token> on|off -> scopes: …`). The panel stays
+while the pointer is over the button or the panel and closes 0.4 s after it left both (`kSidePanelSessCloseGraceMs`), on an
+outside press (one handledEventsToo hook on Root()), a collapse and a dock flip. `[nav] sidepanel sess panel open (hover)` /
+`close (<reason>)`. The scope rows exist only in the panel; the scopes apply only while Sess is on.
+
+**The funnel's counts and the chips row** include the closed sessions while Sess is on (the user's "any filter i apply also
+applies on historical"): every closed session the latest result's text passed is judged by the same matcher for every facet's
+count (no By State count, never unread or pinned), and the chips row's "N of M" adds the result's listed rows and every closed
+session ("…, closed ones included" in the filter box's ItemStatus words).
+
+**Persistence** (§4): `WindowRecord::sidePanelHistory` / `sidePanelHistoryScopes` (tri-states, written only once the window made
+its choice; the scopes as TOKENS, `"paths prompts replies fuzzy"`), `AppSettings::sidePanelHistory` / `sidePanelHistoryScopes`
+(the last change, the new-window default; both cog-Save preserve blocks restore them from disk).
+
+**Cost.** The query reads in-memory data on a worker (the index, the registry's lean copies, the store's scan caches); the UI
+thread builds cards only for the realized rows, as always. A list update MOVES the closed rows it held over from the last update
+when they come from the same result and the live set did not change (a pointer swap per string), and copies only the rows a new
+range added; a new result, or a session that opened or closed, copies the loaded rows' models once. The content search reads transcripts on a worker, one range at a time, and stops at the next range when cancelled.
+
+**Tests** (no build): `TestSidePanelHistory` (`tests_sidepanel.cpp`: the scopes' tokens for all sixteen masks, the text rule
+and its paths, the closed facts against the matcher — an open card's verdicts unchanged —, every order with a strict-weak-ordering
+check over a seeded mix, the ranges' rule, the divider's geometry with the extent constant for every realized range, the words),
+`TestRegistryLeanReads` (`SnapshotArchivedForCards`), `TestWindowRecord` / `TestAppSettings` (the two fields, the tokens, the
+tri-states).
+
+**Limits.** With Sum off a closed card has no hover card (above). Codex sessions are not listed (no Claude transcript, no resume from here). A content search started before the index
+reached old sessions does not search them (the next text does). A closed session open in ANOTHER window shows nowhere while the
+scope is LOCAL (the user's pick); GLOBAL lists it above. The 10,000-row cap.
+
+**Check after the build** (PURGE: `SessionModels.h`, `SessionRegistry.h` and `TerminalPage.h` changed):
+- Sess right of Sum (docked left), mirrored docked right; a click lights it; the list ends with "Reading the closed sessions…"
+  for a moment, then "CLOSED · N" and dimmed closed cards, newest activity first.
+- Type a word: the open cards and the closed ones narrow together; pick a By State state: the closed ones go; Active within 24
+  hours: only the recent closed ones stay; the funnel's counts include them.
+- Scroll down: "Loading 40 more…" shows only when you outrun it; the scrollbar grows; no jump when the divider's card scrolls out
+  above; drag the thumb to the end: ranges keep coming.
+- Rest on Sess: the panel opens with the count; tick 👤 and type a word from an old prompt: "Searching the conversations…", then
+  the session joins below the others.
+- Double-click a closed card: it resumes in a new tab here, and its card moves above the divider. Right-click: the closed menu.
+- Close a tab: its session appears at the top of the closed cards within a few seconds.
+- No `[exc] … history` / `[exc] side panel sess panel` lines in hooks.log; `[sidepanel] history query #1` names its size and time.
+
+### 2s. The stats row — a circle per state under the filter box, and "Sess" reads "Closed" (2026-11-26, NOT BUILT yet)
+
+The user's request of 2026-11-26: *"In side menu, below the filter sessions text box, I would like to have a whole row
+dedicated to stats: the 1119 of 1119 stays, rest moves to newline. "1119 of 1119" -> "o4 o1 o5 o2  1119 of 1119", each o is a
+circle colored like in the card's status, colored by the status and numbered how many. suggest how and implement"*. Their
+answers the same day to the four design questions (asked with mockups), and a note on all of them:
+
+| Question | Answer |
+|---|---|
+| When the stats row shows | **Always, in card mode** — also with no filter (over "only while a filter is on", the chips row's rule) |
+| What a click on a state's circle does | **Toggle that state filter** — the funnel's By State pick (over "nothing — stats only") |
+| Closed sessions (Sess on) | **A gray 'closed' circle** — *"Same as in the tab status indicator"* (over "open sessions only") |
+| Which circles show | **Only states with sessions** (over "all six, every time") |
+| (their note) | *"Also, rename Sess button to "Closed" as it shows closed tabs."* |
+
+Docked left (docked right the header line mirrors; the rows below do not):
+
+```
+ [⋯][Sum][Closed][⏷][+]
+ [filter sessions…                [AI]]
+ ● 4  ● 1  ● 5  ● 2  ◐ 1107   1119 of 1119             ← the STATS LINE: always (card mode). ● = the tab's state dot in the
+ [📁 Agentmaster ✕] [“login” ✕]  Pause filter  Clear      state's color, ◐ = the tab's half-filled dot in the closed gray;
+ ┌─ card ─────────────────────┐                           "N of M" while the chips line shows, else "N sessions"
+                                                       ← the CHIPS LINE: only while a filter is picked or text is typed
+ ◉ 4  ● 1  ● 5  ● 2   4 of 12                          ← Running clicked: its circle ringed, the others dimmed with
+ [● Running ✕]  Pause filter  Clear                       their counts (a click adds them); the funnel's own state chip
+```
+
+**What it is.** Row 1 of the panel (`_sidePanelFilterRow`, in the count line's place; the AI view's count line keeps it in AI
+mode, §2h) is a Grid of TWO lines:
+
+- **The stats line** (`_sidePanelStatsLine`, the chips' code-only wrap layout): one circle per state in the board's order —
+  Running · Waiting for you · Needs approval · Error · Idle · Done — then the closed sessions' circle, then the count. Shown in
+  card mode always, from the panel's first list update on.
+- **The chips line** (`_sidePanelFilterChips`, §2l): the chips, Pause filter / Resume filter and Clear, shown only while a filter
+  is picked or text is typed (the chips row's old rule), 3 DIPs under the stats line (the chips' own line gap, a margin: a Grid
+  keeps a row spacing even under a collapsed row).
+
+**A circle** is the TAB's status dot (`TabHeaderControl.xaml` `HeaderAgentStatusDot`, the card's `AgentStatusGlyph` dot): 10
+DIPs, a 1 DIP black stroke, the state's color from the board's palette (`StateColor`, AgentStatusColors.h's twin) — the user's
+"colored like in the card's status" — with its count beside it (10.5 px, the chips' font; no thousands separator, as the user
+wrote "1119 of 1119"). The **closed** circle is the tab's DORMANT half-filled dot (`HeaderAgentStatusDotHalfFill` +
+`HeaderAgentStatusDotRing`: a ring in the color, its right half filled — the tab's sign of a session whose claude is not
+running; the user's "Same as in the tab status indicator") in the closed cards' gray (`kSidePanelAiClosedColor`, §2r). Each
+circle sits in a pill (8 DIP corners): a CHILDLESS rounded back Border, a second childless tint Border, and the face — never a
+rounded element with children (§2f's composition-node rule).
+
+**The counts are faceted** (`SidePanelStats.h`; gathered in `_SidePanelRebuildCards`'s one pass over the sessions, which judges
+each with the list's own matcher anyway): a state's circle counts the in-scope sessions in that state that the typed text and
+every filter BUT By State keep (`SidePanelFilterMatcher::Passed` + `SidePanelPassesAllBut(…, State)` — the funnel's By State
+count). So with no state picked the circles count exactly the cards listed (with the closed circle they add up to the N of "N
+of M"); with states picked, the picked circles count the cards listed and an unpicked circle says how many a click would add —
+under every other filter. Only what APPLIES counts: a paused row and a switched-off chip narrow nothing (§2l). The closed circle
+counts the closed rows the list holds (the Closed toggle's result, loaded or not): a state pick hides every closed session (a
+closed session is in no state), so it then reads 0 and leaves the row rather than promising rows no click can add.
+
+**Which circles show** (the user's "Only states with sessions"): a state circle while it counts a session OR its state is picked
+(a picked state at 0 keeps its circle, so the pick can be dropped from the row); the closed circle while closed rows are listed.
+Every place keeps ONE cell, built with the panel (`_SidePanelBuildStatsLine`) and edited IN PLACE by every list update
+(`_SidePanelUpdateStatsLine`): shown or collapsed, its number, its ring, its dimming and its texts, each written only when it
+changed — never an element made or dropped per update (the list updates up to twice a second while the fleet changes, and an
+element with handlers entering or leaving the tree walks XAML's process-wide event table, UI_THREAD.md §15). The wrap layout
+skips a collapsed child (no place, no gap).
+
+**A click on a state's circle** (the user's "Toggle that state filter"; `_SidePanelToggleStatsState`) is the funnel's By State row
+click: `SidePanelToggleState` on a copy of the record, through the one writer, `_SidePanelSetFilters` — so a click that ADDS a
+state switches the state chip on and resumes a paused row (§2l "A pick resumes"), one that drops a state leaves both alone, the
+window's record is saved, the cards re-filter, an open funnel panel refreshes, and `[nav] sidepanel filter stats state -> N
+filter(s) on` is logged. The circle's look follows the record:
+
+| The circle | Its look | What a click does (its tooltip says so) |
+|---|---|---|
+| No state picked | plain | lists only that state ("click more circles to add their states"; in a paused row the paused filters apply again with it) |
+| Picked, the state filter applies | a bright ring (the link blue) on the chips' fill | drops the state |
+| Not picked, the state filter applies | dimmed (the off chip's 42 %), its count kept | adds the state |
+| Picked, the filter paused or its chip off | a faint ring, nothing dimmed (every state is listed) | drops the state |
+| Not picked beside held picks (paused / chip off) | plain | adds the state — with the held ones, never "only this one" |
+| Closed | the half-filled dot, never ringed or dimmed | nothing: it is not a button (its tooltip says what it counts) |
+
+The clicks go through the chips row's double-click guard as toggles (`_SidePanelFilterRowClickAllowed`): a toggle moves the
+circles under the pointer, so the second click of a double-click is ignored. The circles are not tab stops (a click never takes
+the keyboard from the terminal). The pointer over a state's circle tints its pill (the cell's pointer handlers write the tint
+Border through `sender`: no element captured).
+
+**The count** (`_sidePanelStatsCount`, after the circles with the user's two spaces of air): **"N of M"** while the chips line
+shows — a filter picked or text typed, applied or not, so a paused row still reads "M of M" (the user's "1119 of 1119 stays") —
+else **"N sessions"**. Its tooltip names the scope ("Cards listed of the sessions in this window (Card scope in the ⋯ menu)." /
+"All the sessions across all windows, closed ones included (…)."). The filter box's ItemStatus keeps the old count line's words
+(§2l), unchanged.
+
+**The chips line is rebuilt only when its chips change** (`_sidePanelFilterRowSig`): the counts are no longer in it, so a session
+changing state no longer rebuilds the chips.
+
+**"Sess" reads "Closed"** (the user's note): the header toggle's face (§2r) is **Closed**; its id `am.side.sess`, its accessible
+name "Closed sessions" and every name in the code stay. The hover panel's off line reads "click Closed". "Closed" is ~12 DIPs
+wider than "Sess", so the panel's width floor (`kSidePanelMinPx`) is **192** DIPs (it was 180): measured from the font files, the
+header line needs 190.7 DIPs at Windows' default text size (`⋯` 25.4, Sum 39.5, Closed 50.8, the funnel and `+` 26 each, five 3
+DIP column gaps, 8 DIPs of padding; with "Sess" it was 178.8). The line reads `⋯ Sum Closed ⏷ +` docked left, `+ ⏷ Closed Sum ⋯`
+docked right.
+
+**UI Automation** (E2E_TESTING.md §6.3): a state's circle is a button `am.side.stats.<running | waiting | approval | error | idle |
+done>` (the By State tokens), named "<State>, N sessions", its help text its tooltip, its ItemStatus `checked` (picked, applied),
+`checked; paused` (picked, not applying) or `not listed` (dimmed); the closed circle is its number's text, `am.side.stats.closed`,
+named "closed, N sessions"; the count keeps the chips row's id, `am.side.filterRow.count`. A collapsed circle is absent from UI
+Automation. The e2e driver reads them (`stats_circles`, `stats_count`, `stats_circle`; no flow test yet).
+
+**Cost.** Nothing new is read: the counts come from the one pass that already judges every session (a `Passed` mask instead of
+`Matches`, which is exactly "every bit"). An update writes only the circles and words that moved.
+
+**Tested** (no build): `TestSidePanelStats` (`tests_sidepanel.cpp`, 44 checks): the places; the counts replayed on the pure matcher
+with no filter, a folder, a folder AND a state, a paused row and an off state chip (adding up to the list; a picked circle equal
+to the cards listed; an unpicked one counting what a click adds, under the folder); which circles show (only states with
+sessions; a picked one at 0) and their rings and dimming (applied, paused, chip off, another chip off); the closed circle; the
+count's words and tooltip; every circle's tooltip, name and status. The whole m5 harness isolated (a `git archive` of HEAD with
+this change laid over it, a scratch profile): 15,596 checks, the 3 known TaskbarBadge failures only. `cl /Zs` against the
+Release worktree build's line with a precompiled header rebuilt into scratch by the current compiler (`/WX`, `/we4100 /we4189
+/we4244`): `TerminalPage.AgentSidePanel.cpp` and `TerminalPage.AgentEngine.cpp` pass; two controls planted in the new methods
+failed at their lines (C2338 in `_SidePanelBuildStatsLine`, C2039 on `AgentSidePanelStatsCellView` in `_SidePanelUpdateStatsLine`,
+read from K:'s `TerminalPage.h`). Not seen on screen.
+
+**Check after the build** (PURGE: `TerminalPage.h` gained data members):
+- With no filter, the line under the box reads `● 4  ● 1 …  12 sessions` in the cards' dot colors; a state no session is in has
+  no circle; the closed half-dot shows with Closed on.
+- A click on a circle lists only that state (ringed); the others dim with their counts; a click on a dim one adds it; a click on
+  the ringed one drops it; the funnel's By State rows and the chips line agree each time.
+- Pause filter: the rings go faint and nothing is dimmed; a click on a plain circle resumes the row.
+- A filter on: the count reads "N of M" and the chips are on their own line below; Clear: the chips line goes, the count reads
+  "N sessions".
+- The header reads `⋯ Sum Closed ⏷ +`; at the narrowest panel no button is clipped.
+- AI on: the row is the AI view's count line; AI off: the stats line is back.
+- No `[exc] side panel stats circle …` / `_SidePanelToggleStatsState` line in hooks.log.
+
+### 2t. The collapsed card's reach — the whole edge while you open the panel, only near the card after more than 5 days of use without it (2026-11-27, NOT BUILT yet)
+
+The user's request: *"The sidemenu reacts onto the mouse on a full vertical bar. I want if user did not open it for more than 5
+days (each distinct day used is) then stop using the vertical bar and only with proximity to the card."* Asked the same day with
+two questions and live mocks (three windows over ten days of use, a cell per day; the card under the pointer with a day stepper
+and its reach drawn dashed):
+
+| Question | Answer |
+|---|---|
+| Count the days of use without opening once for the whole app, or in each window? | **Each window its own** (I had recommended one count for every window) |
+| From the 6th day of use without opening, how close must the pointer come to the card? | **Within 25 DIPs of the card**, with the comment **"15 DIP"**: the reach around the card is 15 DIPs |
+
+```
+ days 0-5 of use without opening (§2m, §2q)        from the 6th day of use without opening
+┌ tab row ──────────────────────────────┐          ┌ tab row ──────────────────────────────┐
+├───────────────────────────────────────┤          ├───────────────────────────────────────┤
+│░░░░░ I'll look at how the collapsed   │          │● I'll look at how the collapsed       │
+│░░░░░                                  │          │░░░╮                                   │ ← 65 DIPs down
+│▐▌░░░ Read(src/cascadia/…)             │          │▐▌░│● Read(src/cascadia/…)             │ ← the card, 80 to 120 DIPs down
+│▐▌░░░   ⎿  Read 412 lines              │          │▐▌░│  ⎿  Read 412 lines                │
+│░░░░░                                  │          │░░░╯                                   │ ← 135 DIPs down
+│░░░░░ Search(pattern: …)               │          │● Search(pattern: …)                   │
+└───────────────────────────────────────┘          └───────────────────────────────────────┘
+ ░ = 37 DIPs from the docked edge, ANY height       ░ = within 15 DIPs of the card: 27 DIPs from the edge, the corners rounded
+```
+
+- **A day of use** (`AgentMaster/SidePanelCardReach.h`, pure): a LOCAL calendar day on which the pointer moved or pressed over
+  the window's content area while its panel was collapsed. It counts once per day per window, however long the window was
+  used; a day on which the window was not used (the app closed, the PC off, the window never touched) counts nothing — the
+  user's "each distinct day used".
+- **The count** (`SidePanelCardDays`: the days counted, and the local day it last moved) runs from the last day the panel was
+  OPEN in that window. An expand starts it over — the card's click, or a tab menu's Filter pick that expands a collapsed panel
+  (§2l) — and so does a COLLAPSE: it ends a time the panel was open, so its day is never a day of use without opening
+  (`SidePanelCardDaysAfterOpen`). The clock going back (a time zone to the west, a fixed clock) re-anchors the count without
+  counting (`SidePanelCardDaysAfterUse`: a clock once set far ahead would otherwise stop every count until it caught up); an
+  unreadable date changes nothing.
+- **The reach** (`SidePanelCardReachFor`): at most 5 days (`kSidePanelCardEdgeDays`) keep the whole edge band of §2m / §2q —
+  25 DIPs from the card's inner edge, 37 from the docked edge, at any height. From the 6th day (the user's "more than 5 days")
+  only a pointer within 15 DIPs of the card itself brings it in (`kSidePanelCardNearReach`, `SidePanelCardPointerNear`): the
+  shortest distance from the pointer to the card's 12 × 40 rectangle, so the zone is the card with rounded 15 DIP margins —
+  27 DIPs from the docked edge, 65 to 135 DIPs below the content's top. The zone lies inside the whole-edge band, and the
+  card's own spot is in both, so the e2e driver's real click on the card still brings it in first.
+- **Nothing else changes**: the linger after a collapse (the card shows wherever the pointer is), the press beside it that
+  sends it away, a drag passing by, the watch that hides it when the pointer leaves the window — `NextSidePanelStripReveal`
+  judges the same events; only its `nearStrip` comes from the reach's zone (`SidePanelCardPointerInReach`), which BOTH the
+  pointer events (`_SidePanelStripOnPointer`) and the watch (`_SidePanelStripCursorNear`) read, so the watch never hides a card
+  the pointer events keep.
+- **Per window** (the user's pick): `WindowRecord::sidePanelCardLastDay` + `sidePanelCardDaysUnopened` in `windows/<id>.json`,
+  as `"sidePanelCardLastDay": "2026-11-27"` (the local date in words) and `"sidePanelCardDaysUnopened": 6`, written together
+  and only once the count moved, so a window whose card never counted a day keeps a byte-identical record. Absent or damaged
+  values read 0 days — the whole edge (`SidePanelCardDayFromText` takes only `yyyy-mm-dd` of a real date in ASCII digits;
+  `SidePanelCardDaysFromNumber` cuts a fraction and bounds the number). A NEW window starts at 0, so its card keeps the whole
+  edge for its first 5 days of use. No AppSettings field and no broadcast: one window's habit never moves another window's card.
+- **Where it runs** (`TerminalPage.AgentSidePanel.cpp`): `_SidePanelStripOnPointer` calls `_SidePanelCardNoteDayOfUse` before
+  it judges "near" (so the first event of the 6th day already reads the card-only reach); its first test, the collapsed flag,
+  already left an expanded panel out, and it reads the local date (`GetLocalTime`) at most once a minute
+  (`kSidePanelCardDayCheckMs`), so every other event pays one tick compare. A counted day schedules the window record's save
+  and writes one line, `[sidepanel] card reach: 2026-11-27, 6 days of use without opening the panel (window ab12cd34) -> only
+  near the card`. `_SidePanelToggleCollapsed` calls `_SidePanelCardNotePanelOpen` after every flip; when that gives a counted
+  window its edge back, `[sidepanel] card reach: the panel was expanded on 2026-11-27; the count of 6 days of use without
+  opening starts over (window ab12cd34) -> the whole edge`. `_InitAgentSidePanel` seeds the two members from the claimed
+  record; `_CaptureWindowRecord` writes them back.
+- **The words**: the `⋯` menu's **Collapse the side panel** tip ends "Once this window's panel goes unopened for more than 5
+  days of use, only the card's own spot brings it back." (the number is the rule's constant); the cog's **Collapsed card** tip
+  says the same in brackets. UI Automation is unchanged: the card's ItemStatus is still `hidden` / empty (the e2e driver's
+  `strip_hidden`); which reach applies shows in hooks.log and the record only.
+- **Cost**: one `GetTickCount64` compare per pointer event over a collapsed panel's window; one `GetLocalTime` a minute while
+  the pointer moves there; one record save and one log line per window per day of use.
+- **Tested** (no build): `TestSidePanelCardReach` (`tests_sidepanel.cpp`) — the day numbers (Python datetime's counts, the
+  leap rules, impossible dates refused, a 1970–2100 sweep that steps by one and reads each day back through its civil date
+  and its text), the text both ways with every malformed text refused (full-width and Arabic-Indic digits included), the
+  stored count's bounds, the count's events (once a day, a gap counts nothing, the clock going back, an unknown day, an open
+  and its own day), 2000 seeded histories against a count from scratch, the 5-day line, the mock's three windows day by day
+  (`1 2 3 4 5 6c 7c 8c 9c 10c`, `1 2 3 0 1 2 3 4 5 6c`, `1 2 3 4`), the zone (each side's 15 DIP boundary, the rounded
+  corners — a box corner is away —, both docks, never outside the area, NaN and negative inputs, a 40,000-point sweep against
+  a clamp-to-the-card statement and the mirror image, the zone inside the whole-edge band) and the dispatcher on a grid.
+  `TestWindowRecord`: the two keys' round trip (`"2026-11-27"`, a number), omitted until moved, a count reset today still
+  written, damaged values read as 0, a fraction cut, the cap. The header alone at `/W4 /WX /permissive-` after
+  `<windows.h>`, with constexpr checks. The whole m5 harness isolated (a `git archive` of HEAD d78a67fb4 with this change
+  laid over it, a scratch profile): 16,690 checks, the 3 known TaskbarBadge failures only. Ten one-line mutations of the
+  header (a mini harness of this test linked with the full run's engine objects, `Persistence.cpp` recompiled each time):
+  all caught — the 5-day line off by one and the reach 15 → 16 at a `static_assert`, the other eight by named checks (the
+  same day counted again, an open that does not start over, a box for the rounded zone, any separator in the text, no
+  re-anchor, the reaches swapped, the leap rule without the 400th year, the cap). `cl /Zs` (the Release worktree's recorded
+  lines, its precompiled header rebuilt into scratch): `TerminalPage.AgentSidePanel.cpp`, `TerminalPage.AgentWindowRecord.cpp`
+  and `TerminalPage.AgentEngine.cpp` pass; at the CLI's `/W4 /WX`, `Persistence.cpp` and `cli/agentcli.cpp` pass; two
+  controls planted in a copy of the side panel's unit failed at their lines (C2338 on the reach — the new header is the one
+  read —, C2065 on a misspelt member — K:'s `TerminalPage.h` is). Not seen on screen.
+- **Check after the build** (PURGE: `TerminalPage.h` gained data members and `SessionModels.h`'s `WindowRecord` changed):
+  - A collapsed window in its first 5 days of use: the card comes in along the whole edge as before (37 DIPs, any height).
+  - With the app closed, give a window's `windows/<id>.json` `"sidePanelCardDaysUnopened": 6` and `"sidePanelCardLastDay":
+    "<yesterday>"`, then start it and move over its content: hooks.log says `<today>, 7 days … -> only near the card`; moving
+    along the edge far from the card brings nothing; within 15 DIPs of the card (65 to 135 DIPs down, 27 from the edge) it fades
+    in; a click on it expands the panel and hooks.log says the count of 7 days starts over; collapse: the whole edge again.
+  - Docked right: the same at the right edge.
+  - Two windows: opening the panel in one leaves the other window's count and reach as they were.
+  - The `⋯` ▸ Collapse tip's last line, and the cog's Collapsed card tip.
+  - No `[exc] sidepanel card reach: …` line in hooks.log.
+
+### 2u. The selected card's ring — 1 px of soft white (#DCDCDC) on every state (2026-12-01, NOT BUILT yet)
+
+The user's request: *"When a card is selected in sidemenu, we need to have it shown selected. i consider 1.5px thick white
+border, show me variations or other numbers or slightly grayer via html questions"*. Until then the selected card's 1 px
+border took the card's STATE color, which all but vanished as a gray line on an idle card (3.4:1 against the panel) and as a
+blue line on a blue band. Asked the same day with two questions. Each option was a page with two side panels drawn 1 DIP = 1
+device pixel (one with a card per folder, one with a run of one folder's same-color cards), an ×8 view of the selected cards'
+corners in true pixels, and a comparison table:
+
+| Question | Answer |
+|---|---|
+| How thick should the ring around the selected card be? (1 px · 1.5, which draws 2 px · 1 px + a half-strength pixel outside the card · 3 px · today's 1 px in the state color) | **1 px** (I had recommended 1.5) |
+| Which color should it be? (#FFFFFF · #F0F0F0, the titles' white · #DCDCDC · #C8C8C8 · #B4B4B4 · the state color, each at 2 px) | **#DCDCDC**, a soft white (my recommendation) |
+
+```
+ before: the state color                      now: #DCDCDC on every state
+╭───────────────────────────────────╮         ╭───────────────────────────────────╮
+│ Queue tickets              (band) │         │ Queue tickets              (band) │
+│ ● idle  created 3d, active 2h ago │         │ ● idle  created 3d, active 2h ago │
+│ queue-service / tickets           │         │ queue-service / tickets           │
+╰───────────────────────────────────╯         ╰───────────────────────────────────╯
+  a 1 px #808080 line: 3.4:1 on #2E2E2E       a 1 px #DCDCDC line: 9.9:1 on #2E2E2E
+```
+
+- **Why "1.5" was not a choice of its own.** XAML draws a Border's thickness in WHOLE pixels: WinUI's
+  `CBorder::GetLayoutRoundedThickness` rounds it at the screen's scale (`XcpRound`, a half rounds up), and its renderers
+  (`hwwalk.cpp`, `BaseContentRenderer.cpp`) draw the rounded value. At 100% — all three of the user's monitors, measured with
+  `GetDpiForMonitor` that day — 1.5 and 2 both draw 2 px, and 2.5 and 3 both draw 3 px; at 125%, 1.5 draws 2 px and 2 draws
+  3 px. The nearest thing to a real 1.5 px is a 1 px line with a half-strength pixel beside it (offered, not picked).
+- **What it does.** `SidePanelStyleCardBorder` paints a selected card's constant 1 DIP border (`cardBack`'s `BorderBrush`) in
+  `kSidePanelCardSelectedRingColor` (#DCDCDC, 9.9:1 against the panel's #2E2E2E). It is one color for every state, so the ring
+  says "selected" and nothing else; the dot and the label say the state. Selected wins over hover, as before.
+- **Not pure white.** #FFFFFF glares on the dark panel, and it is the color of Windows' keyboard-focus outline (a 2 px
+  #FFFFFF ring in dark mode, which the panel's buttons and filter box show).
+- **What stays.** The hover ring: the state color at half strength, or the closed gray at half strength on a closed card. The
+  border's width: a selection change never resizes a card, so the list never moves. The card's ItemStatus (`selected`).
+- **Where it applies.** Every card surface paints through that one function: the session cards, the closed cards below the
+  CLOSED divider (§2r; their whole card is dimmed to 0.55, the ring with it), and the AI view's result cards (§2h,
+  `_SidePanelAiRestyleSelection`). `SidePanelCardRingColor` and `SidePanelAiRingColor` now give only the hover ring's color.
+- **Tested.** Not compiled (no build without the user's word): the change is one constant written like
+  `kSidePanelCardBodyColor` beside it, and one brush built from it like the line it replaces. The previews' look was checked
+  in a headless Chrome at a device scale of 1.
+- **Check after the build** (no purge: no header, IDL or data member changed):
+  - Select a tab: its card wears a thin light-gray line all round, on an idle (gray) card and on a running (blue) card with a
+    blue band alike. A peeked card (a click) wears it; the card it left loses it.
+  - Hover another card: its half-strength state-color line, as before. Hover the selected card: it keeps the soft white.
+  - The AI view's result cards, and a selected closed card in the Closed list: the same ring (dimmed on the closed card).
+  - No card moves by a pixel when the selection moves.
+
 ## 3. BOTTOM — the selected session's summary (a fill-hosted AgentTabOverlay)
 
 The bottom area hosts a REAL `AgentTabOverlay` whose summary panel is switched into the new
@@ -2916,22 +3803,51 @@ registry observer, no analyses); turning **Sum** back on rebinds it to the curre
 
 It is DELIBERATELY not in `_claudeOverlays` (that map is keyed by session id and may already
 hold the session's own per-tab overlay), so `_ToggleSummaryWrap`/`Truncate`/`History` and the
-settings broadcast push the flags to it explicitly (`_SidePanelApplySettings`). Rebinding to a
-new session replaces the overlay (the old one's registry observer detaches on release); a
-same-id rebind just kicks the cheap mtime-gated `RefreshSummaryContent`.
+settings broadcast push the flags to it explicitly (`_SidePanelApplySettings`). A same-id bind
+just kicks the cheap mtime-gated `RefreshSummaryContent`.
+
+**One overlay per window, rebound** (UI_THREAD.md §20i item 6, the owner's pick "A + incremental
+analysis"; NOT BUILT yet). The overlay is **summary-only** (`AgentTabOverlay(SummaryOnly)`): it
+builds no badge — no rows, no copy menu, no restart row, which this area never showed but which
+were built, and rebuilt at every change of the shown session. The first bind makes it; every bind
+to another session **rebinds** it (`AgentTabOverlay::RebindSummary`): the registry observer moves
+to the new id, every per-session fact resets (the transcript path and its mtime gate, the times,
+the rows, the ▸ buttons and their highlight, the pacing), the body clears and scrolls to its top,
+and the new session renders as a first load. A load still running for the previous session never
+lands: the overlay's generation number moves and that load's completion drops its result. The
+session-keyed page handlers (▸ jump, eligibility, adjacent prompt, draft, Show Transcript) are
+re-pointed first (`_SidePanelWireSummaryHandlers`). A rebind that throws half-way drops the
+overlay and makes a fresh one (logged). A tab switch therefore no longer makes and destroys ~120
+XAML objects.
+
+**It sleeps while nobody can see it, and paces its re-analyses** (the same rules as every tab
+badge's panel, TAB_OVERLAY.md §13e *The view and the pacing*): its view
+(`_SidePanelSummaryView`) is **Unseen** while the panel is collapsed, under the Sessions page, or
+its window is minimized — no 5-s timer, no registry copy, no transcript read; the view coming back
+(an expand, the Sessions page closing, the window restored) catches it up at once. Shown, it is
+**Foreground** in the active window (a grown transcript re-analyzed at most every max(5 s, 4 × the
+last analysis)) and **Background** in another window (at most every max(30 s, 4 × …)).
+`_SidePanelSyncSummaryView` re-tells it after a collapse / expand, the Sessions page's show, hide,
+dismiss and restore, the window's (de)activation and minimize (`_SyncSummaryViews`), and every
+bind.
 
 **The whole conversation.** The Messages list reads as ONE conversation: every prompt of the
 sessions this one continues — a fork's parent, a plan-mode restart's parent, a `/clear`
 predecessor, a `/handover` origin, followed **upstream only** — numbered 1..N straight through,
-with a thin separator naming each earlier session's id (first 8 characters) after its last
-prompt. Clicking a separator copies that full id and pops "Copied session id of up to here".
+with a thin separator naming each earlier session's id (first 8 characters) at the boundary of
+its last prompt. Since 2026-11-28 (the owner's request, NOT BUILT yet) the list is drawn NEWEST
+FIRST — the latest message right under the Recap, `N. … 2. 1.` down the area, each message
+keeping its number, the older ones reached by scrolling — so a separator sits ABOVE the earlier
+session's part it names. Clicking a separator copies that full id and pops "Copied the session id
+of the conversation below" (TAB_OVERLAY.md §13e *Newest first*).
 Wherever a `/compact` cut the conversation, a dim, unclickable rule says so between the prompts
 it separated — `─ compacted · auto · 923k→27k ─────` (2026-11-20, NOT BUILT yet; several in a row
 share one `×N` line, and the numbers run straight past it). The Sum-off rich card (the tab's card,
 beside the panel) shows the same lines, and lists its Skills / Files one line per item.
-Because the side panel builds a NEW overlay at every selection, the chain walk is cached
-engine-side (`CollectConversationUpstream`'s process-wide cache), never per overlay — re-selecting
-a card re-reads nothing. TAB_OVERLAY.md §13e has the rules (*Compaction lines* for the new marks).
+Because the side panel's one overlay is rebound to each selected session (above), the chain walk is
+cached engine-side (`CollectConversationUpstream`'s process-wide cache), never per overlay —
+re-selecting a card re-reads nothing. TAB_OVERLAY.md §13e has the rules (*Compaction lines* for the
+new marks).
 
 ### Which session the summary shows — FOLLOW the terminal vs PEEK a card
 
@@ -3023,8 +3939,11 @@ below).
 | card scope (LOCAL/GLOBAL) | `WindowRecord::sidePanelGlobal` (absent = LOCAL; written only when GLOBAL) | — **none by design**: every new window starts LOCAL |
 | `⌖` scroll to the selected tab (§2a) | — | `AppSettings::sidePanelScrollToSelectedTab` (true = **ON, the default**; absent key = ON) — a GLOBAL preference, broadcast live to every open window |
 | the filter box's **AI** toggle (§2h) | `WindowRecord::sidePanelAiMode` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelAiMode` (false = **the session cards, the default**) |
+| the header's **Sess** toggle (§2r) | `WindowRecord::sidePanelHistory` (-1 = unset; written only when set; a non-bool value reads unset) | `AppSettings::sidePanelHistory` (false = **the open cards alone, the default**) |
+| the Sess hover panel's scopes (§2r) | `WindowRecord::sidePanelHistoryScopes` (-1 = unset; written only when set, as TOKENS — `"paths prompts replies fuzzy"`, `""` = none chosen; a non-string value reads unset, an unknown token is skipped) | `AppSettings::sidePanelHistoryScopes` (no scope = **names, folders, branches, ids — the default**; stored as tokens) |
 | a card's **Pin to Top** (§2j) | — | — **per SESSION instead**: sessions.json's `SessionInfo::sidePanelPinnedAtUnixMs` (absent / 0 = not pinned), so the pin follows the session into every window's list and through a restart |
-| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update) | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
+| the card list's **filters** (the funnel, §2l) | `WindowRecord::sidePanelFilters` (the `"sidePanelFilters"` object; absent = no filter; written only while a filter is set; read back normalized — a malformed part reads as "not set"). The pause and the chips switched off (§2l *Pause filter, Resume filter and a chip's click*) ride in the same object — `"paused"`, `"off"` (facet tokens), a folder's `"off"` — each only while set; a malformed switch reads as ON. The two filters a card's menu sets (§2l *The card's Filter menu*) are `"branch"` (the branch's name) and `"forkFamilyOf"` (the id of the session the fork family is of — never its members, which are worked out at every update); since 2026-11-28 each may hold several values (§2l *A pick adds to the filter*): the first stays in that key, and two or more add the whole list as `"branches"` / `"forkFamiliesOf"`, trusted only while its first entry is that key's value | — **none by design**, like the scope: every new window starts unfiltered. The typed text of the filter box is not kept (the box starts empty, as before), and neither is its chip's switch |
+| the collapsed card's **reach** count (§2t) | `WindowRecord::sidePanelCardLastDay` (`"yyyy-mm-dd"`, the local day the count last moved) + `sidePanelCardDaysUnopened` (the distinct days of use with the panel collapsed since it was last open), written together and only once the count moved; absent or damaged = 0 days, the whole edge | — **none by design** (the user's "Each window its own"): a new window starts at 0 |
 
 - **The card scope is the one field with NO last-one-wins export**: `_SidePanelSetScope`
   persists it through the window-record autosave alone — never `_SidePanelPersistDefaults`, and
@@ -3039,7 +3958,10 @@ below).
 
 - **The collapsed card's showing is not state** (§2m): only the collapsed flag is saved, as before. Whether the
   floating card shows follows the pointer, and a window that opens collapsed starts with it hidden. Its leather is the
-  GLOBAL cog setting `sidePanelCardLeather` (§2q), not a per-window value.
+  GLOBAL cog setting `sidePanelCardLeather` (§2q), not a per-window value. What IS kept per window is its reach count
+  (§2t): the days of use without opening the panel, which decide whether the whole edge or only the card's neighborhood
+  brings the card in — moved by `_SidePanelCardNoteDayOfUse` / `_SidePanelCardNotePanelOpen`, saved by the record autosave
+  alone (never `_SidePanelPersistDefaults`).
 - Every drag release / collapse toggle / **Sum** click: update the live members → the window-record
   autosave captures them (`_CaptureWindowRecord`) → a GRANULAR freshest-disk RMW exports ONLY the
   adjusted field as the new global default (`_SidePanelPersistDefaults` — a width drag never
@@ -3110,7 +4032,9 @@ below).
   weakly and is stopped by `~TerminalPage`; the strip is hidden by opacity, never `Visibility`, so its chevron stays in
   the UI Automation tree. The leather card that replaced it (§2q) keeps all of that; its look costs one button
   and seven childless elements or Shapes, a grain bitmap of the card's own pixels (12 × 40 at 100%), and a skin pass
-  that writes nothing unless the leather, the dock or the display scale changed (`_sidePanelStripSkinKey`).
+  that writes nothing unless the leather, the dock or the display scale changed (`_sidePanelStripSkinKey`). Its reach
+  (§2t) adds one tick compare per pointer event over a collapsed panel's window, one `GetLocalTime` a minute while the
+  pointer moves there, and one record save and log line per window per day of use; the zone itself is arithmetic.
 - Pin to Top (§2j): one integer comparison per sort step, one lean read per menu open, one lean snapshot per pin click;
   the pushpin exists only on a pinned card (built at its first pinned apply, dropped at unpin), is not hit-testable and
   adds no handler, and the band's rounded shape stays childless.
@@ -3131,6 +4055,18 @@ below).
 
 ## 6. Files
 
+- **Sess (§2r):** `AgentMaster/SidePanelHistory.h` (new, pure: the scopes and their tokens, the text rule over a closed row's
+  names and touched paths, the closed facts, the order, the ranges, the divider's geometry, the words), `AgentMaster/SidePanelFilters.h`
+  (`SidePanelFilterFacts::closed`, the State facet's verdict), `AgentMaster/SessionRegistry.{h,cpp}` (`SnapshotArchivedForCards`),
+  `AgentMaster/SessionModels.h` + `Persistence.cpp` (the two settings and the two window-record fields, the scopes as tokens),
+  `TerminalPage.h` (the card model's `closed` / `header`, the card view's divider band, `AgentSidePanelClosedFacts`, the
+  members and declarations), `TerminalPage.AgentSidePanel.cpp` (the button, the six-column line, the history's state, query,
+  worker, ranges, footer, content search, closed gestures, the shared closed-session menu, the hover panel, the merge into the
+  list update and the divider's geometry in the realize pass), `TerminalPage.AgentWindowRecord.cpp` (capture),
+  `TerminalPage.AgentEngine.cpp` (the destructor's `_SidePanelHistoryShutdown`, the cog preserve),
+  `AgentManagerContent.Settings.cpp` (the cog preserve), `tests/tests_sidepanel.cpp` (`TestSidePanelHistory`),
+  `tests/tests_state.cpp` (`SnapshotArchivedForCards`), `tests/tests_persistence.cpp` (the fields), `e2e/amdriver/ui/sidepanel.py`
+  (`HEADER_ORDER`, `SESS_ID`).
 - `TerminalPage.AgentSidePanel.cpp` (new TU; includes `AgentManagerContent.Internal.h` for the
   board's shared helpers), `TerminalPage.xaml` (the ContentArea wrapper), `TerminalPage.h`
   (members + decls, and the card's `AgentSidePanelCardModel` / `AgentSidePanelCardView` structs —
@@ -3268,13 +4204,15 @@ below).
   `e2e/amdriver/ui/sidepanel.py` (`filter_chips` without the new ids, `pause_link`, `filter_paused`, `chip_toggle`,
   `paused_chips`), `e2e/README.md` (the driver's table).
   The card's Filter menu (§2l): `AgentManagerContent.{h,Tree.cpp}` (`SessionMenuHost::afterTags`, called right under the
-  Tags item of `_PopulateSessionMenu`), `AgentMaster/SessionModels.h` (`SidePanelFilters::branch` / `forkFamilyOf`),
-  `AgentMaster/SidePanelFilters.h` (the facets `Branch` and `ForkFamily` — their bits, chips, switches and JSON —,
-  `SidePanelOneLineOrEmpty`, `SidePanelFoldId`, `SidePanelForkLink` / `SidePanelForkFamily`, `SidePanelFolderLevels`,
-  `SidePanelFolderHint`, `SidePanelCardPick` / `SidePanelFiltersForCardPick` / `SidePanelCardPickIsWholeFilter` /
-  `SidePanelApplyCardPick`; the matcher's two new facts), `TerminalPage.AgentSidePanel.cpp` (`_SidePanelAppendFilterItems`,
-  `_SidePanelApplyCardFilterPick`, `_SidePanelClearAllFilters`, `_SidePanelNoteForkLinks`, `_SidePanelForkFamilyIds`,
-  `_SidePanelEnsureForkIndex`, the file-local `SidePanelWorkOutForkFamily`; the card's `afterTags` hook; the fork family
+  Tags item of `_PopulateSessionMenu`), `AgentMaster/SessionModels.h` (`SidePanelFilters::branches` / `forkFamiliesOf`,
+  several values each since 2026-11-28), `AgentMaster/SidePanelFilters.h` (the facets `Branch` and `ForkFamily` — their
+  bits, chips, switches and JSON —, `SidePanelOneLineOrEmpty`, `SidePanelFoldId`, `SidePanelForkLink` /
+  `SidePanelForkFamilies` / `SidePanelForkFamily`, `SidePanelFolderLevels`, `SidePanelFolderHint`, `SidePanelCardPick` /
+  `SidePanelCardPickFacet` / `SidePanelFiltersForCardPick` / `SidePanelCardPickPicked` / `SidePanelCardPickApplies` /
+  `SidePanelApplyCardPick` (a pick adds, since 2026-11-28); the matcher's two new facts), `TerminalPage.AgentSidePanel.cpp`
+  (`_SidePanelAppendFilterItems`, `_SidePanelApplyCardFilterPick`, `_SidePanelClearAllFilters`, `_SidePanelNoteForkLinks`,
+  `_SidePanelForkFamilyIds`, `_SidePanelEnsureForkIndex`, the file-local `SidePanelWorkOutForkFamilies` /
+  `SidePanelWorkOutForkFamily`; the card's `afterTags` hook; the fork family
   in `_SidePanelSyncFactCaches`, `_SidePanelFilterFactsOf`, the list update's own index stamps and the periodic tick's
   belt; the two chips' glyphs and ids), `TerminalPage.h` (the fork family's cache members and the list's stamps, the
   declarations, a forward declaration), `tests/tests_sidepanel.cpp`
@@ -3289,7 +4227,8 @@ below).
   fills it), `tests/tests_sidepanel.cpp` (`TestSidePanelFilters`).
   The self-hiding collapsed strip (§2m): `AgentMaster/SidePanelStripReveal.h` (near, and the strip's next state for one
   pointer event — pure; new), `TerminalPage.AgentSidePanel.cpp` (`_sidePanelStripHost` built in `_InitAgentSidePanel` with
-  its band and fade, the two `ContentArea` pointer handlers, the collapsed column at 0 and the host's side in
+  its band and fade, the two `ContentArea` pointer handlers (attached while collapsed, the move one until the message
+  loop feeds the window: `_SidePanelUpdatePointerWatch`, `ContentPointerMoved`, UI_THREAD.md §20f), the collapsed column at 0 and the host's side in
   `_SidePanelApplyLayout`, the linger in `_SidePanelToggleCollapsed`, `_SidePanelStripOnPointer`, `_SidePanelStripApply`,
   `_SidePanelStripWatchTick`, `_SidePanelStripCursorNear`, `_SidePanelStripShowAfterCollapse`, `_SidePanelStripLingering`,
   the collapse item's tip, `kSidePanelStripFade` / `kSidePanelStripWatchInterval` / `kSidePanelStripHiddenStatus`),
@@ -3306,6 +4245,16 @@ below).
   `Persistence.cpp` (its word), `AgentManagerContent.{h,Settings.cpp}` (the SIDE PANEL row and its preview),
   `TerminalAppLib.vcxproj` (the two headers), `tests/tests_sidepanel.cpp` (`TestSidePanelLeatherCard`, the 25 DIP
   reach in `TestSidePanelStripReveal`), `tests/tests_persistence.cpp` (the word), `tests/m5_tests.{h,cpp}`.
+  The card's reach (§2t): `AgentMaster/SidePanelCardReach.h` (the local day numbers and their text, the count's two events,
+  the 5-day line, the zone around the card, the dispatcher both "near" reads use — pure; new), `TerminalPage.AgentSidePanel.cpp`
+  (`kSidePanelCardDayCheckMs`, `SidePanelCardLocalToday`, the seed in `_InitAgentSidePanel`, `_SidePanelCardNotePanelOpen` in
+  `_SidePanelToggleCollapsed`, `_SidePanelCardNoteDayOfUse` and the reach's "near" in `_SidePanelStripOnPointer`, the same
+  "near" in `_SidePanelStripCursorNear`, the collapse item's tip), `TerminalPage.h` (`_sidePanelCardLastDay`,
+  `_sidePanelCardDaysUnopened`, `_sidePanelCardDayCheckDueTick`, the two declarations), `TerminalPage.AgentWindowRecord.cpp`
+  (the capture), `SessionModels.h` (`WindowRecord::sidePanelCardLastDay` / `sidePanelCardDaysUnopened`), `Persistence.cpp`
+  (the record's two keys), `AgentManagerContent.Settings.cpp` (the Collapsed card tip), `TerminalAppLib.vcxproj` (the header),
+  `tests/tests_sidepanel.cpp` (`TestSidePanelCardReach`), `tests/tests_persistence.cpp` (`TestWindowRecord`'s two keys),
+  `tests/m5_tests.{h,cpp}`.
   The rename card (§2o): `AgentMaster/SessionTitleEdit.h` (the trim, the box's copy of a title, the line-break-blind
   comparison and the commit's verdict — pure; new), `AgentManagerContent.{h,Tree.cpp}` (`SessionMenuHost::rename` /
   `renameTip`, used by `_PopulateSessionMenu`'s Rename item, which also gained the id `am.sessionmenu.rename` and a

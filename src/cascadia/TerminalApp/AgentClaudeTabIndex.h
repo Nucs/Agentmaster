@@ -7,9 +7,10 @@
 // The map is keyed by SESSION, so "which session does this tab host?" (TerminalPage::_ClaudeSessionForTab) walks every
 // entry, resolves its weak reference and compares two COM objects. A loop over the window's tabs that asks it for each
 // tab is quadratic in the tab count. On 2026-11-15 the production window of 745 tabs did that twice per ~2.5 s liveness
-// sweep in the Fleet Observer's UI lane (_ObserverProbeImpl): 18 % of the UI thread's busy time, all of it in
-// weak_ref::get, operator== and Release, and the main part of the 50-166 ms stalls that delayed typing in every window
-// (they all share one UI thread). The window-record capture made the same scan for every tab after each tab switch.
+// sweep in the Fleet Observer's UI lane (_ObserverProbeImpl then; its bind pass is _ObserverProbeBindPass now): 18 % of
+// the UI thread's busy time, all of it in weak_ref::get, operator== and Release, and the main part of the 50-166 ms
+// stalls that delayed typing in every window (they all share one UI thread). The window-record capture made the same
+// scan for every tab after each tab switch.
 //
 // Build one AgentClaudeTabIndex at the start of such a pass and ask it per tab: n weak resolves and n identity reads to
 // build, one identity read and one hash lookup per question.

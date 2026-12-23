@@ -23,6 +23,7 @@
 #include "Json.h"
 #include "SessionModels.h"
 #include "StateFileGuard.h" // StateFileStatus (FleetLoad) + the guard every state write goes through
+#include "TabTrail.h" // TabTrail + its document — tab-trail.json (TAB_TRAIL.md), read and written below
 
 namespace Agentmaster::StateCompat
 {
@@ -56,6 +57,12 @@ namespace Agentmaster
     std::wstring ToString(PromptOrigin o);
     PromptOrigin PromptOriginFromString(std::wstring_view s);
     std::wstring ToString(ExplorerSort s);
+    // Agentmaster: the stored word of a sort order (settings.json's treeSort / boardSort) back to its order — the
+    // inverse of ToString(ExplorerSort). A word this build does not know reads as MostRecent, the default of both
+    // settings, so a hand-edited or newer-build value shows the order a fresh profile starts on.
+    //   s       — the stored word (case-sensitive): newest / oldest / active / recent / alpha / pid.
+    //   returns — the order the word names; ExplorerSort::MostRecent for any other word, the empty one included.
+    //   throws  — nothing (compares views; allocates nothing).
     ExplorerSort ExplorerSortFromString(std::wstring_view s);
     std::wstring ToString(TabRenameCommitMode m);
     TabRenameCommitMode TabRenameCommitModeFromString(std::wstring_view s);
@@ -84,6 +91,14 @@ namespace Agentmaster
     QueuedPrompt PromptFromJson(const json::Value& v);
     json::Value ToJson(const AutorunnerState& a);
     AutorunnerState AutorunnerFromJson(const json::Value& v);
+    /// <summary>
+    /// A session record as every store saves it (the fleet store's rows via FleetSplitRows, sessions.json, the shadows). ⚠ Leaves
+    /// out every prompt still waiting for a voice note's transcript (QueuedPrompt::remoteTranscribing, MESSAGING.md §21.65): its
+    /// transcription lives only in this process, so a saved copy could never be filled and would hold the queue for good.
+    /// </summary>
+    /// <param name="s">The session.</param>
+    /// <returns>The JSON object.</returns>
+    /// <exception cref="std::bad_alloc">If the document cannot be allocated.</exception>
     json::Value ToJson(const SessionInfo& s);
     SessionInfo SessionFromJson(const json::Value& v);
     json::Value ToJson(const PlanTemplate& t);
@@ -366,7 +381,8 @@ namespace Agentmaster
 
     // The OLDER-WRITER REPAIR, once per process at the start of the engine, BEFORE anything of the run writes a state file:
     // a state document of the profile (sessions.json, settings.json, layout.json, open-windows.json, templates.json,
-    // recent-dirs.json, model-list.json, dir-colors.json, dir-env.json, launch-presets.json, every windows\*.json) whose
+    // recent-dirs.json, filter-folders.json, model-list.json, dir-colors.json, dir-env.json, launch-presets.json, tab-trail.json,
+    // every windows\*.json) whose
     // text has no writer stamp, though its shadow has one and is OLDER than the file, was rewritten since by a build that
     // drops unknown fields (a release before PERSISTENCE.md §17). The members that build provably did not know are put
     // back from the shadow (StateCompat.h RestoreKeysDroppedByOlderWriter, volatile members excepted) and the repaired
@@ -408,6 +424,40 @@ namespace Agentmaster
     json::Value DirColorsRoundTrip(const json::Value& disk);
     json::Value DirEnvRoundTrip(const json::Value& disk);
     json::Value LaunchPresetsRoundTrip(const json::Value& disk);
+    // tab-trail.json (TAB_TRAIL.md, Back / Forward's history). A saved document holds no live shell (only sessions and shells
+    // named by their place), so its round trip needs no tab: TabTrailDocument(TabTrailFromDocument(disk)) with no shell lookup.
+    json::Value TabTrailRoundTrip(const json::Value& disk);
+
+    // Agentmaster (TAB_TRAIL.md, the user's pick of 2026-11-25 "Remember across restarts"): THE TAB TRAIL's profile document,
+    // tab-trail.json — Back / Forward's history across every window. Read once per process, by the first window that
+    // registers with the trail (TerminalPage.AgentTabTrail.cpp), and written by its debounced save and at a window's close or
+    // the app's quit. The document is TabTrail.h's own (TabTrailDocument / TabTrailFromDocument).
+    //   returns - the trail it holds, normalized (shells PENDING until their window restores its tabs); an EMPTY trail when the
+    //             file is missing, cannot be read (logged by the read, and marked so the next save keeps a copy of it —
+    //             PERSISTENCE.md §15) or is not a document of ours.
+    // Throws std::bad_alloc only.
+    TabTrail LoadTabTrail();
+    // LoadTabTrail with an explicit profile folder — the harness's seam (AgentmasterStateDir() is resolved once per process,
+    // and a direct harness run must never touch the live profile's trail).
+    //   profileDir - the profile folder holding tab-trail.json.
+    //   returns    - as LoadTabTrail.
+    // Throws std::bad_alloc only.
+    TabTrail LoadTabTrailIn(const std::wstring& profileDir);
+    // Write tab-trail.json through the state-file guard and the residue (WriteStateDocument; keepDroppedElements false: the
+    // loader drops stops ON PURPOSE — the cap, a merged neighbor, a gone shell — so a dropped stop must stay dropped instead of
+    // riding along as residue, as in filter-folders.json). ⚠ The caller builds the document (TabTrailDocument with the live
+    // shells' places, which only the windows can tell); this only writes it.
+    //   document - the document to write.
+    //   returns  - true when the file now holds it; false when a guard refused or the write failed (logged; the file keeps its
+    //              bytes).
+    // Throws std::bad_alloc only.
+    bool SaveTabTrail(json::Value document);
+    // SaveTabTrail with an explicit profile folder — the harness's seam (see LoadTabTrailIn).
+    //   profileDir - the profile folder holding tab-trail.json.
+    //   document   - as SaveTabTrail.
+    //   returns    - as SaveTabTrail.
+    // Throws std::bad_alloc only.
+    bool SaveTabTrailIn(const std::wstring& profileDir, json::Value document);
 
     void SaveTemplates(const std::vector<PlanTemplate>& templates);
     std::vector<PlanTemplate> LoadTemplates();
@@ -731,7 +781,8 @@ namespace Agentmaster
     void MigrateDirColorsToV2IfNeeded();
 
     // ---- templates: build + apply ----
-    // Capture a session's current queue as a reusable template.
+    // Capture a session's current queue as a reusable template. A voice note still being transcribed (MESSAGING.md §21.65) is
+    // left out: it has no words, and applied later it would be an empty prompt the runner sends.
     PlanTemplate MakeTemplateFromQueue(const std::wstring& name, const std::vector<QueuedPrompt>& queue);
     // Append a template's prompts to a queue with FRESH ids and status reset to Pending
     // (so applying never accidentally re-marks something Sent). Pure.

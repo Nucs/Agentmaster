@@ -96,12 +96,16 @@
 // toggle judged against the record as it is, a line turned off turning back on as it was, the removal by any spelling, the
 // line's words, and a line's coverage equal to the matcher's By Folder verdict for that folder alone. And THE CARD'S FILTER
 // MENU (the user's request of 2026-11-12): the two facets only a card sets, Branch and ForkFamily (the record, what applies,
-// the matcher - a branch exactly, a family by membership -, their chips after the folders', their x and click, a pick
-// resuming, their JSON and what normalizing keeps); the fork family as the connected component of the fork links, ids in
-// any case; the Folder submenu's levels (nearest first, no drive or share root, any spelling, the cap) and a line's dim hint
-// (a short path whole, a deep one cut in the middle around an ellipsis, never longer than its cap); and a card pick - the
-// record of each line, the filter started over whatever it held, the check on the line that is the whole filter (by
-// identity, only while it applies and no text is typed), the drop on its second click, a line that names nothing.
+// the matcher - a branch exactly, a family by membership; several of each since 2026-11-28, OR between them -, their chips
+// after the folders' (one chip naming every value), their x and click, a pick resuming, their JSON - one value as before,
+// several with the list beside it, and the list an older build left stale - and what normalizing keeps); the fork family
+// as the connected component of the fork links, ids in any case, and the union of several families in one walk; the Folder
+// submenu's levels (nearest first, no drive or share root, any spelling, the cap) and a line's dim hint (a short path whole,
+// a deep one cut in the middle around an ellipsis, never longer than its cap); and a card pick - since the user's request
+// of 2026-11-28 ("ALL those filters there should not be replacing but appending themselves to existing filter") a pick
+// ADDS: the record of each line, each kind added beside whatever the filter holds (the other picks, the switches and the
+// typed text untouched), the check while a pick is in effect (by identity), its click taking that one pick out, a dimmed
+// or paused pick switched on, a fork family named twice taken out in one click, a line that names nothing.
 //
 // TestSidePanelStripReveal pins WHEN the collapsed panel's card shows (AgentMaster/SidePanelStripReveal.h, SIDE_PANEL.md
 // sections 2m and 2q; the user's requests of 2026-11-12 and 2026-11-20): near = within 25 DIPs of the 12 DIP card (37 from
@@ -125,6 +129,30 @@
 // LF respelled as the TextBox's lone CR, a CR title untouched); the line-break-blind comparison; the commit's verdict - blank
 // writes nothing, an untouched card writes nothing whatever breaks the title was stored with, an edit (a case change too)
 // writes the trimmed text; and the header's first line.
+//
+// TestSidePanelHistory pins the header's "Sess" toggle's rules (AgentMaster/SidePanelHistory.h, SIDE_PANEL.md section 2r; the
+// user's request of 2026-11-23, "make the sidemenu become the sessions page just by searching", and their picks: closed only
+// below the open cards, the names rule with the hover panel's scopes, "Grows as you scroll", dimmed): the scope bits and their
+// stored tokens (all sixteen masks round-trip, case, separators, an unknown or partial token skipped); the text rule over a
+// closed row's names - AND across fields, the folder slash-insensitive, a whole GUID as identity on the id or the fork parent,
+// Fuzzy only when picked, a quoted phrase exact - and its touched paths (a folder, a leaf, never for a GUID); the facts a
+// closed row gives the funnel's matcher (a By State pick, Unread and Pinned hide it, its star, draft, tags, activity, folders
+// and branch are judged, the same facts as an OPEN card keep their old verdict); the order of every card order behind the
+// tiers, unknown times last, and a strict weak ordering over a seeded mix with equal and unknown keys; the ranges' rule; the
+// divider band's geometry (uniform offsets above, inside and below the band, the spacers on each side, an extent that is the
+// same for every realized range); and the words (the count's separators, the divider, the footer).
+//
+// TestSidePanelStats pins the side panel's STATS ROW (AgentMaster/SidePanelStats.h, SIDE_PANEL.md section 2s; the user's
+// request of 2026-11-26, "a whole row dedicated to stats ... each o is a circle colored like in the card's status", and their
+// picks: always in card mode, a click toggles the state filter, a gray half-filled closed circle, only states with sessions):
+// the places (the six states in the board's order, the closed circle last; an unknown state counted nowhere); the counts as
+// the list update gathers them, replayed on the pure matcher - with no filter, a folder, a paused row or the state chip off
+// they add up to the list, and with a state picked the picked circle counts exactly the cards listed while an unpicked one
+// counts what a click would add, under every other filter; the circles - only states with sessions show, a picked state
+// keeps its circle at 0, an applied pick rings bright and dims the others, a paused row or an off chip holds the picks
+// (faint ring) and dims nothing, another facet's chip leaves it alone, the closed circle shows with closed rows and is never
+// ringed or dimmed; the count's words ("1119 of 1119" filtered, "N sessions" not, singular) and tooltip; and every circle's
+// tooltip (each click case, the paused row's note, the closed circle's words without a click), name and status.
 
 #include "m5_tests.h"
 
@@ -137,8 +165,11 @@
 #include "../SidePanelAiList.h" // the AI view's list rule: only a request's end or a reset changes it (TestSidePanelAiList)
 #include "../SidePanelAiCopy.h" // the crossed circle's refill and the copy button's Markdown (TestSidePanelAiCopy)
 #include "../SidePanelFilters.h" // the funnel's FILTERS: facets, matcher, edits, chips, the record's JSON (TestSidePanelFilters)
+#include "../SidePanelHistory.h" // the Sess toggle's closed-session history: scopes, text rule, facts, order, ranges, divider geometry (TestSidePanelHistory)
 #include "../SidePanelPins.h" // Pin to Top: pinned cards first, the newest pin on top, the pin stamp, the re-home carry (TestSidePanelPins)
+#include "../SidePanelStats.h" // the stats row under the filter box: the per-state counts, the circles, the count's words, every circle's texts (TestSidePanelStats)
 #include "../SidePanelStripReveal.h" // the collapsed card's auto-hide: when the pointer is near it, and the card's next state (TestSidePanelStripReveal)
+#include "../SidePanelCardReach.h" // the collapsed card's reach: the day count, the 5-day line, the zone around the card (TestSidePanelCardReach)
 #include "../SidePanelLeatherCard.h" // the collapsed card's look and place: the leathers, the tones, the thread's path, the grain (TestSidePanelLeatherCard)
 #include "../StatusIconMotion.h" // the status icon's motion rule, shared by the tab header and the card icon (TestStatusIconMotion)
 #include "../VirtualListWindow.h" // the virtualized card list's realized rows (TestVirtualListWindow)
@@ -1983,13 +2014,49 @@ void TestSidePanelFilters()
         {
             all |= SidePanelFacetBit(static_cast<SidePanelFacet>(i));
         }
-        CHECK(all == kSidePanelAllFacets && kSidePanelFacetCount == 11, "filters facets: the eleven facet bits are distinct and make the all-pass mask");
+        CHECK(all == kSidePanelAllFacets && kSidePanelFacetCount == 21, "filters facets: the twenty-one facet bits (eleven + ten NOT twins) are distinct and make the all-pass mask");
         CHECK(static_cast<int>(SidePanelFacet::Text) == 8 && static_cast<int>(SidePanelFacet::Branch) == 9 && static_cast<int>(SidePanelFacet::ForkFamily) == 10,
               "filters facets: Branch and ForkFamily were added at the enum's end - no earlier facet's value moved");
+        CHECK(static_cast<int>(SidePanelFacet::NotFolder) == 11 && static_cast<int>(SidePanelFacet::NotForkFamily) == 20,
+              "filters facets: the NOT twins were added after ForkFamily - no earlier facet's value moved");
         const uint32_t allButState = kSidePanelAllFacets & ~SidePanelFacetBit(SidePanelFacet::State);
         CHECK(SidePanelPassesAllBut(allButState, SidePanelFacet::State), "filters facets: failing only By State passes 'every facet but State'");
         CHECK(!SidePanelPassesAllBut(allButState, SidePanelFacet::Tag), "filters facets: failing By State does not pass 'every facet but Tag'");
         CHECK(SidePanelPassesAllBut(kSidePanelAllFacets, SidePanelFacet::Active), "filters facets: a listed session passes 'every facet but X' for any X");
+    }
+
+    // The panel's sections and their app-wide memory (SIDE_PANEL.md §2l "The sections remember"; the user's request of
+    // 2026-12-04): which of By State / By Tag / Active within are expanded, stored as tokens in settings.json.
+    {
+        const uint32_t state = SidePanelFacetBit(SidePanelFacet::State);
+        const uint32_t tag = SidePanelFacetBit(SidePanelFacet::Tag);
+        const uint32_t active = SidePanelFacetBit(SidePanelFacet::Active);
+        CHECK(kSidePanelFilterSectionBits == (state | tag | active), "filters sections: exactly By State, By Tag and Active within are sections");
+        CHECK(kDefaultSidePanelFilterSections == active, "filters sections: the default opens Active within alone");
+        CHECK(SidePanelIsFilterSection(SidePanelFacet::Tag) && !SidePanelIsFilterSection(SidePanelFacet::Draft) && !SidePanelIsFilterSection(SidePanelFacet::Folder),
+              "filters sections: a flag or By Folder is no section");
+        // The header's click.
+        CHECK(SidePanelToggleFilterSection(active, SidePanelFacet::Active) == 0u, "filters sections: a click folds an open section");
+        CHECK(SidePanelToggleFilterSection(active, SidePanelFacet::State) == (state | active), "filters sections: a click opens a folded section and keeps the others");
+        CHECK(SidePanelToggleFilterSection(active, SidePanelFacet::Draft) == active, "filters sections: a facet that is no section changes nothing");
+        CHECK(SidePanelToggleFilterSection(active | SidePanelFacetBit(SidePanelFacet::Unread), SidePanelFacet::Tag) == (tag | active),
+              "filters sections: a stray bit that is no section is dropped on a click");
+        // The stored form, both ways.
+        CHECK(SidePanelFilterSectionTokens(0) == L"", "filters sections: every section folded stores as \"\"");
+        CHECK(SidePanelFilterSectionTokens(active | state) == L"state active" && SidePanelFilterSectionTokens(state | tag | active) == L"state tag active",
+              "filters sections: the tokens in the panel's order, space-separated");
+        CHECK(SidePanelFilterSectionTokens(SidePanelFacetBit(SidePanelFacet::Favorite) | tag) == L"tag", "filters sections: a bit that is no section is never stored");
+        CHECK(ParseSidePanelFilterSectionTokens(L"") == 0u && ParseSidePanelFilterSectionTokens(L" ,; ") == 0u, "filters sections: an empty list reads as every section folded");
+        CHECK(ParseSidePanelFilterSectionTokens(L"ACTIVE;tag, telepathy  state") == (state | tag | active),
+              "filters sections: tokens read without case and with any separator; an unknown token is skipped");
+        CHECK(ParseSidePanelFilterSectionTokens(L"activ act ive") == 0u, "filters sections: a partial token is no token");
+        bool roundTrip = true;
+        for (uint32_t mask = 0; mask <= kSidePanelFilterSectionBits; ++mask)
+        {
+            const uint32_t sections = mask & kSidePanelFilterSectionBits;
+            roundTrip = roundTrip && ParseSidePanelFilterSectionTokens(SidePanelFilterSectionTokens(mask)) == sections;
+        }
+        CHECK(roundTrip, "filters sections: every mask round-trips through its tokens (section bits only)");
     }
 
     // The six states.
@@ -2576,37 +2643,48 @@ void TestSidePanelFilters()
 
     // THE CARD'S FILTER MENU (SIDE_PANEL.md section 2l "The card's Filter menu"; the user's request of 2026-11-12): the two
     // facets only a card sets (Branch, ForkFamily), the fork family itself, the Folder submenu's levels and a line's dim
-    // hint, and a pick that starts the filter over.
+    // hint, and a pick that ADDS to the filter (the user's request of 2026-11-28; it started the filter over before).
     {
         // Branch and ForkFamily as facets of the record.
         {
             SidePanelFilters f;
-            f.branch = L"agentmaster";
+            f.branches = { L"agentmaster" };
             CHECK(SidePanelFiltersActive(f) && SidePanelActiveFacets(f, false) == SidePanelFacetBit(SidePanelFacet::Branch) && SidePanelFacetPicked(f, SidePanelFacet::Branch),
                   "card facets: a branch alone is the Branch facet");
-            f.forkFamilyOf = L"11111111-aaaa-bbbb-cccc-000000000001";
+            f.forkFamiliesOf = { L"11111111-aaaa-bbbb-cccc-000000000001" };
             CHECK(SidePanelActiveFacets(f, false) == (SidePanelFacetBit(SidePanelFacet::Branch) | SidePanelFacetBit(SidePanelFacet::ForkFamily)) && SidePanelFiltersStatusText(f) == L"2 filters on",
                   "card facets: a fork family is a facet of its own (two filters on)");
             CHECK(SidePanelFiltersInEffect(f) == f, "card facets: both apply while nothing is off");
             auto off = f;
             off.offFacets = SidePanelFacetBit(SidePanelFacet::Branch);
             const auto applied = SidePanelFiltersInEffect(off);
-            CHECK(applied.branch.empty() && applied.forkFamilyOf == f.forkFamilyOf && !SidePanelFacetInEffect(off, SidePanelFacet::Branch) && SidePanelFacetInEffect(off, SidePanelFacet::ForkFamily),
+            CHECK(applied.branches.empty() && applied.forkFamiliesOf == f.forkFamiliesOf && !SidePanelFacetInEffect(off, SidePanelFacet::Branch) && SidePanelFacetInEffect(off, SidePanelFacet::ForkFamily),
                   "card facets: the branch chip switched off leaves the branch out and the fork family in");
             CHECK((kSidePanelOffFacetBits & SidePanelFacetBit(SidePanelFacet::Branch)) != 0 && (kSidePanelOffFacetBits & SidePanelFacetBit(SidePanelFacet::ForkFamily)) != 0,
                   "card facets: both chips can be switched off by a click");
+            auto two = f;
+            two.branches = { L"agentmaster", L"main" };
+            CHECK(SidePanelFiltersStatusText(two) == L"2 filters on", "card facets: two branches are still ONE filter (one facet), like two states");
             // The matcher.
             auto here = FilterFacts(L"", L"");
             here.branch = L"agentmaster";
             auto elsewhere = FilterFacts(L"", L"");
             elsewhere.branch = L"Agentmaster";
             SidePanelFilters onlyBranch;
-            onlyBranch.branch = L"agentmaster";
+            onlyBranch.branches = { L"agentmaster" };
             const SidePanelFilterMatcher bm{ onlyBranch, kNow };
             CHECK(bm.NeedsBranch() && !bm.NeedsForkFamily() && bm.Matches(here, true) && !bm.Matches(elsewhere, true) && !bm.Matches(FilterFacts(L"", L""), true),
                   "card facets matcher: a branch matches exactly - another case and an unknown branch do not");
+            // Several branches: OR between them (a pick adds since 2026-11-28), each still exact.
+            auto onMain = FilterFacts(L"", L"");
+            onMain.branch = L"main";
+            SidePanelFilters twoBranches;
+            twoBranches.branches = { L"agentmaster", L"main" };
+            const SidePanelFilterMatcher tm{ twoBranches, kNow };
+            CHECK(tm.Matches(here, true) && tm.Matches(onMain, true) && !tm.Matches(elsewhere, true) && !tm.Matches(FilterFacts(L"", L""), true),
+                  "card facets matcher: two branches list the sessions on either, and still nothing in another case or unknown");
             SidePanelFilters onlyFamily;
-            onlyFamily.forkFamilyOf = L"anchor";
+            onlyFamily.forkFamiliesOf = { L"anchor" };
             const SidePanelFilterMatcher fm{ onlyFamily, kNow };
             auto member = FilterFacts(L"", L"");
             member.inForkFamily = true;
@@ -2620,10 +2698,10 @@ void TestSidePanelFilters()
             // The chips: after the folders, before the states.
             SidePanelFilters row;
             SidePanelAddFolderFilter(row, L"K:\\source\\Agentmaster", true);
-            row.branch = L"agentmaster";
-            row.forkFamilyOf = L"anchor";
+            row.branches = { L"agentmaster" };
+            row.forkFamiliesOf = { L"anchor" };
             SidePanelToggleState(row, SidePanelStateBit(SessionState::Running));
-            const auto chips = SidePanelFilterChips(row, L"login", false, L"login page e2e");
+            const auto chips = SidePanelFilterChips(row, L"login", false, std::vector<std::wstring>{ L"login page e2e" });
             std::wstring kinds;
             for (const auto& c : chips)
             {
@@ -2633,24 +2711,42 @@ void TestSidePanelFilters()
             CHECK(chips.size() == 5 && chips[1].text == L"agentmaster" && chips[2].text == L"fork family: login page e2e" && chips[2].tip.find(L"login page e2e") != std::wstring::npos,
                   "card chips: the branch chip shows the branch, the family chip the session it is the family of");
             CHECK(SidePanelFilterChips(row, L"").size() == 4 && SidePanelFilterChips(row, L"")[2].text == L"fork family", "card chips: with no name known the family chip reads 'fork family'");
-            CHECK(chips.size() == 5 && SidePanelFiltersWithoutChip(row, chips[1]).branch.empty() && SidePanelFiltersWithoutChip(row, chips[1]).forkFamilyOf == L"anchor" && SidePanelFiltersWithoutChip(row, chips[2]).forkFamilyOf.empty() && SidePanelFiltersWithoutChip(row, chips[2]).branch == L"agentmaster",
+            CHECK(chips.size() == 5 && SidePanelFiltersWithoutChip(row, chips[1]).branches.empty() && SidePanelFiltersWithoutChip(row, chips[1]).forkFamiliesOf == std::vector<std::wstring>({ L"anchor" }) &&
+                      SidePanelFiltersWithoutChip(row, chips[2]).forkFamiliesOf.empty() && SidePanelFiltersWithoutChip(row, chips[2]).branches == std::vector<std::wstring>({ L"agentmaster" }),
                   "card chips x: each of the two chips drops its own pick alone");
             bool textOff = false;
             auto toggled = row;
             CHECK(chips.size() == 5 && SidePanelToggleChip(toggled, chips[2], true, textOff) && toggled.offFacets == SidePanelFacetBit(SidePanelFacet::ForkFamily) && SidePanelFilterChips(toggled, L"")[2].off && !SidePanelFilterChips(toggled, L"")[1].off,
                   "card chips: a click on the family chip switches it off alone");
             CHECK(SidePanelChipFacet(SidePanelChipKind::Branch) == SidePanelFacet::Branch && SidePanelChipFacet(SidePanelChipKind::ForkFamily) == SidePanelFacet::ForkFamily, "card chips: the new kinds map to their facets");
+            // Several values: ONE chip naming them all (like the State chip), its x dropping them all.
+            auto many = row;
+            many.branches = { L"agentmaster", L"main" };
+            many.forkFamiliesOf = { L"anchor", L"0123456789abcdef" };
+            const auto manyChips = SidePanelFilterChips(many, L"", false, std::vector<std::wstring>{ L"login page e2e" });
+            CHECK(manyChips.size() == 4 && manyChips[1].text == L"agentmaster or main" && manyChips[1].tip.find(L"any of the git branches agentmaster or main") != std::wstring::npos,
+                  "card chips: two branches are one chip that names both");
+            CHECK(manyChips.size() == 4 && manyChips[2].text == L"fork family: login page e2e or 01234567" && manyChips[2].tip.find(L"\x201Clogin page e2e\x201D and 01234567") != std::wstring::npos,
+                  "card chips: two families are one chip naming each - a title, or (unknown) the id's first 8 characters");
+            CHECK(manyChips.size() == 4 && SidePanelFiltersWithoutChip(many, manyChips[1]).branches.empty() && SidePanelFiltersWithoutChip(many, manyChips[2]).forkFamiliesOf.empty(),
+                  "card chips x: the chip of several values drops them all");
             // A pick resumes.
             auto pausedRow = row;
             pausedRow.paused = true;
             pausedRow.offFacets = SidePanelFacetBit(SidePanelFacet::Branch);
             auto otherBranch = pausedRow;
-            otherBranch.branch = L"main";
+            otherBranch.branches = { L"agentmaster", L"main" };
             const auto resumed = SidePanelFiltersAfterPick(pausedRow, otherBranch);
-            CHECK(!resumed.paused && resumed.offFacets == 0, "card facets resume: another branch picked switches the branch chip on and resumes the row");
+            CHECK(!resumed.paused && resumed.offFacets == 0, "card facets resume: another branch added switches the branch chip on and resumes the row");
             auto noBranch = pausedRow;
-            noBranch.branch.clear();
+            noBranch.branches.clear();
             CHECK(SidePanelFiltersAfterPick(pausedRow, noBranch).paused, "card facets resume: the branch dropped leaves the row paused");
+            auto otherFamily = pausedRow;
+            otherFamily.forkFamiliesOf = { L"ANCHOR", L"second" };
+            CHECK(!SidePanelFiltersAfterPick(pausedRow, otherFamily).paused, "card facets resume: another family added resumes the row");
+            auto sameFamily = pausedRow;
+            sameFamily.forkFamiliesOf = { L"ANCHOR" };
+            CHECK(SidePanelFiltersAfterPick(pausedRow, sameFamily).paused, "card facets resume: the same anchor in another case adds nothing (ids compare folded)");
         }
 
         // The JSON of the two facets, and what normalizing accepts.
@@ -2660,20 +2756,41 @@ void TestSidePanelFilters()
                 return v ? *v : json::Value{};
             };
             SidePanelFilters f;
-            f.branch = L"feature/side-panel";
-            f.forkFamilyOf = L"11111111-aaaa-bbbb-cccc-000000000001";
+            f.branches = { L"feature/side-panel" };
+            f.forkFamiliesOf = { L"11111111-aaaa-bbbb-cccc-000000000001" };
             f.offFacets = SidePanelFacetBit(SidePanelFacet::Branch) | SidePanelFacetBit(SidePanelFacet::ForkFamily);
             const auto text = json::Dump(SidePanelFiltersToJson(f));
             CHECK(SidePanelFiltersFromJson(parse(text)) == f, "card facets json: the branch, the family's session and both switches round-trip");
             CHECK(text.find(L"\"branch\":\"feature/side-panel\"") != std::wstring::npos && text.find(L"\"forkFamilyOf\":\"11111111-aaaa-bbbb-cccc-000000000001\"") != std::wstring::npos && text.find(L"\"off\":[\"branch\",\"family\"]") != std::wstring::npos,
                   "card facets json: stored as the branch's name, the session's id and the two facets' tokens");
+            CHECK(text.find(L"\"branches\"") == std::wstring::npos && text.find(L"\"forkFamiliesOf\"") == std::wstring::npos,
+                  "card facets json: ONE value writes no list - the file is what a build of the one-value record wrote");
             const auto odd = SidePanelFiltersFromJson(parse(LR"({"branch":7,"forkFamilyOf":["x"],"draft":true})"));
-            CHECK(odd.branch.empty() && odd.forkFamilyOf.empty() && odd.draft, "card facets json: a branch or an id that is not a string reads as not set");
+            CHECK(odd.branches.empty() && odd.forkFamiliesOf.empty() && odd.draft, "card facets json: a branch or an id that is not a string reads as not set");
+            // SEVERAL values (a pick adds since 2026-11-28): the first in the one-value key, the whole list beside it.
+            SidePanelFilters multi;
+            multi.branches = { L"main", L"feature/x" };
+            multi.forkFamiliesOf = { L"aaaa", L"bbbb", L"cccc" };
+            const auto multiText = json::Dump(SidePanelFiltersToJson(multi));
+            CHECK(multiText.find(L"\"branch\":\"main\"") != std::wstring::npos && multiText.find(L"\"branches\":[\"main\",\"feature/x\"]") != std::wstring::npos &&
+                      multiText.find(L"\"forkFamilyOf\":\"aaaa\"") != std::wstring::npos && multiText.find(L"\"forkFamiliesOf\":[\"aaaa\",\"bbbb\",\"cccc\"]") != std::wstring::npos,
+                  "card facets json: several values write the first as before plus the whole list");
+            CHECK(SidePanelFiltersFromJson(parse(multiText)) == multi, "card facets json: several branches and families round-trip");
+            // A build that knows only the one-value key reads the first value and keeps the list as residue; its edits are
+            // recognized by the list's head.
+            const auto stale = SidePanelFiltersFromJson(parse(LR"({"branch":"other","branches":["main","feature/x"],"forkFamilyOf":"AAAA","forkFamiliesOf":["aaaa","bbbb"]})"));
+            CHECK(stale.branches == std::vector<std::wstring>({ L"other" }), "card facets json: a list whose head is not the one value (an older build picked another branch) is stale - the one value alone");
+            CHECK(stale.forkFamiliesOf == std::vector<std::wstring>({ L"aaaa", L"bbbb" }), "card facets json: an id list's head matches its one value whatever the case");
+            const auto dropped = SidePanelFiltersFromJson(parse(LR"({"branches":["main","feature/x"],"draft":true})"));
+            CHECK(dropped.branches.empty() && dropped.draft, "card facets json: a list with no one value beside it (an older build cleared the facet) is stale - no branch");
+            const auto junk = SidePanelFiltersFromJson(parse(LR"({"branch":"main","branches":"main"})"));
+            CHECK(junk.branches == std::vector<std::wstring>({ L"main" }), "card facets json: a list of the wrong type is ignored - the one value stands");
             SidePanelFilters raw;
-            raw.branch = L"  main \t";
-            raw.forkFamilyOf = L"abc\ndef";
+            raw.branches = { L"  main \t", L"main", L"Main", L"" };
+            raw.forkFamiliesOf = { L"abc\ndef", L"ABCD", L"abcd" };
             const auto n = NormalizeSidePanelFilters(raw);
-            CHECK(n.branch == L"main" && n.forkFamilyOf.empty(), "card facets normalize: blanks are cut; a value with a line break is not kept");
+            CHECK(n.branches == std::vector<std::wstring>({ L"main", L"Main" }) && n.forkFamiliesOf == std::vector<std::wstring>({ L"ABCD" }),
+                  "card facets normalize: blanks are cut, a value with a line break or none is dropped, a branch kept once exactly (case matters), an id once folded (the first spelling kept)");
             CHECK(SidePanelOneLineOrEmpty(std::wstring(300, L'x'), kSidePanelBranchMaxChars).empty() && SidePanelOneLineOrEmpty(L"   ", 10).empty() && SidePanelOneLineOrEmpty(L"a b", 10) == L"a b",
                   "card facets normalize: a value past the length cap or all blanks is not kept; an inner space is");
         }
@@ -2693,6 +2810,13 @@ void TestSidePanelFilters()
             const auto folded = SidePanelForkFamily(L"ROOT", messy);
             CHECK(folded.size() == 2 && folded.count(L"a") && folded.count(L"root"), "fork family: ids compare whatever their case; a duplicate, a self link and a half link are harmless");
             CHECK(SidePanelFoldId(L"11AA-bbCC") == L"11aa-bbcc", "fork family: an id folds its ASCII letters to lower case");
+            // SEVERAL families (the facet holds several anchors since 2026-11-28): the union, in one walk.
+            const auto both = SidePanelForkFamilies({ L"A1", L"c" }, links);
+            CHECK(both.size() == 6 && both.count(L"a1") && both.count(L"root") && both.count(L"b") && both.count(L"c") && both.count(L"other") && !both.count(L"lone"),
+                  "fork families: two anchors list both families (any case), nothing else");
+            CHECK(SidePanelForkFamilies({ L"a1", L"b" }, links) == family, "fork families: two anchors of one family are that family once");
+            const auto withLone = SidePanelForkFamilies({ L"", L"lone", L"lone" }, links);
+            CHECK(withLone.size() == 1 && withLone.count(L"lone") && SidePanelForkFamilies({}, links).empty(), "fork families: an empty id is skipped, a repeated anchor is harmless, no anchor is no family");
         }
 
         // The Folder submenu's levels: the card's folder and each folder above it, the root left out.
@@ -2738,7 +2862,8 @@ void TestSidePanelFilters()
             CHECK(shorter, "folder hint: at every cap the hint fits, is shorter than the path, holds the ellipsis and ends as the path ends");
         }
 
-        // A pick starts the filter over.
+        // A pick ADDS to the filter (the user's request of 2026-11-28: "ALL those filters there should not be replacing but
+        // appending themselves to existing filter"; a pick started the filter over before).
         {
             const auto pickOf = [](SidePanelCardPickKind kind, std::wstring value, bool subfolders = true, uint32_t stateBit = 0) {
                 SidePanelCardPick p;
@@ -2749,6 +2874,7 @@ void TestSidePanelFilters()
                 return p;
             };
             const uint32_t waiting = SidePanelStateBit(SessionState::WaitingForInput);
+            const uint32_t running = SidePanelStateBit(SessionState::Running);
             const auto folderPick = pickOf(SidePanelCardPickKind::Folder, L"K:\\source\\Agentmaster\\e2e");
             const auto exactPick = pickOf(SidePanelCardPickKind::Folder, L"K:\\source\\Agentmaster\\e2e", false);
             const auto statePick = pickOf(SidePanelCardPickKind::State, L"", true, waiting);
@@ -2756,57 +2882,110 @@ void TestSidePanelFilters()
             const auto untaggedPick = pickOf(SidePanelCardPickKind::Untagged, L"");
             const auto branchPick = pickOf(SidePanelCardPickKind::Branch, L"agentmaster");
             const auto familyPick = pickOf(SidePanelCardPickKind::ForkFamily, L"11111111-AAAA-bbbb-cccc-000000000001");
-            // The record of each line: exactly that one thing.
+            // The record of each line: exactly that one thing (the value its click adds).
             const auto folderOnly = SidePanelFiltersForCardPick(folderPick);
             CHECK(folderOnly.folders.size() == 1 && folderOnly.folders[0].includeSubfolders && SidePanelActiveFacets(folderOnly, false) == SidePanelFacetBit(SidePanelFacet::Folder), "card pick: a folder line is that folder with its subfolders, alone");
             CHECK(!SidePanelFiltersForCardPick(exactPick).folders[0].includeSubfolders, "card pick: the 'exactly' line is that folder without its subfolders");
             CHECK(SidePanelFiltersForCardPick(statePick).states == waiting && SidePanelFiltersForCardPick(tagPick).tags == std::vector<std::wstring>({ L"Release" }) && SidePanelFiltersForCardPick(untaggedPick).untagged,
                   "card pick: a state, a tag and Untagged each make their one pick");
-            CHECK(SidePanelFiltersForCardPick(branchPick).branch == L"agentmaster" && SidePanelFiltersForCardPick(familyPick).forkFamilyOf == L"11111111-AAAA-bbbb-cccc-000000000001", "card pick: a branch and a fork family each make their one pick");
+            CHECK(SidePanelFiltersForCardPick(branchPick).branches == std::vector<std::wstring>({ L"agentmaster" }) &&
+                      SidePanelFiltersForCardPick(familyPick).forkFamiliesOf == std::vector<std::wstring>({ L"11111111-AAAA-bbbb-cccc-000000000001" }),
+                  "card pick: a branch and a fork family each make their one pick");
             CHECK(!SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::Folder, L"relative"))) && !SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::Tag, L"  "))) &&
                       !SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::Branch, L""))) && !SidePanelFiltersActive(SidePanelFiltersForCardPick(pickOf(SidePanelCardPickKind::State, L"", true, 1u << 20))),
                   "card pick: a line that names nothing a filter can hold makes no filter");
-            // Start over: whatever the filter held, it becomes exactly the pick.
+            CHECK(SidePanelCardPickFacet(SidePanelCardPickKind::Untagged) == SidePanelFacet::Tag && SidePanelCardPickFacet(SidePanelCardPickKind::Folder) == SidePanelFacet::Folder &&
+                      SidePanelCardPickFacet(SidePanelCardPickKind::Branch) == SidePanelFacet::Branch && SidePanelCardPickFacet(SidePanelCardPickKind::ForkFamily) == SidePanelFacet::ForkFamily,
+                  "card pick: each line lands in its facet - Untagged in By Tag");
+            // ADD: beside whatever the filter holds.
             SidePanelFilters busy;
             SidePanelAddFolderFilter(busy, L"K:\\work\\webapp", true);
-            SidePanelToggleState(busy, SidePanelStateBit(SessionState::Running));
-            SidePanelToggleState(busy, waiting);
+            SidePanelToggleState(busy, running);
             busy.unread = true;
-            busy.branch = L"main";
-            busy.offFacets = SidePanelFacetBit(SidePanelFacet::State);
-            busy.paused = true;
+            busy.branches = { L"main" };
             auto record = busy;
-            CHECK(SidePanelApplyCardPick(record, true, statePick) == SidePanelCardPickOutcome::StartedOver && record == SidePanelFiltersForCardPick(statePick),
-                  "card pick start over: every other pick, every chip's switch and the pause are dropped - the filter is exactly the pick");
-            CHECK(SidePanelFiltersNarrow(record) && SidePanelFiltersStatusText(record) == L"1 filter on", "card pick start over: the one pick applies");
-            // The line that IS the whole filter shows a check, and its click drops the filter.
-            CHECK(SidePanelCardPickIsWholeFilter(record, false, statePick) && !SidePanelCardPickIsWholeFilter(record, true, statePick), "card pick check: the line that is the whole filter is checked - never while text is typed (a chip too)");
-            CHECK(!SidePanelCardPickIsWholeFilter(record, false, tagPick) && !SidePanelCardPickIsWholeFilter(busy, false, statePick), "card pick check: another line, or a filter that holds more, is not checked");
+            CHECK(SidePanelApplyCardPick(record, statePick) == SidePanelCardPickOutcome::Added && record.states == (running | waiting) && record.folders == busy.folders && record.unread && record.branches == busy.branches,
+                  "card pick add: a second state widens By State (OR); every other pick stays");
+            CHECK(SidePanelFiltersStatusText(record) == L"4 filters on" && SidePanelCardPickApplies(record, statePick), "card pick add: still one State filter (four filters on), and the line now reads checked");
+            auto added = busy;
+            CHECK(SidePanelApplyCardPick(added, folderPick) == SidePanelCardPickOutcome::Added && added.folders.size() == 2 && added.folders[0].path == L"K:\\work\\webapp" && added.folders[1].includeSubfolders,
+                  "card pick add: a folder joins the folders already picked (OR)");
+            CHECK(SidePanelApplyCardPick(added, tagPick) == SidePanelCardPickOutcome::Added && added.tags == std::vector<std::wstring>({ L"Release" }), "card pick add: a tag");
+            CHECK(SidePanelApplyCardPick(added, untaggedPick) == SidePanelCardPickOutcome::Added && added.untagged && added.tags.size() == 1, "card pick add: Untagged beside the tags (OR within By Tag)");
+            CHECK(SidePanelApplyCardPick(added, branchPick) == SidePanelCardPickOutcome::Added && added.branches == std::vector<std::wstring>({ L"main", L"agentmaster" }),
+                  "card pick add: a second branch widens By Branch (OR), in the order picked");
+            CHECK(SidePanelApplyCardPick(added, familyPick) == SidePanelCardPickOutcome::Added && added.forkFamiliesOf.size() == 1, "card pick add: a fork family");
+            CHECK(added.unread && added.states == running && SidePanelFiltersStatusText(added) == L"6 filters on", "card pick add: the other picks never moved - six facets now");
+            // A pick IN EFFECT is checked, and its click takes that one pick out.
+            auto out = record;
+            CHECK(SidePanelApplyCardPick(out, statePick) == SidePanelCardPickOutcome::Removed && out.states == running && out.folders == busy.folders && out.unread && out.branches == busy.branches,
+                  "card pick take out: a click on the checked line takes that one state out; the other picks stay");
+            CHECK(!SidePanelCardPickApplies(out, statePick) && !SidePanelCardPickPicked(out, statePick), "card pick take out: the line then reads unchecked");
+            auto lastOne = SidePanelFiltersForCardPick(statePick);
+            CHECK(SidePanelApplyCardPick(lastOne, statePick) == SidePanelCardPickOutcome::Removed && lastOne == SidePanelFilters{}, "card pick take out: the filter's only pick taken out leaves no filter");
+            // A pick in the filter but OFF reads unchecked, and its click switches it on - and resumes a paused row.
             auto dimmed = record;
-            dimmed.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+            dimmed.offFacets = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::Unread);
+            CHECK(SidePanelCardPickPicked(dimmed, statePick) && !SidePanelCardPickApplies(dimmed, statePick), "card pick check: a pick whose chip is dimmed is picked but not in effect - unchecked");
+            CHECK(SidePanelApplyCardPick(dimmed, statePick) == SidePanelCardPickOutcome::SwitchedOn && dimmed.offFacets == SidePanelFacetBit(SidePanelFacet::Unread) && dimmed.states == (running | waiting),
+                  "card pick switch on: the click switches its own chip on; another dimmed chip stays dimmed");
             auto held = record;
             held.paused = true;
-            CHECK(!SidePanelCardPickIsWholeFilter(dimmed, false, statePick) && !SidePanelCardPickIsWholeFilter(held, false, statePick), "card pick check: a pick that is switched off or paused is not checked (it must apply)");
-            CHECK(SidePanelApplyCardPick(dimmed, false, statePick) == SidePanelCardPickOutcome::StartedOver && dimmed.offFacets == 0 && SidePanelFiltersNarrow(dimmed), "card pick start over: picking a dimmed pick again applies it");
-            auto drop = record;
-            CHECK(SidePanelApplyCardPick(drop, false, statePick) == SidePanelCardPickOutcome::Dropped && drop == SidePanelFilters{}, "card pick drop: a click on the checked line drops the filter");
+            CHECK(!SidePanelCardPickApplies(held, statePick) && SidePanelApplyCardPick(held, statePick) == SidePanelCardPickOutcome::SwitchedOn && !held.paused && held.states == (running | waiting),
+                  "card pick switch on: a pick in a paused row resumes the row (a pick resumes)");
+            auto pausedAdd = busy;
+            pausedAdd.paused = true;
+            pausedAdd.offFacets = SidePanelFacetBit(SidePanelFacet::Branch);
+            CHECK(SidePanelApplyCardPick(pausedAdd, branchPick) == SidePanelCardPickOutcome::Added && !pausedAdd.paused && pausedAdd.offFacets == 0 && pausedAdd.branches.size() == 2,
+                  "card pick add: a pick added to a paused row resumes it and switches its facet's chip on");
+            auto dimFolder = busy;
+            SidePanelAddFolderFilter(dimFolder, L"K:\\source\\Agentmaster\\e2e", true);
+            dimFolder.folders[1].off = true;
+            CHECK(!SidePanelCardPickApplies(dimFolder, folderPick) && SidePanelApplyCardPick(dimFolder, folderPick) == SidePanelCardPickOutcome::SwitchedOn && !dimFolder.folders[1].off && dimFolder.folders.size() == 2,
+                  "card pick switch on: a dimmed folder picked again is switched on in its place");
+            // A folder's two lines: the same folder, two picks.
+            auto both = busy;
+            CHECK(SidePanelApplyCardPick(both, exactPick) == SidePanelCardPickOutcome::Added && both.folders.size() == 2 && !both.folders[1].includeSubfolders && SidePanelCardPickApplies(both, exactPick) &&
+                      !SidePanelCardPickApplies(both, folderPick),
+                  "card pick folder: the 'exactly' line adds the folder without its subfolders; its other line reads unchecked");
+            CHECK(SidePanelApplyCardPick(both, folderPick) == SidePanelCardPickOutcome::Added && both.folders.size() == 2 && both.folders[1].includeSubfolders,
+                  "card pick folder: the other line of a folder already picked takes its place with its own choice (one folder is one pick)");
             // Identity, not spelling.
             SidePanelFilters spelled;
             SidePanelAddFolderFilter(spelled, L"k:/SOURCE/agentmaster/E2E/", true);
-            CHECK(SidePanelCardPickIsWholeFilter(spelled, false, folderPick) && !SidePanelCardPickIsWholeFilter(spelled, false, exactPick), "card pick check: a folder is the same in any spelling; its 'exactly' twin is another pick");
+            CHECK(SidePanelCardPickApplies(spelled, folderPick) && !SidePanelCardPickApplies(spelled, exactPick), "card pick check: a folder is the same in any spelling; its 'exactly' twin is another pick");
+            CHECK(SidePanelApplyCardPick(spelled, folderPick) == SidePanelCardPickOutcome::Removed && spelled.folders.empty(), "card pick take out: a folder in another spelling is taken out by its line");
             SidePanelFilters tagged;
             SidePanelToggleTag(tagged, L"release");
-            CHECK(SidePanelCardPickIsWholeFilter(tagged, false, tagPick), "card pick check: a tag is the same in any case");
+            CHECK(SidePanelCardPickApplies(tagged, tagPick) && SidePanelApplyCardPick(tagged, tagPick) == SidePanelCardPickOutcome::Removed && tagged.tags.empty(), "card pick check: a tag is the same in any case");
             SidePanelFilters family;
-            family.forkFamilyOf = L"11111111-aaaa-BBBB-cccc-000000000001";
-            CHECK(SidePanelCardPickIsWholeFilter(family, false, familyPick), "card pick check: a session id is the same in any case");
-            // A line that names nothing leaves the record alone.
+            family.forkFamiliesOf = { L"11111111-aaaa-BBBB-cccc-000000000001" };
+            CHECK(SidePanelCardPickApplies(family, familyPick), "card pick check: a session id is the same in any case");
+            SidePanelFilters caseBranch;
+            caseBranch.branches = { L"Agentmaster" };
+            CHECK(!SidePanelCardPickPicked(caseBranch, branchPick) && SidePanelApplyCardPick(caseBranch, branchPick) == SidePanelCardPickOutcome::Added && caseBranch.branches.size() == 2,
+                  "card pick check: a branch is compared exactly - another case is another branch");
+            // A fork family the filter names through OTHER members (SidePanelCardPick::familyAnchors): the line is checked,
+            // and its click takes every such anchor out at once.
+            SidePanelFilters named;
+            named.forkFamiliesOf = { L"parent-of-card", L"other-family", L"fork-of-card" };
+            auto cardFamily = pickOf(SidePanelCardPickKind::ForkFamily, L"the-card");
+            CHECK(!SidePanelCardPickPicked(named, cardFamily), "card pick family: with no anchor of its family known, the card's own id is not in the filter");
+            cardFamily.familyAnchors = { L"PARENT-OF-CARD", L"fork-of-card" };
+            CHECK(SidePanelCardPickApplies(named, cardFamily), "card pick family: the filter names the card's family through other members - the line reads checked");
+            CHECK(SidePanelApplyCardPick(named, cardFamily) == SidePanelCardPickOutcome::Removed && named.forkFamiliesOf == std::vector<std::wstring>({ L"other-family" }),
+                  "card pick family: its click takes out every anchor of that family in one click; another family stays");
+            CHECK(SidePanelApplyCardPick(named, cardFamily) == SidePanelCardPickOutcome::Added && named.forkFamiliesOf == std::vector<std::wstring>({ L"other-family", L"the-card" }),
+                  "card pick family: clicked again, it adds the card's own id beside the other family");
+            // A line that names nothing leaves the record alone, and is never checked.
             auto untouched = busy;
-            CHECK(SidePanelApplyCardPick(untouched, false, pickOf(SidePanelCardPickKind::Folder, L"not a path")) == SidePanelCardPickOutcome::Nothing && untouched == busy, "card pick: a line that names nothing changes nothing");
+            CHECK(SidePanelApplyCardPick(untouched, pickOf(SidePanelCardPickKind::Folder, L"not a path")) == SidePanelCardPickOutcome::Nothing && untouched == busy, "card pick: a line that names nothing changes nothing");
+            CHECK(!SidePanelCardPickPicked(busy, pickOf(SidePanelCardPickKind::Branch, L"")) && !SidePanelCardPickApplies(busy, pickOf(SidePanelCardPickKind::Branch, L"")), "card pick: a line that names nothing is never checked");
         }
 
         // The Folder line's OWN click (the user's request of 2026-11-14, their pick "Folder + subfolders"): the card's own
-        // folder, its full working folder, with its subfolders - the very pick of the submenu's first line.
+        // folder, its full working folder, with its subfolders - the very pick of the submenu's first line; like every line
+        // it ADDS since 2026-11-28.
         {
             const std::vector<std::wstring> levels = SidePanelFolderLevels(L"K:\\source\\Agentmaster\\e2e");
             const SidePanelCardPick line = SidePanelFolderLinePick(levels);
@@ -2817,18 +2996,20 @@ void TestSidePanelFilters()
             first.value = levels.front();
             first.includeSubfolders = true;
             CHECK(SidePanelFiltersForCardPick(line) == SidePanelFiltersForCardPick(first), "folder line click: the same filter as the submenu's first line");
+            const uint32_t running = SidePanelStateBit(SessionState::Running);
             SidePanelFilters record;
-            CHECK(SidePanelApplyCardPick(record, false, line) == SidePanelCardPickOutcome::StartedOver && SidePanelCardPickIsWholeFilter(record, false, first),
-                  "folder line click: it starts the filter over, and the submenu's first line then reads checked");
-            CHECK(SidePanelCardPickIsWholeFilter(record, false, line) && SidePanelApplyCardPick(record, false, first) == SidePanelCardPickOutcome::Dropped && record == SidePanelFilters{},
-                  "folder line click: the line itself reads checked too, and a click on the first line drops what the folder line set");
+            SidePanelToggleState(record, running);
+            CHECK(SidePanelApplyCardPick(record, line) == SidePanelCardPickOutcome::Added && SidePanelCardPickApplies(record, first) && record.states == running && record.folders.size() == 1,
+                  "folder line click: it adds the folder beside the filter already set, and the submenu's first line then reads checked");
+            CHECK(SidePanelCardPickApplies(record, line) && SidePanelApplyCardPick(record, first) == SidePanelCardPickOutcome::Removed && record.folders.empty() && record.states == running,
+                  "folder line click: the line itself reads checked too, and a click on the first line takes out what the folder line added - the state stays");
             SidePanelFilters exactly;
             SidePanelAddFolderFilter(exactly, levels.front(), false);
-            CHECK(!SidePanelCardPickIsWholeFilter(exactly, false, line), "folder line click: the folder 'exactly' is another filter - the line is not checked");
+            CHECK(!SidePanelCardPickApplies(exactly, line), "folder line click: the folder 'exactly' is another filter - the line is not checked");
             SidePanelFilters other;
             SidePanelAddFolderFilter(other, L"K:\\work", true);
             const SidePanelFilters before = other;
-            CHECK(SidePanelFolderLinePick({}).value.empty() && SidePanelApplyCardPick(other, false, SidePanelFolderLinePick({})) == SidePanelCardPickOutcome::Nothing && other == before,
+            CHECK(SidePanelFolderLinePick({}).value.empty() && SidePanelApplyCardPick(other, SidePanelFolderLinePick({})) == SidePanelCardPickOutcome::Nothing && other == before,
                   "folder line click: no level names nothing, and changes nothing");
         }
 
@@ -2993,6 +3174,533 @@ void TestSidePanelFilters()
             }
         }
         CHECK(agree, "folder menu: a line's coverage equals the matcher's By Folder verdict for that folder alone (with and without subfolders)");
+    }
+
+    // ===== NOT - LEAVE OUT (SIDE_PANEL.md section 2l "NOT: leave out") =====
+    // The user's request of 2026-12-05 ("how should we filter with a NOT, so we can NOT active somehow") and their picks from
+    // live mockups: a ⊘ beside each row, the Active NOT reading "not active in 1 h", a NOT chip = "not" + a red edge, and the
+    // card / tab Filter menu's LEAVE OUT group + the stats circles' right-click.
+
+    // The twins.
+    {
+        bool pairs = true;
+        for (uint32_t i = 0; i < kSidePanelFacetCount; ++i)
+        {
+            const auto facet = static_cast<SidePanelFacet>(i);
+            if (facet == SidePanelFacet::Text)
+            {
+                pairs = pairs && SidePanelFacetTwin(facet) == SidePanelFacet::Text && !SidePanelIsNotFacet(facet);
+                continue;
+            }
+            const auto twin = SidePanelFacetTwin(facet);
+            pairs = pairs && twin != facet && SidePanelFacetTwin(twin) == facet && SidePanelIsNotFacet(facet) != SidePanelIsNotFacet(twin) &&
+                    SidePanelFacetPairBits(facet) == (SidePanelFacetBit(facet) | SidePanelFacetBit(twin));
+        }
+        CHECK(pairs, "filters NOT: every facet but Text has a twin of the other kind, the twin's twin is itself, and a pair's bits are its two");
+        CHECK(SidePanelFacetTwin(SidePanelFacet::Active) == SidePanelFacet::NotActive && SidePanelIsNotFacet(SidePanelFacet::NotActive) && !SidePanelIsNotFacet(SidePanelFacet::Active),
+              "filters NOT: Active within's twin is the NOT-active facet");
+        const uint32_t failsPair = kSidePanelAllFacets & ~SidePanelFacetPairBits(SidePanelFacet::State);
+        CHECK(SidePanelPassesAllButMask(failsPair, SidePanelFacetPairBits(SidePanelFacet::State)) && !SidePanelPassesAllBut(failsPair, SidePanelFacet::State),
+              "filters NOT: failing a facet and its twin passes 'all but the pair', never 'all but the one'");
+    }
+
+    // THE RULE, for every kind: a ⊘ pick hides EXACTLY the sessions the same ✓ pick alone keeps, and only its own NOT bit
+    // fails - over a grid of facts with every edge (a closed session, an unknown activity, an unknown branch, the inferred
+    // folder, no tags at all, tags in another case).
+    {
+        struct NotKind
+        {
+            const char* name;
+            SidePanelFilters pick;
+            SidePanelFilters leaveOut;
+            SidePanelFacet notFacet;
+        };
+        std::vector<NotKind> kinds;
+        const auto add = [&](const char* name, SidePanelFacet notFacet, const auto& set) {
+            NotKind k{ name, {}, {}, notFacet };
+            set(k.pick, false);
+            set(k.leaveOut, true);
+            kinds.push_back(std::move(k));
+        };
+        add("folder", SidePanelFacet::NotFolder, [](SidePanelFilters& f, bool n) { n ? (void)SidePanelAddNotFolderFilter(f, L"K:\\src", true) : (void)SidePanelAddFolderFilter(f, L"K:\\src", true); });
+        add("folder exactly", SidePanelFacet::NotFolder, [](SidePanelFilters& f, bool n) { n ? (void)SidePanelAddNotFolderFilter(f, L"K:\\src", false) : (void)SidePanelAddFolderFilter(f, L"K:\\src", false); });
+        add("state", SidePanelFacet::NotState, [](SidePanelFilters& f, bool n) { (n ? f.notStates : f.states) = SidePanelStateBit(SessionState::Running) | SidePanelStateBit(SessionState::Done); });
+        add("tag", SidePanelFacet::NotTag, [](SidePanelFilters& f, bool n) { (n ? f.notTags : f.tags).push_back(L"wip"); });
+        add("untagged", SidePanelFacet::NotTag, [](SidePanelFilters& f, bool n) { (n ? f.notUntagged : f.untagged) = true; });
+        add("draft", SidePanelFacet::NotDraft, [](SidePanelFilters& f, bool n) { (n ? f.notDraft : f.draft) = true; });
+        add("unread", SidePanelFacet::NotUnread, [](SidePanelFilters& f, bool n) { (n ? f.notUnread : f.unread) = true; });
+        add("pinned", SidePanelFacet::NotPinned, [](SidePanelFilters& f, bool n) { (n ? f.notPinned : f.pinned) = true; });
+        add("favorite", SidePanelFacet::NotFavorite, [](SidePanelFilters& f, bool n) { (n ? f.notFavorite : f.favorite) = true; });
+        add("active", SidePanelFacet::NotActive, [](SidePanelFilters& f, bool n) { (n ? f.notActiveWithinMinutes : f.activeWithinMinutes) = 60; });
+        add("branch", SidePanelFacet::NotBranch, [](SidePanelFilters& f, bool n) { (n ? f.notBranches : f.branches).push_back(L"main"); });
+        add("fork family", SidePanelFacet::NotForkFamily, [](SidePanelFilters& f, bool n) { (n ? f.notForkFamiliesOf : f.forkFamiliesOf).push_back(L"anchor-id"); });
+        const std::vector<std::wstring> noTags;
+        const std::vector<std::wstring> wip{ L"WIP" }; // another case: a tag is matched folded
+        const std::vector<std::wstring> bugWip{ L"bug", L"wip" };
+        const std::vector<const std::vector<std::wstring>*> tagSets{ nullptr, &noTags, &wip, &bugWip };
+        size_t judged = 0;
+        const char* firstMiss = nullptr;
+        for (const auto& k : kinds)
+        {
+            const SidePanelFilterMatcher keep{ k.pick, kNow };
+            const SidePanelFilterMatcher hide{ k.leaveOut, kNow };
+            for (const auto& choice : kSidePanelStateChoices)
+            {
+                for (const bool closed : { false, true })
+                {
+                    for (const auto* tags : tagSets)
+                    {
+                        for (const bool flags : { false, true })
+                        {
+                            for (const int64_t agoMinutes : { int64_t{ -1 }, int64_t{ 5 }, int64_t{ 120 } })
+                            {
+                                for (const wchar_t* branch : { L"", L"main", L"dev" })
+                                {
+                                    for (const int where : { 0, 1, 2 }) // working under K:\src · working elsewhere, inferred K:\SRC · elsewhere
+                                    {
+                                        for (const bool member : { false, true })
+                                        {
+                                            auto f = FilterFacts(where == 0 ? L"K:\\src\\a" : L"D:\\work", where == 1 ? L"k:\\SRC" : L"", choice.state, tags);
+                                            f.closed = closed;
+                                            f.draft = f.unread = f.pinned = f.favorite = flags;
+                                            f.lastActivityMs = agoMinutes < 0 ? 0 : kNow - agoMinutes * 60'000;
+                                            f.branch = branch;
+                                            f.inForkFamily = member; // the caller's verdicts: the same family in both lists
+                                            f.inNotForkFamily = member;
+                                            const bool kept = keep.Matches(f, true);
+                                            const uint32_t passed = hide.Passed(f, true);
+                                            const bool listed = passed == kSidePanelAllFacets;
+                                            const bool onlyItsBit = listed || passed == (kSidePanelAllFacets & ~SidePanelFacetBit(k.notFacet));
+                                            if ((kept == listed || !onlyItsBit) && !firstMiss)
+                                            {
+                                                firstMiss = k.name;
+                                            }
+                                            ++judged;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (firstMiss)
+        {
+            std::wprintf(L"    the first kind that missed: %S\n", firstMiss);
+        }
+        CHECK(!firstMiss && judged == kinds.size() * 6 * 2 * 4 * 2 * 3 * 3 * 3 * 2,
+              "filters NOT: for every kind (folder, exactly, state, tag, untagged, the four flags, active, branch, fork family) a NOT pick hides exactly what its pick alone keeps - and only its own NOT bit fails");
+    }
+
+    // THE RANGE (the user's "NOT active"): ✓ Active within 24 h + ⊘ 1 h lists the sessions active today but quiet this hour.
+    {
+        SidePanelFilters f;
+        CHECK(SidePanelSetActiveWithin(f, 1440) && SidePanelSetNotActiveWithin(f, 60) && f.activeWithinMinutes == 1440 && f.notActiveWithinMinutes == 60,
+              "filters NOT active: 24 h and NOT 1 h stand together (a range)");
+        const SidePanelFilterMatcher m{ f, kNow };
+        const auto at = [&](int64_t agoMinutes) {
+            auto facts = FilterFacts(L"K:\\a", L"");
+            facts.lastActivityMs = agoMinutes < 0 ? 0 : kNow - agoMinutes * 60'000;
+            return m.Matches(facts, true);
+        };
+        CHECK(!at(5) && at(61) && at(23 * 60) && !at(25 * 60) && !at(-1),
+              "filters NOT active: the range keeps 1 h < quiet <= 24 h - not the last hour, not older than a day, not an unknown activity");
+        const SidePanelFilterMatcher only{ [] { SidePanelFilters n; n.notActiveWithinMinutes = 60; return n; }(), kNow };
+        auto quiet = FilterFacts(L"K:\\a", L"");
+        quiet.lastActivityMs = kNow - 3 * 24 * 60 * 60'000LL;
+        auto busy = FilterFacts(L"K:\\a", L"");
+        busy.lastActivityMs = kNow - 2 * 60'000;
+        auto unknown = FilterFacts(L"K:\\a", L"");
+        CHECK(only.Matches(quiet, true) && !only.Matches(busy, true) && only.Matches(unknown, true),
+              "filters NOT active: NOT active in 1 h alone keeps the quiet sessions (and an unknown activity, which no window holds)");
+    }
+
+    // The edits: a value is ✓ or ⊘, never both - the newest pick wins.
+    {
+        const uint32_t idle = SidePanelStateBit(SessionState::Idle);
+        SidePanelFilters f;
+        CHECK(SidePanelToggleState(f, idle) && SidePanelToggleNotState(f, idle) && f.notStates == idle && f.states == 0,
+              "filters NOT edits: leaving a picked state out takes its pick out");
+        CHECK(SidePanelToggleState(f, idle) && f.states == idle && f.notStates == 0, "filters NOT edits: picking a left-out state takes its NOT out");
+        CHECK(SidePanelToggleState(f, idle) && f.states == 0 && f.notStates == 0, "filters NOT edits: dropping a pick does not bring back a NOT");
+        CHECK(SidePanelToggleNotState(f, idle) && SidePanelToggleNotState(f, idle) && f.notStates == 0 && !SidePanelToggleNotState(f, 1u << 20),
+              "filters NOT edits: a NOT state toggles off again; a bit no state owns changes nothing");
+        CHECK(SidePanelToggleTag(f, L"Release") && SidePanelToggleNotTag(f, L"RELEASE") && f.tags.empty() && f.notTags.size() == 1 && f.notTags[0] == L"RELEASE",
+              "filters NOT edits: leaving a tag out (any case) takes its pick out, in the spelling given");
+        CHECK(SidePanelToggleTag(f, L"release") && f.notTags.empty() && f.tags.size() == 1, "filters NOT edits: picking it again takes the NOT out");
+        CHECK(SidePanelToggleNotTag(f, L"bug") && SidePanelToggleNotTag(f, L"Bug") && f.notTags.empty() && !SidePanelToggleNotTag(f, L"  "),
+              "filters NOT edits: a NOT tag toggles off in any case; a blank name changes nothing");
+        CHECK(SidePanelToggleUntagged(f) && SidePanelToggleNotUntagged(f) && f.notUntagged && !f.untagged && SidePanelToggleUntagged(f) && f.untagged && !f.notUntagged,
+              "filters NOT edits: Untagged and NOT untagged exclude each other");
+        CHECK(SidePanelToggleFlag(f, SidePanelFacet::Draft) && SidePanelToggleNotFlag(f, SidePanelFacet::Draft) && f.notDraft && !f.draft &&
+                  SidePanelToggleFlag(f, SidePanelFacet::NotDraft) && f.draft && !f.notDraft,
+              "filters NOT edits: a flag and its NOT exclude each other (either twin names the flag)");
+        CHECK(SidePanelToggleNotFlag(f, SidePanelFacet::Favorite) && f.notFavorite && !SidePanelToggleFlag(f, SidePanelFacet::State) && !SidePanelToggleNotFlag(f, SidePanelFacet::Text),
+              "filters NOT edits: the four flags only");
+        SidePanelFilters w;
+        CHECK(SidePanelSetActiveWithin(w, 60) && SidePanelSetNotActiveWithin(w, 1440) && w.activeWithinMinutes == 0 && w.notActiveWithinMinutes == 1440,
+              "filters NOT edits: NOT 24 h after a 1 h window (nothing could be listed) takes the window out");
+        CHECK(SidePanelSetActiveWithin(w, 60) && w.notActiveWithinMinutes == 0 && w.activeWithinMinutes == 60,
+              "filters NOT edits: a 1 h window after NOT 24 h takes the NOT out");
+        CHECK(SidePanelSetNotActiveWithin(w, 60) && w.activeWithinMinutes == 0 && w.notActiveWithinMinutes == 60,
+              "filters NOT edits: NOT of the very window picked takes the pick out");
+        CHECK(SidePanelSetActiveWithin(w, 60) && w.notActiveWithinMinutes == 0 && !SidePanelSetActiveWithin(w, 60),
+              "filters NOT edits: picking the very window left out takes the NOT out; the same pick again changes nothing");
+        CHECK(SidePanelSetNotActiveWithin(w, 15) && w.activeWithinMinutes == 60 && SidePanelSetNotActiveWithin(w, kSidePanelActiveMaxMinutes + 1) && w.notActiveWithinMinutes == 0,
+              "filters NOT edits: a shorter NOT stands with the window; a NOT past a year reads as none");
+        SidePanelFilters d;
+        CHECK(SidePanelAddFolderFilter(d, L"K:\\src", true) && SidePanelAddNotFolderFilter(d, L" k:/SRC/ ", false) && d.folders.empty() && d.notFolders.size() == 1 &&
+                  !d.notFolders[0].includeSubfolders,
+              "filters NOT edits: leaving a picked folder out (any spelling) takes its pick out");
+        CHECK(!SidePanelAddNotFolderFilter(d, L"K:\\src", false) && SidePanelAddNotFolderFilter(d, L"K:\\src", true) && d.notFolders.size() == 1 && d.notFolders[0].includeSubfolders,
+              "filters NOT edits: the same NOT again changes nothing; another choice takes its place");
+        d.notFolders[0].off = true;
+        CHECK(SidePanelAddNotFolderFilter(d, L"K:\\src", true) && !d.notFolders[0].off, "filters NOT edits: leaving a dimmed NOT folder out again switches it on");
+        CHECK(SidePanelAddFolderFilter(d, L"K:\\SRC", true) && d.notFolders.empty() && d.folders.size() == 1, "filters NOT edits: picking a left-out folder takes its NOT out");
+        CHECK(!SidePanelAddNotFolderFilter(d, L"relative\\x", true), "filters NOT edits: a relative path is never left out");
+    }
+
+    // Picked, applied and the counts' record: the NOT facets are filters like the others.
+    {
+        SidePanelFilters f;
+        f.notStates = SidePanelStateBit(SessionState::Done);
+        CHECK(SidePanelFiltersActive(f) && SidePanelFiltersHaveNot(f) && SidePanelActiveFacets(f, false) == SidePanelFacetBit(SidePanelFacet::NotState),
+              "filters NOT applied: a NOT alone is a pick, of its own facet");
+        CHECK(SidePanelFiltersNarrow(f) && SidePanelFiltersStatusText(f) == L"1 filter on", "filters NOT applied: it narrows, and counts as a filter");
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::NotState);
+        CHECK(!SidePanelFiltersNarrow(f) && SidePanelFiltersInEffect(f).notStates == 0 && SidePanelFiltersStatusText(f) == L"1 filter paused",
+              "filters NOT applied: its chip switched off leaves it out of what applies");
+        f.offFacets = 0;
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\src", true);
+        f.notFolders[0].off = true;
+        CHECK(!SidePanelFacetInEffect(f, SidePanelFacet::NotFolder) && SidePanelFiltersInEffect(f).notFolders.empty() && SidePanelFacetInEffect(f, SidePanelFacet::NotState),
+              "filters NOT applied: a NOT folder switched off applies nothing, like a folder");
+        f.paused = true;
+        const SidePanelFilterMatcher m{ f, kNow };
+        CHECK(m.Matches(FilterFacts(L"K:\\src", L"", SessionState::Done), true) && !m.NeedsFolderKeys(), "filters NOT applied: a paused row applies no NOT");
+        SidePanelFilters needs;
+        needs.notTags = { L"wip" };
+        needs.notFavorite = true;
+        needs.notUnread = true;
+        needs.notBranches = { L"main" };
+        needs.notForkFamiliesOf = { L"x" };
+        needs.notFolders = { SidePanelFolderFilter{ L"K:\\src", true } };
+        const SidePanelFilterMatcher n{ needs, kNow };
+        CHECK(n.NeedsTags() && n.NeedsFavorite() && n.NeedsUnread() && n.NeedsBranch() && n.NeedsNotForkFamily() && !n.NeedsForkFamily() && n.NeedsFolderKeys(),
+              "filters NOT applied: a NOT asks the caller for the facts it reads");
+    }
+
+    // The counts' helpers: a tag's row and a folder's line lift their OWN NOT, never another.
+    {
+        SidePanelFilters f;
+        f.notTags = { L"wip", L"Bug" };
+        f.notFolders = { SidePanelFolderFilter{ L"K:\\src", true }, SidePanelFolderFilter{ L"K:\\src\\app", true } };
+        const SidePanelFilterMatcher m{ f, kNow };
+        const std::vector<std::wstring> wipOnly{ L"WIP" };
+        const std::vector<std::wstring> wipBug{ L"wip", L"bug" };
+        CHECK(!m.CarriesOtherNotTag(FilterFacts(L"D:\\x", L"", SessionState::Idle, &wipOnly), FoldTagName(L"wip")) &&
+                  m.CarriesOtherNotTag(FilterFacts(L"D:\\x", L"", SessionState::Idle, &wipBug), FoldTagName(L"wip")) &&
+                  !m.CarriesOtherNotTag(FilterFacts(L"D:\\x", L"", SessionState::Idle, nullptr), FoldTagName(L"wip")),
+              "filters NOT counts: a tag row counts a session whose only NOT tag is its own, never one carrying another");
+        CHECK(m.OtherNotFolderCovers(FilterFacts(L"K:\\src\\app\\x", L""), NormDirKey(L"K:\\src")) &&
+                  !m.OtherNotFolderCovers(FilterFacts(L"K:\\src\\docs", L""), NormDirKey(L"K:\\src")) &&
+                  m.OtherNotFolderCovers(FilterFacts(L"K:\\src\\docs", L""), std::wstring{}),
+              "filters NOT counts: a folder line lifts its own NOT folder but not another that still covers the session");
+    }
+
+    // Normalizing a hand-edited record: ✓ wins where both are picked; the NOT window must be shorter than the window.
+    {
+        SidePanelFilters raw;
+        raw.states = SidePanelStateBit(SessionState::Idle);
+        raw.notStates = SidePanelStateBit(SessionState::Idle) | SidePanelStateBit(SessionState::Done) | (1u << 20);
+        raw.tags = { L"wip" };
+        raw.notTags = { L"WIP", L"bug", L"BUG", L"  " };
+        raw.untagged = true;
+        raw.notUntagged = true;
+        raw.draft = true;
+        raw.notDraft = true;
+        raw.notUnread = true;
+        raw.activeWithinMinutes = 60;
+        raw.notActiveWithinMinutes = 60;
+        raw.folders = { SidePanelFolderFilter{ L"K:\\src", true } };
+        raw.notFolders = { SidePanelFolderFilter{ L"k:/SRC/", false }, SidePanelFolderFilter{ L"K:\\other", true }, SidePanelFolderFilter{ L"K:\\OTHER", false }, SidePanelFolderFilter{ L"rel", true } };
+        raw.branches = { L"main" };
+        raw.notBranches = { L"main", L"dev", L"dev", L"a\nb" };
+        raw.forkFamiliesOf = { L"ABC" };
+        raw.notForkFamiliesOf = { L"abc", L"def", L"DEF" };
+        raw.offFacets = SidePanelFacetBit(SidePanelFacet::NotPinned) | SidePanelFacetBit(SidePanelFacet::NotUnread);
+        const auto n = NormalizeSidePanelFilters(raw);
+        CHECK(n.notStates == SidePanelStateBit(SessionState::Done) && n.notTags == std::vector<std::wstring>{ L"bug" } && !n.notUntagged && !n.notDraft && n.notUnread,
+              "filters NOT normalize: a NOT of a value also picked goes (the pick wins); unknown bits, blanks and case duplicates go");
+        CHECK(n.notActiveWithinMinutes == 0 && n.activeWithinMinutes == 60, "filters NOT normalize: a NOT window not shorter than the window goes");
+        CHECK(n.notFolders.size() == 1 && n.notFolders[0].path == L"K:\\other" && n.notBranches == std::vector<std::wstring>{ L"dev" } &&
+                  n.notForkFamiliesOf == std::vector<std::wstring>{ L"def" },
+              "filters NOT normalize: folders by key (the picked one goes, a relative one goes), branches exactly and one line, families folded");
+        CHECK(n.offFacets == SidePanelFacetBit(SidePanelFacet::NotUnread), "filters NOT normalize: a switch with no NOT pick goes");
+        SidePanelFilters shorter;
+        shorter.activeWithinMinutes = 1440;
+        shorter.notActiveWithinMinutes = 60;
+        CHECK(NormalizeSidePanelFilters(shorter).notActiveWithinMinutes == 60, "filters NOT normalize: a shorter NOT window stays (a range)");
+    }
+
+    // The chips: each NOT right after its twin's place, its words the twin's ("not" drawn apart), its tip "Leaves out ...".
+    {
+        SidePanelFilters f;
+        f.states = SidePanelStateBit(SessionState::Running);
+        f.notStates = SidePanelStateBit(SessionState::Idle) | SidePanelStateBit(SessionState::Done);
+        f.notTags = { L"wip" };
+        f.notUntagged = true;
+        f.notActiveWithinMinutes = 60;
+        f.notUnread = true;
+        f.notFolders = { SidePanelFolderFilter{ L"K:\\source\\stoploss", true }, SidePanelFolderFilter{ L"K:\\catalog", false } };
+        f.notBranches = { L"main" };
+        f.notForkFamiliesOf = { L"0123456789ab", L"fedcba987654" };
+        const auto chips = SidePanelFilterChips(f, L"", false, {}, { L"stoploss tab", L"" });
+        std::vector<SidePanelChipKind> kinds;
+        std::vector<std::wstring> words;
+        for (const auto& chip : chips)
+        {
+            kinds.push_back(chip.kind);
+            words.push_back(SidePanelChipWords(chip));
+        }
+        CHECK((kinds == std::vector<SidePanelChipKind>{ SidePanelChipKind::NotFolder, SidePanelChipKind::NotFolder, SidePanelChipKind::NotBranch, SidePanelChipKind::NotForkFamily,
+                                                        SidePanelChipKind::State, SidePanelChipKind::NotState, SidePanelChipKind::NotTag, SidePanelChipKind::NotUnread,
+                                                        SidePanelChipKind::NotActive }),
+              "filters NOT chips: each NOT stands right after its pick's place (folders, branch, family, states, tags, flags, window)");
+        CHECK((words == std::vector<std::wstring>{ L"not stoploss", L"not catalog (exactly)", L"not main", L"not fork family: stoploss tab or fedcba98", L"Running",
+                                                   L"not Idle or Done", L"not wip or untagged", L"not unread", L"not active in 1 h" }),
+              "filters NOT chips: the words are 'not' + the pick's words - the user's 'not active in 1 h'");
+        CHECK(chips[0].text == L"stoploss" && SidePanelChipIsNot(chips[0].kind) && !SidePanelChipIsNot(chips[4].kind) && chips[8].text == L"active in 1 h",
+              "filters NOT chips: a chip's own text has no 'not' (the chip draws it apart, in the NOT color)");
+        bool tips = true;
+        for (const auto& chip : chips)
+        {
+            tips = tips && (SidePanelChipIsNot(chip.kind) == (chip.tip.rfind(L"Leaves out", 0) == 0));
+        }
+        CHECK(tips && chips[6].tip == L"Leaves out the sessions tagged wip, and the ones that carry no tag." && chips[1].folderIndex == 1,
+              "filters NOT chips: every NOT chip's tip says what it leaves out; a NOT folder chip knows its folder");
+        auto dim = f;
+        dim.notFolders[1].off = true;
+        dim.offFacets = SidePanelFacetBit(SidePanelFacet::NotTag);
+        const auto dimmed = SidePanelFilterChips(dim, L"");
+        CHECK(!dimmed[0].off && dimmed[1].off && dimmed[6].off && !dimmed[5].off, "filters NOT chips: a NOT folder's own switch and a NOT facet's switch dim their chip alone");
+        dim.paused = true;
+        bool allOff = true;
+        for (const auto& chip : SidePanelFilterChips(dim, L""))
+        {
+            allOff = allOff && chip.off;
+        }
+        CHECK(allOff, "filters NOT chips: a paused row dims the NOT chips too");
+        const auto oneFamily = SidePanelFilterChips([] { SidePanelFilters o; o.notForkFamiliesOf = { L"x" }; return o; }(), L"");
+        CHECK(oneFamily.size() == 1 && oneFamily[0].text == L"fork family" && oneFamily[0].tip.rfind(L"Leaves out one session", 0) == 0,
+              "filters NOT chips: one unnamed NOT family reads 'not fork family'");
+    }
+
+    // The NOT chips' click, ✕, Resume and "a pick resumes".
+    {
+        SidePanelFilters f;
+        f.states = SidePanelStateBit(SessionState::Running);
+        f.notStates = SidePanelStateBit(SessionState::Done);
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\a", true);
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\b", true);
+        const auto chips = SidePanelFilterChips(f, L"");
+        const auto chipOf = [&](SidePanelChipKind kind, size_t index = 0) {
+            for (const auto& chip : chips)
+            {
+                if (chip.kind == kind && chip.folderIndex == index)
+                {
+                    return chip;
+                }
+            }
+            return SidePanelFilterChip{};
+        };
+        const auto withoutNotState = SidePanelFiltersWithoutChip(f, chipOf(SidePanelChipKind::NotState));
+        CHECK(withoutNotState.notStates == 0 && withoutNotState.states == f.states, "filters NOT chips: a NOT chip's x drops its NOTs alone, the pick stays");
+        const auto withoutB = SidePanelFiltersWithoutChip(f, chipOf(SidePanelChipKind::NotFolder, 1));
+        CHECK(withoutB.notFolders.size() == 1 && withoutB.notFolders[0].path == L"K:\\a", "filters NOT chips: a NOT folder chip's x drops that folder");
+        bool textOff = false;
+        auto t = f;
+        CHECK(SidePanelToggleChip(t, chipOf(SidePanelChipKind::NotState), false, textOff) && (t.offFacets & SidePanelFacetBit(SidePanelFacet::NotState)) != 0 &&
+                  SidePanelToggleChip(t, chipOf(SidePanelChipKind::NotFolder, 1), false, textOff) && t.notFolders[1].off && !t.notFolders[0].off,
+              "filters NOT chips: a click switches a NOT chip off - by its facet, a NOT folder by its own switch");
+        auto p = f;
+        p.paused = true;
+        CHECK(SidePanelToggleChip(p, chipOf(SidePanelChipKind::NotFolder, 0), false, textOff) && !p.paused && !p.notFolders[0].off && p.notFolders[1].off &&
+                  (p.offFacets & SidePanelFacetBit(SidePanelFacet::NotState)) != 0 && (p.offFacets & SidePanelFacetBit(SidePanelFacet::State)) != 0,
+              "filters NOT chips: a click on a NOT chip of a paused row brings it back ALONE");
+        auto r = f;
+        r.offFacets = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::NotState);
+        r.notFolders[0].off = r.notFolders[1].off = true;
+        bool rt = false;
+        CHECK(SidePanelResumeAll(r, false, rt) && r.offFacets == 0 && !r.notFolders[0].off && !r.notFolders[1].off,
+              "filters NOT chips: Resume filter with nothing applying switches every chip on, NOT folders too");
+        auto before = f;
+        before.paused = true;
+        before.offFacets = SidePanelFacetBit(SidePanelFacet::NotTag);
+        auto added = before;
+        added.notTags = { L"wip" };
+        const auto resumed = SidePanelFiltersAfterPick(before, added);
+        CHECK(!resumed.paused && (resumed.offFacets & SidePanelFacetBit(SidePanelFacet::NotTag)) == 0, "filters NOT pick: a NOT added resumes the row and its chip is on");
+        auto removed = before;
+        removed.notStates = 0;
+        CHECK(SidePanelFiltersAfterPick(before, removed).paused, "filters NOT pick: a NOT taken out resumes nothing");
+        auto window = before;
+        window.notActiveWithinMinutes = 15;
+        CHECK(!SidePanelFiltersAfterPick(before, window).paused, "filters NOT pick: a NOT window set resumes the row");
+    }
+
+    // The window record's JSON: new keys only, an older build's view, tolerant reads.
+    {
+        SidePanelFilters f;
+        f.states = SidePanelStateBit(SessionState::Running);
+        f.notStates = SidePanelStateBit(SessionState::Idle) | SidePanelStateBit(SessionState::Done);
+        f.notTags = { L"wip", L"Bug" };
+        f.notUntagged = true;
+        f.notDraft = f.notUnread = f.notPinned = f.notFavorite = true;
+        f.notActiveWithinMinutes = 60;
+        f.notBranches = { L"main", L"dev" };
+        f.notForkFamiliesOf = { L"abc" };
+        f.notFolders = { SidePanelFolderFilter{ L"K:\\src", false, true }, SidePanelFolderFilter{ L"K:\\b", true } };
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::State) | SidePanelFacetBit(SidePanelFacet::NotTag) | SidePanelFacetBit(SidePanelFacet::NotActive);
+        const auto o = SidePanelFiltersToJson(f);
+        const auto back = SidePanelFiltersFromJson(o);
+        CHECK(back == NormalizeSidePanelFilters(f), "filters NOT json: every NOT member and switch survives a save and a load");
+        const auto* off = o.Find(L"off");
+        const auto* notOff = o.Find(L"notOff");
+        CHECK(off && off->arr.size() == 1 && off->arr[0].str == L"state" && notOff && notOff->arr.size() == 2 && notOff->arr[0].str == L"notTag" && notOff->arr[1].str == L"notActive",
+              "filters NOT json: the pick chips' switches stay in 'off', the NOT chips' go to 'notOff' (an older build keeps a key it never reads)");
+        const auto* notStates = o.Find(L"notStates");
+        CHECK(notStates && notStates->arr.size() == 2 && notStates->arr[0].str == L"idle" && notStates->arr[1].str == L"done" &&
+                  o.Find(L"notFolders") && o.Find(L"notFolders")->arr[0].BoolAt(L"off", false) && o.NumAt(L"notActiveWithinMinutes", 0) == 60.0,
+              "filters NOT json: the states' tokens, a NOT folder's own switch, the window in minutes");
+        SidePanelFilters plain;
+        plain.states = SidePanelStateBit(SessionState::Running);
+        const auto p = SidePanelFiltersToJson(plain);
+        bool noNotKey = true;
+        for (const auto& [key, value] : p.members)
+        {
+            noNotKey = noNotKey && key.rfind(L"not", 0) != 0;
+        }
+        CHECK(noNotKey, "filters NOT json: a record with no NOT writes no NOT key - the object as before the feature");
+        // A JSON text as a value (an unparsable one as null, which reads as no filter).
+        const auto parse = [](std::wstring_view text) {
+            auto v = json::Parse(text);
+            return v ? *v : json::Value{};
+        };
+        // An older build's save: it rewrites 'off' from the tokens it knows and keeps the NOT keys as residue untouched.
+        const auto olderView = SidePanelFiltersFromJson(parse(L"{\"states\":[\"running\"],\"off\":[\"state\",\"notTag\"],\"notTags\":[\"wip\"],\"notOff\":[\"notTag\"]}"));
+        CHECK(olderView.notTags == std::vector<std::wstring>{ L"wip" } && (olderView.offFacets & SidePanelFacetBit(SidePanelFacet::NotTag)) != 0 &&
+                  (olderView.offFacets & SidePanelFacetBit(SidePanelFacet::State)) != 0,
+              "filters NOT json: the NOT switch reads from 'notOff' (a NOT token in 'off' is unknown there and ignored)");
+        const auto tolerant = SidePanelFiltersFromJson(parse(
+            L"{\"notStates\":\"idle\",\"notTags\":[1,\"ok\"],\"notUntagged\":\"yes\",\"notActiveWithinMinutes\":-5,\"notBranches\":{},\"notFolders\":[{\"path\":\"rel\"},3,{\"path\":\"K:\\\\x\",\"subfolders\":\"no\"}],\"notOff\":[\"bogus\",\"notState\"]}"));
+        CHECK(tolerant.notStates == 0 && tolerant.notTags == std::vector<std::wstring>{ L"ok" } && !tolerant.notUntagged && tolerant.notActiveWithinMinutes == 0 &&
+                  tolerant.notBranches.empty() && tolerant.notFolders.size() == 1 && tolerant.notFolders[0].includeSubfolders && tolerant.offFacets == 0,
+              "filters NOT json: wrong types read as not set, a relative folder goes, an unknown or orphan switch reads as on");
+        const auto both = SidePanelFiltersFromJson(parse(L"{\"states\":[\"idle\"],\"notStates\":[\"idle\",\"done\"],\"activeWithinMinutes\":60,\"notActiveWithinMinutes\":1440}"));
+        CHECK(both.states == SidePanelStateBit(SessionState::Idle) && both.notStates == SidePanelStateBit(SessionState::Done) && both.notActiveWithinMinutes == 0,
+              "filters NOT json: a hand-edited record with both keeps the pick (and drops a NOT window that would list nothing)");
+    }
+
+    // The card / tab menu's LEAVE OUT lines (negated picks).
+    {
+        const uint32_t done = SidePanelStateBit(SessionState::Done);
+        SidePanelCardPick notDone;
+        notDone.kind = SidePanelCardPickKind::State;
+        notDone.stateBit = done;
+        notDone.negated = true;
+        CHECK(SidePanelCardPickFacetOf(notDone) == SidePanelFacet::NotState && SidePanelFiltersForCardPick(notDone).notStates == done && SidePanelFiltersForCardPick(notDone).states == 0,
+              "filters NOT card: a LEAVE OUT line's pick lands in the NOT twin");
+        SidePanelFilters f;
+        f.states = done | SidePanelStateBit(SessionState::Idle);
+        CHECK(SidePanelApplyCardPick(f, notDone) == SidePanelCardPickOutcome::Added && f.notStates == done && f.states == SidePanelStateBit(SessionState::Idle),
+              "filters NOT card: 'Not Done' adds the NOT and takes Done's pick out, the other states stay");
+        CHECK(SidePanelCardPickApplies(f, notDone) && SidePanelApplyCardPick(f, notDone) == SidePanelCardPickOutcome::Removed && f.notStates == 0,
+              "filters NOT card: a checked 'Not Done' takes the NOT out");
+        (void)SidePanelApplyCardPick(f, notDone);
+        f.offFacets = SidePanelFacetBit(SidePanelFacet::NotState);
+        CHECK(!SidePanelCardPickApplies(f, notDone) && SidePanelCardPickPicked(f, notDone) && SidePanelApplyCardPick(f, notDone) == SidePanelCardPickOutcome::SwitchedOn &&
+                  f.offFacets == 0,
+              "filters NOT card: a dimmed NOT is switched on, not added twice");
+        SidePanelCardPick doneLine = notDone;
+        doneLine.negated = false;
+        CHECK(SidePanelApplyCardPick(f, doneLine) == SidePanelCardPickOutcome::Added && (f.states & done) != 0 && f.notStates == 0,
+              "filters NOT card: the plain 'State: Done' line on a left-out Done takes the NOT out");
+        SidePanelCardPick notTag;
+        notTag.kind = SidePanelCardPickKind::Tag;
+        notTag.value = L"WIP";
+        notTag.negated = true;
+        SidePanelFilters g;
+        g.tags = { L"wip", L"bug" };
+        CHECK(SidePanelApplyCardPick(g, notTag) == SidePanelCardPickOutcome::Added && g.tags == std::vector<std::wstring>{ L"bug" } && g.notTags.size() == 1,
+              "filters NOT card: 'Not tagged WIP' takes the wip pick out (any case)");
+        SidePanelCardPick notUntagged;
+        notUntagged.kind = SidePanelCardPickKind::Untagged;
+        notUntagged.negated = true;
+        g.untagged = true;
+        CHECK(SidePanelApplyCardPick(g, notUntagged) == SidePanelCardPickOutcome::Added && g.notUntagged && !g.untagged, "filters NOT card: 'Not untagged'");
+        SidePanelCardPick notMain;
+        notMain.kind = SidePanelCardPickKind::Branch;
+        notMain.value = L"main";
+        notMain.negated = true;
+        g.branches = { L"main", L"dev" };
+        CHECK(SidePanelApplyCardPick(g, notMain) == SidePanelCardPickOutcome::Added && g.branches == std::vector<std::wstring>{ L"dev" } && g.notBranches == std::vector<std::wstring>{ L"main" },
+              "filters NOT card: 'Not on branch main' takes main's pick out");
+        SidePanelCardPick notIn;
+        notIn.kind = SidePanelCardPickKind::Folder;
+        notIn.value = L"K:\\source\\stoploss";
+        notIn.negated = true;
+        g.folders = { SidePanelFolderFilter{ L"k:/SOURCE/stoploss", false } };
+        CHECK(SidePanelApplyCardPick(g, notIn) == SidePanelCardPickOutcome::Added && g.folders.empty() && g.notFolders.size() == 1 && g.notFolders[0].includeSubfolders,
+              "filters NOT card: 'Not in stoploss' takes the folder's pick out (by key, any choice)");
+        CHECK(SidePanelCardPickApplies(g, notIn) && SidePanelApplyCardPick(g, notIn) == SidePanelCardPickOutcome::Removed && g.notFolders.empty(),
+              "filters NOT card: a checked 'Not in' takes the NOT folder out");
+        SidePanelCardPick notFamily;
+        notFamily.kind = SidePanelCardPickKind::ForkFamily;
+        notFamily.value = L"me";
+        notFamily.twinFamilyAnchors = { L"Sibling" };
+        notFamily.negated = true;
+        g.forkFamiliesOf = { L"SIBLING", L"other" };
+        CHECK(SidePanelApplyCardPick(g, notFamily) == SidePanelCardPickOutcome::Added && g.forkFamiliesOf == std::vector<std::wstring>{ L"other" } &&
+                  g.notForkFamiliesOf == std::vector<std::wstring>{ L"me" },
+              "filters NOT card: 'Not this fork family' takes out every pick naming the card's family");
+        SidePanelCardPick familyLine;
+        familyLine.kind = SidePanelCardPickKind::ForkFamily;
+        familyLine.value = L"me";
+        familyLine.twinFamilyAnchors = { L"ME" };
+        CHECK(SidePanelApplyCardPick(g, familyLine) == SidePanelCardPickOutcome::Added && g.notForkFamiliesOf.empty() && g.forkFamiliesOf.size() == 2,
+              "filters NOT card: the plain Fork family line takes the family's NOT out");
+        SidePanelCardPick blank;
+        blank.kind = SidePanelCardPickKind::Tag;
+        blank.value = L"  ";
+        blank.negated = true;
+        CHECK(SidePanelApplyCardPick(g, blank) == SidePanelCardPickOutcome::Nothing, "filters NOT card: a line that names nothing changes nothing");
+    }
+
+    // By Folder's submenu: the NOT folders are lines too, and a line's ⊘ toggles its folder's NOT.
+    {
+        const std::vector<SidePanelFolderFilter> history{ { L"K:\\a", true }, { L"K:\\b", false } };
+        SidePanelFilters f;
+        (void)SidePanelAddNotFolderFilter(f, L"K:\\card", true); // a NOT made from a card's menu: not in the history
+        (void)SidePanelAddNotFolderFilter(f, L"k:\\B", true);
+        (void)SidePanelAddFolderFilter(f, L"K:\\picked", true);
+        const auto lines = SidePanelFolderMenuLines(history, f);
+        CHECK(lines.size() == 4 && lines[0].path == L"K:\\picked" && lines[0].checked && lines[1].path == L"K:\\card" && lines[1].negated && !lines[1].checked &&
+                  lines[2].path == L"K:\\a" && !lines[2].negated && lines[3].negated && lines[3].path == L"k:\\B" && lines[3].includeSubfolders,
+              "folder menu NOT: the checked ones, then the NOT folders the history lacks, then the history - a NOT one marked, in its NOT spelling and choice");
+        auto t = f;
+        bool leftOut = false;
+        CHECK(SidePanelToggleNotFolderLine(t, lines[2], leftOut) && leftOut && t.notFolders.size() == 3, "folder menu NOT: a line's NOT leaves its folder out");
+        CHECK(SidePanelToggleNotFolderLine(t, lines[2], leftOut) && !leftOut && t.notFolders.size() == 2, "folder menu NOT: and brings it back");
+        CHECK(SidePanelToggleNotFolderLine(t, lines[0], leftOut) && leftOut && t.folders.empty(), "folder menu NOT: leaving a checked folder out takes its pick out");
+        bool turnedOn = false;
+        CHECK(SidePanelToggleFolderLine(t, lines[1], turnedOn) && turnedOn && t.folders.size() == 1 &&
+                  std::none_of(t.notFolders.begin(), t.notFolders.end(), [](const SidePanelFolderFilter& x) { return x.path == L"K:\\card"; }),
+              "folder menu NOT: a left-out line's own click picks it and takes its NOT out");
+        auto line = lines[3];
+        line.negated = false;
+        CHECK(!SidePanelSyncFolderMenuLine(line, f) && line.negated && !line.checked, "folder menu NOT: a sync marks a left-out folder's line");
     }
 }
 
@@ -3562,6 +4270,390 @@ void TestSidePanelLeatherCard()
     }
 }
 
+// ---- TestSidePanelCardReach (AgentMaster/SidePanelCardReach.h) ------------------------------------------------------
+namespace
+{
+    // The zone around the card stated a second time, for the sweeps of TestSidePanelCardReach: the pointer CLAMPED into the
+    // card's rectangle gives the rectangle's nearest point, and the pointer is near when its squared distance to that point is
+    // within the reach's square — where SidePanelCardPointerNear takes the gaps on each axis with comparisons. A slip in
+    // either one shows as a disagreement. The card docked left at the area's left edge (the sweep mirrors it for a right dock).
+    //   width, height - the content area, DIPs (above 0).
+    //   x, y          - the pointer, DIPs, relative to the area's top-left corner.
+    //   returns       - whether the pointer is inside the area and within kSidePanelCardNearReach of the card.
+    bool ExpectedNearCardDockedLeft(double width, double height, double x, double y)
+    {
+        if (x < 0.0 || x >= width || y < 0.0 || y >= height)
+        {
+            return false;
+        }
+        const double cx = std::clamp(x, 0.0, kSidePanelCardWidth);
+        const double cy = std::clamp(y, kSidePanelCardTop, kSidePanelCardTop + kSidePanelCardHeight);
+        return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= kSidePanelCardNearReach * kSidePanelCardNearReach;
+    }
+
+    // One event of a window's day-by-day history, for the count's cross-check: a day of use, or the panel open that day.
+    struct CardDayEvent
+    {
+        int32_t day{ 0 }; // the local day number
+        bool open{ false }; // true = the panel was open that day (an expand or a collapse); false = a day of use
+    };
+
+    // The count stated a second time, for histories whose days never go back: the number of DISTINCT days of use after the
+    // last day the panel was open (all of them when it never was) — the user's "each distinct day used", counted from scratch
+    // over the whole history instead of step by step.
+    //   events  - the history, in order, its days non-decreasing.
+    //   returns - the count SidePanelCardDaysAfterUse / AfterOpen must reach.
+    int32_t ExpectedCardDaysUnopened(const std::vector<CardDayEvent>& events)
+    {
+        int32_t lastOpen = 0;
+        for (const auto& e : events)
+        {
+            if (e.open)
+            {
+                lastOpen = e.day;
+            }
+        }
+        std::unordered_set<int32_t> used;
+        for (const auto& e : events)
+        {
+            if (!e.open && e.day > lastOpen)
+            {
+                used.insert(e.day);
+            }
+        }
+        return static_cast<int32_t>(used.size());
+    }
+}
+
+// TestSidePanelCardReach pins HOW FAR the collapsed card reaches for the pointer (AgentMaster/SidePanelCardReach.h,
+// SIDE_PANEL.md section 2t; the user's request of 2026-11-27, "if user did not open it for more than 5 days (each distinct day
+// used is) then stop using the vertical bar and only with proximity to the card", and their picks the same day: each window
+// counts its own days, and 15 DIPs around the card): the local day numbers (known dates from Python's datetime, the leap
+// rules, impossible dates refused, a day-by-day sweep from 1970 to 2100 that must step by one and read its civil date and its
+// text back), the record's "yyyy-mm-dd" text both ways with every malformed text refused, the stored count's bounds, the
+// count's two events (a day of use counts once, a gap of unused days counts nothing, the clock going back re-anchors without
+// counting, an unknown day changes nothing, an open starts over and its own day never counts), a seeded sweep of histories
+// against a second statement of the count, the 5-day line, the mock's three windows day by day as the user saw them, and the
+// zone around the card (its boundary in every direction, the rounded corner, both docks, never outside the area, NaN and
+// negative inputs, a seeded sweep against a second statement, and the dispatcher that keeps the whole edge for 5 days).
+void TestSidePanelCardReach()
+{
+    std::wprintf(L"Collapsed card reach (SidePanelCardReach.h, SIDE_PANEL.md section 2t):\n");
+
+    // --- the user's numbers -------------------------------------------------------------------------------------------
+    static_assert(kSidePanelCardEdgeDays == 5, "the whole edge for the user's 5 days; more than 5 = near the card");
+    static_assert(kSidePanelCardNearReach == 15.0, "the reach around the card is the user's 15 DIP");
+    static_assert(SidePanelCardDayNumber(9999, 12, 31) == kSidePanelCardLastDayNumber, "the last numbered day is 9999-12-31");
+    static_assert(SidePanelCardReachFor(5) == SidePanelCardReach::Edge && SidePanelCardReachFor(6) == SidePanelCardReach::Card,
+                  "day 5 keeps the whole edge; day 6 is the first near-the-card day");
+
+    // --- day numbers ----------------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardDayNumber(1970, 1, 2) == 1, "day number: 1970-01-02 is day 1");
+    CHECK(SidePanelCardDayNumber(1970, 1, 1) == 0, "day number: 1970-01-01 (number 0) reads as no day");
+    CHECK(SidePanelCardDayNumber(1999, 12, 31) == 10956 && SidePanelCardDayNumber(2000, 3, 1) == 11017,
+          "day number: 1999-12-31 and 2000-03-01 are Python datetime's day counts");
+    CHECK(SidePanelCardDayNumber(2000, 2, 29) == 11016, "day number: 2000-02-29 exists (every 400th year leaps)");
+    CHECK(SidePanelCardDayNumber(2024, 2, 29) == 19782, "day number: 2024-02-29 exists (every 4th year leaps)");
+    CHECK(SidePanelCardDayNumber(2026, 11, 27) == 20784, "day number: 2026-11-27, the request's day");
+    CHECK(SidePanelCardDayNumber(2026, 12, 31) + 1 == SidePanelCardDayNumber(2027, 1, 1), "day number: a year's last day is followed by the next year's first");
+    CHECK(SidePanelCardDayNumber(2100, 12, 31) == 47846, "day number: 2100-12-31");
+    CHECK(SidePanelCardIsLeapYear(2000) && SidePanelCardIsLeapYear(2024) && !SidePanelCardIsLeapYear(1900) && !SidePanelCardIsLeapYear(2100) &&
+              !SidePanelCardIsLeapYear(2026),
+          "leap years: every 4th, not every 100th, every 400th");
+    CHECK(SidePanelCardDayNumber(2100, 2, 29) == 0 && SidePanelCardDayNumber(2025, 2, 29) == 0, "day number: 29 February outside a leap year is no day");
+    CHECK(SidePanelCardDayNumber(2026, 2, 30) == 0 && SidePanelCardDayNumber(2026, 4, 31) == 0 && SidePanelCardDayNumber(2026, 1, 32) == 0,
+          "day number: a day past its month's length is no day");
+    CHECK(SidePanelCardDayNumber(2026, 13, 1) == 0 && SidePanelCardDayNumber(2026, 0, 10) == 0 && SidePanelCardDayNumber(2026, 1, 0) == 0 &&
+              SidePanelCardDayNumber(2026, -1, 5) == 0 && SidePanelCardDayNumber(2026, 5, -3) == 0,
+          "day number: month 0 / 13, day 0, negative parts are no day");
+    CHECK(SidePanelCardDayNumber(1969, 12, 31) == 0 && SidePanelCardDayNumber(10000, 1, 1) == 0 && SidePanelCardDayNumber(-2026, 11, 27) == 0,
+          "day number: a year outside 1970 .. 9999 is no day");
+    {
+        // Every date from 1970-01-02 to 2100-12-31, in calendar order: each valid one must be the previous one + 1 (so no day
+        // is skipped or doubled, leap days included), and must read back as itself through its civil date and its text.
+        int32_t expected = 1;
+        size_t steps = 0;
+        size_t civilBroken = 0;
+        size_t textBroken = 0;
+        for (int32_t year = 1970; year <= 2100; ++year)
+        {
+            for (int32_t month = 1; month <= 12; ++month)
+            {
+                for (int32_t day = 1; day <= 31; ++day)
+                {
+                    const int32_t n = SidePanelCardDayNumber(year, month, day);
+                    if (n == 0)
+                    {
+                        continue; // an impossible date, or 1970-01-01
+                    }
+                    steps += n == expected ? 1u : 0u;
+                    ++expected;
+                    civilBroken += SidePanelCardCivilFromDayNumber(n) == SidePanelCardCivilDate{ year, month, day } ? 0u : 1u;
+                    textBroken += SidePanelCardDayFromText(SidePanelCardDayText(n)) == n ? 0u : 1u;
+                }
+            }
+        }
+        CHECK(expected == 47847 && steps == 47846, "day number (sweep): every valid date from 1970-01-02 to 2100-12-31 is the previous one + 1 (47846 days)");
+        CHECK(civilBroken == 0, "day number (sweep): every day number's civil date is the date it came from");
+        CHECK(textBroken == 0, "day text (sweep): every day's text reads back as that day");
+    }
+    CHECK(SidePanelCardCivilFromDayNumber(kSidePanelCardLastDayNumber) == (SidePanelCardCivilDate{ 9999, 12, 31 }), "civil date: the last numbered day is 9999-12-31");
+    CHECK(SidePanelCardCivilFromDayNumber(0) == SidePanelCardCivilDate{} && SidePanelCardCivilFromDayNumber(-5) == SidePanelCardCivilDate{} &&
+              SidePanelCardCivilFromDayNumber(kSidePanelCardLastDayNumber + 1) == SidePanelCardCivilDate{},
+          "civil date: 0, a negative number and a number past 9999-12-31 are no date");
+
+    // --- the record's text ------------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardDayText(20784) == L"2026-11-27", "day text: the request's day reads 2026-11-27");
+    CHECK(SidePanelCardDayText(1) == L"1970-01-02", "day text: the month and the day are zero-padded");
+    CHECK(SidePanelCardDayText(kSidePanelCardLastDayNumber) == L"9999-12-31", "day text: the last day has four year digits");
+    CHECK(SidePanelCardDayText(0).empty() && SidePanelCardDayText(-1).empty() && SidePanelCardDayText(kSidePanelCardLastDayNumber + 1).empty(),
+          "day text: no day writes nothing");
+    CHECK(SidePanelCardDayFromText(L"2026-11-27") == 20784, "day text: 2026-11-27 reads as the request's day");
+    CHECK(SidePanelCardDayFromText(L"") == 0 && SidePanelCardDayFromText(L"2026-11-2") == 0 && SidePanelCardDayFromText(L"2026-11-277") == 0,
+          "day text: an empty or wrong-length text is no day");
+    CHECK(SidePanelCardDayFromText(L"2026-11-27 ") == 0 && SidePanelCardDayFromText(L" 2026-11-27") == 0, "day text: surrounding white space is no day");
+    CHECK(SidePanelCardDayFromText(L"2026/11/27") == 0 && SidePanelCardDayFromText(L"2026-1-127") == 0 && SidePanelCardDayFromText(L"20261127xx") == 0,
+          "day text: other separators or places are no day");
+    CHECK(SidePanelCardDayFromText(L"2026-11-31") == 0 && SidePanelCardDayFromText(L"2025-02-29") == 0 && SidePanelCardDayFromText(L"2026-00-10") == 0,
+          "day text: an impossible date is no day");
+    CHECK(SidePanelCardDayFromText(L"1970-01-01") == 0 && SidePanelCardDayFromText(L"1969-12-31") == 0, "day text: a day before 1970-01-02 is no day");
+    CHECK(SidePanelCardDayFromText(L"+026-11-27") == 0 && SidePanelCardDayFromText(L"-026-11-27") == 0 && SidePanelCardDayFromText(L"abcd-ef-gh") == 0,
+          "day text: a sign or a letter is no digit");
+    CHECK(SidePanelCardDayFromText(L"\xFF12\xFF10\xFF12\xFF16-11-27") == 0 && SidePanelCardDayFromText(L"2026-11-\x0662\x0667") == 0,
+          "day text: full-width and Arabic-Indic digits are not this format's digits");
+
+    // --- the stored count -----------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardDaysFromNumber(6.0) == 6 && SidePanelCardDaysFromNumber(6.9) == 6, "stored count: whole days, a fraction cut off");
+    CHECK(SidePanelCardDaysFromNumber(0.0) == 0 && SidePanelCardDaysFromNumber(0.5) == 0 && SidePanelCardDaysFromNumber(-3.0) == 0 &&
+              SidePanelCardDaysFromNumber(std::nan("")) == 0 && SidePanelCardDaysFromNumber(-HUGE_VAL) == 0,
+          "stored count: below one day, negative and NaN read 0 (the whole edge)");
+    CHECK(SidePanelCardDaysFromNumber(1e12) == kSidePanelCardMaxDays && SidePanelCardDaysFromNumber(HUGE_VAL) == kSidePanelCardMaxDays,
+          "stored count: a runaway number stops at the cap");
+
+    // --- the count's two events -------------------------------------------------------------------------------------------
+    const int32_t d1 = SidePanelCardDayNumber(2026, 11, 27);
+    const SidePanelCardDays fresh{};
+    auto counted = SidePanelCardDaysAfterUse(fresh, d1);
+    CHECK(counted == (SidePanelCardDays{ d1, 1 }), "count: a new window's first day of use counts 1, anchored on that day");
+    CHECK(SidePanelCardDaysAfterUse(counted, d1) == counted, "count: the same day again counts nothing (a day counts once)");
+    counted = SidePanelCardDaysAfterUse(counted, d1 + 1);
+    CHECK(counted == (SidePanelCardDays{ d1 + 1, 2 }), "count: the next day of use counts 2");
+    counted = SidePanelCardDaysAfterUse(counted, d1 + 30);
+    CHECK(counted == (SidePanelCardDays{ d1 + 30, 3 }), "count: a month without use adds ONE day: only days of use count");
+    const auto back = SidePanelCardDaysAfterUse(counted, d1 + 29);
+    CHECK(back == (SidePanelCardDays{ d1 + 29, 3 }), "count: the date going back re-anchors without counting");
+    CHECK(SidePanelCardDaysAfterUse(back, d1 + 30) == (SidePanelCardDays{ d1 + 30, 4 }), "count: after a re-anchor the next later day counts as usual");
+    CHECK(SidePanelCardDaysAfterUse(counted, 0) == counted && SidePanelCardDaysAfterUse(counted, -7) == counted, "count: an unknown day (0, negative) changes nothing");
+    CHECK(SidePanelCardDaysAfterUse(SidePanelCardDays{ d1, kSidePanelCardMaxDays }, d1 + 1) == (SidePanelCardDays{ d1 + 1, kSidePanelCardMaxDays }),
+          "count: the count stops at its cap, never overflows");
+    CHECK(SidePanelCardDaysAfterOpen(counted, d1 + 31) == (SidePanelCardDays{ d1 + 31, 0 }), "open: the count starts over, anchored on the open's day");
+    CHECK(SidePanelCardDaysAfterUse(SidePanelCardDaysAfterOpen(counted, d1 + 31), d1 + 31) == (SidePanelCardDays{ d1 + 31, 0 }),
+          "open: the open's own day is never a day of use without opening (an expand, or a collapse that ended a time it was open)");
+    CHECK(SidePanelCardDaysAfterUse(SidePanelCardDaysAfterOpen(counted, d1 + 31), d1 + 32) == (SidePanelCardDays{ d1 + 32, 1 }), "open: the next day of use counts 1");
+    CHECK(SidePanelCardDaysAfterOpen(counted, 0) == (SidePanelCardDays{ counted.lastDay, 0 }), "open: with no date the count still starts over, on the anchor it had");
+    CHECK(SidePanelCardDaysAfterOpen(fresh, d1) == (SidePanelCardDays{ d1, 0 }), "open: a new window's first open anchors it");
+    {
+        // Seeded histories of uses and opens over days that never go back, against a second statement of the count (the
+        // distinct days of use after the last open, counted from scratch), plus the step invariants.
+        uint64_t seed = 0x5EEDCA4D5EEDCA4Dull;
+        const auto next = [&seed](uint64_t span) {
+            seed += 0x9E3779B97F4A7C15ull;
+            uint64_t z = seed;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            z ^= z >> 31;
+            return z % span;
+        };
+        size_t histories = 0;
+        size_t mismatched = 0; // the step-by-step count differs from the count from scratch
+        size_t stepBroken = 0; // a day of use moved the count by anything but 0 or +1, or an open left days counted
+        for (int h = 0; h < 2000; ++h)
+        {
+            std::vector<CardDayEvent> events;
+            SidePanelCardDays state{};
+            int32_t day = d1;
+            const int length = 1 + static_cast<int>(next(40));
+            for (int i = 0; i < length; ++i)
+            {
+                day += static_cast<int32_t>(next(3)); // the same day again, the next day, or a day later
+                const bool open = next(6) == 0;
+                events.push_back({ day, open });
+                const auto before = state;
+                state = open ? SidePanelCardDaysAfterOpen(state, day) : SidePanelCardDaysAfterUse(state, day);
+                if (open ? state.unopened != 0 : (state.unopened != before.unopened && state.unopened != before.unopened + 1))
+                {
+                    ++stepBroken;
+                }
+                if (state.unopened != ExpectedCardDaysUnopened(events))
+                {
+                    ++mismatched;
+                }
+            }
+            ++histories;
+        }
+        CHECK(histories == 2000 && mismatched == 0, "count (sweep): every step of 2000 histories equals the distinct days of use after the last open");
+        CHECK(stepBroken == 0, "count (sweep): a day of use moves the count by 0 or 1, an open leaves 0");
+    }
+
+    // --- the 5-day line ---------------------------------------------------------------------------------------------------
+    CHECK(SidePanelCardReachFor(0) == SidePanelCardReach::Edge && SidePanelCardReachFor(5) == SidePanelCardReach::Edge, "reach: 0 to 5 days keep the whole edge");
+    CHECK(SidePanelCardReachFor(6) == SidePanelCardReach::Card && SidePanelCardReachFor(kSidePanelCardMaxDays) == SidePanelCardReach::Card,
+          "reach: more than 5 days (6 on) is near the card only");
+    CHECK(SidePanelCardReachFor(-1) == SidePanelCardReach::Edge, "reach: a negative count keeps the whole edge (the rule before the feature)");
+    {
+        // The mock the user answered with (count-window.html, "Each window its own"), day by day: Work is used every day and
+        // never opened; Ops is used every day and opened on day 4 (it is used, opened, collapsed and used again that day); New
+        // is a window opened on day 7. Each cell: the count, and "c" when only the card's neighborhood brings the card in.
+        const int32_t day0 = d1 + 2; // day k of the mock is day0 + k
+        SidePanelCardDays work{};
+        SidePanelCardDays ops{};
+        SidePanelCardDays fresh2{};
+        std::wstring workRow;
+        std::wstring opsRow;
+        std::wstring newRow;
+        const auto cell = [](const SidePanelCardDays& c) {
+            return std::to_wstring(c.unopened) + (SidePanelCardReachFor(c.unopened) == SidePanelCardReach::Card ? L"c " : L" ");
+        };
+        for (int32_t k = 1; k <= 10; ++k)
+        {
+            work = SidePanelCardDaysAfterUse(work, day0 + k);
+            ops = SidePanelCardDaysAfterUse(ops, day0 + k);
+            if (k == 4)
+            {
+                ops = SidePanelCardDaysAfterOpen(ops, day0 + k); // the card's click expands the panel
+                ops = SidePanelCardDaysAfterOpen(ops, day0 + k); // collapsed again the same day
+                ops = SidePanelCardDaysAfterUse(ops, day0 + k); // and used again
+            }
+            workRow += cell(work);
+            opsRow += cell(ops);
+            if (k >= 7)
+            {
+                fresh2 = SidePanelCardDaysAfterUse(fresh2, day0 + k);
+                newRow += cell(fresh2);
+            }
+        }
+        CHECK(workRow == L"1 2 3 4 5 6c 7c 8c 9c 10c ", "the mock's Work window: the whole edge for days 1-5, near the card from day 6");
+        CHECK(opsRow == L"1 2 3 0 1 2 3 4 5 6c ", "the mock's Ops window: opened on day 4 (0), near the card on day 10");
+        CHECK(newRow == L"1 2 3 4 ", "the mock's New window (opened on day 7): its own count from 0, the whole edge");
+    }
+
+    // --- the zone around the card ---------------------------------------------------------------------------------------
+    constexpr double kW = 1000.0;
+    constexpr double kH = 600.0;
+    const auto nearCard = [](bool dockLeft, double x, double y) {
+        return SidePanelCardPointerNear(dockLeft, kW, kH, x, y, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach);
+    };
+    // Docked left the card is x in [0, 12], y in [80, 120]; 15 DIPs around it.
+    CHECK(nearCard(true, 6.0, 100.0) && nearCard(true, 0.0, 80.0) && nearCard(true, 12.0, 120.0), "near the card: over the card, its corners included");
+    CHECK(nearCard(true, 27.0, 100.0) && !nearCard(true, 27.25, 100.0), "near the card: 15 DIPs right of it is near, 15.25 is away");
+    CHECK(nearCard(true, 6.0, 65.0) && !nearCard(true, 6.0, 64.75), "near the card: 15 DIPs above it is near, 15.25 is away");
+    CHECK(nearCard(true, 6.0, 135.0) && !nearCard(true, 6.0, 135.25), "near the card: 15 DIPs below it is near, 15.25 is away");
+    CHECK(nearCard(true, 21.0, 68.0) && !nearCard(true, 21.25, 68.0) && !nearCard(true, 21.0, 67.75),
+          "near the card: the corner is rounded: 9 right and 12 above is exactly 15 (near), a quarter further is away");
+    CHECK(nearCard(true, 21.0, 132.0) && !nearCard(true, 21.25, 132.0), "near the card: the lower corner is rounded too");
+    CHECK(!nearCard(true, 27.0, 65.0), "near the card: the box corner (15 right AND 15 above) is away: the zone is no box");
+    CHECK(!nearCard(true, 30.0, 300.0) && !nearCard(true, 2.0, 300.0) && !nearCard(true, 2.0, 10.0), "near the card: the edge elsewhere, above or below, is away");
+    CHECK(!nearCard(true, 37.0, 100.0), "near the card: the old reach (25 DIPs from the card) is away");
+    // Docked right: the mirror image (the card is x in [988, 1000), the zone reaches x = 973).
+    CHECK(nearCard(false, 999.75, 100.0) && nearCard(false, 973.0, 100.0) && !nearCard(false, 972.75, 100.0), "near the card: docked right, the mirror image");
+    CHECK(nearCard(false, 979.0, 68.0) && !nearCard(false, 978.75, 68.0), "near the card: docked right, the rounded corner");
+    CHECK(!nearCard(false, 6.0, 100.0), "near the card: docked right, the left edge is away");
+    // Outside the area: never near, however close to the card's place.
+    CHECK(!nearCard(true, -0.25, 100.0) && !nearCard(false, 1000.0, 100.0), "near the card: a pointer that left through the docked edge is away");
+    CHECK(SidePanelCardPointerNear(true, kW, kH, 6.0, 0.0, kSidePanelCardWidth, 0.0, kSidePanelCardHeight, kSidePanelCardNearReach) &&
+              !SidePanelCardPointerNear(true, kW, kH, 6.0, -0.25, kSidePanelCardWidth, 0.0, kSidePanelCardHeight, kSidePanelCardNearReach),
+          "near the card: a card at the area's top is near from the top row, never from above the area");
+    CHECK(!SidePanelCardPointerNear(true, kW, 100.0, 6.0, 100.0, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach),
+          "near the card: the first row below a short area is away even beside the card");
+    // Nothing to measure against, NaN and negative inputs.
+    {
+        const double nan = std::nan("");
+        CHECK(!SidePanelCardPointerNear(true, 0.0, kH, 6.0, 100.0, 12.0, 80.0, 40.0, 15.0) && !SidePanelCardPointerNear(true, kW, -1.0, 6.0, 100.0, 12.0, 80.0, 40.0, 15.0),
+              "near the card: an unmeasured area has no card to be near");
+        CHECK(!nearCard(true, nan, 100.0) && !nearCard(true, 6.0, nan) && !SidePanelCardPointerNear(true, nan, kH, 6.0, 100.0, 12.0, 80.0, 40.0, 15.0),
+              "near the card: a NaN coordinate or size is never near");
+        CHECK(!SidePanelCardPointerNear(true, kW, kH, 6.0, 100.0, 12.0, nan, 40.0, 15.0), "near the card: a NaN card top means no place to be near");
+        CHECK(SidePanelCardPointerNear(true, kW, kH, 15.0, 100.0, nan, 80.0, 40.0, 15.0) && !SidePanelCardPointerNear(true, kW, kH, 15.25, 100.0, nan, 80.0, 40.0, 15.0),
+              "near the card: a NaN card width counts as 0");
+        CHECK(SidePanelCardPointerNear(true, kW, kH, 6.0, 95.0, 12.0, 80.0, -40.0, 15.0) && !SidePanelCardPointerNear(true, kW, kH, 6.0, 95.25, 12.0, 80.0, -40.0, 15.0),
+              "near the card: a negative card height counts as 0 (the zone is 15 around its top edge)");
+        CHECK(SidePanelCardPointerNear(true, kW, kH, 12.0, 120.0, 12.0, 80.0, 40.0, nan) && !SidePanelCardPointerNear(true, kW, kH, 12.25, 120.0, 12.0, 80.0, 40.0, nan) &&
+                  !SidePanelCardPointerNear(true, kW, kH, 12.0, 120.25, 12.0, 80.0, 40.0, -5.0),
+              "near the card: a NaN or negative reach counts as 0 (only the card's own rectangle is near)");
+    }
+    {
+        // Seeded sweep: the zone against its second statement (docked left), the mirror image docked right, and the card-only
+        // zone always INSIDE the whole-edge band — from the 6th day the card only ever shows less, never somewhere new.
+        uint64_t seed = 0xC4A2D0F15A5EED01ull;
+        const auto next = [&seed](uint64_t span) {
+            seed += 0x9E3779B97F4A7C15ull;
+            uint64_t z = seed;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            z ^= z >> 31;
+            return z % span;
+        };
+        size_t cases = 0;
+        size_t secondBroken = 0;
+        size_t mirrorBroken = 0;
+        size_t outsideBand = 0;
+        size_t nears = 0;
+        for (int i = 0; i < 40000; ++i)
+        {
+            const double width = static_cast<double>(1 + next(400));
+            const double height = static_cast<double>(1 + next(300));
+            // Quarter-DIP positions (exact in binary, so the boundary compares exactly): half of them in the box around the
+            // card (x in [0, 40), y in [50, 150), clipped to the area) so the boundary is crossed often, the rest anywhere.
+            const bool focus = next(2) == 0;
+            const uint64_t xSpan = static_cast<uint64_t>(width) * 4;
+            const uint64_t ySpan = static_cast<uint64_t>(height) * 4;
+            const double x = static_cast<double>(focus ? next(std::min<uint64_t>(xSpan, 160)) : next(xSpan)) / 4.0; // [0, width)
+            const double y = static_cast<double>(focus ? std::min<uint64_t>(ySpan - 1, 200 + next(400)) : next(ySpan)) / 4.0; // [0, height)
+            const bool left = SidePanelCardPointerNear(true, width, height, x, y, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach);
+            ++cases;
+            nears += left ? 1u : 0u;
+            secondBroken += left == ExpectedNearCardDockedLeft(width, height, x, y) ? 0u : 1u;
+            if (x > 0.0)
+            {
+                const bool right = SidePanelCardPointerNear(false, width, height, width - x, y, kSidePanelCardWidth, kSidePanelCardTop, kSidePanelCardHeight, kSidePanelCardNearReach);
+                mirrorBroken += left == right ? 0u : 1u;
+            }
+            if (left && !SidePanelStripPointerNear(true, width, height, x, y, kSidePanelCardWidth))
+            {
+                ++outsideBand;
+            }
+        }
+        CHECK(cases == 40000 && nears > 1000, "near the card (sweep): 40000 cases, many of them near (the sweep crosses the boundary)");
+        CHECK(secondBroken == 0, "near the card (sweep): equals the clamp-to-the-card statement of the zone");
+        CHECK(mirrorBroken == 0, "near the card (sweep): docked right is the mirror image of docked left");
+        CHECK(outsideBand == 0, "near the card (sweep): the card-only zone lies inside the whole-edge band");
+    }
+
+    // --- the dispatcher: which "near" each reach reads ------------------------------------------------------------------
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 30.0, 300.0) && !SidePanelCardPointerInReach(SidePanelCardReach::Card, true, kW, kH, 30.0, 300.0),
+          "reach: the edge far below the card brings it in for 5 days, not after");
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 37.0, 10.0) && !SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 37.25, 10.0),
+          "reach: the whole-edge reach is SidePanelStripPointerNear's 37 DIPs at any height");
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Card, true, kW, kH, 6.0, 100.0) && SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, 6.0, 100.0),
+          "reach: the card's own spot brings it in under both reaches (the e2e driver's click on it still works)");
+    CHECK(SidePanelCardPointerInReach(SidePanelCardReach::Card, false, kW, kH, 973.0, 100.0) && !SidePanelCardPointerInReach(SidePanelCardReach::Card, false, kW, kH, 972.75, 100.0),
+          "reach: the card-only reach mirrors with the dock");
+    {
+        size_t broken = 0;
+        for (int xi = 0; xi < 200; ++xi)
+        {
+            for (int yi = 0; yi < 160; ++yi)
+            {
+                const double x = xi * 0.25;
+                const double y = yi * 1.25;
+                broken += SidePanelCardPointerInReach(SidePanelCardReach::Edge, true, kW, kH, x, y) == SidePanelStripPointerNear(true, kW, kH, x, y, kSidePanelCardWidth) ? 0u : 1u;
+                broken += SidePanelCardPointerInReach(SidePanelCardReach::Card, true, kW, kH, x, y) == nearCard(true, x, y) ? 0u : 1u;
+            }
+        }
+        CHECK(broken == 0, "reach (grid): Edge is exactly the strip's whole-edge near, Card exactly the zone around the card");
+    }
+}
+
 // ---- TestLauncherRules (AgentMaster/LauncherRules.h) ----------------------------------------------------------------
 // The launcher's pure rules (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md section 2e, AGENT_MANAGER.md "The
 // launch row"): the kind token, the GUID compare, the shell-choice lookups, the remembered pick's fallback, the card's rows,
@@ -3877,4 +4969,586 @@ void TestAiToggleSignal()
     // The rules are constexpr: the look can never come from a table filled at run time.
     static_assert(DecideAiToggleSignal(false, true, true, AiSearchUnseen::None) == AiToggleSignal::Running, "the toggle rule is a compile-time rule");
     static_assert(AiSearchUnseenAtTurnEnd(false, true, false) == AiSearchUnseen::Failed, "the turn-end rule is a compile-time rule");
+}
+
+namespace
+{
+    // One closed session for TestSidePanelHistory: the facts the history query would build from the index and the registry.
+    //   id, title, dir - the session id, its title and its (launch = shown) folder.
+    //   lastMs         - its last activity (also its creation and its turn boundary unless a test sets them).
+    //   returns        - the row.
+    SidePanelHistoryRow HistoryRow(const std::wstring& id, const std::wstring& title, const std::wstring& dir, int64_t lastMs)
+    {
+        SidePanelHistoryRow r;
+        r.id = id;
+        r.title = title;
+        r.dir = dir;
+        r.shownDir = dir;
+        r.createdMs = lastMs;
+        r.lastActivityMs = lastMs;
+        r.turnMs = lastMs;
+        r.hasMessages = true;
+        return r;
+    }
+
+    // Does the text rule list a row? Every term must hit the names (or a touched path when `paths` holds some): the history
+    // query's per-term rule, written here the way TerminalPage.AgentSidePanel.cpp applies it.
+    //   row   - the closed session.
+    //   text  - the typed text.
+    //   fuzzy - the Fuzzy scope.
+    //   paths - the session's touched paths (the Paths scope on when non-empty).
+    //   returns - the verdict.
+    bool HistoryTextLists(const SidePanelHistoryRow& row, const std::wstring& text, bool fuzzy, const std::vector<std::wstring>& paths = {})
+    {
+        const auto terms = ParseSessionQuery(text);
+        const auto fields = SidePanelHistoryFoldFields(row);
+        for (const auto& t : terms)
+        {
+            bool hit = SidePanelHistoryTermHitsNames(fields, t, fuzzy);
+            if (!hit && !t.isGuid)
+            {
+                for (const auto& p : paths)
+                {
+                    if (SidePanelHistoryTermHitsPath(FoldLower(p), t, fuzzy))
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (!hit)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+void TestSidePanelHistory()
+{
+    std::wprintf(L"Side panel history (SidePanelHistory.h, SIDE_PANEL.md section 2r - the Sess toggle):\n");
+    constexpr int64_t kNow = 1'763'900'000'000; // a fixed clock (2025-11-23)
+
+    // --- the scopes: bits, tokens, the stored form both ways ---
+    {
+        uint32_t all = 0;
+        bool distinct = true;
+        for (const auto& choice : kSidePanelHistoryScopeChoices)
+        {
+            distinct = distinct && (all & choice.bit) == 0 && choice.bit != 0;
+            all |= choice.bit;
+        }
+        CHECK(distinct && all == kSidePanelHistoryAllScopes && std::size(kSidePanelHistoryScopeChoices) == 4, "history scopes: four distinct bits make the all-scopes mask");
+        CHECK(SidePanelHistoryScopeTokens(0).empty(), "history scopes: no scope is stored as an empty string");
+        CHECK(SidePanelHistoryScopeTokens(kSidePanelHistoryAllScopes) == L"paths prompts replies fuzzy", "history scopes: every scope in the panel's order");
+        CHECK(SidePanelHistoryScopeTokens(kSidePanelHistoryScopeFuzzy | kSidePanelHistoryScopePaths) == L"paths fuzzy", "history scopes: the panel's order, never the order picked");
+        CHECK(SidePanelHistoryScopeTokens(0xF0u).empty(), "history scopes: bits no scope owns write nothing");
+        bool roundTrips = true;
+        for (uint32_t mask = 0; mask <= kSidePanelHistoryAllScopes; ++mask)
+        {
+            roundTrips = roundTrips && ParseSidePanelHistoryScopeTokens(SidePanelHistoryScopeTokens(mask)) == mask;
+        }
+        CHECK(roundTrips, "history scopes: all sixteen masks round-trip through their tokens");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"  PATHS,,prompts ;Fuzzy\treplies ") == kSidePanelHistoryAllScopes, "history scopes: tokens read in any case with spaces, commas, semicolons or tabs");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"telepathy paths x") == kSidePanelHistoryScopePaths, "history scopes: an unknown token is skipped, the known ones kept");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"pathsx prompt") == 0u, "history scopes: a token must match whole (no prefix, no suffix)");
+        CHECK(ParseSidePanelHistoryScopeTokens(L"") == 0u, "history scopes: an empty value is no scope");
+        CHECK(!SidePanelHistoryWantsContent(0) && !SidePanelHistoryWantsContent(kSidePanelHistoryScopePaths | kSidePanelHistoryScopeFuzzy), "history scopes: paths and fuzzy read no transcript");
+        CHECK(SidePanelHistoryWantsContent(kSidePanelHistoryScopePrompts) && SidePanelHistoryWantsContent(kSidePanelHistoryScopeReplies), "history scopes: your prompts and Claude's replies ask for the background content search");
+    }
+
+    // --- the text rule: the open cards' rule over a closed session's names ---
+    {
+        auto row = HistoryRow(L"3f9a2c1e-1111-2222-3333-444455556666", L"Telegram queue tickets", L"K:\\source\\Agentmaster", kNow);
+        row.branch = L"agentmaster";
+        row.forkParentId = L"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        CHECK(HistoryTextLists(row, L"", false), "history text: no text lists every row");
+        CHECK(HistoryTextLists(row, L"queue", false) && HistoryTextLists(row, L"TELEGRAM", false), "history text: a title word, in any case");
+        CHECK(HistoryTextLists(row, L"source/agentmaster", false), "history text: the folder matches slash-insensitively");
+        CHECK(HistoryTextLists(row, L"agentmaster queue", false), "history text: terms AND across different fields (folder and title)");
+        CHECK(!HistoryTextLists(row, L"queue proxmox", false), "history text: every term must land somewhere");
+        CHECK(HistoryTextLists(row, L"3f9a2c1e", false), "history text: a piece of the id is text");
+        CHECK(HistoryTextLists(row, L"3f9a2c1e-1111-2222-3333-444455556666", false), "history text: the whole id is its identity");
+        CHECK(HistoryTextLists(row, L"{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}", false), "history text: the fork parent's whole id (braces, any case) lists its fork");
+        CHECK(!HistoryTextLists(row, L"3f9a2c1e-1111-2222-3333-444455556667", false), "history text: another whole id is an identity claim that fails (never a substring hit)");
+        CHECK(!HistoryTextLists(row, L"tlgrm", false) && HistoryTextLists(row, L"tlgrm", true), "history text: letters in order hit only with the Fuzzy scope");
+        CHECK(!HistoryTextLists(row, L"\"tlgrm\"", true), "history text: a quoted phrase stays exact under Fuzzy");
+        CHECK(!HistoryTextLists(row, L"backup.sh", false), "history text: without the paths, a touched file does not list the row");
+        const std::vector<std::wstring> paths{ L"K:\\homelab\\proxmox\\backup.sh", L"C:/Users/eli/notes.md" };
+        CHECK(HistoryTextLists(row, L"backup.sh", false, paths), "history text: a touched file's name lists the row with the paths");
+        CHECK(HistoryTextLists(row, L"homelab/proxmox", false, paths), "history text: a touched folder lists it, slash-insensitively");
+        CHECK(HistoryTextLists(row, L"queue notes.md", false, paths), "history text: one term on the title, the other on a touched path");
+        CHECK(!HistoryTextLists(row, L"3f9a2c1e-1111-2222-3333-444455556667", false, { L"K:\\x\\3f9a2c1e-1111-2222-3333-444455556667.txt" }), "history text: a GUID term never asks the paths (identity only)");
+        CHECK(!SidePanelHistoryTermHitsPath(L"", ParseSessionQuery(L"x").front(), false), "history text: an empty path hits nothing");
+    }
+
+    // --- the facts a closed row gives the funnel's matcher ---
+    {
+        auto row = HistoryRow(L"r1", L"proxmox backup job", L"K:\\homelab\\proxmox", kNow - 2LL * 3600 * 1000);
+        row.inferredDir = L"K:\\homelab";
+        row.branch = L"main";
+        row.tags = { L"Release" };
+        row.favorite = true;
+        row.draft = true;
+        const auto facts = SidePanelHistoryFactsOf(row, /*folderKeys*/ true, /*inForkFamily*/ false);
+        CHECK(facts.closed && !facts.unread && !facts.pinned, "history facts: closed, never unread, never pinned");
+        CHECK(facts.tags == &row.tags && facts.favorite && facts.draft && facts.branch == L"main", "history facts: the tags (by pointer), the star, the draft and the branch are the row's");
+        CHECK(facts.launchKey == NormDirKey(L"K:\\homelab\\proxmox") && facts.inferredKey == NormDirKey(L"K:\\homelab"), "history facts: the folder keys of the launch and inferred folders");
+        const auto noKeys = SidePanelHistoryFactsOf(row, /*folderKeys*/ false, /*inForkFamily*/ true);
+        CHECK(noKeys.launchKey.empty() && noKeys.inferredKey.empty() && noKeys.inForkFamily, "history facts: no folder keys unless asked; the fork family verdict is the caller's");
+
+        SidePanelFilters none;
+        CHECK(SidePanelFilterMatcher(none, kNow).Matches(facts, true), "history facts: no filter lists a closed row");
+        SidePanelFilters idle;
+        (void)SidePanelToggleState(idle, SidePanelStateBit(SessionState::Idle));
+        CHECK(!SidePanelFilterMatcher(idle, kNow).Matches(facts, true), "history facts: a By State pick hides a closed row - even Idle, the state its facts carry");
+        SidePanelFilterFacts open = facts;
+        open.closed = false;
+        CHECK(SidePanelFilterMatcher(idle, kNow).Matches(open, true), "history facts: the same facts as an OPEN card still pass Idle (open cards unchanged)");
+        SidePanelFilters unread;
+        unread.unread = true;
+        SidePanelFilters pinned;
+        pinned.pinned = true;
+        CHECK(!SidePanelFilterMatcher(unread, kNow).Matches(facts, true) && !SidePanelFilterMatcher(pinned, kNow).Matches(facts, true), "history facts: Unread and Pinned hide every closed row");
+        SidePanelFilters fav;
+        fav.favorite = true;
+        fav.draft = true;
+        CHECK(SidePanelFilterMatcher(fav, kNow).Matches(facts, true), "history facts: Favorite and Unsent draft judge the closed row's own star and draft");
+        SidePanelFilters tag;
+        (void)SidePanelToggleTag(tag, L"release");
+        CHECK(SidePanelFilterMatcher(tag, kNow).Matches(facts, true), "history facts: By Tag reads the row's tags (folded)");
+        SidePanelFilters recent;
+        (void)SidePanelSetActiveWithin(recent, 60);
+        SidePanelFilters day;
+        (void)SidePanelSetActiveWithin(day, 1440);
+        CHECK(!SidePanelFilterMatcher(recent, kNow).Matches(facts, true) && SidePanelFilterMatcher(day, kNow).Matches(facts, true), "history facts: Active within judges the row's last activity (2 h ago: not in 1 h, in 24 h)");
+        SidePanelFilters folder;
+        (void)SidePanelAddFolderFilter(folder, L"K:\\homelab", /*includeSubfolders*/ false);
+        CHECK(SidePanelFilterMatcher(folder, kNow).Matches(facts, true), "history facts: By Folder (exactly) covers the row through its inferred folder");
+        CHECK(!SidePanelFilterMatcher(folder, kNow).Matches(noKeys, true), "history facts: without folder keys By Folder covers nothing (the caller must ask for them)");
+        SidePanelFilters branch;
+        branch.branches = { L"main" };
+        CHECK(SidePanelFilterMatcher(branch, kNow).Matches(facts, true), "history facts: By Branch reads the row's branch");
+        CHECK(!SidePanelFilterMatcher(none, kNow).Matches(facts, false), "history facts: the text's verdict still decides");
+    }
+
+    // --- the order: the card order applied to history, behind the tiers ---
+    {
+        auto a = HistoryRow(L"a", L"Alpha", L"K:\\x", 1000);
+        auto b = HistoryRow(L"b", L"beta", L"K:\\x", 3000);
+        auto c = HistoryRow(L"c", L"Gamma", L"K:\\x", 2000);
+        a.createdMs = 50;
+        b.createdMs = 10;
+        c.createdMs = 30;
+        a.turnMs = 5;
+        b.turnMs = 7;
+        c.turnMs = 9;
+        const auto ordered = [](ExplorerSort mode, std::vector<SidePanelHistoryRow> rows) {
+            std::sort(rows.begin(), rows.end(), [mode](const SidePanelHistoryRow& x, const SidePanelHistoryRow& y) { return SidePanelHistoryLess(mode, x, y); });
+            std::wstring ids;
+            for (const auto& r : rows)
+            {
+                ids += r.id;
+            }
+            return ids;
+        };
+        CHECK(ordered(ExplorerSort::MostActive, { a, b, c }) == L"bca", "history order: MOST ACTIVE = the last activity, newest first");
+        CHECK(ordered(ExplorerSort::ByPid, { a, b, c }) == L"bca", "history order: BY PID reads like MOST ACTIVE (a closed session has no pid)");
+        CHECK(ordered(ExplorerSort::MostRecent, { a, b, c }) == L"cba", "history order: MOST RECENT = the newest turn boundary");
+        CHECK(ordered(ExplorerSort::Newest, { a, b, c }) == L"acb", "history order: NEWEST = created, newest first");
+        CHECK(ordered(ExplorerSort::Oldest, { a, b, c }) == L"bca", "history order: OLDEST = created, oldest first");
+        CHECK(ordered(ExplorerSort::Alpha, { c, b, a }) == L"abc", "history order: A-Z by title, case-insensitive");
+        auto tier1 = HistoryRow(L"z", L"Zeta", L"K:\\x", 9999);
+        tier1.tier = 1;
+        CHECK(ordered(ExplorerSort::MostActive, { tier1, a, b, c }) == L"bcaz", "history order: a row found only in its conversation comes after every name match, however recent");
+        auto unknownA = HistoryRow(L"u1", L"Same", L"K:\\x", 0);
+        auto unknownB = HistoryRow(L"u2", L"Same", L"K:\\x", -5);
+        CHECK(ordered(ExplorerSort::MostActive, { unknownB, a, unknownA }) == L"au1u2", "history order: unknown times sort last, then by title, then by id");
+        CHECK(ordered(ExplorerSort::Oldest, { unknownA, b, unknownB }) == L"bu1u2", "history order: OLDEST puts unknown creation times last too");
+
+        // A strict weak ordering over a seeded mix with duplicate and unknown keys: irreflexive, asymmetric and transitive
+        // (checked over every triple), so std::sort's contract holds for every mode.
+        std::vector<SidePanelHistoryRow> mix;
+        uint64_t seed = 0x5E55'2026'1123ull;
+        const auto next = [&seed]() { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return seed >> 33; };
+        for (int i = 0; i < 24; ++i)
+        {
+            auto r = HistoryRow(std::to_wstring(i), (next() % 2) ? L"same" : L"Other", L"K:\\x", static_cast<int64_t>(next() % 4) - 1);
+            r.createdMs = static_cast<int64_t>(next() % 4) - 1;
+            r.turnMs = static_cast<int64_t>(next() % 4) - 1;
+            r.tier = static_cast<uint8_t>(next() % 2);
+            mix.push_back(std::move(r));
+        }
+        bool strictWeak = true;
+        for (const auto mode : { ExplorerSort::Newest, ExplorerSort::Oldest, ExplorerSort::MostActive, ExplorerSort::Alpha, ExplorerSort::ByPid, ExplorerSort::MostRecent })
+        {
+            for (const auto& x : mix)
+            {
+                strictWeak = strictWeak && !SidePanelHistoryLess(mode, x, x);
+                for (const auto& y : mix)
+                {
+                    const bool xy = SidePanelHistoryLess(mode, x, y);
+                    strictWeak = strictWeak && !(xy && SidePanelHistoryLess(mode, y, x));
+                    for (const auto& z : mix)
+                    {
+                        if (xy && SidePanelHistoryLess(mode, y, z))
+                        {
+                            strictWeak = strictWeak && SidePanelHistoryLess(mode, x, z);
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(strictWeak, "history order: a strict weak ordering in every mode (irreflexive, asymmetric, transitive) with unknown and equal keys");
+    }
+
+    // --- the ranges: grows as you scroll ---
+    {
+        CHECK(kSidePanelHistoryFirstRange == 40 && kSidePanelHistoryRangeStep == 40, "history ranges: 40 rows first, 40 more each time (the user's mockup)");
+        // 10 open cards above, 40 history rows loaded of 500, a viewport of 9 rows.
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 20, 9) == 40, "history ranges: realized rows far from the end - nothing due");
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 41, 9) == 80, "history ranges: within one viewport of the end - the next 40 are due");
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 50, 9) == 80, "history ranges: at the very end - the next 40");
+        CHECK(SidePanelHistoryNextLoaded(480, 500, 10, 490, 9) == 500, "history ranges: the last range stops at the total");
+        CHECK(SidePanelHistoryNextLoaded(500, 500, 10, 510, 9) == 500, "history ranges: everything loaded - nothing more");
+        CHECK(SidePanelHistoryNextLoaded(600, 500, 10, 0, 9) == 500, "history ranges: a loaded count past a shrunk total is cut to it");
+        CHECK(SidePanelHistoryNextLoaded(40, 500, 10, 49, 0) == 80, "history ranges: a viewport of no rows counts as one");
+        CHECK(SidePanelHistoryNextLoaded(0, 3, 0, 0, 9) == 3, "history ranges: an empty list asks for its first rows");
+    }
+
+    // --- the divider's geometry ---
+    {
+        SidePanelListGeometry none;
+        none.count = 100;
+        none.stride = 66.0;
+        CHECK(!none.HasHeader(), "history geometry: no header row, no band");
+        CHECK(SidePanelUniformOffset(none, 1234.5) == 1234.5, "history geometry: without a band every offset is uniform already");
+        const auto plain = SidePanelSpacersWithHeader(none, RowRange{ 10, 20 });
+        CHECK(plain.top == 660.0 && plain.bottom == 80.0 * 66.0, "history geometry: without a band the spacers are SpacersFor's");
+
+        SidePanelListGeometry geo;
+        geo.count = 100;
+        geo.stride = 66.0;
+        geo.headerRow = 12;
+        geo.headerHeight = 20.0;
+        const double bandTop = 12 * 66.0;
+        CHECK(geo.HasHeader(), "history geometry: a header row inside the list has a band");
+        CHECK(SidePanelUniformOffset(geo, 100.0) == 100.0 && SidePanelUniformOffset(geo, bandTop) == bandTop, "history geometry: above the band nothing moves");
+        CHECK(SidePanelUniformOffset(geo, bandTop + 7.0) == bandTop && SidePanelUniformOffset(geo, bandTop + 19.9) == bandTop, "history geometry: inside the band the offset is its row's top");
+        CHECK(SidePanelUniformOffset(geo, bandTop + 20.0 + 5.0) == bandTop + 5.0, "history geometry: below the band its height is taken off");
+        CHECK(std::isnan(SidePanelUniformOffset(geo, std::nan(""))), "history geometry: a non-finite offset comes back as it is");
+        const auto above = SidePanelSpacersWithHeader(geo, RowRange{ 20, 30 });
+        CHECK(above.top == 20 * 66.0 + 20.0 && above.bottom == 70 * 66.0, "history geometry: the band's row above the cards - the top spacer holds it");
+        const auto below = SidePanelSpacersWithHeader(geo, RowRange{ 0, 10 });
+        CHECK(below.top == 0.0 && below.bottom == 90 * 66.0 + 20.0, "history geometry: the band's row below the cards - the bottom spacer holds it");
+        const auto inside = SidePanelSpacersWithHeader(geo, RowRange{ 10, 15 });
+        CHECK(inside.top == 10 * 66.0 && inside.bottom == 85 * 66.0, "history geometry: the band's row has a card - the card holds the band, neither spacer does");
+        // The list is count * stride + band tall whichever rows are realized (a realized band row's card is stride + band).
+        bool constant = true;
+        for (size_t first = 0; first <= geo.count; first += 3)
+        {
+            for (size_t last = first; last <= geo.count; last += 7)
+            {
+                const auto s = SidePanelSpacersWithHeader(geo, RowRange{ first, last });
+                const bool bandCard = geo.headerRow >= first && geo.headerRow < last;
+                const double cards = static_cast<double>(last - first) * geo.stride + (bandCard ? geo.headerHeight : 0.0);
+                constant = constant && std::fabs(s.top + cards + s.bottom - (geo.count * geo.stride + geo.headerHeight)) < 1e-6;
+            }
+        }
+        CHECK(constant, "history geometry: the extent is the same for every realized range (a scroll in flight never sees it move)");
+        SidePanelListGeometry past = geo;
+        past.headerRow = 100; // == count: no row carries it
+        CHECK(!past.HasHeader() && SidePanelUniformOffset(past, 9999.0) == 9999.0, "history geometry: a header row past the list is no band");
+    }
+
+    // --- the words ---
+    {
+        CHECK(SidePanelHistoryCountText(0) == L"0" && SidePanelHistoryCountText(7) == L"7" && SidePanelHistoryCountText(999) == L"999", "history words: small counts have no separator");
+        CHECK(SidePanelHistoryCountText(1000) == L"1,000" && SidePanelHistoryCountText(1284) == L"1,284", "history words: thousands");
+        CHECK(SidePanelHistoryCountText(1000000) == L"1,000,000" && SidePanelHistoryCountText(12345678) == L"12,345,678", "history words: millions");
+        CHECK(SidePanelHistoryDividerText(1284) == L"CLOSED \x00B7 1,284", "history words: the divider band");
+        CHECK(SidePanelHistoryFooterText(true, 0, 0) == L"Reading the closed sessions\x2026", "history words: the footer before the first result");
+        CHECK(SidePanelHistoryFooterText(false, 120, 1284) == L"Loading 40 more\x2026 (120 of 1,284)", "history words: the footer while a range is due");
+        CHECK(SidePanelHistoryFooterText(false, 1270, 1284) == L"Loading 14 more\x2026 (1,270 of 1,284)", "history words: the last range names what is left");
+        CHECK(SidePanelHistoryFooterText(false, 1284, 1284).empty(), "history words: no footer once everything is loaded");
+    }
+}
+
+// TestSidePanelStats pins the STATS ROW's rules (AgentMaster/SidePanelStats.h, SIDE_PANEL.md section 2s; the user's request of
+// 2026-11-26 - "a whole row dedicated to stats ... 'o4 o1 o5 o2  1119 of 1119', each o is a circle colored like in the
+// card's status" - and their picks: always in card mode, a click toggles the state filter, a closed circle, only states
+// with sessions). See the file header for what each block proves.
+void TestSidePanelStats()
+{
+    std::wprintf(L"Side panel stats row (SidePanelStats.h, SIDE_PANEL.md section 2s):\n");
+    const uint32_t runningBit = kSidePanelStateChoices[0].bit;
+    const uint32_t errorBit = kSidePanelStateChoices[3].bit;
+
+    // --- the places: the six states in the board's order, the closed circle last ---
+    {
+        CHECK(kSidePanelStatsStateCount == 6 && kSidePanelStatsCircleCount == 7 && kSidePanelStatsClosedIndex == 6, "stats places: six state circles, then the closed one");
+        CHECK(SidePanelStatsStateIndex(SessionState::Running) == 0 && SidePanelStatsStateIndex(SessionState::WaitingForInput) == 1 &&
+                  SidePanelStatsStateIndex(SessionState::NeedsApproval) == 2 && SidePanelStatsStateIndex(SessionState::Error) == 3 &&
+                  SidePanelStatsStateIndex(SessionState::Idle) == 4 && SidePanelStatsStateIndex(SessionState::Done) == 5,
+              "stats places: the states in the board's column order (Running, Waiting for you, Needs approval, Error, Idle, Done)");
+        CHECK(SidePanelStatsStateIndex(static_cast<SessionState>(200)) == kSidePanelStatsStateCount, "stats places: a state no entry owns has no place (never a wrong circle)");
+        SidePanelStatsCounts counts;
+        counts.Note(SessionState::Running);
+        counts.Note(SessionState::Running);
+        counts.Note(SessionState::Idle);
+        counts.Note(static_cast<SessionState>(200));
+        CHECK(counts.states[0] == 2 && counts.states[4] == 1 && counts.states[1] == 0 && counts.states[2] == 0 && counts.states[3] == 0 && counts.states[5] == 0 && counts.closed == 0,
+              "stats counts: Note counts a session in its state's place, an unknown state nowhere, never the closed count");
+    }
+
+    // --- the counts as the list update gathers them: the app's loop replayed on the pure matcher (faceted By State) ---
+    {
+        constexpr int64_t kNow = 1'764'115'200'000; // a fixed clock (2025-11-26)
+        struct Row
+        {
+            const wchar_t* dir;
+            SessionState state;
+        };
+        const Row rows[] = {
+            { L"K:\\src\\app", SessionState::Running },
+            { L"K:\\src\\app", SessionState::Running },
+            { L"K:\\src\\app", SessionState::WaitingForInput },
+            { L"K:\\src\\app", SessionState::Idle },
+            { L"K:\\other", SessionState::Running },
+            { L"K:\\other", SessionState::NeedsApproval },
+        };
+        // TerminalPage::_SidePanelRebuildCards's rule: no matcher while nothing applies (every session listed and counted);
+        // else a session counts in its circle when every facet but State passes, and is listed when every facet passes.
+        const auto gather = [&](const SidePanelFilters& f, size_t& listed) {
+            SidePanelStatsCounts counts;
+            listed = 0;
+            const bool narrows = SidePanelFiltersNarrow(f);
+            const SidePanelFilterMatcher matcher{ f, kNow };
+            for (const auto& row : rows)
+            {
+                if (!narrows)
+                {
+                    counts.Note(row.state);
+                    ++listed;
+                    continue;
+                }
+                const uint32_t passed = matcher.Passed(FilterFacts(row.dir, L"", row.state), /*textOk*/ true);
+                if (SidePanelPassesAllBut(passed, SidePanelFacet::State))
+                {
+                    counts.Note(row.state);
+                }
+                listed += passed == kSidePanelAllFacets ? 1 : 0;
+            }
+            return counts;
+        };
+        const auto sum = [](const SidePanelStatsCounts& c) {
+            size_t n = 0;
+            for (const size_t v : c.states)
+            {
+                n += v;
+            }
+            return n;
+        };
+        size_t listed = 0;
+        const auto all = gather(SidePanelFilters{}, listed);
+        CHECK(listed == 6 && all.states[0] == 3 && all.states[1] == 1 && all.states[2] == 1 && all.states[4] == 1 && sum(all) == listed,
+              "stats gather: no filter - every session counted in its state, the circles add up to the list");
+        SidePanelFilters folder;
+        (void)SidePanelAddFolderFilter(folder, L"K:\\src\\app", /*includeSubfolders*/ true);
+        const auto inApp = gather(folder, listed);
+        CHECK(listed == 4 && inApp.states[0] == 2 && inApp.states[1] == 1 && inApp.states[4] == 1 && inApp.states[2] == 0 && sum(inApp) == listed,
+              "stats gather: a folder filter - only its sessions counted, still adding up to the list");
+        SidePanelFilters running = folder;
+        (void)SidePanelToggleState(running, runningBit);
+        const auto faceted = gather(running, listed);
+        CHECK(listed == 2 && faceted.states[0] == 2, "stats gather: folder AND Running - the Running circle counts exactly the cards listed");
+        CHECK(faceted.states[1] == 1 && faceted.states[4] == 1 && faceted.states[2] == 0,
+              "stats gather: ...and an unpicked circle counts what a click would add - the folder still applies to it (the other folder's Needs approval stays out)");
+        SidePanelFilters paused = running;
+        paused.paused = true;
+        const auto whilePaused = gather(paused, listed);
+        CHECK(listed == 6 && whilePaused.states[0] == 3 && whilePaused.states[2] == 1 && sum(whilePaused) == listed, "stats gather: a paused row - everything listed, everything counted");
+        SidePanelFilters stateOff = running;
+        stateOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        const auto chipOff = gather(stateOff, listed);
+        CHECK(listed == 4 && chipOff.states[0] == 2 && chipOff.states[1] == 1 && sum(chipOff) == listed, "stats gather: the state chip switched off - the folder alone narrows, and the circles add up again");
+    }
+
+    // --- the circles: which show and how each looks ---
+    {
+        SidePanelStatsCounts counts; // the user's "o4 o1 o5 o2": Running 4, Waiting for you 1, Needs approval 5, Idle 2
+        counts.states[0] = 4;
+        counts.states[1] = 1;
+        counts.states[2] = 5;
+        counts.states[4] = 2;
+        const auto plain = SidePanelStatsCircles(counts, SidePanelFilters{});
+        CHECK(plain.size() == kSidePanelStatsCircleCount, "stats circles: one per place, every time (the app keeps a cell per place)");
+        CHECK(plain[0].shown && plain[1].shown && plain[2].shown && !plain[3].shown && plain[4].shown && !plain[5].shown && !plain[6].shown,
+              "stats circles: only the states with sessions show (Error and Done have none), and no closed circle without closed sessions");
+        CHECK(plain[0].count == 4 && plain[1].count == 1 && plain[2].count == 5 && plain[4].count == 2 && plain[3].count == 0, "stats circles: each carries its state's count");
+        bool untouched = true;
+        for (const auto& circle : plain)
+        {
+            untouched = untouched && circle.pick == SidePanelStatsPick::None && !circle.dimmed;
+        }
+        CHECK(untouched, "stats circles: with no filter nothing is ringed or dimmed");
+        CHECK(!plain[0].closed && plain[0].state == SessionState::Running && plain[0].bit == runningBit && std::wstring{ plain[0].token } == L"running" &&
+                  std::wstring{ plain[2].label } == L"Needs approval" && std::wstring{ plain[2].token } == L"approval",
+              "stats circles: a state circle carries its state, its By State bit, its token and its words");
+        CHECK(plain[6].closed && plain[6].bit == 0 && std::wstring{ plain[6].token } == L"closed" && std::wstring{ plain[6].label } == L"closed",
+              "stats circles: the last place is the closed circle, with no state bit");
+
+        SidePanelStatsCounts withClosed = counts;
+        withClosed.closed = 1107; // the user's 1119 = 12 open + 1107 closed
+        const auto sess = SidePanelStatsCircles(withClosed, SidePanelFilters{});
+        CHECK(sess[6].shown && sess[6].count == 1107 && sess[6].pick == SidePanelStatsPick::None && !sess[6].dimmed, "stats circles: closed sessions listed show the closed circle with their count");
+
+        SidePanelFilters picked;
+        (void)SidePanelToggleState(picked, runningBit);
+        (void)SidePanelToggleState(picked, errorBit); // a state with no session
+        const auto applied = SidePanelStatsCircles(withClosed, picked);
+        CHECK(applied[0].pick == SidePanelStatsPick::Applied && !applied[0].dimmed, "stats circles: a picked state that applies - a bright ring, never dimmed");
+        CHECK(applied[3].shown && applied[3].count == 0 && applied[3].pick == SidePanelStatsPick::Applied,
+              "stats circles: a picked state with NO session keeps its circle at 0 (dropping the pick needs no funnel)");
+        CHECK(applied[1].dimmed && applied[2].dimmed && applied[4].dimmed && applied[1].pick == SidePanelStatsPick::None && applied[2].count == 5,
+              "stats circles: the unpicked states dim while the state filter applies, and keep their counts (a click adds them)");
+        CHECK(!applied[5].shown, "stats circles: an unpicked state with no session still takes no room");
+        CHECK(!applied[6].dimmed && applied[6].pick == SidePanelStatsPick::None, "stats circles: the closed circle is never ringed or dimmed (its count is what the list holds)");
+
+        SidePanelFilters paused = picked;
+        paused.paused = true;
+        const auto held = SidePanelStatsCircles(counts, paused);
+        CHECK(held[0].pick == SidePanelStatsPick::Off && held[3].pick == SidePanelStatsPick::Off && held[3].shown,
+              "stats circles: a paused row - the picks are held (a faint ring), a picked empty state still shows");
+        CHECK(!held[0].dimmed && !held[1].dimmed && !held[2].dimmed && !held[4].dimmed, "stats circles: a paused row lists every state - nothing dims");
+        SidePanelFilters chipOff = picked;
+        chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        const auto off = SidePanelStatsCircles(counts, chipOff);
+        CHECK(off[0].pick == SidePanelStatsPick::Off && !off[1].dimmed, "stats circles: the state chip switched off - held, nothing dims");
+        SidePanelFilters otherOff = picked;
+        otherOff.draft = true;
+        otherOff.offFacets = SidePanelFacetBit(SidePanelFacet::Draft);
+        const auto other = SidePanelStatsCircles(counts, otherOff);
+        CHECK(other[0].pick == SidePanelStatsPick::Applied && other[1].dimmed, "stats circles: another chip switched off leaves the state filter applying");
+    }
+
+    // --- the count's words and tooltip ---
+    {
+        CHECK(SidePanelStatsCountWords(1119, 1119, true) == L"1119 of 1119", "stats count: 'N of M' while a filter is picked - the user's '1119 of 1119', no separator");
+        CHECK(SidePanelStatsCountWords(7, 12, true) == L"7 of 12", "stats count: a narrowed list");
+        CHECK(SidePanelStatsCountWords(12, 12, false) == L"12 sessions" && SidePanelStatsCountWords(1, 1, false) == L"1 session" &&
+                  SidePanelStatsCountWords(0, 0, false) == L"0 sessions",
+              "stats count: 'N sessions' with nothing picked or typed (one session singular)");
+        CHECK(SidePanelStatsSessions(1) == L"1 session" && SidePanelStatsSessions(2) == L"2 sessions", "stats count: the noun's number");
+        CHECK(SidePanelStatsCountTip(true, L" in this window") == L"Cards listed of the sessions in this window (Card scope in the \x22EF menu).",
+              "stats count tip: filtered names the cards listed and the scope");
+        CHECK(SidePanelStatsCountTip(false, L" across all windows, closed ones included") ==
+                  L"All the sessions across all windows, closed ones included (Card scope in the \x22EF menu).",
+              "stats count tip: unfiltered, the scope's words (closed ones included) end the phrase");
+    }
+
+    // --- every circle's tooltip, name and status: what a click does NOW ---
+    {
+        SidePanelStatsCounts counts;
+        counts.states[0] = 4;
+        counts.states[1] = 1;
+        counts.closed = 1;
+        const auto none = SidePanelStatsCircles(counts, SidePanelFilters{});
+        CHECK(SidePanelStatsCircleTip(none[0], SidePanelFilters{}) ==
+                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states. Right-click to leave Running out of the list.",
+              "stats tip: no state picked - a click lists only that state, a right-click leaves it out");
+        SidePanelFilters pausedFolder;
+        (void)SidePanelAddFolderFilter(pausedFolder, L"K:\\src", true);
+        pausedFolder.paused = true;
+        const auto pausedNone = SidePanelStatsCircles(counts, pausedFolder);
+        CHECK(SidePanelStatsCircleTip(pausedNone[0], pausedFolder) ==
+                  L"Running \x00B7 4 sessions. Click to list only the Running sessions; click more circles to add their states. The paused filters apply again with it. Right-click to leave Running out of the list.",
+              "stats tip: in a paused row the click resumes it (a pick resumes), and the tip says so");
+
+        SidePanelFilters picked;
+        (void)SidePanelToggleState(picked, runningBit);
+        const auto applied = SidePanelStatsCircles(counts, picked);
+        CHECK(SidePanelStatsCircleTip(applied[0], picked) == L"Running \x00B7 4 sessions, listed by the state filter. Click to drop Running from it. Right-click to leave Running out of the list.",
+              "stats tip: a picked state that applies - a click drops it");
+        CHECK(SidePanelStatsCircleTip(applied[1], picked) ==
+                  L"Waiting for you \x00B7 1 session, not listed now: the state filter lists other states. Click to add Waiting for you to it. Right-click to leave Waiting for you out of the list.",
+              "stats tip: a dimmed state - a click adds it (one session singular)");
+
+        SidePanelFilters paused = picked;
+        paused.paused = true;
+        const auto held = SidePanelStatsCircles(counts, paused);
+        CHECK(SidePanelStatsCircleTip(held[0], paused) == L"Running \x00B7 4 sessions. Running is in the state filter, which is paused. Click to drop it from the filter. Right-click to leave Running out of the list.",
+              "stats tip: a picked state in a paused row - a click drops it (a removal never resumes)");
+        CHECK(SidePanelStatsCircleTip(held[1], paused) ==
+                  L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter: the paused filters apply again with it. Right-click to leave Waiting for you out of the list.",
+              "stats tip: an unpicked state beside held picks in a paused row - a click ADDS to them (never 'only this one') and resumes the row");
+        SidePanelFilters chipOff = picked;
+        chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::State);
+        const auto off = SidePanelStatsCircles(counts, chipOff);
+        CHECK(SidePanelStatsCircleTip(off[0], chipOff) ==
+                  L"Running \x00B7 4 sessions. Running is in the state filter, whose chip is switched off. Click to drop it from the filter. Right-click to leave Running out of the list.",
+              "stats tip: a picked state whose chip is off says so");
+        CHECK(SidePanelStatsCircleTip(off[1], chipOff) ==
+                  L"Waiting for you \x00B7 1 session. Click to add Waiting for you to the state filter, which then applies again. Right-click to leave Waiting for you out of the list.",
+              "stats tip: an unpicked state beside held picks whose chip is off - a click adds it and switches the state filter on");
+
+        const std::wstring closedTip = SidePanelStatsCircleTip(none[6], SidePanelFilters{});
+        CHECK(closedTip == L"1 closed session, open in no tab: listed below the open cards while Closed in the header is on. A state filter hides it: a closed session is in no state.",
+              "stats tip: the closed circle says what it counts, names the header's Closed toggle, and offers no click (one session singular)");
+        SidePanelStatsCounts many;
+        many.closed = 1107;
+        const std::wstring manyTip = SidePanelStatsCircleTip(SidePanelStatsCircles(many, SidePanelFilters{})[6], SidePanelFilters{});
+        CHECK(manyTip.rfind(L"1107 closed sessions, open in no tab:", 0) == 0 && manyTip.find(L"hides them:") != std::wstring::npos && manyTip.find(L"Click") == std::wstring::npos,
+              "stats tip: many closed sessions in the plural, no click offered");
+
+        CHECK(SidePanelStatsCircleName(none[0]) == L"Running, 4 sessions" && SidePanelStatsCircleName(none[1]) == L"Waiting for you, 1 session" &&
+                  SidePanelStatsCircleName(none[6]) == L"closed, 1 session",
+              "stats name: the state's words and the count (the closed circle's too)");
+        CHECK(SidePanelStatsCircleStatus(applied[0]) == L"checked" && SidePanelStatsCircleStatus(held[0]) == L"checked; paused" &&
+                  SidePanelStatsCircleStatus(applied[1]) == L"not listed" && SidePanelStatsCircleStatus(none[0]).empty() && SidePanelStatsCircleStatus(none[6]).empty(),
+              "stats status: checked / checked; paused / not listed / nothing - the ring and the dimming in words");
+    }
+
+    // --- NOT (SIDE_PANEL.md section 2l "NOT: leave out"; the user's pick "+ menu + stats circles"): a right-click leaves a state
+    //     out; its circle wears the NOT ring and keeps its count, never dimmed ---
+    {
+        SidePanelStatsCounts counts;
+        counts.states[0] = 4; // Running
+        counts.states[4] = 2; // Idle
+        const uint32_t idleBit = kSidePanelStateChoices[4].bit;
+        const uint32_t doneBit = kSidePanelStateChoices[5].bit;
+        SidePanelFilters notIdle;
+        notIdle.notStates = idleBit | doneBit;
+        const auto c = SidePanelStatsCircles(counts, notIdle);
+        CHECK(c[4].pick == SidePanelStatsPick::NotApplied && !c[4].dimmed && c[4].shown && c[4].count == 2 && SidePanelStatsPickIsNot(c[4].pick),
+              "stats NOT: a left-out state's circle - the bright NOT ring, its count kept, never dimmed");
+        CHECK(c[5].shown && c[5].count == 0 && c[5].pick == SidePanelStatsPick::NotApplied,
+              "stats NOT: a left-out state with no session keeps its circle (the NOT can be dropped from the row)");
+        CHECK(c[0].pick == SidePanelStatsPick::None && !c[0].dimmed, "stats NOT: the other states are neither ringed nor dimmed by a NOT");
+        auto paused = notIdle;
+        paused.paused = true;
+        auto chipOff = notIdle;
+        chipOff.offFacets = SidePanelFacetBit(SidePanelFacet::NotState);
+        CHECK(SidePanelStatsCircles(counts, paused)[4].pick == SidePanelStatsPick::NotOff && SidePanelStatsCircles(counts, chipOff)[4].pick == SidePanelStatsPick::NotOff,
+              "stats NOT: a paused row, or the 'not' chip switched off - the faint NOT ring");
+        SidePanelFilters mixed;
+        mixed.states = kSidePanelStateChoices[0].bit;
+        mixed.notStates = idleBit;
+        const auto m = SidePanelStatsCircles(counts, mixed);
+        CHECK(m[0].pick == SidePanelStatsPick::Applied && m[4].pick == SidePanelStatsPick::NotApplied && !m[4].dimmed && m[1].dimmed,
+              "stats NOT: with a state picked too, the left-out one keeps its NOT ring undimmed while the other unpicked ones dim");
+        CHECK(SidePanelStatsCircleTip(c[4], notIdle) == L"Idle \x00B7 2 sessions, left out of the list (not Idle). Right-click to bring them back; click to list only the Idle sessions instead.",
+              "stats NOT tip: a left-out state - the right-click brings it back, the click picks it instead");
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(counts, paused)[4], paused) ==
+                  L"Idle \x00B7 2 sessions. Idle is left out by a filter that is paused. Right-click to drop that; click to list the Idle sessions instead.",
+              "stats NOT tip: a left-out state in a paused row says so");
+        CHECK(SidePanelStatsCircleTip(SidePanelStatsCircles(counts, chipOff)[4], chipOff) ==
+                  L"Idle \x00B7 2 sessions. Idle is left out by the \x201Cnot\x201D chip, which is switched off. Right-click to drop that; click to list the Idle sessions instead.",
+              "stats NOT tip: a left-out state whose chip is off says so");
+        CHECK(SidePanelStatsCircleStatus(c[4]) == L"left out" && SidePanelStatsCircleStatus(SidePanelStatsCircles(counts, paused)[4]) == L"left out; paused",
+              "stats NOT status: left out / left out; paused");
+        CHECK(!SidePanelStatsPickIsNot(SidePanelStatsPick::Applied) && !SidePanelStatsPickIsNot(SidePanelStatsPick::None) && SidePanelStatsPickIsNot(SidePanelStatsPick::NotOff),
+              "stats NOT: only the two NOT picks are NOT");
+    }
 }

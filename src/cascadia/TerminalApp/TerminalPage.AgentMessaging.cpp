@@ -10,7 +10,8 @@
 // command's dialog (§21.34: /add-dir's menu, pressed only after the screen shows it), pressing ONE Esc into
 // its terminal and parking its tab (§21.41: the card's ⎋ Esc and 🌙 Deactivate, each judged again here and
 // answered with a word), pressing ONE Enter on the prompt that sits in its input box (§21.47: /enter, pressed
-// only on a prompt and read back), and opening a
+// only on a prompt and read back), pressing ONE raw Enter whatever the screen shows (§21.61: the card's ⏎ Enter,
+// judged by Esc's rules, answered with what the key met), and opening a
 // session as a background tab — arrives here through the two sinks TerminalPage.AgentEngine.cpp registers
 // (session actions fanned out to every window, launches aimed at the most recently activated one).
 
@@ -20,7 +21,7 @@
 #include "AgentCatchLog.h" // AgentLogCaughtException (Rule #18)
 #include "AgentMaster/ClaudeSpawn.h" // LogNav, ShortId
 #include "AgentMaster/MessagingEnter.h" // MESSAGING.md §21.47: /enter (kPressEnterAction, DecideRemoteEnter, RemoteEnterVerify, kDeliveryGateEnterTag)
-#include "AgentMaster/MessagingSessionControl.h" // MESSAGING.md §21.41: the card's ⎋ Esc and 🌙 Deactivate (kPressEscAction / kDeactivateAction, DecideRemoteEsc / DecideRemotePark)
+#include "AgentMaster/MessagingSessionControl.h" // MESSAGING.md §21.41 + §21.61: the card's ⎋ Esc, ⏎ Enter and 🌙 Deactivate (kPressEscAction / kPressEnterKeyAction / kDeactivateAction, DecideRemoteEsc / DecideRemoteEnterKey / DecideRemotePark)
 #include "AgentMaster/SessionRegistry.h"
 #include "AgentMaster/TuiMenus.h" // MESSAGING.md §21.34: the menu actions (kMenuScreenAction / kMenuAnswerAction, DecideMenuAnswer)
 
@@ -45,7 +46,20 @@ namespace winrt::TerminalApp::implementation
             {
                 // A dormant tab (window-restored, revived, parked): start its claude in place, no focus change, so a
                 // queued remote prompt can be delivered (the queue resumes by itself on SetStarted).
-                _ActivateDormantSession(sessionId);
+                // Agentmaster (FOLDER_GATE.md): never in a folder that is gone — a phone start opens no dialog at the PC; the bot
+                // checks the folder itself and tells the topic (MessagingService::_startDormantTab), this is the PC's belt.
+                if (!_PowerShellReady())
+                {
+                    answer = L"powershell-missing"; // POWERSHELL7.md: the bot asked before it came here; this is the PC's belt
+                }
+                else if (_FolderGateSkipsAutomaticStart(sessionId, L"Telegram", false))
+                {
+                    answer = L"folder-missing";
+                }
+                else
+                {
+                    _ActivateDormantSession(sessionId);
+                }
             }
             else if (action == L"screen")
             {
@@ -75,6 +89,12 @@ namespace winrt::TerminalApp::implementation
             else if (action == L"refresh-favorite")
             {
                 _RefreshTabFavoriteCrown(sessionId);
+            }
+            else if (action == L"notify-card")
+            {
+                // NOTIFICATIONS.md §11: the session's silent notification was clicked in Windows' notification center — its card
+                // comes back on screen like a new notification (the hosting window builds it: it owns the tab and its menu).
+                _ShowAgentNotificationCardAgain(sessionId);
             }
             else if (action == ::Agentmaster::Msg::kMenuScreenAction)
             {
@@ -117,6 +137,15 @@ namespace winrt::TerminalApp::implementation
                 }
                 answer = std::wstring{ ::Agentmaster::Msg::MenuAnswerResultWord(result) };
             }
+            else if (action == ::Agentmaster::Msg::kAutoRestartNowAction || action == ::Agentmaster::Msg::kAutoRestartStopAction)
+            {
+                // MESSAGING.md §21.62 (the card's 🔁 Restart now / ✋ Stop; the user's pick of 2026-11-25): the automatic restart's plan
+                // lives in THIS window's track (it hosts the tab), so this window runs it now or stops it — the same entry points as
+                // the tab badge's ⟳ Restart now and ✕ Stop. No argument; the answer is an AutoRestartControlResultWord.
+                answer = action == ::Agentmaster::Msg::kAutoRestartNowAction ? _AutoRestartNow(sessionId) : _AutoRestartStop(sessionId);
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[auto-restart] " + ::Agentmaster::ShortId(sessionId) + L" Telegram's " +
+                                                                (action == ::Agentmaster::Msg::kAutoRestartNowAction ? L"Restart now" : L"Stop") + L" -> " + answer + L"\n");
+            }
             else if (action == ::Agentmaster::Msg::kPressEscAction)
             {
                 // MESSAGING.md §21.41 (the card's ⎋ Esc, a confirmed /interrupt): ONE Esc into the session's terminal, judged HERE, at
@@ -139,6 +168,83 @@ namespace winrt::TerminalApp::implementation
                 answer = std::wstring{ ::Agentmaster::Msg::RemoteEscResultWord(result) };
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[esc] " + ::Agentmaster::ShortId(sessionId) + L" Telegram's Esc -> " + answer +
                                                                 (result == RemoteEscResult::Busy ? std::wstring{ L" (a delivery or a draft swap holds the input box: nothing typed)" } : std::wstring{}) + L"\n");
+            }
+            else if (action == ::Agentmaster::Msg::kPressEnterKeyAction)
+            {
+                // MESSAGING.md §21.61 (the card's ⏎ Enter; the user's pick of 2026-11-25, "The raw key, exactly like Esc"): ONE Enter
+                // into the session's terminal, judged HERE at the moment of the write by ⎋ Esc's rules (DecideRemoteEnterKey): its
+                // claude must read keys - started or adopted, not exited (an exited claude's tab may hold the shell that hosted it,
+                // where an Enter would RUN the shell's line), Claude (no injector is bound to Codex) - and no delivery or draft swap
+                // may hold the box (an Enter would submit a half-typed prompt, or one before its delivery's own Enter, which the
+                // delivery's read-back would then take for its own). It is the RAW key: unlike /enter's branch below, no box read
+                // decides it - a prompt is submitted, a menu or dialog gets its highlighted option picked, exactly as at the PC. The
+                // box IS read first, but only so the toast can say what the key met (the phone shows no screen). No argument; the
+                // answer is BuildRemoteEnterKeyReply's.
+                using ::Agentmaster::Msg::RemoteEnterKeyAnswer;
+                using ::Agentmaster::Msg::RemoteEnterKeyResult;
+                using ::Agentmaster::Msg::RemoteEnterKeyScreen;
+                const auto info = _sessionRegistry ? _sessionRegistry->GetWithoutQueue(sessionId) : std::nullopt;
+                const bool boxHeld = _draftSwapsInFlight.count(sessionId) != 0 || (_sessionRegistry && _sessionRegistry->DeliveryGateHeld(sessionId));
+                RemoteEnterKeyAnswer verdict{ info ? ::Agentmaster::Msg::DecideRemoteEnterKey(*info, boxHeld) : RemoteEnterKeyResult::NotRunning, RemoteEnterKeyScreen::Unknown, {} };
+                std::wstring why; // what the [enter-key] line adds to the result's word
+                // `info` is set only with a registry, so a Pressed verdict always has one to write through.
+                if (verdict.result == RemoteEnterKeyResult::Pressed)
+                {
+                    // What the key meets, read on this UI thread right before the write - nothing of ours runs between the two, so it is
+                    // the screen the key lands on, as far as claude has drawn it. The delivery's own tri-state read with /enter's raised
+                    // window (a tall prompt still reads as a prompt); a menu's highlighted option is named from the screen's text by
+                    // /enter's reader (FocusedMenuOption: the bottom-most caret row, so a sent prompt's echo above a menu is not taken
+                    // for it). Neither read can change what is written.
+                    auto [boxState, boxText] = _ReadInputBoxProbeForSession(sessionId, ::Agentmaster::Msg::kRemoteEnterProbeRows);
+                    verdict.screen = ::Agentmaster::Msg::RemoteEnterKeyScreenOf(static_cast<::Agentmaster::InputBoxState>(boxState), boxText);
+                    if (verdict.screen == RemoteEnterKeyScreen::Prompt)
+                    {
+                        verdict.detail = std::move(boxText);
+                    }
+                    else if (verdict.screen == RemoteEnterKeyScreen::Menu)
+                    {
+                        verdict.detail = ::Agentmaster::Msg::FocusedMenuOption(_ReadScreenTextForSession(sessionId, ::Agentmaster::Msg::kMenuScreenRows));
+                    }
+                    // "\r" is the key Claude Code submits on, and picks a menu's highlighted option on (a lone "\n" would only break
+                    // the line). Through the session's own injector - its OWN connection, never "the active pane" of a split - like
+                    // the Esc above.
+                    if (!_sessionRegistry->Inject(sessionId, std::wstring(1, L'\r')))
+                    {
+                        verdict = RemoteEnterKeyAnswer{ RemoteEnterKeyResult::Failed, RemoteEnterKeyScreen::Unknown, {} }; // nothing written: claim no screen
+                        why = L" (no injector is bound to the session: nothing typed)";
+                    }
+                    else
+                    {
+                        // The prompt's length only, never its words (hooks.log is no transcript); a menu's option is named, as /enter's
+                        // refusal names it, because it says which answer the key gave.
+                        switch (verdict.screen)
+                        {
+                        case RemoteEnterKeyScreen::Prompt:
+                            why = L" (it met a prompt in the input box, chars=" + std::to_wstring(verdict.detail.size()) + L": submitted as at the PC)";
+                            break;
+                        case RemoteEnterKeyScreen::Menu:
+                            why = L" (it met a menu or dialog: it picks the highlighted option" + (verdict.detail.empty() ? std::wstring{} : L" \"" + verdict.detail + L"\"") + L")";
+                            break;
+                        case RemoteEnterKeyScreen::Empty:
+                            why = L" (it met an input box with no typed prompt)";
+                            break;
+                        case RemoteEnterKeyScreen::NoBox:
+                            why = L" (it met no input box on the screen)";
+                            break;
+                        case RemoteEnterKeyScreen::Unknown:
+                        default:
+                            why = L" (the screen could not be read first)";
+                            break;
+                        }
+                    }
+                }
+                else if (verdict.result == RemoteEnterKeyResult::Busy)
+                {
+                    why = L" (a delivery or a draft swap holds the input box: nothing typed)";
+                }
+                answer = ::Agentmaster::Msg::BuildRemoteEnterKeyReply(verdict);
+                ::Agentmaster::AppendStateLog(L"hooks.log", L"[enter-key] " + ::Agentmaster::ShortId(sessionId) + L" Telegram's Enter key -> " +
+                                                                std::wstring{ ::Agentmaster::Msg::RemoteEnterKeyResultWord(verdict.result) } + why + L"\n");
             }
             else if (action == ::Agentmaster::Msg::kPressEnterAction)
             {

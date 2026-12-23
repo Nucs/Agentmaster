@@ -101,9 +101,9 @@ namespace Agentmaster
     // classic every-project-folder walk (ResolveClaudeTranscriptPath) at most this often instead of every
     // pass. That walk was 28% of the scanner's time on the 60-session release fleet.
     inline constexpr int64_t kScanResolveRetryMs = 3000;
-    // With a healthy watcher, an unresolved session cross-checks the index against the classic walk at most
-    // this often — the belt against an index bug (a hit is logged as "[watch] index missed").
-    inline constexpr int64_t kScanIndexCrossCheckMs = 60000;
+    // With a healthy watcher an unresolved session takes the index's answer alone: the belt against an index bug is
+    // the watcher's audit (kTranscriptWatchAuditMs, TranscriptWatcher.h; PRESSURE_POINTS.md §6), one listing for every
+    // session at once, whose corrections are logged as "[watch] audit: ..." in scanner.log.
     // The minimum gap between two passes, even when woken. A burst of wakes (registry notifies from dozens of
     // sessions, watcher batches) collapses into ONE follow-up pass instead of back-to-back passes.
     inline constexpr int64_t kScanMinPassGapMs = 100;
@@ -396,14 +396,18 @@ namespace Agentmaster
         // "handover") + the <command-args> body verbatim (outer-trimmed; "" when absent).
         std::wstring commandName;
         std::wstring commandArgs;
-        // Command + UserPrompt: the transcript line's own `timestamp` -> Unix ms (0 when absent).
+        // Command + UserPrompt + a REAL Assistant reply: the transcript line's own `timestamp` -> Unix ms (0 when absent).
         // Command: the CommandWatch's replay guard — only a fresh stamp arms a sighting, so a
         // history replay (a restored/adopted session's initial read, a truncation rewind) can never
         // re-fire an old command. UserPrompt: the PULL echo-consume's staleness filter
         // (DELIVERY_PLAN.md R1 — NoteExternalPrompt's observedUnixMs): a replayed OLD user line
         // whose text matches a NEW Sent prompt must not vouch for that send, while a late-READ
-        // fresh line still consumes — the line's own time decides, not our read time. Deliberately
-        // NOT filled for the remaining kinds (per-line parse cost for nothing).
+        // fresh line still consumes — the line's own time decides, not our read time. Assistant (since
+        // 2026-11-25): only a line with usage that is neither an API-error row nor the "<synthetic>"
+        // pseudo-model — SessionInfo::lastRealReplyUnixMs, the automatic restart's "the API answered"
+        // (the line's own time, so a history replay never reads as a fresh reply). Deliberately NOT
+        // filled for the remaining kinds, nor for error / synthetic assistant lines (per-line parse
+        // cost for nothing).
         int64_t lineTsMs{ 0 };
         // Assistant only (COMMANDS.md): the file-WRITING tool_use paths of this message — each
         // Write/Edit (and legacy MultiEdit) block's input.file_path, in block order. Feeds the
@@ -694,7 +698,9 @@ namespace Agentmaster
     // (which moves the leaf) never reaches Error. Fires from any live non-Error state — Running is the
     // usual one; WaitingForInput/Idle defensively (the real Stop hook for the errored turn, or an earlier
     // pass, may already have moved it there) — and Error is idempotent (never re-fires). Requires the
-    // SAME quiescence as the missed-Stop (a settle window). The session LEAVES Error on the first new
+    // SAME quiescence as the missed-Stop (a settle window) — measured since 2026-12-21 on the PARENT
+    // transcript alone (ApiErrorSettleQuietMs: claude's "shell" / "busy" heartbeat and a background
+    // agent's side files no longer hide the error). The session LEAVES Error on the first new
     // turn event: a real UserPromptSubmit (push) lands Running, and ShouldSynthesizeRunning (which now
     // includes Error among its recoverable states) is the pull backstop — together the "come out of
     // Error on the first change" edge — while a rewind-and-SIT (no turn event) leaves via
@@ -753,6 +759,27 @@ namespace Agentmaster
             return false; // a REAL prompt postdates every parsed transcript byte -> the error is superseded (retry in flight)
         }
         return quietForMs >= kScanStopQuiescenceMs;
+    }
+
+    // PURE: the QUIET CLOCK ShouldSynthesizeError's settle reads (2026-12-21, HOOKS.md "Connection lost mid-response — the automatic
+    // restart" → "Background work at the error"; the user's "What if we have a shell running?"). It is the PARENT transcript's own
+    // quiet — how long ago claude last wrote the conversation's file — and nothing else: not the subagent side-file fold (a
+    // background agent writes its own transcript for as long as it works), not the working-heartbeat override (Claude Code 2.1.322
+    // reads "shell" while a background shell runs and "busy" while a background agent, teammate or workflow does, after the turn
+    // ended as before it). An API-error row at the active leaf is positive proof the turn died — Claude Code writes it only once it
+    // gave up — so neither signal may keep it from reading Error: under them a session sat Running over a dead turn for as long as
+    // the work ran (a dev server: forever), and the automatic restart, which acts only on Error, never saw it. The COMPACTION window
+    // still stands it down (a /compact writes nothing for minutes, and its failure is the window's own business).
+    //   parentQuietMs      — milliseconds since the parent transcript's last write (negative reads as written now).
+    //   compactionInFlight — CompactionInFlight(...) for this pass.
+    // Returns the clock to pass as ShouldSynthesizeError's quietForMs. Never throws.
+    inline int64_t ApiErrorSettleQuietMs(int64_t parentQuietMs, bool compactionInFlight) noexcept
+    {
+        if (compactionInFlight)
+        {
+            return 0;
+        }
+        return parentQuietMs > 0 ? parentQuietMs : 0;
     }
 
     // PURE + total: should the reconciler RELEASE a session from Error because a double-ESC REWIND moved
@@ -1742,9 +1769,8 @@ namespace Agentmaster
             int64_t lastSideScanMs{ 0 };
             uint64_t seenSideEpoch{ 0 };
             uint64_t seenSideSeq{ 0 };
-            // When the classic every-project-folder resolve may run next for this unresolved session: the
-            // retry back-off with no healthy watcher (kScanResolveRetryMs), the index cross-check with one
-            // (kScanIndexCrossCheckMs). 0 == now.
+            // When the classic every-project-folder resolve may run next for this unresolved session while no
+            // healthy watcher answers (the retry back-off, kScanResolveRetryMs). 0 == now.
             int64_t nextResolveMs{ 0 };
             int64_t offset{ 0 }; // BYTE offset already consumed (only complete lines advance it)
             int64_t lastSize{ -1 }; // file size stamped by the last read — the cheap change-gate, paired with readReachedEnd (ShouldReadTranscriptDelta): alone it froze a window-capped catch-up
@@ -1898,6 +1924,10 @@ namespace Agentmaster
             // change is rare — first reply / a `/model` switch — and the card/overlay/tooltip should
             // repaint when it lands, unlike the per-line contextTokens churn above).
             std::wstring currentModel;
+            // The transcript timestamp of the newest REAL reply read (an assistant line with usage, not an API-error row and not
+            // the "<synthetic>" pseudo-model) — mirrored QUIETLY onto SessionInfo::lastRealReplyUnixMs when it grows, so the
+            // automatic restart can tell "the API answered the continuation" (HOOKS.md, the 2026-11-25 KEEP HEALING design).
+            int64_t lastRealReplyUnixMs{ 0 };
         };
 
         void _worker() noexcept;

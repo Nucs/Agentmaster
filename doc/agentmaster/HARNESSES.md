@@ -533,7 +533,7 @@ the positional only after the flags):
 - `--effort <level>` (the settings file carries the same level as `CLAUDE_CODE_EFFORT_LEVEL`, which
   Claude Code obeys first — F9, §5.2);
 - `--append-system-prompt "<note>"`, only when the preset's Identity note box holds text (no template sets
-  one), PowerShell-quoted (`PsDoubleQuote`: the command runs under the pwsh host's `&`);
+  one), PowerShell-quoted (`PsProgramArgument`: the command runs under the pwsh host's `&`);
 - the preset's extra arguments, verbatim (`RenderLaunchExtraArgs`).
 
 ### 6.3 The environment and the token

@@ -20,7 +20,11 @@ tip waits 3 s like the buttons'. 2026-11-07 (NOT BUILT): a card's Open New Sessi
 right after the card's tab, in that tab's window (SP-12). 2026-11-18 (NOT BUILT): a card's Rename opens a floating rename
 card under the card, and its rename reaches the tab, every window and the Telegram topic (SP-18; it did nothing visible
 before: SP-K4). 2026-11-20 (NOT BUILT): the ⋯ menu ends with **Settings**, the Agent Manager's settings card over the tab
-on screen — the tab stays, the keyboard goes into the card and back (SP-19).
+on screen — the tab stays, the keyboard goes into the card and back (SP-19). 2026-11-24 (NOT BUILT): **Sessions…** right
+above it, the tab row ▾ menu's item copied — the Sessions browser over the window (SP-20). 2026-11-26 (NOT BUILT): a STATS
+ROW under the filter box, always in card mode — a circle per state with its count, a click toggling that state's filter —
+over the chips; the header's Sess reads **Closed** (SP-21). 2026-12-01 (NOT BUILT): the selected card's 1 px ring is one
+soft white (#DCDCDC) on every state, no longer its state color (SP-02).
 
 ## Lifecycle model
 
@@ -33,6 +37,7 @@ on screen — the tab stays, the keyboard goes into the card and back (SP-19).
    └─ ⋯ ▸ Collapse (« on 0.8.x) ─► 20 px strip ─► » ─► panel (updates deferred while collapsed, one catch-up)
         (2026-11-12: the strip floats over the terminal's edge, hidden; the pointer within 40 DIPs of it shows it — SP-16)
         (2026-11-20: the strip is a 12 × 40 DIP leather card 80 DIPs down, the whole card the button; reach 25 DIPs — SP-16)
+        (2026-11-27: from a window's 6th day of use without opening its panel, only 15 DIPs around the card — SP-16 E9)
 
  per window (windows/<id>.json): width, split, collapsed, Sum, LOCAL/GLOBAL      global: dock side, ⌖, the defaults
 ```
@@ -76,7 +81,9 @@ folder color, draft dots, timing and tags; GLOBAL widens one window's list to ev
 click back into the terminal; double-click jumps to a card's tab.
 
 **Phases**
-1. **Follow.** *Do:* select tab A. *Expect:* A's card highlighted, the summary shows A.
+1. **Follow.** *Do:* select tab A. *Expect:* A's card highlighted, the summary shows A. Since 2026-12-01 (NOT BUILT;
+   SIDE_PANEL.md §2u) the highlight is a 1 px soft-white (#DCDCDC) ring, whatever A's state: an idle A's ring is as
+   plain as a running A's. Before, it was a 1 px line in A's state color.
 2. **Peek.** *Do:* click B's card. *Expect:* the summary shows B; tab A stays selected; the tab strip does
    NOT move.
 3. **Back to work.** *Do:* click into A's terminal. *Expect:* the summary snaps back to A.
@@ -96,7 +103,7 @@ click back into the terminal; double-click jumps to a card's tab.
    Tabs; **Tabs to the Right** asks once ("Close N tabs?") and closes only the tabs right of B's tab.
    *Check:* [LOG] `[nav] session-menu close right <B8>`, then `close-all begin`.
 8. **A card menu's action keeps the card and the list** (2026-10-24, NOT BUILT; SP-K3's fix). *Do:* 20+ sessions
-   in this window, tab A selected (MOST ACTIVE: A's card at the top); scroll the list down; right-click the 5th
+   in this window, tab A selected (⋯ ▸ Card order ▸ MOST ACTIVE: A's card at the top); scroll the list down; right-click the 5th
    visible card B (Waiting for you) → **Move to Idle/Done**. *Expect:* B's card stays selected and its state turns
    Idle; the list does not scroll; the summary shows B. *Do:* right-click B's card again and close the menu WITHOUT a
    choice (Esc; again, a click on the panel's count line). *Expect:* the same each time: B stays selected, the list
@@ -165,6 +172,10 @@ click back into the terminal; double-click jumps to a card's tab.
   Top, no Filter: those two are the side panel's own).
 - **E14 Deactivate on a touch screen, or with the keyboard** → a tap, Enter, Space or → opens the submenu; nothing
   parks until Deactivate Tab is picked.
+- **E15 The selection ring and the hover** (2026-12-01, NOT BUILT; SIDE_PANEL.md §2u) → hovering another card shows its
+  half-strength state-color line, as before; hovering the selected card keeps its soft-white ring; when the selection
+  moves (a click, a tab switch), no card changes size and the list does not move. The AI view's result cards and a
+  selected card in the Closed list wear the same ring (the closed card's dimmed with it).
 
 ---
 
@@ -417,8 +428,10 @@ of its text and the current state in its text or its check; each item does exact
 1. **The line.** *Expect:* docked left (the default) `⋯ Sum +` from the window's left edge, whole on a narrow panel; ⋯ is
    named "More options" (`am.side.more`); its tip opens after 3 s.
 2. **The menu.** *Do:* click ⋯. *Expect:* below the button, its left edge on ⋯'s, inside the panel: `Scroll to the
-   selected tab` (checked: ⌖ is on by default) · `Card scope: LOCAL ›` · `Card order: MOST ACTIVE ›` · a separator · `Dock
-   on the right` · `Collapse the side panel` · (2026-11-20, NOT BUILT) a separator · `Settings` (SP-19). *Do:* Esc.
+   selected tab` (checked: ⌖ is on by default) · `Card scope: LOCAL ›` · `Card order: MOST RECENT ›` (the default; the
+   order settings.json's `boardSort` stores, when it stores one) · a separator · `Dock
+   on the right` · `Collapse the side panel` · (2026-11-20, NOT BUILT) a separator · (2026-11-24, NOT BUILT) `Sessions…`
+   (SP-20) · `Settings` (SP-19). *Do:* Esc.
    *Expect:* the menu closes and nothing changed (no keystroke reached the terminal).
 3. **Card scope.** *Do:* ⋯ ▸ Card scope ▸ GLOBAL. *Expect:* the count line `… across all windows`; the next open reads
    `Card scope: GLOBAL` with GLOBAL checked. LOCAL again restores the count line.
@@ -525,8 +538,9 @@ filters across a restart; a new window starts unfiltered. With no filter there i
 **Phases**
 1. **No filter, no row.** *Expect:* the header line `⋯ Sum ⏷ +` (docked left; `am.side.launch` innermost, `am.side.funnel`
    beside it — the swap of 2026-11-10; `⋯ Sum + ⏷` on a build before it), the `+` and funnel buttons one size; no chips row
-   (`am.side.filterRow.count` absent from the tree); the count words read from the filter box's ItemStatus (`count_line`) —
-   "2 sessions in this window".
+   (`am.side.filterRow.count` absent from the tree — on a build of 2026-11-26 or later it is the STATS LINE's count, always
+   there, reading "2 sessions": SP-21; read `filter_chips()` empty instead); the count words read from the filter box's
+   ItemStatus (`count_line`) — "2 sessions in this window".
 2. **The panel stays open.** *Do:* click the funnel; expand By State; check Running, then Waiting for you. *Expect:* the
    panel (its rows, `am.side.filter.*`) is still open after each click; each row's ItemStatus reads "checked"; the cards list only
    those states; the funnel's ItemStatus "1 filter on"; the chips row shows "N of 2" and one chip "Running or Waiting for
@@ -645,7 +659,8 @@ does not. The window keeps a paused row and a switched-off chip across a restart
 ### SP-16 · The collapsed leather card hides itself
 
 > **Since** 2026-11-12 as a strip (in dev 0.0.1.45 and production 0.8.0.16); the leather card 2026-11-20 (NOT BUILT) ·
-> **P1** · **Needs** F-S (one session, its terminal on screen), the panel docked left · **Spec** SIDE_PANEL.md §2m, §2q
+> **P1** · **Needs** F-S (one session, its terminal on screen), the panel docked left · **Spec** SIDE_PANEL.md §2m, §2q,
+> §2t (the reach after 5 days of use without opening, 2026-11-27, NOT BUILT: E9)
 
 **Promise.** A collapsed panel leaves the terminal the whole width. Its way back is a stitched leather card, 12 × 40
 DIPs, on the docked edge 80 DIPs below the terminal's top, the whole card the button. It floats over the terminal's
@@ -685,18 +700,26 @@ back. The card's ItemStatus reads `hidden` while it is hidden, nothing while it 
 - **E7 A dock flip from another window** → a collapsed window's card moves to the other edge, hidden.
 - **E8 The leather** → Settings ▸ Tabs & Overlay ▸ SIDE PANEL ▸ Collapsed card: the preview beside the box follows each
   pick at once; Charcoal & Silver + Save turns every window's card charcoal with silver thread on three sides, and back.
+- **E9 More than 5 days of use without opening** (§2t) → with the app closed, give the window's `windows/<id>.json`
+  `"sidePanelCardDaysUnopened": 6` and `"sidePanelCardLastDay": "<yesterday>"`, start it, collapse nothing (it opens
+  collapsed): the first move over the terminal logs `[sidepanel] card reach: <today>, 7 days of use without opening the
+  panel (window …) -> only near the card`; 30 px from the edge at the terminal's middle height shows NOTHING; 20 px from
+  the edge at the card's height (100 DIPs down) shows the card; 30 px from the edge at its height is away (15 DIPs from
+  the card is 27 from the edge); a click on the card expands the panel and logs the count starting over; ⋯ ▸ Collapse:
+  phase 2's approach far below the card shows it again. A second window keeps its own count throughout.
 
 ### SP-17 · The card's Filter menu: this card's folder, state, tags, branch and fork family
 
-> **Since** 2026-11-12 (NOT BUILT) · **P1** · **Needs** F-S2 (two sessions in two folders A and B, in different states;
-> one of them tagged), a third session forked from one of them for phase 6 · **Spec** SIDE_PANEL.md §2l *The card's
-> Filter menu*
+> **Since** 2026-11-12 (NOT BUILT); **a pick ADDS since 2026-11-28 (NOT BUILT)** · **P1** · **Needs** F-S2 (two sessions in
+> two folders A and B, in different states; one of them tagged), a third session forked from one of them for phase 6 ·
+> **Spec** SIDE_PANEL.md §2l *The card's Filter menu* and *A pick adds to the filter*
 
 **Promise.** A right-click on a side panel card offers **Filter ›** under Tags: the card's own folder and the folders
 above it, its state, each of its tags (or Untagged), its git branch and its fork family, then Pause filter / Resume
-filter and Clear all filters while a filter is set. A pick STARTS THE FILTER OVER: the filter becomes exactly that one
-thing, every other chip dropped and the filter box emptied. The line that is the whole filter shows ✓, and a click on
-it drops the filter. Branch and fork family are filters of their own, with a chip each.
+filter and Clear all filters while a filter is set. A pick ADDS to the filter (the user's request of 2026-11-28; it
+started the filter over before): every other chip and the typed text stay; a second pick of one kind widens that kind
+(OR), a pick of another kind narrows the list with the rest (AND). A line whose pick is in effect shows ✓, and a click
+on it takes that one pick out. Branch and fork family are filters of their own, one chip each naming every value.
 
 **Phases**
 1. **Where it is.** *Do:* right-click A's card. *Expect:* a "Filter" line (`am.side.cardFilter`) right under Tags; its
@@ -705,49 +728,61 @@ it drops the filter. Branch and fork family are filters of their own, with a chi
    folder is a git checkout — "Branch: `<name>`" (`am.side.cardFilter.branch`). No Pause filter and no Clear all filters
    while nothing filters. The board card's and the tree row's menus have no Filter line.
 2. **A pick.** *Do:* Filter › State. *Expect:* the menu closes; the chips row shows one chip, A's state
-   (`am.side.chip.state`); only the sessions in that state are listed; `[nav] sidepanel filter card menu: start over with
-   state -> 1 filter on`.
-3. **Start over.** *Do:* type a word in the filter box; add a flag in the funnel; right-click A's card ▸ Filter ›
-   Folder › the first line (`am.side.cardFilter.folder.0`). *Expect:* exactly one chip, A's folder; the state chip, the
-   flag chip and the typed text are gone (the box is empty); A's card is listed.
-4. **The folder's levels.** *Do:* open Folder › again. *Expect:* A's folder first (ItemStatus "checked", its words
-   starting with ✓), then each folder above it with its path at the line's right end (a path past 32 characters is cut
-   in the middle around "…"; the folder's name at the left is whole), no drive root, then "`<leaf>` (exactly)"
-   (`am.side.cardFilter.folder.exact`). *Do:* pick a parent. *Expect:* one chip with the parent's leaf; every session
-   under it is listed.
-5. **✓ drops.** *Do:* right-click A's card ▸ Filter › Folder › the checked line. *Expect:* no filter; every card back;
-   `... card menu: drop folder (with subfolders) -> 0 filters on`.
-6. **Fork family.** *Do:* fork A (Fork session); right-click the fork's card ▸ Filter. *Expect:* "Fork family" with "2
-   sessions" at its right. *Do:* pick it. *Expect:* one chip "fork family: `<the fork's title>`" (`am.side.chip.family`);
-   A and its fork are listed, B is not. *Do:* fork A again. *Expect:* the new fork's card joins the list by itself.
-   *Do:* right-click A's card ▸ Filter. *Expect:* Fork family is checked (the filter is A's family too, whoever named it).
+   (`am.side.chip.state`); only the sessions in that state are listed; `[nav] sidepanel filter card menu: add state ->
+   1 filter on`.
+3. **A pick adds.** *Do:* type a word in the filter box; add a flag in the funnel; right-click A's card ▸ Filter ›
+   Folder › the first line (`am.side.cardFilter.folder.0`). *Expect:* A's folder chip JOINS the row: the state chip, the
+   flag chip and the typed text (its chip and the box's words) stay; the list is narrowed by all of them;
+   `... card menu: add folder (with subfolders) -> 3 filters on`. *Do:* right-click B's card (another state) ▸ Filter ›
+   State. *Expect:* the state chip reads "`<A's state>` or `<B's state>`" (one chip, OR).
+4. **The folder's levels.** *Do:* open Folder › on A's card again. *Expect:* A's folder first (ItemStatus "checked", its
+   words starting with ✓), then each folder above it with its path at the line's right end (a path past 32 characters
+   is cut in the middle around "…"; the folder's name at the left is whole), no drive root, then "`<leaf>` (exactly)"
+   (`am.side.cardFilter.folder.exact`). *Do:* pick a parent. *Expect:* a second folder chip, the parent's leaf (the two
+   folders OR: every session under the parent is listed, as far as the other chips allow).
+5. **✓ takes out.** *Do:* right-click A's card ▸ Filter › Folder › the checked line (A's own folder). *Expect:* that
+   folder chip goes; the parent's chip, the states, the flag and the typed text stay; `... card menu: take out folder
+   (with subfolders) -> 3 filters on`. *Do:* right-click A's card ▸ Filter › the checked State line. *Expect:* the state
+   chip reads B's state alone.
+6. **Fork family.** *Do:* Clear all filters; fork A (Fork session); right-click the fork's card ▸ Filter. *Expect:* "Fork
+   family" with "2 sessions" at its right. *Do:* pick it. *Expect:* one chip "fork family: `<the fork's title>`"
+   (`am.side.chip.family`); A and its fork are listed, B is not. *Do:* fork A again. *Expect:* the new fork's card joins
+   the list by itself. *Do:* right-click A's card ▸ Filter. *Expect:* Fork family is checked (the filter is A's family
+   too, whoever named it); a click on it takes the family out (no filter left). *Do:* fork B, then pick Fork family on
+   A's fork and on B's fork. *Expect:* ONE chip naming both ("fork family: `<…>` or `<…>`"), both families listed.
 7. **Branch.** *Do:* on a card whose folder is a git checkout, Filter › Branch. *Expect:* one chip with the ⎇ symbol and
-   the branch's name (`am.side.chip.branch`); the sessions on that branch are listed.
+   the branch's name (`am.side.chip.branch`); the sessions on that branch are listed. *Do:* Filter › Branch on a card of
+   another branch. *Expect:* one chip "`<a>` or `<b>`"; the sessions on either branch are listed; its ✕ drops both.
 8. **The two links.** *Do:* with a filter set, right-click a card ▸ Filter › Pause filter. *Expect:* the row is paused
    (SP-15 phase 2), and the line now reads Resume filter. *Do:* Filter › Clear all filters. *Expect:* no filter, the row
    gone.
 9. **Restart.** *Do:* set Fork family; close and reopen the window. *Expect:* the family chip and the same cards (at the
    latest a few seconds after the start, once the session index is read); `windows/<id>.json`'s `sidePanelFilters` has
-   `"forkFamilyOf"`.
-10. **Folder's own click** (2026-11-14, NOT BUILT). *Do:* right-click A's card ▸ Filter › click Folder at once (no rest).
-    *Expect:* the menu closes; one chip, A's folder with its subfolders (the same as Folder › the first line); `[nav]
-    sidepanel filter card menu: the Folder line's own click`, then `... start over with folder (with subfolders)`.
-    *Do:* right-click again ▸ Filter. *Expect:* "✓ Folder" (`am.side.cardFilter.folder` ItemStatus "checked"), and in
-    its submenu the first line checked too. *Do:* click Folder. *Expect:* no filter.
+   `"forkFamilyOf"`. With two branches and two families set: `"branch"` / `"forkFamilyOf"` hold the first and
+   `"branches"` / `"forkFamiliesOf"` the whole lists, and both chips come back with every value.
+10. **Folder's own click** (2026-11-14, NOT BUILT). *Do:* with State set, right-click A's card ▸ Filter › click Folder
+    at once (no rest). *Expect:* the menu closes; A's folder with its subfolders joins the State chip (the same pick as
+    Folder › the first line); `[nav] sidepanel filter card menu: the Folder line's own click`, then `... add folder (with
+    subfolders)`. *Do:* right-click again ▸ Filter. *Expect:* "✓ Folder" (`am.side.cardFilter.folder` ItemStatus
+    "checked"), and in its submenu the first line checked too. *Do:* click Folder. *Expect:* the folder chip goes, the
+    State chip stays.
 11. **Folder still opens.** *Do:* rest the pointer on Folder. *Expect:* its submenu opens (nothing picked). *Do:* Enter
     or → on Folder. *Expect:* the submenu opens, nothing picked.
 
 **Edge cases**
-- **E1 A paused row** → a pick from the card's menu applies at once (the pause is lifted with everything else).
-- **E2 A dimmed chip picked again** → a card pick of the thing a dimmed chip stands for sets it applied (no ✓ was shown).
+- **E1 A paused row** → a pick from the card's menu resumes the row (every chip that applied before the pause applies
+  again, the pick with them); no line shows ✓ while the row is paused.
+- **E2 A dimmed chip picked again** → a card pick of the thing a dimmed chip stands for switches that chip on (no ✓ was
+  shown); `... switch on <kind>`; another dimmed chip stays dimmed.
 - **E3 The folder history** → a folder picked from a card is on top of By Folder's submenu at its next open (SP-14).
 - **E4 A card with no tag** → "Untagged" instead of the tag lines.
 - **E5 After the forks' first turns** → the family still lists them (their link is in the session index, no longer on
   the registry), also after a restart.
 - **E6 The two new chips** → a click on the branch or the family chip dims it (SP-15); its ✕ drops it.
 - **E7 The AI view** → an AI search result card's menu has no Filter line.
-- **E8 The pick that is already set, plus typed text** → with the state chip set and a word typed, Filter › State (no ✓:
-  the text is a chip too) empties the box and keeps the chip; hooks.log has the `start over with state` line.
+- **E8 The pick that is already set, plus typed text** → with the state chip set and a word typed, Filter › State reads
+  ✓ (the typed text no longer matters to the check); its click takes the state out and leaves the word in the box;
+  hooks.log has the `take out state` line.
 - **E9 A fork made by hand** → a fork started in a "+" tab (`claude --resume <id> --fork-session`) joins a listed
   family within five minutes (the index is asked that often), or at the next Fork family pick.
 - **E10 A title with a line break** → the family chip shows the title on one line.
@@ -805,7 +840,10 @@ SP-K4 was the defect it replaces.
 
 ### SP-19 · ⋯ ▸ Settings opens the settings over the tab
 
-> **Since** 2026-11-20 (NOT BUILT) · **P1** · **Needs** F-S2 · **Spec** SIDE_PANEL.md §2i *Settings over the tab*
+> **Since** 2026-11-20 (in production 0.8.0.18, where it never opened over a tab — every click logged `[exc]
+> ShowSettingsOverlayIn: … Element is already the child of another element.`; fixed 2026-11-26, NOT BUILT, when the `▾`
+> menu's and the launcher footer's "Agentmaster settings" joined it: E7–E9) · **P1** · **Needs** F-S2 · **Spec**
+> SIDE_PANEL.md §2i *Settings over the tab*
 
 **Promise.** The ⋯ menu's last item, **Settings** (the Agent Manager's `⚙` glyph, after its own separator), opens
 Agentmaster's settings card OVER the tab on screen: everything below the tab row dims, the tab stays selected, the Agent
@@ -819,14 +857,16 @@ the page's own `⚙`.
    icon left of it; its tip opens after 3 s.
 2. **Over the tab.** *Do:* with t1 shown and its turn held running, ⋯ ▸ Settings. *Expect:* the card ("Agentmaster
    Settings") centered over a dimmed window — the terminal and the side panel; the tab row bright; t1 still selected, the
-   title t1's, Home not lit; the keyboard on the card's `Sessions` top tab; `[nav] sidepanel settings open over the tab`.
+   title t1's, Home not lit; the keyboard on the card's `Sessions` top tab; `[nav] agentmaster-settings open over the tab
+   (from the side panel)`.
 3. **Nothing reaches claude.** *Do:* type `zz`, press Esc, Tab a few times. *Expect:* the held turn keeps running, Claude's
    box has no `zz`, the card stays open, the focus never leaves the card (Tab cycles inside it).
 4. **Cancel.** *Do:* click Cancel (or the dim). *Expect:* the card is gone, t1 still on screen, the keyboard back in t1's
    terminal (a typed letter lands in Claude's box); `[focus] Agentmaster settings over the tab closed: the keyboard went back
-   to the element it came from (…TermControl…)`; `[nav] sidepanel settings closed over the tab`.
+   to the element it came from (…TermControl…)`; `[nav] agentmaster-settings closed over the tab (opened from the side
+   panel)`.
 5. **A tab switch parks it.** *Do:* ⋯ ▸ Settings, change a field (do not save), click t2's tab. *Expect:* the card goes,
-   t2's terminal has the keyboard; `[nav] sidepanel settings parked on the agent manager page, still open (tab switch)`.
+   t2's terminal has the keyboard; `[nav] agentmaster-settings parked on the agent manager page, still open (tab switch)`.
    *Do:* Home. *Expect:* the card over the page, the change still in its field. *Do:* ⋯ ▸ Settings. *Expect:* nothing changes
    (one card, the change kept). *Do:* Cancel.
 
@@ -841,6 +881,86 @@ the page's own `⚙`.
   over t2, the change still in it.
 - **E5 On the Agent Manager page** → ⋯ ▸ Settings is the page's `⚙`: the card over the page only (the side panel stays
   bright and usable).
+- **E6 No hooks.log `[exc]` line** for any of it — above all no `ShowSettingsOverlayIn: … Element is already the child of
+  another element.` (0.8.0.18's failure: the layer's move asked the visual tree for its parent, which is null off the live
+  tree).
+- **E7 The tab row's ▾ ▸ Agentmaster settings** (`am.strip.menu.settings`, 2026-11-26) → the same card over t1, the tab still
+  selected, Home not lit — never the Agent Manager page; `[nav] agentmaster-settings open over the tab (from the tab row
+  menu)`; Cancel → the keyboard in t1's terminal (`[focus] … went back to the current tab`: the ▾ button it came from lies in
+  the tab strip). On the Agent Manager page → the page's own `⚙`. With the card already over t1 → still one card.
+- **E8 The launcher footer's Agentmaster settings** (the strip's `+`, `am.launcher.settings`) → the launcher card closes and the
+  settings card opens over t1; `[nav] agentmaster-settings open over the tab (from the launcher)`; Cancel → t1's terminal.
+- **E9 Over the Sessions browser** (▾ ▸ Sessions… on t1, then ▾ ▸ Agentmaster settings) → the browser closes (`[nav]
+  sessions-page close (agentmaster-settings from the tab row menu)`) and the card shows over t1; Cancel → t1's terminal.
+
+---
+
+### SP-20 · ⋯ ▸ Sessions… opens the Sessions browser
+
+> **Since** 2026-11-24 (NOT BUILT) · **P1** · **Needs** F-S2 · **Spec** SIDE_PANEL.md §2i *Sessions…*
+
+**Promise.** Right above Settings, below the separator the two share, the ⋯ menu holds **Sessions…** — the tab row `▾`
+menu's item, copied: the same words, the same clock icon (the icon font's History), the same tip sentence after the
+panel's 3 s, the same action. It opens the Sessions browser over the whole window from wherever the window is: over a
+tab, the tab stays selected under it (the Agent Manager page never shows); on the Agent Manager page, over the page, as
+the page's own "Sessions" does. The keyboard goes into the page's search box; its Back returns to the tab you came from.
+
+**Phases**
+1. **The item.** *Do:* with t1 shown, open ⋯. *Expect:* the last two items, after a separator, are `Sessions…`
+   (`am.side.sessions`) and `Settings`, each with its icon left of its text; the Sessions… tip ("Open the Sessions browser:
+   every Claude Code session on disk, to resume or fork a closed one.") opens after 3 s. *Do:* Esc.
+2. **Over the tab.** *Do:* ⋯ ▸ Sessions…. *Expect:* the Sessions browser over the window — the side panel and the
+   terminal covered, the tab row still showing above it —, t1 and t2 among its rows; t1 still the selected tab, the window
+   title t1's, Home not lit; the keyboard in its search box (a typed letter filters the rows); `[nav] sessions-page
+   open-begin`, then `[nav] sessions-page shown` in hooks.log.
+3. **Back.** *Do:* click `←  Back`. *Expect:* the page is gone and t1 is on screen, still the selected tab;
+   `[nav] sessions-page close (back)`.
+
+**Edge cases**
+- **E1 On the Agent Manager page** → ⋯ ▸ Sessions… opens the page over the Agent Manager page, as its toolbar's "Sessions"
+  does; Back returns to the Agent Manager page.
+- **E2 The same page as the other ways in** → the tab row `▾` ▸ Sessions…, the + launcher's footer and the Agent Manager
+  toolbar open the very same page (one per window, built at its first open).
+- **E3 Not Sess** → the header's **Sess** toggle (§2r) still only lists the closed sessions below the cards; ⋯ ▸
+  Sessions… never touches it.
+- **E4 A tab switch while the page shows** (Ctrl+Tab) → the page goes with the switch (every tab switch collapses it,
+  `_DismissAgentPageOverlays`); still logically open, it comes back the next time the Agent Manager page shows
+  (`_RestoreAgentPageOverlays`) — the page's own rule, the same when it was opened from the `▾` menu.
+- **E5 No hooks.log `[exc]` line** for any of it.
+
+### SP-21 · The stats row: a circle per state, a click toggles the state filter
+
+> **Since** 2026-11-26 (NOT BUILT) · **P1** · **Needs** F-S2 (two sessions in two folders A and B; one Running, one Waiting
+> for you is best) · **Spec** SIDE_PANEL.md §2s
+
+**Promise.** Under the filter box, in card mode, ALWAYS: a circle per state that has sessions — the tab's own state dot in
+the state's color — with its count, the closed sessions' half-filled dot while Closed lists them, then "N sessions" (or "N of
+M" while a filter is picked or text typed). A click on a state's circle picks or drops that state in the funnel's By State,
+exactly as the funnel's row would: picked circles ringed, the others dimmed but still counted (a click adds them). The chips,
+Pause filter and Clear sit on their own line below it, only while a filter is picked or text typed. The header's Sess
+toggle reads **Closed**.
+
+**Phases**
+1. **No filter.** *Expect:* `stats_count()` reads "2 sessions"; `stats_circles()` holds one circle per state of the two
+   sessions (e.g. `running` 1, `waiting` 1), status '' each; no chip (`filter_chips()` empty); the header's `am.side.sess`
+   shows "Closed".
+2. **Click a circle.** *Do:* click `stats_circle("running")`. *Expect:* only the Running card is listed; `stats_count()` "1 of
+   2"; `running` ItemStatus "checked", `waiting` "not listed" with its count kept; the chips line shows the state chip
+   (`am.side.chip.state`, "Running"); the funnel's ItemStatus "1 filter on"; `[nav] sidepanel filter stats state -> 1 filter
+   on` in hooks.log.
+3. **Add a state.** *Do:* wait past the double-click time, click `stats_circle("waiting")`. *Expect:* both cards listed, both
+   circles "checked", the chip "Running or Waiting for you"; the funnel's By State rows checked alike.
+4. **Pause.** *Do:* Pause filter. *Expect:* both circles "checked; paused", none "not listed"; every card listed; the count
+   "2 of 2".
+5. **Drop and clear.** *Do:* Clear. *Expect:* no ring, nothing dimmed, no chips line; the count "2 sessions".
+
+**Edge cases**
+- **E1 A picked state with no session** → it keeps its circle at 0 (still "checked"), so a click drops it.
+- **E2 Closed** → with Closed on, a `closed` circle (a text, no button) counts the closed rows; a state pick hides every closed
+  session and the closed circle with them.
+- **E3 AI mode** → AI on: the row hides (the AI view's count line); AI off: the stats line is back.
+- **E4 A double-click on a circle** toggles once (the row's double-click guard).
+- **E5 The narrowest panel** → the header line `⋯ Sum Closed ⏷ +` is whole at the panel's 192 DIP floor.
 - **E6 No hooks.log `[exc]` line** for any of it.
 
 ---

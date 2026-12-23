@@ -62,6 +62,10 @@
 // choice" check box, and the remembered choice (AppSettings::reopenWindowsAtStart) read and written in settings.json.
 // Header-only, plain Win32, for the same reason as Updater.h: the exe cannot reach the engine's settings code.
 #include "../TerminalApp/AgentMaster/ReopenWindowsPrompt.h"
+// Agentmaster (one live instance per profile, 2026-11-23; PROFILES.md §2e): what a launch that lost its profile to a running
+// instance does on its way out — bring that instance forward, say why in hooks.log, and (an interactive launch whose holder it
+// could not show) say so in a box. Header-only, plain Win32.
+#include "../TerminalApp/AgentMaster/InstanceGuard.h"
 
 using namespace winrt;
 using namespace winrt::Microsoft::Terminal;
@@ -604,6 +608,10 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     windowClassName.append(L"Windows Terminal Dev");
     unpackagedAumid = L"WindowsTerminalDev";
 #endif
+    // Agentmaster (one live instance per profile; InstanceGuard.h): where the branding ends — the place " Admin" goes for an
+    // elevated process. A launch that loses its profile to this install's instance at the OTHER elevation finds that instance's
+    // Emperor window by the class name with the segment toggled there (ElevationVariantClassName), to bring it forward.
+    const size_t amBrandingEnd = windowClassName.size();
     if (Utils::IsRunningElevated())
     {
         windowClassName.append(L" Admin");
@@ -662,6 +670,12 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
         }
     }
 
+    // Agentmaster (one live instance per profile; InstanceGuard.h, PROFILES.md §2e): this install's Emperor class at the OTHER
+    // elevation, computed now that the whole name is built. The single-instance handoff below never crosses elevations (Windows
+    // refuses a normal process's message to an administrator window), so an instance with the other rights is met only at the
+    // profile's guard further down — and a launch that loses there brings that instance's window forward by this name.
+    const std::wstring amOtherElevationClass = ::Agentmaster::InstanceGuard::ElevationVariantClassName(windowClassName, amBrandingEnd, Utils::IsRunningElevated());
+
     // Agentmaster (PortableInstall.h): `Agentmaster.exe --uninstall-portable` — the Apps & Features
     // UninstallString of an INSTALLED PORTABLE copy (and the cog's Uninstall button). Handled BEFORE
     // the single-instance handoff below: a running instance would otherwise receive the flag as a
@@ -705,11 +719,11 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     // `profile.path` pointer yet) instead PROMPTS (Portable <exedir>\profile / Default /
     // Development / Browse…) and remembers the answer next to the exe. The `embedding` flag
     // suppresses that portable prompt (falls to the self-contained <exedir>\profile,
-    // un-persisted, so the next interactive launch asks) AND the "profile in use by another
-    // instance" warning (a defterm handoff must never block on UI). Everyone changes it later
-    // from the cog's "Change profile folder…". A false return means the profile is live in
-    // ANOTHER instance (release+dev pointed at one folder) and the user declined to continue —
-    // exit like a handoff, before any state is touched.
+    // un-persisted, so the next interactive launch asks). Everyone changes it later from the
+    // cog's "Change profile folder…". A false return means the profile is live in ANOTHER
+    // instance — in any Windows session, with any rights (an instance started as administrator,
+    // release+dev pointed at one folder): this launch exits, interactive or not, before any state
+    // is touched (one live instance per profile, the later launch exits: PROFILES.md §2e).
     {
         const std::wstring_view cmdline{ GetCommandLineW() };
         const bool embedding = cmdline.find(L"-Embedding") != std::wstring_view::npos;
@@ -739,6 +753,40 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
 
         if (!::Agentmaster::Profiles::EnsureProfileResolvedAtStartup(!embedding, deferPortablePicker))
         {
+            // Agentmaster (one live instance per profile, machine-wide — the 2026-11-23 duplicate workspaces; PROFILES.md §2e):
+            // another live instance holds this profile, so THIS launch exits before touching any state. A notification click on
+            // an instance with administrator rights lands here (Windows starts a normal-rights copy for it), as does a Start-menu
+            // click while that instance runs, or a release and a dev install pointed at one folder. On the way out: bring the
+            // running instance forward (the visible answer to the click), say why in the shared hooks.log (the profile was
+            // exported before the guard, so Startup::Note writes where the running instance logs), and — an interactive launch
+            // whose holder could not be shown — say so in a box, or the click would seem to do nothing. A COM launch never shows
+            // the box: nobody watches it.
+            const bool toastClick = cmdline.find(L"-ToastActivated") != std::wstring_view::npos;
+            const auto launchKind = toastClick ? ::Agentmaster::InstanceGuard::LaunchKind::ToastClick :
+                                                 (embedding ? ::Agentmaster::InstanceGuard::LaunchKind::Embedding : ::Agentmaster::InstanceGuard::LaunchKind::Normal);
+            const auto surfaced = ::Agentmaster::InstanceGuard::BringProfileHolderForward(amOtherElevationClass);
+            // Built with the log line, inside its catch: the box itself (DialogEcho's MessageBoxW) never throws.
+            std::wstring heldNotice;
+            try
+            {
+                const auto& heldDir = ::Agentmaster::Profiles::ResolveProfileDir();
+                ::Agentmaster::Startup::Note(::Agentmaster::InstanceGuard::DescribeHeldProfileExit(heldDir, launchKind, Utils::IsRunningElevated(), surfaced));
+                if (!embedding && !surfaced.window)
+                {
+                    heldNotice = ::Agentmaster::InstanceGuard::HeldProfileNoticeText(heldDir);
+                }
+            }
+            catch (...)
+            {
+                // ⚠ DELIBERATELY BARE (Rule #18's logging-path exemption): only the log line's and the notice's own allocations can
+                // throw here (bad_alloc), and the logger that would report it needs the same allocation. Degradation: the
+                // [instance] line or the box is missing; the launch still exits below, which is all that matters for the profile.
+            }
+            if (!heldNotice.empty())
+            {
+                // Echoed to the console of a command that started this launch (DialogEcho.h, CLI.md §2b).
+                ::Agentmaster::DialogEcho::ShowMessageBox(nullptr, heldNotice.c_str(), L"Agentmaster is already running", MB_OK | MB_ICONINFORMATION);
+            }
             TerminateProcess(GetCurrentProcess(), gsl::narrow_cast<UINT>(0));
             __assume(false);
         }
@@ -803,6 +851,24 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
         // the resolution itself already happened.
     }
 
+    // Agentmaster (one live instance per profile; InstanceGuard.h ElevatedStartNote): an instance that runs WITH ADMINISTRATOR
+    // RIGHTS says so once, right after the profile resolved (Rule #15: no line before it). It is the first thing to look for when
+    // notification clicks "do nothing" or Open in Agentmaster only raises the window: those launches run with normal rights, so
+    // they exit at the profile's guard and cannot hand their command line to this instance (the 2026-11-23 investigation had to
+    // read the process token to learn it).
+    if (Utils::IsRunningElevated())
+    {
+        try
+        {
+            ::Agentmaster::Startup::Note(::Agentmaster::InstanceGuard::ElevatedStartNote());
+        }
+        catch (...)
+        {
+            // ⚠ DELIBERATELY BARE (Rule #18's logging-path exemption): only the line's own allocation (bad_alloc) can throw, and
+            // the logger that would report it needs the same allocation. Degradation: the elevation line is missing; nothing else.
+        }
+    }
+
     // Agentmaster (StateBackups.h; PERSISTENCE.md §17): THE VERSION-CHANGE SNAPSHOT. With the profile resolved and BEFORE
     // anything of this run writes a state file — the update prompt's postpone (settings.json), Windows Terminal's settings
     // load inside App{} (terminal\), the engine's seeders and repair, the first window's restore — a run of a DIFFERENT build
@@ -846,10 +912,12 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
         // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): when Agentmaster last ran on this
         // profile. Read HERE, before anything of this run writes the stamp — BeginRun reads the previous run's copy and
         // only then writes this run's — and handed to the startup check, which offers no update to a launch within 20
-        // minutes of it (a restart, a swap, a crash's relaunch). Only on the updater's channel, the stamp's one reader. An
-        // `-Embedding` launch is stamped too: it is a run of the app, so a launch right after it is a restart as well.
+        // minutes of it (a restart, a swap, a crash's relaunch). Only where Updater::KeepsRunningStamp says so: the updater's
+        // channel, and a release package registered from a layout folder (off the channel, but its startup line says how the
+        // previous run ended — a crash, a kill or a swap's stop — Updater::UpdaterOffStartupLine). An `-Embedding` launch is
+        // stamped too: it is a run of the app, so a launch right after it is a restart as well.
         ::Agentmaster::Updater::RunningStamp lastRun;
-        if (::Agentmaster::Updater::IsUpdaterChannel())
+        if (::Agentmaster::Updater::KeepsRunningStamp())
         {
             lastRun = g_amRunningStamp.BeginRun(::Agentmaster::Profiles::ResolveProfileDir(), ::Agentmaster::Updater::NowUnixMs());
         }
@@ -1213,14 +1281,22 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
             IslandWindow::ShowCursorMaybe(msg.message);
         }
 
+        // Agentmaster (UI_THREAD.md §20f): the pointer watches fed by the message loop — every move over a window reaches its
+        // AppHost here, before XAML dispatches it (the same message the cursor show above relies on), so no watch of ours
+        // needs a XAML PointerMoved handler on the pointer's path. noexcept.
+        if (msg.message == WM_POINTERUPDATE)
+        {
+            _routeLoopPointerMove(msg);
+        }
+
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): the app closes normally — stop the
     // minute heartbeat and mark the stamp closed, so the next launch judges its 20 quiet minutes from THIS moment. First,
-    // before the persistence work below, so even a throw there leaves the close recorded. A no-op off the updater's
-    // channel (no stamp was begun) and after WM_ENDSESSION already ended it.
+    // before the persistence work below, so even a throw there leaves the close recorded. A no-op where no stamp was begun
+    // (off Updater::KeepsRunningStamp: a dev or plain unpackaged build) and after WM_ENDSESSION already ended it.
     g_amRunningStamp.EndRun(::Agentmaster::Updater::NowUnixMs());
 
     _finalizeSessionPersistence();
@@ -1292,6 +1368,31 @@ void WindowEmperor::_dispatchSpecialKey(const MSG& msg) const
     const auto scanCode = gsl::narrow_cast<uint8_t>(msg.lParam >> 16);
     const bool keyDown = (msg.message & 1) == 0;
     window->OnDirectKeyEvent(vkey, scanCode, keyDown);
+}
+
+// Agentmaster (UI_THREAD.md §20f): see WindowEmperor.h. _dispatchSpecialKey's mapping (each CoreInput window is a child of
+// its IslandWindow), without its fallback: a key must reach SOME window, a move over a window that is not ours (a windowed
+// popup is a top-level window of its own) is watched by nobody, as XAML's own handlers never heard it either.
+void WindowEmperor::_routeLoopPointerMove(const MSG& msg) const noexcept
+{
+    const auto root = GetAncestor(msg.hwnd, GA_ROOT);
+    if (!root)
+    {
+        return;
+    }
+    for (const auto& h : _windows)
+    {
+        if (!h)
+        {
+            continue;
+        }
+        const auto w = h->GetWindow();
+        if (w && w->GetHandle() == root)
+        {
+            h->OnLoopPointerMove(msg); // noexcept; it neither creates nor closes a window, so _windows stays as it is
+            return;
+        }
+    }
 }
 
 void WindowEmperor::_dispatchCommandline(winrt::TerminalApp::CommandlineArgs args, std::wstring_view handoffReply)
@@ -1909,8 +2010,19 @@ void WindowEmperor::_setupSessionPersistence(bool enabled)
 // NEXT launch when this run was last alive: a launch within 20 minutes of it offers no update.
 void WindowEmperor::_setupUpdateAutocheck()
 {
+    // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): keep this run's stamp fresh every
+    // minute — on a thread-pool timer, NOT another WM_TIMER here: this is the one UI thread of every window, and a file
+    // write on a slow or scanned disk would stall all of them. Its point is the run that never closes (a crash, a kill, a
+    // swap's stop): the next launch still finds a "last seen running" at most a minute old. Kept wherever the launch began
+    // the stamp (Updater::KeepsRunningStamp: the updater's channel, and a release package in a layout folder, which is off
+    // the channel below); StartHeartbeat does nothing when no stamp was begun, and logs its own failure to start.
+    if (::Agentmaster::Updater::KeepsRunningStamp())
+    {
+        g_amRunningStamp.StartHeartbeat();
+    }
     // Gated to the published RELEASE install (or forced via AGENTMASTER_UPDATE_STARTUP) exactly like
-    // the startup check — a dev/unpackaged build never starts the timer at all.
+    // the startup check — a dev/unpackaged build, and a release package registered from a layout folder
+    // (a layout swap updates it), never start the timer at all.
     if (!::Agentmaster::Updater::IsUpdaterChannel())
     {
         return;
@@ -1918,12 +2030,6 @@ void WindowEmperor::_setupUpdateAutocheck()
     // WM_TIMER is low priority (delivered only when the queue is otherwise idle), which is exactly
     // right for an hourly, non-urgent check. _window exists by now (_createMessageWindow ran above).
     SetTimer(_window.get(), AM_UPDATE_CHECK_TIMER_ID, AM_UPDATE_CHECK_INTERVAL_MS, nullptr);
-    // Agentmaster (Updater.h RunningStampKeeper; UPDATER.md "Quiet after a restart"): keep this run's stamp fresh every
-    // minute — on a thread-pool timer, NOT another WM_TIMER here: this is the one UI thread of every window, and a file
-    // write on a slow or scanned disk would stall all of them. Its point is the run that never closes (a crash, a kill, a
-    // swap's stop): the next launch still finds a "last seen running" at most a minute old. Same channel gate as the
-    // hourly check above (the launch began the stamp under it); a failure to start is logged by the keeper itself.
-    g_amRunningStamp.StartHeartbeat();
     // Anchor the [update] trail: every later "check (periodic) …" line pairs against this arm, so a
     // missing hourly line is diagnosable (timer never armed vs a tick that didn't run). Guarded —
     // the timer is ALREADY armed above; a logging hiccup (profile resolve / alloc) must not take

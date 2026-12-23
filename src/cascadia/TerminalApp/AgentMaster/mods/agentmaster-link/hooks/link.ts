@@ -16,8 +16,12 @@
 /** The protocol this mod speaks; Agentmaster answers 409 to another one. */
 export const PROTOCOL = 1
 
-/** This mod's version, sent in the hello (Agentmaster logs it). */
-export const VERSION = '0.1.0'
+/**
+ * This mod's version, sent in the hello (Agentmaster logs it). 0.2.0 adds the
+ * `submit` command (Agentmaster's wake of a session whose background work a
+ * restart stopped); a 0.1.0 mod answers it `unknown-command`.
+ */
+export const VERSION = '0.2.0'
 
 /**
  * How long Agentmaster may hold a poll, in ms. Short on purpose: an open
@@ -48,12 +52,65 @@ export type Effort = (typeof EFFORTS)[number]
 export type LinkCommand = {
   /** Agentmaster's id for it; the result names it. */
   readonly id: string
-  /** What to do: `fork` (a side question over the session's own transcript). */
+  /**
+   * What to do: `fork` (a side question over the session's own transcript) or
+   * `submit` (a prompt of the mod's own, a turn once the session is idle).
+   */
   readonly kind: string
   /** `fork`: the one user message the fork answers. */
   readonly prompt?: string
   /** `fork`: an effort other than the session's (costs the cache: never sent by /btw). */
   readonly effort?: string
+  /**
+   * `submit`: the text the session sees, framed as this plugin's message
+   * ("The agentmaster-link plugin sent a message: …"), never as the user's.
+   */
+  readonly text?: string
+  /**
+   * `submit`: what the model reads beside the text and the user never sees
+   * (Claude Code shows it to the model as a system-reminder). Non-strings and
+   * empty strings are dropped (Claude Code refuses an empty entry).
+   */
+  readonly context?: readonly unknown[]
+}
+
+/**
+ * The context entries a `submit` command may attach: its strings that are not
+ * empty, in order. Anything else is dropped rather than failing the command,
+ * so a malformed entry never costs the prompt itself.
+ *
+ * @param context the command's `context` (anything)
+ * @returns the entries to attach (possibly none)
+ */
+export function submitContext(context: unknown): string[] {
+  if (!Array.isArray(context)) return []
+  return context.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+}
+
+/**
+ * Whether the prompt a `classic.UserPromptSubmit` event carries is the one a
+ * `submit` command of this mod is submitting: the text itself, or the text
+ * as Claude Code frames a plugin's prompt for the model ("The <plugin> plugin
+ * sent a message: <text>…"). A plugin's own `prompt.submit` hooks never see
+ * its own `$.prompt.submit` ("every hook but the calling one"), so the mod
+ * attaches its context where every prompt passes: the classic
+ * UserPromptSubmit event, whose `additionalContext` the model reads as a
+ * system-reminder. Only while a submission is pending is this asked at all.
+ *
+ * @param prompt the event's `prompt`
+ * @param text the pending submission's text
+ * @param name this plugin's name (`$.plugin.name`)
+ * @returns true when the prompt is that submission
+ */
+export function isOwnPrompt(prompt: unknown, text: string, name: string): boolean {
+  if (typeof prompt !== 'string' || text === '') return false
+  if (prompt === text) return true
+  // Claude Code 2.1.322 frames it "The <name> plugin sent a message:\n<text>\n\n…" (a newline, not a space, after the
+  // colon: the live check of 2026-12-04), so any run of whitespace may stand between the frame and the text.
+  const frame = `The ${name} plugin sent a message:`
+  if (!prompt.startsWith(frame)) return false
+  const rest = prompt.slice(frame.length).replace(/^\s+/, '')
+  return rest === text || rest.startsWith(`${text}\n`) || rest.startsWith(`${text} `)
 }
 
 /**

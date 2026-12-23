@@ -8,10 +8,11 @@ engine init (`SetSettings`) and saved by `SetSettingsHandler`.
 The ⚙ on the Agent Manager toolbar opens the editor: an in-content modal overlay over the page (a
 dimmed `Grid` over `_root`; a `ContentDialog`'s text boxes get no keys under XAML Islands). While it is
 open, the hovered control's tooltip renders in a fixed panel left of the card (`AgentLocalTooltip`).
-The side panel's `⋯` ▸ **Settings** opens the same editor over the tab on screen instead: the one overlay moves into the
-window's content area for that stay and comes back to the page afterwards (`ShowSettingsOverlayIn`; SIDE_PANEL.md §2i
-*Settings over the tab*). The tab row's `▾` and the `+` launcher's footer ("Agentmaster settings") show the page, then its
-editor. Tab and Shift+Tab cycle inside the card.
+The side panel's `⋯` ▸ **Settings**, the tab row's `▾` and the `+` launcher's footer ("Agentmaster settings") open the same
+editor IN PLACE instead (`_OpenAgentmasterSettingsInPlace`; the `▾` and the footer since 2026-11-26): over the tab on
+screen, the one overlay moving into the window's content area for that stay and back to the page afterwards
+(`ShowSettingsOverlayIn`; SIDE_PANEL.md §2i *Settings over the tab*), or the page's own on the Agent Manager page. Tab and
+Shift+Tab cycle inside the card.
 
 ## The cog's tabs
 
@@ -37,6 +38,15 @@ editor. Tab and Shift+Tab cycle inside the card.
 
 - `skipPermissions` (true): the spawn's `--dangerously-skip-permissions`. Off drops the flag and pins
   `permissions.defaultMode:"default"` in the hooks-settings file.
+- `shimSkipPermissions` (true): a `claude` typed in a tab starts with `--dangerously-skip-permissions` too.
+  Off: it starts in Claude Code's own permission mode. Apart from `skipPermissions`, which is about the
+  sessions Agentmaster starts. Applied on Save, to the next claude typed (HOOKS.md *The claude shim*).
+- `powerShell7Path` (empty): the `pwsh.exe` sessions run in, for a PC where nothing may be installed
+  (Claude tab, POWERSHELL 7: the status line, the path with Browse…, and Install PowerShell 7… while there is
+  none). Empty = found by itself; a path that names no PowerShell 7 is passed over. Applied on Save, to
+  sessions started from then on ([POWERSHELL7.md](POWERSHELL7.md)).
+- `powerShell7AskAtStart` (true): a start of Agentmaster without PowerShell 7 asks to install it. The
+  question's own "Not now" turns it off; both cog-Save paths keep the value from disk.
 - `trustWorkspaceOnLaunch` (true): before a launch, seed `~/.claude.json`
   `projects.<git-root-or-dir>.hasTrustDialogAccepted = true` so claude's workspace-trust modal never
   parks a tab (`EnsureClaudeWorkspaceTrusted`, called from the three launch seams through
@@ -81,19 +91,37 @@ editor. Tab and Shift+Tab cycle inside the card.
   §11).
 - `resumeApiErrorTurns` (true): append the one-line rewind so a resumed session continues a turn that an
   API error ended (HOOKS.md *API-error turns*).
-- `autoRestartOnConnectionLost` (true): a session whose turn dies on a response Claude Code cut off — "API Error: Connection
-  lost mid-response", "The response stopped arriving", every other "… The response above may be incomplete." and the "…
-  before a response was produced. Try again." ones (the key keeps the first error's name) — is
-  restarted by the window that hosts its tab as "Restart uninterrupted", with no question and no tab switch — not while
-  its box holds an unsent draft, a delivery owns the box or claude still runs background work; never twice for one
-  error row; at most 3 times per session in 30 minutes; the Error toast waits for the outcome; a healed session's Prompt
-  Queue Runner gets back the mode stop-on-error took. The same switch covers every TEMPORARY API failure that outlived
-  Claude Code's own retries — "… This is a server-side issue, usually temporary …" (any 5xx), "Repeated 529 Overloaded
-  errors", "Server is temporarily limiting requests (not your usage limit)", "Connection error.", "Request timed out", … —
-  matched by phrases and HTTP status, restarted after a back-off of 1, 5 and 15 minutes (+0–20 % per session), at most 3
-  times per session in 60 minutes; an error that needs the user (a limit, credits, /login, /model, a refusal, a prompt too
-  long, a certificate) or an unknown wording is never restarted. Needs `resumeApiErrorTurns`. Read live from each window's
-  settings copy (HOOKS.md *Connection lost mid-response — the automatic restart*).
+- `autoRestartOnConnectionLost` (true; the cog's "Restart a session by itself after a cut-off response, a temporary API
+  failure or a failed sign-in"): a session whose turn dies on a response Claude Code cut off — "API Error: Connection lost
+  mid-response", "The response stopped arriving", every other "… The response above may be incomplete." and the "… before a
+  response was produced. Try again." ones (the key keeps the first error's name) — is restarted by the window that hosts its
+  tab as "Restart uninterrupted", with no question and no tab switch. The same switch covers every TEMPORARY API failure that
+  outlived Claude Code's own retries — "… This is a server-side issue, usually temporary …" (any 5xx), "Repeated 529
+  Overloaded errors", "Server is temporarily limiting requests (not your usage limit)", "Connection error.", "Request timed
+  out", … — matched by phrases and HTTP status. One series per stretch of trouble (2026-11-25): a cut-off response's first
+  restart at once, then 30 s, 1, 2, 4, 8, then every 10 minutes (up to 10 % shorter per session), for 6 hours; the first
+  session the API answers again wakes the others, 10 s apart. And (2026-11-26) every FAILED SIGN-IN — "Not logged in · Please
+  run /login", "Please run /login · API Error: 401 …", "Login expired", "OAuth token revoked", "… another Claude Code process
+  is refreshing it …" — restarted only once the Claude login every claude.exe shares changed (the write time of
+  `<claude config>\.credentials.json`, never its contents): written around the error or after it, or after the last
+  restart; else it waits for a sign-in; a sign-in after the error wakes it at once (10 s apart); its tries are paced 30 s, 1,
+  2, 4, 8, 16, then 30 minutes, for 6 hours. Never twice for one error row; an unsent draft is carried across and typed back
+  (only the user typing right now holds it, at most 30 s); it waits while a delivery owns the box; background work claude still
+  runs (a background shell, an agent) goes to a Sonnet 5.5 judge first: only work that can just be restarted (a dev server, a
+  watcher) is restarted, anything else is continued IN PLACE ("Continue" through the session link; nothing ends) or, with no
+  link, waited for (HOOKS.md *Background work at the error*); the tab badge and the Telegram card show the plan with Restart now / Stop; one toast only if it gives up;
+  a healed series' Prompt Queue Runner gets back the mode stop-on-error took. An error that needs the user (a limit, credits,
+  billing, an API key, any other sign-in or credentials text, /model, a refusal, a prompt too long, a certificate) or an
+  unknown wording is never restarted. Needs `resumeApiErrorTurns`. Read live from each window's settings copy (HOOKS.md
+  *Connection lost mid-response — the automatic restart*, *A failed sign-in*).
+- `wakeAfterStoppedBackgroundWork` (true; the cog's "Wake a session whose background work a restart stopped"): after a
+  start Agentmaster makes on a session's OWN conversation — a reopened window's tab, a resume, Restart session, a deactivated
+  tab entered again; never a fork — when Claude Code reports background work the restart stopped ("Background shell command
+  didn't finish before the previous session ended", which wakes nothing) that the session's LAST turn started, and the
+  resumed Claude goes on with nothing, the window sends it "Resume" through the agentmaster-link mod once the session rests,
+  with what stopped handed to the model as a system-reminder. A restart answered "Restart interrupted" keeps the work stopped.
+  Needs the agentmaster-link mod (Claude Code 2.1.322+, bundled mods on). Read live from each window's settings copy at the
+  arm and again at the send; `[bg-wake]` in hooks.log (HOOKS.md *Background work a restart stopped — the wake*).
 - **Hidden sessions:** Reset hidden sessions clears `hiddenSessionIds` (the Sessions page's Hide from
   list).
 
@@ -133,6 +161,13 @@ editor. Tab and Shift+Tab cycle inside the card.
 - `confirmBeforeKill` (true): the Close confirm ("Confirm before closing").
 - `reapOrphanedSessions` (true): the Fleet Observer ends a session of ours whose ConPTY host died without
   its graceful shutdown (OBSERVER.md §13a); off = recognized as an orphan, left running.
+- `lowRamParkBelowMb` (0 = never; 256–262144): while the PC's free RAM is under this many MB, park (Deactivate) the
+  session tab quiet the longest, one per minute across all windows (AGENT_MANAGER.md *The low-RAM park*). Behavior ▸
+  MEMORY.
+- `lowRamParkIdleHours` (24; 1–720): only a session idle and untouched this long (since it became idle, or since its
+  last visit or prompt, whichever is later) may be parked for low RAM. Behavior ▸ MEMORY.
+- `idleParkAlways` (false): park such a session whatever the free RAM — the same rules, quiet time and pacing, without
+  the RAM line (AGENT_MANAGER.md *The low-RAM park*, "Always"). Behavior ▸ MEMORY, the section's first switch.
 - `uiStallAutoRestart` (true): when every window's UI lane is dead for 3+ minutes while the Win32 pump is
   provably alive and repeated rescues failed, the app restarts itself (the workspace persists); off = the
   watchdog only detects, logs and attempts rescues.
@@ -198,6 +233,14 @@ editor. Tab and Shift+Tab cycle inside the card.
 - `taskbarUnreadBadge` (true): the taskbar button's unread count (§8).
 - `taskbarUnreadThumbnailFrame` (true): the flash-colored frame on a window's taskbar / Alt+Tab preview
   while it holds an unread tab (§9).
+- `notificationStyle` ("card"): STYLE ▸ Notification style (§11). `card` = Agentmaster's own card pops up on the main
+  screen, the Windows notification goes silently into the notification center; `windows` = Windows' own notification
+  with the animated status icon beside the title; `original` (2026-11-28) = Windows' own notification as before the
+  card, no picture (the AI summary switch still applies; removed once read like the others). Anything but `windows` or
+  `original` reads as `card`. Greyed with the master.
+- `notifySummary` (true) and `notifySummaryModel` ("claude-haiku-5-5"): STYLE ▸ the AI summary on each notification
+  (one hidden `claude -p` per notification; the notification waits for it at most 20 s) and its model (Haiku 5.5,
+  Sonnet 5.5, or a hand-written id kept as is; "" / "off" = Haiku) (§11.4).
 
 ## Messaging ([MESSAGING.md](MESSAGING.md) §21)
 
@@ -269,7 +312,8 @@ shows there; it is read again 2.5 s and 8 s after Sign in).
   `tabTitleFontSize`, `tabTitleFontWeight`, `tabMinHeight`: [TAB_STRIP.md](TAB_STRIP.md) *Size*).
 - `autoHideTabRow` (false): **Auto-hide the tab row** — the window's top row (the tabs, Home, `+` and `▾`, the minimize /
   maximize / close buttons) hides like the Windows taskbar and slides out over the terminal when the pointer rests at the
-  window's top edge ([TAB_STRIP.md](TAB_STRIP.md) *Auto-hiding the tab row*). GLOBAL. **Instant-apply**: the switch here
+  window's top edge ([TAB_STRIP.md](TAB_STRIP.md) *Auto-hiding the tab row*) — never above the open side panel (*Never from
+  above the open side panel*). GLOBAL. **Instant-apply**: the switch here
   and the strip's `▾` menu item are the two writers of the one field (`TerminalPage::_SetTabRowAutoHide`: a
   freshest-disk RMW, then a broadcast), so both stay in step and the cog's Save never writes it (both Save preserve blocks
   restore it from disk). Needs Windows Terminal's tabs in the title bar (`showTabsInTitlebar`, its default).
@@ -285,14 +329,19 @@ shows there; it is read again 2.5 s and 8 s after Sign in).
   - Every mode walks past generic `bin/obj/Debug/…` segments, turns `\` into `/`, and trims only a title
     over 255 chars (to 252 + `...`); a live preview derives four sample paths (`_UpdateTitleNamingPreview`).
 - **AI titles** ([AI_TITLES.md](AI_TITLES.md)): a NEW session whose title was derived above is renamed by a small model at its
-  first real prompt, in the style of the folder's other tab titles (the open ones first, topped up to ten with closed ones).
-  A title someone gave, a fork, a resume and a rename made before the model answers are never replaced. GLOBAL; each launch
-  reads the switch for its origin (no live re-apply needed).
+  first real prompt, in the style of up to twenty titles of the user's other tabs (ten of its folder, the open ones first; ten
+  open tabs of other folders; most recently active first). A title someone gave, a fork, a resume and a rename made before the
+  model answers are never replaced. GLOBAL; each launch reads the switch for its origin, and each call the model and the
+  instructions (no live re-apply needed).
   - `aiTitleTelegramSessions` (true): sessions the phone starts (the Telegram wizard, `/newsession`).
   - `aiTitleOtherSessions` (false): every other new session (the launch row, the `+` launcher, Open New Session Here, the
     Sessions page).
   - `aiTitleModel` (`claude-sonnet-5-5`; the cog offers Haiku 5.5 too, and keeps another id written in the file; `""` and `off`
     read as the default). Each title is one hidden `claude -p` on the PC's Claude Code login.
+  - `aiTitleInstructions` / `aiRetitleInstructions` (`""` = Agentmaster's built-in prompt): the WHOLE system prompt of the
+    first-prompt naming and of Telegram's `/retitle`, as the user wrote it in the cog's two "AI title instructions" boxes (each
+    starts on the built-in text; a box saved unchanged or empty stores `""`, so the default keeps following later builds;
+    at most 12,000 characters, LF line breaks). AI_TITLES.md §7a.
 - `favoriteIcon` (Crown / Star) and `maxTags` (20, at most 40): [TAGS.md](TAGS.md).
 - `tooltipTagsOpacity` (0.9, 10–100%): the tab tooltip's tag row.
 - `flashRingColor` (`#CCFF0000`): the unread ring's color and opacity.
@@ -372,7 +421,9 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
 ## About
 
 - Version and build. **Updates** ([UPDATER.md](UPDATER.md)): Check for updates, `allowUpdatePrerelease`
-  (false) and `allowUpdateNightly` (false; turning it on asks first), each applied at once.
+  (false) and `allowUpdateNightly` (false; turning it on asks first), each applied at once. Off the updater's channel
+  Check for updates is disabled and the row says why (`CurrentUpdaterChannelOffNote`): a dev build is updated by
+  rebuilding; the release package in a layout folder (a swap, `amb install`) by a layout swap.
 - **Profile:** the active profile folder (read-only) and Change profile folder… (applied at the next
   start; PROFILES.md). The profile is not an `AppSettings` field: it is the pointer to `settings.json`.
 - `debugMode` (false): Enable Debug Mode, applied at the next start; it makes `Profiles::IsDevOrDebugPackage()`
@@ -384,13 +435,28 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
 
 ## Written outside the cog
 
-- `treeSort` (Newest) and `boardSort` (MostActive): the tree's and the board's / side panel's sort.
+- `treeSort` (MostRecent) and `boardSort` (MostRecent): the tree's and the board's / side panel's sort (every sort that
+  offers MOST RECENT starts on it; an unknown stored word reads as MostRecent too). Every save writes both keys, so a
+  saved profile keeps the order it stored.
 - `autoTestingShowsSummary` (true): the Prompt Queue pane opens on its Summary tab.
 - The summary panel: `showSummaryPanel` (true), `summaryPanelWrapNewlines` (false),
   `summaryPanelTruncate` (true), `summaryPanelShowHistory` (true), `summaryPanelWidthFraction` /
   `summaryPanelHeightFraction` (0 = the default size).
 - The transcript view: `transcriptOverlayLevel` (`default`; a level's name or a box tab's: `custom`, `user-only`,
-  `assistant-only`; or `diff`, the Diff tab, TRANSCRIPT_OVERLAY.md §3l), `transcriptOverlayWrapLines` (true), and the box tabs' ticked boxes `transcriptOverlayCustomBoxes`,
+  `assistant-only`; or `diff`, the Diff tab, TRANSCRIPT_OVERLAY.md §3l), `transcriptOverlayWrapLines` (true),
+  `transcriptOverlayShowChain` (true: the header's ⛓ chain toggle is checked — a fork or plan restart shows every session
+  of its chain; false: every tab shows the current session alone, under its own heading, its turns keeping their numbers;
+  TRANSCRIPT_OVERLAY.md §3p — a click on a dimmed button, a conversation with no chain, writes nothing),
+  `transcriptOverlayFullScreen` (false: the ⛶ full-screen toggle, TRANSCRIPT_OVERLAY.md §3n — written only by the toggle
+  and F11, read at every fresh open), `transcriptOverlayDiffShowTemp` (true: the Diff tab's temp button shows every
+  temporary file — a session's scratchpad and %TEMP% files, named `temp/…`; TRANSCRIPT_OVERLAY.md §3l *Temp files* — read
+  at every open), `transcriptOverlayDiffSyncOutline` (true: the Diff tab's sync button — the outline lights the turn that
+  dominates the page and glides it to its top third; §3l *Scroll sync*), `transcriptOverlayDiffOutlineWidth` (0 = 240 DIPs:
+  the Diff outline's width as its splitter was last dragged, clamped to 150 DIPs … 60 % of the body where used),
+  `transcriptOverlayCodeTheme` (`rider-dark`: the theme code is highlighted in, picked in the header's palette menu —
+  `rider-dark`, `github-dark`, `vscode-dark-plus`, `one-dark`, `monokai`, `dracula`, `nord`, `tokyo-night`; an id this
+  build does not know draws in the default and is kept; TRANSCRIPT_OVERLAY.md §3o), and the
+  box tabs' ticked boxes `transcriptOverlayCustomBoxes`,
   `transcriptOverlayUserOnlyBoxes`, `transcriptOverlayAssistantOnlyBoxes` (each an empty list: every box clear), each a list
   of box names (`ops`, `narration`, …) kept verbatim. All written by the overlay itself (freshest-disk RMWs; both cog-Save
   preserve blocks keep them) and read at every open (TRANSCRIPT_OVERLAY.md §3j).
@@ -401,9 +467,16 @@ Every color surface — tabs, board bands, Sessions chips, the pending dots — 
 - `sessionsAiThinkingLevel` (`low`): the AI search's thinking level, `low` to `max` (the strip's and the side panel's
   toggle write it). No `off`: every request at off fails on Claude Code 2.1.310; a stored `off` (the default until
   2026-11-01) runs as `low` until the next click writes a level (SESSIONS.md 9.1).
-- The side panel: `sidePanelOnLeft` (true), `sidePanelScrollToSelectedTab` (true), and the seeds for new
+- The side panel: `sidePanelOnLeft` (true), `sidePanelScrollToSelectedTab` (true), `sidePanelFilterSections`
+  (`"active"` when the key is absent: which sections of the funnel's filter panel are open — By State, By Tag, Active
+  within —, stored as tokens `state tag active`, `""` = all folded; ONE memory for every window, written by a section
+  header's click and broadcast, SIDE_PANEL.md §2l *The sections remember*), and the seeds for new
   windows `sidePanelWidthFraction` (0.22), `sidePanelSplitFraction` (0.5), `sidePanelCollapsed` (false),
-  `sidePanelSummaryHidden` (false), `sidePanelAiMode` (false: the filter box's AI toggle, SIDE_PANEL.md §2h).
+  `sidePanelSummaryHidden` (false), `sidePanelAiMode` (false: the filter box's AI toggle, SIDE_PANEL.md §2h),
+  `sidePanelHistory` (false: the header's "Sess" toggle — the closed sessions below the open cards, SIDE_PANEL.md §2r) and
+  `sidePanelHistoryScopes` ("": its hover panel's scopes, stored as tokens — `paths prompts replies fuzzy`; empty = the
+  names, folders, branches and ids alone). Each window keeps its own Sess choice and scopes in its record; the last change
+  anywhere becomes these defaults.
 - The tab color flyout: `tabColorPickerCustomOpen`, `tabColorPickerAdvancedOpen` (true).
 - The updater: `updateSkippedVersion`, `updatePostponedUntilUnixMs`.
 - The reopen question's "Remember my choice": `reopenWindowsAtStart` (also the cog's, Behavior above; the question writes it

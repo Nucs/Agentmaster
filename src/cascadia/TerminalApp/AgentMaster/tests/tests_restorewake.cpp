@@ -25,6 +25,7 @@
 #include "m5_tests.h"
 
 #include "../HeldTabRefs.h" // TestHeldTabRefs: PERSISTENCE.md §16 — the saved tabs a restore could not bring back
+#include "../LaunchPresets.h" // CompiledClaudeLaunch: the plain launch a re-homed busy tab's start compiles (TestRestoreWakeResumeAgeBound)
 // (Engine.h stays out of this unit: its `Agentmaster::Msg` namespace collides with the harness's `Msg` hook-message builder
 // used above. The engine's held-session set is tested beside the other engine seams: tests_persistence.cpp,
 // TestEngineHeldSessions.)
@@ -407,6 +408,175 @@ namespace
         }
         CHECK(&SharedRestoreWakePacer() == &SharedRestoreWakePacer(), "pacer: SharedRestoreWakePacer is one instance");
     }
+
+    /// <summary>
+    /// The app start's fleet load as _RestoreClaudeSessions applies it to one saved record (TerminalPage.AgentSessions.cpp):
+    /// archived, the "busy when Agentmaster went down" mark from the saved state OR the saved mark, folded into the cut-off flag,
+    /// then the normalization. Mirrors the app's lines in their order, so a change there must change this too.
+    /// </summary>
+    /// <param name="saved">The record as the fleet store / sessions.json hands it to the load (SessionFromJson).</param>
+    /// <returns>The record as the load Upserts it.</returns>
+    SessionInfo AppStartLoad(SessionInfo saved)
+    {
+        saved.live = false;
+        saved.external = false;
+        saved.busyAtAppRestart = RestoredMidTurnFlag(saved.state, saved.busyAtAppRestart);
+        saved.midTurnAtRestore = RestoredMidTurnFlag(saved.state, saved.midTurnAtRestore || saved.busyAtAppRestart);
+        saved.state = RestoredSessionState(saved.state);
+        return saved;
+    }
+
+    /// <summary>
+    /// A reopened window's re-home of one loaded record: the load's Upsert, then the restored launch's two calls on the
+    /// registry's copy (as ThroughTheRestoreSeams does), live and dormant.
+    /// </summary>
+    /// <param name="reg">The registry of this start.</param>
+    /// <param name="loaded">The record AppStartLoad returned.</param>
+    /// <returns>The registry's record after the restored launch's Upsert.</returns>
+    SessionInfo RehomeDormant(SessionRegistry& reg, const SessionInfo& loaded)
+    {
+        reg.Upsert(loaded);
+        SessionInfo r = *reg.Get(loaded.id);
+        r.midTurnAtRestore = RestoredMidTurnFlag(r.state, r.midTurnAtRestore);
+        r.state = RestoredSessionState(r.state);
+        r.live = true;
+        r.started = false;
+        reg.Upsert(r);
+        return *reg.GetWithoutQueue(loaded.id);
+    }
+
+    // PERSISTENCE.md §14 "A busy session no run started": a session busy when Agentmaster went down is still started by the
+    // NEXT start's restore wake when the run in between never started it. The 2026-12-04 incident end to end: busy at the
+    // 12:58 swap, 0.8.0.20's restore of its window never finished, and the 13:16 swap found it saved as Idle and left it dormant.
+    void TestRestoreWakeAcrossRestarts()
+    {
+        // Start 1: the record was saved Running (a turn waiting on a background shell; recon-subagent held it Running).
+        SessionRegistry reg1;
+        const SessionInfo savedAtStop1 = SessionFromJson(ToJson(MakeSession(L"bw-a", SessionState::Running)));
+        const auto r1 = RehomeDormant(reg1, AppStartLoad(savedAtStop1));
+        CHECK(r1.state == SessionState::Idle && r1.busyAtAppRestart && r1.midTurnAtRestore && RestoreWakeWantsSession(r1),
+              "across restarts: start 1 reads the saved Running as busy - marked, and the restore wake wants it");
+        // The run never starts it. Whatever writes the record next saves it as the normalized Idle - and the mark.
+        const json::Value doc1 = ToJson(r1);
+        CHECK(doc1.StrAt(L"state") == ToString(SessionState::Idle), "across restarts: (the busy state saves as Idle: the fact the mark keeps)");
+        CHECK(doc1.Find(L"busyAtAppRestart") != nullptr && doc1.BoolAt(L"busyAtAppRestart"), "across restarts: a busy session no run started saves the mark");
+        CHECK(doc1.Find(L"midTurnAtRestore") == nullptr, "across restarts: the cut-off flag itself is still never saved");
+        // Start 2 (12-04's 13:16 swap): still busy, so still woken - the incident.
+        SessionRegistry reg2;
+        const auto r2 = RehomeDormant(reg2, AppStartLoad(SessionFromJson(doc1)));
+        CHECK(r2.state == SessionState::Idle && r2.busyAtAppRestart && r2.midTurnAtRestore && RestoreWakeWantsSession(r2),
+              "across restarts: start 2 still wakes it although its record reads Idle");
+        // A third start without a run in between keeps it too (the mark never decays by itself).
+        {
+            SessionRegistry reg2b;
+            const auto r2b = RehomeDormant(reg2b, AppStartLoad(SessionFromJson(ToJson(r2))));
+            CHECK(RestoreWakeWantsSession(r2b), "across restarts: a third start that also never ran it still wakes it");
+        }
+        // Its claude starts (the restore wake, or the user's visit): the mark is spent, the cut-off flag stays for the scanner.
+        reg2.SetStarted(L"bw-a", true);
+        const auto started = *reg2.GetWithoutQueue(L"bw-a");
+        CHECK(!started.busyAtAppRestart, "across restarts: SetStarted(true) spends the mark");
+        CHECK(started.midTurnAtRestore, "across restarts: (the cut-off flag stays until a turn runs - the scanner still needs it)");
+        const json::Value doc2 = ToJson(started);
+        CHECK(doc2.Find(L"busyAtAppRestart") == nullptr, "across restarts: a started session saves no mark");
+        // Start 3: its claude ran and it was saved at rest (Idle, no mark): not woken again.
+        SessionRegistry reg3;
+        CHECK(!RestoreWakeWantsSession(RehomeDormant(reg3, AppStartLoad(SessionFromJson(doc2)))),
+              "across restarts: once its claude came back, a saved Idle is not woken again");
+
+        // The writer's own guard: a mark on a STARTED record (a start the registry did not see) is never saved.
+        {
+            auto s = r2;
+            s.started = true;
+            CHECK(ToJson(s).Find(L"busyAtAppRestart") == nullptr, "across restarts: a started record never saves the mark, even with it set");
+        }
+        // A PARK (Deactivate) is the user's: it neither sets nor brings back a mark, so the next start does not wake the tab.
+        {
+            SessionRegistry reg;
+            SessionInfo s = MakeSession(L"bw-park", SessionState::Running);
+            s.live = true;
+            reg.Upsert(s);
+            reg.SetStarted(L"bw-park", true);
+            // The deactivate seam's normalization (TerminalPage.AgentSessions.cpp, _DeactivateManagedTab), mid-turn.
+            reg.Update(L"bw-park", [](SessionInfo& p) {
+                p.started = false;
+                p.midTurnAtRestore = RestoredMidTurnFlag(p.state, p.midTurnAtRestore);
+                p.state = RestoredSessionState(p.state);
+            });
+            const auto parked = *reg.GetWithoutQueue(L"bw-park");
+            CHECK(parked.midTurnAtRestore && !parked.busyAtAppRestart, "across restarts: a mid-turn park sets the cut-off flag, never the mark");
+            const json::Value doc = ToJson(parked);
+            CHECK(doc.Find(L"busyAtAppRestart") == nullptr, "across restarts: a parked tab saves no mark");
+            SessionRegistry next;
+            CHECK(!RestoreWakeWantsSession(RehomeDormant(next, AppStartLoad(SessionFromJson(doc)))),
+                  "across restarts: a tab parked mid-turn stays parked at the next app start");
+        }
+        // A session at rest at the stop is never marked: the saved record stays byte-unchanged.
+        {
+            const auto rest = AppStartLoad(SessionFromJson(ToJson(MakeSession(L"bw-rest", SessionState::WaitingForInput))));
+            CHECK(!rest.busyAtAppRestart && ToJson(rest).Find(L"busyAtAppRestart") == nullptr, "across restarts: a session at rest at the stop carries no mark");
+        }
+        // Every busy state the restore wake counts marks it (Error and NeedsApproval too).
+        CHECK(AppStartLoad(MakeSession(L"bw-err", SessionState::Error)).busyAtAppRestart, "across restarts: an Error at the stop is marked");
+        CHECK(AppStartLoad(MakeSession(L"bw-na", SessionState::NeedsApproval)).busyAtAppRestart, "across restarts: a NeedsApproval at the stop is marked");
+        CHECK(!AppStartLoad(MakeSession(L"bw-done", SessionState::Done)).busyAtAppRestart, "across restarts: a Done at the stop is not");
+    }
+
+    // PERSISTENCE.md §14 "Claude Code's age bound": a reopened window's tab busy when Agentmaster went down lifts Claude Code's
+    // interrupted-turn age bound for its start (the owner's 5 days are counted from the LAST MESSAGE: d8fab464 asked its
+    // questions 5.5 days before the restart that cut it, and no start since continued it) - and nothing else does.
+    void TestRestoreWakeResumeAgeBound()
+    {
+        // The record a reopened window re-homes, busy at the stop (the app start's load marked it).
+        const SessionInfo busy = AppStartLoad(MakeSession(L"age-busy", SessionState::Error));
+        CHECK(busy.busyAtAppRestart, "age bound: (the app start's load marked the busy record)");
+        CHECK(RestoreWakeLiftsResumeAgeBound(true, true, busy), "age bound: a re-homed busy tab resuming its own conversation lifts it");
+        CHECK(!RestoreWakeLiftsResumeAgeBound(false, true, busy), "age bound: a resume the user asks for from the history (Sessions page, AI search, Telegram) keeps the owner's bound");
+        CHECK(!RestoreWakeLiftsResumeAgeBound(true, false, busy), "age bound: a fork, a re-fork or an attach (not its own conversation resumed) keeps it");
+        {
+            auto ext = busy;
+            ext.external = true;
+            CHECK(!RestoreWakeLiftsResumeAgeBound(true, true, ext), "age bound: an external (adopted) session is not ours to continue");
+        }
+        // At rest at the stop: no mark, no lift.
+        CHECK(!RestoreWakeLiftsResumeAgeBound(true, true, AppStartLoad(MakeSession(L"age-rest", SessionState::WaitingForInput))),
+              "age bound: a tab at rest when Agentmaster went down keeps the bound");
+        // Once its claude started, the mark is spent: a later re-home (Reopen Windows of that window) keeps the bound.
+        {
+            SessionRegistry reg;
+            const auto rehomed = RehomeDormant(reg, busy);
+            CHECK(RestoreWakeLiftsResumeAgeBound(true, true, rehomed), "age bound: (the re-homed dormant record still carries the mark)");
+            reg.SetStarted(L"age-busy", true);
+            CHECK(!RestoreWakeLiftsResumeAgeBound(true, true, *reg.GetWithoutQueue(L"age-busy")), "age bound: a session whose claude started since keeps the bound");
+        }
+        // A tab parked mid-turn (Deactivate) never carries the mark: its turn does not continue by itself at the next start.
+        {
+            SessionInfo parked = MakeSession(L"age-park", SessionState::Running);
+            parked.midTurnAtRestore = RestoredMidTurnFlag(parked.state, parked.midTurnAtRestore);
+            parked.state = RestoredSessionState(parked.state);
+            CHECK(parked.midTurnAtRestore && !RestoreWakeLiftsResumeAgeBound(true, true, AppStartLoad(SessionFromJson(ToJson(parked)))),
+                  "age bound: a tab parked mid-turn keeps the bound at the next start");
+        }
+
+        // The value: no practical bound for both of the variable's uses, well past the owner's 5 days and Claude Code's 30-day flag ceiling.
+        const long long lifted = std::stoll(std::wstring{ kRestoreWakeResumeMaxAgeMs });
+        CHECK(lifted == 315'360'000'000LL, "age bound: the lifted value is ten years in ms");
+        CHECK(lifted > 432'000'000LL && lifted > 2'592'000'000LL, "age bound: it is past the owner's 5 days and Claude Code's 30-day flag ceiling");
+        CHECK(kResumeInterruptedTurnMaxAgeEnv == std::wstring_view{ L"CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS" }, "age bound: Claude Code's variable, spelled exactly");
+
+        // What the launch carries: a PLAIN compiled launch adds no argument (so only the settings file changes), and the
+        // settings document holds the hooks object plus the env block with the variable.
+        CompiledClaudeLaunch plain;
+        CHECK(RenderLaunchExtraArgs(plain).empty(), "age bound: a plain compiled launch renders no extra arguments");
+        plain.settingsEnv.emplace_back(std::wstring{ kResumeInterruptedTurnMaxAgeEnv }, std::wstring{ kRestoreWakeResumeMaxAgeMs });
+        const std::wstring doc = BuildLaunchSettingsJson(L"{\n  \"hooks\": {}\n}\n", plain.settingsEnv);
+        CHECK(doc.find(L"\"hooks\": {}") != std::wstring::npos && doc.find(L"\"env\": {") != std::wstring::npos &&
+                  doc.find(L"\"CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS\": \"315360000000\"") != std::wstring::npos,
+              "age bound: the launch settings file carries the hooks and the lifted bound in its env");
+        const auto parsed = json::Parse(doc);
+        CHECK(parsed.has_value() && parsed->Find(L"env") != nullptr && parsed->Find(L"env")->StrAt(L"CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS") == L"315360000000",
+              "age bound: and it is valid JSON Claude Code reads the value from");
+    }
 }
 
 void TestRestoreWake()
@@ -416,6 +586,8 @@ void TestRestoreWake()
     TestRestoreWakeWakeDecision();
     TestRestoreWakeBarrier();
     TestRestoreWakePacer();
+    TestRestoreWakeAcrossRestarts(); // PERSISTENCE.md §14 "A busy session no run started"
+    TestRestoreWakeResumeAgeBound(); // PERSISTENCE.md §14 "Claude Code's age bound"
 }
 
 // ===== HELD TAB REFS (PERSISTENCE.md §16) ===============================================================================
@@ -446,13 +618,52 @@ void TestHeldTabRefs()
                   !ShouldHoldRestoreRef(RestoreRefOutcome::LiveElsewhere, false) && !ShouldHoldRestoreRef(RestoreRefOutcome::ShellEmpty, false),
               "hold: a restored tab, a duplicate ref, a session another window hosts and an empty shell ref are never held");
         bool words = true;
+        // PRESSURE_POINTS.md item 5: a ref the sliced restore has not made yet is held whatever the fleet load said.
+        CHECK(ShouldHoldRestoreRef(RestoreRefOutcome::Pending, true) && ShouldHoldRestoreRef(RestoreRefOutcome::Pending, false),
+              "hold: a managed tab the sliced restore has not made yet is held (a save mid-restore keeps it)");
         for (const auto o : { RestoreRefOutcome::Restored, RestoreRefOutcome::HostedHere, RestoreRefOutcome::LiveElsewhere, RestoreRefOutcome::UnknownSession,
-                              RestoreRefOutcome::LaunchRefused, RestoreRefOutcome::ShellUnreadable, RestoreRefOutcome::ShellEmpty })
+                              RestoreRefOutcome::LaunchRefused, RestoreRefOutcome::ShellUnreadable, RestoreRefOutcome::ShellEmpty, RestoreRefOutcome::Pending })
         {
             const wchar_t* w = Agentmaster::RestoreRefOutcomeWord(o);
             words = words && w && *w;
         }
         CHECK(words, "hold: every outcome has a log word");
+    }
+
+    // ---- PRESSURE_POINTS.md item 5: where the sliced restore inserts each tab ----
+    {
+        using Made = std::vector<std::optional<uint32_t>>;
+        // The page passes a lazy lookup; the test reads a vector through the same shape (out of range = not made).
+        const auto RestoreInsertIndex = [](const Made& made, size_t recordIndex) {
+            return Agentmaster::RestoreInsertIndex(recordIndex, [&made](size_t j) { return j < made.size() ? made[j] : std::nullopt; });
+        };
+        // Simulate a whole restore: record [A B F C D] with F focused (made first), shells S1 S2 appended at batch time,
+        // the rest made in record order. Each step reads the strip as it is, as the page does.
+        std::vector<std::wstring> strip{ L"F", L"S1", L"S2" };
+        const std::vector<std::wstring> record{ L"A", L"B", L"F", L"C", L"D" };
+        const auto indexesOf = [&](void) {
+            Made made(record.size());
+            for (size_t r = 0; r < record.size(); ++r)
+            {
+                const auto it = std::find(strip.begin(), strip.end(), record[r]);
+                if (it != strip.end())
+                {
+                    made[r] = static_cast<uint32_t>(it - strip.begin());
+                }
+            }
+            return made;
+        };
+        for (const size_t r : { size_t{ 0 }, size_t{ 1 }, size_t{ 3 }, size_t{ 4 } })
+        {
+            const auto at = RestoreInsertIndex(indexesOf(), r);
+            strip.insert(strip.begin() + at, record[r]);
+        }
+        CHECK((strip == std::vector<std::wstring>{ L"A", L"B", L"F", L"C", L"D", L"S1", L"S2" }),
+              "restore order: the focused tab made first, the rest inserted one by one, rebuilds the record's order ahead of the shells");
+        CHECK(RestoreInsertIndex(Made(3), 2) == 0, "restore order: no earlier tab made yet -> the front of the strip");
+        CHECK(RestoreInsertIndex(Made{ 4, std::nullopt, std::nullopt }, 2) == 5, "restore order: after the nearest earlier made tab, wherever it is now");
+        CHECK(RestoreInsertIndex(Made{ 1, 7 }, 9) == 8, "restore order: an index past the vector reads only what exists");
+        CHECK(RestoreInsertIndex(Made{}, 0) == 0, "restore order: an empty record");
     }
 
     // The tab refs the cases below build: a Claude tab, a Codex tab, a shell tab (its actions stand for its blob).

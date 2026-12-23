@@ -1212,10 +1212,15 @@ namespace Agentmaster::Msg
     {
         /// <summary>The thread.</summary>
         int64_t threadId{ 0 };
-        /// <summary>The session whose topic it was when it was held ("" = no session topic: the Search topic or another thread).</summary>
+        /// <summary>The session whose topic it was when it was held ("" = no session topic: the Search topic, the voice2text topic or another thread).</summary>
         std::wstring sessionId;
         /// <summary>It was the 🔎 Search topic's thread.</summary>
         bool searchTopic{ false };
+        /// <summary>
+        /// Agentmaster §21.66: it was the 🎤 voice2text topic's thread. Like the Search topic's, a gone one is FORGOTTEN (the tick
+        /// makes a new voice2text topic) and its queued posts move to the new topic; the probe names it with its own name and icon.
+        /// </summary>
+        bool voiceTextTopic{ false };
         /// <summary>Where it stands.</summary>
         HeldThreadPhase phase{ HeldThreadPhase::Probing };
         /// <summary>When the current hold began.</summary>

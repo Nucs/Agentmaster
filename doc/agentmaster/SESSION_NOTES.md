@@ -294,7 +294,7 @@ was the suggestion.
   save and its repaint, the tab markers.
 - `TerminalPage.AgentObserver.cpp`: `TtBuildNoteBlock` + `TtEstimateNoteLines`, the note in `TtBuildTooltipCard`, the
   `_PushSessionCard` split with the note read and its signature, the re-home carry and the marker in
-  `_BindClaudeSessionToTab`, the cross-window belt in `_SweepClaudeLivenessImpl`.
+  `_BindClaudeSessionToTab`, the cross-window belt in the lanes tick (`_RunAgentLanesTickImpl`).
 - `TerminalPage.AgentSidePanel.cpp`: the glyph, the band's fourth column, `hasNote` and its cache + epoch belt, the
   hover card (`_OnSidePanelNoteGlyphHover*`, `_EnsureNoteHoverPopup`, `_ShowNoteHoverCardNow`, `_UpdateNoteHoverCard`,
   `_PlaceNoteHoverCard`, `_CloseNoteHoverCard(For)`, `_ScrollNoteHoverCard`), `_SidePanelNoteSessionNoteChanged`, the

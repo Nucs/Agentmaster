@@ -61,13 +61,18 @@ namespace Agentmaster::Voice
 
         /// <summary>
         /// Who a voice.log line names: a session's note by its id's first 8 characters, a 🔎 Search note (it has no session,
-        /// VoiceNote::forSearch) as "search" — so the log tells the two apart and a Search line never shows an empty id.
+        /// VoiceNote::forSearch) as "search", a 🎤 voice2text note (VoiceNote::forText, MESSAGING.md §21.66) as "voice2text" — so the
+        /// log tells the three apart and a line with no session never shows an empty id.
         /// </summary>
         /// <param name="note">The note.</param>
         /// <returns>The label.</returns>
         /// <exception cref="std::bad_alloc">If the label cannot be allocated.</exception>
         std::wstring NoteLogLabel(const VoiceNote& note)
         {
+            if (note.forText)
+            {
+                return L"voice2text"; // tested first: a voice2text note sets forSearch too (the fleet's vocabulary)
+            }
             return note.forSearch ? std::wstring{ L"search" } : note.sessionId.substr(0, 8);
         }
 

@@ -277,7 +277,7 @@ consecutive re-paste refreshes the newest entry; ≤16 entries / 16 M chars per 
 entry over 4 M chars is never kept, and the fleet stays under 64 M chars (globally oldest evicted). A side
 map, never inside `SessionInfo` (a paste can be megabytes and snapshots are copied on hot UI paths).
 **Transient** — an app restart forgets it (a restored draft then falls back to §2b, i.e. the pre-journal
-behavior). **Pruned** when the scan confirms the draft CLEARED (`_ScanPendingInput`'s flip to empty — the
+behavior). **Pruned** when the scan confirms the draft CLEARED (the pending scan's flip to empty, `_PendingScanStarted` — the
 prompt was sent or discarded), moved onto the new id by a restore-fresh (`_LaunchClaudeSession`), dropped by
 `Remove`; a send's own fill is **forgotten** one entry at a time (`ForgetPastedText`, above).
 
@@ -368,8 +368,9 @@ the verdict is **Empty**.
 ## 3. Architecture (one pure brain, a thin adapter, a UI-lane poll)
 
 ```
-TerminalPage::_ScanPendingInput()      (TerminalApp; UI thread, ticked by the shared SessionScanner's
-  └─ per bound, started CLAUDE tab:     liveness probe — alongside _SweepClaudeLiveness / _ObserverProbe)
+TerminalPage::_RunAgentLanesTick()     (TerminalApp; ticked by the shared SessionScanner's liveness probe;
+  │                                      its worker sorts the bound tabs, UI_THREAD.md §20e)
+  └─ _PendingScanStarted(id)            (UI thread; per bound, started CLAUDE tab)
        ├─ TermControl::ReadPendingInputDraft()                                     TerminalControl
        │    └─ ControlCore::ReadPendingInputDraft()   (read-only, under the read-lock)
        │         ├─ copy the last ~120 rows' text of the ACTIVE buffer — main OR alt (§12)
@@ -419,14 +420,17 @@ TerminalPage::_ScanPendingInput()      (TerminalApp; UI thread, ticked by the sh
   draft-guarded sibling for the §2b annotation. Unit-tested (`TestRegistry`): appear notifies, a
   text-only edit is quiet, clear notifies, the stamp refreshes quietly, a late paste-resolve can't land
   on a cleared draft.
-- **`TerminalPage::_ScanPendingInput()`** (`TerminalPage.AgentObserver.cpp`) — the **UI lane** (the only
-  place a control's buffer is readable). Ticked once per scanner liveness pass. For each **bound, started,
+- **The pending scan** (`TerminalPage::_RunAgentLanesTick` → `_PendingScanStarted`,
+  `TerminalPage.AgentLanes.cpp`) — the **UI lane** (the only place a control's buffer is readable). Ticked once
+  per scanner liveness pass; the tick's worker sorts the bound sessions (UI_THREAD.md §20e), and only the
+  started Claude ones are read on the UI thread. For each **bound, started,
   Claude** session it reads the draft, applies the **clear debounce** (below), commits it via
   `SetPendingInput`, and drives **this window's tab-strip pulse directly** (`_SetTabPending` — it holds the
   tab) every tick + idempotently. **Background (unfocused) tabs are scanned too** — the whole point is to
   notice a draft left in a tab the user switched away from. A **NotConnected/dormant tab** (window-restored,
   not yet started) is not readable — the branch leaves the stored draft + streak untouched AND drives the
-  dots **from the persisted memory** so a restored draft is visible before its claude ever starts (§5).
+  dots **from the persisted memory** so a restored draft is visible before its claude ever starts (§5);
+  the tick paints such a tab's dots only when they change, and every tab's again every 30 s.
   On a draft-text change the scan also kicks the **off-thread §2b paste resolve**, and a QUIET text drift
   (no flip ⇒ no autosave) triggers a **~10s-throttled direct `SaveSessions`** so the persisted memory
   tracks the live box instead of freezing at its appear-flip snapshot (the staleness the `[pending]` log
@@ -459,7 +463,7 @@ luminance** of the background the dots ride on (`AgentStatusColors.h` — `Backg
 `PendingDotsColorFor`, the same ~0.179 crossover `PreferDarkTextOn` uses for the card title band): a LIGHT
 background ⇒ the DARK dots, a DARK background ⇒ the LIGHT dots — so the dots never wash out:
   - **Tab strip** — the background is the tab header = the session's **per-directory tab color** (Rule #12;
-    `GetDirColor` ?? `AutoDirColorHex`). `_ScanPendingInput` computes the picked color each tick and hands
+    `GetDirColor` ?? `AutoDirColorHex`). The pending scan computes the picked color each tick and hands
     it to `_SetTabPending`, which re-points `AgentPendingBrush` only on a genuine color change (idempotent),
     so a cog color change applies on the next scan tick (~2 s) with no extra plumbing.
   - **Triage-Board card** — the dots sit on the card BODY, which is the always-dark Manager fill
@@ -474,7 +478,7 @@ re-read it on their next tick/rebuild.
 Yes. The boolean is stable between polls (the box text persists until sent), so normal use is two clean
 flips per message — appear (you type), clear (you send). The only spurious-flip risk is a buffer read
 landing in a **mid-repaint frame** (Claude's Ink TUI redraws the box constantly) reading a momentarily
-empty box. `_ScanPendingInput` guards against it with **eager-show / lazy-hide** hysteresis: a non-empty
+empty box. The pending scan guards against it with **eager-show / lazy-hide** hysteresis: a non-empty
 read shows the dots **immediately**, but an empty read only **clears** after `kPendingClearConfirmTicks`
 (2) **consecutive** empty scans (`_pendingClearStreak`). So a one-frame mis-read can't flicker the
 indicator off; a real send clears within ~2 ticks (~4 s). Latency to *appear* is ≤ one tick (~2 s).
@@ -856,7 +860,7 @@ Both are ONE fact, so they are written and cleared in **one** read-modify-write
 writes can never leave a draft with no stamp, or a stamp with no draft. An empty draft **removes both
 keys**, and a session whose only datum was a draft loses its file — the store stays sparse.
 
-**One writer, at the seam that already knows** (`TerminalPage::_ScanPendingInputImpl`, beside the
+**One writer, at the seam that already knows** (`TerminalPage::_PendingScanStarted`, beside the
 existing throttled `SaveSessions`), so the fleet copy and the per-session copy cannot disagree:
 
 ```
@@ -1134,7 +1138,7 @@ submission that later aborts rolls the prompt back **itself** (`RollbackPromptTo
 holds on every path. `refundAutoSend` is true only for the autorunner paths, which spent an
 `autoSendsThisRun` slot; a Send-now never did.
 
-**Interaction with the scan lane.** `_ScanPendingInput` **skips** a session whose swap is in flight:
+**Interaction with the scan lane.** The pending scan **skips** a session whose swap is in flight:
 mid-swap the box is deliberately empty, and letting the clear debounce see that would erase the very
 draft the swap is carrying (and drop the dots for a second). The swap re-records the draft when it
 finishes.
@@ -1204,7 +1208,7 @@ draft-swap toggles; **default ON** — OFF restores the display-only memory verb
   `NeedsApproval` seed deliberately doesn't either ("you were answering this when the app died" is
   exactly a box worth re-filling). A pre-fill box already holding ANY text also drops the entry —
   the user typed their own draft, theirs wins, and the scan records it as the new memory.
-- **SCAN HOLD** — while an entry is armed/in flight, `_ScanPendingInput` **skips** that session (the
+- **SCAN HOLD** — while an entry is armed/in flight, the pending scan **skips** that session (the
   §9 swap-skip idiom) and drives the dots from the memory: the freshly resumed box is empty until the
   pump fills it, and letting the 2-tick clear debounce see those first empty reads would erase the
   very memory being delivered. The hold releases the moment the entry resolves (verified / refused /
@@ -1351,6 +1355,51 @@ delivery + pump are WinRT (verified live on the next deploy).
   drift would make it appear on its own; same-window only, since the board spans the whole fleet.
 - **Explorer-tree row** + the per-tab overlay HUD could carry the same pulse (the board + tab cover the
   primary surfaces).
+
+## 11a. The AUTOMATIC RESTART's carry — the draft survives a restart nobody asked for (2026-11-25, NOT BUILT)
+
+**Why.** A session that dies on an API error the restart heals is restarted by Agentmaster itself (HOOKS.md
+*Connection lost mid-response — the automatic restart*, its *Keep healing until it works*). Until 2026-11-25 an
+unsent draft in its box HELD that restart, with no end: session `3c9c2455` sat at "API Error: Overloaded" behind a
+draft (`TODO: release`) the user never came back to. The user's pick: "Carry the draft — Always, safely".
+
+**How.** `_RestartAfterConnectionLost` reads the box LIVE right before the restart (`_CaptureDraftForAutoRestart`:
+the deep probe, 1,000 rows; a readable empty box carries nothing, an unreadable one falls back to the scan's
+remembered draft; the session's paste journal travels with it). The restart seam's one eager clear (§10) then
+empties the record and the store; the carry puts the draft back on both at once (`SetPendingInput`,
+`_PersistSessionDraft`: the 3 dots stay, and an app that dies before the type-back still holds it) and arms the
+pump with a third origin, **`DraftFillOrigin::AutoRestart`**: a LIVE resolve like §11's (this run's journal holds
+every paste the session was given, so an unresolved mid-line placeholder is a typed quote) and ONE fill of the
+expanded text like §10's, never submitted, verified by reading the box back.
+
+**Its wait replaces the hands-off latch.** §10's latch (`RestoredDraftSessionTakenOver`) hands off for good on a
+turn in flight or on transcript activity after the arm — and the automatic restart always starts a turn (the
+continuation it restarts the session for), so the latch would drop every carry. The AutoRestart lane waits
+instead:
+- while the restart's outcome is watched (`ConnectionLostRestartPhase::Restarted`, or its transcript read
+  `Judging`): until the new claude draws, the pane still shows the OLD screen (`HardResetWithoutErase`), whose box
+  holds the very draft being carried — a read then would take it for the user's own text and drop the carry;
+- while the session works (Running, an approval dialog);
+- while a delivery or a draft swap owns the box.
+Its settle (1.5 s) and its 10-minute cap restart at every such tick, so they count only the time at rest. Once
+the continued turn rests, the box gets the draft (a box holding text already — the user typed during the
+continuation — keeps the user's text, as in §10). A tick that finds the session working after the fill marks the
+entry (`ranAfterInject`): an empty box at rest then means the text was sent or cleared, and it is never typed
+again. `restoreDraftOnResume` does not gate it (the user's "Always").
+
+**With the restart's series.** While the entry is armed, the scan holds the memory (§10's rule) and the restart
+gate counts the box as owned ("a delivery, a draft fill or the fork stop watch owns the input box"): a
+continuation that dies on the API again first gets the draft typed into its box at the error (an Error is at
+rest), and the series' next restart captures it from there.
+
+**Logs.** `[nav] auto-restart-begin <sid8> (…; carrying an unsent draft of N chars)`, `[auto-restart] <sid8> carries
+the unsent draft across the restart (read from the live box | the remembered draft, chars=N, journal=N paste(s))`,
+`[draft-restore] <sid8> armed: the unsent draft the automatic restart carried will be typed back once the continued
+turn comes to rest (chars=N)`, then §10's `typed back … - NOT submitted, verifying` / `RESTORED + VERIFIED`, or
+`the box is empty after a turn ran over the carried draft (it was sent, or cleared) - not typed again`.
+
+**Coverage.** The capture, the wait and the pump are WinRT (not in the engine harness); flows/06 INT-12 phases 3
+and 8 check them live.
 
 ## 12. Claude Code's FULLSCREEN renderer — the alt buffer is Claude's OWN screen (fixed 2026-09-26)
 

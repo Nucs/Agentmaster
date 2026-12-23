@@ -365,3 +365,12 @@ repos/<owner>/<repo>/actions/permissions -F enabled=true -f allowed_actions=all`
   names stay numeric `<ver4>` while the tag carries the suffix; the one-command installer needs
   the FULL suffixed version (`-Version X.Y.Z-prerelease-nightly` — it maps `-Version` → tag);
   nightlies are invisible to notes baselines (release-notes §2).
+- **A 5xx from GitHub's release API is no proof either way** (v0.10.0, 2026-12-17; the full record in
+  `am_release_0100_notes.draft.md`'s header). The release job's create answered 500 twice yet made two EXTRA drafts
+  with the same tag (softprops' own cleanup failed), and every write answered 500 for the whole publish: PATCHes
+  applied, DELETEs did not, and a PATCH without `tag_name` reset the real draft's tag to `untagged-…` — publishing
+  that would have created a new tag of that name on the branch head. So before B6, list the drafts by `tag_name`
+  (more than one = duplicates: retag the EMPTY ones `vX.Y.Z-duplicate-<id>`, since their DELETE may be refused);
+  then apply the notes and publish BY RELEASE ID, `tag_name` in the same PATCH, behind a guard that re-reads draft /
+  assets / `tag_name` first; and read `tag_name`, `draft`, the body and `releases/latest` back after every write.
+  `gh release edit <tag>` picks among same-tag drafts by itself.

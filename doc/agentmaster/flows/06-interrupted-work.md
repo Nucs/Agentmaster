@@ -25,6 +25,25 @@ mid-response", the "… before a response was produced. Try again." ones (INT-12
 and 15 minutes, every temporary API failure that outlived Claude Code's own retries: "500 Internal server error … a
 server-side issue, usually temporary", "Repeated 529 Overloaded errors", "Connection error.", "Request timed out", … (INT-12
 phase 7, E3, E11).
+**2026-11-25 (NOT BUILT):** the automatic restart keeps healing until it works (the user's report of session `bd8f5806`, "API
+Error: Overloaded … did not self recover"): one series of restarts per stretch of trouble — 30 s, 1, 2, 4, 8, then every 10
+minutes, each up to 10 % shorter — for 6 hours, then ONE give-up toast (throttled: one per error type per 5 minutes, app-wide);
+the first session the API answers again wakes every other waiting one, 10 s apart; an unsent draft is carried across the restart
+instead of holding it; the tab badge counts down to the next try with ⟳ Restart now / ✕ Stop, and the Telegram card shows the
+plan with 🔁 Restart now / ✋ Stop (INT-12 phases 3, 4, 7, 8, E12).
+**2026-11-26 (NOT BUILT):** a FAILED SIGN-IN restarts too (the user's report of session `a2dad9de`, "Not logged in · Please run
+/login"): "Not logged in", "Please run /login · API Error: 401 / 403 …", "Login expired", "OAuth token revoked" and the rest of
+the /login family, once the Claude login every claude.exe shares changed — the write time of `.credentials.json`, watched like
+Claude Code watches it, never its contents — waiting for a sign-in (no restarts) while it has not; a sign-in after the error
+wakes it within seconds; its tries are paced 30 s, 1, 2, 4, 8, 16, then 30 minutes (INT-12 phase 9, E15).
+**2026-12-04 (NOT BUILT):** a turn that ENDED waiting on background work it started (a `run_in_background` shell, a Monitor
+watch, a background agent) goes on after a restart stopped that work: Claude Code's own "Background shell command didn't finish
+before the previous session ended" wakes nothing, so the window that started the claude again sends it "Resume" through the
+agentmaster-link mod, with what stopped as a system-reminder (INT-13).
+**2026-12-21 (NOT BUILT):** a turn that DIES on an API error while background work it started still runs reads Error at once
+(it read Running over the dead turn), and is never interrupted: a Sonnet 5.5 judge decides whether the work can just be
+restarted (a dev server — then the restart of INT-12) or not (a build, a test run, an agent — then "Continue" goes to the SAME
+claude through the session link, the work left running) (INT-14).
 
 **Test environment rule.** These flows need `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` in the test machine's
 Claude settings (Appendix A of E2E_TESTING.md) unless a flow says otherwise: without it Claude Code only
@@ -44,9 +63,13 @@ env by itself (INT-11), so the settings line is then needed only by a flow that 
  API error before any output                    Claude Code alone: continues on a resume (nothing to take back)
                                                 → a stream cut ("… Try again."): restarted by itself (NOT BUILT, INT-12)
  API error after Claude Code's own retries      Claude Code alone: sits at the error (it retried minutes first)
- (a 5xx, "Overloaded", "Connection error.")     → restarted by itself after 1 / 5 / 15 minutes, 3 per hour (NOT BUILT, INT-12)
+ (a 5xx, "Overloaded", "Connection error.")     → restarted by itself after 30 s, 1, 2, 4, 8, then every 10 min, for up to
+                                                  6 hours, then one toast (NOT BUILT, INT-12)
+ a failed sign-in ("Not logged in · Please      Claude Code alone: sits at the error
+ run /login", a 401 "Please run /login")        → restarted by itself once the shared Claude login changes (its file's time),
+                                                  paced 30 s … 30 min; waits for a sign-in while it has not (NOT BUILT, INT-12)
  API error that needs the user (a limit,        sits at the error; never restarted by Agentmaster
- /login, /model, a prompt too long)
+ an API key, /model, a prompt too long)
  cut off by a shutdown / crash                  Claude Code alone: continues (interruptedByShutdown)
                                                 → a Restart of it asks interrupted / uninterrupted (NOT BUILT)
  a Restart of a RUNNING turn                    its own shutdown cuts the turn; the new claude continues it
@@ -55,6 +78,12 @@ env by itself (INT-11), so the settings line is then needed only by a flow that 
  the user pressed Esc during a tool call        Claude Code alone: sits at the Esc   → Restart asks; a Fork asks (NOT BUILT, INT-10)
  the user pressed Esc before any output         Claude Code alone: resends the prompt (Agentmaster cannot tell)
  a fork taken while the source runs             the fork continues the turn by itself → Fork asks (NOT BUILT)
+ a turn that ENDED waiting on background work   Claude Code alone: notes "… didn't finish before the previous session ended"
+ (a shell, a Monitor, an agent) a restart       and waits for the user (shouldQuery false) → the window sends "Resume" with
+ stopped                                          what stopped as a system-reminder (NOT BUILT, INT-13); never for a fork
+ an API error the restart heals while a         Claude Code alone: reads Running to Agentmaster until the work ends
+ background shell or agent still runs           → Error at once; a judge: restartable work restarted (INT-12), any other
+                                                  CONTINUED IN PLACE ("Continue" via the session link) (NOT BUILT, INT-14)
 
  the line: {"type":"last-prompt","lastPrompt":…,"leafUuid":<user row below the failed reply>,"explicit":true,"sessionId":…}
            appended ONLY while no claude runs the conversation (a live claude re-stamps its own leaf at exit)
@@ -444,43 +473,68 @@ after a restart without the user's own Claude Code settings; a user who removes 
 
 ---
 
-### INT-12 · A cut-off response or a temporary API failure restarts the session by itself
+### INT-12 · A cut-off response, a temporary API failure or a failed sign-in restarts the session by itself
 
-> **Since** production 0.8.0.12 / v0.8.2-prerelease for "Connection lost mid-response"; **NOT BUILT** (2026-11-10) for the rest of the cut-off family (phase 6, E3) and the temporary API failures (phase 7, E3, E11) · **P0** · **Needs** mock (`say` + `drop`; `hold` for phase 6; a 5xx `error` past Claude Code's retries for phase 7), a second tab · **Spec** HOOKS.md *Connection lost mid-response — the automatic restart*
+> **Since** production 0.8.0.12 / v0.8.2-prerelease for "Connection lost mid-response"; **NOT BUILT** (2026-11-10) for the rest of the cut-off family (phase 6, E3) and the temporary API failures (phase 7, E3, E11); **NOT BUILT** (2026-11-25) for the series that keeps healing, the carried draft, the badge's countdown and buttons, the Telegram card's buttons, the wake and the give-up toast (phases 3, 4, 7, 8, E12); **NOT BUILT** (2026-11-26) for a failed sign-in (phase 9, E15) · **P0** · **Needs** mock (`say` + `drop`; `hold` for phase 6; a 5xx `error` past Claude Code's retries for phases 7 and 8; a 401 `error` for phase 9), a second tab; Telegram for phase 8's card; for phase 9 a test machine whose Claude login can be changed (a copy of `.credentials.json` restored over it, or a /login) · **Spec** HOOKS.md *Connection lost mid-response — the automatic restart*, its *Keep healing until it works* and *A failed sign-in*
 
 **Promise.** A turn that dies on a response Claude Code cut off — "API Error: Connection lost mid-response. The response above
 may be incomplete.", "The response stopped arriving", every other "… The response above may be incomplete." and the "… before a
 response was produced. Try again." ones — goes on by itself: the window that hosts the tab restarts the session as "Restart
 uninterrupted" — no question, no tab switch — and the restarted Claude continues the turn. A turn that dies on a TEMPORARY API
 failure after Claude Code's own retries ("… This is a server-side issue, usually temporary …", "Repeated 529 Overloaded errors",
-"Connection error.", "Request timed out", …) goes on the same way after a back-off of 1, 5 and 15 minutes, at most 3 times per
-hour. An error that needs the user (a limit, credits, /login, /model, a refusal, a prompt too long) is never restarted. Nothing
-in the input box and nothing running in the background is lost to it, and the Error toast shows only when the restart does not
-heal the session.
+"Connection error.", "Request timed out", …) goes on the same way after a wait. Either kind keeps being restarted while the API
+keeps failing — one series per stretch of trouble: 30 s, 1, 2, 4, 8, then every 10 minutes (each wait up to 10 % shorter per
+session and step), for 6 hours after the series' first error (a cut-off response's first restart runs at once) — and the first
+session the API answers again wakes every other waiting one, 10 s apart. A turn that dies on a FAILED SIGN-IN ("Not logged in ·
+Please run /login", "Please run /login · API Error: 401 …", "Login expired", "OAuth token revoked") goes on once the Claude login
+every claude.exe shares changes — a /login in any tab, another Claude Code refreshing it — and waits for a sign-in, restarting
+nothing, while it has not. An error that needs the user (a limit, credits, an API key, any other sign-in or credentials text,
+/model, a refusal, a prompt too long) is never restarted. An unsent draft in the input box is carried across the restart and
+typed back into the new box, and nothing running in the background is lost to it. The tab badge counts down to the next try
+(⟳ Restart now, ✕ Stop), the Telegram card shows the plan (🔁 Restart now, ✋ Stop), and the Error toast shows only when the
+series gives up — once per error type per 5 minutes across the app.
 
 **Phases**
 1. **The failure in a background tab.** *Do:* F-S in tab A; `fix it [[mock bash "echo step1"; say "I will now"; drop]]`;
    select tab B at once. *Expect:* tab A reads Error for a moment, then restarts in place — Idle → (Error) → Waiting → Running
    → Waiting; tab B stays selected; no dialog; no Error toast. *Check:* [LOG] `[auto-restart] <sid8> a cut-off response: … —
-   reading its transcript to restart it uninterrupted`, `[notify-hold] <sid8> running -> error (an API error …)`,
-   `[nav] auto-restart-begin <sid8> (… automatic restart 1 of at most 3 in 30 min)`, `[api-error-rewind] <sid8> restart:
-   rewound past "API Error: Connection lost mid-response…"`, `[nav] auto-restart-done <sid8> (restarted in place,
-   uninterrupted …)`, `[auto-restart] <sid8> healed: …; its held Error toast is dropped`; [TR] ONE `last-prompt` line
+   reading its transcript to restart it uninterrupted (try 1 of its series)`, `[notify-hold] <sid8> running -> error (an API
+   error …)`, `[nav] auto-restart-begin <sid8> (a cut-off response: error row <uuid8>, taken back to the … <uuid8>; automatic
+   restart 1 of its series)`, `[api-error-rewind] <sid8> restart: rewound past "API Error: Connection lost mid-response…"`,
+   `[nav] auto-restart-done <sid8> (restarted in place, uninterrupted …)`, `[auto-restart] <sid8> healed: the API answered the
+   continuation (…) N s after the automatic restart; its held Error toast is dropped (held N s)`; [TR] ONE `last-prompt` line
    (`explicit:true`), then `Continue from where you left off.`; [MOCK] the continuation request. A continuation the mock answers
-   at once reads `healed: the continued turn already ended` (INT-01's measurement: no scan sees it run).
+   at once reads `healed: the continued turn already ended` when no scan saw it run (INT-01's measurement), or `healed: the API
+   answered the continuation` when the scanner saw its reply line first.
 2. **The queue goes on.** *Do:* queue two prompts in tab A with its runner on Auto, then phase 1's failure. *Expect:*
    stop-on-error pauses the runner at the error, the heal gives Auto back, and the next prompt is sent after the healed turn
    (and the 40 s settle). *Check:* autorunner.log `[stop-on-error] paused <sid>`, then `[auto-restart] <sid> runner back to
    Full`.
-3. **A draft holds it.** *Do:* type an unsent message into tab A's box while its turn runs, then let it fail. *Expect:* no
-   restart; the Error toast shows; [LOG] `[auto-restart] <sid8> waiting before the restart: an unsent draft is in the input
-   box`. *Do:* empty the box (End, Ctrl+U). *Expect:* `no longer waiting (…)`, then the restart of phase 1 (no second toast).
-4. **The budget.** *Do:* fail the same session four times within 30 minutes (a new error row each time). *Expect:* three
-   restarts; the fourth logs `not restarted (over-budget): 3 automatic restarts of this session in the last 30 minutes — the
-   session waits at the error for you`, and its toast shows.
-5. **Off.** *Do:* cog → Sessions → "Restart a session by itself after a cut-off response or a temporary API failure" off,
-   Save; fail. *Expect:* `not restarted: the automatic restart is off (Settings > Sessions)`, Error as before, the toast at
-   once.
+3. **A draft is carried** (2026-11-25, NOT BUILT; until then a draft HELD the restart, with no end — session `3c9c2455`).
+   *Do:* type an unsent message into tab A's box while its turn runs (`fix it [[mock bash "echo step1"; say "I will now";
+   drop]]`, the continuation answered with a few seconds of `think` before its reply), then let it fail; stop typing. *Expect:*
+   the restart of phase 1 at once, the box empty while the continuation runs (the tab's 3 dots stay), then, once the continued
+   turn rests, the draft typed back into the new box — not sent; no toast. *Check:* [LOG] `[nav] auto-restart-begin <sid8> (…;
+   carrying an unsent draft of N chars)`, `[auto-restart] <sid8> carries the unsent draft across the restart (read from the live
+   box, chars=N, journal=0 paste(s))`, `[draft-restore] <sid8> armed: the unsent draft the automatic restart carried will be
+   typed back once the continued turn comes to rest`, then — after the healed line — `remembered draft typed back into the input
+   box (…) - NOT submitted, verifying` and `draft RESTORED + VERIFIED in the input box (…)`; [SCR] the box holds the draft after
+   the reply. *Then:* repeat with a pasted multi-line block in the draft (Ctrl+V of 20 lines). *Expect:* the block comes back
+   (claude's own `[Pasted text #N +20 lines]` in the new box; Copy Current Prompt gives the 20 lines). *Then:* repeat, typing
+   without pause through the failure. *Expect:* `waiting before the restart: you are typing in its input box`, the restart once
+   the box stops changing (at most 30 s), the draft — with what was typed — carried.
+4. **The series** (2026-11-25, NOT BUILT; the 3-in-30-minutes budget is gone). *Do:* fail the same session again after each
+   restart (a new error row each time, each continuation dying within a minute). *Expect:* restart 1 at once (a cut-off
+   response), then restart 2 after ~1 minute, 3 after ~2, 4 after ~4, 5 after ~8, and every later one after ~10 minutes, each
+   wait counted from its error and up to 10 % shorter (a temporary failure's series starts with ~30 s instead of at once:
+   phase 7); no toast at any of them. *Check:* [LOG] `waiting 5N s before the restart: the wait before the next automatic restart
+   (the API failed again just now) — automatic restart 2 of its series (it keeps trying for 6 h after the series' first error, at
+   most 10 min apart)` (the seconds vary with the session's share), `NOT healed: the continued turn ended in Error again … — the
+   series' next try follows`; [UI] the badge counts down each wait (phase 8). *Then:* let it heal, wait 11 minutes, fail it again.
+   *Expect:* a NEW series (`try 1 of its series`, at once).
+5. **Off.** *Do:* cog → Sessions → "Restart a session by itself after a cut-off response, a temporary API failure or a failed
+   sign-in" off, Save; fail. *Expect:* `not restarted: the automatic restart is off (Settings > Sessions)`, Error as before,
+   the toast at once.
 6. **The response stopped arriving** (the 2026-11-10 report, session `0c947da9`). *Do:* `fix it [[mock bash "echo step1"; think
    "…"; hold g]]` and leave the gate shut past Claude Code's stream watchdog (5.5 minutes of silence in the report). *Expect:*
    the tab shows "API Error: The response stopped arriving. The response above may be incomplete." for a moment, then phase 1's
@@ -490,15 +544,67 @@ heal the session.
    2026-11-10). *Do:* in tab A, a turn whose request the mock fails with a 5xx (`error 529 overloaded_error`, or `error 500`)
    on every attempt until Claude Code's own retries give up (minutes: up to 15 attempts), then answers normally; select tab B.
    *Expect:* tab A shows "API Error: 529 Overloaded. This is a server-side issue, usually temporary …" (or "Repeated 529
-   Overloaded errors …") and stays in Error ~1 minute (60–72 s: its own share); no toast; then phase 1's restart, onto the
-   prompt (nothing was produced), and the turn goes on. *Check:* [LOG] `[auto-restart] <sid8> waiting 1 min N s before the
-   restart: the back-off after a temporary API failure (Claude Code's own retries have just given up) — automatic restart 1 of
-   at most 3 in 60 min`, `[notify-hold] <sid8> running -> error (an API error …)`, then `no longer waiting (…)`, `[auto-restart]
-   <sid8> a temporary API failure: … reading its transcript`, `[nav] auto-restart-begin <sid8> (a temporary API failure: error row
-   <uuid8>, taken back to the prompt <uuid8>; automatic restart 1 of at most 3 in 60 min)`, `healed …`. *Then:* fail it twice
-   more (the mock failing past the retries again each time). *Expect:* the second restart after ~5 minutes, the third after ~15,
-   and a fourth error within the hour `not restarted (over-budget): 3 automatic restarts of this session in the last 60 minutes,
-   and the API keeps failing`, with one toast.
+   Overloaded errors …", or "API Error: Overloaded") and stays in Error ~30 s (27–30 s: its own share; 2026-11-25 — it was
+   ~1 minute); no toast; then phase 1's restart, onto the prompt (nothing was produced), and the turn goes on. *Check:* [LOG]
+   `[auto-restart] <sid8> waiting 2N s before the restart: the wait before the next automatic restart (the API failed again just
+   now) — automatic restart 1 of its series (…)`, `[notify-hold] <sid8> running -> error (an API error …)`, then `no longer
+   waiting (…)`, `[auto-restart] <sid8> a temporary API failure: … reading its transcript to restart it uninterrupted (try 1 of its
+   series)`, `[nav] auto-restart-begin <sid8> (a temporary API failure: error row <uuid8>, taken back to the prompt <uuid8>;
+   automatic restart 1 of its series)`, `healed …`. *Then:* fail it again and again (the mock failing past the retries each time).
+   *Expect:* phase 4's steps — 1, 2, 4, 8, then every 10 minutes — no over-budget, no toast; the 2026-11-25 shape of session
+   `bd8f5806` (Overloaded on the first restart's continuation 36 s later, healed on the second) heals on restart 2 with no toast
+   at all.
+8. **The plan on screen, its buttons, the wake and the give-up** (2026-11-25, NOT BUILT). *Do:* phase 7's failure in tab A,
+   tab A selected. *Expect:* the badge shows a rose row under its second line, at rest too: `⟳ restarts by itself in 0:2N · try 1
+   · Overloaded (529)` counting down each second, then `⟳ restarting now · try 1`, gone after the restart; its tooltip names the
+   series. *Check:* [UIA] `am.badge.<key8>.restartnow`, `am.badge.<key8>.restartstop`. *Then:* a second failure; press ⟳ Restart
+   now during its wait. *Expect:* the restart at once; [LOG] `Restart now: the user skips the rest of the wait`, `no longer
+   waiting (…) — you pressed Restart now`, `[nav] auto-restart-now (tab badge) <sid8> -> restarting`. *Then:* a third failure;
+   press ✕ Stop. *Expect:* the row goes away, the session waits at the error, NO toast; [LOG] `Stop: the user takes this error
+   over — no automatic restart, no toast`, `not restarted: you stopped the automatic restart of this error`, `[notify-drop] …`.
+   *Then:* type a prompt (the episode ends), fail it again. *Expect:* a new series (`try 1 of its series`).
+   - **Held:** during a wait, type into tab A's box without pause. *Expect:* `⏸ restart waits: you are typing in its input box
+     · try N · Overloaded (529)`, no countdown; the restart within 30 s even while typing goes on (phase 3).
+   - **Telegram** (messaging on, tab A's topic): *Expect:* the card's `⚠` line, then `🔁 Restarts by itself at HH:MM · try N ·
+     until HH:MM` (or `⏸ The automatic restart waits: you are typing in its input box · try N`), no "🔄 Restart Session restarts
+     it" line, and on Main the row [🔁 Restart now] [✋ Stop] in place of 🔄 Restart Session. *Do:* tap 🔁 Restart now. *Expect:*
+     the toast "🔁 Restarting it now, uninterrupted - the card shows how it goes.", the restart, the card back to its working
+     form; [LOG] `[auto-restart] <sid8> Telegram's Restart now -> restarting`. *Do:* on the next failure tap ✋ Stop. *Expect:*
+     "✋ Stopped: the automatic restart leaves this error to you.", the plan line and the buttons gone, 🔄 Restart Session back.
+     A tap while something holds the restart answers "⏸ Not yet: something at the PC holds the restart (the card says what).
+     It runs once that passes."
+   - **The wake:** *Do:* fail tabs A, B and C on the same outage (the mock failing everything), let each reach a wait of 4
+     minutes or more (its 4th try), then let the mock answer again. *Expect:* the first session whose restart is answered heals
+     (`healed: the API answered the continuation … every other session waiting on an API error restarts now, 10 s apart`); the
+     other two restart within ~10 s and ~20 s of that heal instead of at their own steps; [LOG] their `waiting …` lines are
+     followed by `no longer waiting` well before their step would end.
+   - **The give-up:** *Do:* keep the mock failing past 6 hours of one series (or run a build whose `kAutoRestartSeriesMs` is
+     cut to minutes). *Expect:* `gives up: the automatic restarts have gone on for 6 hours and the API still fails — after N
+     automatic restart(s) the session waits at the error for you`, ONE toast "Stopped restarting by itself after N tries:
+     Overloaded (529). It waits for you." (none while tab A is the focused tab of the active window, as every completion toast);
+     a second session giving up within 5 minutes on the same error type shows NO toast: `[notify-throttle] <sid8> give-up toast
+     not shown: a toast of the same error type (http 529) showed within the last 5 min`. The classic Error toast follows the same
+     throttle (`[notify-throttle] <sid8> running -> error not shown: a toast of the same error type (…) showed within the last 5
+     min`).
+9. **A failed sign-in** (the user's report of 2026-11-26, session `a2dad9de` "Not logged in · Please run /login", NOT BUILT).
+   *Do:* tab A signed in with /login (the mock reached through `ANTHROPIC_BASE_URL`); a turn whose next request the mock answers
+   `401 {"type":"error","error":{"type":"authentication_error","message":"Invalid authentication credentials"}}`, so Claude Code
+   writes "Please run /login · API Error: 401 Invalid authentication credentials"; leave `<claude config>\.credentials.json`
+   alone. *Expect:* Error, and the badge `⏸ restart waits: for a sign-in — run /login in any tab (the Claude login has not
+   changed since it failed) · try 1 · Please run /login (401)` with no countdown — no restart and no toast for as long as the
+   login file is not written; the badge's tooltip names the login watch and the pace (30 s, 1, 2, 4, 8, 16, then 30 minutes).
+   *Check:* [LOG] `[auto-restart] <sid8> waiting before the restart: for a sign-in — run /login in any tab …`; no `[nav]
+   auto-restart-begin`; the login file's bytes unchanged and never opened by Agentmaster (Process Monitor: attribute reads
+   only). *Then:* write the login file (copy it over itself, or /login in tab B), the mock answering again. *Expect:* tab A
+   restarts within ~10 s; [LOG] `waiting N s before the restart: its turn after a sign-in (the Claude login changed: the
+   waiting sessions restart one by one, 10 s apart)`, `a failed sign-in: … reading its transcript to restart it uninterrupted
+   (try 1 of its series)`, `[api-error-rewind] … rewound past "Please run /login …"`, `healed …`. *Then:* tabs A, B and C held
+   the same way; one write of the login file. *Expect:* they restart one by one, ~10 s apart. *Then:* a2dad9de's race — write
+   the login file within a minute BEFORE the 401 lands (or right after it). *Expect:* no hold: `waiting 2N s before the
+   restart: the wait before the next automatic restart (the Claude login changed around the error)`, the restart after its
+   ~30 s step. *Then:* a held tab, ⟳ Restart now. *Expect:* the restart at once (Restart now skips the wait for a sign-in).
+   *Then:* a restart whose continuation fails again on an unchanged login. *Expect:* the hold again, not the next step (no
+   restart loop).
 
 **Edge cases**
 - **E1 A split tab** (tab A split, a shell in the focused pane) → only Claude's pane (its `WT_SESSION`) is restarted; the
@@ -510,10 +616,11 @@ heal the session.
   529 overloaded_error` with retries exhausted) is a TEMPORARY failure since 2026-11-10 → restarted after its back-off (phase
   7), not at once.
 - **E4 The take-back skipped** (the same conversation runs in a second tab, OBSERVER.md §20) → one restart; the error stays;
-  the re-asserted Error reads `not restarted (already-restarted)`; `NOT healed … 120 s after the automatic restart`, then the
-  held toast (`[notify-release]`).
-- **E5 A preset session whose key is gone** → no "This preset can't start" dialog; `not restarted: the restart was refused:
-  …`; the toast shows.
+  `NOT healed: still Error 120 s after the automatic restart — the series' next try follows`; the re-asserted Error waits its
+  step, then `gives up: not restarted (already-restarted): … — after 1 automatic restart(s) the session waits at the error for
+  you` and the give-up toast ("Stopped restarting by itself after 1 try: …").
+- **E5 A preset session whose key is gone** → no "This preset can't start" dialog; `gives up: not restarted: the restart was
+  refused: …`; the give-up toast shows.
 - **E6 An adopted session** (`claude` typed into a `+` tab) → `not restarted: an adopted session …`.
 - **E7 "Fork interrupted" / "Restart interrupted" recorded on the session** → `not restarted: the user chose to keep this
   session's turn stopped …`.
@@ -524,7 +631,117 @@ heal the session.
   episode ended …`); the user's turn runs; nothing is restarted. The same during a temporary failure's back-off (phase 7):
   the held toast is dropped with the track.
 - **E11 An error that needs the user** (the mock's `error 429` shaped as a usage limit — "You've hit your session limit ·
-  resets …" —, "Prompt is too long", "Opus is experiencing high load, please use /model to switch to Sonnet", a 401 "Please run
-  /login") → no `[auto-restart]` line at all (the gate ignores it), Error and the toast at once, as before the feature.
-- **E12 A draft typed during a temporary failure's back-off** → `waiting before the restart: an unsent draft …` and the held
-  toast shows now; emptying the box restarts it at once if the back-off has passed meanwhile.
+  resets …" —, "Prompt is too long", "Opus is experiencing high load, please use /model to switch to Sonnet", a 401 to a
+  session signed in with an API key — "Invalid API key · Fix external API key") → no `[auto-restart]` line at all (the gate
+  ignores it), Error and the toast at once, as before the feature. (A 401 "Please run /login" of a /login session is a failed
+  sign-in since 2026-11-26: phase 9.)
+- **E12 A draft typed during a wait** (2026-11-25, NOT BUILT; before, an unsent draft held the restart and showed the toast)
+  → the restart comes at its step once the typing has stopped (at most 30 s of `you are typing in its input box` while it goes
+  on); the draft is carried and typed back once the continued turn rests (phase 3); no toast.
+- **E13 A carried draft the user replaces** (2026-11-25, NOT BUILT): type into the box while the continuation runs →
+  `[draft-restore] <sid8> box already holds text - the live draft wins, re-fill dropped`; the user's text stays, the carried
+  draft is not typed over it. Send a message during the continuation, then let it rest → the carried draft is still typed back
+  into the empty box (it was never sent).
+- **E14 A continuation that dies again before the type-back** → the next restart waits `a delivery, a draft fill or the fork
+  stop watch owns the input box` for a few seconds while the draft is typed into the box at the error, then captures it there
+  (`read from the live box`).
+- **E15 A failed sign-in with no login file to watch** (2026-11-26, NOT BUILT: `.credentials.json` renamed away, a signed-out
+  machine) → no hold: the sign-in pace alone — `waiting 2N s before the restart: the wait before the next automatic restart
+  (the Claude login file cannot be watched: the sign-in pace alone)`, then 1, 2, 4, 8, 16 and every 30 minutes, for 6 hours;
+  the file coming back (a /login) wakes it within ~10 s like phase 9.
+
+### INT-13 · A session whose background work a restart stopped is woken with "Resume"
+
+> **NOT BUILT** (2026-12-04) · **P1** · **Needs** mock (`bash` with `run_in_background`, `say`), Claude Code 2.1.322+ with the
+> bundled mods on (agentmaster-link 0.2.0), a second tab for phase 4 · **Spec** HOOKS.md *Background work a restart stopped —
+> the wake*
+
+**Promise.** A turn that ENDED while background work it started still ran — a `run_in_background` shell, a Monitor watch, a
+background agent — goes on after a restart stopped that work: Agentmaster's own restart (a swap, an update, a crash), Restart
+session answered "uninterrupted" or not asked, a deactivated tab entered again, a resume. The window that started the claude
+again reads Claude Code's own verdict ("Background shell command didn't finish before the previous session ended") and, once the
+session rests, sends it "Resume" through the agentmaster-link mod — shown in the tab as a prompt from the plugin, never as the
+user's — with what stopped (each task's description, id and output file) handed to the model as a system-reminder the user
+never sees. Never for a fork (its source still runs the work), work older than the last turn, a turn the user stopped with Esc,
+a restart answered "Restart interrupted", or with the cog's switch off.
+
+**Phases**
+1. **A restart of the tab.** *Do:* F-S in tab A; `wait for it [[mock bash {"command":"sleep 600","description":"Wait for the
+   build","run_in_background":true}; say "The build runs; its notice will bring me back."]]`; wait until the reply; Restart
+   session (answer "Restart uninterrupted" if asked). *Expect:* within ~10 s of the restart the tab shows "Prompt from the
+   agentmaster-link plugin: Resume" and the mock gets a request; the box keeps whatever the user had typed. *Check:* [LOG]
+   `[bg-wake] <sid8> the restart stopped background work its last turn waited on (Bash "Wait for the build" (<task>)) [restart]:
+   "Resume" goes once the session rests`, then `[bg-wake] <sid8> woke it: "Resume" sent through its session link with what
+   stopped as a system-reminder (…; N ms) [restart]`; [MOCK] the request's last user message holds `<system-reminder>
+   UserPromptSubmit hook additional context: Agentmaster restarted this session's Claude Code (its tab was restarted) while
+   background work that your last turn started was still running …` and "The agentmaster-link plugin sent a message:" with
+   "Resume" on the next line; [TR] the `queue-operation` enqueue of the notice, its transcript-only line, then the plugin prompt.
+2. **Agentmaster's own restart.** *Do:* phase 1's turn, then close every window (or swap the build) and start again; enter tab
+   A if it did not start by itself (the restore wake starts it when it read Running). *Expect:* the same wake, `[resume]`.
+3. **"Restart interrupted" keeps it stopped.** *Do:* phase 1's turn, Restart session, answer "Restart interrupted". *Expect:*
+   no wake; the session waits with Claude Code's notice. *Check:* [LOG] no `[bg-wake]` line for the session (the watch was never
+   armed).
+4. **A fork is never woken.** *Do:* phase 1's turn, then Fork session (tab B). *Expect:* tab B shows Claude Code's notice and
+   waits; no `[bg-wake]` line for tab B's session; tab A's shell still runs.
+5. **Older work.** *Do:* phase 1's turn, then a second prompt in tab A (`hi [[mock say "Hello."]]`), then Restart session.
+   *Expect:* no wake. *Check:* [LOG] `[bg-wake] <sid8> not woken (older work): the stopped work was started before the last turn
+   (its notice is left for your next message) (stopped: <task>) [restart]`.
+6. **The user's Esc.** *Do:* a turn that launches the background shell, then Esc before its reply ends; Restart session.
+   *Expect:* no wake; [LOG] `not woken (interrupted): you interrupted the last turn (Esc): what it started stays stopped`.
+7. **The switch.** *Do:* turn the cog's SESSIONS switch "Wake a session whose background work a restart stopped" off, then
+   phase 1. *Expect:* no wake, no `[bg-wake]` line.
+
+**Edge cases**
+- **E1 A restart that stopped nothing** (no background work ran) → no `[bg-wake]` line at all (the watch ends silently after 3
+  minutes).
+- **E2 The user types right after the restart** (before the session rested) → `not woken (a prompt came): a prompt came after
+  the notice (it carries the notice to the model)`; the user's prompt carries Claude Code's notice.
+- **E3 A claude without the agentmaster-link mod** (bundled mods off in the cog's Claude tab) → `not woken: the session link
+  no-link (its claude runs without the agentmaster-link mod: bundled mods off, or Claude Code older than 2.1.322)`.
+- **E4 A Monitor watch and two shells** → one wake naming all three, in launch order.
+- **E5 A deactivated tab** (Deactivate while the shell runs, enter the tab later) → the wake on entering it, `[deactivate]`.
+- **E6 A reopened window's dormant tab entered much later** (phase 2 with tab A left unvisited for an hour, other tabs entered
+  meanwhile) → the wake when tab A is entered, `[resume]`; until then its watch is dormant and costs the liveness tick nothing
+  (no `[bg-wake]` line for it, none for the tabs whose resume stopped nothing).
+
+### INT-14 · A turn that dies on an API error while background work runs is continued in place, never interrupted
+
+> **NOT BUILT** (2026-12-21) · **P0** · **Needs** mock (`bash` with `run_in_background`, `say`, `drop`; the background-work
+> judge's own hidden call answered by the mock with its JSON, e.g. `{"shells":[{"id":"<task>","verdict":"ends-soon","why":"a test
+> run"}]}`), Claude Code 2.1.322+ with the bundled mods on (agentmaster-link 0.2.0) · **Spec** HOOKS.md *Connection lost
+> mid-response — the automatic restart* → *Background work at the error — continue in place*
+
+**Promise.** A turn that dies on an API error the automatic restart heals while a shell it started in the background (or a
+background agent) still runs reads **Error** at once — never Running over a dead turn — and is never interrupted: a Sonnet 5.5
+judge reads the conversation and each shell's full command; work that can just be restarted (a dev server, a watcher) is
+restarted like any session, anything else is CONTINUED IN PLACE — "Continue" goes to the same claude through the session link
+on the series' schedule, and the work keeps running. Without a session link the session waits for the work to end.
+
+**Phases**
+1. **Finite work is continued in place.** *Do:* F-S in tab A; `test it [[mock bash {"command":"dotnet test","description":"Run
+   the tests","run_in_background":true}; say "The tests run"; drop]]` (the judge answered `ends-soon`). *Expect:* tab A reads
+   Error within ~3 s (not Running); the badge's row reads `⏸ restart waits: judging its background work (would a restart interrupt
+   it?)`, then `⟳ continuing now · try 1`; the tab shows "Prompt from the agentmaster-link plugin: Continue"; the background
+   shell's process is still alive; no restart (the tab's connection is the same). *Check:* [LOG] `[auto-restart] <sid8> judging
+   its background work before anything goes (claude's heartbeat: shell)…`, `[auto-restart-judge] <sid8> must not be interrupted:
+   Bash "Run the tests" (<task>): ends-soon — … (claude-sonnet-5-5, N ms)`, `[nav] auto-continue-begin <sid8> (a cut-off response:
+   error row <uuid8>; continued in place, nothing restarted …)`, `[nav] auto-continue-done <sid8> ("Continue" sent through its
+   session link in N ms …)`, `healed: … after the continuation in place`; [MOCK] the request's last user message holds the
+   system-reminder "Your previous turn stopped on an API error …" naming the task; [TR] no `last-prompt` take-back line.
+2. **Restartable work is restarted.** *Do:* phase 1 with `npm run dev` / "Run the dev server" (the judge answered `restartable`).
+   *Expect:* INT-12 phase 1's restart (`[nav] auto-restart-begin`), Claude Code's "… didn't finish before the previous session
+   ended" absorbed by the continued turn.
+3. **No session link.** *Do:* bundled mods off (the cog's Claude tab), then phase 1. *Expect:* the row reads `⏸ restart waits:
+   for its background work to end …`; nothing restarts; when the shell ends, Claude Code's completion notice starts a turn of its
+   own (a fresh request) and the episode is let go.
+4. **A background agent.** *Do:* phase 1 with a background `Agent` call instead of the shell. *Expect:* `[auto-restart-judge] …
+   must not be interrupted: claude reports a background agent … (no call)` and the continuation in place.
+5. **Telegram.** *Expect:* the card's `🔁 Continues by itself at …` while it waits for its step, `[🔁 Continue now] [✋ Stop]`;
+   a tap answers "🔁 Continuing it now, in place - its background work keeps running.".
+
+**Edge cases**
+- **E1 The judge never answers** (the mock holds its call) → after 150 s `the background-work judge did not answer … nothing is
+  interrupted`, and the continuation in place.
+- **E2 The continuation fails again** (the mock drops it too) → a new Error episode, the series' next step (30 s), the judge's
+  verdict from its cache (`[no call]`).
+- **E3 A FINISHED turn with a shell running** (no API error) → stays Running (the work goes on); no `[auto-restart]` line.

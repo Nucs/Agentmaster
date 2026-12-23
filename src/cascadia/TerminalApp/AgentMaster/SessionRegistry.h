@@ -14,10 +14,12 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -88,10 +90,13 @@ namespace Agentmaster
 
     // Agentmaster (UI_THREAD.md §10a #4 — the lean registry reads): the three facts that tie one LIVE session
     // to the tab that hosts it, copied WITHOUT the rest of the record. The tab reconcile
-    // (TerminalPage::_ReconcileClaudeTabsImpl) runs every ~2.5 s in every window and used to take a full
+    // (TerminalPage::_ReconcileClaudeTabsImpl) ran every ~2.5 s in every window and used to take a full
     // SnapshotLive for exactly these three fields: a deep copy of every live session with its prompt-queue
     // history and transcript texts, ~9 ms/s of the release UI thread at 555 tabs (measured 2026-10-04,
-    // UI_THREAD.md §10e). Returned by SessionRegistry::LiveTabBindings.
+    // UI_THREAD.md §10e). The reconcile now runs on the lanes tick's worker over SharedLiveForCards
+    // (UI_THREAD.md §20e); the state-scoped Deactivate's "other windows" count, the AI search's and
+    // Telegram's open-session reads and the database refresher still read these bindings. Returned by
+    // SessionRegistry::LiveTabBindings.
     struct SessionTabBinding
     {
         std::wstring id; // the session id (the registry key)
@@ -150,6 +155,10 @@ namespace Agentmaster
         // How new the session is: its creation stamp (createdUnixMs) when it has one, else its newest activity —
         // max(lastActivityUnixMs, convLastActivityUnixMs). 0 = unknown (sorted after every stamped session).
         int64_t newestUnixMs{ 0 };
+        // How recently the user was ACTIVE in it: max(lastActivityUnixMs, convLastActivityUnixMs), whatever its creation stamp
+        // (0 = no recorded activity). /retitle's "latest active" lists (AI_TITLES.md §12) order by it; the first-prompt naming
+        // keeps ordering by newestUnixMs.
+        int64_t lastActivityUnixMs{ 0 };
     };
 
     class SessionRegistry
@@ -266,11 +275,12 @@ namespace Agentmaster
         //   throws  — std::bad_alloc on allocation failure only.
         std::vector<SessionPlaceSample> PlaceSamples() const;
 
-        // Agentmaster (AI_TITLES.md): every session's name, folders, openness and newness (SessionTitleSample) — live and
-        // archived records alike, in insertion order. For the AI title of a new session (SessionTitler.cpp), which lists the
-        // titles of its folder's open tabs and tops them up with closed sessions of that folder: it copies four strings and two
-        // scalars per record, where Snapshot() copied every record with its queue and its transcript texts. Called once per
-        // NAMED session (at its first real prompt), never periodically.
+        // Agentmaster (AI_TITLES.md): every session's name, folders, openness, newness and last activity (SessionTitleSample) —
+        // live and archived records alike, in insertion order. For the AI title of a new session (SessionTitler.cpp), which lists
+        // the titles of its folder's open tabs and tops them up with closed sessions of that folder, and for /retitle (AI_TITLES.md
+        // §12), which lists the folder's tabs and the latest active open tabs: it copies four strings and three scalars per
+        // record, where Snapshot() copied every record with its queue and its transcript texts. Called once per NAMED session (at
+        // its first real prompt) and once per /retitle, never periodically.
         //   returns — one sample per record; empty when the registry is empty.
         //   throws  — std::bad_alloc on allocation failure only; the stored records are left intact.
         std::vector<SessionTitleSample> TitleSamples() const;
@@ -306,6 +316,35 @@ namespace Agentmaster
         //   returns — the lean live records, insertion order.
         //   throws  — std::bad_alloc on allocation failure; the stored records are left intact.
         std::vector<SessionInfo> SnapshotLiveForCards() const;
+
+        // Agentmaster (PRESSURE_POINTS.md §6): SnapshotLiveForScan's records — the same set, order and lean shape — SHARED
+        // instead of copied. Each live record keeps one immutable lean copy that a write drops (Record::Mut); a call copies
+        // only the records written since the last call and hands out references to the rest. The scanner's 300-ms pass
+        // copied every live record each time (≈59 % of its thread's time with ~1,200 tabs on 2026-12-03), almost all of them
+        // unchanged since the pass before.
+        // ⚠ The SnapshotLiveForScan contract holds for each record (open prompts only, the four texts empty), and a pointer
+        // shows its record as it was at THIS call: a later write makes the registry copy it anew, never changes this one.
+        //   returns — one shared lean record per live session, insertion order.
+        //   throws  — std::bad_alloc; the stored records and their cached copies are left intact.
+        std::vector<std::shared_ptr<const SessionInfo>> SharedLiveForScan() const;
+
+        // Agentmaster (PRESSURE_POINTS.md §6): SnapshotLiveForCards' records, shared like SharedLiveForScan's — for the
+        // Telegram tick, which read every live record's card copy every 1.5 s.
+        // ⚠ The SnapshotLiveForCards contract holds for each record (no queue, the three transcript texts empty).
+        //   returns — one shared lean record per live session, insertion order.
+        //   throws  — std::bad_alloc; the stored records and their cached copies are left intact.
+        std::vector<std::shared_ptr<const SessionInfo>> SharedLiveForCards() const;
+
+        // The side panel's HISTORY snapshot (SIDE_PANEL.md §2r — the "Sess" toggle's closed sessions below the open cards):
+        // the ARCHIVED sessions (live == false, the records a Close or a window close left), in insertion order, each copied
+        // exactly as SnapshotLiveForCards copies a live one — the queue, lastAssistantText, recap and pendingPasteRefs come
+        // back EMPTY, pendingInput (the draft a closed tab left) is copied. The history query reads it on a WORKER thread
+        // once per query (a filter, a typed word, a session opening or closing), never per frame: the release profile holds
+        // ~1,600 archived records, and a full Snapshot() would copy every one with its whole queue history.
+        // ⚠ The same contract as SnapshotLiveForCards: never read the queue or the three emptied texts from it.
+        //   returns — the lean archived records, insertion order; empty when nothing is archived.
+        //   throws  — std::bad_alloc on allocation failure; the stored records are left intact.
+        std::vector<SessionInfo> SnapshotArchivedForCards() const;
 
         size_t Count() const;
 
@@ -432,6 +471,14 @@ namespace Agentmaster
         //   throws    — nothing beyond std::mutex::lock's std::system_error.
         bool IsDuplicateConversationHost(const std::wstring& sessionId, const std::wstring& tabToken) const;
 
+        /// <summary>
+        /// Agentmaster (HOOKS.md "Nested claudes"), for the harness only: replaces the check whether a tab's own claude still
+        /// runs, so a test can end a claude without starting one. The app never calls it.
+        /// </summary>
+        /// <param name="probe">Given a process id and its start (Unix ms, 0 = unknown), answers whether that process still runs.
+        /// An empty function puts the real check back.</param>
+        void SetClaudeRunsProbeForTests(std::function<bool(uint32_t pid, int64_t startUnixMs)> probe);
+
         // Mutate a session's Auto Testing / autorunner under the lock (used by the scheduler
         // and UI). The mutator runs while holding the lock; the post-change snapshot is
         // delivered to the observer afterwards. Returns false if the id is unknown.
@@ -457,7 +504,7 @@ namespace Agentmaster
         void SetStarted(const std::wstring& id, bool started);
 
         // Agentmaster (PENDING_INPUT.md): record the session's UNSENT input-box DRAFT (read out-of-band
-        // from the rendered buffer by the UI lane — TerminalPage::_ScanPendingInput). The field updates
+        // from the rendered buffer by the UI lane — TerminalPage::_PendingScanStarted). The field updates
         // every change, but _notify fires ONLY on the BOOLEAN hasPending FLIP (empty<->non-empty) — the
         // "yes pending / no pending" transition the tab-strip + Triage-Board animations key on — at
         // presence-heartbeat (turn) cadence, never per-keystroke (a text-only edit stays QUIET so it
@@ -666,6 +713,12 @@ namespace Agentmaster
         // marshalled) while another delivery/clear holds it; the fallback path closes the gate
         // right after its inline inject, an accepted submitter keeps it open for the hosting
         // window to close on resolve, and a refusing/throwing submitter closes it here.
+        //
+        // Agentmaster (MESSAGING.md §21.65): an EMPTY text is refused before the gate opens (false,
+        // logged, nothing marshalled) — the belt under every sender's own check. A voice note whose
+        // words are still being transcribed waits in the queue with an empty text, and an empty
+        // submission would press Enter into the box with nothing typed (into a menu, that Enter
+        // SELECTS the highlighted option). Every caller already rolls a refused prompt back.
         bool SubmitPrompt(const PromptSubmission& submission);
 
         // Agentmaster (DELIVERY.md — the DELIVERY GATE): claim / release / query the per-session
@@ -780,10 +833,97 @@ namespace Agentmaster
         // the current set on every SetDuplicateConversationHosts. Guarded by _mtx.
         std::unordered_map<std::wstring, bool> _duplicateHostDropLogged;
 
+        /// <summary>
+        /// Agentmaster (HOOKS.md "Nested claudes"): one claude process, named by its id AND its start, because Windows gives a
+        /// dead process's id to a new one.
+        /// </summary>
+        struct TabHostClaude
+        {
+            /// <summary>The process id.</summary>
+            uint32_t pid{ 0 };
+            /// <summary>Its creation time (Unix ms); 0 when it could not be read, and then the id alone is compared.</summary>
+            int64_t startUnixMs{ 0 };
+        };
+        /// <summary>
+        /// Agentmaster (HOOKS.md "Nested claudes"): judges whether a hook comes from a claude that runs INSIDE the tab's own
+        /// claude (an agent's `claude -p`), and remembers the tab's own claude from every hook that does not.
+        /// </summary>
+        /// <remarks>
+        /// Without it such a run's SessionStart was read as the tab's claude switching conversation: the parent was marked closed
+        /// while it kept working, its title, note, pin and Telegram topic went to the run, and a restart reopened the run
+        /// (production, 2026-10-21: 13 tabs). Rules, first match wins:
+        ///   1. the sender is unknown (no process was read): nested only when this session was judged nested in this tab before;
+        ///   2. the sender is the tab's own claude: not nested, whatever conversation it names (/clear, /resume, /branch);
+        ///   3. the tab's own claude is known and still runs: nested, unless the sender is OLDER, for a claude never starts
+        ///      before its parent, so an older sender is the real host and the remembered one was the nested one;
+        ///   4. the tab's own claude is known and has ended: not nested, the new claude takes the tab over;
+        ///   5. no hook named the tab's own claude yet: nested when the process tree shows a claude above the sender and the tab
+        ///      already has another live session.
+        /// Takes _mtx itself and reads processes outside it: never call it while holding the lock.
+        /// </remarks>
+        /// <param name="msg">The hook, with the sender the bridge read (claudePid, claudeStartUnixMs, insideAnotherClaude).</param>
+        /// <returns>True when the hook must be dropped whole; the first drop per (session, tab) is logged.</returns>
+        /// <exception cref="std::bad_alloc">If a key cannot be allocated.</exception>
+        bool _DropNestedClaudeHook(const HookMessage& msg);
+        /// <summary>Lowercase WT_SESSION → the claude that runs that tab, from the hooks accepted so far. Guarded by _mtx.
+        /// Bounded: past kTabHostClaudesMax the entries whose claude ended are dropped.</summary>
+        std::unordered_map<std::wstring, TabHostClaude> _tabHostClaudes;
+        /// <summary>"&lt;session id&gt;|&lt;token&gt;", lowercase, of the runs judged nested: one log line each, and the answer for
+        /// their last hooks, whose process is often gone before it can be read. Guarded by _mtx; emptied when it grows past
+        /// kNestedClaudeSessionsMax (the cost is a repeated log line).</summary>
+        std::unordered_set<std::wstring> _nestedClaudeSessions;
+        /// <summary>Whether a claude still runs; empty = ask Windows (the harness injects its own). Guarded by _mtx.</summary>
+        std::function<bool(uint32_t, int64_t)> _claudeRunsProbe;
+        /// <summary>The bound of _tabHostClaudes: far above the tabs one run opens.</summary>
+        static constexpr size_t kTabHostClaudesMax = 2048;
+        /// <summary>The bound of _nestedClaudeSessions.</summary>
+        static constexpr size_t kNestedClaudeSessionsMax = 1024;
+
+        // Agentmaster (PRESSURE_POINTS.md §6): one stored session record plus the shared LEAN copies the per-pass readers take
+        // of it (SharedLiveForScan, SharedLiveForCards). Reads go through Info(); every write goes through Mut(), which drops
+        // the cached copies first — so a cached copy exists only while no write happened since it was made, and a reader
+        // that gets one sees exactly the record as it is. The compiler enforces it: the record is reachable mutably through
+        // Mut() alone, so a new write path that forgets the drop does not compile.
+        // ⚠ Hold the reference Mut() returns only inside the _mtx hold that took it (the rule for every record access here).
+        class Record
+        {
+        public:
+            Record() = default;
+            // A record holding `info`, with no cached copies. Throws only what moving a SessionInfo may throw (std::bad_alloc
+            // for a member whose move allocates).
+            explicit Record(SessionInfo info) :
+                _info(std::move(info))
+            {
+            }
+
+            // The record, read-only. Never throws.
+            const SessionInfo& Info() const noexcept
+            {
+                return _info;
+            }
+
+            // The record, for a write: drops the cached lean copies first (a reader still holding one keeps its own
+            // reference; the next per-pass read copies the record again). Never throws.
+            SessionInfo& Mut() noexcept
+            {
+                _scanCopy.reset();
+                _cardsCopy.reset();
+                return _info;
+            }
+
+            // The cached SnapshotLiveForScan-shaped copy, or null when none was made since the last write. Under _mtx.
+            mutable std::shared_ptr<const SessionInfo> _scanCopy;
+            // The cached SnapshotLiveForCards-shaped copy, or null when none was made since the last write. Under _mtx.
+            mutable std::shared_ptr<const SessionInfo> _cardsCopy;
+
+        private:
+            SessionInfo _info;
+        };
+
         mutable std::mutex _mtx;
         // insertion-ordered storage so the UI shows a stable order
         std::vector<std::wstring> _order;
-        std::unordered_map<std::wstring, SessionInfo> _sessions;
+        std::unordered_map<std::wstring, Record> _sessions;
         std::unordered_map<std::wstring, Injector> _injectors;
         std::unordered_map<std::wstring, PromptSubmitter> _submitters; // PENDING_INPUT.md §9
         std::unordered_map<std::wstring, EnterPresser> _pressers; // DELIVERY_PLAN.md R8 — same lifetime as the submitter

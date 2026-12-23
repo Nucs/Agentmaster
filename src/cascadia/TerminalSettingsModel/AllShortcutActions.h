@@ -117,7 +117,11 @@
     ON_ALL_ACTIONS(OpenCWD)                 \
     ON_ALL_ACTIONS(AgentScrollToPrevPrompt) \
     ON_ALL_ACTIONS(AgentScrollToNextPrompt) \
-    ON_ALL_ACTIONS(AgentOpenSessionNote)
+    ON_ALL_ACTIONS(AgentOpenSessionNote)    \
+    ON_ALL_ACTIONS(AgentTabTrailBack)       \
+    ON_ALL_ACTIONS(AgentTabTrailForward)    \
+    ON_ALL_ACTIONS(AgentTabTrailList)       \
+    ON_ALL_ACTIONS(AgentShowSessionTranscript)
 
 #define ALL_SHORTCUT_ACTIONS_WITH_ARGS             \
     ON_ALL_ACTIONS_WITH_ARGS(AdjustFontSize)       \

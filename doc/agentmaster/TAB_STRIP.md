@@ -7,7 +7,22 @@ scroll arrows and the auto-hiding tab row. Code: `TabHeaderControl.{xaml,h,cpp}`
 `AgentMaster/TabDragMath.h` (the pure placement math), `TabRowControl.xaml` + `TerminalPage.AgentSidePanel.cpp` +
 `AgentLaunchBar.{h,cpp}` + `AgentMaster/LauncherRules.h` (the launcher), `TerminalPage.AgentTabRow.cpp` +
 `AgentMaster/TabRowAutoHide.h` + `src/cascadia/WindowsTerminal/NonClientIslandWindow.{h,cpp}` (the auto-hiding row and
-the `▾` menu).
+the `▾` menu), `TerminalPage.AgentTabTrail.cpp` + `AgentMaster/TabTrail.h` (the `‹` `›` buttons: [`TAB_TRAIL.md`](TAB_TRAIL.md)).
+
+## Back and Forward: the ‹ › buttons
+
+Written 2026-11-25, NOT BUILT (the next build must PURGE). The strip's header holds, from the left: the elevation shield,
+then **‹ ›** (Back and Forward through the tabs visited, across every window), then Home, then the `<` scroll arrow.
+
+- A click steps one stop. A right-click, Shift+F10, the Menu key, a finger's hold, or a mouse press held half a second
+  opens the list of the stops in that direction.
+- The buttons are sized and drawn like Home.
+- The tooltip names where a click goes.
+- The `▾` menu's **Tab history…** item sits between auto-hide and Keep awake (which stands right above Sessions…). It opens
+  the whole trail under `▾`.
+
+Everything else (the keys Alt+[ / Alt+], the rules, the reopen dialog, `tab-trail.json`) is in
+[`TAB_TRAIL.md`](TAB_TRAIL.md).
 
 ## The + button: the launcher
 
@@ -80,9 +95,12 @@ center when the strip is hidden), placed by `PlacePointerCard` toward the window
   Manager's row keeps its own kind per window.
 - **Keys:** Enter in the box launches what is lit (it only committed the path before), on the KEY-UP; Esc closes the
   folder list, then the card.
-- **The footer:** Sessions… (the Sessions browser) · Agentmaster settings (shows the Agent Manager page and opens its ⚙,
-  `ShowSettingsOverlay`) · Windows Terminal ⌄ (Settings, Command palette, About — what the old ▾ menu held). None takes
-  the keyboard.
+- **The footer:** Sessions… (the Sessions browser) · Agentmaster settings (the Agent Manager's ⚙ IN PLACE, since
+  2026-11-26: over the tab on screen, or the page's own cog on the Agent Manager page — `_OpenAgentmasterSettingsInPlace`,
+  the seam of the side panel's `⋯ ▸ Settings` and the `▾` menu, SIDE_PANEL.md §2i *Settings over the tab*; it closes the
+  card, then opens the settings one LOW-priority tick later, behind the card's own hand-back of the keyboard to the
+  terminal. Before, it showed the page and opened its ⚙ there) · Windows Terminal ⌄ (Settings, Command palette, About —
+  what the old ▾ menu held). None takes the keyboard.
 - **Logs:** `[nav] tab strip launcher open (+ click | keys | keys on + | folder dropped) kind=<token>`, `[launchbar] kind
   picked: <token>`, `[launcher] target <model>`.
 - **Tests:** `TestLauncherRules` (the m5 harness: the token, the lookups, the fallback, the rows, the folder, the
@@ -100,7 +118,29 @@ center when the strip is hidden), placed by `PlacePointerCard` toward the window
   sets `VerticalAlignment Center` and drops their top / bottom padding (left / right kept, so the strip's horizontal
   layout and `TabDragMath` are unchanged), then latches; `[strip] scroll arrows centred on the tab row (level with +)`
   once per window. The walk visits the template only (it skips the `ScrollContentPresenter`, which holds every tab).
-  NOT BUILT yet.
+  In production from 0.8.0.14 on (777ce6b25).
+
+## ‹, › and Home, centred on the row
+
+- **The user's report (2026-12-01): "we sometimes have a tab with 2 or 3+ vertical lines. that causes the tabs row to
+  increase height. Problem is the buttons on the left "< > Home" are not vertically centering like the "+ V" on the
+  right side."** A tab whose title has two or more lines (the rename box takes a line break, and the user writes such
+  titles on purpose) is taller than a one-line tab, and the row grows to it.
+- **Why only the left ones sank.** MUX 2.8's TabView template (`Generic.xaml`: `TabContainerGrid`, one row) gives the
+  strip's header (`LeftContentPresenter`, `TabStripHeader`) and footer (`RightContentPresenter`, `TabStripFooter`) its
+  WHOLE height; only the tab list itself is top-aligned. In the footer, `+` (`NewTabButton`) and `▾`
+  (`TabRowMenuButton`) are `Height="24"` with `VerticalAlignment="Stretch"` — a fixed height under Stretch, which XAML
+  centres — so they always sat on the row's middle line. In the header, `‹` (`TabTrailBackButton`), `›`
+  (`TabTrailForwardButton`) and Home (`ManagerHomeButton`) were the same 24-DIP buttons with the same 4-DIP margins
+  above and below, but `VerticalAlignment="Bottom"`: identical on a one-line row of 32 DIPs, 4 DIPs off the bottom on
+  any taller one.
+- **Now** the three are `VerticalAlignment="Center"` (`TabRowControl.xaml`; no code sets their alignment, size or
+  margins). Both sides are placed at (row − 24) / 2: Center does that for every row height, and `+`'s Stretch does it
+  for every row of at least 32 DIPs — which the row always is, since the header alone asks for 32. The elevation shield
+  (`EA18`, shown only in an instance with administrator rights) was already on that line (a stretched icon with even
+  margins; its glyph sits in the icon's middle) and is unchanged. ⚠ A button added to the header takes the same
+  `Height`, margins and `Center`, or it leaves `+`'s line.
+- NOT BUILT yet (2026-12-01; no purge: only XAML attribute values and comments changed).
 
 ## Auto-hiding the tab row
 
@@ -121,9 +161,23 @@ settings too, default false. synced to the V menu item. It should bo toggleable 
 maximize / close buttons: Windows Terminal's `TitlebarControl`, owned by the window host (`NonClientIslandWindow`,
 WindowsTerminal.exe). With the setting on, the bar leaves its own grid row and lies OVER the top of the content (the
 content row, `Canvas.ZIndex` 1): the content gains the row's height once, and the terminal never resizes for the row again
-(a resize would make every Claude Code session redraw). Away, the bar is parked exactly its own height above the island
-(its `Translation`), where the island clips it, and takes no input (`IsHitTestVisible` false) — never `Visibility`, which
-would re-measure the whole tab strip at every reveal. Nothing of it stays on screen (the user's "no 2px line").
+(a resize would make every Claude Code session redraw). Away, the bar is parked its own height PLUS `kTabRowAwayExtraDip`
+(8 DIPs) above the island (its `Translation`), where the island clips it, and takes no input (`IsHitTestVisible` false) —
+never `Visibility`, which would re-measure the whole tab strip at every reveal. Nothing of it stays on screen (the user's
+"no 2px line"): the 8-DIP margin takes along what the bar draws a little past its bottom edge (the strip's 1-px line, a
+status dot's -1 margin).
+
+**The tag ribbons** (the user's report of 2026-11-23: "When we hide and a tab has tags then the tag shows at the top (we
+didnt hide far enough for tag to not show)"): a tagged tab's ribbons are a parented popup (`HeaderTagBookmarksPopup`)
+drawn in the island's popup root at the spot it was OPENED — XAML does not move an open parented popup with its tab (the
+header re-places it by closing and reopening it, TAGS.md *Popup rules*), and the bar's `Translation` re-places nothing —
+so the ribbons stayed open over the terminal at the tab's old bottom edge. Now the window host reports the row's AWAY
+state (`TitlebarAwayChanged`: true when its slide away starts or it is placed away, false once it is fully back — the
+moments the drag bar window goes and returns, raised from `_ResizeDragBarWindow`) → AppHost → `TerminalWindow::
+TabRowAwayChanged` → the page → every tab header's `SetTagRibbonsAway` (`_PositionTagBadgesNow` keeps the popup closed
+while away, like a tab scrolled out of the strip, and the row's return schedules one placement that reopens it where the
+tab now is). A tab born while the row is away gets the state from `_InitializeTab`. The ribbons therefore vanish as the
+row starts to leave and come back the moment it has landed.
 
 **The rule** (pure: `AgentMaster/TabRowAutoHide.h`; pinned by `TestTabRowAutoHide`, `tests_tabrow.cpp`):
 
@@ -148,6 +202,7 @@ would re-measure the whole tab strip at every reveal. Nothing of it stays on scr
 - A window that cannot show its title bar (minimized, focus mode, full screen without tabs) forgets everything: the row is
   hidden at once and nothing stays pending. Full screen WITH tabs (`showTabsFullscreen`) auto-hides against the screen's
   top edge.
+- **Never from above the open side panel** (below): the top edge over the expanded side panel's column brings nothing.
 
 **The motion:** a 0.15 s composition slide of the bar's `Translation` (`UIElement::StartAnimation`, eased out coming, in
 going), placed at once while Windows' "Animation effects" are off (`SPI_GETCLIENTAREAANIMATION`). It is one-shot: XAML
@@ -155,32 +210,41 @@ follows the Translation for hit testing during those 0.15 s only — not the amb
 off XAML elements. A slide reversed midway leaves from where it got to; at its end (a one-shot `WM_TIMER`) the static
 Translation is pinned, which ends the animation for good.
 
-**The window host's half** (`NonClientIslandWindow`: `SetTitlebarAutoHide(enabled, hold)`, `PeekTitlebar(ms, instant)`):
+**The window host's half** (`NonClientIslandWindow`: `SetTitlebarAutoHide(enabled, hold, noRevealLeftDip,
+noRevealRightDip)`, `PeekTitlebar(ms, instant)`; the two ends: *Never from above the open side panel* below):
 
 - **When it looks:** every 100 ms (`kTabRowWatchMs`, a `WM_TIMER`) while the row is out and not held — the pointer can
   leave through the drag bar window (an HWND) without any XAML event — and exactly at the end of a rest, a hide delay or a
-  peek. A hidden row with nothing pending runs no timer; events start its looks: a pointer move near the top
-  (handledEventsToo on the island's root grid; every other move costs one coordinate read), a move over the frame border
+  peek. A hidden row with nothing pending runs no timer; events start its looks: a pointer move near the top (fed by
+  the message loop, UI_THREAD.md §20f: `WindowEmperor::_routeLoopPointerMove` → `AppHost::OnLoopPointerMove` →
+  `NonClientIslandWindow::AutoHideOnLoopPointerMove`, before XAML dispatches the move — no XAML handler on the pointer's
+  path; the `handledEventsToo` handler on the island's root grid is only the fallback until the loop's first move, which
+  removes it and logs `[tabrow] the message loop feeds the pointer moves`; a row that is out costs a move nothing, every
+  other move one coordinate read), a move over the frame border
   row (`WM_NCMOUSEMOVE` / `WM_MOUSEMOVE` on the window itself), a press, a size / maximize / DPI / mode change, the
   title bar getting focus, the page's calls.
 - **What it reads:** `GetCursorPos` + `WindowFromPoint` (another window covering ours never counts; a windowed popup
   ours owns does), the client area's top and width, the island's rectangle, `GetAsyncKeyState` for the buttons, where the
   held button went down (a XAML press: the row or the content), the focus (`FocusManager::GetFocusedElement`) walked up to
-  the bar or to an open popup's child, and each open popup's rectangle (`GetOpenPopupsForXamlRoot`).
+  the bar or to an open popup's child, each open popup's rectangle (`GetOpenPopupsForXamlRoot`), and the page's no-reveal
+  ends (the open side panel's column, which the edge band leaves out).
 - **What follows the row:** the drag bar window (the caption buttons, the window drag, the top resize band, Snap Layouts)
   is hidden while the row is away and comes back at the slide's end; `_OnNcHitTest` stops calling the band under an away
   row a caption; `GetTotalNonClientExclusiveSize` stops counting the bar's height (window sizing, snap to grid).
 - **An opaque bar:** floating over the terminal, the bar wears `TabRowOpaqueBrush` of the app's brush — a translucent solid
   gets full alpha, a fully transparent one (Mica) or none gets the theme's tab-row color (`#2E2E2E` dark, `#F3F3F3`
   light); acrylic and other brushes stay. Turning the setting off gives back the app's brush unchanged.
-- A hidden row re-parks at its new height when its height changes (a DPI change, the cog's tab height).
+- A hidden row re-parks at its new height when its height changes (a DPI change, the cog's tab height); every away
+  position comes from one helper, `_AutoHideAwayY` (-(height + `kTabRowAwayExtraDip`)).
 - **Logs** (hooks.log, through the EXE-safe `Startup::Note`): `[tabrow] auto-hide on` / `off`, `held out` / `hold
-  released`, `reveal (<why>)`, `hide`, and every caught failure as `[tabrow] <context> threw (0x…)`.
+  released`, `reveal (<why>)`, `hide`, the no-reveal ends' lines (below), and every caught failure as `[tabrow] <context>
+  threw (0x…)`.
 
 **The page's half** (`TerminalPage.AgentTabRow.cpp`): `_ApplyTabRowAutoHide` decides on (the setting AND tabs in the
-title bar) and held (on AND the Agent Manager page on screen) and raises `TabRowAutoHideChanged` → `TerminalWindow` →
-AppHost → `SetTitlebarAutoHide`; `_PeekTabRow` raises `TabRowPeekRequested` → `PeekTitlebar`. Applied at engine init,
-by the setting's writer, by the cross-window broadcast, and by `_ShowManagerPage` / `_HideManagerPage`. Peeks: `nextTab`,
+title bar), held (on AND the Agent Manager page on screen) and the no-reveal ends (the open side panel, below) and raises
+`TabRowAutoHideChanged` → `TerminalWindow` → AppHost → `SetTitlebarAutoHide`; `_PeekTabRow` raises `TabRowPeekRequested`
+→ `PeekTitlebar`. Applied at engine init, by the setting's writer, by the cross-window broadcast, by `_ShowManagerPage` /
+`_HideManagerPage`, and wherever the side panel's column or its cover changes (below). Peeks: `nextTab`,
 `prevTab` and `switchToTab` (Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Alt+1…9: `kTabRowPeekMs`, 1.5 s, sliding); the launcher opened
 from the strip (`_LauncherOpenFromTabStrip`: `kTabRowLauncherPeekMs`, placed at once, so `+` is where the card's anchor
 measures it — Ctrl+Shift+T on a hidden row; the card's own keyboard then holds the row while it is open).
@@ -201,6 +265,8 @@ at every open (`_TabRowMenuFill`), so its check is never stale:
 ```
  ⌃ Auto-hide the tab row        ✓     #am.strip.menu.autoHide
  ─────────────────────────────
+ ◷ Tab history…                         #am.strip.menu.tabHistory   (TAB_TRAIL.md; the icon font's Recent)
+ ☾ Keep awake [Off|Always|While running] #am.strip.menu.keepAwake (+ .off / .always / .whileRunning; 2026-12-04, NOT BUILT)
  ⟲ Sessions…                            #am.strip.menu.sessions
  ⚙ Agentmaster settings                 #am.strip.menu.settings
  ▭ Windows Terminal               ▸     #am.strip.menu.terminal  (Settings · Command palette · About)
@@ -209,6 +275,27 @@ at every open (`_TabRowMenuFill`), so its check is never stale:
 Each command runs one dispatcher tick after its click (`_TabRowRunMenuCommand`), the toggle first re-checking the state
 its item showed (a menu left open while another window flipped the setting never inverts it); Windows Terminal's Settings
 runs at the click, because it reads the click's Alt / Shift.
+
+**Keep awake** (2026-12-04, NOT BUILT; the user's request "In sidemenu 3 dots icon and top bar V button, add a tristate Keep
+Awake we have in agent manager tab", and their picks: a SEGMENTED row, right above Sessions…): the app-wide Keep Awake
+(AGENT_MANAGER.md *Keep Awake*) as one row — "Keep awake" with the mode's icon, tinted green while the PC is held awake and
+amber while a mode asks but nothing is held, then three segments, **Off · Always · While running**, the current one filled
+like the Agent Manager button. A segment's click takes effect AT the click (not a tick later: it changes only colors) and
+the menu STAYS OPEN; a click on the icon or the label does nothing; with the keyboard the row is one menu line whose ← / →
+step the segments. The side panel's `⋯` menu carries the same row above its own Sessions… (SIDE_PANEL.md §2i); one builder
+makes both (`TerminalPage::_MakeKeepAwakeMenuItem`).
+
+**Agentmaster settings opens IN PLACE** (2026-11-26, NOT BUILT; the user's request: "the V at the top bar (next to +)
+settings sends user to the agent manager page and it should not. In both cases have settings open in-place page like it
+does in agent manager page"): over the tab on screen, the tab staying selected and Home unlit, or the page's own cog
+while the Agent Manager page is on screen. It goes through the side panel's seam, `_OpenAgentmasterSettingsInPlace(L"tab row
+menu")` (SIDE_PANEL.md §2i *Settings over the tab*, which also covers the Sessions browser and the keyboard). The menu
+hands the focus back to the `▾` button as it closes, and the button lies inside the tab strip, so the card's close gives the
+keyboard to the current tab's terminal. Before, the item showed the Agent Manager page and opened its ⚙ there.
+
+**Sessions… has a copy** in the side panel's `⋯` menu, right above its Settings (2026-11-24, NOT BUILT; SIDE_PANEL.md §2i
+*Sessions…*, `#am.side.sessions`): the same words, glyph, tip sentence and action (`_ShowSessionsPage`). ⚠ Change both
+together.
 
 **Open:** with the system title bar nothing auto-hides (a page-side overlay of the tab row alone is not built); Windows' own
 auto-hide taskbar at the top edge keeps its 2-pixel strip above a maximized window (`_OnNcCalcSize`), so the row's band
@@ -223,6 +310,54 @@ with animation effects off; the row staying under the `▾` menu, a tab's menu, 
 selection pulled to the top row; Ctrl+Tab's peek; the Agent Manager page's hold; the caption buttons, Snap Layouts, the
 window drag and the top resize band on an out row, and none of them on an away one; the cog's switch and the menu item in
 step across two windows; the terminal's size unchanged by every reveal.
+
+### Never from above the open side panel
+
+Built 2026-11-28, NOT BUILT yet (the next build must PURGE: `TerminalPage.idl`, `TerminalWindow.idl` and `TerminalPage.h`'s
+data members changed). The user's request: "When sidemenu is open but top bar is auto-collapsed, dont let top bar open if
+its above side menu". The side panel's header (`+`, the funnel, Sum, Closed, `⋯`) sits right under the window's top edge,
+so a pointer heading for it — or overshooting to the top on the way — rested in the 4-DIP band and the row slid down over
+the very buttons it was going for.
+
+- **What changed:** while the side panel is EXPANDED and on screen, the top edge above its column and its 3-DIP splitter
+  never brings the row out: neither a rest (mouse, pen) nor a finger's tap in the top 16 DIPs. A rest that started above
+  the terminal and slides over the panel's part is cancelled, like a rest that left the edge. The rest of the edge works
+  as before.
+- **What did not:** everything else that brings the row (a rest above the terminal, Ctrl+Tab's peek, the keyboard, the
+  Agent Manager page's hold), and the STAY rule: once out, the row stays while the pointer is anywhere in it, above the
+  panel included. Home, `‹ ›` and the first tabs lie there when the panel is docked left, the caption buttons when it is
+  docked right. ⚠ So with a right-docked panel, a maximized window's top-right corner no longer reveals the row: come down
+  at the top above the terminal, then move along the row to ✕.
+- **When it does not apply:** the panel collapsed (its leather card takes no column), not built, or covered by the
+  Sessions page (a full-window page over the whole content: the whole edge reveals while it shows). Agentmaster's settings
+  over a tab dim the panel but leave it in place, so the rule holds then.
+- **The page's half** (`TerminalPage.AgentTabRow.cpp`): `_TabRowNoRevealEnds` measures the edge's NO-REVEAL ENDS — the
+  panel's column plus the splitter column in DIPs, at the window edge it is docked to, read from `ContentArea`'s column
+  definitions (which `_SidePanelApplyLayout` writes in pixels before the layout pass that applies them). `_ApplyTabRowAutoHide`
+  sends them with the setting and the hold (`TabRowAutoHideChanged` → `TerminalWindow::TabRowNoRevealLeftDip` /
+  `TabRowNoRevealRightDip` → AppHost → `SetTitlebarAutoHide(enabled, hold, noRevealLeftDip, noRevealRightDip)`), measured
+  only while auto-hide is on, and raised only when an end moved by half a DIP or more. It is re-applied at the end of every
+  `_SidePanelApplyLayout` (an expand or a collapse, a dock flip, a width drag, a window resize), by the Sessions page's show
+  and hide, and by the page overlays' dismiss (a tab switch) and restore (back on the Manager page).
+- **The window host's half** (`NonClientIslandWindow`): the look narrows its edge band to `TabRowRevealSpan` (the client
+  width minus the ends, in whole screen pixels; the stay band keeps the whole width). A pointer move near the top tests the
+  ends in DIPs first (`TabRowInNoRevealEnd`, `kTabRowNoRevealSlackDip` = 1 DIP inside an end), so a move along the top of the
+  panel costs one coordinate read and no look, and the slack keeps the DIP test from ever skipping a look the pixel rule
+  would reveal on (the harness sweeps every common scale for it). A finger's tap uses the exact DIP test. The frame border
+  row's moves look as before; the look itself applies the ends.
+- **Logs:** `[tabrow] the top edge never reveals the row over the left 323 DIPs (the open side panel)` when WHICH ends are
+  quiet changes (the panel opened, closed or moved to the other edge; added to `auto-hide on` when it turns on with a panel
+  open), and `[tabrow] the whole top edge reveals the row` when they go. A width change alone logs nothing: a window resize
+  moves it.
+- **Tests:** `TestTabRowAutoHide`'s no-reveal block (the span at every dock, scale and broken input, the DIP test, a
+  1.4-million-point sweep proving the move filter never skips a revealing look, which fails 72 times without the slack) and a
+  visit beside a left-docked panel (no rest above the panel, a reveal above the terminal, staying over the panel's part,
+  a rest slid into the panel cancelled, a finger's tap on the header). E2E: flows TAB-13 E9 (spec only).
+- **Owed after a build (PURGED):** with the panel docked left and then right, a rest at the top above it brings nothing
+  while a rest above the terminal brings the row, which then stays while the pointer moves along it over the panel; the
+  boundary at the splitter at 100 % and 150 %; a finger's tap on the panel's header; a collapse, an expand and a dock flip
+  moving the quiet part at once (their `[tabrow]` lines); the Sessions page lifting it; a window resize keeping it on the
+  panel's new width.
 
 ## The header
 
@@ -266,7 +401,9 @@ step across two windows; the terminal's size unchanged by every reveal.
   `#FFC107` on a dark tab, `#B02A00` on a light one; copied by `_SyncCacheWarmEmberColor`). The embers
   are drawn last (over the favorite crown), the glow first (under the flash ring); each ember rests at
   opacity 0 and rises ≤ 3 DIP inside the 18 px cell. Animated only while the header is in the live tree
-  and Windows' animation effects are on (a still crown = the steady glow, embers hidden).
+  and Windows' animation effects are on (a still crown = the steady glow, embers hidden). The embers'
+  container hangs on the sparks canvas only while they run (UI_THREAD.md §20g, item 7; NOT BUILT yet): a
+  stop detaches it, so XAML's frame walk no longer visits a crown that was warm once for the rest of the run.
 - **The favorite marker** (FAVORITES.md §5a), chosen by `favoriteIcon`: **Crown** (default) — a gold
   (`#F5C242`) `Path` crown at the dot's north-west, tilted, drawn over the dot — or **Star** — the dot as
   the center of a white, gold-tipped five-point star drawn behind it. `HeaderAgentFavoriteCrown` /
@@ -297,7 +434,9 @@ Agentmaster's items in a tab's context menu (shown for a managed session unless 
 when the flyout opens): Activate Tab and Activate All Tabs (N) for dormant tabs, Set Note… (F3) / Edit Note… (F3) right
 under Rename tab (F2) ([SESSION_NOTES.md](SESSION_NOTES.md) §3a: the note editor card under the tab; F3 is the
 `agentOpenSessionNote` action, which passes the key through on a shell tab), Mark Unread, Open In
-Explorer (`OpenSessionFolder`: the effective folder), Copy ▸ (`CopySessionField`), Show Transcript, Tags,
+Explorer (`OpenSessionFolder`: the effective folder), Copy ▸ (`CopySessionField`), Show Transcript (F4)
+([TRANSCRIPT_OVERLAY.md](TRANSCRIPT_OVERLAY.md) §3m: F4 is the `agentShowSessionTranscript` action — the focused tab's
+transcript, F4 again closes the view; it passes the key through on a shell tab), Tags,
 Filter ▸ right under Tags (the side panel card menu's Filter lines for the tab's session, filled at every open by
 `TerminalPage::_SidePanelFillTabFilterMenu`; a pick narrows this window's side panel and brings its cards on screen —
 [SIDE_PANEL.md](SIDE_PANEL.md) §2l *The Folder line's own click, and the tab menu's Filter*),

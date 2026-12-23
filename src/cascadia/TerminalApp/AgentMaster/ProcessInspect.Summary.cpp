@@ -346,17 +346,19 @@ namespace Agentmaster
         return out;
     }
 
-    static std::wstring RenderSessionSummaryBoxImpl(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryConversationRow>* conversation);
+    static std::wstring RenderSessionSummaryBoxImpl(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryConversationRow>* conversation, SummaryMessageOrder order);
     // Agentmaster (extra-safe): the renderers do NOT self-contain (the tab-tooltip lane's hardening
     // comment said exactly that) yet run on background threads / fire_and_forget coroutines with no
     // frame to catch a throw — a std::bad_alloc mid-string-build was a process kill (the v0.6.x
     // resume crash-loop class). Contain + return empty (the caller's "nothing to render" path).
     // `conversation`: see the declaration (ProcessInspect.h) — the whole-conversation Messages list, or null.
-    std::wstring RenderSessionSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryConversationRow>* conversation)
+    // `order`: see the declaration — which end of the Messages list is drawn on top (kSummaryListOrder for the
+    // surfaces the owner named; OldestFirst, the default, for the rest).
+    std::wstring RenderSessionSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryConversationRow>* conversation, SummaryMessageOrder order)
     {
         try
         {
-            return RenderSessionSummaryBoxImpl(a, id, cwd, transcriptPath, resumeCmd, liveGlyph, liveLabel, planFile, full, wrapNewlines, truncate, conversation);
+            return RenderSessionSummaryBoxImpl(a, id, cwd, transcriptPath, resumeCmd, liveGlyph, liveLabel, planFile, full, wrapNewlines, truncate, conversation, order);
         }
         catch (...)
         {
@@ -366,7 +368,7 @@ namespace Agentmaster
         }
     }
 
-    static std::wstring RenderSessionSummaryBoxImpl(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryConversationRow>* conversation)
+    static std::wstring RenderSessionSummaryBoxImpl(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines, bool truncate, const std::vector<SummaryConversationRow>* conversation, SummaryMessageOrder order)
     {
         std::wstring glyph = liveGlyph, label = liveLabel;
         const bool isPlan = a.hasPlanContent || a.hasExitPlanMode;
@@ -445,12 +447,20 @@ namespace Agentmaster
             // a lone `kSummaryCompactionMark + <label>` line (the summary's compaction lines). `a.userMsgs` alone
             // is only the part after the LAST /compact (AnalyzeSessionTranscript restarts it at each boundary), so
             // a session compacted since its last prompt would list nothing at all.
+            // Agentmaster (the summary's message order, 2026-11-28): the rows are walked in `order` — NewestFirst reads
+            // them from the last to the first (SummaryDisplayIndex), so the latest prompt is the top line, and the
+            // numbers count down from the prompt count (SummaryMessageNumbering): every prompt shows the number it
+            // shows in time order. A separator / compaction row, walked in the same mirror, still lands between the
+            // same two prompts.
             if (!conversation->empty())
             {
                 sep();
-                int n = 1;
-                for (const auto& row : *conversation)
+                const size_t count = conversation->size();
+                const SummaryNumbering numbering = SummaryMessageNumbering(SummaryConversationPromptCount(*conversation), order);
+                int n = numbering.first;
+                for (size_t k = 0; k < count; ++k)
                 {
+                    const SummaryConversationRow& row = (*conversation)[SummaryDisplayIndex(k, count, order)];
                     // A compaction row first: its text and sessionId are empty, so the prompt branch below would
                     // number it as an empty prompt. It never takes a number — the count runs straight through.
                     if (!row.compactions.empty())
@@ -467,17 +477,23 @@ namespace Agentmaster
                         o += L"\n";
                         continue;
                     }
-                    line(L" " + std::to_wstring(n++) + L". " + SummaryEscapeMsg(row.text, wrapNewlines, truncate));
+                    line(L" " + std::to_wstring(n) + L". " + SummaryEscapeMsg(row.text, wrapNewlines, truncate));
+                    n += numbering.step;
                 }
             }
         }
         else if (!a.userMsgs.empty())
         {
             sep();
-            int i = 1;
-            for (const auto& m : a.userMsgs)
+            // The classic list (the part after the last /compact) in `order` too: NewestFirst walks it backwards and
+            // counts its numbers down, so its top line is the latest prompt, numbered as in time order.
+            const size_t count = a.userMsgs.size();
+            const SummaryNumbering numbering = SummaryMessageNumbering(static_cast<int>(count), order);
+            int i = numbering.first;
+            for (size_t k = 0; k < count; ++k)
             {
-                line(L" " + std::to_wstring(i++) + L". " + SummaryEscapeMsg(m, wrapNewlines, truncate));
+                line(L" " + std::to_wstring(i) + L". " + SummaryEscapeMsg(a.userMsgs[SummaryDisplayIndex(k, count, order)], wrapNewlines, truncate));
+                i += numbering.step;
             }
         }
         // Agentmaster: the artifacts block — Skills Loaded, then Files Created / Edited / Read (this
@@ -527,13 +543,14 @@ namespace Agentmaster
         return o;
     }
 
-    static std::wstring RenderCodexSummaryBoxImpl(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full);
+    static std::wstring RenderCodexSummaryBoxImpl(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full, SummaryMessageOrder order);
     // Agentmaster (extra-safe): same containment as RenderSessionSummaryBox above.
-    std::wstring RenderCodexSummaryBox(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full)
+    // `order`: see the declaration (ProcessInspect.h) — which end of the prompt list is drawn on top.
+    std::wstring RenderCodexSummaryBox(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full, SummaryMessageOrder order)
     {
         try
         {
-            return RenderCodexSummaryBoxImpl(info, id, cwd, transcriptPath, resumeCmd, liveGlyph, liveLabel, full);
+            return RenderCodexSummaryBoxImpl(info, id, cwd, transcriptPath, resumeCmd, liveGlyph, liveLabel, full, order);
         }
         catch (...)
         {
@@ -543,7 +560,7 @@ namespace Agentmaster
         }
     }
 
-    static std::wstring RenderCodexSummaryBoxImpl(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full)
+    static std::wstring RenderCodexSummaryBoxImpl(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full, SummaryMessageOrder order)
     {
         std::wstring o;
         const auto line = [&o](const std::wstring& s) { o += s; o += L"\n"; };
@@ -576,10 +593,16 @@ namespace Agentmaster
         if (!info.userPrompts.empty())
         {
             sep();
-            int i = 1;
-            for (const auto& m : info.userPrompts)
+            // Agentmaster (the summary's message order, 2026-11-28): the prompts in `order` — NewestFirst walks the
+            // rollout's list backwards and counts the numbers down, so the latest prompt is the top line and every
+            // prompt keeps the number the rollout's order gives it (the Claude list's rule, SummaryDisplayIndex).
+            const size_t count = info.userPrompts.size();
+            const SummaryNumbering numbering = SummaryMessageNumbering(static_cast<int>(count), order);
+            int i = numbering.first;
+            for (size_t k = 0; k < count; ++k)
             {
-                line(L" " + std::to_wstring(i++) + L". " + SummaryEscapeMsg(m));
+                line(L" " + std::to_wstring(i) + L". " + SummaryEscapeMsg(info.userPrompts[SummaryDisplayIndex(k, count, order)]));
+                i += numbering.step;
             }
         }
         while (!o.empty() && o.back() == L'\n')

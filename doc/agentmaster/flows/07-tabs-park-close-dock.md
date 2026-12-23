@@ -417,7 +417,8 @@ one setting, every window), the window's top row (the tabs, Home, `+`, `▾`, mi
 left of it on screen. Resting the pointer 0.15 s at the window's top edge slides it out OVER the terminal in 0.15 s; 0.6 s
 after the pointer leaves it slides away. The terminal never changes size for it. It stays while a menu or the `+` card
 from it is open, while the window shows its Agent Manager page, and through a tab drag or a rename; Ctrl+Tab /
-Ctrl+Shift+Tab / Ctrl+Alt+1…9 bring it out for 1.5 s; a selection pulled to the top row never brings it out.
+Ctrl+Shift+Tab / Ctrl+Alt+1…9 bring it out for 1.5 s; a selection pulled to the top row never brings it out; the top edge
+above the open side panel never brings it out (E9).
 
 **Phases**
 1. **Turn it on from ▾.** *Do:* F-S; click `▾`; click **Auto-hide the tab row**. *Expect:* the menu closes; the row stays
@@ -467,6 +468,23 @@ Ctrl+Shift+Tab / Ctrl+Alt+1…9 bring it out for 1.5 s; a selection pulled to th
 - **E6 The system title bar** (Windows Terminal's `showTabsInTitlebar` off) → nothing auto-hides; `▾`'s item is disabled
   and its tooltip says why.
 - **E7 A finger** → a tap in the top 16 px brings the row out; a tap in the terminal lets it go.
+- **E8 Tagged tabs** (NOT BUILT, 2026-11-23; the user's report: "When we hide and a tab has tags then the tag shows at the
+  top") → with the row away, nothing of any tab's tag ribbons stays at the window's top: the ribbons close as the row starts
+  to leave and hang under their tab again once it has landed (a slide in shows them only at its end); a tag added while
+  the row is away first shows when the row comes out. *Check:* [UI] a crop of the window's top 16 px with the row away
+  holds only the terminal's pixels (no ribbon color), and after a reveal each ribbon hangs below its own tab;
+  [LOG] no `[tabrow] telling the page the row is … threw`.
+- **E9 Above the open side panel** (NOT BUILT, 2026-11-28; the user's request: "When sidemenu is open but top bar is
+  auto-collapsed, dont let top bar open if its above side menu"; TAB_STRIP.md *Never from above the open side panel*) →
+  with the side panel EXPANDED (docked left, then right), resting at the window's top edge above the panel or its splitter
+  for 2 s brings nothing, and a finger's tap there (on the panel's header) works the header, not the row; resting above
+  the terminal brings the row as in phase 2, and moving the pointer along the out row over the panel keeps it out (Home and
+  the first tabs are reachable); a rest started above the terminal and slid onto the panel's part within 0.15 s brings
+  nothing. Collapse the panel (`⋯` › Collapse): the whole edge brings the row again; expand it: the panel's part is quiet
+  again at once. Open the Sessions page (it covers the panel): the whole edge brings the row while it shows. *Check:*
+  [LOG] `[tabrow] the top edge never reveals the row over the left <N> DIPs (the open side panel)` at the expand and the
+  dock flip (the right <N> after it), `[tabrow] the whole top edge reveals the row` at the collapse and while the Sessions
+  page shows; no `[tabrow] reveal (the pointer rested at the top edge)` during the rests above the panel.
 
 ---
 

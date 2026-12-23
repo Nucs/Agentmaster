@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -158,7 +159,7 @@ namespace Agentmaster
     // The PowerShell host EXEC-FORM hooks spawn directly: Windows PowerShell 5.1 (<System32>\
     // WindowsPowerShell\v1.0\powershell.exe, always present on Windows 10/11 and measured the quickest
     // and steadiest start for the forwarder: ~0.21-0.40 s vs pwsh 7's ~0.29-0.69 s), falling back to
-    // ResolvePwshLauncher's pick (pwsh.exe on PATH) when System32's copy is missing.
+    // FindPowerShell7's pick when System32's copy is missing.
     // Returns a full path, or "" when no PowerShell exists at all (the caller then keeps shell form).
     // Never throws.
     std::wstring ResolveHookHostExe();
@@ -228,7 +229,7 @@ namespace Agentmaster
     //   as the session's FIRST turn on startup — the zero-race way to hand a new session its opening
     //   message (no stdin injection, no TUI-init Enter-eaten window; the prompt fires a real
     //   UserPromptSubmit hook, so state/record ride the normal push path). PS-quoted via
-    //   PsDoubleQuote — the managed commandline is invoked by the pwsh host's `&` operator
+    //   PsProgramArgument — the managed commandline is invoked by the pwsh host's `&` operator
     //   (BuildPwshHostedCommandline), so PowerShell parsing rules govern the arg. Empty => no arg
     //   (byte-identical to the pre-parameter commandline).
     // extraArgs (Agentmaster, PRESETS): pre-rendered claude arguments (RenderLaunchExtraArgs: --effort,
@@ -309,7 +310,7 @@ namespace Agentmaster
     std::wstring BuildClaudeAttachCommandline(std::wstring_view claudeLauncher, std::wstring_view jobId);
 
     // Agentmaster (PRESETS): render a compiled launch's command-line additions — `--effort <level>`, then
-    // `--append-system-prompt "<note>"` (PsDoubleQuote: the managed command line runs under the pwsh host's
+    // `--append-system-prompt "<note>"` (PsProgramArgument: the managed command line runs under the pwsh host's
     // `&` operator, so PowerShell parses it), then the preset's extra arguments verbatim. --model is NOT
     // here: BuildClaudeCommandline's modelOverride carries it, so a preset model and a picked model quote
     // the same way.
@@ -375,7 +376,79 @@ namespace Agentmaster
     // agent's own command line, invoked verbatim; authTokenEnv = the key carrier's variable NAME (or empty).
     // Returns the command line for the ConPTY (its length is what kHandoverPromptEscapedBudget protects).
     // Throws only std::bad_alloc.
-    std::wstring BuildPwshHostedCommandline(std::wstring_view pwshLauncher, std::wstring_view innerCommandline, std::wstring_view authTokenEnv = {});
+    // hold (Agentmaster, the CONVERSATION HOLD, OBSERVER.md §22 — 2026-11-23): non-null for a launch that RESUMES a conversation
+    // (ConversationHoldGateForSpec): the script then runs BuildConversationHoldGateScript's gate FIRST, inside the console guard and
+    // before the key carrier, so a tab whose conversation another live claude runs waits with a notice instead of starting a
+    // second claude on it. Null (every fresh launch, fork, attach, codex) = the script is byte-identical to before.
+    struct ConversationHoldGate;
+    std::wstring BuildPwshHostedCommandline(std::wstring_view pwshLauncher, std::wstring_view innerCommandline, std::wstring_view authTokenEnv = {}, const ConversationHoldGate* hold = nullptr);
+
+    /// <summary>
+    /// The inputs of a resume's CONVERSATION HOLD gate (OBSERVER.md §22): which conversation, and the profile's files the gate
+    /// writes and reads. Built by ConversationHoldGateIn / ConversationHoldGateForSpec; every path is spliced into the gate's
+    /// script as a PowerShell single-quoted literal (PsSingleQuote), the id only when IsConversationHoldId accepts it.
+    /// </summary>
+    struct ConversationHoldGate
+    {
+        /// <summary>The conversation the launch resumes (claude's hyphenated GUID).</summary>
+        std::wstring conversationId;
+        /// <summary>&lt;profile&gt;\conversation-hold\&lt;id&gt;.held — written while the gate waits (ConversationHold.h).</summary>
+        std::wstring heldFilePath;
+        /// <summary>&lt;profile&gt;\conversation-hold\&lt;id&gt;.go — "Start anyway" names the waiting gate's process in it.</summary>
+        std::wstring goFilePath;
+        /// <summary>&lt;profile&gt;\hooks.log — the gate appends its [conv-hold] lines (held, released and why).</summary>
+        std::wstring logFilePath;
+    };
+
+    /// <summary>
+    /// PURE: the PowerShell GATE a resume runs before claude (OBSERVER.md §22). It reads claude's presence rows
+    /// (&lt;CLAUDE_CONFIG_DIR | ~\.claude&gt;\sessions\*.json) the way FindLiveClaudeOnConversation does — an interactive row of the
+    /// conversation whose process is a live `claude` started at the row's procStart — and when one runs it:
+    ///   * waits up to 3 s without a word (a Restart's old claude, or one that is ending, leaves by itself);
+    ///   * prints a three-line notice naming that claude (pid, start, folder) and saying how to go on;
+    ///   * writes the HELD file and a "[conv-hold] ... held" line into hooks.log;
+    ///   * waits until Enter is pressed in the tab, a GO file names this PowerShell's own process (Telegram's ▶ Start anyway), or
+    ///     the claude has ended (the rows are read again every second); then deletes the HELD file, says why in the tab and in
+    ///     hooks.log, and returns — the launch script's next statement starts claude.
+    /// With no live claude on the conversation it returns at once, silent (one presence read). Every step is inside try/catch: a gate
+    /// that fails in any way lets the launch go on, as before it existed. It runs in a script block of its own (&amp;{}), so none of
+    /// its names reaches the console guard's or the -NoExit prompt's scope.
+    /// </summary>
+    /// <param name="gate">The conversation and the files (ConversationHoldGateIn).</param>
+    /// <returns>The script (newline-separated statements, ~2,200 characters: ~6,000 command-line characters once base64'd — a resume
+    /// carries no prompt, so kHandoverPromptEscapedBudget is not touched); "" when the id is not claude's GUID form or a path is
+    /// empty (no gate rather than a script with holes).</returns>
+    /// <exception cref="std::bad_alloc">The script could not be built.</exception>
+    std::wstring BuildConversationHoldGateScript(const ConversationHoldGate& gate);
+
+    /// <summary>PURE: the gate of <paramref name="conversationId"/> with its files in <paramref name="stateDir"/> (ConversationHold.h paths,
+    /// &lt;stateDir&gt;\hooks.log).</summary>
+    /// <param name="stateDir">The active profile folder.</param>
+    /// <param name="conversationId">The conversation the launch resumes.</param>
+    /// <returns>The gate's inputs.</returns>
+    /// <exception cref="std::bad_alloc">A path could not be built.</exception>
+    ConversationHoldGate ConversationHoldGateIn(std::wstring_view stateDir, std::wstring_view conversationId);
+
+    /// <summary>
+    /// PURE: the conversation a spawn spec RESUMES, or "" — a `--resume &lt;id&gt;` of the spec's own id, not a fork (`--fork-session`
+    /// starts a NEW conversation beside its source, which may legitimately run on) and not an attach (attachJobId: the background job
+    /// keeps running the turns itself). A fresh launch (`--session-id`) has no transcript yet, so nothing can be running it.
+    /// </summary>
+    /// <param name="spec">The spec a launch seam is about to host.</param>
+    /// <returns>spec.sessionId for a plain resume; "" otherwise.</returns>
+    /// <exception cref="std::bad_alloc">The id could not be copied.</exception>
+    std::wstring ResumedConversationOf(const ClaudeSpawnSpec& spec);
+
+    /// <summary>
+    /// The gate a launch seam passes to BuildPwshHostedCommandline for <paramref name="spec"/>: ConversationHoldGateIn(the active
+    /// profile, ResumedConversationOf(spec)) for a plain resume of a GUID-form conversation; nullopt for anything else (the hosted
+    /// script is then exactly as before). Every Claude launch seam that can resume calls it: a restore, a dormant tab's start, a
+    /// Restart, a Deactivate's parked tab, a Sessions-page or Telegram resume.
+    /// </summary>
+    /// <param name="spec">The spec.</param>
+    /// <returns>The gate, or nullopt.</returns>
+    /// <exception cref="std::bad_alloc">A path could not be built.</exception>
+    std::optional<ConversationHoldGate> ConversationHoldGateForSpec(const ClaudeSpawnSpec& spec);
 
     // Agentmaster (the console guard, 2026-10-21). Wrap the pwsh script that runs a TUI agent so the
     // console comes back the way it was when the agent exits — however it exits. The incident it fixes:
@@ -404,19 +477,36 @@ namespace Agentmaster
 
     // Quote a string as a PowerShell single-quoted literal: 'text', with every embedded
     // single quote doubled (the ONLY escape that exists inside PS single quotes — backslashes
-    // and $ are inert there). Used to embed the per-profile bridge.json path into the
+    // and $ are inert there). The typographic ones (’ and its kin, IsPowerShellSingleQuote) count
+    // too. Used to embed the per-profile bridge.json path into the
     // generated forwarder script. Pure + unit-tested.
     std::wstring PsSingleQuote(std::wstring_view s);
 
     // Agentmaster (COMMANDS.md): quote a string as a PowerShell DOUBLE-quoted argument — "text"
-    // with the three characters PS interprets inside double quotes backtick-escaped (` -> ``,
-    // " -> `", $ -> `$). Used for the launch commandline's initial-prompt positional arg: the
+    // with everything PS interprets inside double quotes backtick-escaped (` -> ``, " -> `",
+    // $ -> `$, and “ ” „ like " : IsPowerShellDoubleQuote). Used for the launch commandline's
+    // initial-prompt positional arg: the
     // managed commandline runs under the pwsh host's `&` operator (BuildPwshHostedCommandline),
     // so PS parsing — not CreateProcessW — governs its args, and a path carrying $ or ` must not
     // expand. (PsSingleQuote is unsuitable here only by convention — the commandline's existing
     // args are all double-quoted, and mixing styles in one line reads worse in Copy-Launch-CLI.)
-    // Pure + unit-tested.
+    // Pure + unit-tested. ⚠ A text that goes on to a PROGRAM takes PsProgramArgument instead.
     std::wstring PsDoubleQuote(std::wstring_view s);
+
+    /// <summary>
+    /// PsDoubleQuote for a text PowerShell hands on to a program (claude's first message, a preset's note), written so that the
+    /// program gets it unchanged from the PowerShell sessions run in.
+    /// </summary>
+    /// <remarks>
+    /// PowerShell before 7.3 puts an argument on the program's command line without escaping the double quotes in it: a briefing
+    /// ended at its first quoted phrase, and the rest arrived as further arguments. There the quotes are escaped here (a backslash,
+    /// the rule C programs read their command line by); from 7.3 on PowerShell does it itself, and doing it twice would show the
+    /// backslashes.
+    /// </remarks>
+    /// <param name="text">The text.</param>
+    /// <returns>The argument for the script, quotes included.</returns>
+    /// <exception cref="std::bad_alloc">If it cannot be allocated.</exception>
+    std::wstring PsProgramArgument(std::wstring_view text);
 
     // Agentmaster (COMMANDS.md — /handover content injection). The COMMANDLINE-TIER threshold, in
     // POST-PsDoubleQuote-escape characters — NOT a truncation bound (the message is NEVER
@@ -433,15 +523,15 @@ namespace Agentmaster
     // quoted prompt. That leaves ~10,500 escaped chars for the prompt; the constant keeps ~500 of
     // margin. (It was 11,500 until 2026-10-21, sized before the key carrier and the guard existed: with
     // both, a budget-sized prompt no longer fits.) Escaped chars ≈ raw chars
-    // + one per ` " $ (PsDoubleQuote doubles exactly those three), which is why the tier check is
+    // + one per ` $ and double quote (PsDoubleQuote doubles exactly those), which is why the tier check is
     // escape-aware, not raw-length. A document over the budget is NOT lost: it takes the paste tier.
     // tests_spawn_sched.cpp builds the worst case (long paths, a preset, a budget-sized prompt) and
     // checks it against CreateProcessW's 32,767.
     inline constexpr size_t kHandoverPromptEscapedBudget = 10'000;
 
-    // PURE: `text`'s POST-PsDoubleQuote-escape character cost (the tier check's input — the
-    // PsDoubleQuote cost model: ` " $ cost 2, everything else 1). Unit-tested against the REAL
-    // PsDoubleQuote output size so the model can't drift.
+    // `text`'s character cost inside PsProgramArgument's quotes (the tier check's input — the
+    // PsDoubleQuote cost model: ` $ and a double quote cost 2, everything else 1; a plain double quote costs 3 on a
+    // PowerShell before 7.3). Unit-tested against the REAL output size so the model can't drift.
     size_t PsEscapedCost(std::wstring_view text);
 
     // Agentmaster (COMMANDS.md — /handover content injection). Read the handover markdown and
@@ -603,8 +693,20 @@ namespace Agentmaster
     // the historical location — or ~/.agentmaster-dev for AgentmasterDev). Created if absent.
     std::wstring AgentmasterStateDir();
 
-    // Append a line to <AgentmasterStateDir>\<fileLeaf> as UTF-8. Thread-safe, best-effort
-    // (swallows all I/O errors). Used as M5's live verification surface for hook -> state.
+    /// <summary>
+    /// Append a line to &lt;AgentmasterStateDir&gt;\&lt;fileLeaf&gt; as UTF-8, stamped "[HH:MM:SS.mmm] " at a line start.
+    /// Thread-safe, best-effort (swallows all I/O errors). Used as M5's live verification surface for hook -> state, and
+    /// by every log line of the engine and the UI.
+    /// </summary>
+    /// <param name="fileLeaf">The log file's name in the profile ("hooks.log", "autorunner.log", "scanner.log", …).</param>
+    /// <param name="line">The record, normally one whole line ending in '\n'.</param>
+    /// <remarks>
+    /// Cheap enough for the UI thread (UI_THREAD.md §20i, LOGGING.md "How a line is written"): the module's shared appender
+    /// (LogAppender.h) keeps one append handle per file while lines come — one WriteFile into the file cache, ~2.6 µs — and
+    /// closes it after 250 ms of quiet. The line is in the file when this returns, so a crash loses nothing. ⚠ While a file
+    /// is held, a reader that refuses to share writing (.NET's File.ReadAllText) cannot open it: read the logs shared for
+    /// writing. ⚠ The logging path: never log from anything this calls (the LOGGING-PATH RECURSION RULE in ClaudeSpawn.cpp).
+    /// </remarks>
     void AppendStateLog(std::wstring_view fileLeaf, std::wstring_view line);
 
     // Agentmaster: the USER-NAVIGATION audit trail. Writes "[nav] <msg>\n" to hooks.log so the
@@ -679,16 +781,60 @@ namespace Agentmaster
     // project name) is probed in the extended-length form, so it is FOUND — a missed transcript makes a
     // restore start a fresh conversation under the same id, which Claude refuses while the transcript
     // exists, so the tab could never resume. The returned path is the plain form, as always.
+    // Agentmaster (PRESSURE_POINTS.md §6, HOOKS.md "Transcript watcher"): a transcript the process's transcript
+    // index holds (SetTranscriptIndexLookup) is answered from memory, with no file-system call; every other answer
+    // — no index, an index not healthy right now, or one that does not hold the id — comes from the folder walk
+    // as before. So a "" here is always the walk's own verdict: launch decisions (resume or fresh, re-fork,
+    // retire a record) may rely on it. A periodic reader that retries anyway and wants the index's "" too calls
+    // LookupClaudeTranscriptPath instead.
     std::wstring ResolveClaudeTranscriptPath(std::wstring_view sessionId);
 
     // ResolveClaudeTranscriptPath over a given projects folder — the test seam (tests_spawn_sched.cpp points it at a
-    // temporary folder; the app passes ClaudeProjectsDir()).
+    // temporary folder; the app passes ClaudeProjectsDir()). Always the folder walk: it never asks the index.
     //   projectsDir — the <claude-config>\projects folder to search; "" finds nothing.
     //   sessionId   — the session id; "" finds nothing.
     //   returns     — <projectsDir>\<folder>\<sessionId>.jsonl for the first project folder that has it (plain form,
     //                 however long), or "" when none does or the folder cannot be listed.
     //   throws      — std::bad_alloc only.
     std::wstring ResolveClaudeTranscriptPathIn(const std::wstring& projectsDir, std::wstring_view sessionId);
+
+    // Agentmaster (PRESSURE_POINTS.md §6): what the process's transcript index says about one session id.
+    enum class TranscriptIndexAnswer : uint8_t
+    {
+        Unknown, // no index answers for this folder right now (none published, not healthy yet, another folder): walk
+        Found, // the index holds a transcript for the id: `path` is it
+        Absent, // the healthy index holds none: no transcript exists, as far as the watch has seen (milliseconds behind)
+    };
+
+    // Agentmaster (PRESSURE_POINTS.md §6): the process-wide transcript index lookup — the SessionScanner's
+    // TranscriptWatcher (LookupProcessTranscriptIndex, TranscriptWatcher.h), installed by SessionScanner::Start.
+    // ClaudeSpawn.cpp only holds the pointer: every program that compiles it without the watcher (the session
+    // database's service) leaves it unset and keeps the folder walk. It must not throw, and must answer Unknown
+    // for any `projectsDir` other than the one its index watches.
+    //   projectsDir — the projects folder the caller would walk (ClaudeProjectsDir()).
+    //   sessionId   — the session id (any case).
+    //   path        — out: the indexed transcript path for Found; left empty otherwise.
+    //   returns     — the index's answer (TranscriptIndexAnswer).
+    using TranscriptIndexLookup = TranscriptIndexAnswer (*)(std::wstring_view projectsDir, std::wstring_view sessionId, std::wstring& path) noexcept;
+
+    // Sets (or clears, with nullptr) the transcript index lookup; later resolutions use it. Thread-safe (an atomic
+    // pointer: every lane resolves paths on its own thread).
+    //   lookup — LookupProcessTranscriptIndex, or nullptr for "always walk".
+    // Never throws.
+    void SetTranscriptIndexLookup(TranscriptIndexLookup lookup) noexcept;
+
+    // Agentmaster (PRESSURE_POINTS.md §6): the FAST transcript lookup for readers that ask again and again — a
+    // Telegram topic waiting for its session's first transcript, the inferred-folder color scan. The healthy index's
+    // answer is final both ways, so a session with no transcript costs no file-system call at all (the folder walk
+    // probes every project folder: 311 on the 2026-12-04 fleet, for each such session on every retry). With no
+    // index answering it walks, exactly like ResolveClaudeTranscriptPath.
+    // ⚠ Its "" may be a few milliseconds behind a transcript Claude has just created (the watch delivers the
+    // creation ~0.4 ms after the write): never decide anything lasting from it — resume or fresh, re-fork, retiring a
+    // record. Those ask ResolveClaudeTranscriptPath or ClaudeConversationExists, which confirm a "" with the walk.
+    //   sessionId — the session id; "" finds nothing.
+    //   returns   — the transcript path, or "" when the index (or, without one, the walk) has none.
+    //   throws    — std::bad_alloc only.
+    std::wstring LookupClaudeTranscriptPath(std::wstring_view sessionId);
 
     // The transcript a session's DISPLAY surfaces read — see ResolveClaudeDisplayTranscript.
     struct ClaudeDisplayTranscript
@@ -745,6 +891,26 @@ namespace Agentmaster
     // has a durable on-disk source the PendingPaste.h resolver can anchor to (PENDING_INPUT.md §2b).
     // Empty if the config dir is unresolvable. [Agentmaster]
     std::wstring ClaudePasteCacheDir();
+
+    // The Claude LOGIN file: <claude-config>\.credentials.json (same resolution as ClaudeProjectsDir). Claude Code keeps the
+    // user's sign-in there on Windows (the OAuth tokens, in plain text), shared by every claude.exe of the user, and tracks it by
+    // the file's MODIFICATION TIME: before each request it compares the time with the one it last loaded and reloads the login
+    // when it moved (2.1.322: `if (mtime !== lastCredentialsMtimeMs) reload`). So a /login in any tab, or one claude refreshing
+    // the token, changes it for all of them. Empty if the config dir is unresolvable.
+    // ⚠ Agentmaster never opens this file: it holds the user's tokens. Only its time is read (ClaudeLoginFileWrittenUnixMs).
+    // ⚠ Resolved from Agentmaster's own environment: a session whose per-folder env or preset points CLAUDE_CONFIG_DIR
+    //   elsewhere keeps its login there (the transcript lookup, ClaudeProjectsDir, shares the limit). [Agentmaster]
+    std::wstring ClaudeCredentialsFilePath();
+
+    // When the Claude login file (ClaudeCredentialsFilePath) was last written, wall-clock Unix milliseconds: the very stamp
+    // Claude Code reloads its sign-in by. Metadata only (GetFileAttributesExW): the file is never opened, so no token is ever
+    // read. The automatic restart of a failed sign-in watches it (ConnectionLostRestart.h, JudgeSignInLoginChange: a restart is
+    // worth trying only once the login changed after the failing claude loaded it — the user's "monitor for state change, no
+    // reading anything important", 2026-11-26).
+    // Returns 0 when the file is missing (signed out, or the login is kept elsewhere: an API key, a cloud provider), when the
+    // path is unresolvable or names a folder, and when its attributes cannot be read. Never throws (a failure is logged, Rule
+    // #18, and reads as 0). [Agentmaster]
+    int64_t ClaudeLoginFileWrittenUnixMs() noexcept;
 
     // The IMPURE half of the paste resolver (PendingPaste.h is the pure brain): detect the markers in
     // `draft`, read the cache files under `cacheDir` (per-file + total size caps; missing dir => no
@@ -919,9 +1085,10 @@ namespace Agentmaster
     std::wstring MaterializeLaunchSettingsFile(const std::wstring& stateDir, const AppSettings& settings, std::wstring_view claudeExePath, const std::wstring& forwarderPath, const CompiledClaudeLaunch& launch);
 
     // Resolve the real `claude` launcher on PATH (searched as claude.exe/.cmd/.bat, in that
-    // order). MUST be called BEFORE the shim dir is prepended to PATH so it never resolves to
-    // our own shim. Returns the full path, or empty if claude is not found on PATH. Used to author
-    // the hand-typed-adoption shim (where a .cmd launcher is fine — the shim re-invokes it).
+    // order). An Agentmaster shim on PATH, ours or another install's, is never returned: a shim that
+    // took one for the real claude would call itself without end. Returns the full path, or empty if
+    // claude is not found on PATH. Used to author the hand-typed-adoption shim (where a .cmd launcher
+    // is fine — the shim re-invokes it).
     std::wstring ResolveRealClaude();
 
     // Agentmaster (native-exe-only policy). Resolve the NATIVE claude.exe to LAUNCH — the only
@@ -966,22 +1133,139 @@ namespace Agentmaster
     // is not found anywhere (the spawn then falls back to the bare `codex` token + the error).
     std::wstring ResolveCodexLauncher();
 
-    // Agentmaster. Resolve the PowerShell host that wraps a managed agent session (see
-    // BuildPwshHostedCommandline), as a FULL PATH (ConPTY's CreateProcessW appends only ".exe" and
-    // ignores PATHEXT, so the full path is mandatory). Prefers `pwsh.exe` (PowerShell 7) on PATH;
-    // falls back to Windows PowerShell (<System32>\WindowsPowerShell\v1.0\powershell.exe — always
-    // present). Empty only if neither is found (the launch then falls back to the bare `pwsh.exe`
-    // token). Resolved ONCE at engine init into Engine::pwshExePath.
-    std::wstring ResolvePwshLauncher();
+    /// <summary>The PowerShell 7 that sessions run in, as found on this PC (POWERSHELL7.md §1).</summary>
+    struct PowerShell7Found
+    {
+        /// <summary>Its pwsh.exe as a full path; "" = this PC has none.</summary>
+        std::wstring exe;
+        /// <summary>Its version; nullopt when the file says none (the Microsoft Store's alias is an empty file).</summary>
+        std::optional<ClaudeFileVersion> version;
+        /// <summary>Where it was found, for Settings and the log: "set in Settings", "on PATH", "in Program Files", ….</summary>
+        std::wstring where;
+    };
 
-    // Write a transparent `claude` PATH shim (claude.cmd for cmd/PowerShell + an
-    // extensionless POSIX `claude` for git-bash) into <stateDir>\shim. Each forwards all args
-    // to the real claude, injecting `--settings <settingsPath>` UNLESS the caller already
-    // passed --settings. Prepending the returned dir to PATH makes a HAND-TYPED `claude` in
-    // any shell self-wire for hooks, so a `+`-tab session is adopted into observe+control.
-    // Returns the shim dir, or empty if no real claude was found (caller then skips the PATH
-    // prepend). `settingsPath` should be in backslash form.
-    std::wstring MaterializeClaudeShim(const std::wstring& stateDir, const std::wstring& settingsPath);
+    /// <summary>The places PowerShell 7 is looked for in, so the harness can point the search at folders of its own.</summary>
+    struct PowerShell7Places
+    {
+        /// <summary>PATH's folders, in order.</summary>
+        std::vector<std::wstring> pathFolders;
+        /// <summary>Folders that hold one folder per version, as Microsoft's MSI lays them out: C:\Program Files\PowerShell.</summary>
+        std::vector<std::wstring> versionFolders;
+        /// <summary>Single files, each with its words for PowerShell7Found::where, in order.</summary>
+        std::vector<std::pair<std::wstring, std::wstring>> files;
+        /// <summary>Whether an installer is still at work on this pwsh.exe. Such a one is passed over: it cannot run yet. Empty =
+        /// never.</summary>
+        std::function<bool(const std::wstring& exe)> unfinished;
+    };
+
+    /// <summary>
+    /// Finds PowerShell 7 among the places given: the user's own choice, then PATH, then the version folders (a stable one before a
+    /// preview, then the newest), then the single files.
+    /// </summary>
+    /// <remarks>
+    /// Its exe is pwsh.exe, never powershell.exe: that one is Windows PowerShell 5.1, whose file version is Windows' own (10.0),
+    /// so a version check alone would take it for a newer PowerShell. PowerShell Core 6 is a pwsh.exe too, and only its version tells.
+    /// </remarks>
+    /// <param name="overridePath">The path from Settings ("" = none). One that is no PowerShell 7 is passed over, not an error.</param>
+    /// <param name="places">Where to look.</param>
+    /// <param name="versionOf">Reads a file's version; the harness gives its own. Empty = ReadClaudeFileVersion.</param>
+    /// <returns>The one to use; `exe` is "" when there is none.</returns>
+    /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+    PowerShell7Found FindPowerShell7In(std::wstring_view overridePath, const PowerShell7Places& places, const std::function<std::optional<ClaudeFileVersion>(const std::wstring&)>& versionOf = {});
+
+    /// <summary>
+    /// Finds PowerShell 7 on this PC, however it was installed: Microsoft's MSI, the Microsoft Store, winget, scoop, a .NET tool, or
+    /// a ZIP the user named in Settings. The same places Windows Terminal looks in for its PowerShell profile, and PATH.
+    /// </summary>
+    /// <remarks>
+    /// Always a full path: ConPTY's CreateProcessW appends only ".exe" and ignores PATHEXT, and a PowerShell that was installed a
+    /// moment ago is on no running program's PATH yet. A few file checks (a millisecond); Engine::pwshExePath caches the answer.
+    /// </remarks>
+    /// <param name="overridePath">AppSettings::powerShell7Path.</param>
+    /// <returns>It; `exe` is "" when this PC has none, and then no session can start (EnsurePowerShell7Available).</returns>
+    /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+    PowerShell7Found FindPowerShell7(std::wstring_view overridePath);
+
+    /// <summary>Whether a pwsh.exe found earlier can be started now: it is still there, and no installer is at work on it.</summary>
+    /// <remarks>
+    /// Microsoft's installer copies several hundred files, pwsh.exe among the first: for 5 to 7 s it is there and cannot run
+    /// (measured), so a session started then died at once. The same goes for an update of PowerShell while Agentmaster runs.
+    /// </remarks>
+    /// <param name="exe">The full path.</param>
+    /// <returns>True when a session can be started in it. A file check and one system call.</returns>
+    /// <exception cref="std::bad_alloc">If a path cannot be allocated (only while an installer runs).</exception>
+    bool PowerShell7Usable(const std::wstring& exe);
+
+    /// <summary>
+    /// Tells the quoting which PowerShell sessions run in (PsProgramArgument, PsEscapedCost). The engine calls it with every one it
+    /// takes; until then the rule of 7.3 and later applies.
+    /// </summary>
+    /// <param name="found">The one sessions run in. A file that says no version counts as a current one: it is the Microsoft Store's
+    /// alias, and the Store keeps its PowerShell up to date.</param>
+    void UsePowerShell7(const PowerShell7Found& found) noexcept;
+
+    /// <summary>
+    /// The three files the generated `claude` shims name, as full paths with backslashes.
+    /// </summary>
+    struct ClaudeShimPaths
+    {
+        /// <summary>The claude the shim runs: whatever PATH finds without the shim (claude.exe, or npm's claude.cmd).</summary>
+        std::wstring realClaude;
+        /// <summary>The hooks file it adds with --settings.</summary>
+        std::wstring settings;
+        /// <summary>The permission switch: while this file exists the shim also passes --dangerously-skip-permissions.</summary>
+        std::wstring skipPermissionsFile;
+    };
+
+    /// <summary>
+    /// The `claude.cmd` shim's text (HOOKS.md "The claude shim"). Pure, so the harness runs the result in the real cmd and
+    /// PowerShell with awkward prompts and folders.
+    /// </summary>
+    /// <remarks>
+    /// Its predecessor put the arguments between quotes of its own and ran the prompt's | and &amp; as commands: check a change
+    /// here by running it, never by reading it. Two limits belong to every .cmd and cannot be fixed inside one: %NAME% in a
+    /// prompt is expanded by cmd, and PowerShell hands a prompt that holds both a double quote and an &amp; to cmd unquoted.
+    /// </remarks>
+    /// <param name="paths">The files to name.</param>
+    /// <param name="folders">Environment variables with their values. One of them stands for the first part of a path that is not
+    /// plain ASCII (a Windows user called José), because cmd cannot read such a path in a script.</param>
+    /// <returns>The script, with CRLF line ends.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    std::wstring BuildClaudeShimCmd(const ClaudeShimPaths& paths, const std::vector<std::pair<std::wstring, std::wstring>>& folders);
+
+    /// <summary>The extensionless `claude` shim for Git Bash and other POSIX shells: the same rules as the .cmd, without its
+    /// quoting trouble.</summary>
+    /// <param name="paths">The files to name (written with forward slashes, in UTF-8).</param>
+    /// <returns>The script, with LF line ends.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    std::wstring BuildClaudeShimSh(const ClaudeShimPaths& paths);
+
+    /// <summary>
+    /// Turns the shims' --dangerously-skip-permissions on or off (AppSettings::shimSkipPermissions), for the next claude typed.
+    /// </summary>
+    /// <remarks>
+    /// It adds or removes one small file the scripts look for and never rewrites the scripts: cmd reads a running script again
+    /// after every command, so a rewrite under a claude that runs for hours would make cmd go on somewhere in the new text.
+    /// </remarks>
+    /// <param name="stateDir">The profile folder.</param>
+    /// <param name="skip">True = pass the flag.</param>
+    /// <returns>False when the file could not be written or removed (logged as [shim]); true otherwise, also when there is no shim.</returns>
+    bool SetClaudeShimSkipsPermissions(const std::wstring& stateDir, bool skip);
+
+    /// <summary>
+    /// Writes the transparent `claude` PATH shim into &lt;stateDir&gt;\shim: claude.cmd for cmd and PowerShell, and an extensionless
+    /// POSIX `claude` for git-bash. Each passes every argument on to the real claude and adds `--settings &lt;settingsPath&gt;`
+    /// unless the caller passed --settings. With the returned folder first on PATH, a HAND-TYPED `claude` in any shell fires
+    /// Agentmaster's hooks, so a `+`-tab session is adopted into observe + control.
+    /// </summary>
+    /// <remarks>Engine start only: a later rewrite could disturb a shim that is running (SetClaudeShimSkipsPermissions).</remarks>
+    /// <param name="stateDir">The profile folder.</param>
+    /// <param name="settingsPath">The hooks file, in backslash form.</param>
+    /// <param name="skipPermissions">Whether the shims also pass --dangerously-skip-permissions (AppSettings::shimSkipPermissions).</param>
+    /// <returns>The shim folder, or "" when no real claude is on PATH or the folder cannot be made (the caller then leaves PATH
+    /// alone). A script that could not be written is logged, and the earlier one stays.</returns>
+    /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+    std::wstring MaterializeClaudeShim(const std::wstring& stateDir, const std::wstring& settingsPath, bool skipPermissions);
 
     // Publish the live bridge pipe to <stateDir>\bridge.json ({pid,pipe}) so a forwarder
     // whose process did not inherit CCMGR_HOOK_PIPE can still discover the bridge.

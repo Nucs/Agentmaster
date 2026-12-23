@@ -41,7 +41,7 @@ The shared reliability guard and dedicated crash/corruption/leak scenarios are s
 | [13-ai-search.md](13-ai-search.md) | The Sessions page's AI search (AIS) | 5 | 2 / 3 / 0 | 20 | 10 | — |
 | [14-presets.md](14-presets.md) | Presets: other models and providers (PRE) | 5 | 3 / 2 / 0 | 15 | 11 | — |
 | [15-handover-family.md](15-handover-family.md) | /handover, /handover-here, /handover-standby (HND) | 8 | 1 / 6 / 1 | 29 | 28 | — |
-| [16-transcripts-and-summaries.md](16-transcripts-and-summaries.md) | Show Transcript, Copy ▸ Transcript, the summary (TRN) | 7 | 4 / 3 / 0 | 26 | 21 | 2 |
+| [16-transcripts-and-summaries.md](16-transcripts-and-summaries.md) | Show Transcript, Copy ▸ Transcript, the summary, code highlighting (TRN) | 8 | 4 / 3 / 0 (+1 NOT BUILT) | 29 | 24 | 2 |
 | [17-sessions-browser.md](17-sessions-browser.md) | The Sessions browser (SES) | 6 | 3 / 3 / 0 | 31 | 20 | — |
 | [18-notifications-taskbar-display.md](18-notifications-taskbar-display.md) | Rings, the taskbar count and frame, toasts, rendering, tab size (DSP) | 5 | 1 / 3 / 1 | 23 | 21 | 1 |
 | [19-install-update-profiles.md](19-install-update-profiles.md) | Install, update, uninstall, profiles (INS); the catalog of every install scenario (IS-01–IS-107), run by the install lane | 10 | 4 / 5 / 1 | 38 | 20 | — |
@@ -50,7 +50,7 @@ The shared reliability guard and dedicated crash/corruption/leak scenarios are s
 | [22-cli-and-session-database.md](22-cli-and-session-database.md) | The `agentmaster` CLI and the session database (CLI, SDB) | 6 | 0 / 1 / 5 | 18 | 7 | 2 (1 fixed in code) |
 | [23-tab-context-menu.md](23-tab-context-menu.md) | The tab's context menu: what it shows where, and what each item does (TCM) | 9 | 5 / 4 / 0 | 36 | 27 | 2 (1 fixed in code) |
 | [24-claude-lifecycle.md](24-claude-lifecycle.md) | Claude Code's life cycle in a tab: launch, `/exit`, a kill, Close and Resume here, a claude typed by hand, a restart, `/clear` (LIF) | 7 | 4 / 3 / 0 | 22 | 2 | — (its two are filed in 03 and 05: PQR-K8, fixed in code, and STA-K1) |
-| **Total** | | **202** | **82 / 80 / 26** (+15 NOT BUILT) | **≈ 757** | **≈ 626** | **31** (9 fixed in code) |
+| **Total** | | **203** | **82 / 80 / 26** (+16 NOT BUILT) | **≈ 760** | **≈ 629** | **31** (9 fixed in code) |
 
 ---
 
@@ -210,7 +210,12 @@ dies on "Connection lost mid-response" is restarted by its window as "Restart un
 (INT-12; 2026-11-08), and so is every other cut-off response — "The response stopped arriving", "Server error mid-response",
 the "… Try again." ones (INT-12 phase 6, E3; 2026-11-10) — and every temporary API failure that outlived Claude Code's own
 retries ("500 Internal server error", "Repeated 529 Overloaded errors", "Connection error.", …) after a back-off of 1, 5 and 15
-minutes (INT-12 phase 7, E4; 2026-11-10) · a Search
+minutes (INT-12 phase 7, E4; 2026-11-10), one series of 30 s … 10 min for 6 hours since 2026-11-25 (INT-12 phases 3, 4, 8) ·
+a failed sign-in ("Not logged in · Please run /login" and its family) is restarted once the shared Claude login changes —
+the login file's time, never its contents — at 30 s … 30 min, waiting for a sign-in while it has not (INT-12 phase 9;
+2026-11-26) · a session whose last turn waited on background work a restart stopped ("Background shell command didn't finish
+before the previous session ended") is sent "Resume" by its window through the agentmaster-link mod, what stopped handed to
+the model as a system-reminder (INT-13; 2026-12-04) · a Search
 pick's menu by the session's state: Activate,
 Wake, Go to topic (TGS-05; 380e86d64) · `agentmaster <verb>` answered by an unpackaged install's own exe, and the
 release CLI on the right profile (CLI-02 phase 3, CLI-K2; 4950ece21) · the installer's edge cases (INS-01 E3–E6;
@@ -225,7 +230,9 @@ mode, an interrupt hold included (PQR-15 phase 2, PQR-07 E9, LIF-04 E1; PQR-K8) 
 mirrored with the dock (⋯ · Sum · + docked left, ⋯ always at the window's edge), the ⋯ menu hanging from ⋯'s outer edge
 and holding ⌖, the card scope, the card order, then the dock and the collapse (SP-10; SIDE_PANEL.md §2i) · the ⋯ menu's
 last item, Settings, opens the Agent Manager's settings card over the tab on screen — the tab stays, the keyboard goes into
-the card and back to the terminal, a tab switch leaves the card open on the Agent Manager page (SP-19) · Telegram's
+the card and back to the terminal, a tab switch leaves the card open on the Agent Manager page (SP-19; production 0.8.0.18
+never opened it, the 2026-11-26 fix is not built) · the tab row ▾ menu's and the launcher footer's "Agentmaster settings"
+open that same card in place, never the Agent Manager page, and close a Sessions browser in the way (SP-19 E7–E9) · Telegram's
 `/enter` presses ONE Enter on the prompt waiting in the box, never into a menu, a dialog or an empty box (TGC-07;
 MESSAGING.md §21.47) · a new thread's ➕ message adds more folders to the session, each sent as `/add-dir` with its answer
 chosen before the session starts, and before its first prompt (TGS-06; MESSAGING.md §21.25.9) · a side-panel card's menu
@@ -240,11 +247,13 @@ filter can be switched off without being dropped: a click on a chip pauses that 
 before Clear pauses the whole row (the typed text too) and brings back what applied, dimmed chips stay in the row, and a
 pick or typing resumes (SP-15; SIDE_PANEL.md §2l; no test written yet) · a collapsed side panel takes no column: its way
 back — a 12 × 40 DIP leather card 80 DIPs down, the whole card the button (the strip until 2026-11-19) — floats over the
-terminal's edge and hides itself, showing while the pointer is within 25 DIPs of it, and a press near the edge that is
-not on the card goes to the terminal (SP-16; SIDE_PANEL.md §2m, §2q) · a side-panel card's right-click menu has Filter › under
+terminal's edge and hides itself, showing while the pointer is within 25 DIPs of it (only within 15 DIPs of the card
+itself once the window's panel went unopened for more than 5 days of use), and a press near the edge that is
+not on the card goes to the terminal (SP-16; SIDE_PANEL.md §2m, §2q, §2t) · a side-panel card's right-click menu has Filter › under
 Tags — the card's folder and the folders above it, its state, its tags, its branch and its fork family (two new kinds of
-filter), plus Pause filter / Resume filter and Clear — and a pick starts the filter over with that one thing (SP-17;
-SIDE_PANEL.md §2l; no test written yet) · a click on that menu's Folder line itself picks the session's whole working
+filter), plus Pause filter / Resume filter and Clear — and a pick ADDS to the filter (since 2026-11-28; it started the
+filter over with that one thing before), a checked line taking its pick out (SP-17; SIDE_PANEL.md §2l *A pick adds to
+the filter*; no test written yet) · a click on that menu's Folder line itself picks the session's whole working
 folder with its subfolders, and a tab's right-click menu has the same Filter › under its Tags, whose picks also bring the
 side panel's cards on screen (SP-17 phases 10–11, TCM-10; SIDE_PANEL.md §2l; no test written yet) · the session menu
 (a side panel card, a board card, a tree row) reads in the tab menu's order and gains Mark Unread, Open In Explorer and
@@ -418,8 +427,9 @@ stalled the app's UI thread) — reruns `pqr6`–`pqr8`.
 | SP-05 | phases 1, 3, 4, 5, E3 (phase 5: `needs_fix`, a build with the launcher panel — TAB-12; its SP-K1 test of the card's old hover menu was replaced 2026-11-14) | `…::test_plus_launcher_card`, `…::test_plus_card_launch_has_no_hover_menu_and_takes_one_click` |
 | TAB-12 | phases 1–6 (`needs_fix`: a build with the launcher, 2026-11-14; written then, never run) | `test_launcher.py::test_strip_plus_opens_the_launcher_on_the_focused_tab`, `…::test_ctrl_shift_t_opens_the_launcher`, `…::test_kind_chip_opens_a_shell_and_is_remembered` |
 | SP-06 | phases 3–5 (through the ⋯ menu on a build that has it, the 0.8.x buttons otherwise) | `…::test_collapse_and_dock`, `…::test_panel_state_survives_a_restart` |
-| SP-10 | phases 1–7, E4 (`needs_fix`: a build with the ⋯ menu's 2026-11-04 shape — the mirrored line, the menu on ⋯'s outer edge, the dock below the separator — SP-F1; a 2026-11-03 build fails phases 1, 2 and 6; since 2026-11-20 phase 2's list ends with Settings, SP-F5, so a build before that fails phase 2) | `…::test_more_menu_holds_the_header_controls` |
+| SP-10 | phases 1–7, E4 (`needs_fix`: a build with the ⋯ menu's 2026-11-04 shape — the mirrored line, the menu on ⋯'s outer edge, the dock below the separator — SP-F1; a 2026-11-03 build fails phases 1, 2 and 6; since 2026-11-20 phase 2's list ends with Settings, SP-F5, so a build before that fails phase 2; since 2026-11-24 Sessions… stands right above Settings, SP-F7, so a build before that fails phase 2 too) | `…::test_more_menu_holds_the_header_controls` |
 | SP-19 | phases 1–5 (`needs_fix`: a build with ⋯ ▸ Settings over the tab — SP-F5; written 2026-11-20, never run; phase 3's Tab cycling and phase 5's kept field edit are not automated) | `…::test_more_menu_settings_opens_over_the_tab` |
+| SP-20 | phases 1–3 (`needs_fix`: a build with ⋯ ▸ Sessions…, the tab row ▾ menu's item copied right above Settings — SP-F7; written 2026-11-24, never run; phase 1's 3 s tip and the hooks.log lines are not checked) | `…::test_more_menu_sessions_opens_the_browser` |
 | SP-11 | phases 1–5 (`needs_fix`: a build with Pin to Top — SP-F2; written 2026-11-06, never run) | `…::test_pin_to_top` |
 | SP-12 | phases 1–2 (`needs_fix`: a build where a card's Open New Session Here / Fork session open next to its tab — SP-F3; written 2026-11-07, never run) | `…::test_card_menu_opens_next_to_its_tab` |
 | SP-16 | phases 1–6 (`needs_fix`: a build with the collapsed LEATHER CARD — SP-F6, 2026-11-20; it replaced the self-hiding strip's SP-F4 test of 2026-11-12; never run; phase 5 only when the window leaves room at its left) | `…::test_collapsed_strip_hides_itself` |

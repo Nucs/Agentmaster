@@ -42,19 +42,27 @@ namespace winrt::Microsoft::Terminal::Settings
 // src/cascadia/TerminalApp/AgentMaster/). The engine classes are forward-declared so
 // TerminalPage can hold them by shared_ptr; SessionModels.h (value types) is included
 // because restore passes a SessionInfo by value.
+#include "AgentMaster/BackgroundWorkTypes.h" // Agentmaster (HOOKS.md "Background work at the error — continue in place", 2026-12-21): BackgroundWorkVerdict / LiveBackgroundTask — the automatic restart's track keeps the judge's verdict and the live work by value
+#include "AgentMaster/BackgroundWorkWake.h" // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): StoppedBackgroundTask / BackgroundWakePlan — the wake's watch keeps the stopped work by value
 #include "AgentMaster/DraftCarry.h" // Agentmaster (PENDING_INPUT.md §11): PasteJournalEntry / DraftFillPaste — the fork carry's by-value pump state
 #include "AgentMaster/HeldTabRefs.h" // Agentmaster (PERSISTENCE.md §16): HeldTabRef — the saved tabs a restore could not bring back (by-value member)
 #include "AgentMaster/InterruptedTurns.h" // Agentmaster (HOOKS.md "Interrupted turns"): RestartTurnChoice / ForkTurnChoice / the fork stop watch's pure decision (by-value members + parameters)
+#include "AgentMaster/KeepAwake.h" // Agentmaster (AGENT_MANAGER.md "Keep Awake"): KeepAwakeMode — the menus' Keep awake rows' pick (a by-value parameter)
 #include "AgentMaster/LaunchPresets.h" // Agentmaster (PRESETS, HARNESSES.md): LaunchArgs / CompiledClaudeLaunch — the launch seams' by-value snapshot + compile
 #include "AgentMaster/LauncherRules.h" // Agentmaster (TAB_STRIP.md "The + button: the launcher"): LaunchShellChoice — the kind chip's shells (pure, std-only)
 #include "AgentMaster/RemoteLaunch.h" // Agentmaster (MESSAGING.md §8.2): RemoteLaunchRequest — what the Telegram bot's launch sink asks this window to open
 #include "AgentMaster/RestoreWake.h" // Agentmaster (PERSISTENCE.md §14): RestoreWakeWindowJob — the restore wake's per-window job (by-value member)
 #include "AgentMaster/SessionModels.h"
 #include "AgentMaster/SessionStore.h" // Agentmaster (bookmark tags): GlobalTagInfo (by-value member — the Tag panel's cached universe)
+#include "AgentMaster/SummaryPacing.h" // Agentmaster (UI_THREAD.md §20i item 6): SummaryView — the summary panels' view, in the page's summary-view members' signatures (pure, std-only)
+#include "AgentMaster/TabTrail.h" // Agentmaster (TAB_TRAIL.md): TabTrailStop / TabTrailStopFacts — the tab trail's stops, in the page's trail members' signatures
 #include "AgentMaster/TranscriptStore.h" // Agentmaster (Sessions page): SessionIndexEntry (by-value member)
 #include "AgentMaster/WindowTabTools.h" // Agentmaster (SESSIONS.md §9.14): WindowToolRequest / WindowToolOutcome — the AI search's window and tab tools
 #include "AgentLocalTooltip.h" // Agentmaster (LocalTooltip): the Sessions page's designated-area tooltip panel (by-value member)
 #include "AgentAmbientAnimation.h" // Agentmaster (SESSIONS.md §9.1, SIDE_PANEL.md §2h): AgentWorkingIndicator — the AI strips' "the agent is running" motion (by-value members)
+#include "AgentNotificationCards.h" // Agentmaster (NOTIFICATIONS.md §11): AgentNotificationCardData — the last card per session (by-value member)
+#include "AgentMaster/NotificationSummarizer.h" // Agentmaster (NOTIFICATIONS.md §11.4): NotifySummaryRequest — the composed notification's summary request (by-value parameter)
+#include "AgentMaster/StatusIconPicture.h" // Agentmaster (NOTIFICATIONS.md §11.3): StatusIconLook — the notification picture's look (by-value parameter)
 #include <optional>
 namespace Agentmaster
 {
@@ -71,7 +79,14 @@ namespace Agentmaster
     class ProcessExitWait; // Agentmaster: ApiErrorRewind.h — handles on the claude.exe processes a resume must outlive (HOOKS.md "API-error turns"; complete type included by TerminalPage.AgentSessions.cpp)
     struct ApiErrorRewindPlan; // Agentmaster: ApiErrorRewind.h — the take-back plan the automatic restart after a lost connection judges (complete type included by TerminalPage.AgentTurns.cpp)
     struct ConnectionLostRestartFacts; // Agentmaster: ConnectionLostRestart.h — the registry facts of the automatic restart's gate (complete type included by TerminalPage.AgentTurns.cpp)
+    struct BackgroundWorkJudgeOutcome; // Agentmaster: BackgroundWorkJudge.h — what the background-work judge found (2026-12-21; complete type included by TerminalPage.AgentTurns.cpp)
     struct DirColorIndex; // Agentmaster: Persistence.h — one snapshot of the folder colors; a parameter of the side panel's AI result model (complete type included by TerminalPage.AgentSidePanel.cpp)
+    struct CorrelationRow; // Agentmaster: Activity.h — one row of the Fleet Observer's correlation table (a parameter of _ObserverProbeBindPass; complete in TerminalPage.AgentObserver.cpp)
+    struct TabActivityRow; // Agentmaster: Activity.h — one tab's foreground activity (a parameter of _ObserverProbeBindPass and _ReconcileManagedCodex)
+    namespace TabLanes
+    {
+        struct TabFacts; // Agentmaster (UI_THREAD.md §20e): TabLanes.h — a tab's terminal panes as the lanes judge them (the return type of _LaneLiveFacts; complete in TerminalPage.AgentLanes.cpp)
+    }
     // Agentmaster (SIDE_PANEL.md §2l): SidePanelFilters.h — the kind of filter a row of the funnel's panel belongs to. An OPAQUE
     // declaration (its underlying type fixed, so the type is complete): the panel's row views store one, and only
     // TerminalPage.AgentSidePanel.cpp, which includes the header, names its values. Keeps the header's Persistence.h /
@@ -80,6 +95,7 @@ namespace Agentmaster
     struct SidePanelFilterFacts; // Agentmaster (SIDE_PANEL.md §2l): SidePanelFilters.h — what the filters read of one session (the return type of _SidePanelFilterFactsOf; complete in TerminalPage.AgentSidePanel.cpp)
     struct SidePanelFilterChip; // Agentmaster (SIDE_PANEL.md §2l): SidePanelFilters.h — one chip of the chips row (the parameter of _SidePanelToggleFilterChip; complete in TerminalPage.AgentSidePanel.cpp)
     struct SidePanelCardPick; // Agentmaster (SIDE_PANEL.md §2l "The card's Filter menu"): SidePanelFilters.h — one line of a card's Filter menu (the parameter of _SidePanelApplyCardFilterPick; complete in TerminalPage.AgentSidePanel.cpp)
+    struct SidePanelStatsCounts; // Agentmaster (SIDE_PANEL.md §2s): SidePanelStats.h — what one card list update counts per state for the stats row (the parameter of _SidePanelUpdateFilterRow / _SidePanelUpdateStatsLine; complete in TerminalPage.AgentSidePanel.cpp)
     // Agentmaster (SIDE_PANEL.md §2l "The tab menu's Filter"): SidePanelFilters.h — which menu a Filter line sits in, a side
     // panel card's or a tab's (a by-value parameter of the Filter menu's members). OPAQUE like SidePanelFacet above: its
     // underlying type is fixed, so the type is complete; only TerminalPage.AgentSidePanel.cpp, which includes the header,
@@ -106,6 +122,10 @@ namespace winrt::TerminalApp::implementation
         InStartup = 1,
         Initialized = 2
     };
+
+    // Agentmaster (PRESSURE_POINTS.md item 5): what a window's SLICED restore still has to make - defined in
+    // TerminalPage.AgentWindowRecord.cpp, shared by _RestoreWindowTabs, the startup batch's latch and the slices.
+    struct RestoreSlices;
 
     enum ScrollDirection : int
     {
@@ -151,6 +171,10 @@ namespace winrt::TerminalApp::implementation
         LaunchPositionRequest() = default;
 
         til::property<winrt::Microsoft::Terminal::Settings::Model::LaunchPosition> Position;
+        // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle in screen pixels — empty (Width 0) until the window host
+        // fills it, which the record's capture reads as "unknown" — and the DPI of its monitor (96 until filled).
+        til::property<winrt::Windows::Foundation::Rect> NormalRect;
+        til::property<uint32_t> NormalDpi{ 96u };
     };
 
     struct WinGetSearchParams
@@ -188,7 +212,42 @@ namespace winrt::TerminalApp::implementation
         bool hasNote{ false }; // SESSION_NOTES.md §4c: the session has a note — the band's NOTE GLYPH, left of the tag ribbons; resting on it opens the session's full rich card beside the panel. The note's text is never in the model (the card shows only the mark; the hover card reads the note fresh)
         std::wstring tipTitle; // the card tooltip's title (the raw session title)
         std::wstring tipText; // the card tooltip's text (full dir, branch, every tag, the gestures)
+        // SIDE_PANEL.md §2r — the header's "Sess" toggle lists the CLOSED sessions below the open cards. A closed row's card is the
+        // session card with this set: its label reads "closed" (gray, the AI view's closed color), its dot and ring are that gray,
+        // the whole card is DIMMED (the user's pick), and its gestures are a closed session's (click = summary peek or the
+        // transcript, double-click = resume here, right-click = the closed-session menu) — the card's handlers read this flag
+        // at event time, so a card whose session opened or closed since acts on what it SHOWS.
+        bool closed{ false };
+        // SIDE_PANEL.md §2r: the DIVIDER band's words over this card ("CLOSED · 1,284") — set on the first closed row only, ""
+        // on every other card. A card wearing it is the band's height taller than the stride; the virtual list's geometry
+        // counts the band once (SidePanelHistory.h: SidePanelUniformOffset / SidePanelSpacersWithHeader).
+        std::wstring header;
     };
+
+    // Agentmaster (SIDE_PANEL.md §2r): what a closed session's gestures need, read at the gesture from the "Sess" history's
+    // result (TerminalPage::_SidePanelHistoryFactsOf) or the AI view's result card: where a resume or a fork launches, the
+    // title it pins, whether a fork may derive its name from that title, and whether the registry has a record (a click can
+    // then peek the summary; a session never opened in Agentmaster opens its transcript instead). Plain values only.
+    struct AgentSidePanelClosedFacts
+    {
+        std::wstring dir; // the launch folder ("" = not known yet: a resume has nowhere to launch, so the transcript shows instead)
+        std::wstring title; // the title a resume pins ("" = the seam derives one)
+        bool hasMessages{ false }; // prompted at least once (a fork derives " (fork)" from the title; else the fork seam names it)
+        bool known{ false }; // the registry has a record of it
+    };
+
+    // Agentmaster (SIDE_PANEL.md §2r): the "Sess" history's state — the query generations, the latest result, how many of its
+    // rows the list holds, the content search's hits, the hover panel's elements and timers. Defined (and only ever completed)
+    // in TerminalPage.AgentSidePanel.cpp, so its SidePanelHistory.h / SessionSearch.h types stay out of every unit that
+    // includes this header; TerminalPage holds it through a shared_ptr, which any unit may destroy without the complete type.
+    struct AgentSidePanelHistoryState;
+    // Agentmaster (SIDE_PANEL.md §2r): one history query's inputs, captured on the UI thread and handed to the worker (complete
+    // in TerminalPage.AgentSidePanel.cpp).
+    struct AgentSidePanelHistoryQueryInputs;
+    // Agentmaster (SIDE_PANEL.md §2r): one history query's result — the closed sessions the text passes, the listed ones in
+    // the list's order with their card models, the open sessions the extra scopes matched (complete in
+    // TerminalPage.AgentSidePanel.cpp; shared immutably between the worker that built it and the UI thread).
+    struct AgentSidePanelHistoryResult;
 
     // Agentmaster (SIDE_PANEL.md §2c): ONE side-panel card — the elements an in-place update writes to, and
     // the model they show right now. Created by TerminalPage::_SidePanelCreateCardView when its row is
@@ -218,6 +277,12 @@ namespace winrt::TerminalApp::implementation
         // keeps the card's own tip quiet while hovered (the ribbons' recipe). Childful but with NO corner radius, so it adds no
         // composition node (SIDE_PANEL.md §2f). null while the session has no note.
         winrt::Windows::UI::Xaml::Controls::Border noteGlyph{ nullptr };
+        // SIDE_PANEL.md §2r: the DIVIDER band over the first closed card ("CLOSED · 1,284" and a rule) — a not-hit-testable Grid
+        // in the card's row 0 while model.header is set (the card's root Grid then has two rows: [band][background + body]);
+        // null on every other card. Plain, NO corner radius (no composition node). Added and dropped by
+        // _SidePanelApplyCardModel as the first closed row moves.
+        winrt::Windows::UI::Xaml::Controls::Grid headerBand{ nullptr };
+        winrt::Windows::UI::Xaml::Controls::TextBlock headerText{ nullptr }; // the band's words (headerBand's first child)
         // The state line: a 2-column Grid, [ stateRow Auto ][ timing * ]. The timing sits in the STAR column, not in the
         // row's StackPanel, because a horizontal StackPanel offers its children unlimited width: there the "created 4d1h,
         // active 2m4s ago" line (twice the length of the old "-7h5m/7h6m/2m4s") was cut off mid-letter at the card's edge on
@@ -295,8 +360,18 @@ namespace winrt::TerminalApp::implementation
         std::wstring tag; // Tag rows: the tag's display name
         uint32_t minutes{ 0 }; // Active rows: the window (0 = any time)
         winrt::Windows::UI::Xaml::Controls::Button button{ nullptr }; // the row itself (a transparent, full-width Button)
-        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // the check column: "✓" / "" (a radio row: "●" / "○"; a section: "›" / "⌄"); null for By Folder… and Clear
+        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // the check column: "✓" / "⊘" / "" (a radio row: "●" / "⊘" / "○"; a section: "›" / "⌄"); null for By Folder… and Clear
         winrt::Windows::UI::Xaml::Controls::TextBlock count{ nullptr }; // the count column ("3"): how many sessions would be listed with this pick added; a section's: what is picked in it; null when the row has none
+        // The row's words: drawn in the NOT color while the row's value is left out (⊘), else in the row's own ink. Null for a
+        // row whose words never change color (By Folder…, a section, Clear).
+        winrt::Windows::UI::Xaml::Controls::TextBlock label{ nullptr };
+        // The row's ⊘ (SIDE_PANEL.md §2l "NOT: leave out" — the user's pick "⊘ beside each row", 2026-12-05): leave the row's
+        // value out of the list, or bring it back (_SidePanelOnFilterRowNot). A Button inside the row's Button: its click is
+        // its own. Dim at rest, bright while the pointer is over the row, lit (the NOT fill) while the value is left out.
+        // Null for By Folder…, a section, "Any time" and Clear (none has a value to leave out).
+        winrt::Windows::UI::Xaml::Controls::Button notButton{ nullptr };
+        bool leftOutShown{ false }; // as painted: the row's NOT look (its ⊘ lit, its words and check in the NOT colors) — the refresh repaints only a change
+        bool hot{ false }; // the pointer is over the row: its ⊘ is shown bright (the row's own pointer handlers set it)
     };
 
     // Agentmaster (SIDE_PANEL.md §2l): the counts the funnel's panel shows, for the sessions of the panel's SCOPE (LOCAL / GLOBAL)
@@ -314,6 +389,36 @@ namespace winrt::TerminalApp::implementation
         size_t pinned{ 0 };
         size_t favorite{ 0 };
         size_t active[5]{}; // index 0 = any time, then per kSidePanelActiveChoices entry
+    };
+
+    // Agentmaster (SIDE_PANEL.md §2s — the user's request of 2026-11-26, "a whole row dedicated to stats … each o is a circle
+    // colored like in the card's status, colored by the status and numbered how many"): ONE circle of the STATS ROW under the
+    // filter box — a state's (a click toggles that state in By State) or the closed sessions' (the tab's half-filled dot; no
+    // click). The row holds one cell per place (AgentMaster/SidePanelStats.h: the six states in the board's order, then
+    // closed), built ONCE with the panel and edited IN PLACE by every list update — shown or collapsed, its number, its ring,
+    // its dimming, its texts — never made or dropped per update: the list updates up to twice a second while the fleet
+    // changes, and an element with handlers that enters or leaves the tree walks XAML's process-wide event table
+    // (UI_THREAD.md §15). The written values below are the left side of every comparison, so an update that changed nothing
+    // writes nothing.
+    // ⚠ The ROUNDED shape is CHILDLESS (UI_THREAD.md §10h): `back` and the hover tint are Borders with no child drawn BEHIND the
+    // dot and the number, which sit beside them in the cell's one Grid cell; never give either a child, and never put a
+    // CornerRadius on `cell` or `body`.
+    struct AgentSidePanelStatsCellView
+    {
+        winrt::Windows::UI::Xaml::Controls::Grid cell{ nullptr }; // the stats line's child: [back][hover tint (state circles)][face] in one cell; Collapsed while the circle is not shown
+        winrt::Windows::UI::Xaml::Controls::Border back{ nullptr }; // CHILDLESS, rounded: the pick's ring (bright = applied, faint = paused / chip off) and its fill; transparent while not picked
+        winrt::Windows::UI::Xaml::Controls::Button body{ nullptr }; // a STATE circle's flat, square, transparent button: the click toggles the state; null for the closed circle (not clickable)
+        winrt::Windows::UI::Xaml::Controls::TextBlock number{ nullptr }; // the count beside the dot (the closed circle's carries its AutomationId and name: it has no button)
+        // The ⊘ before the number while the state is LEFT OUT (SIDE_PANEL.md §2l "NOT: leave out": a right-click on the circle),
+        // in the NOT color; collapsed otherwise. Null for the closed circle (it is never left out).
+        winrt::Windows::UI::Xaml::Controls::TextBlock notMark{ nullptr };
+        bool closed{ false }; // the closed sessions' circle
+        uint32_t stateBit{ 0 }; // a state circle's By State bit (what its click toggles); 0 for the closed circle
+        bool shown{ false }; // as written: Visible
+        size_t count{ SIZE_MAX }; // as written; SIZE_MAX = never written yet
+        uint8_t pick{ 0xFF }; // as written: the SidePanelStatsPick value; 0xFF = never written yet
+        bool dimmed{ false }; // as written: the cell at the dimmed opacity
+        std::wstring tip; // as written: the tooltip (also the button's help text)
     };
 
     // Agentmaster (SIDE_PANEL.md §2l "The By Folder submenu" — the user's request of 2026-11-10: "keep By Folder AS IS,
@@ -336,10 +441,17 @@ namespace winrt::TerminalApp::implementation
         std::wstring key; // Folder rows: NormDirKey(path) — what the record, the history and the census match it by
         bool includeSubfolders{ true }; // Folder rows: the choice the line shows and a click adds (the window's own while checked)
         bool checked{ false }; // Folder rows: the window's record filters by this folder now
+        // Folder rows: the window's record LEAVES THIS FOLDER OUT now (⊘ By Folder — SIDE_PANEL.md §2l "NOT: leave out"); never
+        // together with `checked`. The check column shows ⊘ and the row's ⊘ button is lit.
+        bool negated{ false };
         winrt::Windows::UI::Xaml::Controls::Button button{ nullptr }; // the row itself (a transparent, full-width Button)
-        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // Folder rows: "✓" / ""; null for Pick…
+        winrt::Windows::UI::Xaml::Controls::TextBlock check{ nullptr }; // Folder rows: "✓" / "⊘" / ""; null for Pick…
         winrt::Windows::UI::Xaml::Controls::TextBlock label{ nullptr }; // Folder rows: the leaf ("(exactly)" without subfolders) and the dim path, as two runs — rewritten only when the line's choice or spelling moves
         winrt::Windows::UI::Xaml::Controls::TextBlock count{ nullptr }; // Folder rows: how many sessions this folder alone would list, every other filter as it is; null for Pick…
+        // Folder rows: the line's ⊘ — leave this folder out of the list, or bring it back (_SidePanelOnFolderMenuNot); null for
+        // Pick…. A Button inside the row's Button: its click is its own (the row's toggle does not fire).
+        winrt::Windows::UI::Xaml::Controls::Button notButton{ nullptr };
+        bool hot{ false }; // Folder rows: the pointer is over the line (its ⊘ shown bright; the line's own pointer handlers set it)
     };
 
     struct TerminalPage : TerminalPageT<TerminalPage>
@@ -411,6 +523,27 @@ namespace winrt::TerminalApp::implementation
         bool TabRowAutoHideHold() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hidden row is held out — this window shows its Agent Manager page (the user's pick, "Stay out on the Manager page"). Only with TabRowAutoHide(); re-read on every TabRowAutoHideChanged
         uint32_t TabRowPeekMs() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the last peek's length, ms (TabRowAutoHide.h kTabRowPeekMs for a keyboard tab switch); re-read on every TabRowPeekRequested
         bool TabRowPeekInstant() const noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the last peek places the row at once, no slide (the launcher measures + right after); re-read on every TabRowPeekRequested
+        double TabRowNoRevealLeftDip() const noexcept; // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): how many DIPs from the window's LEFT edge the top edge must not bring the auto-hidden row out — the open side panel docked left (its column + splitter); 0 = none. Cached by _ApplyTabRowAutoHide (from _TabRowNoRevealEnds); re-read on every TabRowAutoHideChanged
+        double TabRowNoRevealRightDip() const noexcept; // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): the same from the window's RIGHT edge — the open side panel docked right; 0 = none
+        void TabRowAwayChanged(bool away) noexcept; // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's auto-hiding row left (true) or is fully back (false), relayed by TerminalWindow — every tab header keeps its tag ribbons closed while away (TabHeaderControl::SetTagRibbonsAway: popups cannot follow the row's slide)
+        // Agentmaster (UI_THREAD.md §20f, item 3: the pointer watches fed by the message loop). Whether this window wants its
+        // pointer moves: true exactly while its side panel is collapsed (the collapsed card is judged at every move,
+        // SIDE_PANEL.md §2m). Kept by _SidePanelUpdatePointerWatch; re-read by the AppHost on every
+        // ContentPointerMovesWantedChanged. While it is true, the AppHost hands each move to ContentPointerMoved from the
+        // thread's message loop, and no XAML PointerMoved handler of the panel stays on the pointer's path.
+        //   returns - the cached answer. Never throws.
+        bool ContentPointerMovesWanted() const noexcept;
+        // One pointer move over this window, from the thread's message loop BEFORE XAML dispatches it (so a XAML handler
+        // removed here never sees this move). Its first call also proves the loop feeds this window: the panel's XAML move
+        // handler — attached until then as the fallback — goes for good. A move over the content area is judged by the
+        // card's rule like the old handler's (the area's place in the island is a cached offset, _sidePanelAreaOriginX/Y);
+        // a move elsewhere (above the area) is ignored, as the old handler never heard it.
+        //   x, y      - the pointer in the island's DIPs (the XAML root's coordinates: the host's ScreenToClient on the
+        //               island's HWND, divided by its DPI scale — the point XAML gives GetCurrentPoint(nullptr)).
+        //   inContact - a mouse button is held, or a pen or a finger is down.
+        //   hovers    - the device moves the cursor (a mouse or a pen); false for a finger.
+        //   throws    - nothing: a failed read is logged (Rule #18) and the card stays as it was.
+        void ContentPointerMoved(float x, float y, bool inContact, bool hovers) noexcept;
 
         void ShowKeyboardServiceWarning() const;
         winrt::hstring KeyboardServiceDisabledText();
@@ -465,8 +598,9 @@ namespace winrt::TerminalApp::implementation
         til::typed_event<IInspectable, IInspectable> SetTaskbarProgress;
         til::typed_event<IInspectable, IInspectable> TaskbarUnreadCountChanged; // Agentmaster (taskbar unread badge): raised only when TaskbarUnreadCount() changes
         til::typed_event<IInspectable, IInspectable> TaskbarUnreadFrameChanged; // Agentmaster (taskbar preview frame): raised only when TaskbarUnreadFrameArgb() changes
-        til::typed_event<IInspectable, IInspectable> TabRowAutoHideChanged; // Agentmaster (the auto-hiding tab row): raised only when TabRowAutoHide() or TabRowAutoHideHold() changes
+        til::typed_event<IInspectable, IInspectable> TabRowAutoHideChanged; // Agentmaster (the auto-hiding tab row): raised only when TabRowAutoHide(), TabRowAutoHideHold() or a no-reveal end (TabRowNoRevealLeftDip / TabRowNoRevealRightDip, by half a DIP or more) changes
         til::typed_event<IInspectable, IInspectable> TabRowPeekRequested; // Agentmaster (the auto-hiding tab row): raised for every peek while TabRowAutoHide() is on
+        til::typed_event<IInspectable, IInspectable> ContentPointerMovesWantedChanged; // Agentmaster (UI_THREAD.md §20f): raised only when ContentPointerMovesWanted() flips (the side panel collapsed or expanded, built or not)
         til::typed_event<IInspectable, IInspectable> Initialized;
         til::typed_event<IInspectable, IInspectable> IdentifyWindowsRequested;
         til::typed_event<IInspectable, winrt::TerminalApp::RenameWindowRequestedArgs> RenameWindowRequested;
@@ -532,9 +666,57 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"; the user's pick of 2026-11-15, "▾ beside + again"): the strip's
         // ▾ MENU BUTTON right of "+" (TabRowControl.xaml's TabRowMenuButton). A plain menu button, not the SplitButton's old ▾
         // part: its MenuFlyout is filled at every open (_TabRowMenuFill) — Auto-hide the tab row (checked from the live
-        // setting), Sessions…, Agentmaster settings, Windows Terminal ▸ (Settings, Command palette, About). Wired once by
+        // setting), Sessions…, Agentmaster settings (the cog IN PLACE, over the tab on screen or the page's own:
+        // _OpenAgentmasterSettingsInPlace), Windows Terminal ▸ (Settings, Command palette, About). Wired once by
         // _TabRowMenuDecorate; null when the XAML has no such button (never in this build).
         Windows::UI::Xaml::Controls::Button _tabRowMenuButton{ nullptr };
+        // Agentmaster (TAB_TRAIL.md — THE TAB TRAIL, Back / Forward through the tabs visited, across every window; the user's
+        // picks of 2026-11-25): this window's half of the one process-wide trail (TerminalPage.AgentTabTrail.cpp).
+        //   ‹ › — the tab row's Back / Forward buttons left of Home (TabRowControl.xaml TabTrailBackButton / TabTrailForwardButton),
+        //     wired once by _TabTrailWireButtons; null when the XAML has none (never in this build).
+        Windows::UI::Xaml::Controls::Button _tabTrailBackButton{ nullptr };
+        Windows::UI::Xaml::Controls::Button _tabTrailForwardButton{ nullptr };
+        //   Each button's face as last applied (tooltip + state), the change gates of _TabTrailRefreshButtons, which runs at
+        //     every trail change in every window: an unchanged face writes nothing (a tooltip write re-measures nothing, but an
+        //     Opacity or IsEnabled write invalidates the strip's layout). Empty == never applied.
+        std::wstring _tabTrailBackFace;
+        std::wstring _tabTrailForwardFace;
+        //   This window's registration with the trail (0 = none): made at engine init (_TabTrailRegisterWindow), released in
+        //     ~TerminalPage (_TabTrailUnregisterWindow, thread-safe: the destructor can run on a pool thread).
+        uint64_t _tabTrailToken{ 0 };
+        //   A tab came on screen while the tab switcher (the command palette's tab-switch mode) previewed it: the visit is
+        //     recorded once, when the palette closes (_TabTrailNotePaletteClosed), so stepping through the switcher's list
+        //     leaves one stop.
+        bool _tabTrailVisitOwedAfterPalette{ false };
+        //   The closed-session dialog is up in this window (one at a time: a second click on a closed row while it shows does
+        //     nothing).
+        bool _tabTrailReopenPromptShowing{ false };
+        //   This window's SHELL tabs the trail has met, by their key (the first terminal's WT_SESSION, lowercased) → the tab
+        //     (weak). Filled when a shell tab is visited or restored; an entry leaves with its tab (_TabTrailNoteTabRemoved). The
+        //     trail's "does this window hold that shell?" is one lookup here, never a scan of the strip.
+        std::unordered_map<std::wstring, winrt::weak_ref<winrt::TerminalApp::Tab>> _tabTrailShellTabs;
+        //   The restore's shell batch (ProcessStartupActions started by _RestoreWindowTabs) hands this window's restored shells to
+        //     the trail's pending shell stops when it ends; consumed in the batch's synchronous prologue, like
+        //     _showManagerPageAfterStartupBatch, so no other batch can take it.
+        bool _tabTrailShellsAfterStartupBatch{ false };
+        // Agentmaster (PRESSURE_POINTS.md item 5): the same kind of latch for the SLICED restore. _RestoreWindowTabs makes the
+        // focused tab, then starts the shells' batch with the rest of its managed tabs here; that batch takes it in its
+        // synchronous prologue and starts the slices when it ends (normally, early or by an exception), so no slice ever
+        // inserts a tab before the batch's SwitchToTab has selected by index. Null when no restore waits on a batch.
+        std::shared_ptr<RestoreSlices> _restoreSlicesAfterStartupBatch;
+        //   Press-and-hold on ‹ / › (a mouse has no Holding event): armed by the press, it opens that button's list after
+        //     kTabTrailHoldMs; _tabTrailHoldDirection says which button (-1 ‹, +1 ›, 0 none), and _tabTrailHoldOpened tells the
+        //     release's Click that the hold already acted (no step on top of the list).
+        Windows::UI::Xaml::DispatcherTimer _tabTrailHoldTimer{ nullptr };
+        int _tabTrailHoldDirection{ 0 };
+        bool _tabTrailHoldOpened{ false };
+        //   The debounced save of tab-trail.json (one-shot, kTabTrailSaveDelayMs after the latest change this window made).
+        Windows::UI::Xaml::DispatcherTimer _tabTrailSaveTimer{ nullptr };
+        //   The stop this window shows (identity only: kind + key), or nothing while its Agent Manager page shows — set at every
+        //     selection (_TabTrailNoteSelection, active or not) and every page show, and followed by a re-key. ‹ › and Back /
+        //     Forward read it instead of resolving the focused tab's session at every trail change (_ClaudeSessionForTab scans
+        //     _claudeTabs: UI_THREAD.md §19).
+        std::optional<::Agentmaster::TabTrailStop> _tabTrailOnScreen;
         // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): what this window last told the AppHost through
         // TabRowAutoHideChanged — auto-hide on (AppSettings::autoHideTabRow with tabs in the title bar) and the hold (the Agent
         // Manager page on screen) — so _ApplyTabRowAutoHide raises only on a real change. And the last peek's length / placement,
@@ -543,6 +725,15 @@ namespace winrt::TerminalApp::implementation
         bool _tabRowAutoHideHoldApplied{ false };
         uint32_t _tabRowPeekMs{ 0 };
         bool _tabRowPeekInstant{ false };
+        // Agentmaster (TAB_STRIP.md "Never from above the open side panel"; the user's request of 2026-11-28): the top edge's
+        // NO-REVEAL ENDS this window last told the AppHost — DIPs from its left / right edge where resting at the top must not
+        // bring the auto-hidden row out (the open side panel's column + splitter, _TabRowNoRevealEnds). 0 = none; both 0
+        // while auto-hide is off. Written only by _ApplyTabRowAutoHide, which raises when one moved by half a DIP or more.
+        double _tabRowNoRevealLeftApplied{ 0.0 };
+        double _tabRowNoRevealRightApplied{ 0.0 };
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the window host's row is away (TabRowAwayChanged) — pushed to
+        // every tab header, and to each new one (_ApplyTabRowAwayToHeader from _InitializeTab), so the tag ribbons stay closed.
+        bool _tabRowAway{ false };
         Windows::UI::Xaml::Controls::ScrollViewer _tabStripScrollViewer{ nullptr };
         // Agentmaster: the POINTER-OWNED tab reorder/tear-out gesture's state (native MUX drag is
         // permanently OFF — the drag-AV resolution; TerminalPage.AgentEngine.cpp). One gesture at a
@@ -764,6 +955,17 @@ namespace winrt::TerminalApp::implementation
         // in ~TerminalPage (Rule #10): a listener that outlived its page would be called with a dead
         // dispatcher. 0 == not registered (engine init has not run, or the engine has no scheduler).
         uint64_t _globalPauseObserverToken{ 0 };
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): this window's listener on the ONE app-wide Keep Awake hub
+        // (::Agentmaster::SharedKeepAwake().AddListener). Any surface's pick in any window, and every hold the hub starts or
+        // ends on its own (While running), reaches it; it hops to this window's UI thread and repaints this window's
+        // Agent Manager button and its open Keep awake menu rows (_ApplyKeepAwakeShown). Detached in ~TerminalPage (Rule #10):
+        // a listener that outlived its page would hop through a dead dispatcher. 0 == not registered (engine init has not run).
+        uint64_t _keepAwakeListenerToken{ 0 };
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): the Keep awake rows this window's ⋯ and ▾ menus made (_MakeKeepAwakeMenuItem),
+        // held WEAKLY: a menu empties itself at its next open, so a row dies with its menu, and _ApplyKeepAwakeShown drops the
+        // dead references as it repaints the live ones (a row stays on screen while its menu is open — a pick keeps it open — and
+        // must follow a change made elsewhere meanwhile). At most a couple of entries: one per menu built since the last prune.
+        std::vector<winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem>> _keepAwakeMenuRows;
         ::Agentmaster::AppSettings _appSettings{}; // Agentmaster: global settings (the cog); loaded at engine init
         // Agentmaster (tab sizing): the Equal-mode width bounds THIS window's strip was last sized with (0 ==
         // not yet applied). The bounds themselves live in process-wide app resources, so only this per-window
@@ -778,6 +980,13 @@ namespace winrt::TerminalApp::implementation
         // (the page builds + owns it); erased alongside _claudeTabs on archive/close/liveness so the
         // overlay's registry observer detaches. Type completed in AgentTabOverlay.h (TerminalPage.cpp).
         std::unordered_map<std::wstring, winrt::com_ptr<implementation::AgentTabOverlay>> _claudeOverlays;
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): the badges NOT made yet - session id -> the tab that gets it at its
+        // first showing. A badge is only ever seen on the tab on screen, yet every linked tab used to build one at its bind
+        // (1,195 on the 1,193-tab window, ~77 tipped elements each with its rows and summary panel). _AttachClaudeOverlay now
+        // parks a tab that is not shown and has no badge yet here; _ApplyAgentTabSelection makes the badge when the tab is
+        // shown (_AttachDeferredOverlay). Every _claudeOverlays erase / clear drops the entry too. The tab is held weakly, and
+        // only as a record: the showing tab's own session decides what is attached.
+        std::unordered_map<std::wstring, winrt::weak_ref<winrt::TerminalApp::Tab>> _deferredOverlays;
         // --- Agentmaster SIDE PANEL state (TerminalPage.AgentSidePanel.cpp; built by _InitAgentSidePanel) ---
         // UI elements. All UI-thread-only; null until _InitAgentSidePanel builds them (every method
         // early-outs on !_sidePanelBuilt so a pre-init call is a safe no-op).
@@ -792,13 +1001,23 @@ namespace winrt::TerminalApp::implementation
         // §2d). A REAL ToggleButton (the Sessions page's scope-toggle idiom) so the accent fill IS the state — kept pinned to
         // !_sidePanelSummaryHidden by _SidePanelUpdateSumButton (a click flips IsChecked itself before Click fires).
         winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelSumBtn{ nullptr };
+        // Agentmaster (SIDE_PANEL.md §2r): the header's "Sess" toggle, right of "Sum" (the line mirrors with the dock: "⋯ Sum Sess
+        // ⏷ +" docked left, "+ ⏷ Sess Sum ⋯" docked right). Checked == the CLOSED sessions are listed below the open cards. A
+        // real ToggleButton whose IsChecked the member pins (_SidePanelUpdateSessButton — a click flips IsChecked itself before
+        // Click fires); resting on it opens its hover panel (the history's count and the text's extra scopes).
+        winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton _sidePanelSessBtn{ nullptr };
+        // Agentmaster (SIDE_PANEL.md §2r): the list's last line while history is on its way ("Loading 40 more… (120 of 1,284)") —
+        // the bottom spacer's child, bottom-aligned; the realize pass adds its height to the spacer while it shows, so it sits
+        // under the last loaded card and never moves the content above it. Collapsed while there is nothing to say.
+        winrt::Windows::UI::Xaml::Controls::TextBlock _sidePanelCardsFooter{ nullptr };
         // top-row ⋯ button, the OUTERMOST of the three — at the window's edge, where the collapse chevron was (SIDE_PANEL.md
         // §2i): the rightmost docked right, the leftmost docked left (the line mirrors with the dock,
         // _SidePanelApplyHeaderOrder). Its MenuFlyout (held by the button's Flyout property) carries what the header's other
         // buttons did: Scroll to the selected tab (⌖, a check) · Card scope ▸ (LOCAL / GLOBAL) · Card order ▸ (the five
         // board orders) · a separator · Dock on the left / right (⇄) · Collapse the side panel (« / ») — then, after a second
-        // separator, Settings (the Agent Manager's cog over the tab on screen, 2026-11-20: _SidePanelOpenSettings). The menu keeps no
-        // state: _SidePanelFillMoreMenu rebuilds its items from the live settings at every open; only its placement
+        // separator, Sessions… (the Sessions browser, a copy of the tab row ▾ menu's item, 2026-11-24: _ShowSessionsPage) and
+        // Settings (the Agent Manager's cog over the tab on screen, 2026-11-20: _OpenAgentmasterSettingsInPlace). The menu
+        // keeps no state: _SidePanelFillMoreMenu rebuilds its items from the live settings at every open; only its placement
         // (aligned on ⋯'s outer edge) is set ahead, by the dock apply. A member (not a local, like ⇄ was) so the one
         // AutomationId block names it with the panel's other controls.
         winrt::Windows::UI::Xaml::Controls::Button _sidePanelMoreBtn{ nullptr };
@@ -853,6 +1072,45 @@ namespace winrt::TerminalApp::implementation
         // leaves the window (the card's edge is usually the window's edge) sends the content area no further event.
         // Created at its first start; stopped in ~TerminalPage (UI-affine: guarded).
         winrt::Windows::UI::Xaml::DispatcherTimer _sidePanelStripWatch{ nullptr };
+        // --- The card's POINTER WATCH, fed by the message loop (UI_THREAD.md §20f, item 3; the owner's pick "The loop
+        // feeds both watches") ---
+        // Every XAML handler registered on an ancestor with handledEventsToo costs every pointer move over the terminal a
+        // raise (60-90 µs each in a VM, tools/xaml-pointer-watch-probe). The card's two handlers on ContentArea are
+        // therefore attached only while the panel is collapsed (_SidePanelUpdatePointerWatch), and the MOVE handler only
+        // until the window host's message loop delivers this window's moves (ContentPointerMoved): from then on the loop
+        // feeds the card's rule and no move raises a handler of the panel. The PRESS handler stays (a click, not a move: it
+        // also needs the event's own source, the card's button). Both are boxed ONCE at the build, so RemoveHandler finds them.
+        winrt::Windows::Foundation::IInspectable _sidePanelStripMoveHandler{ nullptr }; // the boxed PointerMoved handler (handledEventsToo)
+        winrt::Windows::Foundation::IInspectable _sidePanelStripPressHandler{ nullptr }; // the boxed PointerPressed handler (handledEventsToo)
+        bool _sidePanelStripMoveAttached{ false }; // _sidePanelStripMoveHandler is on ContentArea now
+        bool _sidePanelStripPressAttached{ false }; // _sidePanelStripPressHandler is on ContentArea now
+        // The message loop has delivered a move of this window (ContentPointerMoved ran once): the XAML move handler is never
+        // attached again in this window's life. A window whose moves never reach the loop keeps that handler (the fallback).
+        bool _sidePanelLoopFeedsMoves{ false };
+        // What ContentPointerMovesWanted() answers — the panel is built and collapsed; ContentPointerMovesWantedChanged is
+        // raised when it flips (_SidePanelUpdatePointerWatch is its only writer).
+        bool _sidePanelLoopMovesWanted{ false };
+        // ContentArea's top-left in the island's DIPs, so a loop move (island DIPs) becomes area-local by one subtraction —
+        // no transform object per move. Read by _SidePanelRefreshAreaOrigin at every layout apply while collapsed (a size
+        // change of the area, which every move of its top comes with: the tab row docking above it or floating over it, full
+        // screen, focus mode), and corrected at every press over the area while collapsed (the event's two points). ⚠ A move
+        // of the area that changes neither its size nor goes through a press would read a stale origin until the next one.
+        float _sidePanelAreaOriginX{ 0.0f };
+        float _sidePanelAreaOriginY{ 0.0f };
+        // --- The collapsed card's REACH (SIDE_PANEL.md §2t; the rule is AgentMaster/SidePanelCardReach.h) ---
+        // This window's count (the user's pick "Each window its own", 2026-11-27): how many distinct local days it was used
+        // with its panel collapsed since the last day its panel was open, and the local day the count last moved (days since
+        // 1970-01-01; 0 == no day yet). Up to 5 days the card keeps the whole-edge reach; from the 6th, only a pointer within
+        // 15 DIPs of the card brings it in. Seeded from the window record when the panel builds, captured into it by
+        // _CaptureWindowRecord; moved ONLY by _SidePanelCardNoteDayOfUse (a day of use) and _SidePanelCardNotePanelOpen (an
+        // expand or a collapse). Plain integers (::Agentmaster::SidePanelCardDays's two fields), so this header needs no include.
+        int32_t _sidePanelCardLastDay{ 0 };
+        int32_t _sidePanelCardDaysUnopened{ 0 };
+        // When the pointer path next reads the local date (GetTickCount64 ms; 0 == at the next event): the date is read at
+        // most once a minute while the pointer moves over a collapsed panel's window, so counting a day of use costs every
+        // other pointer event one tick compare. Tradeoff: a day that starts while the pointer moves is counted up to a minute
+        // late — harmless, the count only decides the card's reach from the next day on.
+        uint64_t _sidePanelCardDayCheckDueTick{ 0 };
         // The bottom area's summary renderer: a real AgentTabOverlay in fill-host mode for the SELECTED
         // session — maximal reuse of the per-tab summary business logic (analyze/render/JUMP/times/
         // wrap-truncate-previous toggles). DELIBERATELY NOT in _claudeOverlays: that map is keyed by
@@ -915,6 +1173,23 @@ namespace winrt::TerminalApp::implementation
         // Same persistence contract as _sidePanelCollapsed: per window (WindowRecord::sidePanelSummaryHidden) and
         // the last change sets the new-window default (AppSettings::sidePanelSummaryHidden).
         bool _sidePanelSummaryHidden{ false };
+        // Agentmaster (SIDE_PANEL.md §2r): the "Sess" toggle — true == the closed sessions are listed below the open cards. Per
+        // window (WindowRecord::sidePanelHistory) with the last change as the new-window default (AppSettings::sidePanelHistory),
+        // the "Sum" contract.
+        bool _sidePanelHistoryOn{ false };
+        // Agentmaster (SIDE_PANEL.md §2r): what the typed text ALSO matches while "Sess" is on — the hover panel's scope rows, a
+        // mask of SidePanelHistory.h's kSidePanelHistoryScope* bits (0 = names, folders, branches, ids only). Per window with a
+        // last-change default, like the toggle itself.
+        uint32_t _sidePanelHistoryScopes{ 0 };
+        // Agentmaster (SIDE_PANEL.md §2r): the history's query, result, ranges, content search and hover panel (complete in
+        // TerminalPage.AgentSidePanel.cpp); made by _InitAgentSidePanel, null before it.
+        std::shared_ptr<AgentSidePanelHistoryState> _sidePanelHistory;
+        // Agentmaster (SIDE_PANEL.md §2r): how many of the list's rows (_sidePanelRowIds) are OPEN cards — the closed rows the
+        // "Sess" history appends start here. Written by every list update; equal to the row count without history.
+        size_t _sidePanelOpenRowCount{ 0 };
+        // Agentmaster (SIDE_PANEL.md §2r): the list row whose card wears the DIVIDER band (the first closed row), or SIZE_MAX when
+        // no closed row is listed. The realize pass reads it for the band's geometry (SidePanelListGeometry).
+        size_t _sidePanelHistoryHeaderRow{ SIZE_MAX };
         // The card list's SCOPE: false == LOCAL — only the sessions whose tab is hosted in THIS window
         // (_HostedSessionIds), the default ALWAYS; true == GLOBAL — every window's live sessions.
         // Persisted PER WINDOW ONLY (WindowRecord::sidePanelGlobal, absent == LOCAL) and deliberately
@@ -996,8 +1271,9 @@ namespace winrt::TerminalApp::implementation
         // The user's picks of 2026-11-14: the tab strip's "+" opens THIS card too (its ▾ is gone), and the card grew from one
         // row into a panel — the row ([kind ⌄] [ box ] [Launch] [Fork]: the kind chip opens Claude / Codex / every Windows
         // Terminal profile), then, for a new Claude session only, a MODEL row and a PRESET row of pills (every choice one click
-        // and visible: "One + panel, no ▾"), then a footer (Sessions… · Agentmaster settings · Windows Terminal ⌄). Built with
-        // the card (_SidePanelEnsureLaunchCard), kept for the window's life; UI-thread-only.
+        // and visible: "One + panel, no ▾"), then a footer (Sessions… · Agentmaster settings — the cog in place,
+        // _OpenAgentmasterSettingsInPlace · Windows Terminal ⌄). Built with the card (_SidePanelEnsureLaunchCard), kept for the
+        // window's life; UI-thread-only.
         winrt::Windows::UI::Xaml::Controls::Grid _launcherModelRow{ nullptr }; // "MODEL" + its pills; collapsed unless a new Claude session (LauncherShowsModelRows)
         winrt::Windows::UI::Xaml::Controls::Panel _launcherModelPills{ nullptr }; // the MODEL pills' wrap panel (Default · the launch models · Specify… · a Specify… pick)
         winrt::Windows::UI::Xaml::Controls::Grid _launcherPresetRow{ nullptr }; // "PRESET" + its pills; collapsed with the MODEL row, and while there is nothing to show
@@ -1039,9 +1315,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::Border _sidePanelFilterCard{ nullptr }; // the panel's card: the outside-press boundary, the key handlers' owner, the placement's measured size
         winrt::Windows::UI::Xaml::Controls::StackPanel _sidePanelFilterRowsHost{ nullptr }; // the card's rows (cleared and refilled at every open)
         std::vector<AgentSidePanelFilterRowView> _sidePanelFilterRows; // what each row stands for + its check and count texts (rewritten in place after each pick)
-        // Which sections of the panel are expanded (SidePanelFacetBit of State / Tag / Active): remembered for the window's
-        // life, so the panel reopens as the user left it. All folded at first (the panel opens short).
-        uint32_t _sidePanelFilterExpanded{ 0 };
+        // Which sections of the panel are expanded (By State / By Tag / Active within) is NOT this window's: it is the ONE app-wide
+        // AppSettings::sidePanelFilterSections (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04), read
+        // from _appSettings at every fill and written only by _SidePanelToggleFilterSection. Active within is open by default.
         // Where the panel's corner sits, in Root() coordinates (the funnel's press point, else under the funnel) — and where the
         // folder card opens after "By Folder…" (the panel closes, the card takes its place).
         winrt::Windows::Foundation::Point _sidePanelFilterAnchor{ 0.0f, 0.0f };
@@ -1067,14 +1343,23 @@ namespace winrt::TerminalApp::implementation
         // and whether its key-up picks (true) or closes (false) — the KEY-UP rule again.
         winrt::Windows::System::VirtualKey _sidePanelFolderArmedKey{ winrt::Windows::System::VirtualKey::None };
         bool _sidePanelFolderArmedPick{ false };
-        // The CHIPS ROW: row 1 of the expanded root, in the count line's place — shown in card mode only while a filter is
-        // picked or text is typed (a PAUSED row still shows: its chips are dimmed, and it holds the way back), and then
-        // holding "N of M", one chip per filter (a click on it switches that filter off and on, its ✕ drops it), the
-        // "Pause filter" / "Resume filter" link and Clear. The count line itself (_sidePanelCountText) now speaks for the
-        // AI view alone.
+        // ROW 1 of the expanded root, in the count line's place, in card mode (the AI view's count line has it in AI mode): a
+        // Grid of TWO lines (SIDE_PANEL.md §2s, the user's request of 2026-11-26: "a whole row dedicated to stats … the 1119 of
+        // 1119 stays, rest moves to newline"):
+        //   - the STATS LINE (always shown in card mode, the user's pick): a circle per state in the card's status color with
+        //     its count — a click toggles that state in By State —, the closed sessions' half-filled dot while the Closed
+        //     toggle lists them, then "N sessions" / "N of M";
+        //   - the CHIPS LINE (SIDE_PANEL.md §2l), shown only while a filter is picked or text is typed (a PAUSED row still
+        //     shows: its chips are dimmed, and it holds the way back): one chip per filter (a click on it switches that
+        //     filter off and on, its ✕ drops it), the "Pause filter" / "Resume filter" link and Clear.
+        // The count line itself (_sidePanelCountText) speaks for the AI view alone.
         winrt::Windows::UI::Xaml::Controls::Grid _sidePanelFilterRow{ nullptr };
-        winrt::Windows::UI::Xaml::Controls::Panel _sidePanelFilterChips{ nullptr }; // the row's wrapping panel (a code-only wrap layout): [N of M][chips…][Pause filter | Resume filter][Clear]
-        std::wstring _sidePanelFilterRowSig; // the row's content as last built (count, chips and which are dimmed, the link's words, scope) — rebuilt only when it changes
+        winrt::Windows::UI::Xaml::Controls::Panel _sidePanelFilterChips{ nullptr }; // the CHIPS LINE (row 1 of _sidePanelFilterRow; a code-only wrap layout): [chips…][Pause filter | Resume filter][Clear]
+        std::wstring _sidePanelFilterRowSig; // the chips line's content as last built (the chips and which are dimmed, the link's words) — rebuilt only when it changes
+        winrt::Windows::UI::Xaml::Controls::Panel _sidePanelStatsLine{ nullptr }; // the STATS LINE (row 0 of _sidePanelFilterRow; the same wrap layout, which skips collapsed children): [circle cells…][count]
+        winrt::Windows::UI::Xaml::Controls::TextBlock _sidePanelStatsCount{ nullptr }; // the stats line's count, "12 sessions" / "7 of 12" (am.side.filterRow.count: the chips row's old id, kept)
+        std::vector<AgentSidePanelStatsCellView> _sidePanelStatsCells; // one per place, in SidePanelStatsCircles' order (the six states, then closed); empty until the panel is built
+        std::wstring _sidePanelStatsCountTip; // the count's tooltip as last written (written again only when it changes)
         // --- Pause filter / Resume filter and a chip's click (SIDE_PANEL.md §2l "Pause filter, Resume filter and a chip's click") ---
         // The user's request of 2026-11-12: "Next to the clear button add clickable 'pause filter' and 'resume filter' which
         // disables toggles the filter", and "clicking each filter item with x toggle it". The pause and each menu chip's
@@ -1096,18 +1381,22 @@ namespace winrt::TerminalApp::implementation
         // ✕ is not: dropping chip after chip with quick clicks worked before the toggles existed, and still does.
         uint64_t _sidePanelFilterRemoveTick{ 0 };
         // --- The card's Filter menu: the FORK FAMILY (SIDE_PANEL.md §2l "The card's Filter menu") ---
-        // The user's pick of 2026-11-12 ("Branch and fork family"). The record names the session a family is OF
-        // (SidePanelFilters::forkFamilyOf); WHO is in it is worked out here, from the fork links: a session's fork parent is
-        // not kept on its registry record once the fork has a transcript of its own (SessionInfo::forkParentId is cleared at
-        // its first turn), so the links come from the process's session index (SharedSessionCatalogKeeper: every session on
-        // disk, TranscriptStats::forkedFromId) plus the registry's link of a fork with no transcript yet.
-        // The members of the family the FILTER names, as last worked out (ids FOLDED, SidePanelFoldId): what a list update
-        // and the funnel panel's counts look every session up in while a family is picked. Valid for the anchor and the
-        // links named by the three stamps below; worked out again when any of them moved (_SidePanelForkFamilyIds).
-        // ⚠ The filter's family only: the card menu's "Fork family" line, which may be of another family, works its own
+        // The user's pick of 2026-11-12 ("Branch and fork family"). The record names the sessions families are OF
+        // (SidePanelFilters::forkFamiliesOf — several since the user's request of 2026-11-28, a pick adds); WHO is in them is
+        // worked out here, from the fork links: a session's fork parent is not kept on its registry record once the fork
+        // has a transcript of its own (SessionInfo::forkParentId is cleared at its first turn), so the links come from the
+        // process's session index (SharedSessionCatalogKeeper: every session on disk, TranscriptStats::forkedFromId) plus
+        // the registry's link of a fork with no transcript yet.
+        // The members of the families the FILTER names, as last worked out (ids FOLDED, SidePanelFoldId; the union of the
+        // families): what a list update and the funnel panel's counts look every session up in while a family is picked.
+        // Valid for the anchors and the links named by the stamps below; worked out again when any of them moved
+        // (_SidePanelForkFamilyIds).
+        // ⚠ The filter's families only: the card menu's "Fork family" line, which may be of another family, works its own
         // set out and never touches this one.
         std::unordered_set<std::wstring> _sidePanelForkFamilyIds;
-        std::wstring _sidePanelForkFamilyAnchor; // the folded id the set was worked out for ("" = none yet)
+        // The folded ids the set was worked out for, in the record's order (empty = none yet). The whole list is the key:
+        // a family added or taken out by a card's Filter line moves it, so the next update works the union out again.
+        std::vector<std::wstring> _sidePanelForkFamilyAnchors;
         // Which session index the set's links came from, by its build time and its size — never by its address: a freed
         // index's address can be given to the next one, and holding the index itself would keep 40-60 MB alive per window.
         int64_t _sidePanelForkFamilyIndexBuiltMs{ 0 };
@@ -1118,6 +1407,15 @@ namespace winrt::TerminalApp::implementation
         // bring the family up to date, and a newer index consumed there would otherwise never reach the list.
         int64_t _sidePanelForkFamilyListBuiltMs{ 0 };
         size_t _sidePanelForkFamilyListSize{ 0 };
+        // The ⊘ FORK FAMILIES' members (SidePanelFilters::notForkFamiliesOf — SIDE_PANEL.md §2l "NOT: leave out"): the twin of
+        // _sidePanelForkFamilyIds, worked out by _SidePanelNotForkFamilyIds from the same index and seen links, with stamps of
+        // its own (the ⊘ anchors move independently of the ✓ ones). The list's stamps above serve both: a list update copies
+        // the stamps of whichever set it brought up to date (both are of the index published at that moment).
+        std::unordered_set<std::wstring> _sidePanelNotForkFamilyIds;
+        std::vector<std::wstring> _sidePanelNotForkFamilyAnchors; // the folded ⊘ anchors the set was worked out for
+        int64_t _sidePanelNotForkFamilyIndexBuiltMs{ 0 }; // the index the set's links came from: its build time...
+        size_t _sidePanelNotForkFamilyIndexSize{ 0 }; // ...and its size
+        size_t _sidePanelNotForkFamilyLinksSeenSize{ 0 }; // _sidePanelForkLinksSeen.size() when the set was worked out (SIZE_MAX = the map started over)
         // The fork links SEEN on the registry: child (folded) -> parent (folded), taken from every list update's snapshot
         // while a fork still carries its parent, and KEPT after the registry clears it — the bridge until the session index
         // is read again and holds the fork's own transcript. Bounded (_SidePanelNoteForkLinks). Its size is the links'
@@ -1283,7 +1581,7 @@ namespace winrt::TerminalApp::implementation
         // claude runs a conversation that another tab hosts (the observer marked the row a duplicate, the
         // registry lists the pair as a duplicate host, or the conversation is still bound to another tab
         // of this window whose claude still runs it). A pair is logged once, not once per ~2.5 s probe tick
-        // — a duplicate can last for days. _ObserverProbeImpl prunes a pair when no source reports it any
+        // — a duplicate can last for days. _ObserverProbeBindPass prunes a pair when no source reports it any
         // more, so a later duplicate of the same pair logs again. UI thread only; empty in the normal case.
         std::unordered_set<std::wstring> _duplicateConversationLogged;
         // Agentmaster (alt+up/down prompt nav): per-session cache of the transcript's sent prompts + the
@@ -1378,6 +1676,28 @@ namespace winrt::TerminalApp::implementation
         };
         std::unordered_map<std::wstring, AgentHeldToast> _agentToastHeld;
         std::unordered_map<std::wstring, int64_t> _agentToastLastShownMs;
+        // Agentmaster (NOTIFICATIONS.md §11, the user's picks of 2026-11-27 — the CARD notification): a completion notification
+        // that passed every gate WAITS here for its AI summary (at most kNotifySummaryWaitMs) and its status icon picture before
+        // it goes out (_ComposeAgentNotification -> _AwaitAgentNotificationAsync -> _DeliverAgentNotification). Keyed by session;
+        // a newer notification of the same session replaces the waiting one (its token), and reading the session or a new
+        // Running edge drops it (_ForgetAgentNotification), so a late summary can never deliver a stale notification.
+        struct AgentPendingNotify
+        {
+            uint64_t token{ 0 }; // which compose this is (a later compose of the same session has a larger one)
+            ::Agentmaster::SessionState state{}; // the state the notification reports
+            std::wstring title; // line 1 (Rule #11's title, read at the compose)
+            std::wstring body; // line 2: "Has completed after <span> and is <state>"
+            std::wstring span; // "3m12s" ("" when the Running entry was not seen)
+            std::wstring prompt; // the ended prompt, one line, unquoted ("" when none)
+        };
+        std::unordered_map<std::wstring, AgentPendingNotify> _agentNotifyPending;
+        uint64_t _agentNotifyTokenSeq{ 0 }; // the last token handed out
+        // The sessions whose notification sits in Windows' notification center now: reading the session removes it there (the
+        // user's "Remove it" pick), and only for these sessions does a read pay that cross-process call.
+        std::unordered_set<std::wstring> _agentNotifyPosted;
+        // The last CARD each session's notification showed (the card style): a click on its silent notification in the
+        // notification center shows it again "like a new notification" (the user's pick). Dropped when the session is read.
+        std::unordered_map<std::wstring, AgentNotificationCardData> _agentNotifyLastCard;
         // Agentmaster (status-dot flash-ring COLOR): the ONE brush every flashing tab in THIS window
         // shares as its ring Fill — the user-configurable "status flashing color" (Settings cog ->
         // AppSettings::flashRingColor; its alpha channel = the ring opacity). Built lazily on the first
@@ -1572,6 +1892,14 @@ namespace winrt::TerminalApp::implementation
         // open" path. _InitializeTab skips the SelectedItem switch; _ResumeSessionFromDisk /
         // _ForkSessionFromDisk skip _HideSessionsPage. Set around ONE open, reset right after.
         bool _openClaudeTabInBackground{ false };
+        // Agentmaster (PERSISTENCE.md §14 "Claude Code's age bound"): true while _RestoreOneManagedTab runs ONE synchronous
+        // _LaunchClaudeSession for a tab a window restore re-homes (a reopened window at the app's start, or Reopen Windows).
+        // It is how _LaunchClaudeSession tells that re-home from every resume the user asks for (the Sessions page, the AI
+        // search, Telegram's reactivate), which all pass a restored record too: only the re-home of a session busy when
+        // Agentmaster went down lifts Claude Code's interrupted-turn age bound (RestoreWakeLiftsResumeAgeBound), so the owner's
+        // own bound keeps holding for an old session resumed from history. Saved and restored around the launch by a scope
+        // guard (a throwing launch never leaves it set), like _openClaudeTabInBackground. UI thread only.
+        bool _relaunchingRestoredWindowTab{ false };
         // Agentmaster (MGR-K1, 2026-10-23): true while _LaunchFromManagerPage runs ONE synchronous launch the user started
         // on the Agent Manager page. While it is set, _NoteLaunchedSessionTab records the id of the tab the launch opened in
         // _managerPageLaunchOpened — the seams behind an Adopt or a Codex launch return no id, and the page must know which
@@ -2010,7 +2338,7 @@ namespace winrt::TerminalApp::implementation
         // Enter-retry watchdog back it exactly like any other sent prompt. Transient (not persisted):
         // after a restart the prompt is still Pending in the session's queue — visible in Auto
         // Testing, deliverable by Send-now — it just no longer auto-injects. UI thread only —
-        // BOTH sweeps below marshal (fire_and_forget + resume_foreground, the _ScanPendingInput
+        // BOTH sweeps below marshal (fire_and_forget + resume_foreground, the _RunAgentLanesTick
         // idiom) since the scanner's liveness probe fires on the SCANNER thread while
         // _HandleCommandHandover writes these maps on the UI thread.
         //
@@ -2042,8 +2370,8 @@ namespace winrt::TerminalApp::implementation
             int32_t fillAttempts{ 0 }; // STANDBY: fills injected so far (capped at kStandbyMaxAttempts)
         };
         std::unordered_map<std::wstring, PendingHandoverInjection> _pendingHandoverInjections;
-        winrt::Windows::Foundation::IAsyncAction _PumpHandoverInjectionsImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _PumpHandoverInjections(); // ticked alongside _ScanPendingInput (TerminalPage.AgentObserver.cpp); self-marshals to the UI thread
+        winrt::Windows::Foundation::IAsyncAction _PumpHandoverInjectionsImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _RunAgentLanesTick)
+        winrt::fire_and_forget _PumpHandoverInjections(); // ticked alongside the lanes tick (_RunAgentLanesTick, TerminalPage.AgentLanes.cpp); self-marshals to the UI thread
         // Agentmaster (COMMANDS.md §6b — "delete the handover file after a successful hand-off"):
         // the opt-in delete is deferred until the successor has actually STARTED (its ConPTY/claude
         // launched — SessionInfo.started), not merely been created: a tab spawned in the background
@@ -2062,7 +2390,7 @@ namespace winrt::TerminalApp::implementation
             int64_t armedMs{ 0 };
         };
         std::unordered_map<std::wstring, PendingHandoverDelete> _pendingHandoverDeletes;
-        winrt::Windows::Foundation::IAsyncAction _SweepHandoverDeletesImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _SweepHandoverDeletesImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _SweepHandoverDeletes(); // ticked beside _PumpHandoverInjections (TerminalPage.AgentObserver.cpp); self-marshals to the UI thread
         // Agentmaster (PENDING_INPUT.md §10 — the restore RE-FILL): a REOPENED session whose record
         // carries a persisted unsent-draft MEMORY gets that draft TYPED BACK into its fresh claude's
@@ -2079,7 +2407,7 @@ namespace winrt::TerminalApp::implementation
         // a prompt submitted at/after it means the user / the autorunner owns the session
         // (RestoredDraftSessionTakenOver — the resume twin of the standby latch, whose bare "!= 0"
         // test a resumed session's history would always trip). While an entry is armed,
-        // _ScanPendingInput HOLDS that session's clear debounce (the freshly resumed box is empty
+        // the pending scan (_PendingScanStarted) HOLDS that session's clear debounce (the freshly resumed box is empty
         // until the pump fills it — those first empty reads must not erase the very memory being
         // delivered) and drives the dots from the memory. UI-thread-only state: the arm
         // (fire_and_forget off _LaunchClaudeSession) and the pump both land on the dispatcher.
@@ -2094,10 +2422,21 @@ namespace winrt::TerminalApp::implementation
         // the fill shape (a restore types ONE paste — its historical, proven recipe; a fork types the
         // PIECEWISE plan so the new box reads like the source box). Everything else — the started wait,
         // the settle, the hands-off latch, the scan hold, the deadlines — is shared.
+        // Agentmaster (HOOKS.md "Keep healing until it works", 2026-11-25 — the AUTOMATIC RESTART'S CARRY rides it too): a
+        // third origin, the Resume lane's single strict fill with its own WAIT instead of the hands-off latch. The latch reads a
+        // turn in flight (or any transcript activity after the arm) as "someone drives the session — hands off for good", and
+        // the automatic restart ALWAYS starts a turn: the continuation it restarts the session for. So this lane waits while the
+        // restart's outcome is watched (the pane shows the OLD screen, the old box with the draft, until the new claude draws —
+        // a read then would take the old box for the user's own text and drop the carry) and while the session works
+        // (Running, or an approval dialog), and types the draft back once the continued turn came to rest: an Error the series
+        // restarts again included, so the next capture reads it from the live box again (the restart gate holds while an entry
+        // is armed). It is not gated by restoreDraftOnResume (the user's "Always, safely"), and it never types again over a turn
+        // that ran after its fill (PendingDraftRestore::ranAfterInject).
         enum class DraftFillOrigin : uint8_t
         {
             Resume, // §10: a reopened session's own persisted draft memory, typed back
             Fork, // §11: the SOURCE session's live/remembered draft, copied into a brand-new fork
+            AutoRestart, // HOOKS.md "Keep healing until it works": the draft the automatic restart carried, typed back at rest
         };
         struct PendingDraftRestore
         {
@@ -2115,6 +2454,11 @@ namespace winrt::TerminalApp::implementation
             // pre-raw-mode (re-type from piece 1 — the box is empty and the cursor at its start); an empty or
             // shortened box AFTER pieces were seen means the USER cleared/edited it — never re-type over that.
             size_t observedPieces{ 0 };
+            // AutoRestart only: the session worked (Running, an approval dialog, a delivery or a draft swap owned the box) AFTER
+            // the fill went in. An empty box at rest then means the turn took the text, or the user cleared it — never a fill
+            // claude ate — so the lane gives up instead of typing the draft a second time (a duplicate in the box is the one
+            // way a carried draft could be sent twice).
+            bool ranAfterInject{ false };
         };
         std::unordered_map<std::wstring, PendingDraftRestore> _pendingDraftRestores;
         // Agentmaster (PENDING_INPUT.md §10 + §11): resolve `draft`'s paste placeholders (journal first, the
@@ -2124,8 +2468,10 @@ namespace winrt::TerminalApp::implementation
         //   draft     — the RENDERED draft (the memory, or the fork source's box).
         //   journal   — the paste journal that backs `draft` (the session's own, or the fork SOURCE's).
         //   origin    — Resume (strict, single fill) or Fork (live, piecewise; also SEEDS the fork's memory +
-        //               journals its blocks into the fork so the dots show and a later copy/restore resolves).
-        //   sourceId  — Fork: the source session id (logs); "" for Resume.
+        //               journals its blocks into the fork so the dots show and a later copy/restore resolves), or
+        //               AutoRestart (Resume's strict single fill, armed by the automatic restart after it put the
+        //               draft back on the record; the pump waits for the continued turn's rest — see the enum).
+        //   sourceId  — Fork: the source session id (logs); "" for Resume and AutoRestart.
         // Terminate-net: never throws (fire_and_forget); UI-thread state only touched on the dispatcher.
         winrt::fire_and_forget _ArmDraftRestore(std::wstring sessionId, std::wstring draft, std::vector<::Agentmaster::PasteJournalEntry> journal, DraftFillOrigin origin, std::wstring sourceId);
         // Agentmaster (PENDING_INPUT.md §11 — the FORK CARRY): what a fork copies from its source, captured
@@ -2170,10 +2516,27 @@ namespace winrt::TerminalApp::implementation
         //   returns   — the session id, or "".
         //   throws    — nothing (a control torn down mid-walk reads as "no match").
         std::wstring _ClaudeSessionForContentId(uint64_t contentId);
-        winrt::Windows::Foundation::IAsyncAction _PumpDraftRestoresImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _PumpDraftRestoresImpl(); // Agentmaster (terminate-net): the body, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _PumpDraftRestores(); // ticked beside _PumpHandoverInjections (TerminalPage.AgentObserver.cpp); self-marshals to the UI thread
         winrt::fire_and_forget _RestoreClaudeSessions(); // Agentmaster: load persisted sessions as ARCHIVED (restorable) — does NOT auto-launch (Rule #6)
         void _RestoreWindowTabs(); // Agentmaster (M10 window-grouped restore): re-home THIS window's persisted tabs — resume each Claude session + replay each Other (shell) tab from its WindowRecord, in order. Only a claimed record (a reopened window) restores.
+        // Agentmaster (PRESSURE_POINTS.md item 5, the SLICED restore): _RestoreWindowTabs makes only the focused tab (and the
+        // shells' batch) at once; these make the window's other managed tabs a slice at a time, handing the one UI thread every
+        // window shares back between slices, so input, painting and the other windows run through a restore that used to
+        // freeze them all for ~70 s (12-03). The record keeps every tab not made yet (a Pending held ref), so a save, a close
+        // or a quit mid-restore loses none of them.
+        //   _StartRestoreSlices   - starts the slices (or, with nothing left to make, finishes the restore). noexcept.
+        //   _RunRestoreSlices     - the slices: ~40 ms of tab making each, then a low-priority yield; stops when the window
+        //                           closes (its final record keeps the rest) or the page is gone. Logs any exception.
+        //   _RestoreOneManagedTab - makes one record entry's tab at `insertPosition` (the focused one selected, the others
+        //                           in the background), or holds / lets go of its ref exactly as the unsliced restore did.
+        //                           Returns the tab, or null when none was made. Throws what the launch throws.
+        //   _FinishWindowRestore  - what the restore did at its end: the held refs published, the summary line, the restore
+        //                           wake begun, the engine told the window is restored. noexcept.
+        void _StartRestoreSlices(std::shared_ptr<RestoreSlices> slices) noexcept;
+        safe_void_coroutine _RunRestoreSlices(std::shared_ptr<RestoreSlices> slices);
+        TerminalApp::Tab _RestoreOneManagedTab(RestoreSlices& slices, size_t recordIndex, uint32_t insertPosition, bool background);
+        void _FinishWindowRestore(RestoreSlices& slices) noexcept;
         // Agentmaster (the RESTORE WAKE — PERSISTENCE.md §14; RestoreWake.h is the pure half, TerminalPage.AgentWindowRecord.cpp
         // the glue): after a restore, start by themselves the restored tabs whose session was in the middle of something when
         // Agentmaster went down — once the tab every reopened window opens to has finished launching and the UI is idle.
@@ -2212,6 +2575,10 @@ namespace winrt::TerminalApp::implementation
         void _EndRestoreWake(std::wstring_view why) noexcept;
         void _LeaveRestoreWake(std::wstring_view why) noexcept;
         void _AttachClaudeOverlay(const TerminalApp::Tab& tab, const std::wstring& sessionId); // Agentmaster: build + install the per-tab link badge (gated on AppSettings.showTabOverlay)
+        // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): makes the badge that the newly shown `tab`'s session was waiting
+        // for (_deferredOverlays), now that the tab is on screen. Called by _ApplyAgentTabSelection for every selection; one
+        // empty-map check when nothing waits, else one _ClaudeSessionForTab scan. UI thread. Never throws (logged, Rule #18).
+        void _AttachDeferredOverlay(const TerminalApp::Tab& tab) noexcept;
         int _JumpToPromptInSession(const std::wstring& sessionId, const std::vector<std::wstring>& msgs, int index); // Agentmaster (SUMMARY_JUMP.md): center the session tab's view on the i-th prompt; returns the row or -1
         std::vector<int> _JumpEligibilityInSession(const std::wstring& sessionId, const std::vector<std::wstring>& msgs); // Agentmaster (SUMMARY_JUMP.md): a row per prompt (-1 == not on screen) for icon dimming
         winrt::Microsoft::Terminal::Control::TermControl _ControlForSession(const std::wstring& sessionId); // Agentmaster (SUMMARY_JUMP.md): the live control hosting a session's tab, or null
@@ -2256,7 +2623,7 @@ namespace winrt::TerminalApp::implementation
         // or one holding the watched prompt; Foreign refreshes pendingInput, NoBox/MenuOpen refresh
         // pendingBoxState (an Enter into a menu SELECTS the highlighted option) — both refuse, logged.
         winrt::fire_and_forget _PressEnterForWatchedPrompt(std::wstring sessionId, std::wstring promptId, std::wstring promptText);
-        // Sessions whose swap is running right now. Read by _ScanPendingInput, which SKIPS them: mid-swap
+        // Sessions whose swap is running right now. Read by the lanes tick's pending scan, which SKIPS them: mid-swap
         // the box is deliberately empty, and letting the scan's clear debounce see that would erase the
         // very draft we are holding for the user. UI-thread-only state.
         std::unordered_map<std::wstring, bool> _draftSwapsInFlight; // sessionId -> "the control was ALREADY read-only before we took it" (so we never clear a read-only the user set)
@@ -2425,7 +2792,18 @@ namespace winrt::TerminalApp::implementation
         void _StopAgentFlash(const std::wstring& sessionId); // stop flashing + hide the red ring; stops the shared timer when none remain
         void _VisitTabClearFlash(const TerminalApp::Tab& tab); // visiting (selecting) a tab marks it seen -> stop its red flash (from _OnTabSelectionChanged)
         void _RefreshFocusedTabSummary(const TerminalApp::Tab& tab); // Agentmaster (TAB_OVERLAY.md summary panel): on a tab switch, kick a cheap mtime-gated content re-read of that tab's summary panel so a focused "here-and-now lens" is current instead of up to ~5s stale (from _OnTabSelectionChanged; no-op for a non-session tab / panel off / unchanged transcript)
-        void _SyncOverlayFocusToTab(const TerminalApp::Tab& tab); // Agentmaster (SUMMARY_JUMP.md §4, perf): on a tab switch, mirror the selection onto every linked overlay so ONLY the focused panel runs the expensive periodic jump-eligibility resolve (from _OnTabSelectionChanged; a Manager/shell/null tab focuses none)
+        void _SyncOverlayFocusToTab(const TerminalApp::Tab& tab); // Agentmaster (SUMMARY_JUMP.md §4, perf): on a tab switch, mirror the selection onto every linked overlay so ONLY the focused panel runs the expensive periodic jump-eligibility resolve (from _OnTabSelectionChanged; a Manager/shell/null tab focuses none). Agentmaster (UI_THREAD.md §20i item 6): it also gives each badge's summary panel its view — the selected tab's the window's (_WindowSummaryView), every other one Unseen (it sleeps)
+        // Agentmaster (UI_THREAD.md §20i item 6, the owner's pick "A + incremental analysis"): the view a summary panel SHOWN in
+        // this window has right now — Unseen while the window is minimized (or hidden to the notification area:
+        // WindowVisibilityChanged(false)), Background while it is not the active window (WindowActivated(false)), else
+        // Foreground. A panel's own place (its tab not selected, the side panel collapsed) is the caller's to add.
+        // Returns the view. Never throws.
+        ::Agentmaster::SummaryView _WindowSummaryView() const noexcept;
+        // Agentmaster (UI_THREAD.md §20i item 6): re-tell the summary panels whose view follows the WINDOW — the side panel's
+        // summary (_SidePanelSyncSummaryView) and the selected tab's badge (_WindowSummaryView; every other badge stays Unseen
+        // through _SyncOverlayFocusToTab) — after the window was (de)activated, minimized or restored (WindowActivated,
+        // WindowVisibilityChanged). Cheap: two change-gated calls. UI thread. Never throws (a failure is logged, Rule #18).
+        void _SyncSummaryViews() noexcept;
         void _EnsureAgentFlashTimer(); // lazily create + (re)start the shared 600ms flash timer — bookkeeping only since UI_THREAD.md §10i (the blink is the headers' composition clock, which starts a fresh burst on its "on" half)
         void _StopAgentFlashTimer(); // stop the shared flash timer (no flashing tabs remain)
         void _OnAgentFlashTick(); // shared-timer tick: re-assert every flashing tab's ring as SHOWN (idempotent — no XAML change in the steady state), prune sessions whose tab went away, re-publish the unread census; it no longer blinks anything (UI_THREAD.md §10i)
@@ -2466,13 +2844,109 @@ namespace winrt::TerminalApp::implementation
         // its own, a failure is logged through AgentLogCaughtException, and that one element keeps its
         // previous text.
         void _ApplyGlobalPauseShown() noexcept;
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): repaint everything THIS window shows of the app-wide Keep Awake hub — its
+        // Agent Manager page's button (AgentManagerContent::SetKeepAwakeShown) and every Keep awake row of its ⋯ and ▾ menus
+        // still alive (_keepAwakeMenuRows; dead references are dropped here). The hub's pair is RE-READ on every call, never
+        // carried by the caller, so hops that reach this UI thread out of order still end on the true state. Callers: the hub
+        // listener's hop (engine init), a menu row's own pick (so its row and button change in the same click), and the
+        // content wiring's seed (_WireAgentManagerContent). Cost: a change-gated button repaint plus at most a couple of rows,
+        // once per hub change — never per frame. UI thread only. Never throws: each target is contained on its own and logged
+        // (AgentLogCaughtException); a failed one keeps its previous look until the next change.
+        void _ApplyKeepAwakeShown() noexcept;
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"; the user's picks of 2026-12-04: a SEGMENTED row, right above Sessions… in
+        // both the side panel's ⋯ menu and the tab row's ▾ menu): build one Keep awake row — "Keep awake" with the mode's icon
+        // (tinted green while the PC is held awake, amber while a mode asks but nothing is held), then three segment buttons,
+        // Off · Always · While running, the current one filled like the Agent Manager button. A segment's click asks the hub and
+        // repaints at once; the menu STAYS OPEN (the buttons mark their pointer events handled, and a click on the label is
+        // swallowed too, so the item never invokes). The keyboard reaches the row as one menu item: ← / → step the segments
+        // (KeepAwakeStepMode, the menu stays open), Enter closes the menu. The item draws through its own template — a
+        // ContentPresenter of its Tag, which holds the row — because a MenuFlyout takes only MenuFlyoutItemBase items; the row
+        // is registered in _keepAwakeMenuRows so a change made elsewhere repaints it while it shows.
+        // ⚠ A fallback keeps the feature when the template cannot be loaded (XamlReader): a "Keep awake: <mode>" submenu of three
+        // check items (the ⋯ menu's Card scope idiom), logged once per build of it.
+        //   origin       - where the row is, for the hub's log line ("the side panel menu", "the tab row menu").
+        //   automationId - the row's AutomationId (am.side.keepAwake / am.strip.menu.keepAwake); each segment gets
+        //                  "<automationId>.<KeepAwakeModeToken>" (E2E_TESTING.md §6.3).
+        //   tipDelay     - the row's tooltip delay: the ⋯ menu's 3 s (kSidePanelButtonTipDelay), or nullopt for the default.
+        //   returns      - the item to append (the segmented MenuFlyoutItem, or the fallback MenuFlyoutSubItem).
+        //   throws       - what creating XAML elements throws (hresult_error, bad_alloc); the menus' Opening handlers contain it.
+        winrt::Windows::UI::Xaml::Controls::MenuFlyoutItemBase _MakeKeepAwakeMenuItem(std::wstring_view origin,
+                                                                                      std::wstring_view automationId,
+                                                                                      std::optional<std::chrono::milliseconds> tipDelay);
+        // Agentmaster (AGENT_MANAGER.md "Keep Awake"): a pick from a menu row (a segment's click, ← / →, or the fallback submenu's
+        // check items): asks the hub to set `mode` (which logs it, re-judges the hold at once and tells every window) and
+        // repaints this window's surfaces in the same tick (_ApplyKeepAwakeShown), so the open row shows its pick before the
+        // listener's hop arrives. Never throws (the hub contains its failures; the repaint logs its own).
+        //   mode   - the picked mode.
+        //   origin - the row's place, for the hub's log line.
+        void _PickKeepAwakeFromMenu(::Agentmaster::KeepAwakeMode mode, std::wstring_view origin) noexcept;
         void _OnAgentWindowActivated(bool activated); // Agentmaster (taskbar unread badge): the window came to the foreground — its focused tab is now being LOOKED AT, so stamp it read and drop its automatic flash (the flash ring's "current tab of the ACTIVE window is visited" rule; a manual Mark Unread stays sticky); from TerminalPage::WindowActivated; UI thread
         void _MoveSessionTriageState(const std::wstring& sessionId); // Agentmaster (Waiting-for-you + Error triage): the tab context-menu's status-adaptive move — demote a WaitingForInput session to Idle ("Move to Idle/Done"), DISMISS an Error one the same way (records the errorDismissed ack so the scanner's level-derived Error can't bounce it back), or plainly promote an Idle/Done one to WaitingForInput ("Move to Waiting-for-you"); direction re-derived from the live registry state. EXPLICITLY separate from _MarkSessionUnread (no sticky manualUnread, no ring flash)
         void _EvaluateAgentNotification(const std::wstring& sessionId, const TerminalApp::Tab& tab, ::Agentmaster::SessionState newState, bool live); // Agentmaster (System notifications): detect the Running -> X edge per registry update on a HOSTED tab and raise the Windows toast per the Notifications settings (per-state switches, focused-tab skip); tracks the Running-entry time for the "after <duration>" clause; HOLDS an Idle/Waiting toast while the external-work signal is live (spurious-completion suppression — SessionScanner's ShouldHoldCompletionToast) and DROPS the hold on a Running re-entry; forgets state on !live like _EvaluateAgentFlash; UI thread
         void _FireAgentCompletionToast(const std::wstring& sessionId, const TerminalApp::Tab& tab, ::Agentmaster::SessionState state, int64_t runningSinceMs, int64_t heldForMs); // Agentmaster (System notifications): the FIRE half shared by the immediate edge and the sweep's deferred fire — per-state cog switch, focused-tab skip, the kNotifyDuplicateToastMs double-toast guard, title/body build, the [notify] log (+ "held Ns" when deferred), the toast itself; UI thread
-        winrt::fire_and_forget _SweepAgentPendingToasts(); // Agentmaster (System notifications): liveness-ticked sweep of _agentToastHeld — DecideHeldToast per held session (DROP re-lit / FIRE with the current state / KEEP); the _ScanPendingInput marshal + terminate-net shape
+        winrt::fire_and_forget _SweepAgentPendingToasts(); // Agentmaster (System notifications): liveness-ticked sweep of _agentToastHeld — DecideHeldToast per held session (DROP re-lit / FIRE with the current state / KEEP); the _RunAgentLanesTick marshal + terminate-net shape
         winrt::Windows::Foundation::IAsyncAction _SweepAgentPendingToastsImpl();
-        void _ShowAgentSessionToast(const std::wstring& sessionId, const std::wstring& title, const std::wstring& body, const std::wstring& detail, bool silent); // Agentmaster (System notifications): raise one Windows toast — line 1 = the session title, line 2 = the completion body, line 3 = `detail` (the quoted just-finished prompt; EMPTY omits the line entirely, giving the historical two-line toast); tagged per session (a newer toast replaces the older); clicking it while the app is alive brings the hosting window to the FRONT (restore + foreground) and jumps to the session's tab (local or via the activate fan-out). Best-effort: an unpackaged build (no AUMID) logs once and no-ops
+        // Agentmaster (NOTIFICATIONS.md §11, the CARD notification): what a Windows notification carries beyond its three lines.
+        struct AgentToastExtras
+        {
+            std::wstring logoUri; // the animated status icon picture beside the title ("" = none): ms-appdata:///local/… packaged, file:///… otherwise
+            bool suppressPopup{ false }; // post it SILENTLY, straight into the notification center (the card style: the card is the pop-up)
+            std::wstring launch; // the click payload ("" = the session id: jump to the tab; "card:<id>" = bring the card back)
+        };
+        // Agentmaster (NOTIFICATIONS.md §11): a notification that passed every gate is COMPOSED here — its facts kept in
+        // _agentNotifyPending under a new token, its AI summary asked for (when the cog's switch is on and the session is Claude),
+        // its status icon picture drawn — and delivered by _DeliverAgentNotification once both are ready or kNotifySummaryWaitMs
+        // passed. UI thread. Never throws (a failure is logged; the notification then goes out without what failed).
+        void _ComposeAgentNotification(const std::wstring& sessionId, ::Agentmaster::SessionState state, std::wstring title, std::wstring body, std::wstring span, std::wstring prompt) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11): the wait of one composed notification, OFF the UI thread: the picture is drawn on a
+        // pool thread while the summary is written (none when iconSidePx is 0: the original Windows notification shows none),
+        // the summary is awaited until the deadline, then _DeliverAgentNotification runs back on this window's UI thread (the
+        // page held WEAKLY across the wait: a window closed meanwhile delivers nothing).
+        winrt::fire_and_forget _AwaitAgentNotificationAsync(std::wstring sessionId, uint64_t token, std::optional<::Agentmaster::NotifySummaryRequest> summaryRequest, ::Agentmaster::StatusIconLook look, int iconSidePx, std::wstring iconFolder);
+        // Agentmaster (NOTIFICATIONS.md §11): deliver a composed notification when it is still the session's newest and still due
+        // (live, hosted here, not running again): DecideNotificationRoute picks Agentmaster's card + a silent Windows notification,
+        // or Windows' own notification with its banner (the Windows style, Do not disturb, a full-screen app). UI thread; never throws.
+        void _DeliverAgentNotification(const std::wstring& sessionId, uint64_t token, const std::wstring& summary, const std::wstring& iconPath) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11): the card a notification shows — the session's side panel card facts plus the turn's
+        // span, the model, the summary, the prompt, the reply / what it waits on / the error, and the queue. UI thread; throws only
+        // std::bad_alloc / what a brush read throws (the caller contains it).
+        AgentNotificationCardData _BuildAgentNotificationCard(const ::Agentmaster::SessionInfo& info, ::Agentmaster::SessionState state, const std::wstring& span, const std::wstring& prompt, const std::wstring& summary);
+        // Agentmaster (NOTIFICATIONS.md §11): the card's gestures for this window: a click jumps to the tab (this window, else the
+        // activate fan-out), a right click opens the tab's own menu on the card. Held weakly: a closed window's card does nothing.
+        AgentNotificationCardHandlers _AgentNotificationCardHandlers();
+        // Agentmaster (NOTIFICATIONS.md §11.5 "The card's right click"; the user's "Right click should be exactly like on a tab"
+        // and "same menu context"): shows the session's TAB context menu on its notification card at `at`, as a COPY. The tab's
+        // own MenuFlyout belongs to the tab's window for good (tools/xaml-menu-mirror-probe: "Cannot change XamlRoot when it is
+        // already set"). The tab's menu is made ready first exactly as its right click makes it (_PrepareTabContextMenu), then
+        // copied line by line into the card's window (AgentMirrorMenu), unconstrained (the menu is far taller than the card). A
+        // pick runs once the copy has closed (_RunNotificationCardMenuPick), through the TAB'S OWN line.
+        //   sessionId - the card's session.
+        //   anchor    - the card's root (the copy shows in its window).
+        //   at        - the right click's point in `anchor`.
+        //   returns   - the copy shown, or null when this window hosts no tab of the session or the copy could not open
+        //               (logged). UI thread.
+        //   throws    - nothing.
+        winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutBase _ShowTabMenuOnNotificationCard(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::UIElement& anchor, const winrt::Windows::Foundation::Point& at) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11.5): run a line picked on a card's copy of the tab menu as the right click on the tab
+        // would run it. The card closes (the user acted on the notification; its Windows notification stays in the
+        // notification center until the session is read). The tab's window comes to the front with the tab revealed in the
+        // strip, NOT selected, since a right click on a tab never selects it. So Rename, Set Note, Tags and Change tab color
+        // open at the tab, and a dialog shows in its window. One tick later (Low, once the strip laid the tab out), the tab's
+        // own line is invoked (AgentInvokeMenuItem), so its own handlers do the work. Logged: [nav] notify-card menu ...
+        //   sessionId - the card's session.
+        //   line      - the TAB menu's line that the copy's pick stands for; null = nothing runs.
+        //   returns   - nothing. UI thread.
+        //   throws    - nothing (a failure is logged, Rule #18).
+        void _RunNotificationCardMenuPick(const std::wstring& sessionId, const winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem& line) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11, the user's "Remove it" pick): the session was READ (its ring stopped, its tab was
+        // visited, its window came back to it) — a waiting notification is dropped, its card closes, and, when `removeFromCenter`,
+        // its Windows notification leaves the notification center. Cheap for a session with nothing posted. UI thread; never throws.
+        void _ForgetAgentNotification(const std::wstring& sessionId, bool removeFromCenter) noexcept;
+        // Agentmaster (NOTIFICATIONS.md §11, "Clicking on a notification brings it back to the screen like new notification"): a
+        // click on a session's SILENT notification in the notification center shows its card again with a fresh clock — the last
+        // card it showed, else one built now from the registry (no summary). UI thread; never throws.
+        void _ShowAgentNotificationCardAgain(const std::wstring& sessionId) noexcept;
+        void _ShowAgentSessionToast(const std::wstring& sessionId, const std::wstring& title, const std::wstring& body, const std::wstring& detail, bool silent, const AgentToastExtras& extras = {}); // Agentmaster (System notifications): raise one Windows toast — (NOTIFICATIONS.md §11: `extras` adds the animated status icon picture, a silent post straight into the notification center, and the click payload) — line 1 = the session title, line 2 = the completion body, line 3 = `detail` (the quoted just-finished prompt; EMPTY omits the line entirely, giving the historical two-line toast); tagged per session (a newer toast replaces the older); clicking it while the app is alive brings the hosting window to the FRONT (restore + foreground) and jumps to the session's tab (local or via the activate fan-out). Best-effort: an unpackaged build (no AUMID) logs once and no-ops
         void _SetTabSelectionPill(const TerminalApp::Tab& tab, bool on); // Agentmaster (Linked Lenses): show/hide the "selected/active" accent pill behind a tab's header via Tab.TabStatus(); UI thread
         void _SetTabAgentFavorite(const TerminalApp::Tab& tab, bool on); // Agentmaster (FAVORITES.md §5a): show/hide the FAVORITE marker (CROWN or STAR per AppSettings::favoriteIcon) over a tab's status dot via Tab.TabStatus(); the two markers are mutually exclusive; UI thread, idempotent
         void _RefreshTabFavoriteCrown(const std::wstring& sessionId); // Agentmaster (FAVORITES.md): re-read IsSessionFavorite(sid) and (re)assert the marker on this window's hosting tab; no-op when this window doesn't host the session. Called at bind/launch + on toggle (same-window instant; cross-window catches up on next bind)
@@ -2786,6 +3260,169 @@ namespace winrt::TerminalApp::implementation
         /// handles it like any other launch).</exception>
         bool _OpenBackgroundSessionTab(const std::wstring& sessionId);
         bool _ActivateDormantSession(const std::wstring& sessionId); // Agentmaster (eager-init): start a DORMANT session's claude IN PLACE (no focus change) via TermControl::InitializeWithSize + SetStarted(true); returns true if it woke one (false: not hosted here / already started). UI thread.
+
+        // ===== Agentmaster (POWERSHELL7.md): THE POWERSHELL 7 GATE — TerminalPage.AgentPowerShell.cpp ========================
+        // Sessions run inside PowerShell 7, and none starts without it: a start made by hand asks to install it and goes on by itself
+        // afterwards, what starts by itself waits, the phone is refused with the reason. The missing-folder gate below asks this one
+        // first, so every start that passes it passes both. State is TU-local. UI thread only, every one of them.
+
+        /// <summary>Whether PowerShell 7 is there, looking again when it was not (EnsurePowerShell7Available). When it has just turned
+        /// up, everything that waited for it starts (_PowerShellArrived).</summary>
+        /// <returns>True when sessions can start.</returns>
+        /// <exception cref="std::bad_alloc">If a path cannot be allocated.</exception>
+        bool _PowerShellReady();
+        /// <summary>
+        /// The gate of a start made by hand. True: go on. False: held — the question opens on the next tick, and
+        /// <paramref name="go"/> runs once PowerShell 7 is there. A phone's start and an automatic restart open no dialog: they are
+        /// refused with the reason, and <paramref name="go"/> is dropped.
+        /// </summary>
+        /// <param name="what">What the start is, for the log ("its resume").</param>
+        /// <param name="go">Runs the start again.</param>
+        /// <param name="key">What the held start replaces. "" = the last session the user tried to start, of which one is kept; a bulk
+        /// start names itself and its window, so each window's goes on.</param>
+        /// <returns>True when the caller starts now. Never throws: a failure is logged (Rule #18) and answers true.</returns>
+        /// <remarks>⚠ A caller that returns early on false must not have changed anything yet.</remarks>
+        bool _PowerShellGatePasses(const std::wstring& what, std::function<void()> go, const std::wstring& key = {});
+        /// <summary>A reopened window's focused tab: true when it is a session's and PowerShell 7 is missing, so the reopen shows the
+        /// Agent Manager page instead of entering (and so starting) it. It is entered once PowerShell 7 is there, unless the user
+        /// went elsewhere meanwhile.</summary>
+        /// <param name="tab">The tab the record names as focused.</param>
+        /// <returns>True when it waits. Never throws (logged, Rule #18).</returns>
+        bool _PowerShellRestoreFocusWaits(const winrt::TerminalApp::Tab& tab);
+        /// <summary>The first start without PowerShell 7 asks, once per run and until "Not now" (AppSettings::powerShell7AskAtStart).
+        /// Every window calls it after its first layout; the one in front asks.</summary>
+        /// <returns>Nothing (fire and forget); never throws (logged, Rule #18).</returns>
+        winrt::fire_and_forget _PowerShellAskAtStart();
+        /// <summary>The question, and the install inside it: what is missing, [Install PowerShell 7], then the progress, then ready or
+        /// what went wrong. Opened while an install runs, it shows that one. One in the whole app at a time.</summary>
+        /// <param name="atStart">True for the start's own question, whose "Not now" is remembered.</param>
+        /// <returns>Nothing (fire and forget); never throws (logged, Rule #18).</returns>
+        winrt::fire_and_forget _PowerShellAsk(bool atStart);
+        /// <summary>PowerShell 7 has just turned up: starts what waited, and refreshes this window's Settings.</summary>
+        void _PowerShellArrived() noexcept;
+        /// <summary>The path in Settings was saved: sessions use it from now on, and what waited starts if it is the first one.</summary>
+        /// <param name="path">AppSettings::powerShell7Path.</param>
+        void _PowerShellPathChanged(const std::wstring& path) noexcept;
+        /// <summary>Hears the installer for the rest of the process, whatever window started it. Called again, it does nothing.</summary>
+        /// <exception cref="std::bad_alloc">If the listener cannot be stored.</exception>
+        void _PowerShellListenToInstaller();
+        /// <summary>"Not now" at a start: saved, and told to every window.</summary>
+        void _PowerShellRememberNotNow() noexcept;
+
+        // ===== Agentmaster (FOLDER_GATE.md): THE MISSING-FOLDER GATE — TerminalPage.AgentFolderGate.cpp ======================
+        // A start in a working folder that was moved, renamed or deleted fails ("Could not access starting directory",
+        // 0x8007010B). Every start made by hand asks first ([Choose the folder…] [Start anyway] [Cancel]); the automatic starts
+        // skip. The gate's state is TU-local (never a member here: a new data member changes the class layout, which needs a
+        // purged build). UI thread only, every one of them.
+
+        /// <summary>
+        /// The gate every start made by hand passes first (after the PowerShell 7 gate, which it asks before anything else: that one
+        /// may hold the start too). Answers true when the start may go on now: no folder recorded, the
+        /// folder is there, or "Start anyway" approved this session (or folder) within the last minute. Otherwise holds it and
+        /// answers false: a phone launch records the reason for Telegram (_NoteRemoteLaunchRefusal), an automatic restart
+        /// records it (_connectionLostRestartRefusal), and a start made at the PC asks on the next tick (_FolderGateAsk) —
+        /// never from inside the caller's event handler.
+        /// </summary>
+        /// <param name="sessionId">The session that would start ("" for a new session in <paramref name="folder"/>).</param>
+        /// <param name="folder">The folder the start runs in (the record's working folder, or the new session's).</param>
+        /// <param name="what">What the start is, for the logs ("its resume", "entering its tab").</param>
+        /// <param name="proceed">Runs the start again after the dialog: with "" for Start anyway (the approval lets it pass), with
+        /// the new folder after Choose the folder (the session's record already names it; a new session opens there).</param>
+        /// <returns>True when the caller starts now; false when the start was held (the caller does nothing more).</returns>
+        /// <remarks>Never throws: a failure is logged (Rule #18) and answers true — the gate never blocks a start it cannot
+        /// judge. ⚠ A seam that returns early on false must not have changed anything yet.</remarks>
+        bool _FolderGatePasses(const std::wstring& sessionId, const std::wstring& folder, const std::wstring& what, std::function<void(std::wstring)> proceed);
+
+        /// <summary>
+        /// The dialog of a held start: [Choose the folder…] [Start anyway] [Cancel], Cancel the default (the owner's pick).
+        /// Choose → _FolderGateChooseFolder; Start anyway → a one-minute approval, then <paramref name="proceed"/>(""); Cancel →
+        /// nothing. A folder that came back before the dialog opens just proceeds.
+        /// </summary>
+        /// <param name="sessionId">The held session ("" for a new session).</param>
+        /// <param name="folder">Its missing folder.</param>
+        /// <param name="what">What the start was (logs).</param>
+        /// <param name="proceed">_FolderGatePasses' continuation.</param>
+        /// <returns>Nothing (fire and forget); every exception is caught and logged (Rule #18), and the session's asking mark is
+        /// cleared on every way out.</returns>
+        winrt::fire_and_forget _FolderGateAsk(std::wstring sessionId, std::wstring folder, std::wstring what, std::function<void(std::wstring)> proceed);
+
+        /// <summary>
+        /// "Choose the folder…": the folder picker (opened next to where the folder was), then — for an existing session — the
+        /// plan on a worker, a confirmation that says exactly what moves, the move on a worker (SessionFolderMove.cpp: copies
+        /// verified by SHA-256, swapped in, the originals into &lt;profile&gt;\backups, a failure rolled back), the record
+        /// (_FolderGateApplyMove) and <paramref name="proceed"/>(new folder). Refused (a dialog says why, nothing changes) while a
+        /// live claude runs the conversation, or when the plan refuses. A new session only proceeds in the picked folder.
+        /// </summary>
+        /// <param name="sessionId">The session to move ("" for a new session).</param>
+        /// <param name="folder">Its missing folder.</param>
+        /// <param name="what">What the start was (logs).</param>
+        /// <param name="proceed">_FolderGatePasses' continuation.</param>
+        /// <returns>Nothing (fire and forget); every exception is caught and logged, and a session held for its move is always
+        /// released.</returns>
+        winrt::fire_and_forget _FolderGateChooseFolder(std::wstring sessionId, std::wstring folder, std::wstring what, std::function<void(std::wstring)> proceed);
+
+        /// <summary>An informational dark dialog with one OK button (a refused or failed move, Activate All's notice).</summary>
+        /// <param name="title">The dialog's title.</param>
+        /// <param name="text">Its text (selectable).</param>
+        /// <returns>An action that completes when the dialog closes (at once when this window has no dialog presenter).</returns>
+        /// <exception cref="winrt::hresult_error">If the dialog cannot be built or shown (the awaiting caller's try catches it).</exception>
+        winrt::Windows::Foundation::IAsyncAction _FolderGateTell(std::wstring title, std::wstring text);
+
+        /// <summary>
+        /// After a move that succeeded: the record's working folder (and an inferred folder under the old one) becomes the new
+        /// folder and is committed at once (PersistFleetNow); the folder's tab color and per-folder environment are copied to the
+        /// new folder when it has none; a dormant tab hosted here is rebuilt for the new folder (_FolderGateRearmDormantTab) and
+        /// repainted.
+        /// </summary>
+        /// <param name="sessionId">The moved session.</param>
+        /// <param name="oldFolder">Its folder before the move.</param>
+        /// <param name="newFolder">Its folder now.</param>
+        /// <remarks>Never throws: a failure is logged (Rule #18); the record then asks again at the next start.</remarks>
+        void _FolderGateApplyMove(const std::wstring& sessionId, const std::wstring& oldFolder, const std::wstring& newFolder);
+
+        /// <summary>
+        /// Gives a DORMANT tab of this window a new never-started connection built from the record's (new) folder — the park's
+        /// connection recipe (resume / re-fork / attach / fresh; Codex's rollout resume), its donor pane and its content swap
+        /// (_DeactivateManagedTab), WITHOUT the park's record normalization: only the host token changes, and the injector, the
+        /// badge and the started-tracking follow the new control. A started tab, a closed session or an adopted one is left
+        /// alone (false).
+        /// </summary>
+        /// <param name="sessionId">The session whose dormant tab is rebuilt.</param>
+        /// <returns>True when the tab now holds the new connection. Never throws (logged, Rule #18).</returns>
+        bool _FolderGateRearmDormantTab(const std::wstring& sessionId);
+
+        /// <summary>
+        /// The selection funnel's gate (_OnTabSelectionChanged, before the content swap): a tab whose session has not started and
+        /// whose folder is missing is not entered — the selection goes back to <paramref name="previousItem"/> (or the Agent
+        /// Manager page stays), so the un-started control is never laid out and never starts — and the dialog asks.
+        /// </summary>
+        /// <param name="tab">The tab being selected.</param>
+        /// <param name="previousItem">The tab item selected before (SelectionChanged's removed item; null when none).</param>
+        /// <returns>True when the switch was held (the caller returns without switching). Never throws (logged, Rule #18).</returns>
+        bool _FolderGateHoldsTabSelection(const winrt::TerminalApp::Tab& tab, const winrt::Windows::Foundation::IInspectable& previousItem);
+
+        /// <summary>
+        /// The automatic starts' check (the restore wake, Activate All, a window's reopen): true when the session's folder is
+        /// missing, so the caller skips it — one [folder-gate] line in hooks.log, no dialog.
+        /// </summary>
+        /// <param name="sessionId">The session about to start by itself.</param>
+        /// <param name="starter">Who would start it, for the log.</param>
+        /// <param name="collectForNotice">True for Activate All: the session is named in its ONE notice
+        /// (_FolderGateFinishBulkSkips).</param>
+        /// <returns>True to skip. Never throws (logged, Rule #18; a failure answers false: the start goes on as before).</returns>
+        bool _FolderGateSkipsAutomaticStart(const std::wstring& sessionId, std::wstring_view starter, bool collectForNotice);
+
+        /// <summary>Activate All's end: one notice naming every tab it skipped for a missing folder (none: nothing shows).</summary>
+        /// <remarks>Never throws (logged, Rule #18).</remarks>
+        void _FolderGateFinishBulkSkips();
+
+        /// <summary>
+        /// A reopened window's focused tab: true when it is a Claude or Codex tab whose folder is missing, so the reopen shows the
+        /// Agent Manager page instead of selecting (and so starting) it. Logs its [folder-gate] line.
+        /// </summary>
+        /// <param name="tab">The tab the record names as focused.</param>
+        /// <returns>True when it waits. Never throws (logged, Rule #18).</returns>
+        bool _FolderGateRestoreFocusWaits(const winrt::TerminalApp::Tab& tab);
         void _ActivateAllDormantTabsLocal(); // Agentmaster (eager-init): DRIP-FEED-wake every dormant managed tab hosted in THIS window — 500ms between wakes, 4 wakes per 10s batch — so a many-tab activate never bursts N claude.exe spawns onto one UI pass. Merges into a running drip. The receiving half of the activate-all fan-out.
         void _ActivateAllDripStep(); // Agentmaster (eager-init pacing): one drip step — pop queued ids until one actually wakes, then re-arm _activateAllTimer (500ms in-batch; the long post-batch gap after the 4th wake so batches start 10s apart); self-stops + logs the total when the queue drains
         void _SetActivateAllBusy(bool busy); // Agentmaster (eager-init pacing): tell THIS window's Manager content the drip is running (true at drip-start / false at drain) so it shows the "Activating N tabs…" busy state (disabled button + disabled cwd box)
@@ -3007,6 +3644,15 @@ namespace winrt::TerminalApp::implementation
         // Returns a static string, or nullptr for a code no session-menu item of that verb raises. Never throws.
         static const wchar_t* _SessionMenuScopeWord(int32_t scope, bool close) noexcept;
         bool _DeactivateManagedTab(const winrt::TerminalApp::Tab& tab); // ONE tab -> dormant; false == skipped (not a managed session / adopted-external / already dormant / mid-delivery / no claude.exe / connection or pane build failed / the swap refused), each meaningful skip logged
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): while the PC's free RAM is under
+        // AppSettings::lowRamParkBelowMb, park (_DeactivateManagedTab) THIS window's tab whose session has been idle and
+        // untouched the longest - and at least lowRamParkIdleHours - one tab per kLowRamParkGapMs across every window
+        // (Engine::lowRamParkLastUnixMs). Called by the liveness sweep; its own throttle reads the RAM once per
+        // kLowRamParkCheckMs, so a sweep with plenty of RAM costs one clock read. UI thread. Never throws (contained and logged).
+        // With AppSettings::idleParkAlways on (the owner's pick of 2026-12-21) the RAM line is no condition: every check
+        // judges the tabs (the same judge, quiet time and pacing) and logs "[idle park]" unless the RAM line was crossed.
+        void _MaybeParkIdleTabForLowRam() noexcept;
+        int64_t _lowRamParkCheckedUnixMs{ 0 }; // when this window last read the free RAM (unix ms); the throttle above
         // Agentmaster (deactivate): resolve what parking `tab` would act on, WITHOUT acting or logging. On
         // true, `sessionId` / `info` / `pane` / `control` describe the session, its own leaf pane (the
         // connection whose WT_SESSION is the record's tabToken, else the tab's first terminal pane) and that
@@ -3296,6 +3942,9 @@ namespace winrt::TerminalApp::implementation
             std::wstring promptText; // resendsPrompt: the prompt's first line
             ::Agentmaster::AutoContinueAtRestart autoContinue{ ::Agentmaster::AutoContinueAtRestart::On }; // how CLAUDE_CODE_RESUME_INTERRUPTED_TURN stands where the session runs
             std::wstring autoContinueSource; // where that value came from (the dialog names a settings file that turns it off)
+            // What the user ran after the interrupt (2026-12-15, ApiErrorRewind.h's THE ASIDES — 5e141ead's /login), as the dialog
+            // lists it (DescribeAsidesForQuestion; "" = nothing): "Restart uninterrupted" moves it onto the dead branch too.
+            std::wstring asides;
         };
         // Should a restart of `sessionId` ask? Only for a managed CLAUDE session whose active branch ends in a user interrupt
         // that Claude Code would continue after a rewind (PlanInterruptRewindForSession == Rewind). A non-trivial "no" is
@@ -3366,6 +4015,9 @@ namespace winrt::TerminalApp::implementation
             std::wstring errorKind; // B: its `error` field ("server_error", "overloaded", … — the log)
             ::Agentmaster::AutoContinueAtRestart autoContinue{ ::Agentmaster::AutoContinueAtRestart::On }; // B: the switch for the restarted claude
             std::wstring autoContinueSource; // B: where that value came from (the dialog names a settings file that turns it off)
+            // B: what the user ran after the error (2026-12-15, THE ASIDES — a /login after "Please run /login"), as the dialog
+            // lists it (DescribeAsidesForQuestion; "" = nothing): both answers take the error back, so both move it aside.
+            std::wstring asides;
         };
         // Should a restart of `sessionId` ask the third question? Only for a managed CLAUDE session whose restart would
         // continue a turn by itself (AssessRestartContinuation: CLAUDE_CODE_RESUME_INTERRUPTED_TURN on where it runs, and the
@@ -3438,6 +4090,9 @@ namespace winrt::TerminalApp::implementation
             bool userInterrupt{ false };
             bool duringToolUse{ false }; // C: the Esc came during a tool call
             std::wstring promptText; // C: the prompt sent again (resendsPrompt), its first line
+            // B / C: what the user ran after the source's stop (2026-12-15, THE ASIDES), as the dialog lists it
+            // (DescribeAsidesForQuestion; "" = nothing): the take-back leaves it out of the fork; the source keeps it.
+            std::wstring asides;
         };
         // Should a fork of `sourceId` ask? Only for a Claude source with a transcript when CLAUDE_CODE_RESUME_INTERRUPTED_TURN
         // is on where the fork would run (ResolveClaudeAutoContinue) AND the fork would continue a turn by itself — the source's
@@ -3530,18 +4185,25 @@ namespace winrt::TerminalApp::implementation
         // back-off of 1, 5 and 15 minutes — is restarted by the window that hosts its tab as "Restart uninterrupted"
         // (RestartTurnChoice::LetTurnContinue), with no question and no tab switch, so the turn simply goes on. One TRACK per
         // session this window is dealing with, from the first sight of its Error episode until the episode ends (the session
-        // leaves Error) or, after a restart, until the turn runs again or the confirm window passes.
+        // leaves Error) or, after a restart, until the API answers again, the continuation fails again, or the confirm window
+        // passes. Since 2026-11-25 (the user's picks; ConnectionLostRestart.h "KEEP HEALING UNTIL IT WORKS"): one SERIES of
+        // restarts per stretch of trouble, 30 s, 1, 2, 4, 8, then every 10 minutes (each up to 10 % shorter), for 6 hours; the
+        // first heal wakes every other waiting session; an unsent draft is carried across; the plan shows on the tab badge and
+        // the Telegram card (SessionInfo::autoRestart*), with Restart now and Stop; one toast, when it gives up. Since 2026-11-26
+        // a FAILED SIGN-IN too ("Not logged in · Please run /login" and its family: AutoRestartErrorKind::SignIn), restarted only
+        // once the shared Claude login changed (its file's write time: JudgeSignInLoginChange) at the sign-in pace (30 s … 30
+        // minutes); until then it holds "for a sign-in", and a change after the error began wakes it at once.
 
         // Where a track stands. Every phase is re-judged on each registry change of the session and on each liveness tick
         // (_SweepConnectionLostRestarts), except Judging (its tail read is in flight) and Settled (final for the episode).
         enum class ConnectionLostRestartPhase : uint8_t
         {
-            Declined, // the registry gate declined this Error episode (logged once): the switch is off, an adopted tab, no take-back, a stop intent the user recorded. A change (a setting turned on) re-judges it.
-            Held, // the registry gate waits for a hold to pass: an unsent draft, a delivery / draft fill / stop watch owning the box, background work.
+            Declined, // the registry gate declined this Error episode (logged once): the switch is off, an adopted tab, no take-back, a stop intent the user recorded, the user's own Stop. A change (a setting turned on) re-judges it.
+            Held, // the registry gate waits for a hold to pass: the user typing in the box, a delivery / draft fill / stop watch owning it, background work, or (a failed sign-in, 2026-11-26) a Claude login that has not changed since it failed. No toast meanwhile.
             Judging, // the transcript gate's tail read (PlanApiErrorRewindForSession) runs off the UI thread (_JudgeConnectionLostRestart).
-            Waiting, // a temporary API failure's back-off runs (the registry gate's Wait; logged once with its length): the sweep restarts it once the back-off passed. The Running -> Error toast stays held meanwhile.
-            Settled, // the transcript gate said no for this episode (or the session's own pane could not be found): nothing more until the episode ends.
-            Restarted, // the restart ran; DecideConnectionLostRestartOutcome watches for the turn to run again.
+            Waiting, // the series' step (or a wake slot) has not come yet (the registry gate's Wait; logged once with its length): the sweep restarts it once it has. The plan is published (the badge's countdown, the card's line).
+            Settled, // the transcript gate said no for this episode, the series gave up after its 6 hours, or the session's own pane could not be found: nothing more until the episode ends (the give-up toast was shown).
+            Restarted, // the restart ran; DecideConnectionLostRestartOutcome watches for the API to answer the continuation.
         };
         // One session's track.
         struct ConnectionLostRestartTrack
@@ -3552,10 +4214,24 @@ namespace winrt::TerminalApp::implementation
             std::wstring errorUuid; // the transcript's error row the restart was made for (Restarted; the log)
             int64_t judgingSinceTickMs{ 0 }; // GetTickCount64 when the tail read started (Judging) — a read that never comes back is settled by the sweep
             int64_t restartedTickMs{ 0 }; // GetTickCount64 when the restart ran (Restarted) — DecideConnectionLostRestartOutcome's clock
-            int64_t restartedUnixMs{ 0 }; // the wall clock at the restart (Restarted) — compared with SessionInfo::turnEndUnixMs: a turn the new claude ended
-            bool toastOwed{ false }; // the Running -> Error completion toast was HELD for this track: shown if the restart does not heal, dropped if it does
+            int64_t restartedUnixMs{ 0 }; // the wall clock at the restart (Restarted) — compared with SessionInfo::turnEndUnixMs and lastRealReplyUnixMs: what the new claude did since
+            bool toastOwed{ false }; // the Running -> Error completion toast was HELD for this track: dropped when the restart heals AND when another try follows (the user's "toast only when it gives up"); shown only when the gate declines
             int64_t toastRunningSinceMs{ 0 }; // the Running-entry stamp the held toast carries (its "after <span>" clause; 0 = unseen)
             int64_t toastHeldTickMs{ 0 }; // GetTickCount64 when the toast was held (the "held N s" of the toast's log line)
+            // 2026-11-25 (the KEEP HEALING design):
+            bool userStopped{ false }; // the user pressed Stop (the badge's ✕, Telegram's ✋): the gate declines this episode, no toast (ConnectionLostRestartFacts::userStopped)
+            bool restartNow{ false }; // the user pressed Restart now (the badge's ⟳, Telegram's 🔁): the gate skips the wait once (ConnectionLostRestartFacts::restartNow)
+            bool ranSinceRestart{ false }; // Restarted: the watch saw the session Running / Needs approval since the restart (an Error after that is the continuation's own)
+            int64_t typingHoldSinceTickMs{ 0 }; // GetTickCount64 when the "you are typing" hold began (0 = none): it holds kAutoRestartTypingHoldMaxMs at most, so a box the scan reads differently from the probe never holds the restart forever
+            // 2026-12-21 (HOOKS.md "Background work at the error — continue in place"; the user's "Continue in place" with a judge):
+            ::Agentmaster::BackgroundWorkVerdict workVerdict{ ::Agentmaster::BackgroundWorkVerdict::Unknown }; // the judge's verdict on the claude's background work for THIS episode (Unknown until its outcome came back; the gate holds meanwhile)
+            bool workJudgeAsked{ false }; // the judge was asked for this episode (_AskBackgroundWorkJudge); its outcome comes back through _FinishBackgroundWorkJudge
+            int64_t workJudgeAskedTickMs{ 0 }; // GetTickCount64 at the ask: a judge silent for kBackgroundWorkJudgeWaitMs is settled as MustNotInterrupt by the sweep
+            std::vector<::Agentmaster::LiveBackgroundTask> liveWork; // the live background tasks the judge read: the continuation's context names them
+            bool planInPlace{ false }; // the latest Wait / Go ruling's method was ContinueInPlace: what the plan, the log, Restart now's answer and the give-up toast say
+            bool inPlace{ false }; // Restarted: this try was a continuation IN PLACE ("Continue" through the session link), not a restart (the log's words; the outcome rule is the same)
+            bool continueSendInFlight{ false }; // Restarted + inPlace: the link's submit is out (_SendContinueInPlace) — the outcome waits for its answer, so a heal is never judged before the ledger knows the try
+            bool linkRefused{ false }; // the session link did not take this episode's continuation (an old mod, a lost link): the gate reads the link as down for the episode and holds for the work instead
         };
         std::unordered_map<std::wstring, ConnectionLostRestartTrack> _connectionLostRestarts; // session id -> its track (UI thread only)
         // True only while _RestartAfterConnectionLost runs _RestartManagedSession (set and restored around that ONE synchronous
@@ -3578,9 +4254,10 @@ namespace winrt::TerminalApp::implementation
         void _EvaluateConnectionLostRestart(const ::Agentmaster::SessionInfo& info);
         // The registry facts DecideConnectionLostRestart reads, gathered from the record and this window's state (its tabs,
         // its settings copy, the delivery gate, the draft swap / draft type-back / fork stop watch maps, the heartbeat; for a
-        // temporary failure also its back-off from the process ledger and the Error episode's age). The side-file probe of
-        // background work (two directory enumerations) runs only when `probeSideFiles` is true, so a session whose gate stops
-        // earlier never touches the disk.
+        // temporary failure also its back-off from the process ledger and the Error episode's age; for a failed sign-in also the
+        // Claude login file's write time — one attribute read, never its contents — and a wake slot when it moved after the
+        // error began). The side-file probe of background work (two directory enumerations) runs only when `probeSideFiles` is
+        // true, so a session whose gate stops earlier never touches the disk.
         //   info           — the session's record; the facts' errorMessage VIEWS info.errorMessage (keep `info` alive while
         //                    the facts are used).
         //   probeSideFiles — also read the session's subagent / tool-result side files (SubagentActivityUnixMs).
@@ -3643,6 +4320,177 @@ namespace winrt::TerminalApp::implementation
         // Judging track whose read never came back (2 minutes) is settled. A no-op with no tracks.
         // Self-marshals to the UI thread. fire_and_forget with a terminate-net (Rule #18).
         winrt::fire_and_forget _SweepConnectionLostRestarts();
+        // ---- 2026-11-25: the KEEP HEALING design's window half (ConnectionLostRestart.h; HOOKS.md) ----
+        // PUBLISH the automatic restart's plan on the session's record (SessionInfo::autoRestartDueUnixMs / autoRestartTry /
+        // autoRestartSeriesEndUnixMs / autoRestartHold), so the tab badge's restart row and the Telegram card show it. Writes
+        // through the NOTIFYING Update only when a field changes (once per step: the badge counts down from the due time itself),
+        // so a plan re-judged every tick costs no registry churn. A zeroed plan (all 0 / "") clears it. UI thread.
+        //   sessionId      — the session.
+        //   dueUnixMs      — when the restart runs (wall clock; 0 = it does not wait for a time).
+        //   tryNumber      — its number in the series (0 = no plan).
+        //   seriesEndUnixMs — when the series gives up (0 = unknown).
+        //   hold           — why it is held ("" = not held).
+        //   inPlace        — 2026-12-21: the try continues the session in place (SessionInfo::autoRestartInPlace: "continues by
+        //                    itself", "Continue now"); false for a restart or no plan.
+        // Never throws past a logged catch (Rule #18; the badge then shows the previous plan until the next change).
+        void _PublishAutoRestartPlan(const std::wstring& sessionId, int64_t dueUnixMs, int tryNumber, int64_t seriesEndUnixMs, std::wstring_view hold, bool inPlace = false) noexcept;
+        // ---- 2026-12-21: BACKGROUND WORK AT THE ERROR — continue in place, or restart when the judge finds nothing to interrupt
+        //      (ConnectionLostRestart.h "BACKGROUND WORK AT THE ERROR", BackgroundWorkJudge.h; HOOKS.md) ----
+        // ASK THE JUDGE about the background work the session's claude still runs (RequestBackgroundWorkJudgment: the transcript's
+        // live tasks, the pre-judgment, the cache, a hidden Sonnet 5.5 call for each shell still unjudged), once per Error episode;
+        // its outcome comes back on this window's UI thread (_FinishBackgroundWorkJudge). A judge refused (two already run) is asked
+        // again at the next tick: the track's ask flag is cleared. UI thread.
+        //   sessionId — the session; track — its track (the episode's); info — its fresh record (pid, heartbeat, title, error).
+        // Never throws past a logged catch (Rule #18; the track then stays unasked and the next tick asks again).
+        void _AskBackgroundWorkJudge(const std::wstring& sessionId, ConnectionLostRestartTrack& track, const ::Agentmaster::SessionInfo& info) noexcept;
+        // THE JUDGE'S VERDICT, on the UI thread: stored on the episode's track (its live tasks with it, for the continuation's
+        // context), logged once, and the gate re-run on a fresh record — the hold "judging its background work" then becomes a
+        // restart (Restartable), a continuation in place (MustNotInterrupt with a live link) or a hold for the work. A verdict for
+        // an episode that ended meanwhile is logged and dropped.
+        //   sessionId — the session; errorEpisodeMs — the episode the judge was asked for; outcome — the judge's outcome.
+        // Never throws past a logged catch.
+        void _FinishBackgroundWorkJudge(const std::wstring& sessionId, int64_t errorEpisodeMs, const ::Agentmaster::BackgroundWorkJudgeOutcome& outcome) noexcept;
+        // THE CONTINUATION IN PLACE, its UI-thread half (the transcript gate said go, DecideContinueInPlaceFromPlan): the track goes
+        // Restarted with inPlace and the send in flight (so nothing judges or tries it again meanwhile), the plan is cleared, the
+        // [nav] begin line is written, and the session link's `submit` {"Continue", ContinueInPlaceContext} goes from a worker
+        // (_SendContinueInPlace). Nothing is restarted, ended or typed: the claude goes on with the turn while its background work
+        // keeps running. UI thread.
+        //   sessionId — the session; info — its fresh record; plan — the read that allowed it (its error row); track — its track.
+        // Never throws past a logged catch (a failure settles the episode with the give-up toast).
+        void _ContinueInPlaceAfterApiError(const std::wstring& sessionId, const ::Agentmaster::SessionInfo& info, const ::Agentmaster::ApiErrorRewindPlan& plan, ConnectionLostRestartTrack& track) noexcept;
+        // The continuation's send, off the UI thread: Link::SharedSessionLink().Run(sessionId, command, kContinueInPlaceSubmitTimeoutMs)
+        // — it blocks until the mod answers — then _FinishContinueInPlace on the UI thread. The page is held weakly across the send.
+        // fire_and_forget with a terminate-net (Rule #18).
+        //   sessionId — the session; errorEpisodeMs — its episode; errorUuid — the error row the try is for; command — the link
+        //   command (BackgroundWakeLinkCommand of kContinueInPlacePromptText and the context).
+        winrt::fire_and_forget _SendContinueInPlace(std::wstring sessionId, int64_t errorEpisodeMs, std::wstring errorUuid, ::Agentmaster::json::Value command);
+        // The continuation's answer, on the UI thread. Submitted: the try is noted in the process ledger (its series' step, never
+        // twice for one row — at the send's own time, so a reply after it counts as the heal), the [nav] end line is written, and
+        // the outcome is judged at once on a fresh record (a fast reply may already be in). Not submitted (an old mod, a dropped
+        // prompt, a lost link, a timeout): the track goes back to Held with the link marked refused for the episode — the gate
+        // then holds for the work instead (never a restart that would end it) — and is re-judged.
+        //   sessionId — the session; errorEpisodeMs — its episode; errorUuid — the error row; submitted — the mod took it;
+        //   why — the reason when not ("" otherwise); tookMs — the send's time.
+        // Never throws past a logged catch.
+        void _FinishContinueInPlace(const std::wstring& sessionId, int64_t errorEpisodeMs, const std::wstring& errorUuid, bool submitted, const std::wstring& why, int64_t tookMs) noexcept;
+        // The automatic restart GIVES UP on this episode (the series' 6 hours, a transcript-gate refusal, a refused restart, the
+        // judge's read lost): logs why, settles the track, clears the published plan, drops a held completion toast and shows the
+        // ONE give-up toast instead ("Stopped restarting by itself after N tries: <error>. It waits for you.") through the cog's
+        // Error switch, the focused-tab skip and the Error toast throttle (one per error type per 5 minutes, app-wide). UI thread.
+        //   sessionId — the session; track — its track (left Settled); info — its fresh record; why — the log's reason.
+        // Never throws past a logged catch.
+        void _AutoRestartGiveUp(const std::wstring& sessionId, ConnectionLostRestartTrack& track, const ::Agentmaster::SessionInfo& info, std::wstring_view why) noexcept;
+        // The badge's ⟳ Restart now and Telegram's 🔁 Restart now (kAutoRestartNowAction): the planned automatic restart runs now
+        // — the track's wait is skipped once (ConnectionLostRestartTrack::restartNow) and the gate re-judged at once; every other
+        // check and the transcript gate still apply, a hold still holds. UI thread of the hosting window.
+        //   sessionId — the session.
+        // Returns the answer's word (MessagingSessionControl.h AutoRestartControlResultWord): "restarting", "held",
+        // "nothing-planned" (no track waits in this window), "failed". Never throws (a failure is logged and answers "failed").
+        std::wstring _AutoRestartNow(const std::wstring& sessionId) noexcept;
+        // The badge's ✕ Stop auto-restart and Telegram's ✋ Stop (kAutoRestartStopAction): this Error episode becomes the user's —
+        // the track declines it ("you stopped the automatic restart of this error"), the series is forgotten (the next error after
+        // the user's own action starts a new one), the published plan is cleared, and a held toast is dropped (no toast: the
+        // user knows). UI thread of the hosting window.
+        //   sessionId — the session.
+        // Returns "stopped", "nothing-planned" (no track waits in this window) or "failed". Never throws.
+        std::wstring _AutoRestartStop(const std::wstring& sessionId) noexcept;
+        // The unsent draft an automatic restart carries across (the user's "Always, safely"): the box read LIVE right before the
+        // restart (_ReadInputBoxProbeForSession: a box read as empty carries nothing), else — an unreadable box — the draft the
+        // last scan recorded, with the session's paste journal so its placeholders resolve. Regardless of carryDraftOnFork and
+        // restoreDraftOnResume (the user's "Always"). UI thread.
+        //   sessionId — the session.
+        // Returns the capture (empty `rendered` = nothing to carry). Never throws (a failure is logged and carries nothing — the
+        // draft then stays the remembered one on the record, never lost).
+        ForkDraftCapture _CaptureDraftForAutoRestart(const std::wstring& sessionId) noexcept;
+        // Is the user TYPING in the session's box right now? A readable box whose text differs from the draft the last scan
+        // recorded (both through NormalizePromptTextForCompare). The automatic restart's one draft hold (the draft itself is
+        // carried). UI thread; reads the buffer — only for a session the gate would restart now.
+        //   info — the session's fresh record.
+        // Returns true while the box is changing. Never throws (a failure reads as "not typing": the draft is carried anyway).
+        bool _AutoRestartBoxChanging(const ::Agentmaster::SessionInfo& info) noexcept;
+
+        // ===== Agentmaster (HOOKS.md "Background work a restart stopped — the wake"; TerminalPage.AgentBgWake.cpp) =====
+        // A turn can end while background work it started still runs; a restart ends that work with its claude, and the resumed
+        // claude's notice ("… didn't finish before the previous session ended") wakes nothing. Each window WATCHES every claude
+        // it starts again on its session's own conversation, reads Claude Code's verdict from the transcript once that claude
+        // runs (BackgroundWorkWake.h), and — when the stopped work is its last turn's and nothing went on by itself — sends the
+        // session "Resume" through the agentmaster-link mod, with what stopped as a system-reminder. One watch per session.
+        struct BackgroundWakeWatch
+        {
+            std::wstring seam; // how the claude came back: "resume" (a reopened window's tab or a resume) / "restart" / "deactivate" (the context's words, the log)
+            uint64_t generation{ 0 }; // which arm made it (_bgWakeLastGeneration): a read started for an older arm of the same session is dropped
+            int64_t armedUnixMs{ 0 }; // wall clock of the arm (the log)
+            int64_t startedUnixMs{ 0 }; // wall clock when its connection started (0 = still dormant, waiting in _bgWakeDormant): the notices' lower bound
+            int64_t startedTickMs{ 0 }; // GetTickCount64 at that start: the notice wait (kBgWakeNoticeWaitMs)
+            int64_t wakeTickMs{ 0 }; // GetTickCount64 when the Wake verdict was read (0 = none yet): the rest wait
+            int64_t firstReadSize{ -1 }; // the transcript's size at the watch's FIRST read (-1 = none yet): later reads reach back past what it grew since, so later writes never push the notice out of reach
+            int64_t lastReadSize{ -2 }; // the transcript's size at the last read (-2 = never read): a read happens only when it changed
+            std::vector<::Agentmaster::StoppedBackgroundTask> tasks; // the Wake verdict's stopped work (empty until it is read)
+            bool reading{ false }; // a worker reads its transcript now (one read at a time)
+            bool sending{ false }; // the link command is in flight (the watch ends with its answer)
+        };
+        std::unordered_map<std::wstring, BackgroundWakeWatch> _bgWakeWatches; // session id -> its STARTED watch, the ones the sweep works on (UI thread only)
+        // Session id -> a watch ARMED for a tab whose claude has not started yet (a reopened window's dormant tabs: one per Claude
+        // tab, ~700 in a big fleet; a parked tab until its next visit). Kept apart so the sweep never walks them and never hops to
+        // the UI thread for them: _BgWakeNoteStarted moves one into _bgWakeWatches when its tab starts. One that never starts
+        // stays until a later arm of its session replaces it or the window closes (a few hundred bytes each). A session is in at
+        // most one of the two maps (every arm erases it from both first). UI thread only.
+        std::unordered_map<std::wstring, BackgroundWakeWatch> _bgWakeDormant;
+        uint64_t _bgWakeLastGeneration{ 0 }; // the last arm's number (UI thread only): each arm takes the next one, so a re-arm's watch never takes an older read's verdict
+        // _bgWakeWatches.size() (the STARTED watches only), readable from the scanner's thread: the liveness tick's sweep hops to
+        // the UI thread only while a started watch exists (every window would otherwise pay a dispatcher hop every ~2.5 s for
+        // nothing, and a reopened window's dormant arms would make that every tick of the run). Written on the UI thread after
+        // every insert into and erase from _bgWakeWatches.
+        std::atomic<size_t> _bgWakeWatchCount{ 0 };
+        // ARMS the wake's watch for a claude this window starts (or will start, a dormant tab) on the session's OWN conversation —
+        // called by the seams that build such a start: _LaunchClaudeSession's resume (a reopened window's tab, a Sessions-page
+        // resume, the AI search's and Telegram's), _RestartManagedSession's resume (a Restart, the automatic restart, the banner's
+        // Enter) and _DeactivateManagedTab's park. Never for a fork, a re-fork, an attach or a fresh conversation (the callers
+        // check: their notices would be the source's, or there is nothing to stop). A second arm replaces the first wherever it
+        // waits (the newer start is the one that matters; a read in flight for the old one is dropped by its generation). A no-op
+        // while the cog's switch (AppSettings::wakeAfterStoppedBackgroundWork) is off. UI thread.
+        //   sessionId — the session.
+        //   seam      — "resume" (_LaunchClaudeSession: a reopened window's tab or a resume) / "restart" / "deactivate".
+        //   startsNow — true when the connection starts right away (a Restart's in-place swap): the watch goes straight to the
+        //               sweep. False for a tab whose control starts later: the watch waits in _bgWakeDormant, costing the
+        //               liveness tick nothing, until _BgWakeNoteStarted moves it over with its clocks started.
+        // Never throws (a failure is logged; no watch means no wake, as before the feature).
+        void _ArmBackgroundWorkWake(const std::wstring& sessionId, std::wstring_view seam, bool startsNow) noexcept;
+        // The session's control STARTED its connection (the _TrackSessionStartedOn seam: the first layout of a restored or parked
+        // tab, or a control already started): the session's dormant watch, if one waits, starts its clocks now — the new
+        // claude's notices are stamped after this — and moves into _bgWakeWatches, where the sweep reads for it. A no-op for a
+        // session with no dormant watch (none armed, or a Restart's, which started at its arm). UI thread. Never throws (a
+        // failure is logged; the watch is then lost and the session not woken, as before the feature).
+        //   sessionId — the session.
+        void _BgWakeNoteStarted(const std::wstring& sessionId) noexcept;
+        // The liveness tick's pass over the STARTED watches (the scanner's ~2.5 s cadence; the dormant ones are never walked):
+        // drops a watch whose session closed, whose switch went off or whose wait ran out; reads a watch's transcript on a worker
+        // while it waits for Claude Code's notice (only when the file grew); and sends the wake once the session rests. Returns
+        // at once with no started watch (one atomic load, no UI hop).
+        // Self-marshals to the UI thread. fire_and_forget with a terminate-net (Rule #18).
+        winrt::fire_and_forget _SweepBackgroundWorkWakes();
+        // Reads one watch's transcript on a worker (PlanBackgroundWakeForTranscript; the size gate first) and applies the plan on
+        // the UI thread (_FinishBackgroundWakeRead). The watch is marked `reading` by the caller. `this` is reached only through
+        // the weak reference after the first suspension (the window may close while the file is read).
+        //   sessionId       — the session.
+        //   generation      — the watch's arm (BackgroundWakeWatch::generation): the finish applies only to that arm's watch.
+        //   startedUnixMs   — the watch's start (the notices' lower bound).
+        //   firstReadSize   — the size the watch's first read saw (-1 = this is the first): the read reaches back past the growth.
+        //   lastReadSize    — the size the last read saw (-2 = never): an unchanged file is not read again.
+        //   forSend         — true for the final read right before the send: a Wake plan then sends at once from the worker.
+        // fire_and_forget with a terminate-net (Rule #18): a failure hands the watch back as unreadable (its timeouts end it).
+        winrt::fire_and_forget _ReadBackgroundWorkWake(std::wstring sessionId, uint64_t generation, int64_t startedUnixMs, int64_t firstReadSize, int64_t lastReadSize, bool forSend);
+        // Applies a read's plan to the watch (UI thread): WaitForNotice keeps waiting; Wake stores the stopped work and starts the
+        // rest wait (logged once); every other verdict ends the watch with a [bg-wake] line naming why the session was not woken
+        // (the notice's ids in it). A read for the send that still says Wake has already sent: the watch ends with the send's line.
+        // A result for an older arm of the session (the watch was re-armed while the file was read), or for a watch dropped
+        // meanwhile, is not applied: the new arm reads for itself — but a send that went out still gets its line.
+        //   sessionId  — the session; generation — the arm the read was started for.
+        //   plan       — the plan; size — the file's size at the read (-1 = unreadable).
+        //   forSend    — the read was the send's final check.
+        //   sendNote   — forSend + Wake: the send's outcome for the log ("" otherwise).
+        // Never throws past a logged catch.
+        void _FinishBackgroundWakeRead(const std::wstring& sessionId, uint64_t generation, const ::Agentmaster::BackgroundWakePlan& plan, int64_t size, bool forSend, const std::wstring& sendNote) noexcept;
         void _DetachClaudeTabForMove(const winrt::com_ptr<Tab>& tab); // Agentmaster (cross-window move): a Claude tab is moving to ANOTHER window (tear-out / moveTab) — evict this window's per-window binding (NOT the injector/live) so teardown can't archive a session now alive elsewhere; the destination re-homes it
         void _DetachClaudePaneForMove(const winrt::com_ptr<Tab>& tab, const std::shared_ptr<Pane>& movingPane); // Agentmaster (cross-window move, pane-level): the movePane-to-window case — evict only if the LEAVING pane is the session's bound (first-terminal) pane; the tab may survive with its other panes
         void _RenameClaudeSession(winrt::hstring sessionId, winrt::hstring title); // Agentmaster: Explorer-tree rename -> registry title (persist) + retitle the session's tab
@@ -3706,25 +4554,77 @@ namespace winrt::TerminalApp::implementation
         void _ClearDockPreview(); // Agentmaster (cross-window docking): hide the last previewed target's caret (pointer left it / gesture ended)
         void _ApplyTabDragPolicy(const Microsoft::UI::Xaml::Controls::TabViewItem& tabViewItem); // Agentmaster: settle the strip + pin the tab CanDrag(false) — native MUX drag is permanently OFF (the drag-AV resolution; the pointer-owned gesture replaces it)
         std::wstring _DescribeTabForLog(const TerminalApp::Tab& tab); // Agentmaster: `<sid8> "<title>"` (title-only for a shell tab) — the tab-strip forensic log identity; never throws
-        winrt::Windows::Foundation::IAsyncAction _AdoptExternalSessionImpl(winrt::hstring sessionId, winrt::hstring cwd, winrt::hstring tabToken); // Agentmaster (terminate-net): the body of _AdoptExternalSession, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _AdoptExternalSessionImpl(winrt::hstring sessionId, winrt::hstring cwd, winrt::hstring tabToken); // Agentmaster (terminate-net): the body of _AdoptExternalSession, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _AdoptExternalSession(winrt::hstring sessionId, winrt::hstring cwd, winrt::hstring tabToken); // Agentmaster: bind a hand-typed `claude` to its ConPTY
-        winrt::Windows::Foundation::IAsyncAction _SweepClaudeLivenessImpl(); // Agentmaster (terminate-net): the body of _SweepClaudeLiveness, awaited inside its try/catch so a throw can't escape the fire_and_forget (std::terminate)
-        winrt::fire_and_forget _SweepClaudeLiveness(); // Agentmaster: archive this window's claude tabs whose ConPTY has Closed (scanner-ticked)
-        winrt::Windows::Foundation::IAsyncAction _ReconcileClaudeTabsImpl(); // Agentmaster (terminate-net): the body of _ReconcileClaudeTabs, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _ReconcileClaudeTabs(); // Agentmaster: poll backstop — bind/attach + re-home claude tabs by stable WT_SESSION (scanner-ticked)
-        winrt::Windows::Foundation::IAsyncAction _ObserverProbeImpl(); // Agentmaster (terminate-net): the body of _ObserverProbe, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _ObserverProbe(); // Agentmaster: the Fleet Observer UI lane — publish this window's tab roster, then bind via the observer's correlation table (replaces _DiscoverClaudeTabsByCwd; OBSERVER.md §10)
-        winrt::Windows::Foundation::IAsyncAction _ScanPendingInputImpl(); // Agentmaster (terminate-net): the body of _ScanPendingInput, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
-        winrt::fire_and_forget _ScanPendingInput(); // Agentmaster (PENDING_INPUT.md): read each bound Claude tab's unsent input-box draft from its buffer + record it on the session (scanner-ticked)
+        // ---- Agentmaster (UI_THREAD.md §20e, item 2): the FOUR TAB LANES on a worker (TerminalPage.AgentLanes.cpp) ----
+        // Every liveness tick (the scanner's, ~2.5 s) used to run the reconcile, the observer probe, the liveness sweep and the
+        // pending-input scan on this window's UI thread, each walking every tab's panes, formatting each connection's GUID and
+        // copying registry records per tab: ~10 ms/s and ~75 stretches of 40 ms or more per 15 minutes at ~960 tabs (production
+        // 0.8.0.21, 2026-12-04). Now ONE tick: the UI thread refreshes the tab table (only tabs an event marked; all of them on a
+        // structural change and every 30 s) and takes one pass over _claudeTabs; a worker reads the connections' states and the
+        // registry's shared copies and decides (AgentMaster/TabLanes.h, the same rules); the UI thread applies only what changed,
+        // and re-checks every binding, archive and started change against the LIVE tab first, so a stale table can delay an
+        // action but never cause a wrong one. The probe's 300-ms settle and its copies of the observer's tables run on the worker;
+        // the binds they lead to stay on the UI thread (_ObserverProbeBindPass, the old pass unchanged).
+        /// <summary>One terminal pane of the tab table.</summary>
+        struct AgentLanePane
+        {
+            /// <summary>The control's connection (agile: State / SessionId / RootProcessHandle are read on the worker); null for a control without one.</summary>
+            winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection connection{ nullptr };
+            /// <summary>The connection's WT_SESSION, lowercased — formatted once per connection object (reused while the same object stays).</summary>
+            std::wstring tokenLower;
+            /// <summary>The ConPTY root process id, learned by the worker once the connection started; 0 until then.</summary>
+            uint32_t shellPid{ 0 };
+        };
+        /// <summary>One tab of the tab table.</summary>
+        struct AgentLaneTab
+        {
+            /// <summary>The tab. UI thread only: the worker never resolves it (a Tab must never be released off its thread).</summary>
+            winrt::weak_ref<winrt::TerminalApp::Tab> tab;
+            /// <summary>The tab's identity in the worker's facts: its ABI pointer while it lives in _tabs (a reused address comes with a _tabs change, which refreshes the whole table).</summary>
+            uint64_t key{ 0 };
+            /// <summary>Its terminal panes, Pane::WalkTree order (the order every lane used).</summary>
+            std::vector<AgentLanePane> panes;
+        };
+        /// <summary>One tab as the probe's bind pass needs it (the pass's own record, as before the move).</summary>
+        struct AgentProbeTab
+        {
+            winrt::weak_ref<winrt::TerminalApp::Tab> tab; // weak: the 300-ms settle never delays a tab's teardown
+            winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection conn{ nullptr }; // the tab's first connected pane's connection (the bind's)
+            std::wstring wt; // its WT_SESSION, lowercased
+        };
+        std::vector<AgentLaneTab> _laneTabs; // the tab table, in _tabs order. UI thread only
+        std::unordered_set<uint64_t> _laneDirtyTabKeys; // tabs whose panes or connections changed since the last refresh (ActivePaneChanged). UI thread only
+        bool _laneAllDirty{ true }; // walk every tab at the next tick: a tab added / removed / moved, a content or connection swapped. UI thread only
+        int64_t _laneFullRefreshMs{ 0 }; // when the whole table was last walked (GetTickCount64) — the 30-s belt for an event nobody marked
+        bool _laneTickInFlight{ false }; // a tick is between its snapshot and its last apply; a tick asked for meanwhile sets _laneTickAgain
+        bool _laneTickAgain{ false }; // run one more tick when the running one ends (a manual refresh, a tick that came early)
+        std::unordered_map<std::wstring, bool> _laneDotsApplied; // session id -> the pending dots the pipeline last put on its not-started tab
+        int64_t _laneDotsFullMs{ 0 }; // when every not-started tab's dots were last re-applied (the 30-s belt for a recolor that missed them)
+        static uint64_t _LaneKey(const winrt::TerminalApp::Tab& tab) noexcept; // the tab table's identity of a tab (0 for null)
+        void _LaneMarkAllDirty() noexcept; // the next tick walks every tab (structural changes, content / connection swaps)
+        void _LaneMarkTabDirty(const winrt::TerminalApp::Tab& tab) noexcept; // the next tick walks this tab again (its panes changed)
+        std::vector<AgentLanePane> _LaneWalkTab(const winrt::TerminalApp::Tab& tab, const std::vector<AgentLanePane>* previous); // a tab's terminal panes, tokens reused from `previous` by connection identity; UI thread
+        void _LaneRefreshTable(); // bring _laneTabs up to date with _tabs (dirty tabs only; all of them when due); UI thread
+        ::Agentmaster::TabLanes::TabFacts _LaneLiveFacts(const winrt::TerminalApp::Tab& tab); // the LIVE facts of one tab (a fresh walk, the controls' own states) — the re-check before any action; UI thread
+        winrt::fire_and_forget _RunAgentLanesTick(); // the liveness tick's four lanes, on a worker (see above); never throws (terminate-net)
+        winrt::Windows::Foundation::IAsyncAction _RunAgentLanesTickImpl(); // its body, awaited inside the try/catch
+        void _LaneArchiveDead(const std::vector<std::wstring>& dead); // archive sessions whose claude is gone (the sweep's archive block, moved unchanged); UI thread
+        void _PendingScanStarted(const std::wstring& id, const std::function<const ::Agentmaster::DirColorIndex*()>& passDirColors); // the pending scan's read of ONE started session's input box (the old per-tab body, moved unchanged; passDirColors = the tick's lazily loaded folder colors); UI thread
+        void _ObserverProbeBindPass(const std::vector<AgentProbeTab>& probeTabs,
+                                    const std::unordered_map<std::wstring, ::Agentmaster::CorrelationRow>& byWt,
+                                    const std::unordered_map<std::wstring, ::Agentmaster::TabActivityRow>& actByWt,
+                                    bool anyObserverRows); // the probe's second pass after the settle: the binds and the observe badges (moved; its two maps now built on the worker); UI thread
+        winrt::fire_and_forget _ObserverProbe(); // Agentmaster: re-publish this window's roster and bind now (the Manager's refresh) — runs a lanes tick
         winrt::fire_and_forget _ResolvePendingPasteRefsFor(std::wstring sessionId, std::wstring draft); // Agentmaster (PENDING_INPUT.md §2b): resolve the draft's "[Pasted text …]" placeholders to their paste-cache file OFF-THREAD (content-anchored, arithmetic-verified) and record the annotation quietly; detached — captures the shared registry by value, never touches UI state after the hop
         int64_t _pendingDraftSaveMs{ 0 }; // Agentmaster (PENDING_INPUT.md §5): last direct sessions.json save for a QUIET draft text drift (a text-only edit raises no notify → no autosave; a ~10s-throttled direct save keeps the persisted draft memory fresh). UI thread only
         winrt::fire_and_forget _PersistSessionDraft(std::wstring sessionId, std::wstring draft); // Agentmaster (PENDING_INPUT.md §8c): upsert (or CLEAR, when `draft` is empty) the session's unsent draft in the DURABLE per-session store, paste-EXPANDED where the cache resolves it. Detached + off-thread (the expansion reads the paste cache); re-reads the registry as the ordering guard so a late write can't resurrect a sent draft
         std::unordered_map<std::wstring, int64_t> _pendingDraftStoreMs; // Agentmaster (PENDING_INPUT.md §8c): per-session throttle for the store UPSERT (~10s, like the sessions.json drift save) so one busy session can't starve another's; a CLEAR bypasses it. UI thread only
-        winrt::Windows::Foundation::IAsyncAction _ScanCacheWarmTabsImpl(); // Agentmaster (terminate-net): the body of _ScanCacheWarmTabs, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _ScanCacheWarmTabsImpl(); // Agentmaster (terminate-net): the body of _ScanCacheWarmTabs, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _ScanCacheWarmTabs(); // Agentmaster (SPARK CROWN): re-evaluate ServerCacheStillWarm for each hosted session and drive its tab-strip glow + embers (scanner-ticked — warmth lapses on a CLOCK, so no event ever pushes its end)
-        winrt::Windows::Foundation::IAsyncAction _ScanInferredTabColorsImpl(); // Agentmaster (terminate-net): the body of _ScanInferredTabColors, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _ScanInferredTabColorsImpl(); // Agentmaster (terminate-net): the body of _ScanInferredTabColors, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _ScanInferredTabColors(); // Agentmaster (tab color modes — InferredWorkingDirectory + the home-dir forcing): mtime-gated, throttled off-thread re-inference of each ADMITTED (SessionInfersWorkingDir) hosted Claude session's ACTUAL working dir from its tool-touched paths (the sessions-index sidecar), recoloring the tab when the inference changes (scanner-ticked; every session under the Inferred mode, only %USERPROFILE%-launched ones in the other modes)
-        winrt::Windows::Foundation::IAsyncAction _RefreshObserverDataImpl(); // Agentmaster (terminate-net): the body of _RefreshObserverData, awaited inside its try/catch (see _SweepClaudeLivenessImpl)
+        winrt::Windows::Foundation::IAsyncAction _RefreshObserverDataImpl(); // Agentmaster (terminate-net): the body of _RefreshObserverData, awaited inside its try/catch (see _RunAgentLanesTick)
         winrt::fire_and_forget _RefreshObserverData(); // Agentmaster: the Explorer Tree "refresh" button's action — Wake the observer (force a survey now) + re-probe + force a Manager redraw once it lands
         void _BindClaudeSessionToTab(const TerminalApp::Tab& hostTab, const winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection& conn, const std::wstring& id, const std::wstring& cwd, const std::wstring& origin); // Agentmaster: shared bind tail for adoption + discovery
         void _WireAgentManagerContent(const winrt::com_ptr<implementation::AgentManagerContent>& content); // Agentmaster
@@ -3956,10 +4856,12 @@ namespace winrt::TerminalApp::implementation
 
         // --- Agentmaster TRANSCRIPT OVERLAY (TerminalPage.AgentTranscript.cpp; AgentTranscriptOverlay.h) ---
         // A session's conversation, rendered as Markdown at a detail level, in a reading card laid over
-        // the WHOLE page (90% x 80% of the window). One per window, built on first use. Opened by every
-        // "Show Transcript" / "Copy ▸ Transcript ▸ Show" item; closed by Esc / a click outside / its ✕,
-        // and by the page on any tab switch (_ApplyAgentTabSelection), tab move (_TryMoveTab) or tab drag
-        // (_TabReorderActivate / _sendDraggedTabToWindow).
+        // the WHOLE page (94% x 84% of the window). One per window, built on first use. Opened by every
+        // "Show Transcript" / "Copy ▸ Transcript ▸ Show" item and by F4 (the agentShowSessionTranscript
+        // action, _HandleAgentShowSessionTranscript — declared by the action X-macro at the end of this
+        // class); closed by Esc / a click outside / its ✕ / F4 again, and by the page on any tab switch
+        // (_ApplyAgentTabSelection), tab move (_TryMoveTab) or tab drag (_TabReorderActivate /
+        // _sendDraggedTabToWindow).
         void _EnsureTranscriptOverlay(); // build the overlay into Root() once and wire its focus hand-back (_FocusCurrentTab); throws winrt::hresult_error when the XAML can't be built (callers contain it)
         void _ShowTranscriptOverlay(const std::wstring& sessionId, bool codex, const std::wstring& codexRolloutId, const std::wstring& title, std::wstring_view origin); // open (or retarget) the overlay on one conversation at the level the user last picked in any window (AgentTranscriptOverlay::kRememberedLevel — Default until a first pick) — DEFERRED one tick past the invoking menu's close (its focus hand-back must land first); `origin` names the menu for the [nav] transcript-show line. Never throws
         void _ShowTranscriptOverlayForSession(const std::wstring& sessionId, std::wstring_view origin); // the managed-session form: kind / Codex rollout id / title resolved from the registry (an id it doesn't know opens as a Claude transcript). Never throws
@@ -3967,6 +4869,54 @@ namespace winrt::TerminalApp::implementation
         bool _TranscriptOverlayIsOpen() const noexcept; // is the overlay up? (_ManagerPaneNavPreviewKeyDown routes Esc + the tab-switch chords to it while it is)
         bool _DismissTranscriptLevelGuide() noexcept; // Esc while the overlay is up closes its level guide (the (i) panel) FIRST: true when one was open and is now closing (the key is used up), false when none was (the Esc then closes the overlay). Never throws
         winrt::com_ptr<implementation::AgentTranscriptOverlay> _transcriptOverlay{ nullptr }; // the overlay (null until first use)
+        // TRANSCRIPT_OVERLAY.md §3m: the virtual key whose press just CLOSED the overlay through the agentShowSessionTranscript
+        // action (F4 by default), 0 when none. While it is set, _ManagerPaneNavPreviewKeyDown swallows that key's AUTO-REPEAT
+        // key-downs: the key may still be held, and each repeat would otherwise reach the terminal under the closed view, whose
+        // key binding opens it again (the view would come back after the keyboard's repeat delay). Any other key-down — a fresh
+        // press of the same key included (its first key-down is no repeat) — clears it, so the latch can never eat a real press.
+        // UI thread only (set and read by the window's tunneling key handler).
+        uint16_t _transcriptKeyRepeatLatchVk{ 0 };
+
+        // --- the transcript's FULL SCREEN (TRANSCRIPT_OVERLAY.md §3n; the user's picks of 2026-11-26) ---
+        // The overlay's ⛶ view covers the whole MONITOR, "like fullscreen does": the overlay fills the page, and the page puts
+        // the WINDOW into Windows Terminal's own full screen (SetFullscreen — F11's) for as long as the transcript holds it,
+        // then restores it exactly as it was. The overlay reports its view through SetFullScreenHandler; these follow it.
+        //
+        // The overlay's hook: record what the transcript wants and queue ONE coalesced tick that makes the window follow
+        // (_ApplyTranscriptWindowFullscreen). Deferred, never applied in the caller's frame: the hook runs inside input
+        // handlers and inside Close — which a tab switch calls from the tab view's SelectionChanged — and SetFullscreen
+        // re-lays the tab row out and restyles the window. Rapid flips coalesce: the tick applies only the latest wish.
+        // Parameters: want — true while the transcript shows its full-screen view.
+        // Never throws (a failed enqueue is logged; the window then keeps its mode until the next flip).
+        void _SetTranscriptWindowFullscreen(bool want) noexcept;
+        // The tick: bring the window to the transcript's wish. Taking it — remember whether the window was ALREADY full
+        // screen (the user's F11: then it is left full screen afterwards) and the window's geometry just before (the record
+        // saves that one meanwhile, _CaptureWindowRecord), then SetFullscreen(true). Giving it back — SetFullscreen(false)
+        // only when the transcript made the window full screen and it still is. One [nav] line per real change of the window.
+        // Never throws (each step is contained and logged, Rule #18).
+        void _ApplyTranscriptWindowFullscreen() noexcept;
+        // Whether the window is full screen ONLY because the transcript holds it — the window record then saves the
+        // geometry from before (mode, size and place), so a quit or crash mid-read never brings the window back full
+        // screen or monitor-sized. False when the user had made it full screen first (that full screen is theirs, saved).
+        bool _TranscriptHoldsWindowFullscreen() const noexcept;
+        // The keys' seams into the overlay for TerminalPage.cpp's tunneling handler (which does not see the overlay's
+        // class): F11 (and any key bound to toggleFullscreen) flips the transcript's full screen and remembers it, like the
+        // ⛶ button; Esc steps back from full screen to the card (true when it did — the key is then used up).
+        // Never throw; no-ops while the overlay is closed (the toggle) / not full screen (the step back answers false).
+        void _ToggleTranscriptFullScreen() noexcept;
+        bool _LeaveTranscriptFullScreen() noexcept;
+        // The state behind them. UI thread only.
+        struct _TranscriptWindowFullscreenState
+        {
+            bool wanted{ false }; // the transcript shows its full-screen view now (the overlay's last report)
+            bool held{ false }; // the window follows that wish (applied by the tick)
+            bool windowWasFullscreen{ false }; // when the transcript took it, the window was already full screen (the user's F11): giving it back leaves it so
+            bool tickQueued{ false }; // one apply tick is queued (coalescing)
+            // The window's record geometry captured just before the transcript made it full screen (empty when it did not):
+            // what _CaptureWindowRecord saves while the transcript holds the window.
+            std::optional<::Agentmaster::WindowGeometry> geometryBefore;
+        };
+        _TranscriptWindowFullscreenState _transcriptWindowFullscreen;
 
         // --- Agentmaster SIDE PANEL (TerminalPage.AgentSidePanel.cpp) ---------------------------------
         // A window-chrome (NOT a terminal pane, NOT per-tab) fleet panel docked beside the tab content:
@@ -4061,11 +5011,135 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::Foundation::IAsyncAction _SidePanelPeriodicTickImpl(); // the awaitable body (resume_foreground first) so an exception propagates to _SidePanelPeriodicTick's catch instead of std::terminate
         void _SidePanelSelectSession(const std::wstring& id, bool driveManagerLens); // select a card (highlight + bind the summary below); driveManagerLens==true (a card click) also drives AgentManagerContent::SelectSession so the Manager lens follows — false for calls that ORIGINATE from the lens/tab funnel (re-entrancy guard: an already-selected id is a no-op)
         void _SidePanelFollowFocusedTab(); // the PEEK-vs-FOLLOW rule: snap the side panel (card highlight + bottom summary) back to the FOCUSED terminal tab's session, ENDING any card "peek". Hooked to TabContent's PointerPressed (handledEventsToo — the click-back-to-work gesture) + bubbling GotFocus in _InitAgentSidePanel; gated on StartupState::Initialized (never clobber the restore-time selection) + a managed focused tab (Manager/pwsh/cmd/external resolve empty -> keep the current peek); driveManagerLens=false, so ONLY the side panel moves (the Manager board/tree/Auto-Testing keeps its deliberate selection). Cheap at rest — the same-id early-out in _SidePanelSelectSession makes the common "already on the focused tab" case free
-        void _SidePanelBindSummary(const std::wstring& id); // point the bottom area's fill-hosted AgentTabOverlay summary at `id` (create/replace the overlay; empty id -> release it + show the hint); same-id rebinds just kick RefreshSummaryContent
+        void _SidePanelBindSummary(const std::wstring& id); // point the bottom area's fill-hosted AgentTabOverlay summary at `id` (empty id -> release it + show the hint); same-id rebinds just kick RefreshSummaryContent. Agentmaster (UI_THREAD.md §20i item 6): ONE summary-only overlay per window — made at the first bind, REBOUND (AgentTabOverlay::RebindSummary) at every later one, so a tab switch no longer builds and destroys a whole overlay
+        // Agentmaster (UI_THREAD.md §20i item 6): the view of the side panel's summary right now — Unseen while the panel is not
+        // built, collapsed, has its summary area off ("Sum") or lies under the Sessions page (the rule _TabRowNoRevealEnds uses
+        // for "the panel is on screen"), else the window's view (_WindowSummaryView). Returns the view. Never throws.
+        ::Agentmaster::SummaryView _SidePanelSummaryView() const noexcept;
+        // Agentmaster (UI_THREAD.md §20i item 6): tell the side panel's summary overlay its view (_SidePanelSummaryView) — after
+        // a collapse / expand, the Sessions page shown / hidden / dismissed / restored, the window's state changing
+        // (_SyncSummaryViews) and at every bind. Change-gated in the overlay; a no-op without an overlay. UI thread. Never
+        // throws (a failure is logged, Rule #18).
+        void _SidePanelSyncSummaryView() noexcept;
+        // Agentmaster (UI_THREAD.md §20i item 6): wire the side panel's summary overlay's page handlers — the wrap / truncate /
+        // whole-conversation toggles, the ▸ jump, the eligibility resolve, the adjacent-prompt step, the live draft read and
+        // clear, Show Transcript — for session `sid`. The session-keyed ones capture `sid` BY VALUE, so a rebind to another
+        // session must call this again (_SidePanelBindSummary does, before RebindSummary). Every handler holds the page weakly.
+        //   overlay — the side panel's overlay.
+        //   sid     — the session it summarizes now.
+        // Throws std::bad_alloc only (the std::function copies).
+        void _SidePanelWireSummaryHandlers(implementation::AgentTabOverlay& overlay, const std::wstring& sid);
         void _SidePanelApplySettings(); // adopt GLOBAL settings changes (cog Save / cross-window broadcast): dock side live, an owed ⌖ reveal dropped when ⌖ turned off, wrap/truncate/previous + color-mode pushed into the summary overlay, then a forced rebuild (the new order); the ⋯ menu reads every setting at its next open
-        void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step
+        void _SidePanelPersistDefaults(bool width, bool split, bool collapsed, bool summaryHidden = false, bool aiMode = false, bool history = false, bool historyScopes = false); // the "last one to adjust sets the default" half: freshest-disk RMW of ONLY the flagged AppSettings sidePanel* fields (granular, so a width drag never exports this window's collapse or summary state), keeping _appSettings in step; `history` / `historyScopes` = the "Sess" toggle and its hover panel's scopes (SIDE_PANEL.md §2r)
         void _SidePanelToggleSummary(); // the "Sum" header toggle: show / hide the summary area (and its splitter); hidden switches every card to the RICH session tooltip beside the panel, shown back to the classic floating tip + the bound summary. Persists per window (record autosave) AND as the new-window default (RMW). Never throws: a failed card switch is logged per card (Rule #18)
         void _SidePanelUpdateSumButton(); // pin the "Sum" toggle's IsChecked to !_sidePanelSummaryHidden (after a click and at build) — the member is the truth, the ToggleButton's self-flip is not
+
+        // ===== SIDE_PANEL.md §2r — the "Sess" toggle: the closed sessions below the open cards =====
+        // The header's "Sess" click: flips _sidePanelHistoryOn, re-pins the button, persists like "Sum" (this window's record + the
+        // new-window default), then lists the history (a query on a worker; the list shows "Reading the closed sessions…" until
+        // it lands) or drops it (the list update leaves the closed rows out). Logs `[nav] sidepanel sess -> on|off`. No-op before
+        // the panel is built. Never throws: a failure is logged (Rule #18) and the list marked dirty.
+        void _SidePanelToggleHistory() noexcept;
+        // Pin the "Sess" toggle's IsChecked to _sidePanelHistoryOn (after a click and at build): the member is the truth, the
+        // ToggleButton's self-flip is not. A programmatic IsChecked raises no Click. Never throws (a refused write is logged).
+        void _SidePanelUpdateSessButton() noexcept;
+        // Ask for a new history query: `debounce` (typing) waits ~200 ms for the next keystroke, otherwise one coalesced
+        // Low-priority tick runs it. Collapsed, AI mode or Sess off: only marks it owed (the expand, the AI-off and the Sess-on
+        // paths run it). Never throws (a refused dispatcher or timer is logged and the query runs at the next periodic tick).
+        void _SidePanelHistoryRequery(bool debounce) noexcept;
+        // Start one history query NOW: capture its inputs on the UI thread (the filter record, the typed terms, the scopes, the
+        // card order, the color mode, the hidden sessions, the fork family, the content hits so far, the clock), bump the query
+        // generation and hand them to _SidePanelHistoryQueryAsync; asks the session index for a refresh at most once a minute
+        // (a refresh copies the whole index). Never throws (a failure is logged and the query stays owed).
+        void _SidePanelHistoryStartQuery() noexcept;
+        // The history query's worker (a pool thread): the session index's newest catalog + the registry's archived records ->
+        // the closed sessions (no open tab anywhere, not hidden from the Sessions page) -> the text rule (names, + touched paths
+        // and the content hits per the scopes) -> the funnel's facets -> the card order behind the tiers -> one card model per
+        // listed row. Back on the UI thread the result is applied unless a newer query started meanwhile or the page is gone.
+        // Only a WEAK page reference crosses the hop (the fire_and_forget rule); every exception is caught and logged.
+        //   inputs - the captured inputs (never null).
+        winrt::fire_and_forget _SidePanelHistoryQueryAsync(std::shared_ptr<AgentSidePanelHistoryQueryInputs> inputs);
+        // Adopt a finished query's result (UI thread): keep it, choose how many rows the list holds (the rows already loaded
+        // when the query key is the same, else the first range), refresh the hover panel's count, start the content search the
+        // scopes ask for, and run the list update that merges the rows. Never throws (logged).
+        //   result - the query's result (never null).
+        void _SidePanelHistoryApplyResult(std::shared_ptr<const AgentSidePanelHistoryResult> result) noexcept;
+        // Start the background CONTENT search when the scopes ask for one (Your prompts / Claude's replies) and the typed text
+        // has a term it has not been searched for: history.jsonl first (your prompts), then the transcripts in ranges, newest
+        // first; each range's hits are merged and the history re-queried, so the sessions it finds are added below the others
+        // (tier 1) as they are found. A newer text cancels it. Never throws.
+        void _SidePanelHistoryMaybeStartContentSearch() noexcept;
+        // The content search's worker (a pool thread): see _SidePanelHistoryMaybeStartContentSearch. Weak page only; cancelled
+        // by the generation counter it shares with the state; every exception caught and logged.
+        //   generation - this search's generation (a newer one cancels it).
+        //   key        - the query key it searches for (text + scopes): a hit lands only while the key is still current.
+        //   text       - the typed text; scopes - the scope mask; refs - the transcripts to read, newest first.
+        winrt::fire_and_forget _SidePanelHistoryContentSearchAsync(uint64_t generation, std::wstring key, std::wstring text, uint32_t scopes, std::vector<::Agentmaster::TranscriptRef> refs);
+        // One step of the content search landed (UI thread): merge its hits when the search is still the current one (its
+        // generation and key), re-query the history when it found new sessions (they join below the others, tier 1), and note
+        // the end. Never throws.
+        //   generation, key - the search the hits belong to; ids - the sessions this step found; done - the search ended.
+        void _SidePanelHistoryContentHits(uint64_t generation, const std::wstring& key, std::vector<std::wstring> ids, bool done) noexcept;
+        // "Grows as you scroll": when the realized rows reach within one viewport of the last loaded closed row and the result
+        // has more (SidePanelHistoryNextLoaded), queue ONE Low-priority tick that loads the next range and updates the list —
+        // asynchronously, ahead of the user reaching the end. Called after every scroll plan and list update. Never throws.
+        void _SidePanelHistoryMaybeAppend() noexcept;
+        // Write the list's last line (the bottom spacer's footer): "Reading the closed sessions…" while the first query runs,
+        // "Loading 40 more… (120 of 1,284)" while a range is due, nothing otherwise (collapsed). Returns the height the realize
+        // pass must add to the bottom spacer for it (0 when hidden). Never throws.
+        double _SidePanelHistoryUpdateFooter() noexcept;
+        // The query key the history's text-dependent parts are valid for: the typed text (as it applies) and the scope mask.
+        // A result or a content hit computed for another key never decides the open cards' text verdict. Throws std::bad_alloc.
+        std::wstring _SidePanelHistoryQueryKey() const;
+        // Did the history's extra scopes (touched paths, the content hits) match this OPEN session for the current query key?
+        // The open cards' text verdict ORs it with their own rule while "Sess" is on. Never throws.
+        //   id  - the open session; key - _SidePanelHistoryQueryKey() of this update.
+        bool _SidePanelHistoryOpenTextExtra(const std::wstring& id, const std::wstring& key) const noexcept;
+        // The periodic tick's history belt (every ~2.5 s while the panel shows and "Sess" is on): a newer session index
+        // published, a tag / note / favorite changed anywhere, the ~60 s refresh of the "ago" texts, or a query owed while it could
+        // not run -> one re-query. Never throws.
+        void _SidePanelHistoryPeriodic() noexcept;
+        // Stop the history's timers and cancel its content search (~TerminalPage: UI-affine calls guarded inside). Never throws.
+        void _SidePanelHistoryShutdown() noexcept;
+        // A CLOSED card's facts at the gesture (the latest result's row): where a resume launches, its title, whether it was
+        // prompted, whether the registry knows it. Returns false when the result has no such row (the list moved on): the
+        // caller then reads the registry alone. Never throws.
+        bool _SidePanelHistoryFactsOf(const std::wstring& id, AgentSidePanelClosedFacts& out) const noexcept;
+        // A closed card's click: a session the registry knows is SELECTED (the summary area peeks it; the Manager lens stays,
+        // the session has no card there); one it never knew opens its transcript in the reading view (on a clean tick). Never
+        // throws.
+        void _SidePanelHistoryClick(const std::wstring& id) noexcept;
+        // A closed card's double-click, on a clean tick: a session that opened since jumps to its tab (cross-window); a closed
+        // one is resumed as a new tab in this window (_ResumeSessionFromDisk: transcript-gated, the "Claude not detected" gate);
+        // one whose folder is not known opens its transcript instead. Never throws.
+        void _SidePanelHistoryOpen(const std::wstring& id) noexcept;
+        // The right-click menu of a CLOSED session — shared by the "Sess" history's cards and the AI view's closed results:
+        // Resume here (Jump to Tab once it opened) · Fork here ▸ · Open New Session Here ▸ · Show Transcript · Copy ▸ (Session Id,
+        // Folder Path). Lazily filled on Opening from the facts AT OPEN TIME. Throws what XAML throws (callers contain it).
+        //   id         - the session.
+        //   factsAt    - reads the session's facts when the menu opens (the surface's own record of it); its answer is used
+        //                when the registry has no record.
+        //   openNow    - what "Resume here" does: the surface's double-click (it re-reads the registry and defers itself).
+        //   logWhere   - the surface's words in the log lines ("side panel AI search", "side panel history").
+        //   forkOrigin - the fork request's origin tag ("sidepanel-ai", "sidepanel-history").
+        winrt::Windows::UI::Xaml::Controls::MenuFlyout _SidePanelMakeClosedSessionMenu(const std::wstring& id,
+                                                                                        std::function<AgentSidePanelClosedFacts()> factsAt,
+                                                                                        std::function<void()> openNow,
+                                                                                        std::wstring logWhere,
+                                                                                        std::wstring forkOrigin);
+        // The Sess hover panel (the user's "When Sess is hovered, show a modal" — their pick "Count, then scopes"): resting on Sess
+        // for Windows' menu delay opens it under the button; it stays while the pointer is over the button or the panel and
+        // closes ~0.4 s after it left both, on an outside press, on a click into the terminal, or when the panel collapses.
+        //   overButton - the event is the button's (else the panel's); entered - PointerEntered (else PointerExited).
+        void _SidePanelSessHover(bool overButton, bool entered) noexcept;
+        void _SidePanelOnSessTimer() noexcept; // the hover timer's one-shot tick: open or close as the pending intent says, judged against the state NOW. Never throws
+        bool _SidePanelEnsureSessPanel() noexcept; // build the hover panel's popup and card once (Root()-parented, dark, its outside-press hook registered once). Returns false when it cannot be built (logged). Never throws
+        void _SidePanelOpenSessPanel() noexcept; // fill the panel (count, scopes) and open it under the Sess button, aligned on the button's outer edge. Never throws
+        void _SidePanelCloseSessPanel(std::wstring_view reason) noexcept; // close the panel (a no-op when closed); logs `[nav] sidepanel sess panel close (<reason>)`. Never throws
+        bool _SidePanelSessPanelOpen() const noexcept; // is the hover panel on screen? Never throws
+        void _SidePanelPlaceSessPanel() noexcept; // put the open panel under the Sess button, aligned on its outer edge, clamped to the window. Never throws
+        void _SidePanelRefreshSessPanel() noexcept; // rewrite the open panel's count lines and its rows' checks in place (after a query, a pick, a Sess click). Never throws
+        void _SidePanelToggleHistoryScope(uint32_t bit) noexcept; // a scope row's click: flip that scope, persist (this window + the default), refresh the rows, re-query (and start / cancel the content search). Never throws
         void _SidePanelApplyCardTipMode(AgentSidePanelCardView& view, const std::wstring& id, bool rebuildTags, const ::Agentmaster::SessionInfo* lean); // switch ONE card to the tooltip mode the summary state asks for: hidden -> silence its floating tips (card, timing, "+N") and arm its rich tooltip host; shown -> clear the host and give the floating tips back. `rebuildTags` re-makes the tag strip (its "+N" tip follows the mode); `lean` is the card's lean session row for the arm-build (null -> a GetWithoutQueue). Never throws (logged)
         void _SidePanelArmCardToolTip(AgentSidePanelCardView& view, const std::wstring& id, const ::Agentmaster::SessionInfo* lean); // create the card's AgentSessionToolTipHost (placement beside the panel), wire its hover/wheel hooks once, and arm-build the header-only card (no transcript analyze) so ToolTipService has a hosted tooltip before the first hover. Throws what the host/XAML throws (callers contain it)
         void _UpdateSidePanelCardToolTip(const std::wstring& id, bool swapWhileOpen = false, bool kickSummary = true, const ::Agentmaster::SessionInfo* lean = nullptr); // the side-panel CARD surface of the rich session tooltip: resolve the session (lean row, else GetWithoutQueue), clear on gone/archived, else the SHARED _PushSessionToolTipCard with key SidePanelToolTipKey(id), the card model's resolved tags, and the room beside the panel as the width. A no-op unless the summary is hidden and the card has a host. Throws what the push throws (callers contain it)
@@ -4078,15 +5152,45 @@ namespace winrt::TerminalApp::implementation
         void _SidePanelToggleCollapsed(); // collapse to the floating, self-hiding leather card / expand back; persists per window (record autosave) AND as the global default (RMW)
         // --- The collapsed card's AUTO-HIDE (SIDE_PANEL.md §2m, §2q) ---
         // One pointer event over the content area (a move or a press, handled ones too), judged by the card's rule
-        // (::Agentmaster::NextSidePanelStripReveal): the pointer coming within 25 DIPs of the card's edge band (any height)
-        // shows it, moving away hides it, a press near the edge that is not on the card sends it away until the pointer has
-        // left. ⚠ Runs for EVERY pointer move over the content while the window lives: its first test (the panel is
-        // collapsed) is all an expanded panel pays.
+        // (::Agentmaster::NextSidePanelStripReveal): the pointer coming near shows it — within 25 DIPs of the card's edge
+        // band (any height), or, once this window's panel went unopened for more than 5 days of use, within 15 DIPs of the
+        // card itself (SIDE_PANEL.md §2t; it also counts the day of use first: _SidePanelCardNoteDayOfUse) — moving away
+        // hides it, a press near it that is not on the card sends it away until the pointer has left. ⚠ Runs for EVERY
+        // pointer move over the content while the window lives: its first test (the panel is collapsed) is all an
+        // expanded panel pays.
         //   e       - the routed event (its position is read relative to ContentArea).
         //   press   - true for PointerPressed, false for PointerMoved.
         //   returns - nothing; a no-op before the panel is built and while it is expanded.
         //   throws  - nothing: a failed read is logged (Rule #18) and leaves the card as it was.
+        // Since UI_THREAD.md §20f its handlers sit on ContentArea only while the panel is collapsed, and the move handler only
+        // until the message loop feeds this window (ContentPointerMoved); a press also re-reads the area's origin in the
+        // island (_sidePanelAreaOriginX/Y) from the event's two points. The judging itself is _SidePanelStripJudge.
         void _SidePanelStripOnPointer(const winrt::Windows::UI::Xaml::Input::PointerRoutedEventArgs& e, bool press) noexcept;
+        // The card's rule for one pointer event, wherever it came from (a XAML handler or the message loop): count the day of
+        // use (_SidePanelCardNoteDayOfUse) BEFORE "near" is judged, judge "near" under this window's reach, run
+        // ::Agentmaster::NextSidePanelStripReveal and apply its answer (_SidePanelStripApply).
+        //   press     - a press (true) or a move (false).
+        //   x, y      - the pointer relative to ContentArea's top-left, DIPs.
+        //   inContact - a mouse button is held, or a pen or a finger is down.
+        //   hovers    - the device moves the cursor (a mouse or a pen); false for a finger.
+        //   onButton  - the press landed on the card's own button (only a press asks; false for a move).
+        //   returns   - nothing; the callers have checked the panel is built and collapsed.
+        //   throws    - nothing: a failed read is logged (Rule #18) and leaves the card as it was.
+        void _SidePanelStripJudge(bool press, double x, double y, bool inContact, bool hovers, bool onButton) noexcept;
+        // Bring the card's pointer watch in line with the panel's state, from every layout apply (every collapse, expand,
+        // dock flip and area size change passes through it): attach the PRESS handler while collapsed, the MOVE handler while
+        // collapsed and the loop has not fed this window yet, remove each otherwise; refresh the area's cached origin while
+        // collapsed; and raise ContentPointerMovesWantedChanged when "wanted" (built and collapsed) flips, so the AppHost
+        // starts or stops handing moves to ContentPointerMoved. Change-gated: an apply that changes nothing touches nothing.
+        //   returns - nothing.
+        //   throws  - nothing: a failed AddHandler / RemoveHandler is logged and retried at the next apply (the attached
+        //             flags change only after a call succeeded).
+        void _SidePanelUpdatePointerWatch() noexcept;
+        // Re-read ContentArea's top-left in the island's DIPs (TransformToVisual(nullptr)) into _sidePanelAreaOriginX/Y: the
+        // offset a loop move subtracts. One transform object per call, from the layout apply only — never per move.
+        //   returns - nothing; the cached origin is kept when the area cannot be read (out of the live tree).
+        //   throws  - nothing (logged).
+        void _SidePanelRefreshAreaOrigin() noexcept;
         // Make the card's state `shown` / `dismissed`: its opacity and hit-testing, its item status ("hidden" while
         // hidden), the linger's end when it hides, and the watch (running exactly while shown or dismissed, after a mouse or
         // pen — never after a finger, whose taps the watch cannot judge). Writes XAML only when `shown` changed; a card about
@@ -4104,7 +5208,8 @@ namespace winrt::TerminalApp::implementation
         //   throws  - nothing (logged).
         void _SidePanelStripWatchTick() noexcept;
         // Is the mouse cursor near the card's place right now? Screen pixels -> this window's client pixels -> island DIPs
-        // -> ContentArea-local (_DockProbeHit's recipe), then ::Agentmaster::SidePanelStripPointerNear.
+        // -> ContentArea-local (_DockProbeHit's recipe), then ::Agentmaster::SidePanelCardPointerInReach under this window's
+        // reach (SIDE_PANEL.md §2t) — the same "near" as the pointer events', so the watch never hides a card they keep.
         //   nearStrip - receives the answer when the call returns true.
         //   returns   - false when it cannot tell (no window handle, no XAML root, a failed read): the caller then changes
         //               nothing, because a wrong "away" would hide a card the pointer rests on at every tick.
@@ -4127,15 +5232,38 @@ namespace winrt::TerminalApp::implementation
         // True while the after-collapse linger runs.
         //   returns - whether _sidePanelStripLingerUntilTick lies ahead; throws nothing.
         bool _SidePanelStripLingering() const noexcept;
+        // --- The collapsed card's REACH (SIDE_PANEL.md §2t; the rule is AgentMaster/SidePanelCardReach.h) ---
+        // A DAY OF USE: the pointer is over this window's content with its panel collapsed (called by
+        // _SidePanelStripOnPointer, whose first test already left an expanded panel out). Reads the local date at most once a
+        // minute (_sidePanelCardDayCheckDueTick); the first event of a later local day counts that day
+        // (::Agentmaster::SidePanelCardDaysAfterUse), schedules the window record's save and logs one [sidepanel] line —
+        // so the event that brings the 6th day already judges with the card-only reach.
+        //   returns - nothing; between the minute's reads it only compares one tick.
+        //   throws  - nothing: the save's or the log's failure is logged (Rule #18); the count stays moved in memory and
+        //             the next save writes it.
+        void _SidePanelCardNoteDayOfUse() noexcept;
+        // The panel was OPEN today: _SidePanelToggleCollapsed calls it after every flip — an expand (the user opened it) and
+        // a collapse (a time it was open just ended) both start this window's count over
+        // (::Agentmaster::SidePanelCardDaysAfterOpen), so the card has the whole edge again for 5 days of use. Logs one
+        // [sidepanel] line when that gives a counted window its edge back; the toggle's own record save writes the count.
+        //   collapsed - the panel's state after the flip (only the log line's words).
+        //   returns   - nothing.
+        //   throws    - nothing: a failed log line is logged (Rule #18).
+        void _SidePanelCardNotePanelOpen(bool collapsed) noexcept;
         void _SidePanelFlipDock(); // flip left<->right: RMW the GLOBAL sidePanelOnLeft, re-dock THIS window live (other windows re-dock via the settings broadcast)
         // --- The header's ⋯ MENU (SIDE_PANEL.md §2i) ---
         // Fill the ⋯ button's MenuFlyout from the live state, at every open (the caller emptied it): Scroll to the selected
         // tab (⌖, checked while on) · Card scope ▸ (LOCAL / GLOBAL, the current one checked) · Card order ▸ (MOST ACTIVE ·
         // MOST RECENT · NEWEST · OLDEST · A–Z, the current one checked) · a separator · Dock on the left / right (⇄) ·
-        // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Settings (the Agent Manager's
-        // cog, over the tab on screen: _SidePanelOpenSettings). Each icon is a Segoe UI Symbol glyph left of its text —
-        // Settings' is the icon font's cog, the ⚙ button's own; each item carries the old button's AutomationId (Settings:
-        // am.side.settings) and tooltip (3 s, kSidePanelButtonTipDelay); every command runs through _SidePanelRunMenuCommand.
+        // Collapse the side panel (« / », pointing toward the docked edge) · a separator · Keep awake (the app-wide Keep Awake as a
+        // segmented row, Off · Always · While running: _MakeKeepAwakeMenuItem, am.side.keepAwake; a pick keeps the menu open) ·
+        // Sessions… (the Sessions browser:
+        // _ShowSessionsPage — the tab row ▾ menu's item, copied whole) · Settings (the Agent Manager's cog, over the tab on
+        // screen: _OpenAgentmasterSettingsInPlace, the seam the ▾ menu and the launcher share). Each icon is a Segoe UI Symbol
+        // glyph left of its text — Sessions…' and Settings' are the icon font's History and cog, the glyphs of the ▾ item and
+        // the ⚙ button; each item carries the old button's AutomationId and tooltip, or — for the two that replaced no
+        // button — an id of its own (Sessions…: am.side.sessions, Settings: am.side.settings); every tip waits 3 s
+        // (kSidePanelButtonTipDelay); every command runs through _SidePanelRunMenuCommand.
         //   menu    - the ⋯ button's MenuFlyout, already emptied.
         //   returns - nothing.
         //   throws  - what building XAML elements throws (hresult_error, bad_alloc); the Opening handler contains and logs it,
@@ -4151,27 +5279,42 @@ namespace winrt::TerminalApp::implementation
         //   throws  - nothing: a refused enqueue (the window tearing down) and a throwing command are both logged
         //             (Rule #18) — the click is lost, nothing else changes.
         void _SidePanelRunMenuCommand(std::wstring_view what, std::function<void(TerminalPage&)> command);
-        // The ⋯ menu's Settings (SIDE_PANEL.md §2i "Settings over the tab"; the user's request of 2026-11-20: "put last a
-        // Settings with cog icon like in agent manager tab. this will open settings in the tab we are at"). On a tab: the
-        // Agent Manager's own cog shown over this window's content area (AgentManagerContent::ShowSettingsOverlayIn) — the
-        // tab stays selected under the dim, never the page; the keyboard goes into the card, and when it closes (Save,
-        // Cancel, a click on the dim) back to where it was before (the terminal: _ReturnKeyboardAfterPanel). On the Agent
-        // Manager page: the page's cog in place, what its ⚙ does — or nothing when it is open already, so the user's
-        // unsaved edits are never refilled. Run one tick after the click (_SidePanelRunMenuCommand), when the menu has
-        // handed the focus back.
+        // Agentmaster's settings IN PLACE (SIDE_PANEL.md §2i "Settings over the tab") — the ONE way to them outside the Agent
+        // Manager page's own ⚙, shared by the side panel's ⋯ ▸ Settings (the user's request of 2026-11-20: "put last a
+        // Settings with cog icon like in agent manager tab. this will open settings in the tab we are at"), the tab row ▾
+        // menu's "Agentmaster settings" (_TabRowMenuFill) and the "+" launcher footer's (the user's request of 2026-11-26:
+        // "the V at the top bar (next to +) settings sends user to the agent manager page and it should not. In both cases
+        // have settings open in-place page like it does in agent manager page"). It never changes what is on screen:
+        //   - a TAB on screen: the Agent Manager's own cog shown over this window's content area
+        //     (AgentManagerContent::ShowSettingsOverlayIn) — the tab stays selected under the dim, never the page; the
+        //     keyboard goes into the card, and when it closes (Save, Cancel, a click on the dim) back to where it was before
+        //     (the terminal: _ReturnKeyboardAfterPanel). A cog left open on the hidden page moves over with its edits;
+        //   - the AGENT MANAGER PAGE on screen: the page's cog in place, what its ⚙ does — or nothing when it is open
+        //     already, so the user's unsaved edits are never refilled;
+        //   - the SESSIONS BROWSER on screen (the ▾ menu and the launcher stay reachable above it): it is closed first, as
+        //     its Back closes it (_HideSessionsPage), then the settings open over what it covered — the browser is a Root
+        //     child ABOVE the content area, so a cog shown under it would take the keyboard where nobody can see it;
+        //   - a window whose side panel was NEVER BUILT: the terminal column's focus guard is registered by
+        //     _InitAgentSidePanel, so without it a cog over a tab could lose keystrokes to the claude under the dim; the
+        //     page is shown and its cog opened there instead (the ▾ menu's and the launcher's behavior before 2026-11-26).
+        // Run one dispatcher tick after the click that asked (the menus' command ticks; the launcher's low-priority tick,
+        // queued behind its own focus hand-back), when the asking menu or card has closed and handed the focus back: where
+        // the focus is then is what the cog's close gives the keyboard back to.
+        //   origin  - who asked, for the [nav] lines ("side panel", "tab row menu", "launcher").
         //   returns - nothing.
-        //   throws  - what reading the focus or the content area throws (hresult_error); _SidePanelRunMenuCommand logs it.
-        //             The cog's own open never throws (ShowSettingsOverlayIn contains and logs its failures).
-        void _SidePanelOpenSettings();
+        //   throws  - what reading the focus or the content area throws (hresult_error); every caller's tick logs it
+        //             (Rule #18). The cog's own open never throws (ShowSettingsOverlayIn contains and logs its failures).
+        void _OpenAgentmasterSettingsInPlace(std::wstring_view origin);
         // Part of every change of what is on screen (_ApplyAgentTabSelection: a tab switch, a closed tab's successor, the
-        // Agent Manager page shown): a cog that ⋯ ▸ Settings showed over the tab goes back onto the Agent Manager page,
-        // STILL OPEN with its unsaved edits (AgentManagerContent::ParkSettingsOverlay) — the user moved away from the tab
-        // it was over, and the page shows it whenever they come back to it (⋯ ▸ Settings brings it over a tab again). When
-        // the cog held the keyboard as it moved, the keyboard goes to what is on screen now (_FocusCurrentTab).
+        // Agent Manager page shown): a cog shown over the tab (_OpenAgentmasterSettingsInPlace, whichever way asked for it)
+        // goes back onto the Agent Manager page, STILL OPEN with its unsaved edits (AgentManagerContent::ParkSettingsOverlay)
+        // — the user moved away from the tab it was over, and the page shows it whenever they come back to it (any way to
+        // the settings brings it over a tab again). When the cog held the keyboard as it moved, the keyboard goes to what is
+        // on screen now (_FocusCurrentTab).
         //   reason  - what changed the screen, for the [nav] line ("tab switch", "agent manager page").
         //   returns - nothing. A cog not over the window: one weak-reference read, nothing else.
         //   throws  - nothing (logged, Rule #18).
-        void _SidePanelParkSettings(std::wstring_view reason) noexcept;
+        void _ParkAgentmasterSettings(std::wstring_view reason) noexcept;
         // --- The header's "+" LAUNCHER (SIDE_PANEL.md §2e) ---
         // The "+" Click: close the open card, else open it at the press point (or the button, for a Click without a
         // press). Consumes the recorded press. Never throws (the open and the close contain their own failures).
@@ -4305,11 +5448,27 @@ namespace winrt::TerminalApp::implementation
         // ---- Agentmaster: the AUTO-HIDING TAB ROW and the strip's ▾ menu (TerminalPage.AgentTabRow.cpp; TAB_STRIP.md
         // "Auto-hiding the tab row"). The window host (NonClientIslandWindow) floats and hides the title bar by the pure rule
         // AgentMaster/TabRowAutoHide.h; the page owns the setting, the hold, the peeks and the ▾ menu. UI thread, all.
-        // Decide what THIS window tells the AppHost — auto-hide on (AppSettings::autoHideTabRow, when tabs are in the title bar)
-        // and held out (the Agent Manager page on screen, the user's "Stay out on the Manager page") — and raise
-        // TabRowAutoHideChanged when either changed. Called at engine init, after every flip of the setting (this window's or a
-        // broadcast), and whenever the Agent Manager page shows or hides. Never throws (logged).
+        // Decide what THIS window tells the AppHost — auto-hide on (AppSettings::autoHideTabRow, when tabs are in the title bar),
+        // held out (the Agent Manager page on screen, the user's "Stay out on the Manager page") and the top edge's no-reveal
+        // ends (_TabRowNoRevealEnds: the open side panel; only while on) — and raise TabRowAutoHideChanged when any changed (an
+        // end by half a DIP or more). Called at engine init, after every flip of the setting (this window's or a broadcast),
+        // whenever the Agent Manager page shows or hides, at the end of every side panel layout apply (an expand or a
+        // collapse, a dock flip, a width drag, a window resize: _SidePanelApplyLayout), and whenever the Sessions page shows,
+        // hides, is dismissed by a tab switch or restored (it covers the panel). Cheap and change-gated, so a caller that
+        // changed nothing raises nothing. Never throws (logged).
         void _ApplyTabRowAutoHide() noexcept;
+        // The top edge's NO-REVEAL ENDS (TAB_STRIP.md "Never from above the open side panel"; the user's request of
+        // 2026-11-28: "When sidemenu is open but top bar is auto-collapsed, dont let top bar open if its above side menu"):
+        // the side panel's column plus its splitter, in DIPs from the window edge it is docked to, while the panel is
+        // EXPANDED and ON SCREEN — {0, 0} while it is collapsed (its leather card floats over the content and takes no
+        // column), not built yet, or covered by the Sessions page (a full-window page over ContentArea, the panel included).
+        // Read from ContentArea's column definitions, which _SidePanelApplyLayout writes in pixels before the layout pass
+        // that applies them, so it is current from inside that apply (an ActualWidth would still be the old one). Assumes,
+        // as the page's XAML has it, that ContentArea spans the island's whole width from its left edge.
+        //   returns - {DIPs from the left edge, DIPs from the right edge}; one of them is 0 (the panel has one dock).
+        //   throws  - nothing: a failed XAML read is logged (Rule #18) and answers {0, 0} — the row then reveals above the panel
+        //             too, the behavior without this rule, until the next apply.
+        std::pair<double, double> _TabRowNoRevealEnds() noexcept;
         // THE ONE WRITER of AppSettings::autoHideTabRow (the ▾ menu item, the cog's switch): a freshest-disk read-modify-write
         // of that one field, adopted here, applied to this window, broadcast to every other (each applies it live), and the
         // cog's switch re-synced. `source` names the writer in the [nav] line. No-op when the value is already `on`. Never
@@ -4319,12 +5478,19 @@ namespace winrt::TerminalApp::implementation
         // keyboard tab switch; kTabRowLauncherPeekMs, `instant`, before the launcher anchors under +). A no-op while this
         // window does not auto-hide its row. The window host logs the reveal ("[tabrow] reveal (peek)"). Never throws.
         void _PeekTabRow(uint32_t durationMs, bool instant) noexcept;
+        // Hand one tab's header the window's _tabRowAway (TabHeaderControl::SetTagRibbonsAway), so its tag ribbons close
+        // while the auto-hidden row is away and come back with it. Called for every tab by TabRowAwayChanged and for each new
+        // tab by _InitializeTab. A null item, or a header of another kind, is skipped. Never throws (logged).
+        void _ApplyTabRowAwayToHeader(const winrt::Microsoft::UI::Xaml::Controls::TabViewItem& tabViewItem) noexcept;
         // Dress the strip's ▾ menu button (called once, right after the page takes it from the tab row): its AutomationId
         // (am.strip.menu), its tooltip, and its MenuFlyout, emptied and refilled by _TabRowMenuFill at every open. Never throws.
         void _TabRowMenuDecorate() noexcept;
         // Fill the ▾ menu from the live state (every open): ✓ Auto-hide the tab row (checked from AppSettings::autoHideTabRow;
-        // disabled with the reason while tabs are not in the title bar), Sessions…, Agentmaster settings, Windows Terminal ▸
-        // (Settings, Command palette, About). Throws what creating the XAML items throws; the Opening handler contains it.
+        // disabled with the reason while tabs are not in the title bar), Tab history…, Keep awake (the app-wide Keep Awake as a
+        // segmented row: _MakeKeepAwakeMenuItem, am.strip.menu.keepAwake; a pick keeps the menu open), Sessions…, Agentmaster settings (the
+        // cog IN PLACE — over the tab on screen, or the page's own on the Agent Manager page; never a switch to the page:
+        // _OpenAgentmasterSettingsInPlace), Windows Terminal ▸ (Settings, Command palette, About). Throws what creating the
+        // XAML items throws; the Opening handler contains it.
         void _TabRowMenuFill(const winrt::Windows::UI::Xaml::Controls::MenuFlyout& menu);
         // Give the ▾ menu button the colors "+" just got from the tab row's color (_SetNewTabButtonColor, every theme pass
         // with a change): its background, pointer-over and pressed brushes, and its foreground — as the Button's own
@@ -4342,6 +5508,103 @@ namespace winrt::TerminalApp::implementation
         // page or moves the keyboard must not run inside the click — on this page if it still exists, its failure logged
         // under `what` (Rule #18). Never throws (a refused hop loses the click, logged).
         void _TabRowRunMenuCommand(std::wstring_view what, std::function<void(TerminalPage&)> command) noexcept;
+
+        // ---- Agentmaster: THE TAB TRAIL (TerminalPage.AgentTabTrail.cpp; TAB_TRAIL.md) — Back / Forward through the tabs
+        // visited, across every window. The trail itself is one per process (the file-local hub); these are this window's half:
+        // what it records, what it answers about the tabs it holds, and its ‹ › buttons, lists and dialog. UI thread, all
+        // (every window runs on the Emperor's one UI thread), except _TabTrailUnregisterWindow.
+        // Register this window with the trail (engine init, once): the hub reads tab-trail.json at the first registration and
+        // calls this window back — does it hold a stop's tab, that tab's live facts, show it here, the trail changed, its shell
+        // tabs' places — through functions that hold the page WEAKLY. Never throws (logged: the window then takes no part).
+        void _TabTrailRegisterWindow() noexcept;
+        // Leave the trail (~TerminalPage): the window's functions are dropped, so a stop it held reads as gone. Thread-safe —
+        // the destructor can run on a pool thread (CLAUDE.md, "A fire_and_forget coroutine can drop the LAST page reference").
+        // Never throws.
+        void _TabTrailUnregisterWindow() noexcept;
+        // Take ‹ › from the tab row (TabRowControl's TabTrailBackButton / TabTrailForwardButton) and wire them: Click steps,
+        // ContextRequested (right-click, Shift+F10, the Menu key, a finger's hold) and a mouse press held kTabTrailHoldMs open
+        // the list of that direction. Their ids are am.strip.back / am.strip.forward. Never throws (logged).
+        void _TabTrailWireButtons() noexcept;
+        // Record what just came on screen in this window (_ApplyAgentTabSelection, a tab only: the Agent Manager page is no
+        // stop). Only in the ACTIVE window — a background window's selection is not where the user looks; the activation
+        // records it when the user comes to that window. A selection while the tab switcher previews is recorded at the
+        // switcher's close. During a tab's removal (_removing) the successor is a close's successor (TabTrailVisitAfterClose).
+        // Never throws (logged).
+        void _TabTrailNoteSelection(const winrt::TerminalApp::Tab& tab) noexcept;
+        // Record a visit of `tab` (this window is active): a trail jump's own arrival is only absorbed (the trail moved there
+        // already); anything else is TabTrailVisit, or TabTrailVisitAfterClose for a close's successor (`afterClose`). Then
+        // every window's ‹ › are repainted and the save is armed. `why` names the cause in a failure's log line. Throws what the
+        // tab's reads throw (callers contain it).
+        void _TabTrailRecordVisit(const winrt::TerminalApp::Tab& tab, bool afterClose, std::wstring_view why);
+        // The jump half of Back / Forward / a list pick: the trail's cursor moves to `index` (TabTrailArrive), the arrival is
+        // expected for kTabTrailArrivalWindowMs (so the selection it causes is not recorded as a new visit), and the window
+        // that holds `stop` shows it (another window comes to the front). Returns whether a window showed it. Throws what a
+        // window's show throws (callers contain it).
+        bool _TabTrailJump(size_t index, ::Agentmaster::TabTrailStop stop, std::wstring_view source);
+        // This window was activated (WindowActivated → _OnAgentWindowActivated): the tab it shows is where the user is now —
+        // one trail across windows, so moving to another window is a stop too (a quick Alt+Tab through windows passes through).
+        // Never throws.
+        void _TabTrailNoteWindowActivated() noexcept;
+        // The command palette closed: record the tab a tab-switcher preview left on screen (_tabTrailVisitOwedAfterPalette).
+        // Never throws.
+        void _TabTrailNotePaletteClosed() noexcept;
+        // A tab switched conversation in place (/clear, /resume, /handover-here; _BindClaudeSessionToTab's re-home): the trail's
+        // stops of `oldId` follow the tab to `newId`. Never throws.
+        void _TabTrailNoteSessionRekey(const std::wstring& oldId, const std::wstring& newId) noexcept;
+        // A shell tab's claude was adopted (its first bind): its shell stops become stops of `sessionId`. Never throws.
+        void _TabTrailNoteShellAdopted(const winrt::TerminalApp::Tab& tab, const std::wstring& sessionId) noexcept;
+        // A tab leaves this window (_RemoveTab: a close, a move to another window): its shell entry goes, and every window's ‹ ›
+        // are repainted (a closed session's stop is stepped over from now on; it stays in the lists). Never throws.
+        void _TabTrailNoteTabRemoved(const winrt::TerminalApp::Tab& tab) noexcept;
+        // The restore re-made this window's shell tabs (the end of _RestoreWindowTabs' batch, or of _RestoreWindowTabs when it
+        // had none): hand their keys, in strip order, to the trail's pending shell stops of this window. Never throws.
+        void _TabTrailNoteRestoredShells() noexcept;
+        // Save tab-trail.json NOW, before this window's teardown archives its sessions and removes its tabs (CloseWindow,
+        // RequestQuit, _QuitForUpdate): with `quitting` the trail is frozen after the save, so the other windows' teardown in
+        // the same quit (closed sessions, gone shells) cannot rewrite what the next start reads. Never throws (logged).
+        void _TabTrailFlushForTeardown(bool quitting) noexcept;
+        // Arm the debounced save of tab-trail.json (one-shot, kTabTrailSaveDelayMs). Never throws.
+        void _TabTrailScheduleSave() noexcept;
+        // BACK (direction < 0) or FORWARD (> 0) from what this window shows: the nearest stop in that direction whose tab exists
+        // (TabTrailStepTarget), shown in the window that holds it — brought to the front when it is another one. Nowhere to go:
+        // the boundary sound. `source` names the gesture in the [nav] line. Never throws (logged).
+        void _TabTrailStep(int direction, std::wstring_view source) noexcept;
+        // Go to `stop` — a row of a list (its index in the trail when the list was built, re-found by identity if the trail moved
+        // since). A tab that exists is shown wherever it is; a CLOSED session asks first (_TabTrailAskReopenSession). Never
+        // throws (logged).
+        void _TabTrailGoToStop(::Agentmaster::TabTrailStop stop, size_t indexWhenListed, std::wstring_view source) noexcept;
+        // Open a list as a menu: direction < 0 = ‹'s stops behind, > 0 = ›'s stops ahead (at most kTabTrailMenuRows), 0 = the
+        // whole trail with "you are here" (Tab history…). Built at the open from the live trail and every window's facts;
+        // closed sessions dimmed. `anchor` places it (a button, the ▾ button, or the tab content's corner when null).
+        // Never throws (logged).
+        void _TabTrailOpenList(int direction, const winrt::Windows::UI::Xaml::FrameworkElement& anchor, std::wstring_view source) noexcept;
+        // Repaint ‹ › from the trail and what THIS window shows: enabled when there is somewhere to go or a row to list, dimmed
+        // when only closed stops lie that way, the tooltip naming where a click goes (with its key). Change-gated. Called by
+        // the hub for every window at every trail change, and when this window's page shows or hides. Never throws.
+        void _TabTrailRefreshButtons() noexcept;
+        // The stop a tab is: a managed session's (its id) or a shell's (its first terminal's WT_SESSION, lowercased — the tab
+        // is then remembered in _tabTrailShellTabs), with the title, folder and window it shows now when `withFacts` (false:
+        // the identity alone, no registry read). Nothing for a tab with neither (no terminal) or the Settings tab. Costs one
+        // _ClaudeSessionForTab (a scan of _claudeTabs). Throws what the tab's reads throw (callers contain it).
+        std::optional<::Agentmaster::TabTrailStop> _TabTrailStopForTab(const winrt::TerminalApp::Tab& tab, bool withFacts = true);
+        // The tab of `stop` in THIS window, or null: a session through _claudeTabs, a shell through _tabTrailShellTabs. Never
+        // throws.
+        winrt::TerminalApp::Tab _TabTrailTabHere(const ::Agentmaster::TabTrailStop& stop) noexcept;
+        // The live facts of `stop` when THIS window holds its tab (title, folder, window, dot, dormant), else nothing. `full`
+        // false reads only the title and the window (a tooltip's needs: no registry read). Never throws (a failed read answers
+        // nothing).
+        std::optional<::Agentmaster::TabTrailStopFacts> _TabTrailFactsHere(const ::Agentmaster::TabTrailStop& stop, bool full) noexcept;
+        // Show `stop`'s tab in THIS window: select it (leaving the Agent Manager page), reveal it in the strip, and bring the
+        // window to the front. False when this window does not hold it. Never throws (logged: false).
+        bool _TabTrailShowHere(const ::Agentmaster::TabTrailStop& stop) noexcept;
+        // This window's shell tabs' places: key → its index among the window's shell tabs, left to right (what tab-trail.json
+        // saves a shell stop as). One pass over the strip with one AgentClaudeTabIndex. Never throws (an empty map on failure).
+        std::unordered_map<std::wstring, int32_t> _TabTrailShellPlaces() noexcept;
+        // A closed session's row was picked: a dialog says what it is — title, folder, branch, state, when it was created and
+        // last active, when you left it, its waiting prompts and its note — with Open (resume it as a tab here), Transcript
+        // (the reading view) and Cancel; buttons only (CLAUDE.md: a text box in a ContentDialog gets no keys under XAML
+        // Islands), agentmaster-dark. One at a time per window. `stop` gives the facts the registry no longer has.
+        winrt::fire_and_forget _TabTrailAskReopenSession(std::wstring sessionId, ::Agentmaster::TabTrailStop stop);
         // True while Alt, Shift or Ctrl is held: a "+" click (or a drop) then keeps Windows Terminal's meaning — Alt splits the
         // focused pane, Shift opens a new window, Ctrl an elevated one (_OpenNewTerminalViaDropdown) — instead of opening the
         // launcher. Never throws (a failed read answers false: the launcher opens).
@@ -4393,11 +5656,25 @@ namespace winrt::TerminalApp::implementation
         // rule). Logs [nav] sidepanel filter panel close (<reason>). A no-op when closed. Never throws.
         //   reason - why it closed ("outside press", "esc", "funnel again", "by folder", "tab switch", ...).
         void _SidePanelCloseFilterPanel(std::wstring_view reason);
+        // Fold or expand one SECTION of the panel — a click (or Enter) on its header (SIDE_PANEL.md §2l "The sections remember";
+        // the user's request of 2026-12-04: "remember their collapsed/expanded state across all windows so if i open active it
+        // stays open for all windows"). The new mask is computed from the one this window's panel SHOWS (the click means "flip
+        // what I see"), saved as a freshest-disk read-modify-write of AppSettings::sidePanelFilterSections alone (another
+        // window may have saved other settings since this one loaded, and writing this window's whole copy back would regress
+        // them), adopted here, and BROADCAST — the struct just read from disk, never this window's copy — so every other window's
+        // panel opens the same way at its next open (a panel already open elsewhere keeps its rows until it reopens). Logs
+        // [nav] sidepanel filter section <token> -> open|folded. Does NOT refill the panel: the caller does, so it can keep the
+        // keyboard on the header.
+        //   facet  - the section's facet (State, Tag or Active); any other facet changes nothing (SidePanelToggleFilterSection).
+        //   throws - nothing that escapes: the save logs its own failures at the WriteAllUtf8 chokepoint, and the broadcast is
+        //            contained and logged (a window mid-teardown can refuse its dispatcher hop), the change applied here either way.
+        void _SidePanelToggleFilterSection(::Agentmaster::SidePanelFacet facet) noexcept;
         // True while the panel's Popup is open. Never throws.
         bool _SidePanelFilterPanelOpen() const noexcept;
         // (Re)build the panel's rows from the live fleet and this window's filters: By Folder… · By State ▸ (six states) ·
         // By Tag ▸ (every tag of the counted sessions, plus Untagged) · Active within ▸ (Any time and four windows) · the four
-        // flags · Clear all filters. Sections show their rows while expanded (_sidePanelFilterExpanded). Counts come from
+        // flags · Clear all filters. Sections show their rows while expanded (the app-wide AppSettings::sidePanelFilterSections,
+        // read here at every fill; Active within open by default). Counts come from
         // _SidePanelFilterCensus. Throws what building XAML throws (the open contains it).
         void _SidePanelFillFilterPanel();
         // After a pick: rewrite every row's check and count IN PLACE (the census again), never rebuild the rows — the row
@@ -4408,6 +5685,12 @@ namespace winrt::TerminalApp::implementation
         // folder card (By Folder…) or clear every filter. Runs on a clean tick (the pointer-handler rule). Never throws.
         //   index - the row's index in _sidePanelFilterRows at the time the row was built (checked again here).
         void _SidePanelOnFilterRowClick(size_t index) noexcept;
+        // One click on the ⊘ of the panel's row `index` (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "⊘ beside each
+        // row"), or the − key on that row: leave the row's value out of the list, or bring it back — a state, a tag, Untagged,
+        // a flag, an Active within window (the user's "NOT active") — through the one writer. Its ✓ twin goes (a value is ✓ or
+        // ⊘, never both). Runs on a clean tick, like the row's click. Never throws (logged).
+        //   index - the row's index in _sidePanelFilterRows at the time the row was built (checked again here).
+        void _SidePanelOnFilterRowNot(size_t index) noexcept;
         // The counts the panel shows (AgentSidePanelFilterCensus): every session of the panel's scope that passes the typed
         // text, judged by every facet; the tags and the ★ read through their per-epoch caches. Throws what the reads throw
         // (std::bad_alloc; the callers contain it).
@@ -4466,21 +5749,51 @@ namespace winrt::TerminalApp::implementation
         // window, AI mode turning on. Never throws.
         //   reason - why, for both [nav] lines.
         void _SidePanelCloseFilterSurfaces(std::wstring_view reason);
-        // Bring the CHIPS ROW up to date (card mode): hidden while nothing is picked and nothing is typed; else "N of M", one
-        // chip per filter (SidePanelFilterChips; a chip whose filter is off — switched off by a click, or the whole row
-        // paused — is dimmed and stays in the row), then "Pause filter" / "Resume filter" and Clear. A chip's body is a
-        // button that switches that filter off and on (_SidePanelToggleFilterChip); its ✕ drops it. Rebuilt only when its
-        // content changed (_sidePanelFilterRowSig). The count words of the old count line ("2 sessions in this window",
-        // "1 of 3 sessions across all windows") are kept as the filter box's UI Automation ItemStatus in every case, so a
-        // screen reader and the e2e driver still read them; they say "N of M" only while something NARROWS the list (a
-        // paused row lists every session, so it reads "M sessions").
-        //   shown      - the cards listed.
-        //   total      - the sessions of the scope.
+        // Bring ROW 1 up to date (card mode; SIDE_PANEL.md §2l, §2s): the row shows in card mode always, its STATS LINE
+        // always (_SidePanelUpdateStatsLine: the circles and "N sessions" / "N of M"), its CHIPS LINE only while a filter is
+        // picked or text is typed — one chip per filter (SidePanelFilterChips; a chip whose filter is off — switched off by a
+        // click, or the whole row paused — is dimmed and stays in the line), then "Pause filter" / "Resume filter" and Clear.
+        // A chip's body is a button that switches that filter off and on (_SidePanelToggleFilterChip); its ✕ drops it. The
+        // chips line is rebuilt only when its content changed (_sidePanelFilterRowSig: never for a count, which lives in the
+        // stats line now). The count words of the old count line ("2 sessions in this window", "1 of 3 sessions across all
+        // windows") are kept as the filter box's UI Automation ItemStatus in every case, so a screen reader and the e2e driver
+        // still read them; they say "N of M" only while something NARROWS the list (a paused row lists every session, so it
+        // reads "M sessions").
+        //   shown      - the cards listed (open + the closed ones the Closed toggle lists).
+        //   total      - the sessions of the scope (open + closed while the Closed toggle is on).
         //   textActive - the filter box holds a query (its chip shows; whether it narrows is SidePanelTextInEffect's).
+        //   stats      - what the update counted per state for the circles (and the closed rows listed).
         //   returns    - nothing. Throws what building XAML throws (the list update contains it).
-        void _SidePanelUpdateFilterRow(size_t shown, size_t total, bool textActive);
-        // Show the row 1 element of the mode in effect: the AI view's count line in AI mode, else the chips row (whose own
-        // update decides whether it shows). Never throws (logged).
+        void _SidePanelUpdateFilterRow(size_t shown, size_t total, bool textActive, const ::Agentmaster::SidePanelStatsCounts& stats);
+        // Build the STATS LINE's cells (SIDE_PANEL.md §2s) into _sidePanelStatsLine: one cell per circle place (the six states in
+        // the board's order, then the closed sessions' half-filled dot) and the count, every cell collapsed until the first
+        // list update shows the ones with sessions. Called once, from _InitAgentSidePanel's build of row 1. A state cell's click
+        // queues _SidePanelToggleStatsState on a clean tick, behind the chips row's double-click guard.
+        //   returns - nothing. Throws what building XAML throws (the panel's build contains it).
+        void _SidePanelBuildStatsLine();
+        // Write the stats line (SIDE_PANEL.md §2s) from one list update's counts: each cell shown or collapsed, its number, its
+        // ring, its dimming, its tooltip / name / item status — each written only when it changed — and the count's words and
+        // tooltip. Cheap by design: it runs at every list update (up to twice a second) and writes nothing when nothing moved.
+        //   shown    - the cards listed.
+        //   total    - the sessions of the scope.
+        //   filtered - a filter is picked or text is typed (the count reads "N of M"; else "N sessions").
+        //   where    - the scope's words for the count's tooltip (" in this window" …, ", closed ones included").
+        //   stats    - the update's counts.
+        //   returns  - nothing. Throws what a XAML write throws (the list update contains it).
+        void _SidePanelUpdateStatsLine(size_t shown, size_t total, bool filtered, const std::wstring& where, const ::Agentmaster::SidePanelStatsCounts& stats);
+        // A state circle's click (SIDE_PANEL.md §2s, the user's pick "Toggle that state filter"): toggles that state in the
+        // record's By State exactly like the funnel's state row (SidePanelToggleState through the one writer,
+        // _SidePanelSetFilters — which switches the state chip on and resumes a paused row when the click ADDS a state, and
+        // leaves both alone when it drops one). Never throws (logged).
+        //   stateBit - the circle's SidePanelStateChoice bit.
+        void _SidePanelToggleStatsState(uint32_t stateBit) noexcept;
+        // A state circle's RIGHT-click (SIDE_PANEL.md §2l "NOT: leave out"; the user's pick "+ menu + stats circles"): leaves that
+        // state out of the list — or brings a left-out one back — exactly like the funnel's state row's ⊘ (SidePanelToggleNotState
+        // through the one writer, which resumes a paused row when the right-click ADDS a NOT). Never throws (logged).
+        //   stateBit - the circle's SidePanelStateChoice bit.
+        void _SidePanelToggleStatsNotState(uint32_t stateBit) noexcept;
+        // Show the row 1 element of the mode in effect: the AI view's count line in AI mode, else the stats + chips row (whose
+        // own update shows it, and decides whether its chips line shows). Never throws (logged).
         void _SidePanelShowRowForMode() noexcept;
         // Empty the filter box (a Text chip's ✕, Clear): the box's own TextChanged then filters the cards again. The text
         // chip's switch (_sidePanelFilterTextOff) is cleared with the text. Never throws.
@@ -4520,12 +5833,13 @@ namespace winrt::TerminalApp::implementation
         // --- The card's Filter menu (SIDE_PANEL.md §2l "The card's Filter menu") ---
         // The user's request of 2026-11-12: "Now add filters to right-click menu on cards"; their picks: this card's folder
         // and each folder above it, its state, its tags, its branch and its fork family, plus Pause filter / Resume filter
-        // and Clear; a pick STARTS THE FILTER OVER; the line sits under Tags.
+        // and Clear; the line sits under Tags. Since their request of 2026-11-28 ("ALL those filters there should not be
+        // replacing but appending themselves to existing filter") a pick ADDS to the filter (it no longer starts it over).
         // Append the card menu's "Filter ▸" submenu to `menu` (the session menu's afterTags hook; the menu's last item is
         // Tags): Folder ▸ (the card's folder and each folder above it, then "<folder> (exactly)"), State, one line per tag
         // (or Untagged), Branch, Fork family — each read from the session AS IT IS NOW (the menu is filled at its open) —
-        // then, while the row holds a chip, Pause filter / Resume filter and Clear all filters. The line that is the whole
-        // filter is checked. Every click runs one tick later (_SidePanelRunMenuCommand). Appends nothing for a session
+        // then, while the row holds a chip, Pause filter / Resume filter and Clear all filters. A line whose pick is in
+        // effect is checked. Every click runs one tick later (_SidePanelRunMenuCommand). Appends nothing for a session
         // that is unknown or closed since its card was drawn.
         // The lines themselves are _SidePanelFillFilterLines' (shared with a tab's menu); this builds the Filter line around
         // them and appends it only when they were filled.
@@ -4537,8 +5851,9 @@ namespace winrt::TerminalApp::implementation
         // §2l: a side panel card's, and a tab's since the user's request of 2026-11-14, "works exactly like filter in card
         // sidemenu menu items"): Folder ▸ (the session's effective folder and each folder above it, then "<folder>
         // (exactly)"), State, one line per tag (or Untagged), Branch, Fork family — each read from the session AS IT IS NOW
-        // — then, while the filter row holds a chip, Pause filter / Resume filter and Clear all filters. The line that is
-        // the whole filter is checked; every click runs one tick later (_SidePanelRunMenuCommand), carrying `from`.
+        // — then, while the filter row holds a chip, Pause filter / Resume filter and Clear all filters. A line whose pick
+        // is in effect is checked (SidePanelCardPickApplies) and its click takes that pick out; any other line's click adds
+        // its pick to the filter; every click runs one tick later (_SidePanelRunMenuCommand), carrying `from`.
         // The Folder line answers a mouse or pen CLICK on itself (the user's request of 2026-11-14: "If i click Folder ->
         // then i should get the full working dir opened, i dont have to go to -> items"): it closes `rootMenu` and picks the
         // session's own folder with its subfolders (SidePanelFolderLinePick); resting on it, the keyboard and a finger's
@@ -4577,14 +5892,15 @@ namespace winrt::TerminalApp::implementation
         // AFTER the line's change, so the list update the change owes is paid once, on the list the user then sees.
         // Never throws (logged; the filter is set either way).
         void _SidePanelShowCardsForTabMenu() noexcept;
-        // A click on a line of the card's Filter menu — the user's "Start over": the filter becomes EXACTLY that pick
-        // (every other chip dropped, the typed text emptied, the pause lifted), or, when it already was exactly that
-        // pick, is dropped (SidePanelApplyCardPick). A folder picked this way joins By Folder's pick history, like a
-        // folder picked in the folder card; a fork family asks the session index to refresh. Through
-        // _SidePanelSetFilters. From a TAB's menu, the cards then come on screen (_SidePanelShowCardsForTabMenu) when the
-        // pick changed the record. Never throws (a failure is logged and nothing changes).
+        // A click on a line of a card's or a tab's Filter menu — the user's "appending themselves to existing filter"
+        // (2026-11-28; it was "Start over" before): the line's pick JOINS the filter (every other pick, every other chip's
+        // switch and the typed text stay); a pick in effect is taken out instead, and a pick that is in the filter but off
+        // is switched on — either way a paused row resumes (SidePanelApplyCardPick). A folder added or switched on this way
+        // joins By Folder's pick history, like a folder picked in the folder card; a fork family added or switched on asks
+        // the session index to refresh. Through _SidePanelSetFilters. From a TAB's menu, the cards then come on screen
+        // (_SidePanelShowCardsForTabMenu). Never throws (a failure is logged and nothing changes).
         //   pick - the line (plain values captured when the menu was filled).
-        //   from - the menu the line sat in: named in the [nav] line ("sidepanel filter tab menu: start over with ...").
+        //   from - the menu the line sat in: named in the [nav] line ("sidepanel filter tab menu: add state ...").
         void _SidePanelApplyCardFilterPick(const ::Agentmaster::SidePanelCardPick& pick, ::Agentmaster::SidePanelFilterMenu from) noexcept;
         // Drop every filter and empty the filter box — what the chips row's Clear does — from a Filter menu's "Clear all
         // filters"; from a TAB's menu, the cards then come on screen (_SidePanelShowCardsForTabMenu). Never throws (logged).
@@ -4596,15 +5912,24 @@ namespace winrt::TerminalApp::implementation
         // index has it).
         //   snap - the live sessions of this update (SnapshotLiveForCards).
         void _SidePanelNoteForkLinks(const std::vector<::Agentmaster::SessionInfo>& snap) noexcept;
-        // The members of the fork family the FILTER names (ids FOLDED), cached: worked out from the process's session
-        // index as it is published now (never waited for; null = not built yet) and the links seen on the registry, and
-        // kept until the anchor, the index or the seen links change. Called once per list update or count walk
-        // (_SidePanelSyncFactCaches), never per session. ⚠ For the filter's anchor only: asking for another session's
-        // family would replace the cached set under the list (the card menu works its own out instead).
-        //   anchorId - the session the family is of (SidePanelFilters::forkFamilyOf).
-        //   returns  - the cached set; the reference stays valid until the next call.
-        //   throws   - std::bad_alloc (the caller contains it; the old set and its stamps then stand).
-        const std::unordered_set<std::wstring>& _SidePanelForkFamilyIds(const std::wstring& anchorId);
+        // The members of the fork families the FILTER names (ids FOLDED; the union of every picked family since several
+        // can be picked, 2026-11-28), cached: worked out in one walk from the process's session index as it is published
+        // now (never waited for; null = not built yet) and the links seen on the registry, and kept until the anchors,
+        // the index or the seen links change. Called once per list update or count walk (_SidePanelSyncFactCaches), never
+        // per session. ⚠ For the filter's anchors only: asking for another session's family would replace the cached set
+        // under the list (the card menu works its own out instead).
+        //   anchorIds - the sessions the families are of (SidePanelFilters::forkFamiliesOf), in the record's order.
+        //   returns   - the cached set; the reference stays valid until the next call.
+        //   throws    - std::bad_alloc (the caller contains it; the old set and its stamps then stand).
+        const std::unordered_set<std::wstring>& _SidePanelForkFamilyIds(const std::vector<std::wstring>& anchorIds);
+        // The members of the ⊘ fork families (SidePanelFilters::notForkFamiliesOf — SIDE_PANEL.md §2l "NOT: leave out"), the
+        // twin of _SidePanelForkFamilyIds with a cache and stamps of its own: the same walk over the same index and seen
+        // links, kept until the ⊘ anchors, the index or the links change. Called by _SidePanelSyncFactCaches alone, once per
+        // list update or count walk.
+        //   anchorIds - the sessions the ⊘ families are of, in the record's order.
+        //   returns   - the cached set; the reference stays valid until the next call.
+        //   throws    - std::bad_alloc (the caller contains it; the old set and its stamps then stand).
+        const std::unordered_set<std::wstring>& _SidePanelNotForkFamilyIds(const std::vector<std::wstring>& anchorIds);
         // Ask the process's session index to refresh, in the background, for the fork family: at a pick, at once when
         // this window never asked, then at most once in five minutes while the facet applies (a refresh copies the
         // whole index). Returns at once; starts the index's first build when no search ever did. Never throws (logged).
@@ -4647,6 +5972,11 @@ namespace winrt::TerminalApp::implementation
         // top", shown at the next open). Runs on a clean tick (the pointer-handler rule). Never throws.
         //   index - the row's index in _sidePanelFolderMenuRows when the row was built (checked again here).
         void _SidePanelOnFolderMenuClick(size_t index) noexcept;
+        // One click on the ⊘ of the submenu's folder line `index` (SIDE_PANEL.md §2l "NOT: leave out"): leave that folder out of
+        // the list (its ✓ goes), or bring a left-out one back — judged against the record as it is (SidePanelToggleNotFolderLine),
+        // through the one writer; the lines keep their place. Runs on a clean tick. Never throws (logged).
+        //   index - the line's index in _sidePanelFolderMenuRows (checked again here).
+        void _SidePanelOnFolderMenuNot(size_t index) noexcept;
         // Each folder line's count: the sessions of the panel's scope that pass the typed text and every filter but By Folder,
         // and that the line's folder alone keeps (SidePanelFolderLineCovers — the matcher's own rule), so a count is what
         // turning that line on would list. Pick… counts 0.
@@ -5114,6 +6444,11 @@ namespace winrt::TerminalApp::implementation
         void _InitializeTab(winrt::com_ptr<Tab> newTabImpl, uint32_t insertPosition = -1);
         void _RegisterTerminalEvents(Microsoft::Terminal::Control::TermControl term);
         void _RegisterTabEvents(Tab& hostingTab);
+        // Agentmaster: make a tab's context menu ready to show (its session lines, labels, model submenus, Filter lines and
+        // grays, read as they are now). Run by the menu's own Opening and by the notification card's right click, which shows
+        // a copy of it (NOTIFICATIONS.md §11.5), so both show the same lines. UI thread. Throws what its XAML writes throw
+        // (winrt::hresult_error) and std::bad_alloc.
+        void _PrepareTabContextMenu(Tab& tab);
 
         void _DismissTabContextMenus();
         void _FocusCurrentTab(const bool focusAlways);

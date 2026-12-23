@@ -55,6 +55,25 @@
 // the fork runs (ResolveClaudeAutoContinue) — AssessForkContinuation. The Restart seams ask the same question for
 // the restart ("restart interrupted or uninterrupted?", 2026-11-06) on the conversation the restart resumes —
 // AssessRestartContinuation.
+//
+// THE ASIDES — what the user does BESIDE the conversation after a stop (2026-12-15, the user's report on session 5e141ead:
+// an Esc, then "/login" -> "Login interrupted", and four Restarts that asked nothing: "it was supposed to be able to remove
+// login as-well to be able to clear interrupte as login is a non-agent command but a UI command that doesn't touch the
+// agent. We need that and others fixed"). Claude Code 2.1.2xx-2.1.322 writes a local slash command as USER rows (a
+// <local-command-caveat> meta row, the <command-name> echo, its <local-command-stdout>/-stderr output), a `!` shell line
+// as <bash-input> / <bash-stdout> rows, and a resume's "Background shell command didn't finish …" as a transcript-only
+// task notification (queueTranscriptOnly). None of them is a request to the model, yet each made both planners read
+// "the branch ends elsewhere" / "the conversation went on", so the interrupt could not be taken back and an API error
+// followed by /login could not either (the automatic restart's gate refused too). Both planners now step over these
+// asides from the active leaf down to the stop (IsAsideRow, ApiErrorRewind.cpp), and over the ones typed INSIDE the
+// stopped turn on the way up to the target; the take-back moves them onto the dead branch with the stop, and the questions
+// NAME what the user ran (the user's pick of 2026-12-15 for `!` lines: "Drop it, named"). Never stepped over: a command
+// that ends or moves the conversation (/clear, /compact, /resume, /rewind, /branch, /fork, /bg), a prompt command (an
+// echo whose meta expansion is a prompt for the model: a skill, a custom command, /init), a task notification that starts
+// a turn, a typed prompt, a reply. The older strata's system/local_command rows were bookkeeping all along. The corpus
+// census behind the rule (1,137 transcripts with a stop: its method and numbers) is in this change's commit message and in
+// HOOKS.md "Interrupted turns" -> "The asides". The resume CLASSIFIER keeps mirroring Claude Code, which continues nothing
+// from a local-command tail.
 
 #pragma once
 
@@ -72,7 +91,9 @@ namespace Agentmaster
     enum class ApiErrorRewindVerdict
     {
         // The active branch does not end in an API error (the usual case: a finished turn, a running
-        // one, an already-rewound one). Nothing to do — and nothing logged by the seams.
+        // one, an already-rewound one) — what the user ran beside the conversation after the error (a local
+        // command, a `!` line) and a resume's transcript-only notice are stepped over first, so they never hide
+        // the error. Nothing to do — and nothing logged by the seams.
         NotApplicable,
         // Append ApiErrorRewindPlan::markerLine: the active leaf moves to targetUuid.
         Rewind,
@@ -101,8 +122,11 @@ namespace Agentmaster
         // Rewind only: the uuid of the user row the conversation is rewound to (the new active leaf).
         std::wstring targetUuid;
         // Rewind only: what that row is — "tool result" or "prompt" (Claude Code continues the turn /
-        // resends the prompt) or "meta" / "compact summary" (it will NOT continue by itself; the rewind
-        // still takes the error and the half-response off the active branch). Log text.
+        // resends the prompt) or "meta" / "compact summary" / "local command" (it will NOT continue by itself;
+        // the rewind still takes the error and the half-response off the active branch). "local command" is the
+        // row a response ANSWERED (a `!` line Claude Code 2.1.220 replied to): the asides below such a response
+        // started it, so the walk stops there instead of stepping over them into an older turn. Log text, and
+        // ApiErrorTakeBackContinues' input.
         std::wstring targetKind;
         // The error row's uuid, its text (first line, at most 160 characters), its `error` field
         // ("server_error", "rate_limit", "overloaded", … — empty when absent) and its timestamp.
@@ -114,8 +138,17 @@ namespace Agentmaster
         size_t partialRows{ 0 };
         // "Continue from where you left off." rows stepped over (a resume that died again).
         size_t resumePromptRows{ 0 };
-        // Transcript rows written after the error (its turn_duration, hook attachments of later resumes).
+        // Transcript rows written after the error (its turn_duration, hook attachments of later resumes, the asides).
         size_t rowsAfterError{ 0 };
+        // Rows BESIDE the conversation the walk stepped over (the header's THE ASIDES): a local command's caveat / echo /
+        // output, a `!` line and its output, a resume's transcript-only notice — after the error (between it and the active
+        // leaf) and inside the failed turn (between its user row and the response). The take-back moves every one of them
+        // onto the dead branch with the error, so the continued turn never sees them. Log text.
+        size_t asideRows{ 0 };
+        // What the USER ran after the error, oldest first, one entry per command: "/login", "!git status" (a notice Claude
+        // Code wrote itself is not listed — the user did not run it). The questions name them (DescribeAsidesForQuestion,
+        // InterruptedTurns.h), because the take-back hides them from the continued turn — the user's pick of 2026-12-15.
+        std::vector<std::wstring> asides;
         // Why a non-Rewind verdict was reached, for the log ("" for NotApplicable / Rewind).
         std::wstring reason;
     };
@@ -131,7 +164,9 @@ namespace Agentmaster
     // The active leaf follows Claude Code's loader: the last last-prompt marker's leafUuid when that row
     // exists — replaced by the last transcript row when that row descends from it and the marker was not
     // an explicit one at the very end — else the last transcript row; then up through system /
-    // attachment / progress rows to the first user / assistant row.
+    // attachment / progress rows AND the asides (a local command, a `!` line, a transcript-only notice — the
+    // header's THE ASIDES) to the first other user / assistant row: the error must be that row. A walk that
+    // leaves the window while it steps over asides asks for more history like any other.
     ApiErrorRewindPlan PlanApiErrorRewind(std::string_view tailUtf8, bool windowIsWholeFile, std::wstring_view sessionId) noexcept;
 
     // How a file-level rewind ended.
@@ -258,15 +293,18 @@ namespace Agentmaster
     enum class InterruptRewindVerdict
     {
         // The active branch does not end in a user interrupt: a finished turn, a running one, a conversation
-        // that went on after the Esc, or an interrupt Claude Code made itself at a shutdown
-        // (interruptedByShutdown — continued by Claude Code with no help). Nothing to ask, nothing logged.
+        // that went on after the Esc (a typed prompt, a prompt command, a reply — never a local command, a `!`
+        // line or a resume's transcript-only notice: those asides are stepped over, the header's THE ASIDES),
+        // or an interrupt Claude Code made itself at a shutdown (interruptedByShutdown — continued by Claude
+        // Code with no help). Nothing to ask, nothing logged.
         NotApplicable,
         // Append InterruptRewindPlan::markerLine: the active leaf moves to targetUuid and a resumed claude
         // continues the turn (targetKind "prompt": the prompt is sent again; "tool result": it carries on).
         Rewind,
         // The interrupt is the tail, but the row the rewind would land on is one Claude Code never continues
-        // from (a meta row — a slash command's expanded text —, a compact summary, a local command's echo, a
-        // tool result the user denied): a rewind would only hide the interrupted reply. Left alone, not asked.
+        // from (a meta row — a slash command's expanded text —, a compact summary, a local command's echo — a
+        // conversation-moving command such as /compact, or the aside a reply ANSWERED —, a tool result the user
+        // denied): a rewind would only hide the interrupted reply. Left alone, not asked.
         WouldNotContinue,
         // The rows above the interrupt are not "one cut-off reply over a user row" (two replies with no user
         // row between, a refused response, an earlier interrupt, a parent cycle, the root). Left alone.
@@ -307,8 +345,17 @@ namespace Agentmaster
         size_t resumePromptRows{ 0 };
         // Transient API-error rows stepped over (a retried request the Esc ended).
         size_t errorRows{ 0 };
-        // Transcript rows written after the interrupt (hook attachments, turn bookkeeping).
+        // Transcript rows written after the interrupt (hook attachments, turn bookkeeping, the asides).
         size_t rowsAfterInterrupt{ 0 };
+        // Rows BESIDE the conversation the walk stepped over (the header's THE ASIDES): a local command's caveat / echo /
+        // output (5e141ead's /login), a `!` line and its output, a resume's transcript-only notice (the "Background shell
+        // command didn't finish …" a previous restart wrote) — after the interrupt and inside the interrupted turn. The
+        // take-back moves them onto the dead branch with the interrupt. Log text.
+        size_t asideRows{ 0 };
+        // What the USER ran after the interrupt, oldest first, one entry per command: "/login", "!git status" (Claude Code's
+        // own notices are not listed). The restart and fork questions name them (DescribeAsidesForQuestion,
+        // InterruptedTurns.h): "Restart uninterrupted" hides them from the continued turn — the user's pick of 2026-12-15.
+        std::vector<std::wstring> asides;
         // Why a non-Rewind verdict was reached, for the log ("" for NotApplicable without a story / Rewind).
         std::wstring reason;
     };
@@ -321,13 +368,18 @@ namespace Agentmaster
     //                       leaving the window asks for more history).
     //   sessionId         — the conversation id written into the marker line.
     // Returns the plan; never throws (any internal exception degrades to NotApplicable "planner failed").
-    // The walk, from the interrupt row up: bookkeeping rows (system / attachment / progress) are stepped over;
-    // assistant rows of ONE response are the interrupted reply (a second response id = UnknownShape); a
-    // transient API-error row is stepped over (a refusal-class one = UnknownShape); Claude Code's own
+    // First, from the active leaf down to the interrupt: bookkeeping rows and the ASIDES (a local command's caveat /
+    // echo / output, a `!` line, a resume's transcript-only notice — the header's THE ASIDES) are stepped over and
+    // named (asides / asideRows); the first other row must be the interrupt, and no other user / assistant row may
+    // have been written after it. Then the walk, from the interrupt row up: bookkeeping rows (system / attachment /
+    // progress) are stepped over; assistant rows of ONE response are the interrupted reply (a second response id =
+    // UnknownShape); a transient API-error row is stepped over (a refusal-class one = UnknownShape); Claude Code's own
     // "Continue from where you left off." meta row is stepped over; during a tool call, the tool results above
-    // the interrupt and below the reply are the cut batch and are stepped over; the first other user row is
-    // the target, continued only when it is a prompt or a tool result Claude Code's classifier continues (not
-    // denied, not backgrounded by the abort, no toolDenialEndsTurn in its batch).
+    // the interrupt and below the reply are the cut batch and are stepped over; an aside typed inside the turn is
+    // stepped over when a user row is above it (a reply right above it means the reply answered it: the aside is
+    // then the target, never continued); the first other user row is the target, continued only when it is a
+    // prompt or a tool result Claude Code's classifier continues (not denied, not backgrounded by the abort, no
+    // toolDenialEndsTurn in its batch).
     InterruptRewindPlan PlanInterruptRewind(std::string_view tailUtf8, bool windowIsWholeFile, std::wstring_view sessionId) noexcept;
 
     // A file-level interrupt rewind's result (the outcomes are the API-error rewind's four).

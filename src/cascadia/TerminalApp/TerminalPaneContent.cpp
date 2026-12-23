@@ -343,7 +343,7 @@ namespace winrt::TerminalApp::implementation
         }
 
         // Agentmaster: Claude session panes call SuppressAutoClose() so the dead tab stays open
-        // for the user to read (_SweepClaudeLiveness archives and leaves it; see TerminalPaneContent.h).
+        // for the user to read (the liveness sweep, _LaneArchiveDead, archives and leaves it; see TerminalPaneContent.h).
         if (_profile && !_suppressAutoClose)
         {
             const auto mode = _profile.CloseOnExit();

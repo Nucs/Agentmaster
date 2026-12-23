@@ -136,6 +136,13 @@ namespace winrt::TerminalApp::implementation
     // Both open the overlay over whatever is on screen, at the Default level, with a tab per level.
     inline constexpr const wchar_t* kTranscriptShowMenuLabel = L"Show";
     inline constexpr const wchar_t* kShowTranscriptMenuLabel = L"Show Transcript";
+    // The WT tab menu's form of "Show Transcript" (Tab.cpp), naming its default key the way the same menu's
+    // "Rename tab (F2)" and "Set Note… (F3)" name theirs: F4 is the agentShowSessionTranscript action, which
+    // shows the FOCUSED tab's transcript (TRANSCRIPT_OVERLAY.md §3m). Only the tab menu says it: in the
+    // other menus (a board card, a tree row, a side-panel card, the badge, a summary panel) F4 would not
+    // act on that menu's session. ⚠ Static text, like F2's and F3's: a user who rebinds the action still
+    // reads F4 here.
+    inline constexpr const wchar_t* kShowTranscriptTabMenuLabel = L"Show Transcript (F4)";
     inline constexpr const wchar_t* kShowTranscriptMenuTip =
         L"Read the conversation here, rendered as Markdown, in a view over this window \x2014 the Default level first, with tabs for "
         L"Max, Full, Compact and Minimal. Esc or a click outside closes it.";

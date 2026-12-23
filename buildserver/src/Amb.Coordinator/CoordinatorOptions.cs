@@ -151,6 +151,15 @@ public sealed record CoordinatorOptions
     /// returned (discard=unmap).</summary>
     public int BuildDataDiskGiB { get; init; } = 128;
 
+    /// <summary>A FIXED build parallelism for this site (<c>AMB_BUILD_PARALLELISM</c> as "&lt;projects&gt;x&lt;compilers&gt;",
+    /// e.g. "8x10" = msbuild /m:8 with CL_MPCount 10, up to 80 compilers at once); null (unset or empty) keeps
+    /// BuildJob.Parallelism's memory table, whose largest step is 5 × 3 (homepc's and the worker's VMs). Since 2026-11-27
+    /// for worker2's 80-vCPU, 96 GB build VM (the owner's "80 vCPUs, 96 GB, 80 cl").</summary>
+    /// <remarks>⚠ The table keeps ~2 GB per compiler (TerminalApp's precompiled header alone takes 1.8-2.3 GB in each);
+    /// a fixed split is the site's own promise that its VM's memory holds projects × compilers of them. The projects
+    /// are still capped at the grant's vCPUs.</remarks>
+    public (int MaxCpu, int ClMpCount)? BuildParallelism { get; init; }
+
     /// <summary>The build job's guest scripts, deployed with the coordinator (<c>&lt;root&gt;/bin/steps/build</c>, from the
     /// repository's buildserver/steps/build): staged into every build slot's share.</summary>
     public string BuildStepsDir => Path.Combine(Root, "bin", "steps", "build");
@@ -224,8 +233,8 @@ public sealed record CoordinatorOptions
     /// <exception cref="FormatException">A numeric variable is not a number, a "least:most" pair is malformed,
     /// <c>AMB_BUILD_LETTER</c> is not a build-id letter, <c>AMB_DOCKUR_BOOT_WAIT</c> is not 30-1800 seconds,
     /// <c>AMB_DOCKUR_DISK_CACHE</c> is not a cache mode QEMU keeps the guest's flushes in,
-    /// <c>AMB_GUEST_SILENCE_MINUTES</c> is not 1-60 minutes, or <c>AMB_GUEST_HELLO_MINUTES</c> is not 5-60
-    /// minutes.</exception>
+    /// <c>AMB_GUEST_SILENCE_MINUTES</c> is not 1-60 minutes, <c>AMB_GUEST_HELLO_MINUTES</c> is not 5-60 minutes, or
+    /// <c>AMB_BUILD_PARALLELISM</c> is not "&lt;projects&gt;x&lt;compilers&gt;" of 1-64 each.</exception>
     /// <remarks>Three variables tell UNSET from EMPTY: <c>AMB_SOURCE_REPO</c>, <c>AMB_E2E_SOURCE</c> and
     /// <c>AMB_WINDOWS_PWSH</c> (and <c>AMB_HOSTFACTS</c>, as before). Unset keeps homepc's default; set to "" turns the
     /// feature off, which is how the worker machine's site says it cannot read K: or reach Windows.</remarks>
@@ -263,6 +272,7 @@ public sealed record CoordinatorOptions
             BuildDataDiskGiB = env("AMB_BUILD_DATA_DISK_GIB") is { Length: > 0 } dd
                 ? int.Parse(dd, NumberStyles.None, CultureInfo.InvariantCulture)
                 : 128,
+            BuildParallelism = FixedParallelism(env("AMB_BUILD_PARALLELISM")),
             // Set but empty is "no Windows here": deploys are refused (installs go through the home site).
             WindowsPwsh = env("AMB_WINDOWS_PWSH") is { } wp ? wp : "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
             InstallStage = env("AMB_INSTALL_STAGE") is { Length: > 0 } st ? st : @"Q:\buildserver\install",
@@ -288,6 +298,27 @@ public sealed record CoordinatorOptions
                 CappedSlots = env("AMB_CAPPED_SLOTS") is not "0",
             },
         };
+    }
+
+    /// <summary>Reads <c>AMB_BUILD_PARALLELISM</c> (<see cref="BuildParallelism"/>).</summary>
+    /// <param name="value">The variable's value: "&lt;projects&gt;x&lt;compilers&gt;", spaces around either number allowed.</param>
+    /// <returns>Null when it is unset or empty (the memory table decides); else the pair.</returns>
+    /// <exception cref="FormatException">It is not two whole numbers joined by 'x', each from 1 to 64: a zero would build
+    /// nothing, and more than 64 projects or compilers per project is surely a typo (worker2's VM has 80 vCPUs in all).</exception>
+    private static (int MaxCpu, int ClMpCount)? FixedParallelism(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+        string[] parts = value.Trim().Split('x', 'X');
+        if (parts.Length == 2
+            && int.TryParse(parts[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int projects) && projects is >= 1 and <= 64
+            && int.TryParse(parts[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int compilers) && compilers is >= 1 and <= 64)
+        {
+            return (projects, compilers);
+        }
+        throw new FormatException($"AMB_BUILD_PARALLELISM must be <projects>x<compilers>, each 1 to 64 (e.g. 8x10), not '{value}'");
     }
 
     /// <summary>Reads a whole non-negative number from a variable, or gives the default when it is unset or empty.</summary>

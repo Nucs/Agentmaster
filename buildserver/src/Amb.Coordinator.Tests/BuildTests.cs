@@ -290,6 +290,17 @@ public sealed class BuildTests : IDisposable
         Assert.Equal((1, 3), BuildJob.Parallelism(new Resources(Resources.Gib(16), 1, 0)));
     }
 
+    /// <summary>A site's fixed split (AMB_BUILD_PARALLELISM: worker2's 8 × 10 on its 80-vCPU, 96 GB VM) replaces the
+    /// memory table; its projects are still capped at the grant's vCPUs; with none, the table decides as before.</summary>
+    [Fact]
+    public void AFixedSplitOverridesTheTable()
+    {
+        var worker2Vm = new Resources(Resources.Gib(96), 80, 0);
+        Assert.Equal((8, 10), BuildJob.Parallelism(worker2Vm, (8, 10)));
+        Assert.Equal((5, 3), BuildJob.Parallelism(worker2Vm, null));
+        Assert.Equal((4, 10), BuildJob.Parallelism(new Resources(Resources.Gib(96), 4, 0), (8, 10)));
+    }
+
     /// <summary>Each file of a build is named by its role (what `amb fetch --kind` picks).</summary>
     [Fact]
     public void ArtifactKindsFollowTheNames()

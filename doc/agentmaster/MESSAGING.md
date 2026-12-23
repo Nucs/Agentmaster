@@ -1196,7 +1196,7 @@ tunnel (one path per connection); the provider's signature check is part of its 
 - Claude Code: [Commands](https://code.claude.com/docs/en/commands) (the command list of §7.2), [channels](https://code.claude.com/docs/en/channels), [the channels reference](https://code.claude.com/docs/en/channels-reference), [Remote Control](https://code.claude.com/docs/en/remote-control).
 - Teams: [Bot Framework SDK status](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-overview?view=azure-bot-service-4.0), [Teams SDK 2.1](https://microsoft.github.io/teams-sdk/blog/announcing-teams-sdk-dotnet-2-1/), [Azure Bot resource](https://learn.microsoft.com/en-us/azure/bot-service/abs-quickstart?view=azure-bot-service-4.0), [rate limits](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/rate-limit), [message size](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/format-your-bot-messages), [streaming](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/streaming-ux), [prerequisites](https://learn.microsoft.com/en-us/microsoftteams/platform/toolkit/tools-prerequisites), [the Teams API overview](https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview?view=graph-rest-1.0), [send a chat message](https://learn.microsoft.com/en-us/graph/api/chat-post-messages?view=graph-rest-1.0), [the connectors' retirement](https://devblogs.microsoft.com/microsoft365dev/retirement-of-office-365-connectors-within-microsoft-teams/), [MC1181996](https://mc.merill.net/message/MC1181996).
 - Others: [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), [Discord gateway](https://docs.discord.com/developers/events/gateway), [matterbridge releases](https://github.com/42wim/matterbridge/releases).
-- The homelab's Telegram bot: the `fastrun` skill (`~/.claude/skills/fastrun/SKILL.md`).
+- The homelab's Telegram bot: the `home-plugin:fastrun` skill (`~/.claude/skills/home-plugin/skills/fastrun/SKILL.md`).
 
 ## 21. What was built (2026-10-16) — Telegram v1
 
@@ -1211,7 +1211,7 @@ section is the record of what the code does today, where it differs from §4–�
 | The pure text half | `AgentMaster/TelegramFormat.h` | HTML escaping (`TgEscapeHtml`), Claude's Markdown → Telegram HTML (`TgMarkdownToHtml`: fences with their language, code spans, `**bold**`, `~~strike~~`, links, headings as bold, `> quotes`, bullets; italic and tables deliberately not converted), splitting at Telegram's 4,096 characters with `<pre>` kept balanced (`TgChunkHtml`), the nearest of the six topic colors to a tab color (`TgTopicIconColor`), short spans. |
 | The pure core | `AgentMaster/MessagingModels.h` | What a transcript line means for a topic (`ClassifyTranscriptLine` → `TopicItem`: prompt / mid-turn prompt / text with `turnEnds` / tool call with a one-line summary / failed result / question with its options / plan / compaction / interrupt / API error / command echo; noise, meta, sidechain and the resume placeholder skipped); `PlanTopicSync` (topics = tabs, M8: creates, deletes, renames, the Idle card and the grace); `ParseRemoteCommand` (Agentmaster's `/commands`, Claude Code's commands, the no-record and leaves-the-tab refusal tables, `/cc`); the state file (`MessagingState` ⇄ JSON); the backlog rule (`IsBacklogUpdate`, 10 min); the card (`BuildCardText`). |
 | The HTTPS client | `AgentMaster/TelegramApi.{h,cpp}` | WinHTTP POSTs with a JSON body, the error body read (`retry_after`, `description`), `sendDocument` as multipart, an `Abort` another thread can call (the long poll returns at once). The token lives only in this object. |
-| The service | `AgentMaster/Messaging.{h,cpp}` + `Messaging.Inbound.cpp` | `MessagingService`, one per process, created by `SharedEngine()` (`Engine.messaging`): the three threads (poll / send / tick), the token in Credential Manager, the one-poller-per-token machine mutex (M7), the state file (`<profile>\messaging\telegram\state.json` + `.prev`), the outbox with priorities and the ~1 s pacing, Threaded-Mode detection with a one-a-day setup notice, the Search topic, the topic sync, the transcript mirror (prompts, ONE work-log message per turn edited in place, the final message with sound), the cards, reactions, the inbound half (updates, `/commands`, buttons, tokens, the backlog question, remote prompts, revives). |
+| The service | `AgentMaster/Messaging.{h,cpp}` + `Messaging.Inbound.cpp` | `MessagingService`, one per process, created by `SharedEngine()` (`Engine.messaging`): the three threads (poll / send / tick), the token in Credential Manager, the one-poller-per-token machine mutex (M7), the state store (`<profile>\messaging\telegram\state.db`, §21.64; `state.json` + `.prev` its export, or the state file itself in JSON mode), the outbox with priorities and the ~1 s pacing, Threaded-Mode detection with a one-a-day setup notice, the Search topic, the topic sync, the transcript mirror (prompts, ONE work-log message per turn edited in place, the final message with sound), the cards, reactions, the inbound half (updates, `/commands`, buttons, tokens, the backlog question, remote prompts, revives). |
 | The Search agent | `MessagingSearchBridge.{h,cpp}` (TerminalApp-only) | The process's ONE `SessionSearchAgent` named `telegram-search` (its own conversation, `<profile>\harness\telegram-search*.json`, made on first use and kept for the process like the page's `SharedSessionSearchAgent()`), high thinking by default; each start of the bot attaches a bridge to it behind the service's `SearchBridge` seam (§21.7). |
 | The window half | `TerminalPage.AgentMessaging.cpp` + two engine sinks (`Engine.h`: `RegisterWindowSessionActionHandler` / `RequestSessionActionInWindows`, `RegisterWindowLaunchHandler` / `RequestLaunchInWindow`, `NoteWindowActivated`) | `_RemoteSessionAction` (start a dormant tab, read the screen, mark unread, rename, repaint tags / favorite — only the hosting window acts) and `_RemoteLaunch` (resume / fork / new session as a BACKGROUND tab of the most recently activated window, D27). Restart and park reuse the existing cross-window seams. |
 | The engine rules | `Scheduler.h` (`NextPromptIsRemote`, in `DecideAdvance` and `_wantsIdleStart`), `SessionModels.h` (`QueuedPrompt::remoteSource`, `SessionInfo::pinned`, `ApplyPinHold`), `SessionRegistry.cpp` (the pin hold in Upsert / Update / OnHookEvent), `SessionScanner.cpp` (the decay refuses a pinned session), `Persistence.cpp` (both keys) | D30: a remote prompt is sent whatever the runner's mode, past Pause all and the send budget, and past the question guard (it IS the answer); every other gate holds. §5.3: a pinned live session is held in Waiting for you wherever it would land in Idle. |
@@ -1241,7 +1241,8 @@ transport's failures and slow calls.
 - **The activity draft (§6.2) is not built**; the card's state line (edited on every state change, at most
   every 20 s otherwise) and the work-log edits (every 15 s) show what the session does. *(Since §21.4 the card shows
   clock times and is edited only when a fact changes, and the work-log gap grows with the open turns, 15 s at least;
-  a conversation-only topic, the default since §21.11, has no work log.)*
+  a conversation-only topic, the default since §21.11, has no work log. Since §21.67 a change must also be worth its call:
+  the context size alone counts every 25K.)*
 - **Questions and plans are shown, not answered (§7.4).** A question arrives with its options as a numbered
   list, a plan with its text, both as the turn's final message; answering is at the PC (the key plans of
   P0-1 are unmeasured). A permission prompt shows as the state edge's "Needs your approval at the PC". *(Since §21.6
@@ -1522,7 +1523,9 @@ found and what changed (dev 0.0.1.16, swapped 21:57:54):
   it runs, the newer turn boundary at rest, then the last activity — `stateChangedAtUnixMs` is stamped at every
   load, so every start changed every card). This build's first start edits each card once more (the hash is new
   and the text changed). A card the user deleted on the phone comes back (the edit's "message to edit not found"
-  clears the record's card; the next refresh posts one).
+  clears the record's card; the next refresh posts one). *(It was not enough: every start still edited every card, because
+  the model, the effort and the context size are not known at its first look, and the hash was written when an edit was
+  queued. §21.67 ended both.)*
 - **Reactivate** also restarts a session whose claude EXITED (Done; the card reads `⏹ claude exited — ▶ Reactivate
   starts it again (the same conversation)`). The button answers with a toast — nothing is posted in the thread;
   `/reactivate` answers in the thread.
@@ -2381,7 +2384,8 @@ a running session (blue circle) instead of the yellow one or as red when error".
   tick's topic calls had the same sleep, and createForumTopic's did not even end for Stop (a quit could hang that long).
   Which edits piled up is not in the log: the census counted every editMessageText as one number (36–57 per 10 minutes all
   afternoon). One fact found reading for it: the card shows the unsent draft (`✎ unsent at the PC: “…”`), so typing in a tab
-  re-edits that topic's card every 20 s while the first line changes.
+  re-edits that topic's card every 20 s while the first line changes. *(Since §21.67 a draft edits the card once, 30 s after the
+  typing stopped.)*
 
 #### 21.14.2 A rename goes before the replay
 
@@ -4628,6 +4632,57 @@ An answer moves on to the next question; 📨 Submit shows them all before they 
   (before: any card past the budget fell back to its labels and lost every description). On this machine's 1,616 real
   questions no fresh tab needs even the shortening (a tab carrying a 600-character own answer and note may).
 
+**Your words in full (2026-12-21; NOT BUILT; the next build must PURGE: `Messaging.h`'s `QuestionCard` gained a member).**
+
+> The user's report (2026-12-21): "I want you to notice that it's shrunk. It's cutting in the end and I don't want it to cut
+> … it's essentially an answer to a question which is sent via, I don't know if a voice message even matters, but check
+> that also." hooks.log: a 67-second voice note in a session's topic was transcribed to 648 characters and taken as
+> the answer to the open question card. The session got all of them (the `[ask]` line: 1,947 bytes). The finished card
+> showed the first 299 and "…" (the user's copy of the card ended mid-word).
+
+- **What cut it.** The voice path cut nothing. The finished card did, for every answer:
+  - Sending and ✅ Answered from Telegram cut each answer at 300 characters on one line (`AskAnswerSummaryHtml(m, 300, 600)`,
+    `AskCut`: line breaks became spaces).
+  - Answered at the PC, a reply, and the timeout's selection were cut at 1,500.
+  - The open card cut its review's answers at 300 and a tab's own answer or note at 600.
+  - The 🎤 echo cut only past 3,500 characters.
+- **The outcome shows the user's words WHOLE.** Line breaks are kept: each line has its own tags (`TgWordsLinesOf`). To fit
+  one message, the QUESTIONS shorten first (300, 120, 60, then 40 characters each); the words never do.
+- **Words no card can hold go on below it.** The card holds the first part and ends in "⤵️ continued below". The rest goes
+  in CONTINUATION messages under the card:
+  - Each continuation quotes the card and is silent. It opens with "↪️ Your answer, continued · 2 of 3" ("The answer" for
+    the PC's, "Your reply", "What was selected"), with the session's title row under that line (§21.54). It holds at most
+    3,600 characters of HTML (`kAskMorePageMaxChars`).
+  - The split falls after a space near the end of the room, never inside a surrogate pair, and no character is left out
+    (`TgSplitWords`, TelegramFormat.h). A line that a page can hold is never torn in two.
+  - Only a FINAL outcome posts continuations (`AskCardWordsFinal`: Answered, Answered at the PC, Replied, the timeout). A
+    Sending card may still be refused, so it says "continued below once Claude Code has your answer" instead.
+  - They are posted once (`QuestionCard::morePostedHash`, `TgPagesHash`). The split is measured with the longest clock and
+    with Answered's "not confirmed" warning whether they show or not, so a later re-render never moves it.
+- **The open card** shows the review's answers and notes, and a tab's own answer and note, whole as well. They are
+  shortened only as its last fitting steps, and it then says "(Shortened here to fit one message — your words go to Claude in
+  full.)" (`kAskWordsShortenedHtml`). What goes to Claude is composed from the model, never from the card's text.
+- **The 🎤 echo is never cut either.** A transcript longer than one message (about six minutes of speech) goes on in more
+  messages (`BuildVoiceEchoPages`, MessagingVoice.h: "↪️ 🎤 continued · 2 of 3", at most `kVoiceEchoPageMaxChars`). Each one
+  quotes the note, and its id is recorded for it, so a ❌ or ➕ reply to any of them acts on the note's prompt.
+- **Not changed:**
+  - A prompt's "👤 You" line: its status is edited in place, so it stays one message, cut at 3,000 characters in an
+    expandable quote.
+  - The mirror's "👤 You · ↩ answer" line under a question that no card showed: the same rule.
+- **Log:** `[ask] <sid8> request N: its words go on in K message(s) under the card (C characters past the card's budget)`
+  (sizes only).
+- **Tests:**
+  - `TestAskWordsInFull` (tests_ask.cpp): the splitter's rules; the user's case (a 648-character spoken answer shows whole);
+    every outcome past the old cuts; the questions shortened first; an 8,000-character answer split over the card and two
+    continuations, put together again character for character; the split unmoved by the warning and the clock; the
+    review and a tab.
+  - `TestVoiceEchoPages` (tests_voice.cpp).
+- **Check after the build:**
+  1. Answer a question card with a voice note of over a minute: ✅ Answered from Telegram shows the whole transcript.
+  2. Answer one with ~5,000 pasted characters: the card ends "⤵️ continued below", and one message under it, quoting it,
+     holds the rest.
+  3. A note of over six minutes: its 🎤 echo goes on in a second message.
+
 **Checked against every real call on this machine** (`tools/interactive-tools-probe`: `ask_census.py` counts and exports,
 `askcorpus.exe` replays — 1,065 calls of real sessions, Claude Code 2.0.70 – 2.1.291):
 - **The shapes** (`ask_census.py --real-only`): 1 question in 725 calls, 2 in 190, 3 in 73, 4 in 73 (32% have several);
@@ -5663,7 +5718,7 @@ last ~5 minutes is refreshed about every 2 s; the turn's final message removes t
 If the line must sit ABOVE the card, it can only be an edited message: one topic at a time (the one the user last acted in),
 every 5–10 s.
 
-### 21.37 The interrupted-turn questions, asked in the topic (2026-10-22; in dev since 0.0.1.35, in production since 0.8.0.1; the third question and the assistant's fork, 2026-11-06, NOT BUILT)
+### 21.37 The interrupted-turn questions, asked in the topic (2026-10-22; in dev since 0.0.1.35, in production since 0.8.0.1; the third question and the assistant's fork, 2026-11-06, NOT BUILT; what you ran after the stop, 2026-12-15, NOT BUILT)
 
 The PC asks two questions since 2026-10-22 (HOOKS.md "Interrupted turns"): a restart of a turn the user interrupted asks
 whether to continue it (one rewind line in the transcript before the new claude starts), and a fork of a session in the
@@ -5717,6 +5772,14 @@ the PC, so the bot asks in the topic and passes the answer on:
   window takes the interrupt back in the source's file, launches with the switch and starts the fork) · ⏸ Fork interrupted
   (`fork-keep-interrupt` → a plain fork that waits at the interrupt) · Cancel. Logs: `remote telegram fork <sid8> -> asked
   (the user's interrupt, prompt | tool result)`, `… -> fork interrupted (the fork waits at the user's interrupt)`.
+- **What you ran after the stop** (2026-12-15, NOT BUILT; HOOKS.md "Interrupted turns" → *The asides* — the user's report
+  on `5e141ead`, an Esc followed by `/login`, whose restarts asked nothing). The planners behind every question above now
+  step over what the user ran beside the conversation after the stop — a local command (`/login`, `/model`, …), a `!` line,
+  a resume's transcript-only notice — so such a session is asked about at all; and since the take-back moves those rows
+  onto the dead branch, each question that takes a stop back names them (the user's pick: "Drop it, named"), with the PC
+  dialog's sentence shortened: "What you ran after it (/login) goes too: the continued turn won't see it." (the restart
+  question), "… goes with it either way." (situation B's restart), "… stays out of the fork either way." (situation B's
+  fork), "… stays out of the fork." (situation C).
 - **Fork** — `/forksession`, the card's ⑂ Fork (which runs `/forksession`) and the Search topic's ⑂ pick build their
   `RemoteLaunchRequest` with `forkTurn = Ask`; `_requestLaunch` resolves it before the request leaves the bot:
   `_askForkTurnBeforeLaunch` posts "⑂ <title> is in the middle of a turn …" (naming a tool call the fork would run
@@ -6502,6 +6565,9 @@ TerminalAppLib: a build over older intermediates must PURGE (the build-install s
 > The user's request (2026-10-27): "Telegram bot needs to be able to also per session: a. interrupt via sending esc onto the
 > screen via esc button b. deactivate tab (and by that also claude stops running)".
 
+> **Since §21.61 (2026-11-25):** ⏎ Enter, the raw key, sits right of ⎋ Esc, and 🌙 Deactivate is on a row of its own under the
+> two, still right above ◀ Back. The layout table below shows the row as 2026-10-28 left it; everything else here still holds.
+
 Both existed only as typed commands, `/interrupt` (one Esc, asked first) and `/deactivate` (asked while Running), and both
 were fire-and-forget from the bot's thread: `/interrupt` wrote its Esc through the registry's injector without a look at the
 input box, and `/deactivate`'s line said "Parked" whatever the window did. They now share one path with two new card buttons
@@ -6875,13 +6941,18 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   misheard names in the text ("Con PTY" → ConPTY), and then CORRECTED: one hidden `claude -p` (`voiceCorrectionModel`,
   Sonnet 5.5 by default) gets the glossary and every engine's hearing of the note and fixes what was misheard (VOICE.md §5.5;
   on the owner's recordings the result was word for word). The transcript is posted silently under the note (`🎤 <i>…</i>`,
-  `voiceEchoTranscript`; a correction that failed adds `⚠️ not corrected: <why>` and the engine's words go on), then read
+  `voiceEchoTranscript`; a correction that failed adds `⚠️ not corrected: <why>` and the engine's words go on; since
+  2026-12-21 never cut: a transcript longer than one message goes on in more, each quoting the note, §21.30 "Your words in
+  full"), then read
   by `_handleTopicMessage` like a typed message: a queued prompt whose reactions go on the
   NOTE, or the answer of an open question card (§21.30), or the backlog question of D2 for a note sent while Agentmaster was
   closed — judged when the note ARRIVED (`am_voice_live`), so a slow transcription never makes a live note backlog. A caption
   typed under the recording follows the transcript.
 * **Order:** a message of the same thread that arrives while a note is being transcribed WAITS behind it in the thread's
   lane (`_voiceLanes`; an edit replaces the held message) and is handed to `_handleMessage` again, in order, by the tick.
+  *(2026-12-13, §21.65: a note whose transcript will be a prompt gets a SLOT in the queue at its arrival — its ticket, ⚡ Steer,
+  🗑 Delete and ⏫ Move Up at once — and holds no lane: the messages after it are queued behind its slot at once. The lane is left
+  for the notes that may not be a prompt: a backlog note, one sent while a question card or a note prompt is open, a Search note.)*
 * **In a NEW thread** (§21.17 / §21.25; 2026-10-28, in dev since 0.0.1.39 — production 0.8.0.1 still answers "this thread has no session"): a
   note goes where a typed message of its thread goes (`DecideVoiceNoteRoute`, `MessagingVoice.h`). Writing in "All" opens a
   thread with that very note: the thread's wizard HOLDS it (👀; the folder picker goes up with it), untranscribed until the
@@ -6902,8 +6973,11 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   the tick thread, which is safe: `_search` is written only under `_mtx`, and `SearchBridge`'s methods may be called from any
   of the service's threads. The topic's `/help` says a voice note is a search too. Before: "The 🔎 Search topic reads typed
   searches only — type it, or send the voice note in a session's topic."
+* **In the 🎤 voice2text topic** (2026-12-21, §21.66): a note is transcribed with the fleet's vocabulary, like a Search note
+  (`VoiceNoteRoute::TranscribeForText`), and comes back as TEXT: a message with its words and nothing else, never read as a prompt or a
+  search. Every transcript after the first carries ⬆️ Merge, which appends it to the transcript above on ONE new line and deletes it.
 * **Answered, never queued:** a note in the chat's main view (its answer names where a note IS read: a session's topic, the
-  🔎 Search topic, a new thread) or in a recreated topic's old thread, with voice notes off, with no transcriber (the m5
+  🔎 Search topic, the 🎤 voice2text topic, a new thread) or in a recreated topic's old thread, with voice notes off, with no transcriber (the m5
   harness), with no file, over 20 MB — all of these at the note's ARRIVAL, a held note too, so it never waits through a folder
   pick to fail — or a failed transcription ("🎤 I could not transcribe this voice note: <why>").
 * **Engines** (VOICE.md §6): a local VOICE WORKER (`voiceEngine = worker`: `voiceWorkerCommand`, or the bundled worker once it
@@ -7315,9 +7389,10 @@ line, 100 characters, escaped):
 - "⏎ Enter pressed, but the box still holds «…» — Claude Code did not submit it. An Enter can also pick from a list it shows (a
   file, a command), start a new line after a \, or only clean out invisible characters: send /enter again to submit it as it is
   now."
-- The refusals name their reason and the way out: the empty box, the highlighted option ("… ⎋ Esc on ⚙️ Session's page closes a
-  dialog"), no box ("/screenimage shows what is there"), busy, "Its claude is not running (a parked tab, or claude exited), so
-  there is no input box to press Enter in — /activate starts a parked tab.", Codex, no injector.
+- The refusals name their reason and the way out: the empty box, the highlighted option ("… on the card's ⚙️ Session page ⎋ Esc
+  closes a dialog, and ⏎ Enter presses the key anyway (it picks that option)." — the second half since §21.61, which made the
+  card's ⏎ Enter the raw key), no box ("/screenimage shows what is there"), busy, "Its claude is not running (a parked tab, or
+  claude exited), so there is no input box to press Enter in — /activate starts a parked tab.", Codex, no injector.
 - No window answered (every window's copy of the reply went uncalled): "⏎ No window answered for its tab (it is closing, or the
   PC is busy) — the Enter may not have been pressed." (`SessionActionAnswer`, §21.41's guard; the hosting window keeps its copy
   until its read-back ends, so the guard never fires while it reads.)
@@ -7382,10 +7457,10 @@ logs only its `[nav]` line (`usage`, `refused:backlog`, `refused:closed`, `not-r
   its own; the next build purges anyway (§21.43, §21.46, SIDE_PANEL.md §2i).
 
 **Not changed, still open.**
-- No card button: `/enter` is typed only (a ⏎ beside ⎋ Esc on the Session page would share the path, the window's answer then
-  being the toast).
-- An Enter into a menu or a dialog cannot be forced from the phone (by design here; a "press anyway" would answer plans and
-  permission prompts, which SPEC.md §12.4 keeps at the PC).
+- No card button for THIS press: `/enter` stays typed only. The card's ⏎ Enter (§21.61, 2026-11-25) is the RAW key the user
+  picked over this guarded press ("The raw key, exactly like Esc"), a window action of its own (`press-enter-key`).
+- `/enter` itself never presses into a menu or a dialog; since §21.61 the card's ⏎ Enter does (it picks the highlighted option,
+  plans and permission prompts included — the user's choice), and `/enter`'s menu line names it.
 - The mirror's `👤 You` line of the submitted prompt reads "typed at the PC" (its source comes from the queue, and this prompt
   never was in it).
 
@@ -7635,7 +7710,7 @@ already launching`; `[msg] new thread N aborted (its only message was /help, ans
   joins or leaves EVERY card's Main keyboard, and a card's hash covers its buttons: edited at the 20 s gap, a chat of a few
   hundred cards would be re-edited within a minute — the very burst that earned the flood holds. A card whose ONLY change is that
   button (its twin with the other value of `pictureButton` is what the topic shows) goes through the slow form upgrade's slot
-  instead (`_takeCardFormatSlot(…, pictureButton = true)`: one card per 10 s across all topics, within the call budget — dev's ~50
+  instead (`_takeCardFormatSlot(…, SlowCardEdit::PictureButton)`: one card per 10 s across all topics, within the call budget — dev's ~50
   cards in ~8 minutes, production's ~500 in ~1.5 hours); a card with any other change (its text, its page, a state, a tap waiting)
   brings the button along in its own edit.
 - **Removed** — §21.42's automatic reads and their machinery (the reads of 2026-10-27 and the looks and launch watch of
@@ -8568,7 +8643,8 @@ small things: the merge's part bookkeeping, the left-over mark, and the optional
   - A message that goes at a ready moment gets none: it is sent within ~5 s, as today.
   - A message that starts to wait later (a turn typed at the PC in between) gets its ticket at the next tick.
   - Tickets are posted by the tick at least 2.5 s after the queueing (`kTicketPostDelayMs`), so a message the queue takes
-    at once never flashes one.
+    at once never flashes one. *(§21.65: a voice note still being transcribed gets its ticket AT ONCE — "🎤 transcribing…",
+    ⚡ Steer remembered until its words are in — since it cannot go at once.)*
   - A prompt the service wrote itself (a new thread's `/add-dir` of its extra folders, §21.25.9: message 0) gets none: it has
     no message to sit under.
 - **Where it goes.**
@@ -8961,7 +9037,7 @@ How it was checked (nothing built, no live test):
 9. **A restart.** Restart Agentmaster with a ticket up. After the restart it is still edited and deleted as its prompt
    moves.
 
-### 21.58 Timed picks: the wizard's model and window kept for a while (⏱), and the AI title line (2026-11-17; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained members, `SessionModels.h` changed for [AI_TITLES.md](AI_TITLES.md))
+### 21.58 Timed picks: the wizard's model and window kept for a while (⏱), and the AI title line (2026-11-17; in production since 0.8.0.16, `w20261117-2`; 1 week and 1 month added 2026-12-13, §21.58.1, NOT BUILT — no purge needed)
 
 > The user's request (2026-11-17): "the dialogue in which you create, has the model picking and has the window picking. I want
 > these two to be somehow allowed to be set to default value for a certain amount of time. So let's say I want always for the
@@ -8975,12 +9051,17 @@ How it was checked (nothing built, no live test):
 > step's ⭐ Default); the timers are a **⏱ row on each step** (model and window timed separately); the lengths are **Once · 1 h ·
 > 3 h · 6 h · 16 h · 24 h · 3 days**. The same request asked for AI titles: [AI_TITLES.md](AI_TITLES.md) (on by default for
 > sessions the phone starts).
+>
+> The user's addition (2026-12-13, dictated): "when we create a new session and it asks me how many, what agent to use and
+> what window to pick, we have three days, one day, remember, I need a one week and a one month, remember, in addition" — read
+> as the ⏱ chips of the model and window steps: **1 week** and **1 month** (30 days) at the row's end, four chips to a row as
+> before (the owner's pick of 2026-12-14): §21.58.1.
 
 **What the user sees.**
 
 | Where | What changes |
 |---|---|
-| The model step (§21.25.3) | Under the models, above ◀ Back / ✖ Cancel, two rows of chips: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h] [3 days]; the chosen one carries ✓. A line says what they do ("Tap a time first to keep the model you pick next for every new session — this step is then skipped"; with a chip: "**6 h**: the model you pick now is kept for every new session for 6 h"). A chip only ARMS the next choice: the model tapped (Default included), a preset, ✏ Specify…'s typed id or `/model <id>` is then kept. The chip goes back to Once once used. |
+| The model step (§21.25.3) | Under the models, above ◀ Back / ✖ Cancel, three rows of chips, four to a row: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h] [3 days] [1 week] / [1 month] (alone, full width; §21.58.1); the chosen one carries ✓. A line says what they do ("Tap a time first to keep the model you pick next for every new session — this step is then skipped"; with a chip: "**6 h**: the model you pick now is kept for every new session for 6 h"). A chip only ARMS the next choice: the model tapped (Default included), a preset, ✏ Specify…'s typed id or `/model <id>` is then kept. The chip goes back to Once once used. |
 | The model-id step | While a chip is chosen: "**6 h**: the id you send is kept for every new session for 6 h". |
 | The window step (§21.25.4) | The same chips under 🔄 Refresh once the windows are listed. A window tapped (or typed) with a chip opens THIS session there; for that long after it, new sessions skip the step and open next to their folder's newest tab (the step's ⭐ Default). |
 | The folder step | While a timer runs, a line leads the step: "⏱ **Timed picks on**: model **Opus 5.5** (5h12m left) · window by folder (2h left). Pick a folder and the session opens right away." (or "Timed model …" / "Timed window …" alone), and a row [⏹ Stop timed model] [⏹ Stop timed window] (the running ones) sits above ✖ Cancel. |
@@ -8993,7 +9074,8 @@ How it was checked (nothing built, no live test):
   timer set in one thread drives every thread opened after it, until it runs out or ⏹ ends it. A newer timed choice replaces a
   running one. Persisted with the state file (`MessagingState::newThreadAutoPicks`, only RUNNING timers, no key while none
   runs; restored at `_start`), and volatile for the older-writer repair, so a stopped timer never comes back from the shadow. A
-  file can shorten a timer, never make it run past the longest chip (3 days from its setting: `NewThreadAutoPicksFromJson`).
+  file can shorten a timer, never make it run past the longest chip (1 month, 30 days, from its setting:
+  `NewThreadAutoPicksFromJson`; a `static_assert` holds `kNewThreadTimerMaxMs` to the table's longest chip).
 - **The model step skipped** (`ApplyNewThreadModelTimer`, called by `_enterNewThreadModelStep(…, true)` when a FOLDER was just
   chosen — a list pick, a typed path, a made folder): while the model timer runs, the kept model is chosen at once
   (`NewThreadWizard::modelTimed`), named as the menu names it now, and the windows are asked next. A model id launches always;
@@ -9039,7 +9121,7 @@ step's chips, the tick, a tapped / Default / typed choice with a chip, a chip pa
 at the step's entry (the menu's label, a timer that ran out, a thread's timers off, a preset gone, a typed id); the window step's
 chips, a tapped and a typed window with a chip, the timer taking the default (its anchor), a timer that ran out, a step that must
 ask, timers off, one window; the launch line's marks; the folder step's three lines and ⏹ rows and its paused line; ⏹ at any
-step; the AI title line; the refusal latch; the wizard's new fields' round trip.
+step; the AI title line; the refusal latch; the wizard's new fields' round trip; the 1 week and 1 month chips (§21.58.1).
 
 **Check after the build** (dev, with the bot, two windows):
 1. Open a new thread, pick a folder, tap [6 h], then a model: the window step comes; the folder step of the NEXT thread shows
@@ -9051,6 +9133,52 @@ step; the AI title line; the refusal latch; the wizard's new fields' round trip.
 4. Close the window the timer would pick while a timer runs: the launch goes to the folder's newest tab in the windows still
    open; refuse a launch (a preset that cannot start): the wizard comes back and asks every step ("paused for this thread").
 5. Restart Agentmaster with a timer running: it still runs (`[msg] timed picks restored`).
+
+#### 21.58.1 1 week and 1 month (2026-12-13; NOT BUILT — no purge needed: constants of one header, no member changed)
+
+**The request** (2026-12-13, dictated): "when we create a new session and it asks me how many, what agent to use and what window
+to pick, we have three days, one day, remember, I need a one week and a one month, remember, in addition."
+
+**The decision** (2026-12-14, an HTML question with a 412-dp phone mock of the model step per layout). Nine chips no longer fit
+the old two rows. Measured in headless Edge with Telegram for Android's button model (15 px labels, 5 px between buttons, a label
+cut 10 px short of its button; Segoe UI standing in for Roboto), whichever chip is chosen:
+
+| Layout | Rows | Labels cut, 412-dp phone | Labels cut, 360-dp phone |
+|---|---|---|---|
+| 3 rows of 3 (my recommendation) | 3 | none | none |
+| **4 per row, today's rule (the owner's pick)** | 3: 4 / 4 / 1 | none | a chosen "✓ 3 days" or "✓ 1 week" |
+| 2 rows, 4 + 5 | 2 | "1 month" | 3–4 |
+
+The owner kept the row's own rule, so `detail::NewThreadTimerRows` is unchanged: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h]
+[3 days] [1 week] / [1 month], 1 month alone on a full-width third row, on the model step and the window step alike.
+
+**What changed** (`MessagingNewThreadWizard.h`):
+- `kNewThreadTimers` gained `{ L"1 week", 7 days }` and `{ L"1 month", 30 days }` at its END (indexes 7 and 8): a chip's button
+  (`nt:mt:<i>` / `nt:wt:<i>`) and a saved wizard (`NewThreadWizard::modelTimer` / `windowTimer`) carry the index, so every
+  older button and file still names the same length.
+- **1 month is a fixed 30 days**, a constant like every chip; the folder step's line counts it down as "29d23h left"
+  (`TgShortSpan`).
+- `kNewThreadTimerMaxMs` went from 3 days to 30 days: it bounds a timer when it is set (`SetNewThreadModelTimer` /
+  `SetNewThreadWindowTimer`) and when a state file is read back (`NewThreadAutoPicksFromJson`). A `static_assert` against
+  `NewThreadLongestTimerMs()` now fails the build if the cap and the longest chip ever part again: left at 3 days, the cap
+  would have cut a 1-week or 1-month timer to 3 days without a word.
+
+**Builds that differ.** A build without this change knows seven chips. A 1 week / 1 month button it receives (a message posted
+by a newer build) reads as stale ("an index past the row"), and a 1 week / 1 month timer in `state.json` is cut to ITS longest
+chip, 3 days from the timer's setting — never longer, so a downgrade cannot keep a timer past what that build offers.
+
+**Tests** (W17): the table (nine chips, the two new lengths and labels, index 9 past the row), the cap = the longest chip =
+30 days, a 1-month and a 1-week timer running exactly their length and keeping their ends through the state file, a garbled
+file (400 days) still cut to the cap, the model step's nine chips in rows of 4 / 4 / 1 with 1 month alone, the 1 month chip
+arming the model step and a model tapped with it kept for 30 days, the window step's 1 week chip keeping its rule for 7 days,
+the folder step reading "29d23h left" and "6d23h left" an hour in, and a wizard saved with chips 8 and 7 armed reading them back.
+
+**Check after the build** (dev, with the bot):
+1. A new thread's model step shows three chip rows: [⏱ Once] [1 h] [3 h] [6 h] / [16 h] [24 h] [3 days] [1 week] / [1 month].
+2. Tap [1 month], then a model: the next thread's folder step reads "⏱ Timed model: … (29d23h left)", and its model step is
+   skipped.
+3. At a window step tap [1 week], then a window: the next thread's folder step reads "… window by folder (6d23h left)".
+4. Restart Agentmaster with the 1-month timer running: it still runs with the same end (`[msg] timed picks restored`).
 
 ### 21.59 The session's NOTE on the card: shown under the title, edited from ⚙️ Session → 🗒️ Note ▸ and /note (2026-11-18; NOT BUILT — the next build must purge: `MessagingModels.h`'s `CardExtras`, `CardButtonFacts` and `CardPage` and `Messaging.h`'s `MessagingService` changed)
 
@@ -9159,6 +9287,960 @@ can be checked without a build: the list below is owed.
    a note past 5,000 characters: cut, and said; ✏️ Edit note on a note past 3,400: the prompt names its length and /note.
 7. Change the note at the PC (F3): the topic gets "Note changed at the PC" and the card follows.
 8. A voice note as the note's text, sent in the window: its transcript becomes the note.
+
+### 21.60 The conversation hold in Telegram: a tab that waits says so, and ▶ Start anyway starts it (2026-11-23; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained a member)
+
+> The user's pick (2026-11-23): "Hold the tab (every start)" — a managed tab never starts a second claude on a conversation
+> a live claude already runs; the tab shows a notice and waits ([OBSERVER.md](OBSERVER.md) §22) — with "Also make sure
+> telegram supports this". A phone user who sends a prompt to such a session would otherwise see nothing happen: the tab
+> never starts its claude, so the prompt only waits.
+
+**What the user sees.**
+- **One notice per hold** in the session's topic, posted when the tab starts waiting (within a tick): "⏸️ **Waiting: this
+  conversation is already running in another claude**", the session's title row (§21.54), then "pid 94804, started 08:45:30,
+  in `K:\source\Gym.NET`. Two agents in one conversation would repeat each other's work, so its tab waits, and starts by
+  itself when that claude ends. A prompt sent now waits in the queue until then." (`ConversationHoldNoticeHtml`,
+  MessagingHold.h; what the gate could not tell is left out).
+- **▶ Start anyway** under it. A tap starts the tab's claude within a second, beside the other claude. The toast names the
+  outcome (`ConversationHoldStartAnywayToast`):
+  - "▶ Starting it here anyway: two claudes work in this conversation until one of them ends.";
+  - "It is not waiting any more: its tab started, or closed." (the hold ended before the tap);
+  - "The tab could not be told to start (hooks.log says why).".
+- **A prompt** sent meanwhile is queued as usual and goes when the tab's claude starts (whichever way the hold ends).
+  Every way into the box (the queue, `/steer`, `/enter`) reads claude's own input box first, and a waiting tab draws none.
+- **A Telegram action that starts the tab** (a message to a dormant session, ▶ Reactivate, 🔄 Restart Session, a resume) leads
+  to the same notice when the conversation is held.
+
+**How it works** (Messaging.Hold.cpp; the words in MessagingHold.h, the files in ConversationHold.h). The gate and the
+bot meet only through two files, so the button works whichever window hosts the tab, even while that window's UI thread
+is busy.
+- **The tick's hold pass** (`_holdTick`, right after the note pass) lists `<profile>\conversation-hold\*.held`. Each file
+  is a waiting gate, written by the gate itself with its own process id (`gatePid`) and the holder's pid, start and folder.
+  For each file:
+  - a name not in claude's id form is skipped;
+  - a torn file is read again next tick;
+  - a file whose gate process is gone (its tab closed mid-wait, so its `finally` never ran) is deleted;
+  - otherwise the notice is posted in the session's topic: ONCE per waiting gate, keyed by (session, `gatePid`) in
+    `_holdNoticesPosted`, the tick thread's own map. A later hold of the same conversation (another gate process) is
+    told again, and a session with no topic (an idle one) is looked at again next tick.
+- **The button** is `c:holdgo:<session id>` (`kCardVerbStartAnyway`, 45 bytes). It is routed BEFORE the card verbs'
+  registry lookup, because it needs no record. It is stateless: `_startHeldAnyway` reads the HELD file AT the tap. Only
+  while that gate's process lives does it write the GO file `<id>.go`, holding that process id alone
+  (`ConversationHoldGoFileText`), atomically (a temp file, then a move over the target). The gate reads the file every
+  quarter second, starts claude only for its own id, and deletes the file.
+- Nothing in the bot asks a window, and no window asks the bot: the tab's PowerShell writes and deletes the HELD file
+  and reads the GO file.
+
+**Logs:** `[msg] <sid8> conversation hold: notice posted (its tab waits; a live claude, pid N, runs the conversation; gate
+process M)`, `… a stale HELD file removed (its gate process M ended)`, `… Start anyway could not write the GO file
+(Windows error E)`; `[nav] remote telegram start-anyway <sid8> -> started (gate process M) | not waiting | failed`. The
+gate's own `[conv-hold]` lines are OBSERVER.md §22f.
+
+**Checked without a build:**
+- `TestConversationHoldTelegram` (tests_messaging_card.cpp) covers:
+  - the notice: the header line, the title row marker on line 2, the holder escaped, what is unknown left out;
+  - the button's card data, within Telegram's 64 bytes, and its label;
+  - the three toasts, each within a tap toast's length.
+- `TestConversationHold` (tests_spawn_sched.cpp) covers the HELD parser and the GO file's text.
+- `tools/conversation-hold-probe` checks the GO file against the real gate: a GO file for another process is ignored,
+  and one for the gate starts it and is consumed.
+- The m5 harness, compiled and run from a Q: scratch copy with a scratch profile: 14,812 checks; the only failures are
+  the 3 known TaskbarBadge ones.
+- `cl /Zs` with the app's own flags passes for `Messaging.Hold.cpp` (on `Messaging.Status.cpp`'s line), `Messaging.cpp`
+  and `Messaging.Inbound.cpp`. A planted `static_assert` fails with C2338.
+
+**Checks after the build** (the dev bot):
+1. Resume a session in a tab while a plain-terminal claude runs its conversation: the topic gets the notice once (not
+   again at the next ticks).
+2. ▶ Start anyway: the tab's claude starts within a second; the toast says so. A second tap: "not waiting any more".
+3. Close the waiting tab: its HELD file goes at the next tick (`a stale HELD file removed`).
+4. A prompt sent to the waiting session waits, and goes once the plain claude is closed (the tab starts by itself).
+
+### 21.61 ⏎ Enter on the card: the raw Enter key beside ⎋ Esc (2026-11-25; NOT BUILT — the next build must purge: `Messaging.h`'s `MessagingService` gained a member)
+
+> The user's request (2026-11-25): "On telegram, we have Esc integration that clicking sends Esc to the terminal window. Can we
+> also have Enter next to Esc that does same but for enter".
+>
+> The user's picks the same day, from a page that showed each choice on the card with what a tap would do:
+> - **"The raw key, exactly like Esc".** The other three choices were guarded: `/enter`'s path (press only on a prompt in the
+>   box, §21.47), the same shown only while the card shows an unsent prompt, and a press that picked a dialog's option only on a
+>   second tap.
+> - **"Esc + Enter, Deactivate below".** The other choice was one row of three.
+
+**What the user sees.** ⚙️ Session's page ends with `[⎋ Esc] [⏎ Enter]`, then `[🌙 Deactivate]` on a row of its own, then `[◀
+Back]`. ⏎ Enter shows wherever ⎋ Esc does: a Claude session whose claude reads keys, an adopted one included. It never shows on
+Main, on a parked tab, on an exited claude or on Codex. A tap writes ONE Enter at once, with no question, whatever the screen
+shows, exactly as the key at the PC:
+- a prompt sitting in the box is submitted; while a turn runs, Claude Code takes it in at the turn's next step;
+- an open menu or dialog gets its HIGHLIGHTED option picked. That includes a permission prompt, a plan, an `AskUserQuestion`
+  and a picker: the user's choice, which answers them from the phone (SPEC.md §12.4 and its gap G7 now say so);
+- an empty box gets whatever Claude Code's own Enter does there.
+
+**The toast says what the key met**, because the user cannot see the PC's screen when tapping, and a card can be seconds old.
+The window reads the input box right before it writes, ONLY for the toast; the read never decides whether the key goes. The
+prompt or the option is quoted by its first line, cut to 60 characters without splitting a surrogate pair
+(`RemoteEnterKeyQuote`):
+- "⏎ Enter pressed on the prompt in its box: «fix the drag crash»." — and while a turn ran: "… — a turn was running, so Claude
+  Code takes it in at its next step.";
+- "⏎ Enter pressed into the menu or dialog on its screen: as at the PC, it picks the highlighted option «1. Yes, allow
+  once»." (the option read by `/enter`'s `FocusedMenuOption`; "… it picks the option it highlights." when none could be read);
+- "⏎ Enter pressed. Its input box held no typed prompt." (a dim suggestion reads as empty; the toast claims nothing about it);
+- no input box on the screen, and a screen that could not be read first ("… 🖼 Screen Image shows the screen now.").
+
+Each refusal writes nothing and names its reason. The toasts are `RemoteEnterKeyOutcomeText`, all within 190 units:
+- **Esc's own refusals:** a closed session, a parked tab or an exited claude, a Codex session, and a box a delivery or a draft
+  swap holds ("tap ⏎ Enter again in a few seconds").
+- **The conversation hold** (below).
+- **The 3 s gap:** "⏎ Enter went a moment ago — one per 3 s, so a double tap never presses twice …".
+- **No injector**, and **no window answering** ("… the Enter may not have been pressed.").
+
+**Esc's rules, exactly.** `DecideRemoteEnterKey` repeats `DecideRemoteEsc`'s checks; the m5 suite pins that the two agree on
+eleven kinds of session, with the box free and held. Two of those checks matter more for Enter than for Esc:
+- **An exited claude (Done) reads not-running.** Its tab may hold the shell that hosted claude, where an Enter would RUN
+  whatever the shell's line holds.
+- **A held box reads busy.** An Enter between a delivery's keystrokes would submit a half-typed prompt, or the prompt before
+  the delivery's own Enter, which the delivery's read-back would then take for its own work.
+- The key goes through the session's own injector, never a split's active pane.
+- It takes no delivery gate: like Esc it is one key, with no read-back to protect.
+
+**Never into the conversation hold's gate** (§21.60, OBSERVER.md §22). While a held tab waits, its PowerShell gate reads keys,
+and an Enter there means "start a second claude on this conversation anyway". That choice belongs to the hold notice's ▶ Start
+anyway, or to the PC with the notice on screen, never to a key tapped on a card that may not show the hold at all. So before
+it asks any window, the service reads the session's HELD file (`_conversationHoldWaiting`, the test `_startHeldAnyway` uses: the
+file parses and its gate process lives). A waiting gate is answered with "Its tab waits while another claude runs this
+conversation, and Enter there would start a second claude anyway: ▶ Start anyway on the hold notice does that." Nothing is
+written, and the 3 s stamp is not taken.
+
+**Not `/enter`.** `/enter` (§21.47) stays the guarded, typed press: only on a prompt, read back, never into a menu. The card's
+key is a separate window action, `press-enter-key` (`kPressEnterKeyAction`), so neither path can run the other's rules. Its card
+verb is `enterkey` (`c:enterkey:<id>`, 47 bytes), never `enter`, so nothing reading a callback takes it for the command.
+`/enter`'s refusal on a menu now names the button: "… on the card's ⚙️ Session page ⎋ Esc closes a dialog, and ⏎ Enter presses
+the key anyway (it picks that option)." The topic's `/help` names both keys.
+
+**The answer** (`BuildRemoteEnterKeyReply` / `ParseRemoteEnterKeyReply`):
+- **The format:** `pressed` + LF + what the key met (`prompt` · `empty` · `menu` · `no-box` · `unknown`), then for a prompt or
+  a menu one more LF and its text whole; or one of `not-running` · `not-claude` · `busy` alone.
+- **Read safely:** an empty, unknown or differently cased word reads as failed with nothing quoted, never as a press. So does
+  `held`, the service's own word, which no window sends. A `pressed` whose screen word is missing or unknown stays pressed,
+  with what it met unknown: the window did write the key.
+- **The button stays busy** until the card shows the outcome, when the key met a prompt (a turn starts, or the unsent line goes)
+  or the dialog of a session that Needs approval (it leaves that state): `RemoteEnterKeyAwaitsCard`, §21.28, ≤ 9 s. Otherwise it
+  answers at once: on an empty box, a picker at rest or an unread screen nothing on the card changes.
+
+**Where:**
+- **The pure half** is `AgentMaster/MessagingSessionControl.h`, ⎋ Esc's and 🌙 Deactivate's header: the action word, the gap,
+  the decision, what the key met, the answer and its format, the quote, the toasts, the card's wait.
+- **The card** is `MessagingModels.h`: `kCardVerbEnterKey`, and `BuildCardButtonRows`, whose keys row is shown on
+  `facts.takesEsc` (no fact of its own, so `CardButtonFacts` keeps its layout).
+- **The service** is `Messaging.Inbound.cpp`: `_enterKeyFromCard` (the refusals it can make alone), `_claimEnterKeyPress` /
+  `_releaseEnterKeyPress` (the stamp, `MessagingService::_enterKeyPressMs`: a NEW DATA MEMBER, hence the purge),
+  `_pressEnterKeyRemote` (the round trip and its no-window guard) and `_onEnterKeyAnswered` (the toast, the card's wait, the
+  `[nav]` line). `Messaging.Hold.cpp` has `_conversationHoldWaiting`.
+- **The window** is `TerminalPage.AgentMessaging.cpp`: `_RemoteSessionAction`'s `kPressEnterKeyAction` branch (the decision,
+  the box read for the toast, the press, the `[enter-key]` line).
+
+**Logs:**
+- the service: `[nav] remote telegram enter-key (card) <sid8> -> asked the hosting window`, then `… -> pressed (it met:
+  prompt)` (or `menu`, `empty`, `no-box`, `unknown`), `busy`, `not-running`, `not-claude`, `held (its tab waits at the
+  conversation hold's gate: nothing typed)`, `repeated (within 3 s of the last Enter)`, `closed`, `no-answer (no window hosts
+  its tab)`;
+- the window: `[nav] remote session-action press-enter-key <sid8>`, and in hooks.log `[enter-key] <sid8> Telegram's Enter key
+  -> pressed (it met a prompt in the input box, chars=N: submitted as at the PC)`, `… (it met a menu or dialog: it picks the
+  highlighted option "1. Yes")`, `… -> busy (a delivery or a draft swap holds the input box: nothing typed)`. A prompt's length
+  is logged, never its words; a menu's option is named, as `/enter`'s refusal names it.
+
+**Checked without a build** (2026-11-25):
+- **m5:** `TestMessagingCard`'s new section 1e (tests_messaging_card.cpp) covers:
+  - Enter right of Esc wherever Esc is, on eleven kinds of session, never on Main, with or without 🖼️;
+  - the word and the verb, and the 47-byte data;
+  - Esc's decision pinned on every kind, the box free and held;
+  - what the key met, for every box read;
+  - the reply's round trip, the refusals' bare words, the failed readings;
+  - the quote: first line, the cap, a surrogate pair at the cut;
+  - every toast within 190 units and free of markup, and no refusal claiming a press;
+  - the card's wait, and the gap.
+  Sections 1 and 1c now pin nine Session rows for a started claude (the keys row, then 🌙 Deactivate alone), and eight for an
+  exited claude, a Codex session and an adopted claude. `TestMessagingEnter` adds `/enter`'s word against the new one and the
+  menu line's pointer.
+- **The harness, isolated:** a `git archive` copy of HEAD plus this change on Q:, with its own scratch profile and TEMP. 14,954
+  checks; the only failures are the 3 known `TestTaskbarBadge` ones. HEAD alone, run the same way: 14,924 checks, the same 3.
+- **`cl /Zs`** with the Release worktree's recorded lines (`/W3 /WX` + the `/we` list; a PCH rebuilt into scratch, since MSVC
+  was updated in place) passes for all 16 units the change reaches: `Messaging.cpp` and its 10 `Messaging.*.cpp` siblings,
+  `Engine.cpp`, `MessagingSearchBridge.cpp`, `TerminalPage.AgentEngine.cpp`, `TerminalPage.AgentMessaging.cpp` and
+  `AgentManagerContent.Settings.cpp`.
+- **Negative controls:** three planted defects fail at exactly their lines — a `static_assert` on the new action word in
+  `Messaging.Inbound.cpp` and on the new gap in `Messaging.Hold.cpp` (C2338), and an unknown member in the window's new branch
+  (C2039).
+- No unit of the CLI (`/W4 /WX`), the EXE or the shim includes a changed header.
+
+**Not changed, still open:**
+- **A held tab's first seconds.** A tap within them, before its gate writes the HELD file, is not caught. The gate waits a 3 s
+  grace first, and PowerShell takes a moment to start; an Enter written then waits in the console's input, and the gate's key
+  loop reads it as Start anyway. A gate that flushed the keys typed before its notice would close this (SPEC.md G21).
+- **A key, not a verified action.** The window confirms it WROTE the key; what Claude Code did with it shows on the card (G8).
+- **Only the highlighted option.** A dialog's other options need the PC: there is no arrow key on the card.
+
+**Check after the build** (dev, the bot):
+1. ⚙️ Session on a waiting session: `[⎋ Esc] [⏎ Enter]`, then `[🌙 Deactivate]` alone, then `[◀ Back]`; on Main no key.
+2. Type a prompt into the box at the PC without Enter; ⏎ Enter → the toast quotes it, the turn starts at the PC, the button
+   spins until the card shows Running. hooks.log: `[enter-key] <sid8> … it met a prompt in the input box, chars=N`.
+3. A permission prompt (Needs approval): ⏎ Enter → "… it picks the highlighted option «1. Yes …»", the tool runs at the PC.
+4. A double tap: one Enter only; the second toast is "⏎ Enter went a moment ago …".
+5. An empty box: "⏎ Enter pressed. Its input box held no typed prompt."; nothing else happens at the PC.
+6. A held tab (§21.60's check 1): ⏎ Enter → the hold toast; the tab keeps waiting (no `tab start released: enter` line).
+7. `/enter` on an open dialog: its line names ⏎ Enter; ⏎ Enter then picks the option.
+
+### 21.62 🔁 Restart now and ✋ Stop on the card: the automatic restart's plan (2026-11-25; NOT BUILT — the next build must purge: `MessagingModels.h`'s `CardButtonFacts` gained a member, `SessionModels.h`'s `SessionInfo` and `TerminalPage.h` changed)
+
+> The user's report (2026-11-25): "bd8f5806-dd80-4d2e-8cf4-2354aaf81699 ● API Error: Overloaded — This session got stuck at
+> this error but did not self recover, suggest design (use ask html questions) that will self heal from this error by
+> restarting". The session had been restarted by itself and healed, but nothing said a restart was coming. Their picks for where
+> a waiting restart shows: "Tab badge countdown" (TAB_OVERLAY.md §13l), "Telegram card" (this section), "Toast only at give-up"
+> (NOTIFICATIONS.md §10). The restart itself: HOOKS.md *Connection lost mid-response — the automatic restart*, its *Keep healing
+> until it works*.
+
+**What the user sees.** While the hosting window plans an automatic restart of a session in Error (the record's transient
+`autoRestartDueUnixMs` / `autoRestartHold`, published by `_PublishAutoRestartPlan`; `SessionHasAutoRestartPlan`):
+- **the card's text**, under its `⚠ <error>` line (`CardAutoRestartLine`): `🔁 Restarts by itself at 07:00 · try 2 · until
+  12:54` (the restart's due time and the series' 6-hour end) while it waits for its time, or `⏸ The automatic restart waits: you
+  are typing in its input box · try 2` while a hold keeps it. The line "🔄 Restart Session restarts it …" is left out.
+  2026-12-21 (HOOKS.md *Background work at the error — continue in place*): `🔁 Continues by itself at 07:00 · …` when the try
+  continues the session in place (the record's `autoRestartInPlace`: its claude still runs background work a restart would
+  interrupt);
+- **Main's keyboard**: the cog row, then `[🔁 Restart now] [✋ Stop]` on a row of their own, in place of 🔄 Restart Session
+  (`BuildCardButtonRows`, `CardButtonFacts::autoRestartPlanned`) — `[🔁 Continue now]` for a continuation in place
+  (`CardButtonFacts::autoRestartInPlace`, the same verb; the window answers `continuing`, the toast "🔁 Continuing it now, in
+  place - its background work keeps running."). ⚙️ Session's page is unchanged.
+
+Once the plan ends (the restart ran, it healed, the user stopped it, it gave up) the card goes back to 🔄 Restart Session.
+
+**A clock time, never a countdown.** The card is compared and edited by its text, and a countdown would edit every waiting
+card of the chat every second (the 2026-10-16 flood `TgClockText` exists for). The plan changes once per step, so the card is
+edited once per step.
+
+**A tap.** `c:arnow:<id>` / `c:arstop:<id>` (`kCardVerbAutoRestartNow` / `kCardVerbAutoRestartStop`; 44 and 45 bytes of
+Telegram's 64). They are stable data like every card verb: a stale button acts on the CURRENT plan.
+1. The service answers alone for a closed session ("This session is closed. …") and for a record with no plan any more ("Nothing
+   to do: no automatic restart is planned for it now.").
+2. Otherwise it asks the hosting window (`_autoRestartFromCard`, Messaging.Inbound.cpp). The request goes through the
+   session-action fan-out (`kAutoRestartNowAction` / `kAutoRestartStopAction`) to `_RemoteSessionAction`, which calls
+   `_AutoRestartNow` / `_AutoRestartStop`: the tab badge's own entry points.
+3. The window's `AutoRestartControlResultWord` becomes the toast (`AutoRestartControlToast`):
+   - 🔁 Restart now: "🔁 Restarting it now, uninterrupted - the card shows how it goes." It skips the rest of the wait. A hold
+     still holds the restart: "⏸ Not yet: something at the PC holds the restart (the card says what). It runs once that passes."
+     Except a failed sign-in's wait for a sign-in (2026-11-26, HOOKS.md *A failed sign-in*: the card reads `⏸ The automatic
+     restart waits: for a sign-in — run /login in any tab …`): Restart now skips it like the wait, and the session restarts.
+   - ✋ Stop: "✋ Stopped: the automatic restart leaves this error to you." Nothing restarts, and the PC shows no toast.
+   - No window answered: "⚠ The PC did not answer - try again in a moment."
+
+After a Restarting or Stopped answer the tap stays busy until the card's edit is in (`_awaitCardChange`).
+
+Logs:
+- `[nav] remote telegram auto-restart-now (card) <sid8> -> asked the hosting window`, then `-> restarting`;
+- hooks.log's `[auto-restart] <sid8> Telegram's Restart now -> restarting` (or `Stop -> stopped`).
+
+**Tests.** `TestAutoRestartTelegram` (`tests_messaging_card.cpp`) covers:
+- the plan (a due time, a hold, nothing, out of Error, closed);
+- the line (the card's clock text, unchanged a second later, a hold's reason, HTML escaping);
+- the card (the line under the error, no 🔄 Restart Session line);
+- the callback data's bytes;
+- Main's rows (the cog row, then 🔁 · ✋; the picture's row too; 🔄 Restart Session without a plan);
+- the Session page unchanged;
+- the actions' names, the words' round trip and the toasts.
+
+**Check after the build:** flows/06 INT-12 phase 8, its Telegram bullet.
+
+### 21.63 /retitle — AI writes a running session a new title from its conversation (2026-11-26; NOT BUILT — the next build must purge: `SessionRegistry.h`'s `SessionTitleSample` gained a member)
+
+> The user's request (2026-11-26): "I want you to add a new Telegram command which is /retitle which can be sent only on a
+> thread and not a new thread, and it basically asks AI to change the title and explicitly also include in the prompt which is
+> the title right now, and we shouldn't really be using it or" — the message ended there. Their picks the same day, from a page
+> that showed each choice:
+> - **"Never the current title"**, with the note "and default titles (in retitle AND automated titling)": the model is told the
+>   title the tab has now and must answer another one, and a DEFAULT title (one Agentmaster gives a tab by itself) is never an
+>   answer — in /retitle and in the first-prompt AI titles alike (AI_TITLES.md §6a).
+> - What the model reads: **"am cli transcript on minimal level AND latest active 10 tabs of all kinds and 10 tabs of same
+>   workdir"** — the session's transcript at the Minimal level (the am-agentmaster-cli skill's `transcript --minimal`, which
+>   the app renders with its port, `TranscriptTurns`), the titles of the 10 latest active tabs of any folder, and those of 10
+>   tabs of the session's own folder.
+> - Words after the command: **"A wish for the model"** (`/retitle shorter`).
+
+**What the user sees.** `/retitle [wish]` in a session's topic:
+- the command gets ✍ at once (`kRetitleWorkingReaction`);
+- a few seconds later the tab, the Manager, the side panel and the topic carry the new title, and the topic posts its usual
+  change line (`"🟦 old" changed the title to "🟦 new"`, §21.29) — the answer, as for `/rename`: nothing else is posted. The ✍
+  becomes 👌 (`kRetitleDoneReaction`);
+- a title the AI could not change: the ✍ comes off, and a reply quoting the command says why, with the AI's refused answer
+  when there was one ("✍️ **Title kept:** the model answered the title it already has." · "… a default title." · "… the
+  session has no conversation yet." · "… it was renamed while the model named it." · "… the model did not answer within 2
+  min."), then "Send /retitle again (words after it steer the title: `/retitle shorter`), or /rename <title> to choose it."
+  (`RetitleKeptHtml`).
+
+**Refused at once** (a reply quoting the command, no ✍ left): a Codex session (`RetitleNotClaudeHtml`); a `/retitle` of the
+same session still being written ("A new title for this session is being written already — it comes in a moment.",
+`RetitleBusyHtml`); a full naming queue or no titler (`RetitleNotTakenHtml`).
+
+**Only in a session's thread, never in a new one** (the user's rule). `_holdForNewThread` refuses it before the wizard reads
+the message, and never holds it for the session (replayed at the bind it would rename a session that has not said a word):
+- a thread whose wizard still asks: "/retitle works in a session's topic: it asks AI for a new title from the session's
+  conversation. This thread has no session yet — rename the thread to choose its title yourself." A thread the bot never saw
+  gets no wizard record from it; its first real message starts the wizard as before;
+- a thread whose session is starting (its bind exists): "/retitle works once this thread's session is up — it is starting
+  now: …";
+- a thread that became a topic meanwhile runs it as that topic's;
+- the main view and the 🔎 Search topic refuse it as every session command: it is in `kAgentmasterCommands`, never in
+  `kSearchTopicFleetCommands` ("`/retitle` works in a session's topic. …").
+
+**What the model gets** (AI_TITLES.md §12 has the details):
+- the conversation: the session's Minimal transcript (its fork source's for a fork with no message of its own,
+  `ResolveClaudeDisplayTranscript`), within 80,000 characters: each turn cut to 8,000 (its start and its end), and past the
+  budget the FIRST turn and as many of the NEWEST turns as fit, with one "[... N turns left out here ...]" line
+  (`CutAiRetitleTranscript`);
+- the folder, the title the tab has now ("the new title must differ from it"), the default titles of its folders;
+- up to 10 titles of the folder's tabs (open first, then closed; latest active first) and up to 10 of the latest active OPEN
+  tabs of OTHER folders (`SelectAiTitleExampleLists`, the first-prompt naming's rule too since 2026-12-02, AI_TITLES.md §4) —
+  never a default title, never a title listed twice; under bare headings, nothing marked closed; a reference for the user's
+  preferred title style, the system prompt says;
+- the wish, inside `<wish>` tags (one line, at most 300 characters, `NormalizeAiRetitleWish`).
+
+**Whatever the switches say.** The cog's two AI-title switches decide only the automatic naming at a new session's first
+prompt; `/retitle` is the user's explicit ask and always runs. The cog's **AI title model** (Sonnet 5.5 by default) is the model
+asked, and its **AI title instructions — Telegram's /retitle** box is the call's system prompt (`aiRetitleInstructions`, `""` =
+the built-in prompt; AI_TITLES.md §7a).
+
+**The call** (the titler's worker, one model call at a time behind any first-prompt naming; `RequestAiRetitle`,
+SessionTitler.cpp): a hidden `claude -p` in stream-json mode with the AI titles' clean recipe, the prompt on STANDARD INPUT (a
+transcript is far past the 32,767 characters a command line holds; `BuildAiRetitleArgs`, `BuildAiRetitleInputLine`), the
+answer its stream's result line (`ReadAiRetitleStreamLine`), 2 minutes at the most. The answer is cleaned (`SanitizeAiTitle`),
+judged (`JudgeAiRetitleAnswer`: never the title it has — case, blanks and `_` aside —, never a default title), numbered past a
+listed open tab's equal title (`DedupeAiTitle`), and written ONLY while the session still carries the title the model was
+shown: a rename the user made meanwhile always wins.
+
+**Where:**
+- `AgentMaster/MessagingRetitle.h` (pure): the command word, the two reactions, the texts.
+- `AgentMaster/Messaging.Inbound.cpp`: `_runSessionCommand`'s branch, `_retitleFromTopic` (the refusals, ✍, the request with
+  a callback that holds the service weakly), `_retitleAnswered` (👌, or the ✍ off and the reply; the titler's worker thread),
+  `_holdForNewThread`'s refusal, the topic's `/help` line.
+- `AgentMaster/Messaging.cpp`: the chat's `/` menu (`retitle`, "AI writes a new title from the conversation: /retitle [wish]").
+- `AgentMaster/MessagingModels.h`: `kAgentmasterCommands`.
+- The naming: `AiSessionTitle.h` and `SessionTitler.{h,cpp}` (AI_TITLES.md §12).
+
+**Logs:**
+- `[nav] remote telegram /retitle <sid8> -> queued` (`with a wish (N chars)`), `-> renamed`, `-> kept`, `-> refused:<why>`;
+  a new thread's `[nav] remote telegram new-thread <thread> /retitle -> refused:new-thread` / `refused:starting`;
+- hooks.log: `[ai-title] <sid8> retitle asked …`, then `[ai-title] <sid8> retitle "<old>" -> "<new>" (<model>, <ms> ms, N turns
+  (L left out), C characters of transcript, F folder and R recent example titles[, a wish][, your own instructions])` or `[ai-title] <sid8> retitle
+  kept "<title>": <why>`; `[msg] <sid8> retitled from topic …` / `retitle from topic … kept the title: <why>`.
+
+**Tests** (`TestAiSessionTitle`, `tests_ai_title.cpp` sections 7–9): the default titles; both example lists (the order, the
+caps, the duplicates, the defaults); the transcript's budget (whole, the first and newest turns, the marker's count, a session
+heading with its turn, a long turn's start and end, surrogate pairs); the wish; both prompts; the arguments, the input line and
+the result line; the verdict; the Telegram texts; the command's reading in a topic and the Search topic; the titler's queue on a
+real registry (one job per session, the callback called once, a refusal never calls it, no registry = refused) through paths
+that end before any model call. Verified 2026-11-26 without a build: `cl /Zs` (`/W3 /WX`) of SessionTitler.cpp,
+SessionRegistry.cpp, Messaging.cpp and Messaging.Inbound.cpp, with two planted controls failing at their lines, and the m5
+harness run isolated: 15,552 checks, the 3 known `TestTaskbarBadge` failures only. The four precompiled-header units that
+include a changed header (AgentManagerContent.Settings.cpp, TerminalPage.AgentEngine.cpp, TerminalPage.AgentSessions.cpp,
+MessagingSearchBridge.cpp) were left for the build.
+
+**Check after the build** (dev; the bot):
+1. In a session's topic with a few turns, send `/retitle`: ✍, then within ~10 s the change line and 👌; the tab carries the new
+   title, different from the old one and from the folder's name (`[ai-title] … retitle "…" -> "…"` in hooks.log).
+2. `/retitle shorter`: the next title is shorter.
+3. Send `/retitle` twice quickly: the second answers "being written already".
+4. In a new thread (before its folder is picked) send `/retitle`: the refusal, and no folder picker comes from it.
+5. In a Codex session's topic: the Codex refusal. In the main view and in 🔎 Search: "works in a session's topic".
+6. Rename the tab at the PC right after `/retitle`: the PC's name stays ("Title kept: it was renamed while the model named it").
+
+### 21.64 The state store: state.db, a save that writes only the topics that changed (2026-12-04; in production since 0.8.0.20, 2026-12-04 12:58 — the move ran then, checks below)
+
+**Why.** The bot's state — the topic map, the only record of which topic belongs to which session (the Bot API cannot list
+topics), and its own fields — lived in one file, `state.json`, rewritten whole at every save. A five-minute sample of
+production on 2026-12-04 (1.12 MB, 837 topics): a save every ~11 s, **every one of them progress only** — one or two
+topics' read cursor, last-message time and card hash, a few hundred bytes — plus the backup copy once a minute. About
+10 GB a day written to C: for a few MB of change (PRESSURE_POINTS.md §7). The owner's pick among four ways (a journal of the
+changed topics — recommended —, a SQLite topic store, a 60-s progress gap, leave it): **"SQLite topic store"**, kept apart
+from the fleet store (sessions.db).
+
+**The store** (`AgentMaster/MessagingStateDb.{h,cpp}`, `StateDb`): `<profile>\messaging\telegram\state.db`, SQLite in WAL
+mode, one writer per profile (`state.db.lock`, deleted with its handle; a second process opens it read-only).
+
+| Table | Rows |
+|---|---|
+| `meta(key, value)` | `format` (`kStateDbFormat`, 1), `created`, `jsonStamp` (state.json's size and write time at the store's last export or import) |
+| `head(id = 1, doc)` | the state document without its `topics`: the update offset, the directory, the tickets, the wizards, the writer stamp, … |
+| `topics(session_id, doc)` | one row per element of `topics`, keyed by its `sessionId` (an element without one is kept under `~unkeyed:<n>`) |
+
+The rows are the document's own JSON (`SplitStateDocument` / `JoinStateDocument`, pure), so everything the file format
+carries is in the store as it was in the file. A save builds the document as before (`StateToJson`), puts back the stored
+document's residue — what it holds that this build does not understand (PERSISTENCE.md §17; computed at the load over the
+store's document, as the file path computes it over state.json) — stamps it, and `StateDb::Write` compares each row with a
+stamp of what the store holds (FNV-1a 64 + length, `PlanStateDbWrite`, pure): only the changed, new and removed rows go, in
+one transaction. A structural save (or a forced one) commits with `synchronous=FULL`, a progress-only one with `NORMAL`: an
+app crash loses nothing either way, a power cut at most the last progress commits — the class of loss the 10-s progress gap
+already accepts.
+
+**The start** (`LoadMessagingStateStoreIn`, run by `_loadState`):
+
+1. **An existing store** is opened. **Read-only** (another process holds the lock; a newer format, in `meta` or in the
+   document's root `version`): its topic map is used and this start **saves nothing at all** — not state.json either, which
+   that build would import as an older build's view. **Damaged** (`PRAGMA quick_check` fails, a row cannot be read or is not a
+   JSON object, the document is not one this build reads): renamed aside with its WAL as `state.db.could-not-read-<stamp>`
+   (never written over) and made again as in 2. **Usable**: when state.json's size and time differ from `meta.jsonStamp`,
+   someone else wrote it since this store's last export or import — an older build after a rollback, or a backup copied into
+   place — and it is **imported** over the store's document (its older-writer repair first, its backup when it is torn; one
+   `[msg] … imported` line). Otherwise the store's document is the state.
+2. **No store**: state.json (repaired, or its backup) is **moved** into a new one — written to `state.db.migrating` in one
+   durable transaction, read back and compared row by row, checkpointed (`TRUNCATE`), renamed into place, opened again; its
+   stamp recorded. With no state.json either (the bot's first start), an empty store is made.
+3. Anything that cannot be done leaves this start in **JSON mode** — no store, state.json saved exactly as before — and the
+   next start tries again. A state.json that is there but gives nothing usable never becomes a store.
+
+**The export.** state.json stays, as the copy an older build reads: rewritten from the store at most every
+`kStateJsonExportGapMs` (30 min) while the store changes, and at the bot's Stop and the app's last window (the forced saves
+also export when only the export is behind). It goes through the guarded writer it always had (`_writeStateJson`: the
+residue, the writer stamp, the no-op gate, the backup copy, the state-file guard, the atomic write, the shadow), and its
+stamp goes into `meta.jsonStamp`, so the next start knows the file as its own. ~1.12 MB twice an hour ≈ 54 MB a day instead of
+~10 GB. Stop checkpoints the store (`TRUNCATE`) and closes it. The version-change snapshot copies `state.db` with its
+`-wal` (StateBackups.h).
+
+**Tests** (m5, `tests_messaging_statedb.cpp`, `TestMessagingStateDb`): the pure cut, join and plan (unkeyed and repeated
+elements, a non-array `topics`, damaged rows refused); the store on a scratch folder (an empty read, the first write = the
+head and every topic, the same document = no row, one cursor = one row, a new and a removed topic, the meta rows, the quick
+check, a second connection read-only and writing nothing, a reopen holding the last document, a read priming the stamps, a
+newer format read-only); `LoadMessagingStateStoreIn` end to end (the first start's empty store; state.json moved with a newer
+build's root and topic members carried as the residue and put back by a save; a plain start importing nothing and keeping
+the store's progress; an older build's state.json imported once; a damaged store kept aside and made again; a torn
+state.json with no backup left in JSON mode).
+
+**Check after the build** (the bot on). Checks 1–3 ran on PRODUCTION on 2026-12-04 (0.8.0.20 installed at 12:58,
+0.8.0.21 at 13:16, both by a swap); check 4 has not run.
+1. The first start: `[msg] state.json moved into state.db: N topics, read back and verified …` in hooks.log (the
+   service's `_log`; messaging.log holds only Telegram's refusals); `state.db` beside `state.json`. **Seen:** 12:58:05,
+   839 topics.
+2. A few minutes of work in a topic: the topic mirrors as before; `state.json`'s write time stays put (until its 30-min
+   export) while `state.db-wal` grows by kilobytes. **Seen:** state.json written once at the start's first change
+   (13:16:05, `_lastStateExportMs` is 0 at a start), then left alone; the WAL measured from its frames over 4 minutes
+   at rest (13:20:46–13:24:46): 16 commits, 18 frames of 4 KB = 18 KB a minute (~0.02 GB a day), against 1.12 MB every
+   ~11 s before. A restore's commits are larger: 431 frames in 24 commits in the three minutes after a start.
+3. A restart: no `imported` line; every topic carries on from where it was (no message posted twice). **Seen:** the start
+   after 0.8.0.20 was killed by the swap logged no `[msg]` store line (the store's own document, no import). The
+   restart's burst of `editMessageText … message is not modified` refusals in messaging.log (~50 a minute for ~6 minutes)
+   is not the store: the restarts of the builds before it show the same, 330–720 an hour, on the log's earlier days (§21.67 found
+   why, and ended it).
+4. Swap back to a build without the store, work a minute, swap forward again: `[msg] state.json was written by another build
+   … imported` once, and the topics carry on.
+
+**Known limit: a swap back to a build without the store re-posts up to 30 minutes.** A swap stops the GUI by killing it
+(no `Stop`, so no export), and an older build reads state.json, which is as old as its last export (≤ 30 min while the
+store changed). Its follow mirrors each topic's transcript from that export's byte cursor (`TopicRecord::cursor`, no
+dedupe past it), so the turns of those minutes are posted again in the topics that had them. Before a swap back to such a
+build, quit the app normally (the last window's close runs the forced save, which exports), or accept the duplicates.
+
+### 21.65 A voice note is a queued prompt from the moment it arrives: its ticket at once, ⚡ Steer while it is transcribed (2026-12-13; NOT BUILT — the next build must purge: `SessionModels.h`'s `QueuedPrompt` and `Messaging.h`'s `MessagingService` changed)
+
+> The user's request (2026-12-13): "I need you to make sure that when I send a recording on Telegram, it should be treated as a
+> prompt even before it was accepted, meaning that I can press steer and as soon as it finishes transcribing and turns into a
+> message, it will immediately act as if I pressed steer right after the transcription. I have to have it be the same
+> functionalities like the other ones."
+
+#### 21.65.1 What it was
+
+A voice note (§21.43) was nothing in the queue until its transcript was in. It waited in its thread's voice LANE, then its words
+were read like a typed message and queued. While it was transcribed — seconds, a minute for a long note or a cold worker — it had
+no ticket (§21.57.4), so ⚡ Steer, 🗑 Delete and ⏫ Move Up could not reach it, and a typed message sent after it waited, unread and
+ticketless, behind it in the lane.
+
+#### 21.65.2 The decisions (the user's picks, 2026-12-13)
+
+1. **A ticket at once**, the 🎤 transcript staying its own line (not "the echo IS the ticket": §21.57.14 #1 stands).
+2. **⚡ Steer fires when the words are in**, "as if I pressed steer right after the transcription": nothing moves while the note is
+   transcribed, and the queue keeps going meanwhile (not "first at once").
+3. **A message typed after the note goes into the queue at once**, behind it (not "waits behind the note, as before").
+4. **👀 until the words are in, then ✍** (not "✍ at once").
+
+#### 21.65.3 How: the note's SLOT
+
+- **At the note's arrival** (`_voiceTake`), a session's note gets a SLOT in its queue when its transcript is sure to be read as a
+  PROMPT — decided now, like D2's backlog rule (`DecideVoiceSlot`, `MessagingVoiceSlot.h`): a note for a session's topic, live
+  (no backlog), while no note prompt (§21.59) waits in the topic and no question card (§21.30) is open, in an open session. A note
+  a new thread HELD (§21.17) gets one at its hand-over (it is read as held: neither the note prompt nor the card could take it).
+  Every other note — a backlog one, one that may be a card's answer or the session's note, a 🔎 Search note — keeps the old way.
+- **The slot** (`MakeVoiceSlotPrompt`, `_queueVoiceSlot`) is a phone prompt like a typed message's — its source is the NOTE's
+  message, its thread the topic, D30's place (after the phone's earlier messages, before the runner's own and the left-over ones),
+  the §21.44 "waited" stamp when something is ahead — with NO WORDS YET: an empty text, the label `🎤 voice note (transcribing…)`
+  (`kTranscribingPromptLabel`, what the PC's Prompt Queue, the tab badge, the card's "next:", `/queue` and the AI search show) and
+  `QueuedPrompt::remoteTranscribing`. A dormant tab is started at once, as for a typed message. The note keeps its 👀.
+- **Its ticket** is posted at the next tick, at once (no 2.5 s beat, the tick is woken): `N️⃣ Queued · 🎤 transcribing…` with
+  `⚡ Steer` · `🗑 Delete`, and `⏫ Move Up` when a waiting prompt is above it — the buttons a typed message's ticket has.
+  `🔗 Merge ↑` is not offered while either side is a slot (the merge's preview shows the merged TEXT, which a slot does not have
+  yet); it comes back by itself once the words are in.
+- **The note goes to `_voiceSlots`, never to a lane**, so nothing the user sends after it is held: a typed message is queued at once
+  BEHIND the slot (it gets its own ticket, "after N️⃣", and its "waited" stamp); /steer, /btw, a ❌ / ➕ reply and a question card's
+  answer act at once. The order holds in the QUEUE: the scheduler never sends past a slot (below).
+- **The transcript FILLS the slot** (`_voiceDeliverSlot` → `_handleTopicMessage` with the slot's mark, `am_voice_slot` →
+  `_queueRemotePrompt` → `_fillVoiceSlot`): the readings the note's ARRIVAL decided are skipped (a note prompt or a question card
+  opened since never takes it; a voice note is no ❌ / ➕ gesture), the readings its WORDS decide still apply (/btw, "btw …", a
+  command, a refused command, a bare /add-dir). A plain prompt's words become the slot's text and label (`FillVoiceSlotPrompt`: its
+  id, place, source, ticket and stamps stay), ✍ replaces the 👀, the "waited" stamp is taken if a turn or a message holds it now,
+  and the scheduler is asked to advance. Words read as something else give the slot up (its ticket deleted; the note's reaction
+  is that reading's). The 🎤 echo is posted as before.
+- **⚡ Steer while it is transcribed** (`_steerQueuedPrompt` on a slot) is REMEMBERED (`MessagingService::_voiceSteers`): the toast
+  says "⚡ It goes the moment its words are in.", the ticket's line gains `· ⚡ steers as soon as its words are in`, and nothing
+  moves. The fill takes it and runs `_steerQueuedPrompt` THEN — exactly a tap at that moment: the delete check, the prompt FIRST
+  and marked Sent, typed into the running turn too (§21.33). When the steer cannot send then (a menu open, the tab starting, claude
+  ended, the input box busy, the session closed), it waits first in the queue as a steer does, and a silent reply under the note
+  says why (`⚡ Steer, now that its words are in: …`): the tap's own toast is long gone. `/sendnow` and the /queue list's ▶ Send
+  next now on a slot that is next do the same (they never mark a prompt with no words Sent).
+- **🗑 Delete, a ❌ reply, the /queue list's ✖, `/unqueue`, the PC's Delete** take the slot out like any prompt (its 👀 comes off,
+  ↩ Undo for two minutes). The transcription runs on: when its words (or its failure) come while the slot is out, they are kept for
+  the Undo window (`_voiceLate`), never queued by themselves, and the 🎤 line is posted only while an Undo can use it. An ↩ Undo
+  puts the slot back (👀 again) and settles it with those words at once (read like an edit: a command that would be refused gives
+  it up) — or, its words still coming, the fill finds it as usual. Both orders are covered: the late delivery and the Undo each
+  look once more after their own step (`_resolveVoiceSlotLate`), and only one takes the outcome.
+- **A failed transcription** gives the slot up (its ticket deleted) with the usual reply, "🎤 I could not transcribe this voice note:
+  <why>. Send it again, or as text."
+
+#### 21.65.4 What guards the queue against a prompt with no words
+
+- **The scheduler** holds when the FIRST waiting prompt is a slot (`DecideAdvance`: `voice note transcribing (its words are not in
+  yet - nothing queued behind it goes first)`, before the Manual gate; no timer, the fill or the removal asks again). A prompt
+  AHEAD of the slot still goes; nothing behind it overtakes it. The AI search's status tool says "it is a voice note from Telegram
+  whose words are still being transcribed: it goes once they are in" (`DescribeQueueWait`).
+- **Every manual send** skips or defers a slot: the PC's Send now shows a one-button notice instead
+  (`AgentManagerContent::_ShowVoiceNoteNotYetNotice`) and marks nothing; `/sendnow` and ▶ Send next now remember its steer;
+  ⚡ Steer remembers itself. The belt under them: `SessionRegistry::SubmitPrompt` refuses an EMPTY text before the delivery gate
+  opens (an empty submission would still press Enter into the box — into a menu, that Enter selects).
+- **Never saved:** `ToJson(SessionInfo)`, which feeds both the fleet store's rows and sessions.json, leaves a slot out. Its
+  transcription lives in this process only, so a saved slot could never be filled and would hold the queue for good; left out, a
+  crash or a restart mid-transcription loses the note exactly as before. The pop of the PC's compose box (`TakeLastPendingPrompt`)
+  and the queue templates (`MakeTemplateFromQueue`) skip a slot too; the Telegram mirror's prompt matcher and the history replay
+  never match one.
+- **The bot's stop** (`_voiceStop`) takes every pending slot out of its queue; its ticket is left showing "transcribing" ON
+  PURPOSE, and the next start's first voice tick (`_sweepLostVoiceTickets`, keyed by the persisted `QueueTicket::transcribing`)
+  deletes it, takes the stale 👀 off the note and replies "🎤 I could not transcribe this voice note: Agentmaster stopped while it
+  was being transcribed. Send it again, or as text." — also after a crash, which never ran the stop.
+
+#### 21.65.5 The code
+
+- **Pure, harness-tested:** `AgentMaster/MessagingVoiceSlot.h` — `DecideVoiceSlot` + `VoiceSlotVerdictWords`, `MakeVoiceSlotPrompt`,
+  `FillVoiceSlotPrompt`, `FindVoiceSlot`, `kVoiceSlotMessageKey`, `kVoiceHeardMark` and the texts. `MessagingQueueTickets.h`:
+  `TicketWhy::Transcribing` (read FIRST), `TicketViewFacts::steerArmed`, `QueueTicket::transcribing` (persisted, omitted when false).
+- **Engine:** `SessionModels.h` (`QueuedPrompt::remoteTranscribing`, transient; `kTranscribingPromptLabel`; `TakeLastPendingPrompt`
+  skips a slot), `Scheduler.h` (`DecideAdvance`'s hold), `SessionRegistry.cpp` (`SubmitPrompt` refuses an empty text),
+  `Persistence.cpp` (`ToJson(SessionInfo)` and `MakeTemplateFromQueue` leave a slot out), `SessionSearchTools.cpp`
+  (`DescribeQueueWait`'s words).
+- **Service:** `Messaging.Voice.cpp` (`_voiceTake`'s slot, `_voiceSlots`, `_voiceDeliverSlot`, `_queueVoiceSlot`, `_dropVoiceSlot`,
+  `_noteVoiceLate` / `_resolveVoiceSlotLate`, `_sweepLostVoiceTickets`, `_postVoiceEcho`), `Messaging.Inbound.cpp` (the slot's
+  mark in `_handleTopicMessage`, `_queueRemotePrompt` → `_fillVoiceSlot`, `/sendnow`, `/unqueue`'s line), `Messaging.Queue.cpp`
+  (the ticket's line, no beat, no Merge, the remembered steer, Undo's 👀 and settle, ➕ on a slot), `Messaging.cpp` (the mirror's
+  match and the history replay skip a slot), `MessagingModels.h` (the card's "next:" shows the label).
+- **PC:** `AgentManagerContent.AutoTesting.cpp` (Send now's notice).
+- **Tests:** `TestMessagingQueue` section 12 (`tests_messaging_queue.cpp`): the slot verdicts in order, the slot prompt and its fill
+  (once), finding one, the ticket's why, line, buttons and hash, the record's flag round trip, the scheduler's hold (a prompt ahead
+  goes, one behind waits, Paused and Pause all still meet the hold), the AI search's words, never saved (and saved once filled),
+  the pop and the templates, `SubmitPrompt`'s refusal, the texts.
+
+#### 21.65.6 Logs
+
+All in hooks.log.
+- `[msg] <sid8> voice note queued for transcription (message N, voice, S s; queued as prompt <pid8> now, its words fill it)` — or
+  `…; not queued yet: <why>` (`VoiceSlotVerdictWords`) for a note that keeps the old way.
+- `[msg] <sid8> voice note N holds its place in the queue as prompt <pid8> while it is transcribed[ (waits: …)]`
+- `[msg] <sid8> voice note transcribed (message N, …; its words fill prompt <pid8>)`, then `[msg] <sid8> queued from topic (message N,
+  M chars: a voice note's words fill prompt <pid8>, its place kept[; waits: …])`.
+- `[msg] <sid8> ⚡ Steer on voice note prompt <pid8> while it is transcribed: it is sent the moment its words are in`, then at the fill
+  `[msg] <sid8> the ⚡ Steer tapped 9s before the words came in ran now (prompt <pid8>): sent now | not sent at once: <toast>`.
+- `[msg] <sid8> voice note N was read as something other than a prompt: its place in the queue (prompt <pid8>) was given up`;
+  `… not transcribed (message N): <why>; its place in the queue (prompt <pid8>) was given up`; `… it had left the queue: its words
+  are kept for ↩ Undo only`; `… put back by Undo: the words that came while it was out of the queue fill prompt <pid8>`;
+  `… was being transcribed when Agentmaster stopped: its place in the queue went with that run; the topic is asked to send it again`.
+- `[gate] <sid8> submit refused: prompt <pid8> has no words to type (a voice note still being transcribed?) - its caller rolls it
+  back` — the belt; it should never appear.
+- autorunner.log's `[advance-skip]` reason `voice note transcribing (…)` while a slot is first.
+- `[nav] remote telegram voice <sid8> -> slot <pid8>` / `-> read chars=N filled` / `-> words after removal` / `-> lost at a stop`;
+  `[nav] remote telegram queue steer <sid8> -> armed:transcribing | armed:already`; `[nav] remote telegram send-now <sid8> ->
+  armed:voice-note`; `[nav] send-now <sid8> refused: a voice note still being transcribed` (the PC).
+
+#### 21.65.7 Limits and open
+
+- The note is still LOST by a crash, a restart or the bot's stop mid-transcription (as before): its job lives in memory. What is
+  new is that the user is told (the next start's sweep), when the ticket had been posted.
+- A slot's place is D30's at ARRIVAL; a turn typed at the PC while it is transcribed is caught by the fill's "waited" stamp.
+- A slot dropped at the stop before its ticket was ever posted leaves no ticket for the next start to find: that note gets no
+  "send it again" reply (its 👀 stays, as before §21.65).
+- The PC's Prompt Queue shows a slot as its label; Copy on its row copies no words.
+
+**Check after the build** (dev, the dev bot, a voice worker configured):
+1. A voice note in a busy session's topic (a turn running): 👀 on the note and, within a tick, its ticket
+   `N️⃣ Queued · 🎤 transcribing…` with ⚡ Steer · 🗑 Delete; the PC's Prompt Queue shows `🎤 voice note (transcribing…)` in its
+   place. When the words are in: the 🎤 line, ✍ on the note, the ticket's line "waits for the running turn".
+2. Another note, and ⚡ Steer on its ticket at once: the toast "⚡ It goes the moment its words are in.", the line gains
+   "⚡ steers as soon as its words are in"; when the words are in it is typed into the running turn (⚡, then 👨‍💻 on the note);
+   hooks.log names the steer "ran now … sent now".
+3. A note, then at once a typed message: the typed one gets ✍ and its ticket "after N️⃣" at once; the session receives the note's
+   words FIRST.
+4. 🗑 Delete on a transcribing note: "Removed" with ↩ Undo, 👀 off; ↩ Undo after its words came in (watch the 🎤 line): the prompt
+   comes back WITH its words (✍).
+5. A note whose words say "btw, what is the build status": the side question is answered; the slot's ticket goes away.
+6. The PC's Send now with a transcribing note first: the notice "Not yet: a voice note is being transcribed", nothing sent.
+7. Quit Agentmaster while a long note is transcribed, start it again: the ticket goes, the 👀 comes off, the reply asks to send it
+   again.
+
+### 21.66 🎤 voice2text: a topic where a voice note comes back as text, and ⬆️ Merge grows one message (2026-12-21, in production since 2026-12-22; its plain look of 2026-12-23 is NOT BUILT — the next build must purge: `MessagingVoiceText.h`'s `VoiceTextEntry` and `Messaging.h`'s `MessagingService` gained members)
+
+> The owner's request (2026-12-21): a new special topic, "similar to the search topic", named **voice2text** ("together without
+> spaces"), that the bot makes by itself — "on the next update or next time you launch it will auto create itself as it's
+> missing". A voice note there is transcribed "the same way exactly we do for a topic of a tab or a Claude session", and comes back
+> as text. Then: "as soon as I send the second voice message, the second voice message gets a button … an up arrow and then the word
+> 'merge'. So when I click that, the second message appends itself onto the first message simply with a new line, nothing more than
+> that. So there's no empty line between the first and second, there's just a new line and not at the end of the row."
+>
+> The owner's change (2026-12-23), after a day of use: "make sure that there's no microphone emoji inside, or no, just inside the
+> voice2text channel or topic, sorry? This way we can just copy paste everything as easy as possible."
+
+#### 21.66.1 The decisions
+
+The owner's picks:
+- **⬆️ Merge DELETES the merged-away transcript** (2026-12-21, from rendered Telegram mocks). The first message becomes both texts;
+  the second bot message is removed; the owner's voice note stays. Rejected: "Kept, marked merged" (the words would show twice) and
+  "Deleted with its recording" (the recording would be gone from the chat).
+- **A transcript's message is its words and NOTHING else** (2026-12-23). No 🎤, no italics, no "continued" line and no "not corrected"
+  line, so a copy of the message is ready to paste. It still quotes its note: a copy leaves the quote out. This replaces the look of a
+  session's echo ("🎤 " and italics), the pick of 2026-12-21, whose copy started with the 🎤.
+- **No text of the bot in this topic carries the 🎤** (2026-12-23): the opening message, the help, "no words", a refusal, a failure. The
+  🎤 stays where a copy never takes it: the topic's icon, and its chip in the pinned directory. Sessions' topics and the 🔎 Search topic
+  keep their 🎤 echo ("just inside the voice2text … topic").
+
+Taken as the obvious defaults, without a question:
+- The vocabulary is the FLEET's, as for a 🔎 Search note (VOICE.md §5.6). The topic has no session.
+- The icon is Telegram's own 🎤: #69 of `getForumTopicIconStickers`, id `5382003830487523366`, read 2026-12-21. The list also holds
+  🎙 (`5377544228505134960`), 🗣 (`5370870893004203704`) and 📝 (`5373251851074415873`).
+- The creation color is violet (`kTelegramTopicColors[2]`), so it is not Search's blue.
+- Words typed there are left alone.
+- The topic is made only while voice notes are on.
+
+#### 21.66.2 The topic
+
+- **Made when missing** (`_ensureVoiceTextTopic`, on every tick right after `_ensureSearchTopic`). This runs when
+  `MessagingState::voiceTextThreadId` is 0 and voice notes are on (`messagingVoiceEnabled`). It calls `createForumTopic` with the
+  name `voice2text`, the 🎤 icon and the violet color. If Telegram refuses the icon, the topic is made without one for this run.
+  Any other refusal is retried after 60 s (`kVoiceTextRetryMs`). `BOT_TOPIC_WRONG_HOME` pauses every create of the chat (§21.51).
+  The new topic then gets its opening message (`VoiceTextIntroHtml`).
+- **Checked once per bot start.** A topic the state names gets one `editForumTopic` with its own name and icon.
+  - "ok" or `TOPIC_NOT_MODIFIED`: the topic is there. A name the user changed is put back.
+  - "message thread not found" twice, 20 s apart (`kVoiceTextGoneProbeGapMs`): the user deleted it. It is forgotten with its
+    records, and the next tick makes a new one. One answer is never the verdict (MESSAGING_OUTBOX.md §8).
+  - The fields are what make the check work. An edit that changes no field answers "ok" even for a dead topic
+    (tdlib/telegram-bot-api#944).
+  - This check is what makes a topic deleted while Agentmaster was closed come back at the next launch.
+- **Deleted while the app runs:** the bot's next post there is held by the outbox (§21.50). The outbox probes the topic with its
+  own name and icon (`HeldThread::voiceTextTopic`). Once the topic counts as gone, `_settleGoneThread` forgets it, as it forgets the
+  Search topic, and the tick makes a new one. The held posts move there under "♻️ This topic was made again".
+- **Another bot** (the identity gate) starts with no voice2text topic.
+- **The pinned directory** (§21.16) lists it as a second dedicated topic, "🎤 voice2text", once it exists.
+- **Never a new session's thread.** Its creation notice, a rename and its messages never reach the new-thread wizard
+  (`_handleMessage`, `DecideVoiceNoteRoute`).
+
+#### 21.66.3 A voice note there
+
+- **The route:** `DecideVoiceNoteRoute` → `TranscribeForText`, tested after the Search topic and before the orphan mark.
+- **Arrival** (`_voiceTake`): the note gets 👀 and joins its thread's lane, so a typed message waits behind it. It gets no queue slot
+  (§21.65), and no session is marked read.
+- **Transcription** (`_voiceRun`): the fleet's vocabulary (`VoiceNote::forSearch`), and `VoiceNote::forText` names it
+  `voice2text` in voice.log.
+- **The post** (`_voiceDeliver` → `_voiceTextPost`): the words alone (`VoiceTextPages`), silent, quoting the note.
+  - One message holds Telegram's whole 4,096 characters. The words are never cut (§21.30 "Your words in full"): a longer transcript
+    goes on in the next message, at a word boundary, with nothing added.
+  - A caption under the recording follows the words after an empty line, as in a session's topic.
+  - A transcript that fits ONE message carries ⬆️ Merge when the bot keeps a transcript above it.
+  - Every transcript is recorded in `MessagingState::voiceTextEntries` (at most 40, `kVoiceTextEntriesMax`). A record is saved
+    once Telegram's answer gives its message id; a refused post drops it.
+  - It is posted whatever the 🎤 echo switch says: the transcript is the topic's whole point.
+  - Words that are white space only get "I heard no words in this voice note."
+  - A transcript whose correction failed is followed by a message of its own: "⚠️ Not corrected, so a word may be misheard: <why>"
+    (`VoiceTextNotCorrectedHtml`). Under the words, where a session's echo puts it, a copy would take it along.
+  - A failure and a refusal have the words they have in every topic, without their 🎤 (`WithoutMicrophone`): "I could not transcribe
+    this voice note: …". ⚠ That helper is for the bot's own sentences only: a 🎤 the owner typed in a caption stays.
+- **The transcripts an earlier build posted** (2026-12-21 to 23, with the 🎤 and italics) are edited to their words alone, once
+  (`_voiceTextMakePlain`, on the tick, after the start's check has found the topic). `VoiceTextEntry::plain` says which ones are done;
+  a record without the key is an old one.
+  - One at a time, behind every post and answer (`SendPriority::WorkLogEdit`). The record is busy meanwhile, so no merge plans with it:
+    a merge's edit that went first would lose the merged words to this one.
+  - Taken, "not modified" or refused with another 400: done. "message to edit not found": the record goes. No answer: again after 10
+    minutes (`kVoiceTextPlainRetryMs`).
+  - A transcript of several messages stays as it is: the bot knows only its first message.
+  - The opening message of a topic made before 2026-12-23 keeps its 🎤: its message id was never recorded. The owner can delete it.
+- **Typed messages:** plain words are left as they are. `/newsession` opens a new session's thread, as everywhere (§21.48). Any
+  other command gets the topic's help (`VoiceTextHelpHtml`). `/search` and `/search_tab` work as in every topic.
+- **The main view** answers a voice note sent there with the places a note is read. That list now names the voice2text topic.
+
+#### 21.66.4 ⬆️ Merge
+
+- **The button:** `v2t:merge`, stateless. The transcript is the message the button sits on (the callback query's message id), so
+  the button works after a restart too.
+- **The plan** (`PlanVoiceTextMerge`): the target is the record right ABOVE the tapped one. Merged-away transcripts and ones found
+  deleted leave the list, so the target is the nearest transcript still there.
+  - Busy: an edit of either one waits for Telegram (a merge into or out of it, or the clean-up of an old look).
+  - TooLong: either one spans several messages, or the two would not fit one message (4,096 characters of HTML; an `&`, `<` or `>`
+    counts as its escape). The words are never cut.
+  - NothingAbove: the first transcript. Unknown: no record for the tapped message (merged already, or older than the 40 kept).
+- **The text** (`JoinVoiceText`): the owner's rule. White space at the seam is dropped (the end of the first, the start of the
+  second), then ONE line break joins them. There is never an empty line between them, and the second always starts its own row.
+  Line breaks inside either text stay.
+- **The work:** one `editMessageText` gives the target the merged words, with the target's own ⬆️ Merge given back (an edit
+  without a keyboard removes it). Both records are busy until Telegram answers.
+  - **Taken** (or "message is not modified": an earlier answer was lost): the records follow. The tapped message is then deleted
+    (`deleteMessage`). Past Telegram's 48 h for a bot's delete (`CardTooOldToDelete`), or when the delete is refused, it is edited
+    to "⬆️ merged into the message above" with no button.
+  - **"message to edit not found"** (the user deleted the target): the target's record is dropped and the merge goes one
+    transcript up, at most 8 tries.
+  - **Anything else:** both records are freed, and the toast says why.
+- **The tap:** the button spins until the edit and the delete are in (§21.28). The toast says what happened ("⬆️ Merged into the
+  message above", or why not).
+- **Chains:** a merged message keeps its own ⬆️ Merge, so several notes grow one message, ready to copy. A merge into a transcript with
+  the old look cleans it too: its edit writes the words alone.
+
+#### 21.66.5 The code
+
+- **Pure, harness-tested:** `AgentMaster/MessagingVoiceText.h`. It holds the name, the icon and the color; `VoiceTextEntry` with
+  its JSON; `AppendVoiceTextEntry` and the lookups; `JoinVoiceText`; `PlanVoiceTextMerge` and the toasts; `VoiceTextPages` (the words
+  alone) and `NextVoiceTextToMakePlain`; the button rows; the "gone" refusals; `WithoutMicrophone`; and the texts. `MessagingVoice.h`
+  gains `TranscribeForText`, `DecideVoiceNoteRoute`'s `voiceTextThread` (default 0) and the main view's answer.
+- **Service:** `Messaging.VoiceText.cpp` holds `_ensureVoiceTextTopic`, `_voiceTextPost`, `_voiceTextMakePlain` /
+  `_onVoiceTextMadePlain`, `_handleVoiceTextMessage`, `_onVoiceTextTap` / `_voiceTextMerge` / `_onVoiceTextMergeEdited`,
+  `_voiceTextRetire` and `_toastScopeTaps`. The seams:
+  - `Messaging.Voice.cpp`: the route, `forText`, the vocabulary, the post, and the refusals and the failure without their 🎤.
+  - `Messaging.Inbound.cpp`: the routing and the tap.
+  - `Messaging.cpp`: the tick calls, the per-start resets, the identity reset, the outbox's hold, probe and gone handling, and the
+    directory chip.
+  - `MessagingModels.h`: `voiceTextThreadId` and `voiceTextEntries`, saved in the state store's head row.
+  - `MessagingOutbox.h` (`HeldThread::voiceTextTopic`) and `VoiceBridge.h` + `VoiceTranscriber.cpp` (`VoiceNote::forText`).
+- **Tests:** `tests_voice_text.cpp` (m5).
+  - `TestVoiceTextTopic`, the pure half: the constants, and a callback data no other family's prefix takes; `JoinVoiceText`'s one line
+    break; every verdict of the plan, a chain of merges, and a deleted target going one up; the records' JSON and cap; the look; no 🎤
+    in any text; the route, and the state round trip.
+  - `TestVoiceTextService`, the real service without threads or a network (`messaging_test_peer.h`, the peer §21.67's tests use too):
+    from a transcribed note, a tap, a refusal or a tick to the message Telegram gets.
+
+#### 21.66.6 Logs
+
+hooks.log:
+- `[msg] topic created: voice2text (thread N, icon 🎤)`.
+- The start's check: `[msg] voice2text topic (thread N) is there: name "voice2text", icon 🎤`, or `… Telegram did not find it (…);
+  asked again in 20 s`, then `… is gone in Telegram (two checks); a new one is made`.
+- `[msg] the voice2text topic could not be created (…); tried again in 60 s`.
+- A note: `[msg] voice2text topic voice note queued for transcription (message N, voice, S s, posted back as text: the fleet's names
+  are its vocabulary)`, then `[msg] voice2text topic voice note transcribed (message N, …): posted as text`, then `[msg] voice2text
+  topic: voice note N posted as text (C chars, P message(s)[, with ⬆️ Merge][, not corrected: said under it])`.
+- An old look cleaned: `[msg] voice2text: message N shows its words alone now (an earlier build had posted it with the 🎤 and italics)`,
+  or `… could not be edited to its words alone (…); it stays as it is` / `tried again in 10 min`.
+- A merge: `[msg] voice2text: ⬆️ Merge of message N into message M queued (C chars)`, then `[msg] voice2text: message N merged into
+  message M (C chars)`. Or `… not done: <toast>`; `… message M is gone (deleted in Telegram); the merge of message N goes on with the
+  transcript above it`; `… Telegram refused the merge …`; `… the merged message N could not be deleted (…); it now says it was
+  merged`.
+- `[nav] remote telegram voice voice2text seconds=S` / `-> text chars=C`; `[nav] remote telegram voice2text merge msg=N thread=T`
+  / `merged msg=N into=M` / `topic created thread=T`.
+
+voice.log: `[voice] voice2text <engine>: … (the fleet's: F folder(s), T title(s) offered) …`.
+
+#### 21.66.7 Limits and open
+
+- The bot keeps the newest 40 transcripts. A ⬆️ Merge on an older one is refused ("can no longer be merged").
+- A note transcribed while its topic was made again is posted where the old topic's posts go (the new topic), without a record.
+  It takes no part in a merge.
+- A topic the user deletes while Agentmaster runs is noticed only when the bot next posts there, or at the next start's check.
+- There is no undo of a merge. Merging goes only "into the one above".
+- Turning voice notes OFF keeps an existing topic. Notes there are answered "Voice notes are off".
+- An older build that runs in between knows nothing of the topic: a message there would start its new-thread wizard.
+- A note still being transcribed when Agentmaster stops is lost without a word: its 👀 stays, and the recording stays in the chat to
+  send again. (A session's note is answered at the next start, §21.65.) Offered to the owner on 2026-12-23, not built.
+- **Copying with one tap** (checked 2026-12-23; offered to the owner, not built). A copy takes two taps now (Android: the message, then
+  Copy).
+  - A 📋 Copy button (`CopyTextButton`) copies at most 256 characters (Bot API 10.5). The owner's third note was 469 characters long, and
+    a merged text is longer still.
+  - Typewriter text (a `code` entity) copies WHOLE at one tap, at any length: `URLSpanMono.copyToClipboard` in Telegram for Android,
+    `MonospaceClickHandler::onClick` in Telegram Desktop. The price is the typewriter font, and a tap meant for the message menu copies
+    too.
+- **The wait** (measured 2026-12-23): most notes wait for the engine to load, not for the transcription. VOICE.md §6.2.
+
+**Check after the build** (dev, the dev bot, a voice worker configured):
+1. The start: a topic `voice2text` with the 🎤 icon appears with its opening message (hooks.log `topic created: voice2text`). The
+   pinned directory lists 🎤 voice2text under 🔎 Search.
+2. A voice note there: 👀, then a message with its words in normal type, quoting the note, with no button (the first one). Copy it and
+   paste it elsewhere: the words and nothing else. Nothing is queued anywhere.
+3. A second note: its transcript carries ⬆️ Merge. Tap it: the button spins, then the first message reads both texts with one line
+   break and no empty line. The second transcript is gone, the second voice note stays, and the toast reads "⬆️ Merged into the
+   message above".
+4. A third note, ⬆️ Merge: the first message holds all three, each starting its own row.
+5. Delete the topic in Telegram, then restart Agentmaster. About 20 s after the start a new voice2text topic appears (hooks.log:
+   `is gone in Telegram (two checks); a new one is made`, then `topic created: voice2text`).
+6. A typed message there gets no answer; `/help` gets the topic's help; `/newsession` opens a new thread with its wizard.
+7. Rename the topic in Telegram, then restart: it is named `voice2text` again.
+8. The first start over a topic an older build made: its transcripts lose the 🎤 and the italics within a few seconds of the start's
+   check (hooks.log `shows its words alone now`), and the ⬆️ Merge under them stays. A second start edits none.
+
+### 21.67 An edit must be worth its call: a start that edits nothing, cards compared with what Telegram confirmed, alerts first (2026-12-22; NOT BUILT — the next build must purge: `MessagingModels.h`'s `TopicRecord` and `CardExtras` and `Messaging.h`'s `CardState` and `MessagingService` gained members)
+
+> The owner's request (2026-12-22), on finding 5 of that day's review: "Every start re-edits every Telegram card for nothing,
+> which delays alerts." — "tackle telegram effectiveness of edits and dedup so we dont ask for redundant edits".
+
+#### 21.67.1 What it cost, and why
+
+Measured on production (messaging.log and hooks.log, read only; ~930 topics):
+
+| start | card edits | refused as "message is not modified" | the last one |
+|---|---|---|---|
+| 12-12 15:43 | 936 | 806 | 16.7 min after the start |
+| 12-12 17:04 | 970 | 868 | 16.6 min |
+| 12-15 18:22 | 1,018 | 857 | 17.0 min |
+| 12-20 20:53 | 969 | 861 | 17.4 min |
+| 12-22 11:50 | 1,021 | 862 | 17 min |
+
+After the 12-20 start 429 messages still waited at minute 10. An approval request two minutes in rang **6.5 minutes** late, a rename
+came 16 minutes late, and the pinned directory "got no answer for 15 min". In the 233 hours of normal running since 12-12 the bot
+made 22,146 edits, 20,041 of them of cards (86 an hour). Card edits also earned the two worst flood holds: 21 minutes (§21.4) and six
+hours (§21.49).
+
+Three causes:
+
+1. **A start loses three facts of the card.** The model, the effort and the context size ("opus-5-5 · max · 427K") are read from the
+   running claude and its transcript, and are not saved. So the first look after a start rendered every card without them, found
+   every text changed, and queued an edit for every card. Once the scanner had read the transcripts the texts were back, the new
+   edits replaced the queued ones, and Telegram answered "not modified". (A parked tab's effort never came back: that edit was
+   real, and pointless.)
+2. **The bot compared with what it had QUEUED.** `cardTextHash` was written when an edit was queued, so a card that was again what
+   the topic showed looked changed. And an edit still queued at a quit left a card no later start corrected.
+3. **The context size is a number that ticks.** Replaying the old rule (any change, 20 s apart) over the transcripts of those ten
+   days gives 18,950 edits for it alone, ~95 % of the cards' edits.
+
+On top of it a ring — the card sent again with sound, for an approval, an error or an exit — was queued at the cards' own priority,
+behind all of them.
+
+#### 21.67.2 The rules
+
+- **Shown is what Telegram answered.** `TopicRecord::cardTextHash` is written by the answer of the post or edit that carried the text
+  (`_noteCardShownLocked`). While an edit is on its way the card is compared with that edit's face (`CardState::queued`), since
+  that is what the topic will show.
+- **A queued edit that is not needed is taken back.** The card is again what the topic shows, or a re-post is about to replace it
+  (`_dropCardEditLocked`). Its tapped buttons are answered, or wait for the re-post.
+- **A queued edit is brought up to date in its place.** The call is made anyway, so it says the newest. In the outbox an edit that
+  replaces a queued one keeps its place and the better of the two priorities (`_enqueue`). Before, it went to the back: behind a
+  long backlog a busy card never got its turn, and a tapped button's edit fell to a card's priority.
+- **What a start loses is what the card showed.** `cardModel`, `cardEffort` and `cardContextK` are saved with the topic, and
+  `CardPlaceFactsFor` fills a gap from them until the session's own facts are known again.
+- **`DecideCardEdit`** (`MessagingCardEdits.h`) judges every card whose text differs:
+
+  | what changed | when it is edited |
+  |---|---|
+  | a FACT: the state and since when, the title and its color, the note, a parked tab, the folder, the branch, the runner, the queue, an error, the restart plan, the recap, the buttons' page | at once for a state change, a rename or a tap; else 20 s after the card's last edit |
+  | the context size | when it moved by 25K; at rest any difference, once the number stood still for 30 s (so a card at rest is exact) |
+  | the unsent draft at the PC | once it stood still for 30 s; typing edits nothing |
+  | nothing about the session: a restart, a new day in a clock time, the global pause where nothing is queued, a new build's layout, a model or effort alone | one card per 10 s across the chat, within the call budget, from 3 minutes after the start (`_takeCardFormatSlot`, §21.15's slow lane) |
+  | only a ticking number or a half-typed draft | with the card's next change |
+
+- **A re-post replaces the edit before it.** Newer messages below the card mean it is sent again at the bottom six seconds after
+  they went quiet. An edit meanwhile was spent on a message about to be deleted — at every turn's start and end. It now waits
+  for the re-post, at most 15 s (a topic whose messages never stop is edited after all).
+- **A ring goes first.** It is queued at the head (`SendPriority::Final`), and `_liftThreadPosts` lifts what its topic was told before
+  it, so the ring never lands above its own turn. A silent post of the card still in the queue is lifted too. A turn's reply does
+  the same: queued in one tick with a remark, it used to land above that remark.
+- **The last gate** (`ShownEdits`, in the send loop, right before the call): an edit identical to the last one Telegram took for that
+  message is answered "not modified" here, and its call slot goes back. It covers every kind of edit — cards, prompt lines, queue
+  tickets, question cards, pickers, the directory — so a new kind needs no dedup of its own. A failed edit, or one that uploads a
+  picture, makes its message unknown, and the next edit goes.
+
+The facts are not a second list to keep: `CardExtras::factsOnly` renders the same card with the clock times as minutes and without the
+values that tick, and two such renders are compared by hash, inside one run only. ⚠ A line added to `BuildCardText` is a fact by
+itself. A value that ticks must stay out of that render, or every tick becomes a call.
+
+**The step of 25K** was picked without a question, as one constant (`kCardContextStepK`). The ten days, replayed (74 transcripts of 66
+sessions, 72,835 replies):
+
+| rule | edits in ten days |
+|---|---|
+| any change, 20 s apart (before) | 18,950 |
+| moved by 10K | 6,637 |
+| **moved by 25K** | **2,803** |
+| moved by 50K | 1,417 |
+| moved by 100K | 734 |
+| any change, 2 / 5 / 10 minutes apart | 6,127 / 3,102 / 1,905 |
+
+A step bounds how far behind the number can be, which a time gap does not. "At rest" alone is not enough for the exact number: a first
+run of the measurement below had sessions whose state read Waiting while their context still grew, and they were edited every 20 s
+again. So the number must stand still too (`kCardContextSettleMs`).
+
+#### 21.67.3 Before and after
+
+The real `MessagingService` with its threads and its own pacing, against a stand-in for Telegram that answers like it (an edit that
+changes nothing is refused). A program outside the repository, linked with the engine's objects in place of `TelegramApi.cpp`:
+
+| 930 topics | before | after |
+|---|---|---|
+| card edits of the start | 1,007 | 42 |
+| … for nothing: refused as "not modified", or made only to lose a fact and find it again | 967 | 0 |
+| … for the 40 tabs the restart parked | 40 | 40 (one per 10 s, from minute 3) |
+| the longest queue | 908 messages | 0 |
+| an approval request at 4:00 rings after | 844 s | 1.2 s |
+| ten sessions at work, card edits in 5 minutes | 150 | 42 |
+
+**On a copy of production's own data** (2026-12-22: its 943 topics, sessions, notes and settings; every tab parked, as after a restart;
+the model and the context size read from the real transcripts by the scanner's own parser; the stand-in instead of Telegram) the first
+start of this code makes **15 card edits**: six sessions that went idle with the restart, the same six again once their transcripts
+were read (their records did not know the three facts yet, which is so only at this first start), and three cards through the slow
+lane. The queue was empty at every half minute, and after four minutes each of the 943 cards said what its session says.
+Production's own start that morning had 862 card edits refused as "not modified".
+
+#### 21.67.4 The code
+
+- `MessagingCardEdits.h` (new, pure): the constants, `CardFace`, `CardDraftHash`, `CardContextWorthAnEdit`, `DecideCardEdit`,
+  `SlowCardEdit`, `IsMessageEdit`, `EditPrint`, `ShownEdits`.
+- `MessagingModels.h`: `TopicRecord::cardModel` / `cardEffort` / `cardContextK` (additive keys, omitted when empty; volatile for the
+  older-writer repair, PERSISTENCE.md §17), `CardPlaceFacts`, `CardPlaceFactsOf` / `For`, `CardDraftWords`, `CardExtras::place` /
+  `factsOnly`, `BuildCardText`.
+- `Messaging.cpp`: `_refreshCard`, `_postCard`, `_cardEditFormHandler` (now also the confirmation), `_noteCardEditFailed`,
+  `_enqueue`, `_liftThreadPosts`, the gate in `_sendLoop` (`_editChangesNothing`, `_noteEditAnswered`, `_answerItem`),
+  `_takeCardFormatSlot`, `_rekeyTopic` (the new conversation does not inherit the old one's facts, not even from an answer that
+  comes late).
+- `Messaging.Inbound.cpp`: the `/status` and `/card` copies name the model and the effort the card names.
+
+A refused text (a 4xx in every form) is not sent again until the card says something else (`CardState::refusedHash`). An edit that
+got no answer is due again. One that left the outbox and was never answered counts as lost after three minutes
+(`kCardEditAnswerStallMs`).
+
+#### 21.67.5 Logs
+
+hooks.log:
+- `[msg] traffic (10 min): … edits(card=N …) spared(same=N withdrawn=N)` — `spared` is what did not go: `same` the last gate's,
+  `withdrawn` a card's queued edit taken back. A growing `same` says that some caller asks for the same thing twice.
+- `[msg] <id8> card edit taken back before it went: the card is what its topic shows`.
+- `[msg] <id8> card re-edited although its session did not change (a restart, a new day, the runner's pause or a new build draws it
+  differently; such cards go one at a time)`.
+
+#### 21.67.6 Tests
+
+`TestMessagingCardEdits` (`tests/tests_messaging_cardedits.cpp`, 136 checks): the pure rules (all 512 combinations of the verdict), every
+fact and every non-fact of the card, the record's keys, and the REAL service without threads, clocks or a network, through
+`MessagingServiceTestPeer` (a friend of the service, defined in that file): it queues, takes, answers and refuses as the send loop
+does. Thirty-six breaks, one at a time in a private copy (the hash written when queued, nothing withdrawn, a ring at the cards'
+priority, a late answer recorded for the next conversation, …), each made it fail.
+
+#### 21.67.7 Limits and open
+
+- A parked tab's card keeps the effort it showed last: nothing on the PC names it before its claude runs again.
+- The first start of the build that brings this finds records without the three facts: see 21.67.3 for what that start costs.
+- The slow lane shares the history replay's budget (18 calls a minute, everything included). A change of the card's layout reaches
+  ~930 cards in about 2.6 hours; a card with any change of its own gets the new layout with it.
+- Only the newest edit of a card is tracked. Two threads refreshing one card in the same instant (a tap and the tick) can leave the
+  older text on it; the three-minute bound then corrects it.
+
+**Check after the build:**
+1. The start: no burst. The first `[msg] traffic (10 min)` line has `edits(card=…)` in the tens (12-22's start with the old code:
+   539, then 482), and messaging.log gets no run of "message is not modified".
+2. An approval request in the first minutes after a start rings within seconds.
+3. A session at work: its card changes at the turn's start and end and when the context moved by 25K. At rest it shows the exact size.
+4. Type in a tab for a minute: its card does not change. Stop for half a minute: it quotes the draft.
+5. ⚙️ Session, then ◀ Back, quickly: the card ends on its main buttons, and both taps stop spinning.
 
 ## 22. Folder groups — the topics grouped by working folder (2026-10-17; discovery, DESIGN ONLY, nothing built)
 

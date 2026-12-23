@@ -1434,6 +1434,41 @@ The 270 s sample caught background rebuilds of the 47-tab window's page (§15d):
 
 Recommended: 1 with 2, as the side panel did (§10j, §14), and the first two items of 3 at once.
 
+**Done in code 2026-12-04 (§20j item 4, the owner's pick "The side panel's full recipe" — over "in place + virtualized
+tree", "in place only", "only the cheap fixes" and "leave it"; NOT BUILT, a PURGE: `AgentManagerContent.h` members):**
+directions 1 and 2 for the board's five state columns AND the Explorer Tree, plus 3's first item.
+
+- Each state column and the tree (LOCAL / GLOBAL) hold only the elements near their viewport, between two spacers
+  (`VirtualListWindow.h`), edited with the fewest removes / inserts / moves (`KeyedListDiff.h`). Every card and row has
+  a KEY — a 64-bit FNV-1a over every fact it draws (`AgentMaster/BoardVirtualList.h`, `CardKeyBuilder`, harness-tested:
+  `TestBoardVirtualList`): a refresh keeps every realized element whose key still matches, remakes a changed one in its
+  place, and builds only what a scroll brings in. A Home therefore makes and destroys only the cards and rows whose facts
+  changed while the page was hidden, and a refresh while it is up only the changed ones.
+- The rows: `_RebuildBoard` writes each column's ids, keys and `_boardSnapshot` indexes, `_SyncBoardColumnRealized`
+  realizes them; `_RebuildTree` writes `_treeRows` (`TreeRowSpec`) and `_SyncTreeRealized` realizes them — the old
+  element-building blocks moved unchanged into `_MakeTreeHeader` / `_MakeTreeSessionRow` / `_MakeTreeRenameBox`.
+  `_boardSnapshot` (the refresh's own `SnapshotLive`) is kept until the next refresh, so a row realized later is built
+  from the data it was keyed on. The ticks' lists are rebuilt from the realized elements after each pass. A refresh that
+  re-entered a pass is deferred a tick (`_AnyRealizePassRunning`).
+- One card height per column (the owner accepted it with the pick): the stride is measured once from the first
+  realized cards and every card is pinned to it. So the card's optional parts stopped changing its height: the tag
+  strip and the timing, model and queue rows are always there (empty when they have nothing), the draft's dots lead the
+  queue row, the codex pill sits beside the folder, and the Error column's reason is clamped to two lines (all of it in
+  its tooltip). Tree rows (not the rename box) are pinned to the tree's measured row height.
+- The tree groups its sessions by folder ONCE (`NormDirKey`): it walked every session once per folder in five places
+  (~700,000 path compares at 960 sessions in ~150 folders), and the LOCAL scope deep-copied every in-scope session
+  per rebuild (now pointers into the snapshot).
+- `SetExternalClaudes` goes through the paced `_RefreshFromRegistryEvent` (3's first item).
+- Not done: 3's "copy only the sessions in scope" (the snapshot is the window's own sessions in the big window anyway)
+  and "catch up before the root enters the live tree" (a catch-up builds almost nothing now); 4.
+
+Checked without a build: `cl /Zs` of `AgentManagerContent.Board.cpp`, `.Tree.cpp` and `.cpp` (0 errors; planted errors in
+the card key, the column pass, the tree's rows and the tree pass each reported, and nothing else); the engine harness
+17,148 checks (`TestBoardVirtualList` all passing; only the 3 known TaskbarBadge failures). After the build: Home in the
+960-tab window — the `[manager] slow rebuild` line should be gone (a rebuild well under a second) and `stacksnap` should
+show no `RemoveAllElements` burst; scroll each column and the tree fast (no blank band, no jump), select a card far down
+(it scrolls into view), rename from the tree, collapse a folder, switch LOCAL / GLOBAL / EXTERNAL.
+
 ### 15f. How it was measured
 
 ```bash
@@ -1524,7 +1559,12 @@ The fix went out the same morning (production 0.8.0.11, `e7a8c3aa2`: a purged lo
   started 0.8.0.11, which reopened its 4 windows and answered at once.
 - Why the last thread never ran is not known (no kernel tools without admin; the package's PLM state reads Unknown, as
   for any full-trust app). The swap script could check the stopped GUI is GONE before draining, and treat a relaunch
-  that starts no process as a failed rollback; neither is done.
+  that starts no process as a failed rollback. Both were done on 2026-12-04 (`tools\Swap-AgentmasterLayout.ps1`, "A
+  stop that does not take"; the owner's pick, with a 90-s wait): a stopped GUI still listed 90 s after its stop is
+  stuck, the drain is skipped and the register runs with `-ForceApplicationShutdown` from the first attempt, the same
+  recovery as the one above; when the retries run out with the package still in use, one forced attempt replaces the
+  rollback; a rollback's relaunch counts only when a process of it is up 10 s later, else `ROLLBACK FAILED`;
+  install-build.ps1 no longer counts a stopped GUI as the old version brought back.
 
 ### 16f. How it was measured
 
@@ -1623,7 +1663,8 @@ rebuilds in windows they WERE looking at.
 ### 18c. The fix (`AgentManagerContent.{h,cpp}`, `TerminalPage::WindowActivated`; no data member added)
 
 - **The foreground gate:** `_Refresh` now treats a page in a window that is not the OS foreground window like a hidden
-  one: `_refreshDirty = true`, the keep-awake hold re-evaluated, no rebuild. The test is the existing
+  one: `_refreshDirty = true`, no rebuild (it also re-judged the keep-awake hold until 2026-12-04, when the hold moved to
+  the app-wide hub, AGENT_MANAGER.md *Keep Awake*: no page reads the fleet for it any more). The test is the existing
   `_windowForegroundProvider` (`GetForegroundWindow() == hwnd`, wired in `_WireAgentManagerContent` for the
   focus-steal fix). Every automatic trigger funnels through `_Refresh`: the registry notify and its trailing
   timer, the 30 s tick's fallback rebuild, `SetExternalClaudes`, `RefreshNow`, `ApplyExternalSettings`,
@@ -1799,4 +1840,358 @@ pwsh -NoProfile -Command "(Get-Process -Id <pid>).Threads | Sort-Object StartTim
 dotnet run tools/uistalls.cs -- <pid> 60 20        # the stalls a key press waits behind (read-only)
 ./stacksnap.exe sample <pid> 70 5 <uiTid>          # §13h for the setup; never suspends a thread
 rg -n "ui-latency|ui-stall|tab-switch-settle|tab-switch-slow|slow rebuild" <profile>/hooks.log   # [ui-latency]: once built
+```
+
+## 20. Production 0.8.0.21, read-only: what the UI thread does, and what can leave it (2026-12-04)
+
+The owner's "go over the stats of production (read-only): perf problems, UI thread lags, long running code we can move out
+of the UI thread". Production 0.8.0.21 (pid 35340, up since 13:16), 4 windows, 1,196 tabs (960 in one window), 8 running
+Claude sessions, the Telegram bot on. Nothing was changed, suspended or injected; findings only (§20j is the list).
+
+### 20a. How it was measured
+
+- `stacksnap sample` of the UI thread (tid 30572, the `[ui-latency]` lines' "UI thread") for 15 minutes, 14:10:17–14:25:26,
+  with the build's PDBs (`x20261204-2`'s symbols zip, fetched from worker2's API onto Q:), plus stacksnap's new `.timeline`
+  output: each sample's wall-clock time, so a moment hooks.log stamped can be matched to its stacks (`tools/cpuhunt/tlan.py`,
+  `under.py`, `around.py`). `tools/uistalls.cs` sent WM_NULL every 20 ms over the same 15 minutes; `stacksnap top` named
+  the threads; `tools/perfwatch/lagmine.py` read the 16 runs of hooks.log since the latency monitor (§19).
+- ⚠ That run sampled every ~16 ms: `Sleep(4)` rounded up to the 15.6-ms tick, and Windows did not honor `timeBeginPeriod`
+  for most of it. stacksnap now waits on a high-resolution waitable timer (every 4–6 ms in a 30-s check). The owner was
+  mostly away: three tab switches (small windows), ~20 window activations, a notification card's click, mouse movement
+  14:15–14:21. The tab switch in the big window and the Agent Manager page were not caught live; §20h has their history.
+
+### 20b. At rest: fine
+
+- The UI thread: 6.6 % of a core (65.8 ms/s) over the 15 minutes, 7.7 % of the samples busy. WM_NULL round trips: p50
+  0.6 ms, p90 1.4, p99 8.9, max 98; 7 of 28,959 over 50 ms, none over 100. `[ui-latency]`: no minute with a wait of
+  100 ms or more in the window; five since the start (the longest 1,386 ms at the process's start).
+- The engine threads, off the UI thread (`stacksnap top`, 10 s): the Telegram tick 23 ms/s, the scanner 19, the observer
+  16, the fleet writer 6, the latency monitor 3.
+
+### 20c. Where the UI thread's busy time goes (the 15 minutes)
+
+| Entry | % of busy | ms/s |
+|---|---|---|
+| XAML's frame walk (`CXcpBrowserHost::OnTick`) | 21.0 | 16.1 |
+| XAML input routing (pointer moves, keys) | 13.1 | 10.1 |
+| the message loop, kernel calls, Windows' shcore thread hook (unnamed "other") | ~20 | ~15 |
+| `_ReconcileClaudeTabsImpl` | 3.5 | 2.7 |
+| `_ScanPendingInputImpl` | 2.4 | 1.9 |
+| `_ObserverProbeImpl` | 2.3 | 1.8 |
+| `_SweepClaudeLivenessImpl` | 1.4 | 1.0 |
+| the re-theme (`_updateThemeColors` + `_ApplyTabThemeColorsChunk`) | 1.6 | 1.2, in bursts |
+| the side panel's tick, the cache-warm and inferred-color scans, registry notes | ~2.3 | ~1.8 |
+
+Busy stretches of 40 ms or more: 444, most of them mouse-move stretches (§20f); of our lanes, the observer probe 22, the
+liveness sweep 21, the reconcile 19, the pending-input scan 12, the re-theme 8.
+
+### 20d. Every tab switch and window activation re-themes every tab
+
+- `_UpdatedSelectedTab` (every tab switch) and `WindowActivated` (every focus change of a window) call
+  `_updateThemeColors()`, which runs `rootPane->UpdateResources(_paneResources)` for EVERY tab at once, then queues
+  `Tab::ThemeColor` for every tab in chunks (`_ApplyTabThemeColorsChunk`).
+- `Tab::_ApplyTabColorOnUIThread` constructs its eight `SolidColorBrush`es — `Media::SolidColorBrush b{}` creates the
+  object — BEFORE the output-equality gate of §17 (0f014a873). An unchanged tab still makes and destroys eight brushes, and
+  each destroy is a `CEventManager::RemoveObject`: a linear search of XAML's process-wide event table (§15c). Under
+  `_ApplyTabThemeColorsChunk`, 69 % of the samples are that removal.
+- Measured: 20 such events in the six active minutes, each ~50–100 ms of UI time (3–6 samples at ~16 ms); in the
+  960-tab window each one makes and destroys ~7,700 brushes, and an Alt+Tab pays it twice (the window losing focus and the
+  one gaining it). The history of the switch's content-swap lap (median 232 ms in run 13, §20h) fits.
+- Fix (on the UI thread; nothing to move, the work is waste): the brushes after the gate (the colors before it are plain
+  values); in `_updateThemeColors`, skip both per-tab loops when the window's inputs equal the last apply's (the row color,
+  the two tab theme colors evaluated over the focused content's brush, the requested theme, `_activated`); and
+  `UpdateResources` only when `_paneResources` changed.
+- **Done in code 2026-12-04 (the owner's pick "Both fixes"; NOT BUILT, no purge — no header changed):**
+  - `Tab::_ApplyTabColorOnUIThread` works on plain color values up to its output-equality gate and makes its eight
+    brushes after it: an Alt+Tab that changes no font pick makes no XAML object.
+  - `TerminalPage::_updatePaneResources` keeps the brush objects the panes hold while their color and opacity are
+    unchanged (a brush made from a color only when it changes; a resource brush kept when it paints alike).
+  - `Pane::UpdateResources` skips its `UpdateVisuals` when handed the three brush objects it already holds (an identity
+    compare) and still visits its children: a new pane starts with none, so its first push always applies, and every
+    other border change (focus, broadcast, a split) calls `UpdateVisuals` itself.
+  - Not done (the owner's "Both fixes", not "Both + skip the batch"): the window-level key that would skip queuing the
+    per-tab `ThemeColor` calls; `Tab::ThemeColor`'s own input gate already returns at once for a colored tab whose inputs
+    did not change.
+  - Checked: `cl /Zs` against the TerminalApp PCH — `Pane.cpp` clean; `Tab.cpp` only HEAD's own projection error (a newer
+    IDL member); `TerminalPage.cpp` compiled as an overlay on the check tree's own copy (the plain run stops in the old
+    projection before line 5400), clean; a planted error was reported at its line in each of the three.
+  - After the build: `under.py` on a recording with Alt+Tabs — no `CSolidColorBrush` destruction under
+    `_ApplyTabThemeColorsChunk`, and the re-theme events a few ms each instead of 50–100 ms.
+
+### 20e. The periodic lanes: data work that can leave the UI thread
+
+Each wakes every ~2.5 s on the UI thread and walks every bound tab of its window (~960 in the big one):
+
+- `_ReconcileClaudeTabsImpl` (2.7 ms/s; 19 bursts of 40 ms or more): half in `SessionRegistry::LiveTabBindings` — every
+  live session's id, folder and token copied and hashed into maps (§19d) — then a pane walk per tab that formats each
+  connection's id (`GuidToPlainString`).
+- `_ObserverProbeImpl` (1.8 ms/s; 22 bursts): `ProcessObserver::Activity` copies every tab's activity row each probe
+  (25 %), `GuidToPlainString` per tab (14 %).
+- `_SweepClaudeLivenessImpl` (1.0 ms/s; 21 bursts): a pane walk and a `GuidToPlainString` per tab, the registry's lock per
+  tab (`SetStarted`, which writes nothing when unchanged).
+- `_ScanPendingInputImpl` (1.9 ms/s; 12 bursts): `GetForCards` per tab (39 %, a lean copy each), and `LoadDirColorIndex`
+  reading and parsing dir-colors.json again every pass (14 %).
+- Smaller: `_ScanCacheWarmTabsImpl` and `_ScanInferredTabColorsImpl` (`GetForCards` per tab), `_SidePanelPeriodicTickImpl`.
+
+Fix directions: (1) a per-window tab table kept on the UI thread at add / remove / bind (tab → session id, the WT_SESSION
+string, the shell pid, a weak control), so no lane walks panes or formats a GUID per tick; (2) each lane computes on a
+worker from that table's snapshot and the registry's shared lean copies (`SharedLiveForCards`, PRESSURE_POINTS.md item 6)
+and posts back only the tabs whose UI must change — the UI thread keeps the XAML writes and the terminal-buffer reads,
+which concern started tabs only (8 today); (3) the folder colors cached by the file's stamp.
+
+**Done in code 2026-12-04 (the owner's pick "Move the lanes to a worker"; NOT BUILT — a PURGE: `TerminalPage.h` gained
+members):** `TerminalPage.AgentLanes.cpp` runs the four lanes as ONE tick (`_RunAgentLanesTick`, from the scanner's
+liveness probe in place of the four calls):
+
+1. **UI thread, cheap.** The heartbeat (`NoteUiHeartbeat`) and the note belt; the **tab table** (`_laneTabs`: each tab's
+   terminal panes in `WalkTree` order — the connection, its lowercased WT_SESSION formatted once per connection object,
+   the shell pid) brought up to date by `_LaneRefreshTable`: only the tabs an event marked (`_LaneMarkTabDirty` from
+   `_activePaneChanged`), every tab after `_tabs.VectorChanged`, a connection swap (the two restarts and upstream's) or
+   the deactivate's content swap (`_LaneMarkAllDirty`), and every 30 s (the belt); one pass over `_claudeTabs` (each bound
+   session's tab key and whether the reconcile would call it set up, and the hover-arm self-heal).
+2. **Worker** (`winrt::resume_background`): the panes' connection states (an atomic in the connection), the ConPTY
+   shell pids, the registry's `SharedLiveForCards` (one shared pointer per session, no per-tab copy); the decisions over
+   plain facts (`AgentMaster/TabLanes.h`, the old rules, pinned by `TestTabLanes`): started changes and deaths
+   (`JudgeLiveness`), adoption candidates, the pending scan's sorting (not Claude / swap / restore pending / not started /
+   started); the roster published to the observer (`PublishRoster` locks).
+3. **UI thread, rare.** Only what changed: every adoption re-checked against `_claudeTabs`; every started change and
+   death re-judged over a LIVE walk of that one tab (`_LaneLiveFacts`, the controls' own states) before
+   `SetStarted` / the archive (`_LaneArchiveDead`, the sweep's block moved unchanged); a box state set to Unknown only
+   after the control is seen not started; a not-started tab's dots painted only when they change (`_laneDotsApplied`;
+   every 30 s all of them, the belt for a recolor nobody repainted); the started sessions' input boxes read as before
+   (`_PendingScanStarted`, the old per-session body moved unchanged). A stale table can delay an action by a tick, never
+   cause a wrong one.
+4. **The probe's settle and its copies of the observer's tables** (and the two maps built from them, rows moved, not
+   copied) on the worker, then the bind pass on the UI thread (`_ObserverProbeBindPass`, the old second pass; the External
+   census pushed first, as before).
+
+The tick never stacks (`_laneTickInFlight`; a tick asked for meanwhile — the Manager's refresh, which now calls
+`_ObserverProbe` → `_RunAgentLanesTick` — runs once more after it), and its whole body after the latch runs in one `try`,
+so a throw anywhere is logged and the latch still clears. The worker never touches a Tab, a control or XAML; the tick's
+frame ends on the UI thread. Kept on the UI thread: the cache-warm and inferred-color scans and the side panel's tick
+(not among the four).
+
+Checked without a build: the engine harness on a Q: copy — 17,046 checks, `TestTabLanes` all passing, only the 3 known
+TaskbarBadge failures; `cl /Zs` of `TerminalPage.AgentLanes.cpp` (0 errors; three planted errors — the tick, the moved
+pending read, the moved bind pass — each reported), `TerminalPage.AgentObserver.cpp`, `.AgentEngine.cpp` and
+`.AgentSessions.cpp` (0 errors each), `TerminalPage.cpp` (only HEAD's own 83 old-projection errors; a planted error at
+the `_activePaneChanged` mark reported; the restart mark lies past the old projection's reach and was read by hand).
+After the build: `tlan.py` on a recording — `_RunAgentLanesTickImpl` a fraction of the old four lanes' ~10 ms/s and no
+40-ms+ burst from them; hooks.log keeps its `[reconcile]`, `[liveness] dead -> archived`, `[pending]` and `[discover]`
+lines as before (a session's death still archives within a tick or two; a new claude still binds).
+
+### 20f. Moving the mouse
+
+- While the pointer moves over a window, the UI thread runs at up to ~60 % duty, in stretches of 0.3–1 s (the longest
+  "bursts" of §20c); a key still gets through between two moves (uistalls' maximum, 98 ms).
+- 86 % of input routing is XAML raising each `PointerMoved` to a handler:
+  `CEventManager::RaiseRoutedEventBubbling → CXcpBrowserHost::SyncScriptCallbackRequest → SendMessageW` to XAML's own
+  window, mostly kernel time, with Windows' shcore thread hook (`CThreadHook::s_CallWndProc`) in every sent message's
+  path. Every handler on the pointer's bubble path costs one such SendMessage per move (no third-party hook DLL is loaded:
+  only NVIDIA's, Notepad++'s shell extension and Windows' `wtdccm.dll`).
+- Over a terminal the path holds three: the terminal's own (`TermControl::_PointerMovedHandler`, 7.7 % of input), the side
+  panel's collapsed-card watch on `ContentArea` (handledEventsToo, raised even with the panel expanded, where it only tests
+  a flag) and the auto-hide tab row's on the root grid (`_AutoHideOnPointerMoved`, 5.7 %: `GetCurrentPoint(element)` makes
+  and destroys a transform object — another event-table search — plus two pointer kernel calls, every move).
+- Fix directions: one shared handler for the two Agentmaster watches, attached only while one of them needs it (a
+  collapsed panel; auto-hide on and the row away); positions from `GetCurrentPoint(nullptr)` or the cursor, the device
+  rects cached.
+
+**Done in code 2026-12-04 (the owner's pick "The loop feeds both watches", over "the loop feeds the row, the panel
+watches only when collapsed", "attach each watch only while needed" and "leave it"; NOT BUILT — IDL and `TerminalPage.h`
+members: a PURGE, which item 2 needs anyway):** neither watch has a XAML `PointerMoved` handler on the pointer's path any
+more. The app's main message loop already retrieved every `WM_POINTERUPDATE` (upstream shows a hidden cursor again from
+it); it now hands each one, before `DispatchMessage`, to the window it belongs to:
+
+- `WindowEmperor::_routeLoopPointerMove` — `GetAncestor(msg.hwnd, GA_ROOT)` against each `AppHost`'s window (upstream's
+  `_dispatchSpecialKey` mapping, without its fallback) → `AppHost::OnLoopPointerMove`.
+- The tab row: `NonClientIslandWindow::AutoHideOnLoopPointerMove` → `_AutoHideOnMove`, the rule the XAML path used, now
+  shared by both and asking the device (`IslandWindow::PointerIsTouch`, the mouse's id remembered) and the position
+  (`IslandWindow::IslandDipsFromScreen`) only when needed — a row that is out costs a move nothing.
+- The side panel's card: while the panel is collapsed the page says so (`ContentPointerMovesWanted` +
+  `ContentPointerMovesWantedChanged`, new in `TerminalPage.idl` / `TerminalWindow.idl`), and the AppHost hands each move to
+  `TerminalPage::ContentPointerMoved` in island DIPs; the page subtracts the content area's cached origin and judges it
+  (`_SidePanelStripJudge`, shared with the press path). Its press handler stays XAML but is attached only while collapsed.
+- The XAML move handlers stay as a FALLBACK: attached until the loop's first move for that window reaches them, which
+  removes them (`RemoveHandler` with the boxed object; logged once per window as `[tabrow] the message loop feeds the
+  pointer moves`). A window whose moves never reached the loop would keep today's behavior.
+- Behavior kept, with one difference: the loop sees moves the old ancestor handlers never heard (over a popup above the
+  content, over the floating tab row) — the card's zone is the content's edge, so it changes nothing that matters.
+
+Proven first in a real island under a real mouse (`tools/xaml-pointer-watch-probe`, a disposable Windows desktop on
+worker2, 2026-12-04): the loop retrieved all 2,130 moves, each addressed to `Windows.UI.Input.InputSite.WindowClass`
+under the probe's top-level window; the loop's island DIPs matched XAML's `GetCurrentPoint(nullptr)` 930/930 (worst
+0.02 DIP), and through a cached offset `GetCurrentPoint(element)` 930/930; `RemoveHandler` took the handler off the
+path (with its own box, and even with a new box of the same delegate) and a re-add brought it back. Per move, in that VM:
+312 µs with the terminal's handler and two ancestor watches, 186 µs with the terminal's alone, 179 µs with none — each
+ancestor watch 60–90 µs, the terminal's own plain handler ~7 µs.
+
+Checked without a build: `cl /Zs` of `IslandWindow.cpp`, `NonClientIslandWindow.cpp`, `TerminalPage.AgentSidePanel.cpp`
+and `TerminalWindow.cpp` (0 errors each; planted errors in the new template, the loop lambda, the DIP helper, the loop
+entry and the attach/detach each reported, and nothing else); `WindowEmperor.cpp` and `AppHost.cpp` add only the errors
+of the worktree's old `TerminalApp` projection, which lacks the three new `TerminalWindow` members (they exist once the
+IDL compiles). After the build: hooks.log's `[tabrow] the message loop feeds the pointer moves` once per window; the
+auto-hidden row still comes out at the top and the collapsed card at the edge; a stack recording while the mouse moves
+over a terminal shows no `_AutoHideOnPointerMoved` / `_SidePanelStripOnPointer` raise per move and a lower input share.
+
+### 20g. The frame walk
+
+- 16 ms/s at rest; 80 % in `HWCompTreeNodeWinRT::UpdateTreeChildren` — XAML's walk of the WinRT visuals hosted under its
+  elements (our Composition-API dots, sparks, rings and status glyphs: `SetElementChildVisual`), iterating each one's
+  children and their hit-test visibility every frame, across all four windows. Each hosted visual is paid every frame:
+  fewer of them (one shared host per strip or list, detached while still) and fewer property changes at rest lower it. What
+  starts each frame at rest is still unmeasured (§19d).
+- **Measured before the pick (2026-12-04, the same 15-minute recording, read only):** the frame tick 895 of 55,625 samples
+  (16 ms/s, 21 % of the UI thread's busy time at rest). Of the 720 samples that reached `UpdateTreeChildren`: 57 % iterate a
+  node's WinRT child-visual list (`VisualIterator`, `VisualCollection`, `get_Children`), 16 % update ScrollViewers'
+  DirectManipulation hit-test visuals (`UpdateDManipHitTestVisual`), 10 % the walk itself, 6 % reference counting, 4 % the
+  pixel-snapping check, 3 % `IsVisible`. So the cost is the per-node walk, spread over every node — no single hot spot —
+  and the nodes' owners were last counted in October (§13c), before the side panel was virtualized. Two sources were
+  known from the code: `AgentEmberSparks` kept its container attached for the rest of the run once a crown had been warm
+  (every tab header and side-panel card that ever had a warm cache), and every window's hidden Agent Manager page kept its
+  1-s Waiting-for-you countdown rescaling bars (§19d).
+- **The owner's pick:** "Trim the known + census the build" (over "A + the ▸ buttons as glyphs", "Census production
+  first", "Leave it").
+- **Done in code 2026-12-04, not built (PURGE: `AgentEmberSparks` gained a member, held by value in `TabHeaderControl` and
+  `AgentStatusGlyph`):** `AgentEmberSparks::Stop` detaches the container from its host (`SetElementChildVisual(host,
+  nullptr)`) after hiding the embers, and `Start` hangs the same container back (nothing rebuilt); the Agent Manager page's
+  `_SyncProgressTimer` runs the drainer only while the page is on screen, and `SetLensVisible` calls it at every show and
+  hide (a show paints the fractions of now; contained). Nothing changes on screen. Checked: `cl /Zs` of the touched units
+  with the app's flags.
+- **After the build — the census that decides the rest:** on the new build (it also carries items 1–6), at rest for 60 s
+  in the big window: (1) `stacksnap sample <pid> 60 4 <uiTid>` → the frame tick's ms/s against this section's 16 ms/s;
+  (2) a full dump through `tools/leakhunt` (heapcensus, `segheap.py --blocks-out`, then `xamltree.py nodes`) → every
+  composition node by owner (tab items' rounded templates, ScrollViewers, the summary's ▸ buttons, our glyphs); the dump
+  holds the environment's secrets, so it is deleted right after. The next fix is chosen from that table.
+
+### 20h. The history (hooks.log, 16 runs since 2026-11-16; `lagmine.py`)
+
+- 1,025 waits of 1 s or more. 760 had nothing logged around them (only stack samples can name them); among the rest the
+  Agent Manager page's show (30 waits, 110 s, up to 8.7 s) and its rebuilds (23), bind/adopt storms (25, most of them
+  0.8.0.20's loop) and `[fleet]` (5, up to 7.9 s).
+- The Agent Manager page's `slow rebuild` lines: 780, median 1.55 s, p90 3.3 s, max 35.6 s — every window frozen
+  meanwhile (§15; fix directions §15e).
+- Slow tab switches (250 ms or more): 475, median 377 ms, the content swap the largest lap in 290 of them; settles of
+  750 ms or more: 1,513, median 1.2 s, p90 5.2 s.
+- The latest whole 0.8.0.19 run (12-03 19:11 → 12-04 12:47): 132 waits of 100 ms or more, 8 of 1 s or more.
+
+### 20i. Also on the UI thread (small at rest, on the action paths)
+
+- `AppendStateLog` opens, writes and closes hooks.log for every line, under one process-wide mutex: a UI-thread log line
+  waits for any worker's line and pays the open and the close (Defender scans at close). A background writer (a queue and
+  one thread holding the handle) takes the file off every caller; the logs' move to SQLite (PRESSURE_POINTS.md item 8)
+  would start there.
+  - **Measured before the pick (2026-12-04, on the owner's PC, C++, 2 × 2,000 lines of ~110 bytes, Defender on):** today
+    131–133 µs a line (the same for a 60 MB file); a Win32 open + write + close per line 119–125 µs (so the open and the
+    close are ~90 % of it, the C runtime's stream ~7 %); ONE append handle kept open 2.5–2.7 µs; a writer thread's caller
+    3.0 µs while the writer sleeps (waking it is a system call too) and 0.12 µs while it is busy, the line landing 12 µs
+    (median) to ~1 ms later. Production's share: 1 of 55,625 UI-thread samples at rest (15 minutes of 0.8.0.21), but 29
+    of 159 (18 %) in 0.8.0.20's bind loop, most of them in the open and the close. Three writers appended to hooks.log in
+    one process, each with its own lock, through the C runtime's seek-then-write append.
+  - **Done in code 2026-12-04, not built (no purge):** the owner's pick "Keep the logs open" (over "A writer thread",
+    "The logs into SQLite now", "Leave it"), with "allow reading while we hold open". `AgentMaster/LogAppender.h`
+    (LOGGING.md *How a line is written*): one `FILE_APPEND_DATA` handle per log file, shared for reading, writing and
+    deleting, written synchronously (a line is in the file when the call returns: nothing traded on a crash), closed by a
+    thread-pool timer after 250 ms of quiet (chosen from production's own gaps: held ~2 % of the time, 6.8 % of lines
+    reopen; 2 s would hold it 10.6 %) or at once when the timer's check finds the file renamed or deleted under it. One
+    appender per module: the DLL's `AppendStateLog` and its startup timer share one; the EXE's startup timer has its
+    own; every append is atomic. Readers that share writing (every reader in the repo) read it while it is held; one
+    that refuses to (.NET's `File.ReadAllText`) is refused only while it is held. Checked: `cl /Zs` with the app's own
+    recorded flags (`/W3 /WX /sdl /permissive- /GR-`) of `ClaudeSpawn.cpp` and `Engine.cpp` (each with a planted
+    `static_assert` reported), the harness's flags with errors planted in the appender's `Append` and `_Sweep` (both
+    reported, nothing else), the EXE's `IslandWindow.cpp` clean and `WindowEmperor.cpp` / `AppHost.cpp` /
+    `TerminalPage.cpp` with exactly HEAD's errors (the scratch worktree's older projection); the harness on a Q: copy:
+    17,175 checks, the 3 known TaskbarBadge failures only; `TestLogAppender` alone 28 of 28, six runs in a row and four
+    processes at once on one shared log (every line whole).
+  - **After the build:** hooks.log's lines keep coming with their stamps; a [nav] storm (a Home in the big window, a
+    restore) shows no AppendStateLog frames worth counting in a stacksnap recording; `Get-Content -Wait hooks.log` and
+    the e2e driver read it while the app runs; Explorer deletes hooks.log while the app runs and a new one starts within
+    a second.
+- The tab trail's save writes its JSON on the UI thread (`HubSaveIfDirty → SaveTabTrail`, seen at a switch);
+  `DeriveSessionTitle → LoadAppSettings` reads settings.json per bind; the side panel's summary builds a whole new
+  `AgentTabOverlay` (the badge and the summary panel: the conversation as XAML) at each session change
+  (`_SidePanelBindSummary`).
+  - **Measured before the pick (2026-12-04, read only):** besides the new overlay per switch (~120 XAML objects made and
+    ~120 destroyed, est. 10–25 ms in the 960-tab window: a badge, a copy menu and a restart row the side panel never
+    shows, then the rows — production's tabs hold a median of 3 prompts, p90 11), the never-shown badge is rebuilt at
+    every change of the shown session, and the summary re-analyzes a GROWN transcript from its first byte at every 5-s
+    tick and change — in every window whose side panel shows a running session (collapsed or not), and in every tab
+    badge made this run (`showSummaryPanel` defaults on; a hidden tab's 5-s timer keeps running). The whole-file
+    analysis at `/O2` on production's transcripts: 4.7 MB 134 ms, 11.7 MB 140 ms, 47.6 MB 1.3 s (the session the
+    big window shows), 105 MB 2.5 s, 458 MB 20.3 s — a running big session kept a core busy per consumer. The
+    process-wide cache held 4 transcripts.
+  - **The owner's pick:** "A + incremental analysis" (over "One overlay, rebound + paced", "Only stop the waste",
+    "Leave it").
+  - **The engine half — done in code 2026-12-04, not built (no purge):** the analysis is INCREMENTAL
+    (`IncrementalTranscriptAnalysis`, `ProcessInspect.h`; TAB_OVERLAY.md §13e). The three walks of the old analyzer were
+    moved, verbatim, into per-line pieces — `BranchGraph` (`TranscriptStore.h`: ActiveBranchUuids' graph, fed line by
+    line; uuids NUMBERED so its walk is integers), `TranscriptSegmentAccumulator` and `SummaryLineAccumulator`
+    (`ProcessInspect.Content.cpp`) — and the classic analysis is now their composition (`AnalyzeSessionTranscriptClassic`).
+    The cache (12 transcripts, ~192 MB for the kept analyses, none above ~96 MB) keeps each transcript's analysis and
+    feeds it only the complete lines added since, after proving every earlier line keeps its live-branch verdict; it
+    starts over on a rewind, a replaced / shrunk / rewritten file or a changed question-tool list, and holds back up to
+    64 lines at a `last-prompt` marker written before its message (194 of 10,070 markers in the 460 MB transcript; fed
+    in between they forced two whole passes). Measured at a 150-line cadence on real transcripts: per update 20–30 ms
+    (45 MB: 31 ms vs a 2.0 s whole pass; 105 MB: 23 ms vs 2.5 s; 464 MB: 32 ms vs 11.4 s — the whole pass itself 1.7×
+    faster than before), 96–99 % of updates incremental; the 464 MB transcript's kept state 17 MB. Checked: the OLD
+    analyzer (a `/O2` build before the change) and the new one agree field by field on 152 real transcripts (64 KB to
+    160 MB, subagents included); 140 of them grown in steps (line cuts, a mid-line cut, a cut before a newline): every
+    update equal to the classic analysis of what it consumed; `TestIncrementalSummaryAnalysis` (25 checks); the harness
+    17,200 checks, the 3 known TaskbarBadge failures only; `cl /Zs` of both files with the app's and the CLI's recorded
+    flags (planted controls reported).
+  - **The UI half — done in code 2026-12-04, not built (PURGE: `AgentTabOverlay.h` data members):** the rest of option A.
+    - **One summary overlay per window, rebound** (SIDE_PANEL.md §3): the side panel's overlay is SUMMARY-ONLY
+      (`AgentTabOverlay(SummaryOnly)`: no badge rows, copy menu or restart row are built, and a registry notify refreshes
+      only the summary) and is made once; every later bind `RebindSummary`s it — the observer moves to the new id,
+      every per-session fact resets, the body clears, the new session renders as a first load; a generation number
+      drops the completion of a load started for the previous session (and leaves the new load's latch alone). A
+      switch makes only the new session's rows instead of a whole overlay (~120 objects made + ~120 destroyed).
+    - **Sleep while unseen, for every summary panel** (TAB_OVERLAY.md §13e *The view and the pacing*): each panel has a
+      view (`SetSummaryView`, the pure rules in `AgentMaster/SummaryPacing.h`). Unseen — a badge whose tab is not the
+      selected one or under the Agent Manager page, the side panel's while it is collapsed or under the Sessions page,
+      any in a minimized window — sleeps: no 5-s timer (its tick stat'ed the transcript on this UI thread), no registry
+      copy, no load; the move back into view catches up at once. This goes past the option's wording on purpose: the
+      option named the side panel, and the same waste ran in every tab badge made this run (showSummaryPanel is on by
+      default), so the badges sleep by the same rule.
+    - **Pacing:** a grown transcript is analyzed again at most every max(5 s, 4 × the last analysis) in the active window
+      and max(30 s, 4 × …) in a background one (from the analysis's end: ≤ ~20 % of a core); the UI thread starts no
+      load for a growth already seen inside its gap, the worker defers one it finds (`DecideSummaryLoad`); forced renders
+      never wait. An analysis of ≥ 1 s logs `[summary] <sid8> analysis took N ms`.
+    - The page tells the views: `_SyncOverlayFocusToTab` (every switch), `_AttachClaudeOverlay` (before `Initialize`),
+      `WindowActivated` / `WindowVisibilityChanged` → `_SyncSummaryViews` (`_WindowSummaryView`: minimized = Unseen, not
+      active = Background), the side panel's collapse and the Sessions page's show / hide / dismiss / restore
+      (`_SidePanelSyncSummaryView`).
+    - Checked: `TestSummaryPacing` (64 checks: the gaps, both decisions, a simulated panel over a fake clock — the 5-s
+      cadence, ≤ 25 % busy with 20-s analyses, 30 s in the background, nothing while Unseen, the unpaced catch-up) at
+      `/W4`, with eight mutants of the rules each caught; `cl /Zs` of the eight touched units with the app's flags.
+    - **After the build:** in the big window, a tab switch with the side panel open shows the new session's summary at
+      once and no `AgentTabOverlay` construction in a stacksnap recording; collapse the panel and a running session's
+      transcript is no longer stat'ed every 5 s (Process Monitor on the transcript); a hidden tab's badge has no ticking
+      timer; Alt+Tab away from a window whose panel shows a running session — its summary updates about every 30 s.
+
+### 20j. The list (each item the owner's pick; all eight done in code, not built — one purged build carries them)
+
+| # | What | Where it would run | What it buys | Size |
+|---|---|---|---|---|
+| 1 | The re-theme: brushes after the gate; skip a window whose inputs did not change — **done in code (§20d), not built** | the UI thread, waste removed | every switch and Alt+Tab of the 960-tab window: ~50–100+ ms → ~0 | small |
+| 2 | The periodic lanes: a tab table + the lanes' data work on a worker — **done in code (§20e), not built, PURGE** | a worker | ~10 ms/s and ~75 bursts of 40 ms+ per 15 minutes off the UI thread | medium–large |
+| 3 | The pointer watches: fed by the message loop, no XAML move handler on the pointer's path — **done in code (§20f), not built, PURGE** | the UI thread, fewer raises | two SendMessage raises fewer per mouse move over a terminal | small–medium |
+| 4 | The Agent Manager page: edit in place / virtualize (§15e) — **done in code (§15e "Done in code"), not built, PURGE** | the UI thread, waste removed | Home: a 1.55-s median freeze → small | large |
+| 5 | The logs: keep each file open (the owner's pick over a background writer) — **done in code (§20i), not built** | the caller, waste removed | a line 132 µs → 2.6 µs, still in the file when the call returns; a storm's 18 % → ~0.4 % | small |
+| 6 | The side panel's summary: one overlay, rebound — the owner's pick "A + incremental analysis"; **done in code (§20i: the incremental analysis, then the rebound summary-only overlay, every summary panel's sleep while unseen and the pacing), not built, PURGE** | the UI thread + the workers | one overlay build fewer per switch; a growing transcript's re-analysis from O(size) to O(growth); no timer, stat or load for an unseen panel | medium–large |
+| 7 | The frame walk: fewer hosted visuals — the owner's pick "Trim the known + census the build"; **the two known sources done in code (§20g: still crowns detach their embers, a hidden Agent Manager page stops its countdown), not built, PURGE; the census runs on the new build** | the UI thread | part of 16 ms/s at rest; the census names the rest | small (+ the census) |
+| 8 | The tab badge's rows: row 1's parts and row 3's runs kept and written only when they move — found after the list, measured (~0.07 ms/s at rest, 4 of 55,625 samples; a global-pause click rebuilt every badge's row), the owner's pick "Edit the rows in place"; **done in code (TAB_OVERLAY.md §13m), not built, PURGE** | the UI thread, waste removed | 7–11 elements fewer per repaint of every badge, shown or not; the shown tab's row no longer rebuilt at every update of a running turn | small–medium |
+
+### 20k. How to measure again
+
+```bash
+# the PDBs of the build production runs (a build-server layout has none): its symbols zip, onto Q:, then unzip *.pdb
+# stacksnap in a scratch folder with the SDK's dbghelp.dll + symsrv.dll beside it (§13h)
+STACKSNAP_SYMSRV='Q:\buildserver\out\<id>\symbols;srv*Q:\symcache*https://msdl.microsoft.com/download/symbols' \
+  ./stacksnap.exe sample <pid> 900 4 <uiTid>         # writes stacksnap_<pid>_<tid>.folded and .timeline
+python -I tools/cpuhunt/tlan.py stacksnap_<pid>_<tid>.timeline <hooks lines of that day>
+python -I tools/cpuhunt/under.py stacksnap_<pid>_<tid>.timeline "_ApplyTabThemeColorsChunk"
+python -I tools/cpuhunt/around.py stacksnap_<pid>_<tid>.timeline <HH:MM:SS.mmm of a [nav] line>
+dotnet run tools/uistalls.cs -- <pid> 900 20
+python -I tools/perfwatch/lagmine.py <profile>/hooks.log lag.tsv
 ```

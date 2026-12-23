@@ -51,6 +51,17 @@ namespace winrt::TerminalApp::implementation
         // title-line-count across ALL tabs here; <=1 collapses the shim (the slim single-line strip).
         void ReserveTitleLines(int32_t lines);
 
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row", TAGS.md "Popup rules"): keep this tab's tag ribbons CLOSED
+        // while its window's auto-hidden tab row is away (hidden, or sliding), and re-place + reopen them once it is back.
+        // The ribbons are a parented popup drawn in the island's popup root: it does not follow its tab when the row slides
+        // out of view (the window host moves the bar by a render transform, which re-places nothing), so left open it would
+        // float over the terminal where the tab's bottom edge was. TerminalPage pushes the window's state to every header
+        // (TabRowAwayChanged) and to each new tab (_InitializeTab). A change schedules one placement on a clean tick
+        // (_PositionTagBadges, never inside the caller's handler); an untagged header only remembers the flag.
+        //   away - true while the row is away; false once it is fully back (or auto-hide is off).
+        // Never throws (a failed schedule is logged by _PositionTagBadges).
+        void SetTagRibbonsAway(bool away) noexcept;
+
         // Agentmaster (tab sizing): apply the cog's TITLE FONT to this header — the title (and the
         // invisible multi-line height reserver, which must carry the title's exact font, or a reserved
         // N-line strip would no longer measure N title lines) plus the rename box, so what you type reads
@@ -238,6 +249,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::ScrollViewer::ViewChanged_revoker _badgeSvViewChangedRevoker{};
         double _badgeLastAbsX{ -1e9 }; // the header grid's island-absolute position at the last apply —
         double _badgeLastAbsY{ -1e9 }; // a change means the PARENT moved => force a close+reopen
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): this window's auto-hidden tab row is away, so
+        // _PositionTagBadgesNow keeps the ribbons closed (SetTagRibbonsAway). False whenever auto-hide is off.
+        bool _tagRibbonsAway{ false };
 
         bool _receivedKeyDown{ false };
         bool _renameCancelled{ false };

@@ -29,6 +29,7 @@
 #include "Json.h"
 #include "MessagingCardPicture.h" // §21.42: the card's screenshot (CardPicture, its plan, its rich block and media list)
 #include "MessagingSessionControl.h" // §21.41: who gets the card's ⎋ Esc and 🌙 Deactivate (SessionTakesEsc, SessionIsDeactivatable)
+#include "MessagingVoiceText.h" // §21.66: the 🎤 voice2text topic's transcript records (MessagingState::voiceTextEntries) and their JSON
 #include "ProcessInspect.h" // NormalizeRecapText (the one away_summary normalizer every recap reader shares)
 #include "SessionModels.h"
 #include "TelegramFormat.h"
@@ -2307,13 +2308,27 @@ namespace Agentmaster::Msg
         int64_t recapAtMs{ 0 };
         int64_t lastMessageAtMs{ 0 };
         /// <summary>
-        /// FNV-1a 32 of the card text last sent or edited (0 = none yet). A restart re-renders every card, and a
+        /// FNV-1a 32 of the card text the topic SHOWS (0 = none yet). A restart re-renders every card, and a
         /// text the topic already shows is not sent again: before it, every start re-edited every card once
         /// (117 edits in the first ten minutes of the 20:30 start, 2026-10-16) on the one chat's ~1 call/s budget.
         /// Since §21.15 the hash is taken over the card's CLASSIC render (its title tokens as the §21.13 square and title), so it
         /// does not depend on the form the card is shown in, and a card that did not change keeps its hash across the upgrade.
+        /// §21.67: written when TELEGRAM ANSWERED the post or edit that carried the text, never when it was queued. Written at the
+        /// queue, a card that changed and changed back queued the old text again although the topic showed it all along (~860
+        /// refused edits at every start), and an edit still queued at a quit left a card that no later start corrected.
         /// </summary>
         uint32_t cardTextHash{ 0 };
+        /// <summary>
+        /// §21.67: the end of the card's place line as the topic shows it - the model's label ("opus-5-5"), the effort and the
+        /// context size in thousands of tokens ("" / 0 = the card shows none). A restart loses all three (the session's own are read
+        /// from the running claude and its transcript, and are not saved), so the first render after a start said less than the card
+        /// in the chat, and every card was edited to say less, then edited back once the transcript was read. CardPlaceFactsFor
+        /// shows these until the session's own are known again. Written with cardTextHash, by the same answer. ⚠ Volatile for the
+        /// older-writer repair (MessagingService::_loadState): an older build edits cards without updating them.
+        /// </summary>
+        std::wstring cardModel;
+        std::wstring cardEffort;
+        int64_t cardContextK{ 0 };
         /// <summary>
         /// The FORM the topic's card is shown in (§21.15): true = a rich message whose title is a chip, false = a classic HTML
         /// message (every card posted before the chips, and every card while rich messages are off). Taken from Telegram's own
@@ -2600,6 +2615,20 @@ namespace Agentmaster::Msg
         /// and MessagingService::_setSearchTopicIcon gives that topic the icon once. Persisted as `searchIconThreadId`.
         /// </summary>
         int64_t searchIconThreadId{ 0 };
+        /// <summary>
+        /// §21.66: the 🎤 VOICE2TEXT topic (a thread id; 0 = none yet, or forgotten once Telegram said it is gone — the tick's
+        /// MessagingService::_ensureVoiceTextTopic then makes a new one). Per bot like everything here: the identity gate's reset
+        /// clears it. Persisted as `voiceTextThreadId`; not volatile for the older-writer repair — an older build never touches the
+        /// topic, so the shadow's id is still the topic's.
+        /// </summary>
+        int64_t voiceTextThreadId{ 0 };
+        /// <summary>
+        /// §21.66: the transcripts the voice2text topic shows, oldest first (MessagingVoiceText.h VoiceTextEntry: the bot's message, the
+        /// note it quotes, the words, whether it carries ⬆️ Merge, whether it shows the words alone) — what a ⬆️ Merge tap needs to find
+        /// "the transcript above" and its words, after a restart too. At most kVoiceTextEntriesMax; cleared with the topic (made again,
+        /// or another bot). Persisted as `voiceTextEntries` (omitted while empty; a record whose post was never answered is not written).
+        /// </summary>
+        std::vector<VoiceTextEntry> voiceTextEntries;
         int64_t setupNoticeMs{ 0 }; // when the "turn Threaded Mode on" notice was last sent (0 = never)
         /// <summary>
         /// The bot this state belongs to (getMe's user id; 0 = written before the key existed, or never connected).
@@ -2723,6 +2752,12 @@ namespace Agentmaster::Msg
         o.Set(L"updateOffset", json::Value::MkNum(static_cast<double>(s.updateOffset)));
         o.Set(L"searchThreadId", json::Value::MkNum(static_cast<double>(s.searchThreadId)));
         o.Set(L"searchIconThreadId", json::Value::MkNum(static_cast<double>(s.searchIconThreadId))); // §21.46
+        o.Set(L"voiceTextThreadId", json::Value::MkNum(static_cast<double>(s.voiceTextThreadId))); // §21.66 (0 = no voice2text topic)
+        if (json::Value entries = VoiceTextEntriesToJson(s.voiceTextEntries); !entries.arr.empty())
+        {
+            // §21.66: the voice2text topic's transcripts (omitted while none is posted: a file without the key reads as none).
+            o.Set(L"voiceTextEntries", std::move(entries));
+        }
         o.Set(L"setupNoticeMs", json::Value::MkNum(static_cast<double>(s.setupNoticeMs)));
         o.Set(L"botId", json::Value::MkNum(static_cast<double>(s.botId)));
         o.Set(L"botUsername", json::Value::MkStr(s.botUsername));
@@ -2771,6 +2806,19 @@ namespace Agentmaster::Msg
             to.Set(L"cardTextHash", json::Value::MkNum(static_cast<double>(t.cardTextHash)));
             to.Set(L"cardRich", json::Value::MkBool(t.cardRich)); // §21.15: the card's form (a rich card with a title chip)
             to.Set(L"cardLinked", json::Value::MkBool(t.cardLinked)); // §21.17: the card's title links to its topic
+            // §21.67: what the card's place line shows and a restart would lose (each omitted while the card shows none).
+            if (!t.cardModel.empty())
+            {
+                to.Set(L"cardModel", json::Value::MkStr(t.cardModel));
+            }
+            if (!t.cardEffort.empty())
+            {
+                to.Set(L"cardEffort", json::Value::MkStr(t.cardEffort));
+            }
+            if (t.cardContextK > 0)
+            {
+                to.Set(L"cardContextK", json::Value::MkNum(static_cast<double>(t.cardContextK)));
+            }
             if (!t.cardPictureFileId.empty())
             {
                 // §21.42: the picture the card shows (omitted while it has shown none).
@@ -2858,6 +2906,16 @@ namespace Agentmaster::Msg
         s.updateOffset = v.I64At(L"updateOffset", 0);
         s.searchThreadId = v.I64At(L"searchThreadId", 0);
         s.searchIconThreadId = v.I64At(L"searchIconThreadId", 0); // §21.46 (absent: the Search topic has no icon yet — given once)
+        // §21.66 (absent in a file written before it: no voice2text topic yet — the tick makes one). A negative id reads as none: it
+        // could only come from a damaged file, and a topic that never exists must not hold the creation back.
+        s.voiceTextThreadId = (std::max)(int64_t{ 0 }, v.I64At(L"voiceTextThreadId", 0)); // (std::max): the <windows.h> macro
+        // The records are READ either way (the lookup marks the key as this build's, PERSISTENCE.md §17: an unread key would be kept
+        // as residue and written back forever), then kept only with a topic — records without one name messages of no topic.
+        std::vector<VoiceTextEntry> voiceTextEntries = VoiceTextEntriesFromJson(v.Find(L"voiceTextEntries"));
+        if (s.voiceTextThreadId > 0)
+        {
+            s.voiceTextEntries = std::move(voiceTextEntries);
+        }
         s.setupNoticeMs = v.I64At(L"setupNoticeMs", 0);
         s.botId = v.I64At(L"botId", 0); // absent in a file written before the key: 0 = "take the first bot seen"
         s.botUsername = v.StrAt(L"botUsername");
@@ -2922,6 +2980,10 @@ namespace Agentmaster::Msg
                 t.cardRich = to.BoolAt(L"cardRich", false);
                 // §21.17 (absent in an older file: every card posted before the links — the slow form upgrade links it once).
                 t.cardLinked = to.BoolAt(L"cardLinked", false);
+                // §21.67 (absent in an older file, or when the card shows none: the session's own facts alone are shown, as before).
+                t.cardModel = to.StrAt(L"cardModel");
+                t.cardEffort = to.StrAt(L"cardEffort");
+                t.cardContextK = (std::max)(int64_t{ 0 }, to.I64At(L"cardContextK", 0)); // (std::max): the <windows.h> macro
                 // §21.42 (absent in an older file: the card has shown no picture yet — its next update draws one).
                 t.cardPictureFileId = to.StrAt(L"cardPictureFileId");
                 t.cardPictureAtMs = t.cardPictureFileId.empty() ? 0 : to.I64At(L"cardPictureAtMs", 0);
@@ -4249,7 +4311,11 @@ namespace Agentmaster::Msg
         L"note",
         // §21.56: /btw <question> — a side question answered in the topic (MessagingBtw.h; the service takes it before this list is
         // read, so these entries matter where a message is classified without it: the 🔎 Search topic refuses them as a session's).
-        L"btw", L"btw_clear", L"clear_btw"
+        L"btw", L"btw_clear", L"clear_btw",
+        // §21.63: /retitle [wish] — AI writes the session a new title from its conversation (kRetitleCommand, MessagingRetitle.h;
+        // AI_TITLES.md §12). Listed here, the main view and the Search topic refuse it as a session's command, and a new thread
+        // refuses it too (_holdForNewThread). Claude Code 2.1.322 has no /retitle, so the name hides nothing of Claude Code's.
+        L"retitle"
     };
 
     // Claude Code commands that leave NO record in the session (§7.2, provisional until P0-19): run at
@@ -5297,12 +5363,41 @@ namespace Agentmaster::Msg
     }
 
     /// <summary>
+    /// The end of the card's place line (§21.67): the three facts Agentmaster reads from the RUNNING claude and its transcript and
+    /// does not save with the session - so a restart loses them until the transcript was read again, and for good when the tab
+    /// stays parked (the effort is known of a running claude only). The card therefore remembers what it showed
+    /// (TopicRecord::cardModel, cardEffort, cardContextK) and CardPlaceFactsFor fills the gaps from there.
+    /// </summary>
+    struct CardPlaceFacts
+    {
+        /// <summary>The model as the card names it (CardModelLabel's form: "opus-5-5"); "" = unknown, not shown.</summary>
+        std::wstring model;
+        /// <summary>The effort ("max"); "" = unknown, not shown.</summary>
+        std::wstring effort;
+        /// <summary>The context size in thousands of tokens, as the card shows it ("427K" = 427); 0 = unknown, not shown.</summary>
+        int64_t contextK{ 0 };
+    };
+
+    /// <summary>
     /// What the card shows beyond the session record (§21.6): Claude Code's own RECAP (its away_summary) — shown
     /// only when the service found it FRESH, newer than every conversation message (TopicRecord::recapAtMs &gt;
     /// lastMessageAtMs).
     /// </summary>
     struct CardExtras
     {
+        /// <summary>
+        /// §21.67: the place line's model, effort and context size (CardPlaceFactsFor: the session's own, a gap filled with what the
+        /// card showed last). Unset = the session's own alone, whatever is missing (CardPlaceFactsOf).
+        /// </summary>
+        std::optional<CardPlaceFacts> place;
+        /// <summary>
+        /// §21.67: render the card's FACTS instead of its text: what must differ before a change is worth a call of its own
+        /// (MessagingCardEdits.h compares the hash of two such renders). Clock times go in as their minute (a new day changes how
+        /// "since 19:04" is written, not since when), the model, the effort, the context size and the unsent draft stay out
+        /// (each has a rule of its own), and the global pause counts only where a prompt waits for the runner. The result is never
+        /// shown or sent.
+        /// </summary>
+        bool factsOnly{ false };
         bool recapFresh{ false };
         std::wstring recapText; // NormalizeRecapText of the away_summary content
         int64_t recapAtMs{ 0 }; // the away_summary line's transcript time (a clock time in the card)
@@ -5445,6 +5540,60 @@ namespace Agentmaster::Msg
         return std::wstring{ model.substr(kVendorPrefix.size()) };
     }
 
+    /// <summary>The place line's facts as the session record alone knows them (§21.67); what is unknown stays empty.</summary>
+    /// <param name="s">The session.</param>
+    /// <returns>The facts. The model is the transcript's, else the one the session was launched with.</returns>
+    /// <exception cref="std::bad_alloc">If a copy cannot be allocated.</exception>
+    inline CardPlaceFacts CardPlaceFactsOf(const SessionInfo& s)
+    {
+        CardPlaceFacts p;
+        p.model = CardModelLabel(s.currentModel.empty() ? s.model : s.currentModel);
+        p.effort = s.effort;
+        p.contextK = s.contextTokens > 0 ? s.contextTokens / 1000 : 0;
+        return p;
+    }
+
+    /// <summary>
+    /// The place line's facts for a topic's OWN card (§21.67): the session's, and for each one this run has not read yet what the
+    /// card showed last. The remembered model goes before the LAUNCH model: a session started on one model and switched with
+    /// /model would otherwise name the old one after every restart, until its transcript was read.
+    /// </summary>
+    /// <remarks>
+    /// The remembered facts can only be as old as the card, which shows them anyway, so the card never says anything it did not say
+    /// before. They are a fallback, never merged into the session: the board and the tab keep showing what is really known.
+    /// </remarks>
+    /// <param name="s">The session.</param>
+    /// <param name="t">Its topic (what the card showed last).</param>
+    /// <returns>The facts to show.</returns>
+    /// <exception cref="std::bad_alloc">If a copy cannot be allocated.</exception>
+    inline CardPlaceFacts CardPlaceFactsFor(const SessionInfo& s, const TopicRecord& t)
+    {
+        CardPlaceFacts p = CardPlaceFactsOf(s);
+        if (s.currentModel.empty() && !t.cardModel.empty())
+        {
+            p.model = t.cardModel;
+        }
+        if (p.effort.empty())
+        {
+            p.effort = t.cardEffort;
+        }
+        if (p.contextK <= 0)
+        {
+            p.contextK = t.cardContextK;
+        }
+        return p;
+    }
+
+    /// <summary>The unsent draft as the card quotes it (§21.67 named it, so the card and the rule that decides when a draft is worth
+    /// an edit read the same words): the first line, at most 80 characters.</summary>
+    /// <param name="s">The session.</param>
+    /// <returns>The words; "" when nothing is unsent.</returns>
+    /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+    inline std::wstring CardDraftWords(const SessionInfo& s)
+    {
+        return s.pendingInput.empty() ? std::wstring{} : TgFirstLine(s.pendingInput, 80);
+    }
+
     /// <summary>
     /// The card text's identity for TopicRecord::cardTextHash: FNV-1a 32 over the UTF-16 code units, never 0
     /// (0 means "no card text recorded"). A collision only costs one skipped edit of a card whose next change
@@ -5498,11 +5647,13 @@ namespace Agentmaster::Msg
     /// §21.41: ⎋ Esc and 🌙 Deactivate (the user's request of 2026-10-27) are a row of the Session page, above ◀ Back, while the
     /// session's claude runs — and ⎋ Esc ONLY there (the user's rule of 2026-10-28: "The ESC button should be only inside Sessions
     /// menu"; it had sat beside ⚙ Session on Main while a turn ran) (MessagingSessionControl.h).
+    /// §21.61 (the user's request and picks of 2026-11-25): ⏎ Enter, the raw key, joins ⎋ Esc on that row ("Esc + Enter,
+    /// Deactivate below"), and 🌙 Deactivate moves to a row of its own under them, still right above ◀ Back.
     /// </remarks>
     enum class CardPage
     {
-        Main, // ⚙ Session (+ 🖼️ while the cards carry pictures, §21.49; + 🔄 Restart Session in Error / after an exit, or ▶ Reactivate for a parked tab); never ⎋ Esc (the Session page's alone)
-        Session, // ⑂ Fork · 🆕 New Session · 🔄 Restart Session (+ 🔧 Resume Session in Error) · the runner · Queue · Pin · Transcript · 🖥 Screen Text · 🖼 Screen Image · 📜 All Screen ▸ · ⎋ Esc · 🌙 Deactivate (while claude runs) · ◀ Back
+        Main, // ⚙ Session (+ 🖼️ while the cards carry pictures, §21.49; + 🔄 Restart Session in Error / after an exit, or ▶ Reactivate for a parked tab); never ⎋ Esc or ⏎ Enter (the Session page's alone)
+        Session, // ⑂ Fork · 🆕 New Session · 🔄 Restart Session (+ 🔧 Resume Session in Error) · the runner · Queue · Pin · Transcript · 🖥 Screen Text · 🖼 Screen Image · 📜 All Screen ▸ · ⎋ Esc · ⏎ Enter · 🌙 Deactivate (while claude runs) · ◀ Back
         AllScreen, // §21.39: ⬜ File Diffs · ⬜ Last Turn (both unchecked) · one button per transcript level (Minimal · Compact · Default · Full · Max; the default level wears ⭐) · ◀ Back (to Session); a picked level takes the card back to Main
         AllScreenDiffs, // §21.39: the same picker with ☑️ File Diffs checked - its levels draw every file change as a diff, whatever the level
         AllScreenLast, // §21.39: the same picker with ☑️ Last Turn checked (the user's request of 2026-10-29) - its levels draw the newest turn only
@@ -5751,7 +5902,7 @@ namespace Agentmaster::Msg
         // the Session page, never beside ⚙ Session on Main): kept so the facts still say what the session is doing, and so this
         // struct, which every unit that renders a card shares, keeps its layout (a removed member forces a purged build).
         bool turnInFlight{ false };
-        bool takesEsc{ false }; // SessionTakesEsc: a Claude session whose claude reads keys - ⎋ Esc on the Session page
+        bool takesEsc{ false }; // SessionTakesEsc: a Claude session whose claude reads keys - ⎋ Esc on the Session page, and ⏎ Enter beside it (§21.61: the same rule, so no fact of its own)
         bool deactivatable{ false }; // SessionIsDeactivatable: a started tab Agentmaster launched - 🌙 Deactivate on the Session page
         // §21.49 (the user's request of 2026-11-10): 🖼️ right of ⚙️ Session on Main - the card's screenshot, taken only when it is
         // tapped. A setting of the service, not a fact of the session (like allScreenLevel): CardButtonFactsFor leaves it false,
@@ -5767,6 +5918,17 @@ namespace Agentmaster::Msg
         // §21.59: a NOTE PROMPT waits for this session's text (MessagingNote.h's window: the next message or a reply to the prompt
         // becomes the note) - the NOTE page shows ✖ Cancel the prompt on top. Set by the service like hasNote.
         bool notePromptOpen{ false };
+        // §21.62 (the user's pick of 2026-11-25, "Telegram card": the automatic restart's plan with 🔁 Restart now and ✋ Stop): the
+        // hosting window plans an automatic restart of this session in Error (SessionInfo::autoRestartDueUnixMs or
+        // autoRestartHold set). Main then shows 🔁 Restart now · ✋ Stop in place of 🔄 Restart Session (Restart now does what it
+        // would, without its question: "uninterrupted", the automatic restart's own answer).
+        // ⚠ A member added to a struct every card-rendering unit shares: a build over older intermediates must purge.
+        bool autoRestartPlanned{ false };
+        // 2026-12-21 (HOOKS.md "Background work at the error — continue in place"): the planned try CONTINUES the session in place
+        // (SessionInfo::autoRestartInPlace - its claude still runs background work a restart would interrupt), so the button reads
+        // 🔁 Continue now; it does what Restart now does (kCardVerbAutoRestartNow: the window skips the wait).
+        // ⚠ A member added to a struct every card-rendering unit shares: a build over older intermediates must purge.
+        bool autoRestartInPlace{ false };
     };
 
     /// <summary>Reads the card's button facts from a session: its pin, its runner's mode, whether its state has an action of its own (an error, an exit, a parked tab), and whether ⎋ Esc and 🌙 Deactivate apply (§21.41).</summary>
@@ -5783,7 +5945,40 @@ namespace Agentmaster::Msg
         f.turnInFlight = SessionTurnInFlight(s);
         f.takesEsc = SessionTakesEsc(s);
         f.deactivatable = SessionIsDeactivatable(s);
+        f.autoRestartPlanned = SessionHasAutoRestartPlan(s);
+        f.autoRestartInPlace = f.autoRestartPlanned && s.autoRestartInPlace; // 2026-12-21: 🔁 Continue now
         return f;
+    }
+
+    /// <summary>
+    /// §21.62: the card's line for the automatic restart a session in Error waits on, from the plan its hosting window publishes
+    /// (SessionInfo::autoRestart*): "🔁 Restarts by itself at 07:00 · try 2 · until 12:54" while it waits for its time — "🔁
+    /// Continues by itself at 07:00 · …" when the try continues the session in place (2026-12-21: its background work keeps
+    /// running) —, "⏸ The automatic restart waits: you are typing in its input box · try 2" while a hold keeps it. A CLOCK time, never a countdown:
+    /// the card is compared and edited by its text, and a text that changed every second would edit every card of the chat every
+    /// second (the 2026-10-16 flood TgClockText exists for).
+    /// </summary>
+    /// <param name="s">The session.</param>
+    /// <param name="nowMs">The clock (Unix ms) TgClockText's "same day" test is made against.</param>
+    /// <returns>The line, HTML-escaped; empty when no automatic restart is planned (or the session is not in Error).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring CardAutoRestartLine(const SessionInfo& s, int64_t nowMs)
+    {
+        if (!SessionHasAutoRestartPlan(s))
+        {
+            return {};
+        }
+        const std::wstring tryWords = L" \x00B7 try " + std::to_wstring(s.autoRestartTry > 0 ? s.autoRestartTry : 1);
+        if (!s.autoRestartHold.empty())
+        {
+            return L"\x23F8 The automatic restart waits: " + TgEscapeHtml(TgFirstLine(s.autoRestartHold, 120)) + tryWords;
+        }
+        std::wstring line = (s.autoRestartInPlace ? L"\U0001F501 Continues by itself at " : L"\U0001F501 Restarts by itself at ") + TgClockText(s.autoRestartDueUnixMs, nowMs) + tryWords;
+        if (s.autoRestartSeriesEndUnixMs > 0)
+        {
+            line += L" \x00B7 until " + TgClockText(s.autoRestartSeriesEndUnixMs, nowMs);
+        }
+        return line;
     }
 
     // The card's callback verbs. A card button's data is "c:<verb>:<session id>" - STABLE data, no token: the verb acts on the
@@ -5830,6 +6025,35 @@ namespace Agentmaster::Msg
     /// the double Esc that opens Claude Code's Rewind menu.
     /// </remarks>
     inline constexpr std::wstring_view kCardVerbEsc = L"esc";
+    /// <summary>
+    /// ⏎ Enter (§21.61; the Session page, right of ⎋ Esc, wherever Esc is): ONE Enter key into the session's terminal, pressed by the
+    /// hosting window at once - the RAW key (the user's pick of 2026-11-25, "The raw key, exactly like Esc"): a prompt in the box is
+    /// submitted, an open menu or dialog gets its highlighted option picked. The tap's toast is the window's answer, saying what
+    /// the key met (MessagingSessionControl.h). "c:enterkey:" with a 36-character id is 47 bytes of Telegram's 64.
+    /// </summary>
+    /// <remarks>
+    /// ⚠ Not the typed /enter (§21.47), which presses only on a prompt in the box: the verb is "enterkey", not "enter", so nobody
+    /// reading a callback takes it for the guarded command. Stable data like every card verb: a stale ⏎ Enter acts on the session's
+    /// CURRENT screen - a tap on a seconds-old card picks whatever a dialog highlights NOW, which is why the toast names what the
+    /// key met, and kRemoteEnterKeyGapMs keeps a double tap from pressing twice.
+    /// </remarks>
+    inline constexpr std::wstring_view kCardVerbEnterKey = L"enterkey";
+    /// <summary>
+    /// 🔁 Restart now (§21.62; Main, in place of 🔄 Restart Session while the hosting window plans an automatic restart of the
+    /// session - CardButtonFacts::autoRestartPlanned): the planned automatic restart runs NOW, skipping the rest of its wait
+    /// (kAutoRestartNowAction, MessagingSessionControl.h). "Uninterrupted", with no question: the automatic restart's own answer.
+    /// "c:arnow:" with a 36-character id is 44 bytes of Telegram's 64.
+    /// </summary>
+    /// <remarks>
+    /// Stable data like every card verb: a stale 🔁 Restart now on a card the next edit has not reached yet acts on the session's
+    /// CURRENT plan - the window answers "nothing planned" when the restart ran meanwhile, and the toast says so.
+    /// </remarks>
+    inline constexpr std::wstring_view kCardVerbAutoRestartNow = L"arnow";
+    /// <summary>
+    /// ✋ Stop (§21.62; beside 🔁 Restart now): the automatic restart leaves this error to the user (kAutoRestartStopAction) - no
+    /// restart, no toast; the card goes back to 🔄 Restart Session. "c:arstop:" with a 36-character id is 45 bytes of Telegram's 64.
+    /// </summary>
+    inline constexpr std::wstring_view kCardVerbAutoRestartStop = L"arstop";
     /// <summary>
     /// 🌙 Deactivate (§21.41; the Session page while claude runs in a tab Agentmaster launched): parks the tab as the tab menu's
     /// "Deactivate ▸ Deactivate Tab" does - claude stops, the tab keeps its place. At rest it goes at once; while a turn is in flight
@@ -6014,6 +6238,9 @@ namespace Agentmaster::Msg
     /// session's claude runs (each button only where it applies: no Esc for Codex or an exited claude, no Deactivate for an adopted
     /// shell tab; no row at all for a parked tab, whose ▶ Reactivate is on Main). ⎋ Esc is ONLY there (the user's rule of
     /// 2026-10-28, "The ESC button should be only inside Sessions menu"): MAIN never shows it, a turn in flight included.
+    /// §21.61 (the user's request of 2026-11-25, and their picks: "The raw key, exactly like Esc"; "Esc + Enter, Deactivate
+    /// below"): that row becomes the KEYS row, ⎋ Esc · ⏎ Enter (Enter wherever Esc is: facts.takesEsc), and 🌙 Deactivate moves to
+    /// a row of its own under it, still right above ◀ Back. Neither key is ever on MAIN.
     /// §21.59 (the user's request of 2026-11-18): SESSION's All Screen row gets 🗒️ Note ▸ in its free half, which opens NOTE:
     /// ✖ Cancel the prompt first while a note prompt waits (facts.notePromptOpen), then ✏️ Edit note · ➕ Add a line and 🗑 Remove
     /// note for a session with a note (facts.hasNote), or ✏️ Write a note alone, then ◀ Back (to Session). NOTE REMOVE is 🗑 Remove
@@ -6027,6 +6254,9 @@ namespace Agentmaster::Msg
     /// The §21.41 row sits LAST, above ◀ Back, so every button the Session page had keeps its row (the rule §21.39's All Screen
     /// row followed), and the two stopping buttons are the farthest from the ones tapped most - a stray tap on the page's top rows
     /// never parks a tab or stops a turn.
+    /// §21.61 splits it in two rather than putting three buttons in one: Telegram gives each button of a row an equal share, and a
+    /// third of a phone's width would cut "🌙 Deactivate" short (the two-a-row rule below). The keys stay together, and the one
+    /// button that parks the tab no longer sits right beside a key the user taps to answer a dialog.
     /// §21.49's 🖼️ is an emoji alone, right of the cog where the user placed it. Telegram gives every button of a row an equal
     /// share (the Bot API has no width), so it takes half the row, not the 10-20% the user would have liked; a third button there
     /// would cut "Restart Session" short, so in Error or after an exit 🔄 Restart Session moves to a row of its own under the two
@@ -6060,6 +6290,17 @@ namespace Agentmaster::Msg
             if (pictureOnMain)
             {
                 row.push_back({ L"\U0001F5BC\xFE0F", CardCallbackData(kCardVerbCardPicture, sessionId) });
+            }
+            // §21.62: while the hosting window plans an automatic restart, the state's action IS that restart - 🔁 Restart now and
+            // ✋ Stop on a row of their own under the cog (two a row, the rows' rule), in place of 🔄 Restart Session: Restart now
+            // does what it would, without its question, and the card goes back to 🔄 Restart Session once the plan ends.
+            if (facts.error && facts.autoRestartPlanned)
+            {
+                rows.push_back(std::move(row));
+                // 2026-12-21: a continuation in place restarts nothing - its button says what it does (the same verb).
+                rows.push_back({ { facts.autoRestartInPlace ? L"\U0001F501 Continue now" : L"\U0001F501 Restart now", CardCallbackData(kCardVerbAutoRestartNow, sessionId) },
+                                 { L"\x270B Stop", CardCallbackData(kCardVerbAutoRestartStop, sessionId) } });
+                return rows;
             }
             // The state's own action: beside the cog when the row has room, else on a row of its own under it - three buttons in
             // one row would cut "Restart Session" short on a phone (two a row at most, the rows' rule).
@@ -6179,22 +6420,23 @@ namespace Agentmaster::Msg
         // U+FE0F, the spiral notepad drawn as the emoji.
         rows.push_back({ { L"\U0001F4DC All Screen \x25B8", CardCallbackData(kCardVerbAllScreen, sessionId) },
                          { L"\U0001F5D2\xFE0F Note \x25B8", CardCallbackData(kCardVerbNotePage, sessionId) } });
-        // §21.41: the session's stopping buttons, on their own row above ◀ Back (the remarks say why there). Each is offered only
-        // where it can act; the row goes when neither can (a parked tab, a closed session), so a card never shows a button whose
-        // only answer would be "nothing to do".
-        std::vector<std::pair<std::wstring, std::wstring>> stopping;
+        // §21.41: the session's stopping buttons, above ◀ Back (the remarks say why there). Each is offered only where it can act,
+        // and a row goes when none of its buttons can (a parked tab, a closed session), so a card never shows a button whose only
+        // answer would be "nothing to do".
+        // §21.61 (the user's picks of 2026-11-25: "The raw key, exactly like Esc"; "Esc + Enter, Deactivate below"): the KEYS row,
+        // ⎋ Esc then ⏎ Enter - Enter beside Esc wherever Esc shows (the same rule: a raw key needs a claude that reads keys, so it
+        // is facts.takesEsc for both). ⏎ = U+23CE, the return symbol /enter's lines already wear; a text glyph like ⎋, so the two
+        // keys look alike.
         if (facts.takesEsc)
         {
-            stopping.push_back({ L"\x238B Esc", CardCallbackData(kCardVerbEsc, sessionId) });
+            rows.push_back({ { L"\x238B Esc", CardCallbackData(kCardVerbEsc, sessionId) },
+                             { L"\x23CE Enter", CardCallbackData(kCardVerbEnterKey, sessionId) } });
         }
         if (facts.deactivatable)
         {
-            // The moon: the bot's sign of a deactivated tab (SearchPickStateGlyph), the state this button leaves the tab in.
-            stopping.push_back({ L"\U0001F319 Deactivate", CardCallbackData(kCardVerbDeactivate, sessionId) });
-        }
-        if (!stopping.empty())
-        {
-            rows.push_back(std::move(stopping));
+            // On a row of its own since §21.61 (the remarks say why). The moon: the bot's sign of a deactivated tab
+            // (SearchPickStateGlyph), the state this button leaves the tab in.
+            rows.push_back({ { L"\U0001F319 Deactivate", CardCallbackData(kCardVerbDeactivate, sessionId) } });
         }
         rows.push_back({ { L"\x25C0 Back", CardCallbackData(kCardVerbMainPage, sessionId) } });
         return rows;
@@ -6220,7 +6462,10 @@ namespace Agentmaster::Msg
     /// state-first order, §21.27's shorter place line) changes every card's text, so every topic's card is edited — or
     /// re-posted, when it is due anyway — once at the first refresh after the build that brings it (its persisted cardTextHash
     /// no longer matches). That is one call per topic on the chat's flood budget, so layout changes belong together, in as few
-    /// builds as possible.
+    /// builds as possible. Since §21.67 those edits go one card at a time, behind everything else (a card whose session did not
+    /// change waits for the slow lane), so ~930 cards take hours instead of delaying a chat's replies for a quarter of one.
+    /// With CardExtras::factsOnly the result is the card's FACTS, for a hash only: a line added here is a fact of the card by itself,
+    /// so a value that ticks (like the context size) must be left out of that render, or every tick becomes a call.
     /// </remarks>
     /// <param name="s">The session (a full record: the queue is read).</param>
     /// <param name="nowMs">The clock.</param>
@@ -6232,6 +6477,11 @@ namespace Agentmaster::Msg
     inline std::wstring BuildCardText(const SessionInfo& s, int64_t nowMs, int64_t idleLeavesAtMs, bool globalPause, const CardExtras* extras = nullptr)
     {
         std::wstring out;
+        // §21.67: the FACTS render (CardExtras::factsOnly) - the same walk over the card, so a line added below is part of the facts
+        // without a second list to keep; only what may change without being worth an edit is written differently.
+        const bool factsOnly = extras && extras->factsOnly;
+        // A clock time is a fact to the minute, as the card shows it: a stamp corrected by a second changes nothing anyone can see.
+        const auto clock = [factsOnly, nowMs](int64_t atMs) { return factsOnly ? std::to_wstring(atMs / 60000) : TgClockText(atMs, nowMs); };
         // State line FIRST (§21.26, the user's request of 2026-10-19 — it was the second line, under the title). Inside a topic
         // the title is the topic's own name already, so the card opens with what changes.
         out += StateLabel(s.state);
@@ -6241,7 +6491,7 @@ namespace Agentmaster::Msg
         // changes once, at the next midnight — and it comes from persisted stamps, so a restart changes nothing.
         if (const int64_t since = CardStateSinceMs(s); since > 0 && nowMs >= since)
         {
-            out += L" since " + TgClockText(since, nowMs);
+            out += L" since " + clock(since);
         }
         if (s.pinned)
         {
@@ -6272,8 +6522,13 @@ namespace Agentmaster::Msg
         // restart refuses a connection that never started), so the parked line is as true as the restarted one.
         if (s.live && s.state == SessionState::Error)
         {
-            out += (!s.started && !s.external) ? L"\n\U0001F504 Restart Session starts it in its tab (a cut-off turn goes on by itself)" :
-                                                 L"\n\U0001F504 Restart Session restarts it (the same conversation goes on)";
+            // §21.62: while the hosting window plans an automatic restart, Main shows 🔁 Restart now · ✋ Stop instead of 🔄 Restart
+            // Session, and the plan's own line (under the error, below) says what happens - so this line names no button then.
+            if (!SessionHasAutoRestartPlan(s))
+            {
+                out += (!s.started && !s.external) ? L"\n\U0001F504 Restart Session starts it in its tab (a cut-off turn goes on by itself)" :
+                                                     L"\n\U0001F504 Restart Session restarts it (the same conversation goes on)";
+            }
         }
         else if (s.live && !s.started && !s.external)
         {
@@ -6285,7 +6540,7 @@ namespace Agentmaster::Msg
         }
         if (idleLeavesAtMs > 0)
         {
-            out += L"\n\U0001F4A4 leaves the list at " + TgClockText(idleLeavesAtMs, nowMs) + L" (/pin keeps it, /wake brings it back)";
+            out += L"\n\U0001F4A4 leaves the list at " + clock(idleLeavesAtMs) + L" (/pin keeps it, /wake brings it back)";
         }
         if (extras && extras->historyPending)
         {
@@ -6304,18 +6559,23 @@ namespace Agentmaster::Msg
             {
                 place += L" \x00B7 " + TgEscapeHtml(s.branch);
             }
-            const std::wstring model = CardModelLabel(s.currentModel.empty() ? s.model : s.currentModel);
-            if (!model.empty())
+            if (!factsOnly)
             {
-                place += L" \x00B7 " + TgEscapeHtml(model);
-            }
-            if (!s.effort.empty())
-            {
-                place += L" \x00B7 " + TgEscapeHtml(s.effort);
-            }
-            if (s.contextTokens > 0)
-            {
-                place += L" \x00B7 " + std::to_wstring(s.contextTokens / 1000) + L"K";
+                // §21.67: the topic's own card gives them (CardPlaceFactsFor: what a restart lost is what the card showed last); a
+                // copy of the card without them shows what the session record knows.
+                const CardPlaceFacts facts = extras && extras->place ? *extras->place : CardPlaceFactsOf(s);
+                if (!facts.model.empty())
+                {
+                    place += L" \x00B7 " + TgEscapeHtml(facts.model);
+                }
+                if (!facts.effort.empty())
+                {
+                    place += L" \x00B7 " + TgEscapeHtml(facts.effort);
+                }
+                if (facts.contextK > 0)
+                {
+                    place += L" \x00B7 " + std::to_wstring(facts.contextK) + L"K";
+                }
             }
             // No line break after it: each line below brings its own, so a line that is left out (the runner's, below)
             // leaves no empty line in the card and no trailing break in the text the hash covers.
@@ -6336,16 +6596,21 @@ namespace Agentmaster::Msg
                 {
                     if (pending == 0)
                     {
-                        next = TgFirstLine(q.text, 60);
+                        // MESSAGING.md §21.65: a voice note whose words are still being transcribed has an empty text — its label
+                        // ("🎤 voice note (transcribing…)") is what comes next.
+                        next = TgFirstLine(q.remoteTranscribing ? q.label : q.text, 60);
                     }
                     ++pending;
                 }
             }
-            const bool runnerIsDefault = s.autorunner.mode == AutorunnerMode::Full && !globalPause && pending == 0;
+            // §21.67: as a FACT the global pause counts only where a prompt waits for it - one press of the PC's pause button is no
+            // reason to edit every card of the chat at once; the cards with nothing queued follow one at a time.
+            const bool paused = globalPause && (!factsOnly || pending > 0);
+            const bool runnerIsDefault = s.autorunner.mode == AutorunnerMode::Full && !paused && pending == 0;
             if (!runnerIsDefault)
             {
                 out += L"\nRunner " + std::wstring{ s.autorunner.mode == AutorunnerMode::Full ? L"Auto" : L"Paused" };
-                if (globalPause)
+                if (paused)
                 {
                     out += L" (Off globally)";
                 }
@@ -6356,13 +6621,21 @@ namespace Agentmaster::Msg
                 }
             }
         }
-        if (!s.pendingInput.empty())
+        if (!factsOnly && !s.pendingInput.empty())
         {
-            out += L"\n✎ unsent at the PC: \x201C" + TgEscapeHtml(TgFirstLine(s.pendingInput, 80)) + L"\x201D";
+            // §21.67: no fact of the card: it changes with every key typed at the PC (CardDraftWords' rule in MessagingCardEdits.h).
+            out += L"\n✎ unsent at the PC: \x201C" + TgEscapeHtml(CardDraftWords(s)) + L"\x201D";
         }
         if (s.state == SessionState::Error && !s.errorMessage.empty())
         {
             out += L"\n⚠ " + TgEscapeHtml(TgFirstLine(s.errorMessage, 160));
+        }
+        // §21.62 (the user's pick of 2026-11-25, "Telegram card"): the automatic restart's plan, under the error, from the hosting
+        // window's published fields — a clock time, never a countdown (a card re-rendered every second would flood the chat:
+        // the 2026-10-16 lesson of TgClockText), so the card is edited once per step.
+        if (const std::wstring plan = CardAutoRestartLine(s, nowMs); !plan.empty())
+        {
+            out += L"\n" + plan;
         }
         // Claude Code's own recap (its away_summary), while it is fresh: newer than every message of the
         // conversation, so it says where things stand and repeats nothing the thread shows. Capped so the card
@@ -6372,7 +6645,7 @@ namespace Agentmaster::Msg
             out += L"\n\n\U0001F4DD <b>Recap</b>";
             if (extras->recapAtMs > 0)
             {
-                out += L" \x00B7 " + TgClockText(extras->recapAtMs, nowMs);
+                out += L" \x00B7 " + clock(extras->recapAtMs);
             }
             const std::wstring text = extras->recapText.size() > 1200 ? extras->recapText.substr(0, 1199) + L"\x2026" : extras->recapText;
             out += L"\n<i>" + TgEscapeHtml(text) + L"</i>";

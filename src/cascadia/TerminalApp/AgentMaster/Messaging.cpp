@@ -19,6 +19,7 @@
 #include <filesystem>
 
 #include "ClaudeSpawn.h" // AppendStateLog, LogNav, ShortId, ResolveClaudeTranscriptPath, LogSwallowedException
+#include "TranscriptWatcher.h" // ProcessTranscriptStamp (PRESSURE_POINTS.md §6: the follow reads a transcript only when the watch saw it change)
 #include "Persistence.h" // LoadAppSettings, ResolveSessionColorHex
 #include "ScreenImage.h" // §21.42: RenderScreenSnapshotPng - the card's screenshot, drawn on the picture worker
 #include "ScreenSnapshot.h" // §21.42: ParseScreenSnapshot - the window's screen read
@@ -27,6 +28,8 @@
 #include "SessionRegistry.h"
 #include "SessionStore.h" // the directory's tags (§21.16): LoadAllSessionTags, LoadKnownTags, LoadAllTagColors, ResolveTagDisplayHex
 #include "StateFileGuard.h" // PERSISTENCE.md §16: state.json's read (ReadStateFileUtf8) and the replace guard (PrepareStateFileReplace)
+#include "StateBackups.h" // §21.64: CurrentWriter — the writer stamp the state store's document carries (PERSISTENCE.md §17)
+#include "StateCompat.h" // §21.64: the store document's residue (ExtractResidue / ApplyResidue), the loader's lookups, the writer stamp
 #include "TelegramApi.h"
 #include "TranscriptTurns.h" // ParseTranscriptJsonl
 
@@ -123,6 +126,11 @@ namespace Agentmaster::Msg
         // every 20 s while it rests (nothing will appear until the user types).
         constexpr int64_t kResolveRetryMs = 20 * 1000;
         constexpr int64_t kResolveRetryBusyMs = 2 * 1000;
+        // Agentmaster (PRESSURE_POINTS.md §6): while the transcript watch is healthy, a topic's transcript is stat'ed only when
+        // the watch reports a change to it — and at least this often, the belt against a change the watch never reported (the
+        // scanner's cold resync, kScanColdResyncMs, is the same 30 s). Before, every topic's transcript was stat'ed on every
+        // 1.5-s tick (half of the follow's time on the 2026-12-03 watch, nearly all of it for files that had not grown).
+        constexpr int64_t kFollowResyncMs = 30 * 1000;
         // The run marker (§4.3, §21.18) is rewritten this often; the marker found at start is the previous run's last minute
         // alive, and with no run.closed stamp at or after it, that run ended without closing (a crash, a forced stop).
         constexpr int64_t kMarkerMs = 60 * 1000;
@@ -1167,6 +1175,14 @@ namespace Agentmaster::Msg
             _searchCreateRetryAtMs = 0;
             _searchIconRetryAtMs = 0; // §21.46: every start may give the Search topic its icon at once
             _searchIconRefused = false; // §21.46: and tries the 🔎 again after a refusal in the previous run
+            // §21.66: every start checks the voice2text topic once more (a topic deleted while the app was closed is made again), and
+            // tries its 🎤 icon again after a refusal in the previous run — and at once an old transcript's edit that got no answer.
+            _voiceTextCreateRetryAtMs = 0;
+            _voiceTextCheckRetryAtMs = 0;
+            _voiceTextPlainRetryAtMs = 0; // no thread of this start runs yet, so no lock is needed for it here
+            _voiceTextChecked = false;
+            _voiceTextGoneAnswers = 0;
+            _voiceTextIconRefused = false;
             _versionWord.clear();
             if (_hooks.versionWord)
             {
@@ -1183,6 +1199,9 @@ namespace Agentmaster::Msg
                 std::lock_guard lk{ _mtx };
                 _mirrors.clear();
                 _cards.clear();
+                // §21.67: what the last run's edits showed is not carried over: a call of its end may have gone unanswered.
+                _shownEdits.Clear();
+                _editsSpared.clear();
                 _reacted.clear();
                 _steers.clear(); // §21.33: a watch of the last run names a send this run never made
                 _menuWatches.clear(); // §21.34: a menu watch of the last run names a card this run never posted
@@ -1503,6 +1522,16 @@ namespace Agentmaster::Msg
             // §21.32.4: the file links' server stops with the bot, and the linked set is saved.
             _filesStop();
             _saveStateIfDirty(true);
+            // §21.64: the state store closes with the bot (its last rows and the export written just above): its WAL checkpointed
+            // into the file (TRUNCATE), its connection and lock file released. The next start opens it again.
+            {
+                std::lock_guard saveLk{ _stateSaveMtx };
+                if (_stateDb)
+                {
+                    _stateDb->Checkpoint(true);
+                    _stateDb.reset();
+                }
+            }
             // §21.50: the journal closes after every thread that appends to it is joined — flushed (a clean stop is power-safe at
             // once) and its .lock released. What is still queued stays in it for the next start. A window's reply that queues an
             // item from now on finds no journal (memory only, as before §21.50).
@@ -1746,6 +1775,11 @@ namespace Agentmaster::Msg
             L"topics[].changeLineFromSquare",
             L"topics[].historyPromptMessageId",
             L"topics[].stateIconId",
+            // §21.67: what the card's place line shows - an older build edits cards without updating these, so the shadow's would
+            // describe a card that is gone; without them the first look compares the way that build did.
+            L"topics[].cardModel",
+            L"topics[].cardEffort",
+            L"topics[].cardContextK",
             // §21.51 / §21.52: cleared by the bot once acted on (the pause once creates work again, the whole-list re-sort once
             // planned) — brought back after an older build ran, a stale pause would hold creates and a stale flag re-post the list.
             L"topicCreatePauseUntilMs",
@@ -1821,22 +1855,429 @@ namespace Agentmaster::Msg
         return out;
     }
 
+    // ===== the state store (§21.64) ============================================================
+
+    namespace
+    {
+        // state.json's size and last-write time as one text ("" when it is missing): what the store records at each export and
+        // import (meta 'jsonStamp'), so a start can tell its own export from a file someone else wrote since — an older build
+        // after a rollback, or a backup copied into place. Never throws (an allocation failure is logged and reads as missing).
+        std::wstring StateJsonStamp(const std::wstring& path) noexcept
+        {
+            try
+            {
+                WIN32_FILE_ATTRIBUTE_DATA d{};
+                if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                {
+                    return {};
+                }
+                const uint64_t size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+                const uint64_t time = (static_cast<uint64_t>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
+                return std::to_wstring(size) + L" " + std::to_wstring(time);
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"StateJsonStamp"); // Rule #18. Recovery: "" — read as missing (no import is started from it)
+                return {};
+            }
+        }
+
+        // The document a state file holds, parsed as it is — every member, a newer build's included — for the migration and the
+        // import (the store keeps the document's own JSON, so nothing the file carries is lost on the way in). nullopt when it
+        // cannot be read or is not a JSON object. Throws std::bad_alloc only.
+        std::optional<json::Value> ReadRawStateDocument(const std::wstring& path)
+        {
+            const StateFileRead read = ReadStateFileUtf8(path, kStartupStateReadRetryBudgetMs);
+            if (read.status != StateFileStatus::Read)
+            {
+                return std::nullopt;
+            }
+            auto doc = json::Parse(read.text);
+            if (!doc || doc->type != json::Value::Type::Obj)
+            {
+                return std::nullopt;
+            }
+            return doc;
+        }
+
+        // The residue of a stored document (PERSISTENCE.md §17): what it holds that this build's loader does not read, found by
+        // running the round trip over THIS document with its lookups observed (the file path's JudgeStateFile, for a document
+        // that lives in the store). Null when there is none. Throws std::bad_alloc only.
+        std::shared_ptr<const StateCompat::ResidueNode> StateDocumentResidue(const json::Value& disk)
+        {
+            StateCompat::LookedKeys looked;
+            json::Value rt;
+            {
+                StateCompat::ObserveLookups observe{ looked };
+                rt = MessagingStateRoundTrip(disk);
+            }
+            // Incomplete evidence (an allocation failed while recording) keeps every unwritten member, as the file path does.
+            auto residue = StateCompat::ExtractResidue(disk, rt, true, looked.Complete() ? &looked : nullptr);
+            if (residue.empty())
+            {
+                return nullptr;
+            }
+            return std::make_shared<const StateCompat::ResidueNode>(std::move(residue));
+        }
+
+        // This build's writer stamp (StateCompat::WriterStamp), the first member of every document it stores — what the file path
+        // stamps on state.json (Persistence.cpp's OwnWriterStamp), built once per process. Throws std::bad_alloc only.
+        const json::Value& StateStoreWriterStamp()
+        {
+            static const json::Value stamp = [] {
+                const auto w = StateBackups::CurrentWriter();
+                return StateCompat::WriterStamp(w.version.empty() ? std::wstring{ L"0.0.0.0" } : w.version, w.install.empty() ? std::wstring{ L"unknown" } : w.install);
+            }();
+            return stamp;
+        }
+
+        // Renames a damaged store aside with its WAL and shared-memory files (state.db.could-not-read-<stamp>, the state-file
+        // guard's naming): its bytes are kept for an investigation, never written over. Returns the new name of the database
+        // file ("" when it could not be moved: the caller then runs in JSON mode rather than make a store over it). Never throws.
+        std::wstring SetStateStoreAside(const std::wstring& dbPath) noexcept
+        {
+            try
+            {
+                SYSTEMTIME st{};
+                ::GetLocalTime(&st);
+                wchar_t stamp[32]{};
+                ::swprintf_s(stamp, L"%04u%02u%02u-%02u%02u%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                // A second set-aside within the same second (or a name left from an earlier one) takes the next free number, so
+                // one damaged store never makes the move fail and the start fall back to JSON mode for want of a name.
+                std::wstring aside = dbPath + L".could-not-read-" + stamp;
+                bool moved = ::MoveFileExW(dbPath.c_str(), aside.c_str(), 0) != FALSE;
+                for (int n = 2; !moved && n < 100 && ::GetLastError() == ERROR_ALREADY_EXISTS; ++n)
+                {
+                    aside = dbPath + L".could-not-read-" + stamp + L"-" + std::to_wstring(n);
+                    moved = ::MoveFileExW(dbPath.c_str(), aside.c_str(), 0) != FALSE;
+                }
+                if (!moved)
+                {
+                    return {};
+                }
+                // The WAL holds commits the file has not taken in: it goes with it (an investigation opens the pair).
+                for (const wchar_t* suffix : { L"-wal", L"-shm" })
+                {
+                    const std::wstring from = dbPath + suffix;
+                    if (::GetFileAttributesW(from.c_str()) != INVALID_FILE_ATTRIBUTES)
+                    {
+                        ::MoveFileExW(from.c_str(), (aside + suffix).c_str(), 0);
+                    }
+                }
+                return aside;
+            }
+            catch (...)
+            {
+                LogSwallowedException(L"SetStateStoreAside"); // Rule #18. Recovery: "" — the store stays where it is, untouched
+                return {};
+            }
+        }
+
+        // Deletes a leftover file of an interrupted migration (state.db.migrating and its WAL / shared memory). Never throws.
+        void DeleteMigrationLeftovers(const std::wstring& tmpPath) noexcept
+        {
+            for (const wchar_t* suffix : { L"", L"-wal", L"-shm" })
+            {
+                try
+                {
+                    ::DeleteFileW((tmpPath + suffix).c_str());
+                }
+                catch (...)
+                {
+                    LogSwallowedException(L"DeleteMigrationLeftovers"); // Rule #18. Recovery: the leftover stays; the next migration deletes it first
+                }
+            }
+        }
+
+        // Moves a state document into a NEW store (§21.64): written to state.db.migrating in one durable transaction, read back
+        // and compared row by row with the document, checkpointed into the file, renamed to state.db, opened again. On any
+        // failure the temp file is deleted and nothing is in place (the caller stays in JSON mode). Throws std::bad_alloc only.
+        //   dbPath  - where the store goes (state.db; it must not exist).
+        //   doc     - the document (state.json's, parsed as it is).
+        //   problem - out: why it failed.
+        //   returns - the open store, its stamps primed by a read; null on failure.
+        std::unique_ptr<StateDb> MigrateIntoStateStore(const std::wstring& dbPath, const json::Value& doc, std::wstring& problem)
+        {
+            const std::wstring tmp = dbPath + L".migrating";
+            DeleteMigrationLeftovers(tmp);
+            {
+                auto t = StateDb::Open(tmp, true, problem);
+                if (!t || t->ReadOnly())
+                {
+                    problem = L"the temp store could not be made: " + (t ? t->ReadOnlyReason() : problem);
+                    t.reset();
+                    DeleteMigrationLeftovers(tmp);
+                    return nullptr;
+                }
+                const StateDbWriteResult w = t->ReplaceAll(doc);
+                std::wstring readProblem;
+                const auto back = w.ok ? t->Read(readProblem) : std::nullopt;
+                bool same = false;
+                if (back)
+                {
+                    // Row by row: the head's text, and every topic's text under its key (the store reads them back in key order).
+                    const StateDbRows want = SplitStateDocument(doc);
+                    const StateDbRows got = SplitStateDocument(*back);
+                    same = want.head == got.head && want.topics.size() == got.topics.size();
+                    if (same)
+                    {
+                        std::unordered_map<std::wstring, const std::wstring*> byKey;
+                        byKey.reserve(got.topics.size());
+                        for (const auto& row : got.topics)
+                        {
+                            byKey.emplace(row.key, &row.text);
+                        }
+                        for (const auto& row : want.topics)
+                        {
+                            const auto it = byKey.find(row.key);
+                            if (it == byKey.end() || *it->second != row.text)
+                            {
+                                same = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!w.ok || !same || !t->Checkpoint(true))
+                {
+                    problem = !w.ok ? (L"the temp store could not be written: " + w.error) :
+                              !same ? (L"the temp store did not read back what was written" + (readProblem.empty() ? std::wstring{} : (L" (" + readProblem + L")"))) :
+                                      std::wstring{ L"the temp store could not be checkpointed" };
+                    t.reset();
+                    DeleteMigrationLeftovers(tmp);
+                    return nullptr;
+                }
+            } // closed here: the WAL is empty after the TRUNCATE checkpoint, and SQLite removes it with the last connection
+            if (!::MoveFileExW(tmp.c_str(), dbPath.c_str(), MOVEFILE_WRITE_THROUGH))
+            {
+                problem = L"the temp store could not be renamed into place (Windows error " + std::to_wstring(::GetLastError()) + L")";
+                DeleteMigrationLeftovers(tmp);
+                return nullptr;
+            }
+            auto db = StateDb::Open(dbPath, false, problem);
+            if (!db)
+            {
+                return nullptr; // in place but not openable now: the next start opens it (or sets it aside and migrates again)
+            }
+            std::wstring readProblem;
+            if (!db->Read(readProblem))
+            {
+                problem = L"the new store could not be read back: " + readProblem;
+                return nullptr;
+            }
+            return db;
+        }
+    }
+
+    MessagingStateStoreLoad LoadMessagingStateStoreIn(const std::wstring& profileDir, const std::wstring& stateFile)
+    {
+        MessagingStateStoreLoad out;
+        const std::wstring folder = std::filesystem::path{ stateFile }.parent_path().wstring();
+        const std::wstring dbPath = folder + L"\\" + kStateDbFile;
+        // The JSON fall-back: this start runs on state.json exactly as before §21.64 (its load, its saves).
+        const auto jsonMode = [&](std::wstring note) {
+            out.notes.push_back(std::move(note));
+            out.db.reset();
+            out.residue.reset();
+            out.file = LoadMessagingStateFileIn(profileDir, stateFile);
+        };
+        const json::Value ownTemplate = StateToJson(MessagingState{}); // the format guard compares with what this build writes
+
+        // 1. An existing store.
+        if (::GetFileAttributesW(dbPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            std::wstring problem;
+            bool damagedOnOpen = false;
+            auto db = StateDb::Open(dbPath, false, problem, &damagedOnOpen);
+            if (!db && !damagedOnOpen)
+            {
+                // Only unavailable now (locked, unreadable): left exactly as it is, and tried again at the next start.
+                jsonMode(L"[msg] state.db could not be opened (" + problem + L"): state.json is used and saved this start, and the store is tried again at the next");
+                return out;
+            }
+            std::wstring why = problem; // what is wrong with the store when it is set aside below (the open's finding first)
+            if (db)
+            {
+                if (db->ReadOnly())
+                {
+                    // Another process's store (a second instance on this profile), or a newer build's: read, never written —
+                    // and no state.json either, which that build would import as an older build's view over its own.
+                    std::wstring readProblem;
+                    const auto doc = db->Read(readProblem);
+                    auto state = doc ? StateFromJson(*doc) : std::nullopt;
+                    if (state)
+                    {
+                        out.file.state = std::move(*state);
+                    }
+                    else
+                    {
+                        out.file = LoadMessagingStateFileIn(profileDir, stateFile);
+                    }
+                    out.saveDisabled = true;
+                    out.notes.push_back(L"[msg] state.db is read-only (" + db->ReadOnlyReason() + L"): this start uses its topic map and saves no state at all");
+                    return out;
+                }
+                std::wstring checkProblem;
+                const bool sound = db->QuickCheck(checkProblem);
+                std::wstring readProblem;
+                std::optional<json::Value> doc = sound ? db->Read(readProblem) : std::nullopt;
+                const bool empty = sound && !doc && readProblem.empty(); // a store made, never filled
+                std::optional<MessagingState> state;
+                if (doc)
+                {
+                    state = StateFromJson(*doc);
+                    if (state && StateCompat::FormatIsNewer(*doc, ownTemplate))
+                    {
+                        // PERSISTENCE.md §17's format guard on the document itself: a newer build's topic map is used, never saved over.
+                        out.file.state = std::move(*state);
+                        out.saveDisabled = true;
+                        out.notes.push_back(L"[msg] state.db holds a document of a newer format (version " +
+                                            std::to_wstring(static_cast<long long>(doc->NumAt(StateCompat::kVersionKey))) +
+                                            L"): this start uses its topic map and saves no state at all");
+                        return out;
+                    }
+                }
+                if (sound && (state || empty))
+                {
+                    // An older build (a rollback), or a backup copied into place, wrote state.json since this store last exported
+                    // or imported it: that file is the newer truth, and replaces the store's document. Our own exports record
+                    // their stamp, so they never come back in here.
+                    const std::wstring jsonStamp = StateJsonStamp(stateFile);
+                    const std::wstring recorded = db->Meta(L"jsonStamp");
+                    if (!jsonStamp.empty() && jsonStamp != recorded)
+                    {
+                        MessagingStateFileLoad file = LoadMessagingStateFileIn(profileDir, stateFile); // its older-writer repair first
+                        std::optional<json::Value> raw;
+                        if (file.fromFile || file.fromPrevious)
+                        {
+                            raw = ReadRawStateDocument(file.fromFile ? stateFile : (stateFile + L".prev"));
+                        }
+                        if (raw)
+                        {
+                            const StateDbWriteResult w = db->ReplaceAll(*raw);
+                            if (w.ok)
+                            {
+                                db->SetMeta(L"jsonStamp", StateJsonStamp(stateFile)); // after the repair, which may have rewritten it
+                                out.notes.push_back(L"[msg] state.json was written by another build since state.db last exported it: imported (" +
+                                                    std::to_wstring(file.state.topics.size()) + L" topics" +
+                                                    (file.fromPrevious ? std::wstring{ L", from its backup state.json.prev" } : std::wstring{}) + L")");
+                                out.file.state = std::move(file.state);
+                                out.residue = StateDocumentResidue(*raw);
+                                out.jsonReadable = file.fromFile;
+                                out.db = std::move(db);
+                                return out;
+                            }
+                            out.notes.push_back(L"[msg] state.json was written by another build since state.db last exported it, but the import failed (" + w.error +
+                                                L"): the store's own topic map is used");
+                        }
+                        else
+                        {
+                            out.notes.push_back(L"[msg] state.json was written by another build since state.db last exported it, but it could not be read: the store's own topic map is used");
+                        }
+                    }
+                    out.file.state = state ? std::move(*state) : MessagingState{};
+                    out.residue = doc ? StateDocumentResidue(*doc) : nullptr;
+                    out.jsonReadable = !jsonStamp.empty() && jsonStamp == recorded; // our own export (or the migration's source), read fine then
+                    out.db = std::move(db);
+                    return out;
+                }
+                why = !sound ? (L"its check failed: " + checkProblem) : !readProblem.empty() ? readProblem : std::wstring{ L"it holds no state document this build reads" };
+                db->Close();
+                db.reset();
+            }
+            // Damaged — found at the open, the check, the read or the parse: set aside (its bytes kept), then made again from
+            // state.json below.
+            const std::wstring aside = SetStateStoreAside(dbPath);
+            if (aside.empty())
+            {
+                jsonMode(L"[msg] state.db could not be used (" + why + L") nor moved aside: state.json is used and saved this start");
+                return out;
+            }
+            out.notes.push_back(L"[msg] state.db could not be used (" + why + L"): kept aside as " + aside + L", and made again from state.json");
+        }
+
+        // 2. No store: state.json moves into a new one (a first start of this build), or an empty one is made (the bot's first start).
+        MessagingStateFileLoad file = LoadMessagingStateFileIn(profileDir, stateFile);
+        if (!file.note.empty())
+        {
+            out.notes.push_back(file.note);
+        }
+        const bool jsonExists = ::GetFileAttributesW(stateFile.c_str()) != INVALID_FILE_ATTRIBUTES;
+        std::optional<json::Value> raw;
+        if (file.fromFile || file.fromPrevious)
+        {
+            raw = ReadRawStateDocument(file.fromFile ? stateFile : (stateFile + L".prev"));
+            if (!raw)
+            {
+                out.notes.push_back(L"[msg] state.json could not be read a second time for the move into state.db: this start runs on state.json");
+                out.file = std::move(file);
+                return out;
+            }
+        }
+        else if (jsonExists)
+        {
+            // There, but nothing usable came of it (and no backup): never make a store from "no topics" over a file that has them.
+            out.notes.push_back(L"[msg] state.json could not be used, so state.db is not made this start: state.json is saved as before");
+            out.file = std::move(file);
+            return out;
+        }
+        std::wstring problem;
+        std::unique_ptr<StateDb> db;
+        if (raw)
+        {
+            db = MigrateIntoStateStore(dbPath, *raw, problem);
+        }
+        else
+        {
+            db = StateDb::Open(dbPath, true, problem); // the bot's first start in this profile: an empty store, filled by the first save
+            if (db && db->ReadOnly())
+            {
+                problem = db->ReadOnlyReason();
+                db.reset();
+            }
+        }
+        if (!db)
+        {
+            out.notes.push_back(L"[msg] state.db could not be made (" + problem + L"): state.json is used and saved this start, and the move is tried again at the next");
+            out.file = std::move(file);
+            return out;
+        }
+        db->SetMeta(L"jsonStamp", StateJsonStamp(stateFile)); // state.json as it is now is the store's own (its source, or none)
+        if (raw)
+        {
+            out.notes.push_back(L"[msg] state.json moved into state.db: " + std::to_wstring(file.state.topics.size()) +
+                                L" topics, read back and verified" + (file.fromPrevious ? std::wstring{ L" (from its backup state.json.prev)" } : std::wstring{}) +
+                                L"; state.json stays as the copy older builds read, exported every " + std::to_wstring(kStateJsonExportGapMs / 60000) + L" minutes");
+            out.residue = StateDocumentResidue(*raw);
+        }
+        out.file.state = std::move(file.state);
+        out.jsonReadable = file.fromFile;
+        out.db = std::move(db);
+        return out;
+    }
+
     void MessagingService::_loadState()
     {
-        // PERSISTENCE.md §16: the guarded load (LoadMessagingStateFile) — it tells a missing state.json from one that cannot be
-        // read, parsed or understood, falls back to the backup for all three (it used to for a torn file only, and a LOCKED
-        // file read as "no topics" and was then saved over with an empty map), and marks a file it could not use so the guard
-        // keeps a copy of it before the first save replaces it.
-        MessagingStateFileLoad load = LoadMessagingStateFile(_stateFile);
-        if (!load.note.empty())
+        // §21.64: the STATE STORE first (LoadMessagingStateStoreIn) — state.db, made from state.json at this build's first start,
+        // a state.json an older build wrote since imported, a damaged store set aside and made again. When no store can be used
+        // this start runs on state.json as before: PERSISTENCE.md §16's guarded load (LoadMessagingStateFile) — it tells a
+        // missing state.json from one that cannot be read, parsed or understood, falls back to the backup for all three, and
+        // marks a file it could not use so the guard keeps a copy of it before the first save replaces it.
+        MessagingStateStoreLoad store = LoadMessagingStateStoreIn(_profile, _stateFile);
+        for (const auto& note : store.notes)
         {
-            _log(load.note);
+            _log(note);
+        }
+        MessagingStateFileLoad& load = store.file;
+        if (!store.db && !load.note.empty())
+        {
+            _log(load.note); // JSON mode: the file load's own line (with a store, its lines are in store.notes)
         }
         MessagingState loaded = std::move(load.state);
-        const bool loadedFromFile = load.fromFile; // the state came from state.json itself (not the backup, not empty)
+        const bool loadedFromFile = load.fromFile; // JSON mode: the state came from state.json itself (not the backup, not empty)
         const std::string bytes = std::move(load.fileBytes); // state.json's bytes when loadedFromFile, else empty
         {
-            // What the file holds now: a save that would write exactly these bytes writes nothing (_saveStateIfDirty). A state
+            // What the file holds now: a save that would write exactly these bytes writes nothing (_writeStateJson). A state
             // taken from the backup, or a fresh one, has no such bytes, so its first save always writes. A new bot start also
             // refreshes the backup at its first save (StatePrevCopyDue's 0) — but only from a state.json this run could READ:
             // copying a torn (or unknown) file over the backup would destroy the one readable version left, so after such a
@@ -1844,7 +2285,13 @@ namespace Agentmaster::Msg
             std::lock_guard saveLk{ _stateSaveMtx };
             _lastSavedStateBytes = loadedFromFile ? bytes : std::string{};
             _lastPrevCopyMs = 0;
-            _stateFileReadable = loadedFromFile;
+            // §21.64: with a store, state.json is its export: readable when it is the store's own last export or source.
+            _stateFileReadable = store.db ? store.jsonReadable : loadedFromFile;
+            _stateDb = std::move(store.db);
+            _stateDbResidue = std::move(store.residue);
+            _stateSaveDisabled = store.saveDisabled;
+            _stateExportDirty = false;
+            _lastStateExportMs = 0;
         }
         std::lock_guard lk{ _mtx };
         _state = std::move(loaded);
@@ -1865,8 +2312,17 @@ namespace Agentmaster::Msg
             _log(L"[msg] state.json was not flushed: another save held the file for " + std::to_wstring(lockWaitMs) + L" ms");
             return;
         }
+        // §21.64: a start that found the store read-only (another process's, or a newer build's) saves nothing at all — not even
+        // state.json, which that build would import as an older build's view over its own.
+        if (_stateSaveDisabled)
+        {
+            return;
+        }
+        const bool storeMode = _stateDb != nullptr;
         json::Value doc;
         int64_t now = 0;
+        bool durable = false; // §21.64: a structural change (or a forced save) commits with synchronous=FULL
+        bool exportOnly = false; // §21.64: nothing is due, but a forced save brings the export up to date
         {
             std::unique_lock lk{ _mtx, std::defer_lock };
             if (!AcquireLockWithin(lk, lockWaitMs))
@@ -1876,10 +2332,15 @@ namespace Agentmaster::Msg
             }
             now = WallMs();
             // A structural change goes within kStateSaveGapMs, the mirror's progress alone within kStateProgressSaveGapMs.
-            if (!StateSaveDue(_stateDirty, _stateProgressDirty, now, _lastStateSaveMs, force, kStateSaveGapMs, kStateProgressSaveGapMs))
+            const bool due = StateSaveDue(_stateDirty, _stateProgressDirty, now, _lastStateSaveMs, force, kStateSaveGapMs, kStateProgressSaveGapMs);
+            // §21.64: Stop and the app's close also export the store's document when it moved since the last export, so an older
+            // build started after this one (a rollback) finds the topic map as this run left it.
+            exportOnly = !due && storeMode && force && _stateExportDirty;
+            if (!due && !exportOnly)
             {
                 return;
             }
+            durable = _stateDirty || force;
             // §21.25: the new-thread wizards and launches go into the file with the topics (one atomic write: a crash leaves
             // either the old file or the new one, never a topic map from one moment and the wizards from another). An empty set
             // writes no key (NewThreadsToJson's object is dropped), so a state file without wizards reads as before §21.25.
@@ -1890,17 +2351,74 @@ namespace Agentmaster::Msg
             PruneNewThreadTimers(_autoPicks, now);
             _state.newThreadAutoPicks = NewThreadAutoPicksToJson(_autoPicks, now);
             doc = StateToJson(_state);
-            _stateDirty = false;
-            _stateProgressDirty = false;
-            _lastStateSaveMs = now;
+            if (!exportOnly)
+            {
+                _stateDirty = false;
+                _stateProgressDirty = false;
+                _lastStateSaveMs = now;
+            }
         }
+        if (!storeMode)
+        {
+            _writeStateJson(std::move(doc), now, lockWaitMs, true); // JSON mode: the whole state.json, as before §21.64
+            return;
+        }
+        // §21.64: the STORE. What the stored document holds that this build does not understand goes back into the document
+        // (PERSISTENCE.md §17, as the file path's PrepareStateDocument does for state.json), the writer stamp leads it, and only
+        // the rows that changed are written — one or two topics of hundreds on a progress save.
+        std::shared_ptr<const StateCompat::ResidueNode> carried;
+        if (_stateDbResidue)
+        {
+            auto c = StateCompat::ApplyResidue(doc, *_stateDbResidue);
+            if (!c.empty())
+            {
+                carried = std::make_shared<const StateCompat::ResidueNode>(std::move(c));
+            }
+        }
+        StateCompat::SetWriterStamp(doc, StateStoreWriterStamp());
+        if (!exportOnly)
+        {
+            const StateDbWriteResult written = _stateDb->Write(doc, durable);
+            if (!written.ok)
+            {
+                _log(L"[msg] state.db could not be written (" + written.error + L"): the change is saved again at the next tick");
+                // Dirty again (STRUCTURAL, so it retries within kStateSaveGapMs): the rows on disk are the last committed ones.
+                std::unique_lock lk{ _mtx, std::defer_lock };
+                if (AcquireLockWithin(lk, lockWaitMs))
+                {
+                    _stateDirty = true;
+                }
+                return;
+            }
+            _stateDbResidue = std::move(carried); // what this write carried is what the store holds that this build does not understand
+            if (written.rowsWritten != 0 || written.rowsDeleted != 0)
+            {
+                _stateExportDirty = true;
+            }
+        }
+        // The EXPORT: state.json, the copy an older build reads (and the import's comparison point), at most every
+        // kStateJsonExportGapMs while the store changes, and at Stop and the app's close. Its stamp goes into the store, so the
+        // next start knows this file as its own and imports only one somebody else wrote.
+        if (_stateExportDirty && (force || now - _lastStateExportMs >= kStateJsonExportGapMs))
+        {
+            if (_writeStateJson(std::move(doc), now, lockWaitMs, false))
+            {
+                _stateExportDirty = false;
+                _lastStateExportMs = now;
+                _stateDb->SetMeta(L"jsonStamp", StateJsonStamp(_stateFile));
+            }
+        }
+    }
+
+    bool MessagingService::_writeStateJson(json::Value doc, int64_t now, int64_t lockWaitMs, bool markDirtyOnFailure)
+    {
         // PERSISTENCE.md §17: what state.json holds that this build does not understand (a newer build's members, topics it
         // cannot read) is put back into the document, and the writer stamp leads it. A file of a NEWER format is not written
         // at all (logged once): the newer build finds its topic map as it left it.
         auto prepared = PrepareStateDocument(_stateFile, std::move(doc), &MessagingStateRoundTrip);
         if (!prepared)
         {
-            return;
+            return false;
         }
         std::string bytes = Profiles::detail::WideToUtf8(prepared->text);
         // A save of the bytes the file already holds writes nothing — no copy, no write, no flush. Several paths mark the state
@@ -1908,7 +2426,7 @@ namespace Agentmaster::Msg
         // serialization at most, never a disk write.
         if (bytes == _lastSavedStateBytes)
         {
-            return;
+            return true;
         }
         // Keep a previous copy: the Bot API cannot list topics, so this file is their only record. Refreshed at most once a
         // minute (StatePrevCopyDue): it only has to be a recent readable version for a state.json that cannot be read. Never
@@ -1934,12 +2452,16 @@ namespace Agentmaster::Msg
             // Dirty again, so the next tick tries again (a STRUCTURAL mark, so it retries within kStateSaveGapMs). The bounded
             // wait of the app-close flush applies here too: the process ends next, and the mark only matters if it does not.
             // `_lastSavedStateBytes` keeps the old file's bytes, which is what a failed atomic write leaves on disk.
-            std::unique_lock lk{ _mtx, std::defer_lock };
-            if (AcquireLockWithin(lk, lockWaitMs))
+            // §21.64: not for the store's export — the store holds the state, and the export stays due (_stateExportDirty).
+            if (markDirtyOnFailure)
             {
-                _stateDirty = true;
+                std::unique_lock lk{ _mtx, std::defer_lock };
+                if (AcquireLockWithin(lk, lockWaitMs))
+                {
+                    _stateDirty = true;
+                }
             }
-            return;
+            return false;
         }
         _lastSavedStateBytes = std::move(bytes);
         _stateFileReadable = true;
@@ -1948,6 +2470,7 @@ namespace Agentmaster::Msg
         MarkStateFileSafeToReplace(_stateFile);
         // PERSISTENCE.md §17: the residue the text carries becomes the file's, and the shadow follows (throttled).
         NoteStateDocumentWritten(_stateFile, *prepared);
+        return true;
     }
 
     // ===== the threads =======================================================================
@@ -2181,6 +2704,8 @@ namespace Agentmaster::Msg
                 _outboxCheckpointIfDue();
                 OutItem item;
                 int64_t waitMs = 0;
+                int64_t slotAtMs = 0; // §21.67: the call slot this item took, and the one before it - given back when the last gate
+                int64_t slotBeforeMs = 0; // finds that the call would change nothing
                 {
                     std::unique_lock lk{ _mtx };
                     // §21.28: a tap whose last hold went wakes the wait too (OnTapHoldsGone): with an empty outbox the pass ends at
@@ -2301,6 +2826,8 @@ namespace Agentmaster::Msg
                     {
                         item = std::move(*best);
                         _outbox.erase(best);
+                        slotBeforeMs = _lastSendMs;
+                        slotAtMs = now;
                         _lastSendMs = now;
                         _noteCallLocked(now);
                     }
@@ -2328,6 +2855,31 @@ namespace Agentmaster::Msg
                 // §21.48: AFTER beforeSend (which may just have set the quote): a reply inside a thread never quotes a message the
                 // service moved into that thread — the message sits in "All", not in the thread.
                 _dropQuoteOfMovedMessage(item.params);
+                // §21.67, the LAST GATE: an edit that would show exactly what its message shows already is answered here, the way
+                // Telegram would answer it, and costs no call. After the late render above, so what is compared is what would go.
+                std::optional<uint64_t> editPrint;
+                if (_editChangesNothing(item, editPrint))
+                {
+                    {
+                        // The slot goes back: no call was made, so the next item need not wait out a gap for it. The tick may have
+                        // taken a slot of its own meanwhile - then the clock is that call's, and only this one's count goes.
+                        std::lock_guard lk{ _mtx };
+                        if (_lastSendMs == slotAtMs)
+                        {
+                            _lastSendMs = slotBeforeMs;
+                        }
+                        if (!_recentCallsMs.empty() && _recentCallsMs.back() == slotAtMs)
+                        {
+                            _recentCallsMs.pop_back();
+                        }
+                        ++_editsSpared[L"same"];
+                    }
+                    TgResult same;
+                    same.httpStatus = 400;
+                    same.description = L"Bad Request: message is not modified (not sent: the message shows this already)";
+                    _answerItem(item, same);
+                    continue;
+                }
                 // §21.50: a journaled item's `try` line goes right before the call: if the process ends during the call, the next
                 // start finds a try with no outcome and sends the item again (D-O2, at-least-once). This thread is joined before
                 // Stop closes the journal, so the copy below cannot outlive it.
@@ -2371,6 +2923,7 @@ namespace Agentmaster::Msg
                     return _api->Call(item.method, item.params, 30000);
                 };
                 TgResult r = call();
+                _noteEditAnswered(item, editPrint, r); // §21.67: before any branch below puts the item back
                 const std::wstring method = _outItemMethod(item);
                 {
                     // The traffic census the tick loop logs every 10 minutes: one count per method, and the
@@ -2528,6 +3081,7 @@ namespace Agentmaster::Msg
                             }
                         }
                         h.searchTopic = h.searchTopic || thread == _state.searchThreadId;
+                        h.voiceTextTopic = h.voiceTextTopic || thread == _state.voiceTextThreadId; // §21.66
                         const HeldThreadPhase phase = HoldThread(h, WallMs());
                         if (!wasHolding)
                         {
@@ -2589,27 +3143,84 @@ namespace Agentmaster::Msg
                                                                                                     // sends a journaled item again
                     }
                 }
-                if (item.onDone)
-                {
-                    try
-                    {
-                        // §21.28: what the callback queues — a refused rich message sent again as HTML, a refused photo sent as
-                        // a document, the next step of a chain — holds the same tapped buttons as this item (a scope never
-                        // throws); the item's own holds go when it does, at the end of this pass.
-                        const TapScope tapScope{ item.tapHolds };
-                        item.onDone(r);
-                    }
-                    catch (...)
-                    {
-                        LogSwallowedException(L"MessagingService::_sendLoop (onDone)");
-                    }
-                }
+                _answerItem(item, r);
             }
             catch (...)
             {
                 LogSwallowedException(L"MessagingService::_sendLoop");
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
+        }
+    }
+
+    void MessagingService::_answerItem(OutItem& item, const TgResult& r) noexcept
+    {
+        if (!item.onDone)
+        {
+            return;
+        }
+        try
+        {
+            // §21.28: what the callback queues — a refused rich message sent again as HTML, a refused photo sent as
+            // a document, the next step of a chain — holds the same tapped buttons as this item (a scope never
+            // throws); the item's own holds go when it does, at the end of this pass.
+            const TapScope tapScope{ item.tapHolds };
+            item.onDone(r);
+        }
+        catch (...)
+        {
+            LogSwallowedException(L"MessagingService::_sendLoop (onDone)");
+        }
+    }
+
+    bool MessagingService::_editChangesNothing(const OutItem& item, std::optional<uint64_t>& print) noexcept
+    {
+        print.reset();
+        // A file's bytes are no part of the parameters ("attach://screen"), so two uploads would look alike; the secretary bot sees
+        // the chat under other message ids.
+        if (!IsMessageEdit(item.method) || !item.uploadField.empty() || item.asSecretary)
+        {
+            return false;
+        }
+        try
+        {
+            print = EditPrint(item.method, item.params);
+            std::lock_guard lk{ _mtx };
+            return _shownEdits.ShowsAlready(item.params.I64At(L"message_id", 0), *print);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no print, so the edit goes (and Telegram says when it changes nothing).
+            LogSwallowedException(L"MessagingService::_editChangesNothing");
+            print.reset();
+            return false;
+        }
+    }
+
+    void MessagingService::_noteEditAnswered(const OutItem& item, const std::optional<uint64_t>& print, const TgResult& r) noexcept
+    {
+        if (!IsMessageEdit(item.method) || item.asSecretary || r.httpStatus == 429)
+        {
+            return; // no edit of ours, or one Telegram did not look at: the message is as it was
+        }
+        const int64_t messageId = item.params.I64At(L"message_id", 0);
+        std::lock_guard lk{ _mtx };
+        if (!print || !(r.ok || r.NotModified()))
+        {
+            // Refused, lost, or a new picture: what the message shows now is not certain, and a print kept here could swallow the
+            // very edit that puts it right.
+            _shownEdits.Forget(messageId);
+            return;
+        }
+        try
+        {
+            _shownEdits.NoteShown(messageId, *print);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the message is unknown, so its next edit goes whatever it says.
+            LogSwallowedException(L"MessagingService::_noteEditAnswered");
+            _shownEdits.Forget(messageId);
         }
     }
 
@@ -2673,12 +3284,14 @@ namespace Agentmaster::Msg
                     _lastTrafficLogMs = now;
                     std::map<std::wstring, uint32_t> census;
                     std::map<std::wstring, uint32_t> edits;
+                    std::map<std::wstring, uint32_t> spared; // §21.67: the edits that did not go
                     std::map<std::wstring, uint32_t> pictures; // §21.42: the card picture decisions of the window
                     uint64_t pictureBytes = 0;
                     {
                         std::lock_guard lk{ _mtx };
                         census.swap(_trafficByMethod);
                         edits.swap(_editsByKind);
+                        spared.swap(_editsSpared);
                         pictures.swap(_cardPicturesByKind);
                         pictureBytes = _cardPictureBytes;
                         _cardPictureBytes = 0;
@@ -2700,6 +3313,18 @@ namespace Agentmaster::Msg
                             parts += (parts.empty() ? L"" : L" ") + kind + L"=" + std::to_wstring(count);
                         }
                         line += L" edits(" + parts + L")";
+                    }
+                    if (!spared.empty())
+                    {
+                        // §21.67: "same" = answered by the last gate (the message showed it already), "withdrawn" = a card's queued
+                        // edit taken back (the card was again what the topic shows, or a re-post replaced it). Not in the total: no
+                        // call was made.
+                        std::wstring parts;
+                        for (const auto& [why, count] : spared)
+                        {
+                            parts += (parts.empty() ? L"" : L" ") + why + L"=" + std::to_wstring(count);
+                        }
+                        line += L" spared(" + parts + L")";
                     }
                     if (!pictures.empty())
                     {
@@ -2732,6 +3357,9 @@ namespace Agentmaster::Msg
                 // the last pass every topic's note is read again (a change made at the PC is told in its topic). After the voice
                 // tick and before the per-topic pass below, so the cards of this pass render the notes it read (Messaging.Note.cpp).
                 _noteTick(now);
+                // §21.60: the conversation hold - a tab whose resume waits because another live claude runs its conversation gets one
+                // notice in its topic with ▶ Start anyway (Messaging.Hold.cpp); a folder listing when nothing waits.
+                _holdTick(now);
                 // Threaded Mode: topics need it; until it is on, getMe is re-asked every minute and the owner
                 // gets one note with the switch's location.
                 if (!_topicsEnabled.load())
@@ -2765,6 +3393,10 @@ namespace Agentmaster::Msg
                                     _state.updateOffset = 0;
                                     _state.searchThreadId = 0;
                                     _state.searchIconThreadId = 0; // §21.46: the old bot's Search topic had it, not the new one's
+                                    // §21.66: the old bot's voice2text topic and its transcripts live in the old bot's chat; the new
+                                    // bot makes its own at the next tick.
+                                    _state.voiceTextThreadId = 0;
+                                    _state.voiceTextEntries.clear();
                                     _state.setupNoticeMs = 0;
                                     _state.topics.clear();
                                     // A business connection (secretary mode) is made to ONE bot: the new bot has none
@@ -2777,6 +3409,7 @@ namespace Agentmaster::Msg
                                     _probeWanted.store(false);
                                     _mirrors.clear();
                                     _cards.clear();
+                                    _shownEdits.Clear(); // §21.67: another chat, other message ids
                                     _reacted.clear();
                                     _steers.clear(); // §21.33: its watches name messages of the OLD bot's chat
                                     _menuWatches.clear(); // §21.34: and so do the menu watches and their cards
@@ -2893,6 +3526,10 @@ namespace Agentmaster::Msg
                 }
 
                 _ensureSearchTopic();
+                // §21.66: the 🎤 voice2text topic, made when it is missing (and checked once per start), right after the Search topic —
+                // the start note and the "/" menu go first. Then the transcripts an earlier build put a 🎤 into: one per tick, once.
+                _ensureVoiceTextTopic();
+                _voiceTextMakePlain();
                 if (_probeWanted.load())
                 {
                     int64_t search = 0;
@@ -3284,6 +3921,17 @@ namespace Agentmaster::Msg
                     if (it->key == item.key)
                     {
                         MoveTapHolds(it->tapHolds, item.tapHolds);
+                        if (IsMessageEdit(item.method) && IsMessageEdit(it->method))
+                        {
+                            // §21.67: the same call with a newer text, so it keeps the place it has waited for and the better
+                            // priority: a tapped button's edit replaced by the card's next change must not fall behind the others.
+                            item.seq = it->seq;
+                            item.subSeq = it->subSeq;
+                            if (static_cast<int>(it->prio) < static_cast<int>(item.prio))
+                            {
+                                item.prio = it->prio;
+                            }
+                        }
                         _outboxDropLocked(*it, L"superseded"); // §21.50: nothing for an item that is not journaled
                         it = _outbox.erase(it);
                     }
@@ -3339,6 +3987,85 @@ namespace Agentmaster::Msg
     {
         std::lock_guard lk{ _mtx };
         return ++_outSeq;
+    }
+
+    void MessagingService::_liftThreadPosts(const std::wstring& sessionId, int64_t threadId)
+    {
+        if (threadId <= 0)
+        {
+            return;
+        }
+        const std::wstring replacedCard = L"card-del:" + sessionId + L":";
+        std::lock_guard lk{ _mtx };
+        for (auto& o : _outbox)
+        {
+            if (o.prio == SendPriority::Final || o.prio == SendPriority::History)
+            {
+                continue;
+            }
+            if (o.key.starts_with(replacedCard) || (OutboxMethodPostsIntoThread(_outItemMethod(o)) && ThreadIdOf(o.params) == threadId))
+            {
+                o.prio = SendPriority::Final; // its number is older than what is queued next, so the topic keeps its order
+            }
+        }
+    }
+
+    bool MessagingService::_dropCardEditLocked(const std::wstring& sessionId, std::vector<TapHoldRef>& holds)
+    {
+        const std::wstring key = L"card:" + sessionId;
+        bool dropped = false;
+        for (auto it = _outbox.begin(); it != _outbox.end();)
+        {
+            if (it->key != key)
+            {
+                ++it;
+                continue;
+            }
+            MoveTapHolds(it->tapHolds, holds);
+            _outboxDropLocked(*it, L"the card needs no edit"); // §21.50: nothing for an edit (not journaled)
+            it = _outbox.erase(it);
+            dropped = true;
+        }
+        if (const auto card = _cards.find(sessionId); card != _cards.end())
+        {
+            // Nothing is awaited any more, an edit already on the wire included: its answer finds no matching number. A picture the
+            // dropped edit carried is owed again (§21.49), and the next post or edit takes it.
+            card->second.queued = CardFace{};
+            card->second.queuedSerial = 0;
+            card->second.tapPictureQueued = card->second.tapPictureQueued && !dropped;
+        }
+        return dropped;
+    }
+
+    void MessagingService::_noteCardShownLocked(const std::wstring& sessionId, TopicRecord& t, const CardFace& face)
+    {
+        t.cardTextHash = face.textHash;
+        t.cardModel = face.place.model;
+        t.cardEffort = face.place.effort;
+        t.cardContextK = face.place.contextK;
+        auto& card = _cards[sessionId];
+        card.shownFacts = face.factsHash;
+        card.shownDraft = face.draftHash;
+        card.refusedHash = 0; // Telegram takes this card's texts again
+    }
+
+    void MessagingService::_noteCardEditFailed(const std::wstring& sessionId, uint64_t serial, uint32_t textHash, const TgResult& r)
+    {
+        std::lock_guard lk{ _mtx };
+        const auto it = _cards.find(sessionId);
+        if (it == _cards.end())
+        {
+            return; // the topic went, or another session has it now: its card starts anew
+        }
+        if (it->second.queuedSerial == serial)
+        {
+            it->second.queued = CardFace{};
+            it->second.queuedSerial = 0;
+        }
+        if (!r.transportFailed && r.httpStatus >= 400 && r.httpStatus < 500)
+        {
+            it->second.refusedHash = textHash;
+        }
     }
 
     // ===== §21.50: the DURABLE OUTBOX (MessagingOutbox.h, MessagingOutboxJournal.h, doc/agentmaster/MESSAGING_OUTBOX.md) =====
@@ -3646,6 +4373,16 @@ namespace Agentmaster::Msg
                                 p.params.Set(L"icon_custom_emoji_id", json::Value::MkStr(SearchTopicIcon().customEmojiId));
                             }
                         }
+                        else if (p.sessionId.empty() && (h.voiceTextTopic || _state.voiceTextThreadId == it->first))
+                        {
+                            // §21.66: the 🎤 voice2text topic, the same way: probed with its own name (and icon, unless refused in this
+                            // run), so a dead one is found "not found" rather than released by an empty probe's "ok".
+                            p.params.Set(L"name", json::Value::MkStr(std::wstring{ kVoiceTextTopicName }));
+                            if (!_voiceTextIconRefused)
+                            {
+                                p.params.Set(L"icon_custom_emoji_id", json::Value::MkStr(std::wstring{ kVoiceTextTopicIconId }));
+                            }
+                        }
                         due.push_back(std::move(p));
                     }
                     ++it;
@@ -3709,6 +4446,7 @@ namespace Agentmaster::Msg
         int64_t newThread = 0;
         uint64_t noteSeq = 0;
         bool searchTopic = false;
+        bool voiceTextTopic = false; // §21.66: the gone thread was the 🎤 voice2text topic's
         bool forgot = false;
         int64_t goneAfterMs = -1; // §21.51: how long after its creation the forgotten topic was found gone (-1 = not known)
         // §21.54: the remade topic's title row, taken from its new record under the lock: the note opens the new topic before the
@@ -3754,6 +4492,18 @@ namespace Agentmaster::Msg
                     _state.searchThreadId = 0;
                     _stateDirty = true;
                 }
+                if (h.voiceTextTopic || _state.voiceTextThreadId == threadId)
+                {
+                    // §21.66: the voice2text topic: _ensureVoiceTextTopic makes a new one (its icon, its opening message) once the thread
+                    // is cleared. Its transcripts' records go with it: they name messages of the deleted topic.
+                    h.voiceTextTopic = true;
+                    if (_state.voiceTextThreadId == threadId)
+                    {
+                        _state.voiceTextThreadId = 0;
+                        _state.voiceTextEntries.clear();
+                    }
+                    _stateDirty = true;
+                }
                 if (_backfill.active && _backfill.threadId == threadId)
                 {
                     _backfill = BackfillBatch{}; // its answers no longer count
@@ -3773,7 +4523,7 @@ namespace Agentmaster::Msg
                         ++o;
                     }
                 }
-                giveUp = !forgot && !h.searchTopic; // no topic will be made for this thread: nothing to wait for
+                giveUp = !forgot && !h.searchTopic && !h.voiceTextTopic; // no topic will be made for this thread: nothing to wait for
             }
             // The topic made again: the session's record names a NEW thread (the sync made it), or the Search topic has one.
             if (!giveUp)
@@ -3795,8 +4545,13 @@ namespace Agentmaster::Msg
                 {
                     newThread = _state.searchThreadId;
                 }
+                else if (h.voiceTextTopic && _state.voiceTextThreadId > 0 && _state.voiceTextThreadId != threadId)
+                {
+                    newThread = _state.voiceTextThreadId; // §21.66: the voice2text topic made again
+                }
             }
             searchTopic = h.searchTopic;
+            voiceTextTopic = h.voiceTextTopic;
             if (newThread != 0)
             {
                 // REDIRECTED (§8.3): journaled, so a restart moves the old thread's lines too; every queued item moves now, and the
@@ -3862,7 +4617,7 @@ namespace Agentmaster::Msg
             // A silent line opens the new topic, before what moved: the user deleted the old one, or Telegram lost it. §21.54: a
             // session's topic gets its title row under that header line — classic (this goes the HTML way, which renders no token).
             for (auto& note : _htmlItems(newThread,
-                                         searchTopic ? std::wstring{ L"\x267B\xFE0F <b>This topic was made again</b>: the old one was deleted in Telegram." }
+                                         searchTopic || voiceTextTopic ? std::wstring{ L"\x267B\xFE0F <b>This topic was made again</b>: the old one was deleted in Telegram." }
                                                      : WithTopicTitleRowAfterHeader(L"\x267B\xFE0F <b>This topic was made again</b>: the old one was deleted in Telegram. Its conversation follows.",
                                                                                     noteRow.empty() ? std::wstring{} : TgRenderTitleTokensClassic(noteRow, _linkBot())),
                                          true,
@@ -5435,6 +6190,7 @@ namespace Agentmaster::Msg
                     // the user's /search-tab is listed in the form a tap sends; typed, /search-tab works the same.
                     { L"search_tab", L"jump to the \U0001F50E Search topic (from any topic)" },
                     { L"rename", L"rename the tab and the topic" },
+                    { L"retitle", L"AI writes a new title from the conversation: /retitle [wish]" }, // §21.63
                     { L"restartsession", L"restart the session (asks while running)" },
                     { L"deactivate", L"park the tab (asks while running)" },
                     { L"activate", L"start a parked tab's claude" },
@@ -5751,7 +6507,9 @@ namespace Agentmaster::Msg
         // The facts: every live session, lean (SnapshotLiveForCards carries title / state / tabToken /
         // kind / pinned — no queue).
         std::vector<TabFact> facts;
-        std::unordered_map<std::wstring, SessionInfo> byId;
+        // PRESSURE_POINTS.md §6: the SHARED lean records (SharedLiveForCards) — a record nobody wrote since the last tick is not
+        // copied again every 1.5 s; the map holds references to the registry's immutable copies for this tick.
+        std::unordered_map<std::wstring, std::shared_ptr<const SessionInfo>> byId;
         const TabColorMode colorMode = LoadAppSettings().tabColorMode;
         // §21.13: the colors the topic names, cards and title mentions show — resolved like the tab, from ONE dir-colors.json
         // snapshot for the pass (the per-session form stats the file and copies its map per call). A mode switch is stamped:
@@ -5777,8 +6535,9 @@ namespace Agentmaster::Msg
         }
         _orderKeys.clear();
         _runningIds.clear(); // the quiet re-sort (§21.9) waits while any session runs
-        for (auto& s : _registry->SnapshotLiveForCards())
+        for (auto& sp : _registry->SharedLiveForCards())
         {
+            const SessionInfo& s = *sp;
             TabFact f;
             f.sessionId = s.id;
             f.title = s.title;
@@ -5823,7 +6582,7 @@ namespace Agentmaster::Msg
                 _runningIds.insert(s.id);
             }
             facts.push_back(std::move(f));
-            byId.emplace(s.id, std::move(s));
+            byId.emplace(s.id, std::move(sp)); // `s` aliases the record `sp` owned: nothing reads `s` after this line
         }
         _lastFacts = facts; // the state glyph renames read them after the sync (_stateNameTick)
         // §21.13: a session that left the live set forgets its color clock (it starts settled when it comes back).
@@ -5838,9 +6597,9 @@ namespace Agentmaster::Msg
             std::lock_guard lk{ _mtx };
             for (auto& [sid, t] : _state.topics)
             {
-                if (const auto it = byId.find(sid); it != byId.end() && it->second.live && !it->second.tabToken.empty() && it->second.tabToken != t.tabToken)
+                if (const auto it = byId.find(sid); it != byId.end() && it->second->live && !it->second->tabToken.empty() && it->second->tabToken != t.tabToken)
                 {
-                    t.tabToken = it->second.tabToken;
+                    t.tabToken = it->second->tabToken;
                     _stateDirty = true;
                 }
                 // §21.13: a name whose square already IS the tab's, recorded under another mode (a topic named before the
@@ -6071,7 +6830,7 @@ namespace Agentmaster::Msg
                     {
                         try
                         {
-                            color = ResolveSessionColorHex(colorMode, it->second);
+                            color = ResolveSessionColorHex(colorMode, *it->second);
                         }
                         catch (...)
                         {
@@ -6113,7 +6872,7 @@ namespace Agentmaster::Msg
                 }
                 if (const auto it = byId.find(op.sessionId); it != byId.end())
                 {
-                    leavesAt = IdleTopicLeavesAtMs(nowMs, it->second.lastActivityUnixMs, _idleGraceMs.load());
+                    leavesAt = IdleTopicLeavesAtMs(nowMs, it->second->lastActivityUnixMs, _idleGraceMs.load());
                 }
                 _log(L"[msg] topic idle " + ShortId(op.sessionId) + L" (leaves the list in " + std::to_wstring(std::max<int64_t>(0, leavesAt - nowMs) / 60000) + L" min unless pinned or woken)");
             }
@@ -6400,7 +7159,7 @@ namespace Agentmaster::Msg
         if (!s)
         {
             // The session left the registry between the plan and now: a bare card, the next sync deletes the topic.
-            _postCard(sessionId, thread, L"\U0001F4CC " + TgEscapeHtml(name), json::Value{}, 0, false, 0);
+            _postCard(sessionId, thread, L"\U0001F4CC " + TgEscapeHtml(name), json::Value{}, 0, false, CardFace{});
             return;
         }
         // The card is the STICKY bottom message of the topic (§21.5): _refreshCard posts the first one (cardMessageId
@@ -6507,7 +7266,7 @@ namespace Agentmaster::Msg
         return L"asked again in " + TgShortSpan(wait) + L" (" + std::to_wstring(delay.failures) + L" refused in a row)";
     }
 
-    void MessagingService::_adoptBoundThreads(const std::unordered_map<std::wstring, SessionInfo>& byId, TabColorMode colorMode, bool inStartupHold)
+    void MessagingService::_adoptBoundThreads(const std::unordered_map<std::wstring, std::shared_ptr<const SessionInfo>>& byId, TabColorMode colorMode, bool inStartupHold)
     {
         // The binds whose session is live now, and the ones that waited too long; the work (Telegram calls, registry writes) runs
         // after the lock. A READY bind is only COPIED here (who and where, not its messages): it stays in _threadBinds until its
@@ -6528,7 +7287,7 @@ namespace Agentmaster::Msg
             const int64_t now = WallMs();
             for (auto it = _threadBinds.begin(); it != _threadBinds.end();)
             {
-                if (const auto s = byId.find(it->sessionId); s != byId.end() && s->second.live)
+                if (const auto s = byId.find(it->sessionId); s != byId.end() && s->second->live)
                 {
                     // The copy's `held` stays empty: the messages are taken in the lock scope that records the topic, so none the
                     // poll thread adds before that is missed, and none is handed over twice.
@@ -6623,7 +7382,7 @@ namespace Agentmaster::Msg
         }
         for (auto& b : ready)
         {
-            const SessionInfo& s = byId.at(b.sessionId);
+            const SessionInfo& s = *byId.at(b.sessionId); // PRESSURE_POINTS.md §6: the tick's shared lean record
             // This bind's entry in _threadBinds (a bind is one thread-and-session pair; it stays there until the hand-over below
             // ends). Call it under `_mtx` only: the poll thread adds to the entry's `held` under that lock.
             const auto bindOf = [this, &b]() {
@@ -6931,14 +7690,13 @@ namespace Agentmaster::Msg
         }
     }
 
-    void MessagingService::_postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, uint32_t textHash, SendPriority prio, std::shared_ptr<const CardPicture> picture)
+    void MessagingService::_postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, const CardFace& face, SendPriority prio, std::shared_ptr<const CardPicture> picture)
     {
         {
             std::lock_guard lk{ _mtx };
             if (const auto it = _state.topics.find(sessionId); it != _state.topics.end())
             {
-                it->second.cardMessageId = -1; // in flight: _refreshCard waits for the answer below
-                it->second.cardTextHash = textHash; // what the topic will show (a refusal re-posts it anyway)
+                it->second.cardMessageId = -1; // in flight: _refreshCard waits for the answer below, which records what the card shows
                 _stateDirty = true;
             }
         }
@@ -6965,7 +7723,7 @@ namespace Agentmaster::Msg
         // §21.17: the post's title links to its topic when the username is known now (_sendText reads the same value).
         const bool linked = !_linkBot().empty() && TgHasTitleTokens(text);
         // `!ping` = silent: a card is a status message, and only a state the user must know about rings (§21.6).
-        _sendText(threadId, text, !ping, prio, L"card-post:" + sessionId, std::move(markup), [self, sessionId, threadId, textHash, wantRich, linked, picture](const TgResult& r) {
+        _sendText(threadId, text, !ping, prio, L"card-post:" + sessionId, std::move(markup), [self, sessionId, threadId, face, wantRich, linked, picture](const TgResult& r) {
             auto me = self.lock();
             if (!me)
             {
@@ -6988,9 +7746,15 @@ namespace Agentmaster::Msg
                             // by the slow form upgrade (a changed text tries the rich form again).
                             t.cardRich = ResultIsRichMessage(r);
                             t.cardLinked = linked; // §21.17
+                            if (sid == sessionId)
+                            {
+                                // §21.67: Telegram took it, so the topic shows it. After a Rekey the card is another conversation's
+                                // (its hash is 0 since then): its own next refresh edits it, and must not inherit this one's facts.
+                                me->_noteCardShownLocked(sid, t, face);
+                            }
                             if (wantRich && !t.cardRich)
                             {
-                                me->_cards[sid].richRefusedHash = textHash;
+                                me->_cards[sid].richRefusedHash = face.textHash;
                             }
                         }
                         me->_stateDirty = true;
@@ -7326,6 +8090,10 @@ namespace Agentmaster::Msg
                     {
                         for (const auto& q : s->queue)
                         {
+                            if (q.remoteTranscribing)
+                            {
+                                continue; // §21.65: a voice note's slot has no words yet — its empty text would mark nothing but blanks
+                            }
                             if (!q.remoteSource.empty())
                             {
                                 phone.insert(NormalizePromptTextForCompare(q.text));
@@ -7840,6 +8608,9 @@ namespace Agentmaster::Msg
         t.idleSinceMs = 0;
         t.errorAnnounced = false;
         t.cardTextHash = 0; // the card describes another session now: edited at once
+        t.cardModel.clear(); // §21.67: ... and its model, effort and context size are the old conversation's
+        t.cardEffort.clear();
+        t.cardContextK = 0;
         _seedFromTranscript(t, *s);
         const std::wstring oldTitle = t.title;
         {
@@ -8274,17 +9045,29 @@ namespace Agentmaster::Msg
 
     std::vector<DirectoryTopic> MessagingService::_directoryTopics() const
     {
-        // The dedicated topics, in the order the directory lists them. 🔎 Search is the only one today; a new dedicated topic
+        // The dedicated topics, in the order the directory lists them: 🔎 Search, then 🎤 voice2text (§21.66). A new dedicated topic
         // (one the service makes for a purpose, not for a tab) adds its entry here, with its label, its thread and its icon color.
         std::vector<DirectoryTopic> topics;
         DirectoryTopic search;
         search.label = L"\U0001F50E Search";
+        int64_t voiceTextThread = 0;
         {
             std::lock_guard lk{ _mtx };
             search.threadId = _state.searchThreadId; // 0 until _ensureSearchTopic made it: a chip that opens nothing
+            voiceTextThread = _state.voiceTextThreadId;
         }
         search.colorHex = RgbHex(kTelegramTopicColors[0]); // the icon color _ensureSearchTopic gives it (blue): a blue chip
         topics.push_back(std::move(search));
+        if (voiceTextThread > 0)
+        {
+            // §21.66: the 🎤 voice2text topic, once it exists — it is made only while voice notes are on, so a chip before that would
+            // open nothing for good (the Search chip's "0 = not yet" lasts seconds). Its creation color (violet) is the chip's look.
+            DirectoryTopic voiceText;
+            voiceText.label = std::wstring{ kVoiceTextTopicIconEmoji } + L" " + std::wstring{ kVoiceTextTopicName };
+            voiceText.threadId = voiceTextThread;
+            voiceText.colorHex = RgbHex(VoiceTextTopicColor());
+            topics.push_back(std::move(voiceText));
+        }
         return topics;
     }
 
@@ -8421,8 +9204,11 @@ namespace Agentmaster::Msg
             // The counts: the sync's facts for the states, the registry's queues for the backlog — the lean live copy the scanner
             // takes every pass (open prompts only), over the same tabs the states are counted on.
             size_t queued = 0;
-            for (const auto& s : _registry->SnapshotLiveForScan())
+            // PRESSURE_POINTS.md §6: the SHARED lean records (SharedLiveForScan) — a record nobody wrote since the scanner's last
+            // pass is not copied again for this count.
+            for (const auto& sp : _registry->SharedLiveForScan())
             {
+                const SessionInfo& s = *sp;
                 if (s.kind != AgentKind::Claude || s.tabToken.empty())
                 {
                     continue;
@@ -8947,6 +9733,11 @@ namespace Agentmaster::Msg
         {
             // §21.28: a tap that wants a change of this card now (a page flip) waits for the change that follows the answer.
             _awaitCardChange(sessionId);
+            if (pingWanted)
+            {
+                // §21.67: the ring waits for that post's answer, so the post must not wait behind the chat's other cards.
+                _liftThreadPosts(sessionId, topic.threadId);
+            }
             return; // a post is in flight; its answer sets the id (a wanted ping goes with the next post)
         }
         const int64_t now = WallMs();
@@ -8971,7 +9762,11 @@ namespace Agentmaster::Msg
         // §21.59: the session's note under the card's title - the note the service SHOWS (its cache: one record read at a session's
         // first card, then kept true by _noteTick's epoch pass), so a render reads no file.
         extras.noteText = _noteShownFor(sessionId);
-        const std::wstring text = BuildCardText(*s, now, idleLeaves, _scheduler ? _scheduler->GlobalPaused() : false, &extras);
+        // §21.67: the model, the effort and the context size - what this run has not read yet is what the card showed last, so the
+        // first render after a start says what the card in the topic says.
+        extras.place = CardPlaceFactsFor(*s, topic);
+        const bool paused = _scheduler ? _scheduler->GlobalPaused() : false;
+        const std::wstring text = BuildCardText(*s, now, idleLeaves, paused, &extras);
         const CardButtonFacts facts = CardButtonFactsFor(*s);
         // §21.49: whether Main shows 🖼️, read ONCE for this refresh: the slow upgrade below compares this card with its twin that
         // has the other value, and a cog Save between two reads must not make the twin equal the card itself.
@@ -8983,6 +9778,28 @@ namespace Agentmaster::Msg
         // card is shown in — an unchanged card keeps the hash its record holds, and the upgrade to chips edits no card at once.
         const std::wstring classicText = TgRenderTitleTokensClassic(text);
         const uint32_t hash = CardTextHash(classicText + L"\x1F" + json::Dump(markup));
+        // §21.67: what this refresh would put on the card - its text, the facts behind it, the draft it quotes, its place line.
+        const int64_t tick = static_cast<int64_t>(::GetTickCount64());
+        CardFace face;
+        face.textHash = hash;
+        face.draftHash = CardDraftHash(*s);
+        face.place = *extras.place;
+        {
+            std::lock_guard lk{ _mtx };
+            const auto& card = _cards[sessionId];
+            face.factsHash = card.seenHash == hash ? card.seenFacts : 0;
+        }
+        if (face.factsHash == 0)
+        {
+            // The facts are a second render of the card, made only when its text moved since the last look (nearly every look of
+            // the fleet's cards finds the same text). The 🖼️ button is written as always there: whether it shows is the cog's
+            // setting, not a fact of the session, and its flip has the slow lane below.
+            CardExtras factsOnly = extras;
+            factsOnly.factsOnly = true;
+            json::Value factsMarkup;
+            _cardMarkupFor(sessionId, facts, page, factsMarkup, true);
+            face.factsHash = CardTextHash(BuildCardText(*s, now, idleLeaves, paused, &factsOnly) + L"\x1F" + json::Dump(factsMarkup));
+        }
         // §21.42 + §21.49: whether this post or edit carries a picture - the one the card has (a 🖼️ tap's new one on its way, else
         // the held photo by its file_id); no post or edit reads the screen any more. The switch, rich cards, a window that can
         // read screens.
@@ -9007,7 +9824,6 @@ namespace Agentmaster::Msg
             {
                 std::lock_guard lk{ _mtx };
                 auto& card = _cards[sessionId];
-                const int64_t tick = static_cast<int64_t>(::GetTickCount64());
                 ringHeld = pictured && CardRingWaitsForPicture(card.ringWaitsUntilTickMs, tick, card.tapPicture != nullptr);
                 if (!ringHeld && card.ringWaitsUntilTickMs != 0)
                 {
@@ -9032,6 +9848,38 @@ namespace Agentmaster::Msg
                 }
             }
         }
+        {
+            // §21.67: the look's bookkeeping, before anything is decided.
+            std::lock_guard lk{ _mtx };
+            auto& card = _cards[sessionId];
+            const bool firstLook = card.seenHash == 0;
+            if (firstLook)
+            {
+                // Whatever the card in the topic says, it stands for this session as this run found it: a difference now came with
+                // the restart (a parked tab, a new build's layout), not from anything the session did. But a card whose text nobody
+                // knows (0: the topic just moved to the tab's next conversation) stands for nothing, and is due for an edit.
+                card.shownFacts = topic.cardTextHash != 0 ? face.factsHash : 0;
+                card.shownDraft = face.draftHash;
+                card.lastState = s->state;
+                card.draftSinceTickMs = 0; // before the first look: both have stood still
+                card.contextSinceTickMs = 0;
+            }
+            else
+            {
+                if (card.seenDraft != face.draftHash)
+                {
+                    card.draftSinceTickMs = tick;
+                }
+                if (card.seenContextK != face.place.contextK)
+                {
+                    card.contextSinceTickMs = tick;
+                }
+            }
+            card.seenHash = hash;
+            card.seenFacts = face.factsHash;
+            card.seenDraft = face.draftHash;
+            card.seenContextK = face.place.contextK;
+        }
         if (topic.cardMessageId == 0 || behind || pingWanted || resort)
         {
             std::vector<TapHoldRef> waiting; // §21.28: the taps that wait for this card's change, taken by the post (below)
@@ -9046,7 +9894,14 @@ namespace Agentmaster::Msg
                 card.repostWanted = false;
                 card.lastEditMs = now;
                 card.lastState = s->state;
+                card.behindSinceTickMs = 0;
                 waiting.swap(card.tapHolds);
+                // §21.67: an edit of the old card still in the outbox is not worth its call any more - this post says the same or
+                // newer, and the message it would edit goes. Its taps wait for this post, and a picture it carried is taken below.
+                if (_dropCardEditLocked(sessionId, waiting))
+                {
+                    ++_editsSpared[L"withdrawn"];
+                }
                 if (pictured)
                 {
                     // Under `_mtx`: a tap's continuation sets the card's tapPicture under the same lock, so the post either carries
@@ -9070,7 +9925,13 @@ namespace Agentmaster::Msg
             // §21.28: the old card's delete and the new card's send hold the waiting taps (a directory dot's re-post, a tap's change
             // that met a missing card) and, with a tap waiting or in scope, go at an answer's priority.
             const TapScope tapScope{ waiting };
-            const SendPriority prio = (tapped || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
+            // §21.67: a RING goes at the head of the queue. At the cards' own priority it waited behind every card edit of the chat -
+            // 6.5 minutes for an approval request, two minutes after a start - and what its topic was told before it goes first.
+            const SendPriority prio = (tapped || pingWanted || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
+            if (pingWanted)
+            {
+                _liftThreadPosts(sessionId, topic.threadId);
+            }
             int64_t deleteFirst = topic.cardMessageId > 0 ? topic.cardMessageId : 0;
             if (deleteFirst > 0 && CardTooOldToDelete(topic.cardPostedMs, now))
             {
@@ -9097,7 +9958,7 @@ namespace Agentmaster::Msg
             }
             // _postCard marks the card in flight (-1) at once - every refresh meanwhile waits for its answer, so no second post
             // starts - and its answer records the picture the new card shows and settles a tap's picture it carried.
-            _postCard(sessionId, topic.threadId, text, std::move(markup), deleteFirst, pingWanted, hash, prio, std::move(carried));
+            _postCard(sessionId, topic.threadId, text, std::move(markup), deleteFirst, pingWanted, face, prio, std::move(carried));
             return;
         }
         const bool wantRich = _titleChipsWanted();
@@ -9129,15 +9990,104 @@ namespace Agentmaster::Msg
                 }
             }
         }
+        // §21.67: what the topic will show once everything on its way to this card has landed - the newest unanswered edit's face,
+        // else what Telegram confirmed - and what is left to change after that.
+        uint32_t shownHash = topic.cardTextHash;
+        bool shownRich = topic.cardRich;
+        bool shownLinked = topic.cardLinked;
+        bool update = false; // an edit of this card still waits in the outbox with an older text: the same call then says this one
+        bool withdrawn = false;
+        std::vector<TapHoldRef> released; // the taps of an edit taken back: answered when they go, after the lock
+        CardEditInput change;
+        change.tapWaits = awaited || tapped;
+        change.contextK = face.place.contextK;
+        const bool working = s->state == SessionState::Running || s->state == SessionState::NeedsApproval;
+        change.repostComing = !historyPending && topic.lastPostedMs > topic.cardPostedMs;
+        {
+            std::lock_guard lk{ _mtx };
+            auto& card = _cards[sessionId];
+            change.shownContextK = topic.cardContextK;
+            if (const auto it = _state.topics.find(sessionId); it != _state.topics.end() && it->second.cardMessageId == topic.cardMessageId)
+            {
+                // An answer may have landed while the card was rendered: the record, not the copy taken at the top.
+                shownHash = it->second.cardTextHash;
+                shownRich = it->second.cardRich;
+                shownLinked = it->second.cardLinked;
+                change.shownContextK = it->second.cardContextK;
+            }
+            if (card.queued.textHash == 0 && hash == shownHash)
+            {
+                // The card is what the topic shows, so these are the facts it stands for (a session that changed and changed back).
+                card.shownFacts = face.factsHash;
+                card.shownDraft = face.draftHash;
+            }
+            uint32_t shownFacts = card.shownFacts;
+            uint32_t shownDraft = card.shownDraft;
+            if (card.queued.textHash != 0)
+            {
+                const std::wstring key = L"card:" + sessionId;
+                const bool waits = std::any_of(_outbox.begin(), _outbox.end(), [&key](const OutItem& o) { return o.key == key; });
+                if (waits && hash == shownHash && shownRich == wantRich && shownLinked == wantLinked && !card.tapPictureQueued)
+                {
+                    // The card changed and changed back before its edit went: the topic shows this very card, so there is nothing
+                    // left to ask for. (A picture on its way is a reason of its own to go on.)
+                    withdrawn = _dropCardEditLocked(sessionId, released);
+                    ++_editsSpared[L"withdrawn"];
+                    card.shownFacts = face.factsHash;
+                    card.shownDraft = face.draftHash;
+                }
+                else if (!waits && tick - card.queuedAtTickMs >= kCardEditAnswerStallMs)
+                {
+                    // Neither in the outbox nor answered: it was lost on the way. What Telegram last confirmed counts again.
+                    card.queued = CardFace{};
+                    card.queuedSerial = 0;
+                }
+                else
+                {
+                    shownHash = card.queued.textHash;
+                    shownRich = card.queuedRich;
+                    shownLinked = card.queuedLinked;
+                    shownFacts = card.queued.factsHash;
+                    shownDraft = card.queued.draftHash;
+                    change.shownContextK = card.queued.place.contextK;
+                    update = waits && hash != shownHash;
+                }
+            }
+            if (!change.repostComing)
+            {
+                card.behindSinceTickMs = 0;
+            }
+            else if (card.behindSinceTickMs == 0)
+            {
+                card.behindSinceTickMs = tick;
+            }
+            change.behindForMs = change.repostComing ? tick - card.behindSinceTickMs : 0;
+            change.factsChanged = shownFacts != face.factsHash;
+            change.draftChanged = shownDraft != face.draftHash;
+            change.draftHeldMs = tick - card.draftSinceTickMs;
+            change.contextSettled = !working && tick - card.contextSinceTickMs >= kCardContextSettleMs;
+            change.urgent = force || card.lastState != s->state;
+            change.gapPassed = now - card.lastEditMs >= kCardEditGapMs;
+            if (!withdrawn && !update && !change.tapWaits && card.refusedHash == hash)
+            {
+                return; // Telegram refused this very text: not again until the card says something else
+            }
+        }
+        if (withdrawn)
+        {
+            _log(L"[msg] " + ShortId(sessionId) + L" card edit taken back before it went: the card is what its topic shows");
+            return;
+        }
         bool formOnly = false;
         bool pictureOnly = false; // §21.49: the edit brings a tap's picture to a card whose text and buttons did not change
-        if (hash == topic.cardTextHash)
+        if (hash == shownHash)
         {
-            if (topic.cardRich == wantRich && topic.cardLinked == wantLinked)
+            if (shownRich == wantRich && shownLinked == wantLinked)
             {
                 if (!tapPictureOwed)
                 {
-                    return; // the topic shows this very card already, in the wanted form (also after a restart: both are persisted)
+                    return; // the topic shows this very card already (or an edit on its way will), in the wanted form (also after a
+                            // restart: both are persisted)
                 }
                 // §21.49: the card's same text and buttons go again, with the tap's picture (below).
                 pictureOnly = true;
@@ -9160,7 +10110,7 @@ namespace Agentmaster::Msg
                 formOnly = true;
             }
         }
-        else if (!force && !awaited && !tapPictureOwed && page == CardPage::Main && topic.cardTextHash != 0)
+        else if (!update && !force && !awaited && !tapPictureOwed && page == CardPage::Main && shownHash != 0)
         {
             // §21.49: the card's ONLY change may be 🖼️ itself - every card's Main gains it at the first start of a build that has it,
             // and every card gains or drops it when the cog's switch (or the rich switch) flips. Edited at the 20 s gap, a chat of a
@@ -9170,106 +10120,133 @@ namespace Agentmaster::Msg
             // page, a state, a tap waiting) is edited as before and brings the button along.
             json::Value otherMarkup;
             _cardMarkupFor(sessionId, facts, page, otherMarkup, !pictureButton);
-            if (CardTextHash(classicText + L"\x1F" + json::Dump(otherMarkup)) == topic.cardTextHash)
+            if (CardTextHash(classicText + L"\x1F" + json::Dump(otherMarkup)) == shownHash)
             {
-                if (!_takeCardFormatSlot(sessionId, hash, wantRich, wantLinked, /*pictureButton*/ true))
+                if (!_takeCardFormatSlot(sessionId, hash, wantRich, wantLinked, SlowCardEdit::PictureButton))
                 {
                     return;
                 }
                 formOnly = true; // a change no tap waits for, like the form upgrade's: the taps stay
             }
         }
-        bool send = false;
+        if (!update && !formOnly && !pictureOnly)
+        {
+            // §21.67: the text differs from what the topic shows: is that worth a call, and now? An owed picture (§21.49, §21.55) is
+            // a reason of its own, inside the edit gap as before.
+            CardEditVerdict verdict = DecideCardEdit(change);
+            if (tapPictureOwed && (verdict == CardEditVerdict::Slow || verdict == CardEditVerdict::Ride))
+            {
+                verdict = change.gapPassed ? CardEditVerdict::Now : CardEditVerdict::Later;
+            }
+            if (verdict == CardEditVerdict::Later || verdict == CardEditVerdict::Ride)
+            {
+                return; // the next refresh decides again (Later), or the card's next change brings it along (Ride)
+            }
+            if (verdict == CardEditVerdict::Slow)
+            {
+                if (!_takeCardFormatSlot(sessionId, hash, wantRich, wantLinked, SlowCardEdit::Drawing))
+                {
+                    return;
+                }
+                formOnly = true; // a change no tap waits for, like the form upgrade's: the taps stay
+            }
+        }
         std::vector<TapHoldRef> waiting; // §21.28: the taps that wait for this card's change, taken by the edit (below)
         // §21.42 + §21.49: the picture this edit carries - the card's own, never a new read (CardPictureToCarry) - and whether it is
         // a 🖼️ tap's picture still on its way (this edit then delivers it: CardState::tapPictureQueued).
         std::shared_ptr<const CardPicture> carried;
         bool carriesTap = false;
+        uint64_t serial = 0; // §21.67: this edit's number, for its answer
         {
             std::lock_guard lk{ _mtx };
             auto& card = _cards[sessionId];
-            const bool stateChanged = card.lastState != s->state;
-            if (pictureOnly || formOnly || force || awaited || stateChanged || now - card.lastEditMs >= kCardEditGapMs)
+            if (!pictureOnly)
             {
-                if (!pictureOnly)
-                {
-                    // §21.49: a picture-only edit leaves the gap alone - the card's text keeps its own cadence.
-                    card.lastEditMs = now;
-                }
-                card.lastState = s->state;
-                if (pictured)
-                {
-                    // Every edit of a card that has a picture carries it: a rich edit without the picture drops the photo (§21.42's
-                    // probe). Under `_mtx`, like the post's: the tap's continuation sets tapPicture under the same lock.
-                    carried = CardPictureToCarry(card.tapPicture, topic.cardPictureFileId, topic.cardPictureAtMs, topic.cardPictureShotHash);
-                    carriesTap = carried && carried == card.tapPicture;
-                    if (carriesTap)
-                    {
-                        card.tapPictureQueued = true;
-                    }
-                }
-                if (const auto it = _state.topics.find(sessionId); it != _state.topics.end())
-                {
-                    it->second.cardTextHash = hash;
-                    // PROGRESS (§21.35): the stored hash only spares the next start a re-edit of an unchanged card; lost after an
-                    // unexpected end, that card is edited once more. A structural mark saved the file within kStateSaveGapMs of
-                    // every card edit.
-                    _stateProgressDirty = true;
-                }
-                send = true;
-                if (!formOnly)
-                {
-                    // §21.28: a form-only edit (the slow upgrade to chips or links, or to 🖼️) is not the change a tap waits for: the
-                    // taps stay. A picture-only edit is exactly what the 🖼️ tap waits for (its continuation stashed its hold here).
-                    waiting.swap(card.tapHolds);
-                }
+                // §21.49: a picture-only edit leaves the gap alone - the card's text keeps its own cadence.
+                card.lastEditMs = now;
             }
-        }
-        if (send)
-        {
+            card.lastState = s->state;
             if (pictured)
             {
-                _countCardPicture(carriesTap ? L"carried" : (carried ? L"kept" : L"none"), 0);
+                // Every edit of a card that has a picture carries it: a rich edit without the picture drops the photo (§21.42's
+                // probe). Under `_mtx`, like the post's: the tap's continuation sets tapPicture under the same lock.
+                carried = CardPictureToCarry(card.tapPicture, topic.cardPictureFileId, topic.cardPictureAtMs, topic.cardPictureShotHash);
+                carriesTap = carried && carried == card.tapPicture;
+                if (carriesTap)
+                {
+                    card.tapPictureQueued = true;
+                }
             }
-            // A card the user deleted on the phone cannot be edited: the answer clears the record's card, and the next
-            // refresh posts a new one at the bottom (cardPostedMs 0 = no failure wait).
-            auto self = weak_from_this();
-            const int64_t thread = topic.threadId;
-            const int64_t cardId = topic.cardMessageId;
-            // §21.28: the edit holds the taps that waited for this change (the tap in scope, if any, holds it anyway).
-            const TapScope tapScope{ waiting };
-            // §21.24: a tap on the card's own buttons (⚙ Session, ◀ Back) is answered at once: the edit takes an answer's priority.
-            // §21.28: so does a change a tapped button waits for (a restart that shows on the card, a page flip that met a post).
-            // §21.49: and so does the edit that brings a 🖼️ tap's picture, even once the tap was answered (past its hold's limit):
-            // the user asked for it. §21.55: a state edge's picture-only edit does not - nobody waits on a button for it, and it
-            // must not overtake the fleet's replies and card updates.
-            const SendPriority prio = (tapped || (pictureOnly && !edgePictureOwed) || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
-            // §21.42 named the two answer handlers (they were inline in this function), so the edit's answer can take them along.
-            std::function<void(const TgResult&)> onDeleted = _cardEditDeletedHandler(thread, cardId);
-            std::function<void(bool)> onForm = _cardEditFormHandler(thread, cardId, hash, wantRich, wantLinked);
-            std::function<void(const TgResult&)> done = onDeleted;
-            if (carried)
+            // §21.67: on its way, not shown: the record learns the text when Telegram answered (_cardEditFormHandler). Until then the
+            // card is compared with this face.
+            serial = ++_cardEditSerial;
+            card.queued = face;
+            card.queuedSerial = serial;
+            card.queuedRich = wantRich;
+            card.queuedLinked = wantLinked;
+            card.queuedAtTickMs = tick;
+            if (!formOnly)
             {
-                // Its answer also records the photo the card shows now (a tap's upload's file_id, for every later post and edit to
-                // reuse) and, when the picture is the card's waiting one (a tap's, or §21.55 an edge's), ends that wait (delivered,
-                // or dropped with a toast or a log line that says why).
-                done = [self, onDeleted, carried, thread, cardId, sessionId, carriesTap](const TgResult& r) {
-                    if (onDeleted)
-                    {
-                        onDeleted(r);
-                    }
-                    if (const auto m = self.lock())
-                    {
-                        m->_noteCardPictureShown(thread, cardId, *carried, r);
-                        if (carriesTap)
-                        {
-                            m->_settleTapPicture(sessionId, carried, r);
-                        }
-                    }
-                };
+                // §21.28: a form-only edit (the slow upgrade to chips or links, or to 🖼️) is not the change a tap waits for: the
+                // taps stay. A picture-only edit is exactly what the 🖼️ tap waits for (its continuation stashed its hold here).
+                waiting.swap(card.tapHolds);
             }
-            _editText(cardId, text, prio, L"card:" + sessionId, std::move(markup), std::move(done), std::move(onForm), std::move(carried));
         }
+        if (pictured)
+        {
+            _countCardPicture(carriesTap ? L"carried" : (carried ? L"kept" : L"none"), 0);
+        }
+        // A card the user deleted on the phone cannot be edited: the answer clears the record's card, and the next
+        // refresh posts a new one at the bottom (cardPostedMs 0 = no failure wait).
+        auto self = weak_from_this();
+        const int64_t thread = topic.threadId;
+        const int64_t cardId = topic.cardMessageId;
+        // §21.28: the edit holds the taps that waited for this change (the tap in scope, if any, holds it anyway).
+        const TapScope tapScope{ waiting };
+        // §21.24: a tap on the card's own buttons (⚙ Session, ◀ Back) is answered at once: the edit takes an answer's priority.
+        // §21.28: so does a change a tapped button waits for (a restart that shows on the card, a page flip that met a post).
+        // §21.49: and so does the edit that brings a 🖼️ tap's picture, even once the tap was answered (past its hold's limit):
+        // the user asked for it. §21.55: a state edge's picture-only edit does not - nobody waits on a button for it, and it
+        // must not overtake the fleet's replies and card updates.
+        const SendPriority prio = (tapped || (pictureOnly && !edgePictureOwed) || !waiting.empty()) ? SendPriority::Final : SendPriority::CardEdit;
+        // §21.42 named the two answer handlers (they were inline in this function), so the edit's answer can take them along.
+        std::function<void(const TgResult&)> onDeleted = [self, gone = _cardEditDeletedHandler(thread, cardId), sessionId, serial, hash](const TgResult& r) {
+            if (gone)
+            {
+                gone(r);
+            }
+            if (!r.ok && !r.NotModified())
+            {
+                // §21.67: Telegram did not take it - in no form (the classic fallback's answer comes here too).
+                if (const auto m = self.lock())
+                {
+                    m->_noteCardEditFailed(sessionId, serial, hash, r);
+                }
+            }
+        };
+        std::function<void(bool)> onForm = _cardEditFormHandler(sessionId, thread, cardId, face, serial, wantRich, wantLinked);
+        std::function<void(const TgResult&)> done = onDeleted;
+        if (carried)
+        {
+            // Its answer also records the photo the card shows now (a tap's upload's file_id, for every later post and edit to
+            // reuse) and, when the picture is the card's waiting one (a tap's, or §21.55 an edge's), ends that wait (delivered,
+            // or dropped with a toast or a log line that says why).
+            done = [self, onDeleted, carried, thread, cardId, sessionId, carriesTap](const TgResult& r) {
+                if (onDeleted)
+                {
+                    onDeleted(r);
+                }
+                if (const auto m = self.lock())
+                {
+                    m->_noteCardPictureShown(thread, cardId, *carried, r);
+                    if (carriesTap)
+                    {
+                        m->_settleTapPicture(sessionId, carried, r);
+                    }
+                }
+            };
+        }
+        _editText(cardId, text, prio, L"card:" + sessionId, std::move(markup), std::move(done), std::move(onForm), std::move(carried));
     }
 
     std::function<void(const TgResult&)> MessagingService::_cardEditDeletedHandler(int64_t threadId, int64_t cardMessageId)
@@ -9309,13 +10286,13 @@ namespace Agentmaster::Msg
         };
     }
 
-    std::function<void(bool)> MessagingService::_cardEditFormHandler(int64_t threadId, int64_t cardMessageId, uint32_t hash, bool wantRich, bool wantLinked)
+    std::function<void(bool)> MessagingService::_cardEditFormHandler(const std::wstring& sessionId, int64_t threadId, int64_t cardMessageId, const CardFace& face, uint64_t serial, bool wantRich, bool wantLinked)
     {
-        // Moved here unchanged from _refreshCard (§21.42).
+        // Moved here from _refreshCard (§21.42).
         auto self = weak_from_this();
         const int64_t thread = threadId;
         const int64_t cardId = cardMessageId;
-        return [self, thread, cardId, hash, wantRich, wantLinked](bool rich) {
+        return [self, sessionId, thread, cardId, face, serial, wantRich, wantLinked](bool rich) {
             // §21.15: the form the card shows after this edit. A rich edit that went as HTML (refused, or past the rich
             // limit) marks this text refused, so the slow upgrade does not retry it until the text changes.
             auto me = self.lock();
@@ -9324,10 +10301,25 @@ namespace Agentmaster::Msg
                 return;
             }
             std::lock_guard lk{ me->_mtx };
+            if (const auto card = me->_cards.find(sessionId); card != me->_cards.end() && card->second.queuedSerial == serial)
+            {
+                // §21.67: the newest edit is answered: the record below is what counts again.
+                card->second.queued = CardFace{};
+                card->second.queuedSerial = 0;
+            }
             for (auto& [sid, t] : me->_state.topics)
             {
                 if (t.threadId == thread && t.cardMessageId == cardId)
                 {
+                    if (sid == sessionId)
+                    {
+                        // §21.67: what the topic SHOWS now. PROGRESS (§21.35): the stored hash only spares the next start a re-edit of
+                        // an unchanged card; lost after an unexpected end, that card is edited once more. A structural mark saved the
+                        // file within kStateSaveGapMs of every card edit. Not after a Rekey (the topic moved to the tab's next
+                        // conversation while this edit was on its way): that card must not inherit this conversation's facts.
+                        me->_noteCardShownLocked(sid, t, face);
+                        me->_stateProgressDirty = true;
+                    }
                     if (t.cardRich != rich)
                     {
                         t.cardRich = rich;
@@ -9342,7 +10334,7 @@ namespace Agentmaster::Msg
                     }
                     if (wantRich && !rich)
                     {
-                        me->_cards[sid].richRefusedHash = hash;
+                        me->_cards[sid].richRefusedHash = face.textHash;
                     }
                     break;
                 }
@@ -9350,8 +10342,12 @@ namespace Agentmaster::Msg
         };
     }
 
-    bool MessagingService::_takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, bool pictureButton)
+    bool MessagingService::_takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, SlowCardEdit why)
     {
+        if (WallMs() - _startedMs < kCardSlowEditsOpenMs)
+        {
+            return false; // §21.67: the start is still settling: what differs now may be right again in a minute
+        }
         size_t waiting = 0;
         {
             std::lock_guard lk{ _mtx };
@@ -9362,7 +10358,7 @@ namespace Agentmaster::Msg
             {
                 linkMissing = it->second.cardLinked != wantLinked;
             }
-            if (wantRich && _cards[sessionId].richRefusedHash == hash && !linkMissing)
+            if (why == SlowCardEdit::Form && wantRich && _cards[sessionId].richRefusedHash == hash && !linkMissing)
             {
                 return false; // Telegram refused this very text in the rich form: not again until the text changes
             }
@@ -9388,13 +10384,19 @@ namespace Agentmaster::Msg
             // is not worth that (§21.49's rollout says so in its own words below).
             for (const auto& [sid, t] : _state.topics)
             {
-                if (!pictureButton && sid != sessionId && t.threadId != 0 && t.cardMessageId > 0 && (t.cardRich != wantRich || t.cardLinked != wantLinked))
+                if (why == SlowCardEdit::Form && sid != sessionId && t.threadId != 0 && t.cardMessageId > 0 && (t.cardRich != wantRich || t.cardLinked != wantLinked))
                 {
                     ++waiting;
                 }
             }
         }
-        if (pictureButton)
+        if (why == SlowCardEdit::Drawing)
+        {
+            // §21.67: which cards still wait would take a render of every card, so the line names none.
+            _log(L"[msg] " + ShortId(sessionId) + L" card re-edited although its session did not change (a restart, a new day, the runner's pause or a new build draws it differently; such cards go one at a time)");
+            return true;
+        }
+        if (why == SlowCardEdit::PictureButton)
         {
             // §21.49: the card's only change is its picture button (the cog's switch flipped, or the first start of a build that
             // has the button): one card per slot, so the whole chat is converted without a burst of edits.
@@ -10498,6 +11500,9 @@ namespace Agentmaster::Msg
     void MessagingService::_postFinal(const std::wstring& sessionId, TopicRecord& topic, Mirror& m, const std::wstring& html, const std::wstring& why, bool sound, const std::wstring& markdown)
     {
         _flushWorkLog(sessionId, topic, m, true);
+        // §21.67: the reply goes at the head of the queue, so what the topic was told before it (a remark, a work log's first
+        // message) is lifted too - queued in the same tick by a fast turn, it landed below the reply it led to.
+        _liftThreadPosts(sessionId, topic.threadId);
         // The ONE message of a turn with sound (D5 / M12) — unless the caller rings something else for it (§21.6). Claude's
         // own Markdown goes as a rich message (§21.11: tables, headings), the HTML its fallback.
         // §21.12: a reply to the turn's prompt — Telegram shows a quote of the prompt on the answer, every pair visibly you →
@@ -10545,13 +11550,41 @@ namespace Agentmaster::Msg
                 return;
             }
             m.lastResolveMs = now;
-            topic.transcriptPath = ResolveClaudeTranscriptPath(sessionId);
+            // PRESSURE_POINTS.md §6: the FAST lookup — with the transcript watch healthy, its "none yet" is final for this retry,
+            // so a session that has no transcript costs no folder walk (the walk probed every project folder: 311 on 2026-12-04).
+            // A transcript created a moment ago is found at the next retry; the topic's first line is read from the start either way.
+            topic.transcriptPath = LookupClaudeTranscriptPath(sessionId);
             if (topic.transcriptPath.empty())
             {
                 return; // a never-prompted session has no transcript yet
             }
         }
+        // PRESSURE_POINTS.md §6: skip the stat when nothing was written since the last read — the watch reports every change to
+        // the transcript, and the last read reached its end. Taken BEFORE the read, so a change landing during the read moves
+        // the sequence again and the next tick reads. An unhealthy watch (starting, an outage) reads every tick as before.
+        const TranscriptWatchStamp watch = ProcessTranscriptStamp(sessionId);
+        if (watch.healthy && m.followCaughtUp && m.followPath == topic.transcriptPath && watch.epoch == m.followSeenEpoch &&
+            watch.transcriptSeq == m.followSeenTranscriptSeq && now - m.followLastStatMs < kFollowResyncMs)
+        {
+            return;
+        }
+        m.followPath = topic.transcriptPath;
+        m.followSeenEpoch = watch.epoch;
+        m.followSeenTranscriptSeq = watch.transcriptSeq;
+        m.followLastStatMs = now;
         int64_t size = -1;
+        // Whether this read leaves the follow caught up (the cursor at the file's end), settled on EVERY way out of this function
+        // below: a torn last line, a capped read, a failed read or a vanished file keep it reading on the next tick.
+        struct CaughtUpOnExit
+        {
+            Mirror& mirror;
+            const TopicRecord& record;
+            const int64_t& fileSize;
+            ~CaughtUpOnExit()
+            {
+                mirror.followCaughtUp = fileSize >= 0 && record.cursor == fileSize;
+            }
+        } caughtUpOnExit{ m, topic, size };
         std::string bytes = ReadTranscriptTail(topic.transcriptPath, topic.cursor, size);
         if (size < 0)
         {
@@ -10662,6 +11695,12 @@ namespace Agentmaster::Msg
                     {
                         if (q->status != PromptStatus::Sent && q->status != PromptStatus::Pending)
                         {
+                            continue;
+                        }
+                        if (q->remoteTranscribing)
+                        {
+                            // §21.65: a voice note's slot has no words yet (an empty text): it can be no transcript prompt, and an
+                            // empty one must never match it and pass for the phone's message.
                             continue;
                         }
                         if (NormalizePromptTextForCompare(q->text) == key)

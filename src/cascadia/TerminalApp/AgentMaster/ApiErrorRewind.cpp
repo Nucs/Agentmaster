@@ -9,6 +9,9 @@
 // One parse serves all three (ParseBranch): the transcript's rows, Claude Code's active leaf and the message at
 // the end of the active branch, exactly as the API-error planner always computed them. Each planner then walks
 // from that message in its own way, and both rewinds build the same marker line and append it the same way.
+// Both PLANNERS judge the branch's end past the asides (WalkBranchEndPastAsides: a local command, a `!` line, a
+// resume's transcript-only notice — ApiErrorRewind.h's THE ASIDES); the classifier does not, because Claude Code's
+// own resume continues nothing from a local-command tail and the classifier mirrors it.
 
 #include "ApiErrorRewind.h"
 
@@ -186,6 +189,78 @@ namespace Agentmaster
             return line;
         }
 
+        // The body between the first `open` tag in `text` and the `close` tag after it, trimmed of surrounding whitespace
+        // (Claude Code indents its echo's tags on lines of their own). "" when either tag is missing — a caller then treats
+        // the row as naming nothing (an echo with no name is still an echo; IsAsideRow decides on its shape, not its name).
+        //   text  — the row's text.
+        //   open  — the opening tag, e.g. L"<command-name>".
+        //   close — the closing tag, e.g. L"</command-name>".
+        // Returns the body. Throws std::bad_alloc only.
+        std::wstring TagBody(std::wstring_view text, std::wstring_view open, std::wstring_view close)
+        {
+            const size_t a = text.find(open);
+            if (a == std::wstring_view::npos)
+            {
+                return {};
+            }
+            const size_t from = a + open.size();
+            const size_t b = text.find(close, from);
+            if (b == std::wstring_view::npos)
+            {
+                return {};
+            }
+            std::wstring_view body = text.substr(from, b - from);
+            while (!body.empty() && (body.front() == L' ' || body.front() == L'\t' || body.front() == L'\r' || body.front() == L'\n'))
+            {
+                body.remove_prefix(1);
+            }
+            while (!body.empty() && (body.back() == L' ' || body.back() == L'\t' || body.back() == L'\r' || body.back() == L'\n'))
+            {
+                body.remove_suffix(1);
+            }
+            return std::wstring{ body };
+        }
+
+        // Claude Code's slash commands that END or MOVE the conversation instead of sitting beside it (ApiErrorRewind.h's THE
+        // ASIDES): /clear (and its aliases /reset and /new) starts another conversation, /compact replaces the history with a
+        // summary, /resume and /rewind change which conversation or row the session goes on from, and /branch, /fork and /bg
+        // (2.1.322's background sessions) move it into a copy. Stepping over one of these would take back a stop the user went
+        // past on purpose, or reach across a compaction into history Claude Code no longer loads — so every walk stops at its
+        // echo, in either form (a user row, or the older strata's system/local_command row). ASCII case is ignored: Claude
+        // Code's names are lowercase, and a capitalized spelling must not slip through.
+        //   name — the command as its echo names it ("/compact"; "" for an echo with no name tag — not a boundary).
+        // Returns true for a boundary command. Never throws.
+        bool IsConversationBoundaryCommand(std::wstring_view name) noexcept
+        {
+            static constexpr std::wstring_view kBoundaryCommands[] = { L"/clear", L"/reset", L"/new", L"/compact", L"/resume", L"/rewind", L"/branch", L"/fork", L"/bg" };
+            for (const auto candidate : kBoundaryCommands)
+            {
+                if (name.size() != candidate.size())
+                {
+                    continue;
+                }
+                bool same = true;
+                for (size_t i = 0; i < candidate.size(); ++i)
+                {
+                    wchar_t c = name[i];
+                    if (c >= L'A' && c <= L'Z')
+                    {
+                        c = static_cast<wchar_t>(c - L'A' + L'a');
+                    }
+                    if (c != candidate[i])
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // One transcript row (a user / assistant / system / attachment / progress line with a uuid), reduced
         // to the facts the planner reads. `order` is the line's index in the window (file order).
         struct Row
@@ -216,6 +291,15 @@ namespace Agentmaster
             bool hasToolUse{ false }; // assistant: at least one tool_use block
             bool thinkingOnly{ false }; // assistant: nothing but thinking / redacted_thinking blocks
             std::wstring toolUseName; // assistant: the first tool_use block's name (the fork question names it)
+            // ---- what the user did BESIDE the conversation (ApiErrorRewind.h's THE ASIDES, 2026-12-15) — each a finer cut of
+            // localCommand, read by IsAsideRow; a tool result is never any of them ----
+            bool localCommandCaveat{ false }; // user: Claude Code's <local-command-caveat> row (meta), written right before a local command's echo
+            bool localCommandOutput{ false }; // user: a local command's <local-command-stdout> / <local-command-stderr> row
+            bool commandEcho{ false }; // user: a slash command's echo (<command-name> / <command-message> first) — a local OR a prompt command
+            std::wstring commandName; // commandEcho: the command as its <command-name> tag names it ("/login"; "" when the tag is missing)
+            bool shellLine{ false }; // user: a `!` shell line (<bash-input>) or its output (<bash-stdout> / <bash-stderr>) — never <bash-notification>, a wake
+            std::wstring shellInput; // <bash-input>: the command line between the tags (whole; AsideLabel caps it)
+            bool boundarySystemCommand{ false }; // system: the older strata's system/local_command echo of a command that ends or moves the conversation (IsConversationBoundaryCommand)
         };
 
         bool IsBookkeepingType(std::wstring_view type) noexcept
@@ -379,6 +463,13 @@ namespace Agentmaster
                         r.forkBriefing = att->StrAt(L"type") == L"fork_briefing";
                     }
                 }
+                if (type == L"system" && o.StrAt(L"subtype") == L"local_command")
+                {
+                    // The older strata's slash-command echo (a system row — bookkeeping to every walk, so such a command was
+                    // stepped over all along): one that ends or moves the conversation must still STOP the asides' walk
+                    // (WalkBranchEndPastAsides), exactly as its user-row form does.
+                    r.boundarySystemCommand = IsConversationBoundaryCommand(TagBody(o.StrAt(L"content"), L"<command-name>", L"</command-name>"));
+                }
                 const auto* msg = o.Find(L"message");
                 const json::Value* content = (msg && msg->type == json::Value::Type::Obj) ? msg->Find(L"content") : nullptr;
                 if (type == L"assistant")
@@ -477,6 +568,27 @@ namespace Agentmaster
                         }
                         const std::wstring_view head = std::wstring_view{ r.text }.substr(lead);
                         r.localCommand = head.rfind(L"<command-", 0) == 0 || head.rfind(L"<local-command-", 0) == 0 || head.rfind(L"<bash-", 0) == 0;
+                        // The asides' finer facts (IsAsideRow). Only a row that does NOT carry a tool result: a tool's output
+                        // can begin with any text, and a tool result is the turn's own step, never something beside it.
+                        if (r.localCommand && !r.toolResult)
+                        {
+                            r.localCommandCaveat = head.rfind(L"<local-command-caveat>", 0) == 0;
+                            r.localCommandOutput = head.rfind(L"<local-command-stdout>", 0) == 0 || head.rfind(L"<local-command-stderr>", 0) == 0;
+                            // Both tag orders occur (the June-2026 strata wrote <command-message> first; current Claude Code
+                            // writes <command-name> first), so the name is found wherever its tag is (CommandWatch's rule).
+                            r.commandEcho = head.rfind(L"<command-name>", 0) == 0 || head.rfind(L"<command-message>", 0) == 0;
+                            if (r.commandEcho)
+                            {
+                                r.commandName = TagBody(head, L"<command-name>", L"</command-name>");
+                            }
+                            // `<bash-` alone would also take <bash-notification>, a background shell's completion WAKE (a real
+                            // turn follows it): only the three rows of a `!` line the user typed count.
+                            r.shellLine = head.rfind(L"<bash-input>", 0) == 0 || head.rfind(L"<bash-stdout>", 0) == 0 || head.rfind(L"<bash-stderr>", 0) == 0;
+                            if (head.rfind(L"<bash-input>", 0) == 0)
+                            {
+                                r.shellInput = TagBody(head, L"<bash-input>", L"</bash-input>");
+                            }
+                        }
                     }
                     if (const auto* origin = o.Find(L"origin"); origin && origin->type == json::Value::Type::Obj)
                     {
@@ -578,6 +690,181 @@ namespace Agentmaster
             out.status = BranchParse::Status::Ok;
         }
 
+        // ---- THE ASIDES (ApiErrorRewind.h): what the user did beside the conversation after a stop -------------------------
+
+        // Did this slash-command echo EXPAND into a prompt for the model — a prompt command (a skill, a custom command, /init,
+        // /review)? Claude Code writes such a command's meta expansion as the echo's DIRECT child in the same batch (the
+        // 2026-12-15 census: every caveat-less echo of /np-function, /commit-now, /compress, /handover, … has one), and the
+        // model then answers it: a request, never an aside. A local command's children are its output (a user
+        // <local-command-stdout> row, or a system local_command row), a later command's caveat, or nothing.
+        //   b    — the parse.
+        //   echo — the echo row (Row::commandEcho).
+        // Returns true when a meta child other than a caveat exists in the bytes read (children come after their parent, and
+        // the expansion is written with the echo, so an echo inside the window has its expansion inside it too). Never throws.
+        bool EchoExpandedIntoPrompt(const BranchParse& b, const Row& echo) noexcept
+        {
+            const auto it = b.byUuid.find(echo.uuid);
+            if (it == b.byUuid.end())
+            {
+                return false;
+            }
+            for (size_t i = it->second + 1; i < b.rows.size(); ++i)
+            {
+                const Row& child = b.rows[i];
+                if (child.parent == echo.uuid && child.type == L"user" && child.isMeta && !child.localCommandCaveat && !child.toolResult)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Is `row` an ASIDE — something the user (or a resume) did beside the conversation, never a request to the model?
+        //   * a local slash command's caveat, echo or output — an echo only when it neither ends / moves the conversation
+        //     (IsConversationBoundaryCommand) nor expanded into a prompt (EchoExpandedIntoPrompt);
+        //   * a `!` shell line or its output;
+        //   * a task notification Claude Code kept for the transcript only (a resume's "Background shell command didn't finish
+        //     before the previous session ended": queueTranscriptOnly — it starts no turn).
+        // A boundary command's caveat and output are asides; only its echo stops a walk — the echo is the row that says what
+        // the command did.
+        //   b   — the parse (an echo's children are looked up in it).
+        //   row — any row.
+        // Returns true for an aside USER row; false for everything else, bookkeeping rows included (the walks step over those
+        // on their own rule). Never throws.
+        bool IsAsideRow(const BranchParse& b, const Row& row) noexcept
+        {
+            if (row.type != L"user" || row.toolResult)
+            {
+                return false;
+            }
+            if (row.queuedTaskNotification || row.localCommandCaveat || row.localCommandOutput || row.shellLine)
+            {
+                return true;
+            }
+            if (row.commandEcho)
+            {
+                return !IsConversationBoundaryCommand(row.commandName) && !EchoExpandedIntoPrompt(b, row);
+            }
+            return false;
+        }
+
+        // What an aside names for the questions (ApiErrorRewindPlan::asides): a command echo's "/login" ("a slash command"
+        // when its echo carries no name tag), a `!` line's "!git status" (the command's first line, at most 40 characters).
+        // "" for the rows that only belong to such an entry (a caveat, an output) and for Claude Code's own notices: the
+        // questions list what the USER ran.
+        //   row — an aside row (IsAsideRow).
+        // Returns the label. Throws std::bad_alloc only.
+        std::wstring AsideLabel(const Row& row)
+        {
+            if (row.commandEcho)
+            {
+                return row.commandName.empty() ? std::wstring{ L"a slash command" } : row.commandName;
+            }
+            if (row.shellLine && !row.shellInput.empty())
+            {
+                return L"!" + FirstLineCapped(row.shellInput, 40);
+            }
+            return {};
+        }
+
+        // Where the active branch REALLY ends: the first row above the active leaf that is neither bookkeeping nor an aside —
+        // the row both planners judge (the interrupt, the API error, or anything else). A boundary command's system-row echo
+        // (Row::boundarySystemCommand) is no bookkeeping here: the walk stops on it, and its planner then finds no stop.
+        struct BranchEnd
+        {
+            enum class Status
+            {
+                Ok, // messageIndex names that row
+                NoMessage, // the walk reached the root (or went round a parent cycle) before such a row
+                LeftWindow, // the walk left the bytes read before such a row
+            };
+            Status status{ Status::Ok };
+            size_t messageIndex{ 0 }; // Ok: the row's index in BranchParse::rows
+            size_t asideRows{ 0 }; // aside rows stepped over (Claude Code's notices included)
+            std::vector<std::wstring> asides; // the AsideLabel of each one that names something, OLDEST first
+        };
+
+        // Walk from the active leaf (BranchParse::leafIndex) up over bookkeeping rows and asides (IsAsideRow) to the branch's
+        // real end. ParseBranch's own messageIndex stops at the first user / assistant row, which is an aside's echo after
+        // 5e141ead's "/login" — the reason its restart asked nothing.
+        //   b — a parse whose status is Ok.
+        // Returns the end (its status says whether the walk found a row). Throws std::bad_alloc only.
+        BranchEnd WalkBranchEndPastAsides(const BranchParse& b)
+        {
+            BranchEnd end;
+            const auto& rows = b.rows;
+            size_t at = b.leafIndex;
+            for (size_t guard = 0;; ++guard)
+            {
+                const Row& r = rows[at];
+                const bool aside = IsAsideRow(b, r);
+                if (!aside && (!IsBookkeepingType(r.type) || r.boundarySystemCommand))
+                {
+                    break;
+                }
+                if (aside)
+                {
+                    ++end.asideRows;
+                    if (auto label = AsideLabel(r); !label.empty())
+                    {
+                        end.asides.push_back(std::move(label));
+                    }
+                }
+                if (r.parent.empty() || guard > rows.size())
+                {
+                    end.status = BranchEnd::Status::NoMessage;
+                    return end;
+                }
+                const auto it = b.byUuid.find(r.parent);
+                if (it == b.byUuid.end())
+                {
+                    end.status = BranchEnd::Status::LeftWindow;
+                    return end;
+                }
+                at = it->second;
+            }
+            // Walked newest first; the questions list them in the order the user ran them.
+            std::reverse(end.asides.begin(), end.asides.end());
+            end.messageIndex = at;
+            return end;
+        }
+
+        // Is the assistant row `cur`, met right above asides on the walk up from a stop, the SAME response as the rows below
+        // those asides — a command typed while that response streamed — rather than an older one the asides came after?
+        //   cur              — the assistant row met.
+        //   sawPartial       — the walk already stepped over rows of the stopped response.
+        //   partialMessageId — that response's message.id ("" when unknown).
+        // Returns true when the asides sit inside one response (the walk goes on); false when the response below them answered
+        // them (Claude Code 2.1.220 replied to a `!` line) or nothing of the stopped response came below them. Never throws.
+        bool AsidesInsideOneResponse(const Row& cur, bool sawPartial, const std::wstring& partialMessageId) noexcept
+        {
+            return sawPartial && !cur.apiError && !partialMessageId.empty() && cur.messageId == partialMessageId;
+        }
+
+        // One "…, N row(s) beside the conversation (/login, !git status)" clause for the rewind logs; "" with none, so a log
+        // line of a stop with no asides reads exactly as before.
+        //   asideRows — the rows stepped over.
+        //   asides    — what the user ran there (oldest first).
+        // Returns the clause. Throws std::bad_alloc only.
+        std::wstring AsidesForLog(size_t asideRows, const std::vector<std::wstring>& asides)
+        {
+            if (asideRows == 0)
+            {
+                return {};
+            }
+            std::wstring s = L", " + std::to_wstring(asideRows) + L" row(s) beside the conversation";
+            if (!asides.empty())
+            {
+                s += L" (";
+                for (size_t i = 0; i < asides.size(); ++i)
+                {
+                    s += (i ? L", " : L"") + asides[i];
+                }
+                s += L")";
+            }
+            return s;
+        }
+
         // The rewind's marker: Claude Code's own rewind line (its key order: type, lastPrompt, leafUuid,
         // explicit, sessionId), WITHOUT "rewound" — that flag would make the next resume treat the leaf as a
         // user's deliberate rewind and refuse to continue the turn. Shared by both rewinds so their lines can
@@ -646,7 +933,20 @@ namespace Agentmaster
             }
             const auto& rows = branch.rows;
             const auto& byUuid = branch.byUuid;
-            const Row* e = &rows[branch.messageIndex];
+            // The branch's REAL end: what the user ran beside the conversation after the error ("Please run /login", then
+            // /login -> "Login successful", a `!` line) and a resume's transcript-only notice are stepped over (THE ASIDES,
+            // ApiErrorRewind.h) — they never reached the model, so the error is still the turn's end, and the take-back moves
+            // them onto the dead branch with it.
+            const BranchEnd end = WalkBranchEndPastAsides(branch);
+            if (end.status == BranchEnd::Status::NoMessage)
+            {
+                return Verdict(std::move(plan), ApiErrorRewindVerdict::NotApplicable, L"no message on the active branch");
+            }
+            if (end.status == BranchEnd::Status::LeftWindow)
+            {
+                return Verdict(std::move(plan), windowIsWholeFile ? ApiErrorRewindVerdict::NotApplicable : ApiErrorRewindVerdict::NeedMoreHistory, L"the active branch leaves the bytes read before a message");
+            }
+            const Row* e = &rows[end.messageIndex];
             if (e->type != L"assistant" || !e->apiError)
             {
                 return plan; // NotApplicable: the active branch ends in a real message (the usual case)
@@ -655,6 +955,8 @@ namespace Agentmaster
             plan.errorText = FirstLineCapped(e->text, 160);
             plan.errorKind = e->errorKind;
             plan.errorTimestamp = e->timestamp;
+            plan.asideRows = end.asideRows;
+            plan.asides = end.asides;
             if (e->refusalClass)
             {
                 return Verdict(std::move(plan), ApiErrorRewindVerdict::RefusalError, L"a refusal / DLP / safety block is not a transient failure \x2014 it is never resent");
@@ -663,7 +965,9 @@ namespace Agentmaster
             {
                 if (r.order > e->order)
                 {
-                    if (r.type == L"user" || r.type == L"assistant")
+                    // A message written after the error went on with the conversation — unless it is an aside (THE ASIDES): a
+                    // command beside it, a `!` line, a resume's notice, none of which the model was asked about.
+                    if ((r.type == L"user" || r.type == L"assistant") && !IsAsideRow(branch, r))
                     {
                         return Verdict(std::move(plan), ApiErrorRewindVerdict::NotApplicable, L"the conversation went on after the error");
                     }
@@ -672,16 +976,26 @@ namespace Agentmaster
             }
 
             // Up from the error to the user row below the failed response, stepping over that response's own
-            // rows (one message id), bookkeeping rows, earlier error rows of the same failure, and Claude
-            // Code's own "Continue from where you left off." rows.
+            // rows (one message id), bookkeeping rows, earlier error rows of the same failure, Claude Code's
+            // own "Continue from where you left off." rows, and asides typed DURING the failed turn (a /model
+            // while its request streamed) — unless a response sits right above those asides: then the response
+            // below them answered them, and the walk stops at the lowest of them (answeredAside).
             std::wstring partialMessageId;
             bool sawPartial = false;
             const Row* cur = e;
             const Row* target = nullptr;
+            const Row* answeredAside = nullptr; // the lowest aside met since the last row of the failed response
             for (size_t guard = 0; guard <= rows.size() && !target; ++guard)
             {
                 if (cur->parent.empty())
                 {
+                    if (answeredAside)
+                    {
+                        // The conversation BEGAN with the asides (nothing above them): the failed turn grew from them, like a
+                        // reply above them would say — the lowest is the target, which Claude Code does not continue from.
+                        target = answeredAside;
+                        break;
+                    }
                     return Verdict(std::move(plan), ApiErrorRewindVerdict::UnknownShape, L"no user row above the error");
                 }
                 const auto it = byUuid.find(cur->parent);
@@ -692,6 +1006,15 @@ namespace Agentmaster
                 cur = &rows[it->second];
                 if (cur->type == L"assistant")
                 {
+                    if (answeredAside && !AsidesInsideOneResponse(*cur, sawPartial, partialMessageId))
+                    {
+                        // A response right above the asides: the turn below grew FROM them (Claude Code 2.1.220 answered a `!`
+                        // line), so stepping on would take an older, finished turn's reply back. The lowest aside is where this
+                        // turn began; Claude Code continues nothing from it (targetKind "local command" below).
+                        target = answeredAside;
+                        break;
+                    }
+                    answeredAside = nullptr; // typed while this same response streamed: the walk goes on through it
                     if (cur->apiError)
                     {
                         continue; // an earlier error row of the same failure
@@ -715,6 +1038,17 @@ namespace Agentmaster
                         ++plan.resumePromptRows; // a resume that died again: rewind past Claude Code's own continuation too
                         continue;
                     }
+                    if (IsAsideRow(branch, *cur))
+                    {
+                        // Something the user ran while the failed turn ran: it goes onto the dead branch with the error, and the
+                        // walk goes on to the turn's own user row (unless a response above it says the turn grew from it).
+                        ++plan.asideRows;
+                        if (!answeredAside)
+                        {
+                            answeredAside = cur;
+                        }
+                        continue;
+                    }
                     target = cur;
                 }
                 // system / attachment / progress between the user row and the response: stepped over
@@ -725,7 +1059,14 @@ namespace Agentmaster
             }
 
             plan.targetUuid = target->uuid;
-            plan.targetKind = target->toolResult ? L"tool result" : (target->compactSummary ? L"compact summary" : (target->isMeta ? L"meta" : L"prompt"));
+            // A local command's row (a boundary command's echo, or the aside a response answered) and a transcript-only notice
+            // are never continued by Claude Code: naming them keeps ApiErrorTakeBackContinues — and so the questions and the
+            // automatic restart's gate — from promising a continuation (the old fallback called such a row a "prompt").
+            plan.targetKind = target->toolResult ? L"tool result" :
+                              (target->compactSummary ? L"compact summary" :
+                                                        (target->isMeta ? L"meta" :
+                                                                          (target->localCommand ? L"local command" :
+                                                                                                  (target->queuedTaskNotification ? L"task notification" : L"prompt"))));
 
             // The marker: Claude Code's own rewind line (its key order: type, lastPrompt, leafUuid, explicit,
             // sessionId), WITHOUT "rewound" — that flag would make the next resume treat the leaf as a
@@ -829,7 +1170,20 @@ namespace Agentmaster
             }
             const auto& rows = branch.rows;
             const auto& byUuid = branch.byUuid;
-            const Row* e = &rows[branch.messageIndex];
+            // The branch's REAL end (THE ASIDES, ApiErrorRewind.h): 5e141ead's Esc was followed by "/login" -> "Login
+            // interrupted" and, after its first restart, Claude Code's "Background shell command didn't finish …" notice — none
+            // a request to the model, so the interrupt is still the turn's end, and the take-back moves them onto the dead
+            // branch with it.
+            const BranchEnd end = WalkBranchEndPastAsides(branch);
+            if (end.status == BranchEnd::Status::NoMessage)
+            {
+                return InterruptVerdict(std::move(plan), InterruptRewindVerdict::NotApplicable, L"no message on the active branch");
+            }
+            if (end.status == BranchEnd::Status::LeftWindow)
+            {
+                return InterruptVerdict(std::move(plan), windowIsWholeFile ? InterruptRewindVerdict::NotApplicable : InterruptRewindVerdict::NeedMoreHistory, L"the active branch leaves the bytes read before a message");
+            }
+            const Row* e = &rows[end.messageIndex];
             if (!IsInterruptRow(*e))
             {
                 return plan; // NotApplicable: the active branch ends in something else (the usual case)
@@ -843,11 +1197,15 @@ namespace Agentmaster
             plan.interruptUuid = e->uuid;
             plan.interruptTimestamp = e->timestamp;
             plan.duringToolUse = e->text == kInterruptMarkerToolUse;
+            plan.asideRows = end.asideRows;
+            plan.asides = end.asides;
             for (const auto& r : rows)
             {
                 if (r.order > e->order)
                 {
-                    if (r.type == L"user" || r.type == L"assistant")
+                    // A message written after the Esc went on with the conversation — unless it is an aside (THE ASIDES): a
+                    // command beside it, a `!` line, a resume's notice, none of which the model was asked about.
+                    if ((r.type == L"user" || r.type == L"assistant") && !IsAsideRow(branch, r))
                     {
                         return InterruptVerdict(std::move(plan), InterruptRewindVerdict::NotApplicable, L"the conversation went on after the interrupt");
                     }
@@ -857,16 +1215,26 @@ namespace Agentmaster
 
             // Up from the interrupt row to the user row below the interrupted reply (the probe-measured shapes,
             // HOOKS.md "Interrupted turns"): the reply's own rows (one message id), bookkeeping rows, transient
-            // API-error rows, Claude Code's own "Continue from where you left off." rows and — for an Esc during
-            // a tool call — the cut batch's results between the interrupt and the reply.
+            // API-error rows, Claude Code's own "Continue from where you left off." rows, asides typed DURING the
+            // turn (unless a reply sits right above them: then the reply below them answered them, and the walk
+            // stops at the lowest of them) and — for an Esc during a tool call — the cut batch's results between
+            // the interrupt and the reply.
             std::wstring partialMessageId;
             bool sawPartial = false;
             const Row* cur = e;
             const Row* target = nullptr;
+            const Row* answeredAside = nullptr; // the lowest aside met since the last row of the interrupted reply
             for (size_t guard = 0; guard <= rows.size() && !target; ++guard)
             {
                 if (cur->parent.empty())
                 {
+                    if (answeredAside)
+                    {
+                        // The conversation BEGAN with the asides (nothing above them): the interrupted reply answered them, like
+                        // a reply above them would say — the lowest is the target, which Claude Code does not continue from.
+                        target = answeredAside;
+                        break;
+                    }
                     return InterruptVerdict(std::move(plan), InterruptRewindVerdict::UnknownShape, L"no user row above the interrupt");
                 }
                 const auto it = byUuid.find(cur->parent);
@@ -881,6 +1249,15 @@ namespace Agentmaster
                 }
                 if (cur->type == L"assistant")
                 {
+                    if (answeredAside && !AsidesInsideOneResponse(*cur, sawPartial, partialMessageId))
+                    {
+                        // A reply right above the asides: the turn below grew FROM them (a reply to a `!` line), so stepping on
+                        // would take an older, finished reply back. The lowest aside is where the interrupted turn began; Claude
+                        // Code continues nothing from it (WouldNotContinue below).
+                        target = answeredAside;
+                        break;
+                    }
+                    answeredAside = nullptr; // typed while this same reply streamed: the walk goes on through it
                     if (cur->apiError)
                     {
                         if (cur->refusalClass)
@@ -920,6 +1297,18 @@ namespace Agentmaster
                         ++plan.discardedResults;
                         continue;
                     }
+                    if (IsAsideRow(branch, *cur))
+                    {
+                        // Something the user ran while the turn ran (a /model during the reply): it goes onto the dead branch
+                        // with the interrupt, and the walk goes on to the turn's own user row (unless a reply above it says
+                        // the turn grew from it).
+                        ++plan.asideRows;
+                        if (!answeredAside)
+                        {
+                            answeredAside = cur;
+                        }
+                        continue;
+                    }
                     if (IsInterruptRow(*cur))
                     {
                         return InterruptVerdict(std::move(plan), InterruptRewindVerdict::UnknownShape, L"an earlier interrupt sits above this one");
@@ -951,6 +1340,12 @@ namespace Agentmaster
             else if (target->localCommand)
             {
                 plan.targetKind = L"local command";
+            }
+            else if (target->queuedTaskNotification)
+            {
+                // A transcript-only notice as the target (only as an aside a reply sat on — never seen in the corpus): Claude Code
+                // steps over such a row from a tail and judges the row above it, so a take-back landing here promises nothing.
+                plan.targetKind = L"task notification";
             }
             else
             {
@@ -1619,9 +2014,11 @@ namespace Agentmaster
         switch (r.outcome)
         {
         case ApiErrorRewindOutcome::Appended:
+            // The asides clause (", N row(s) beside the conversation (/login)") appears only when the walk stepped over any, so
+            // the line of an error nobody ran anything after reads as it always did.
             s += L"rewound past " + error + L" \x2014 " + std::to_wstring(p.partialRows) + L" half-response row(s), " +
                  std::to_wstring(p.resumePromptRows) + L" earlier continue row(s), " + std::to_wstring(p.rowsAfterError) +
-                 L" row(s) after it \x2014 to " + ShortId(p.targetUuid) + L" (" + p.targetKind + L"); line at byte " + std::to_wstring(r.appendedAtByte) +
+                 L" row(s) after it" + AsidesForLog(p.asideRows, p.asides) + L" \x2014 to " + ShortId(p.targetUuid) + L" (" + p.targetKind + L"); line at byte " + std::to_wstring(r.appendedAtByte) +
                  ((p.targetKind == L"tool result" || p.targetKind == L"prompt") ? L"; the resumed claude continues the turn" : L"; Claude Code will NOT continue a turn that stops at this row \x2014 type to go on");
             if (!r.detail.empty())
             {
@@ -1809,9 +2206,11 @@ namespace Agentmaster
         switch (r.outcome)
         {
         case ApiErrorRewindOutcome::Appended:
+            // The asides clause appears only when the walk stepped over any (5e141ead: ", 4 row(s) beside the conversation
+            // (/login)"), so the line of a plain Esc reads as it always did.
             s += L"took back " + interrupt + L" \x2014 " + std::to_wstring(p.partialRows) + L" interrupted-reply row(s), " +
                  std::to_wstring(p.discardedResults) + L" cut tool result(s), " + std::to_wstring(p.resumePromptRows) + L" earlier continue row(s), " +
-                 std::to_wstring(p.errorRows) + L" error row(s), " + std::to_wstring(p.rowsAfterInterrupt) + L" row(s) after it \x2014 to " +
+                 std::to_wstring(p.errorRows) + L" error row(s), " + std::to_wstring(p.rowsAfterInterrupt) + L" row(s) after it" + AsidesForLog(p.asideRows, p.asides) + L" \x2014 to " +
                  ShortId(p.targetUuid) + L" (" + p.targetKind + L"); line at byte " + std::to_wstring(r.appendedAtByte) +
                  (p.targetKind == L"prompt" ? (L"; " + reader + L" sends the prompt again") : (L"; " + reader + L" continues the turn"));
             if (!r.detail.empty())

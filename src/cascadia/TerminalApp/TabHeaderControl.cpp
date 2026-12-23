@@ -840,6 +840,26 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): see TabHeaderControl.h. Only a CHANGE acts, and only a tagged
+    // header schedules anything: an untagged one just remembers the flag, which its first placement reads if a tag arrives
+    // while the row is still away.
+    //   away - the window's auto-hidden row is away (true) or back / auto-hide off (false).
+    void TabHeaderControl::SetTagRibbonsAway(const bool away) noexcept
+    {
+        if (_tagRibbonsAway == away)
+        {
+            return;
+        }
+        _tagRibbonsAway = away;
+        if (_renderedTagsSpec.empty())
+        {
+            return; // no ribbons to close or reopen
+        }
+        // Closing (away) and reopening (back) both go through the one placement, scheduled for a clean tick: the caller
+        // is the page reacting to the window host, and a popup is never mutated inside another element's handler.
+        _PositionTagBadges();
+    }
+
     void TabHeaderControl::_PositionTagBadgesNow()
     {
         // UI_THREAD.md §10a #2: forget the last completed placement until this one completes. Every
@@ -984,6 +1004,16 @@ namespace winrt::TerminalApp::implementation
         catch (...)
         {
             ::Agentmaster::AgentLogCaughtException(L"tab-header badge visibility");
+        }
+
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): while this window's auto-hidden row is away the ribbons stay
+        // closed, like a tab scrolled out of the strip. The popup cannot follow the row's slide (its child draws in the popup
+        // root at the spot it was opened, and the bar moves by a render transform that re-places nothing), so an open one
+        // would float over the terminal at the tab's old bottom edge. The row's return (SetTagRibbonsAway(false)) schedules
+        // this placement again, which reopens the popup where the tab now is.
+        if (_tagRibbonsAway)
+        {
+            visible = false;
         }
 
         const bool parentMoved = std::abs(absX - _badgeLastAbsX) > 0.5 || std::abs(absY - _badgeLastAbsY) > 0.5;

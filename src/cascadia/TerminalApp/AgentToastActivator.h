@@ -41,7 +41,8 @@
 
 #include "AgentCatchLog.h" // AgentLogCaughtException — full-detail swallowed-exception forensics (type/hr/msg + throw stacks)
 #include "AgentMaster/ClaudeSpawn.h" // AppendStateLog / LogNav / ShortId
-#include "AgentMaster/Engine.h" // ActivateSessionInOtherWindows — the cross-window "surface this session" fan-out
+#include "AgentMaster/Engine.h" // ActivateSessionInOtherWindows — the cross-window "surface this session" fan-out; RequestSessionActionInWindows — "notify-card"
+#include "AgentMaster/NotificationCard.h" // ParseToastLaunch — "card:<id>" brings the card back (NOTIFICATIONS.md §11)
 #include "AgentMaster/ProfileBootstrap.h" // Profiles::IsDevPackage — pick this identity's CLSID
 
 namespace Agentmaster::ToastActivator
@@ -79,9 +80,19 @@ namespace Agentmaster::ToastActivator
             // invokedArgs == the toast's `launch` string == the session id we stamped in
             // _ShowAgentSessionToast. Empty (a toast from an older build, or a body-less activation)
             // is a no-op rather than a guess — surfacing the WRONG session is worse than none.
-            const std::wstring sessionId{ invokedArgs ? invokedArgs : L"" };
+            // NOTIFICATIONS.md §11: "card:<id>" is a card-style notification's SILENT post, clicked in the notification center —
+            // the card comes back on screen like a new notification (ParseToastLaunch; every other payload is a bare session id).
+            const auto launch = ::Agentmaster::ParseToastLaunch(invokedArgs ? invokedArgs : L"");
+            const std::wstring& sessionId = launch.sessionId;
             if (sessionId.empty())
             {
+                return S_OK;
+            }
+            if (launch.showCard)
+            {
+                ::Agentmaster::LogNav(L"notify-click " + ::Agentmaster::ShortId(sessionId) + L" (silent notification -> the card again)");
+                // The window hosting the tab shows it (it owns the tab, its menu and its last card); no window hosts it -> nothing.
+                ::Agentmaster::RequestSessionActionInWindows(sessionId, L"notify-card", L"", {});
                 return S_OK;
             }
             // Nav audit: the user clicked a session's completion toast — the shell-side jump into the

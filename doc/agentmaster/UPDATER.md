@@ -19,6 +19,18 @@ release notes (`UpdaterReleaseNotes.h`).
   worker captures instead of `this`) prevents a second prompt.
 - **Who checks:** packaged release installs and portable copies (`IsUpdaterChannel`); dev and plain
   unpackaged builds skip unless `AGENTMASTER_UPDATE_STARTUP` is set.
+- **The channel gate** (`UpdaterChannelVerdict`, pure; `CurrentUpdaterChannelState` reads the facts): `On` for the
+  release package installed from a release (its MSIX) and a portable copy; `DevBuild` for the dev package; `Unpackaged`
+  for any other unpackaged run; and **`LayoutFolder` for the release package registered from a layout folder** (a
+  development-mode registration, `PACKAGE_PROPERTY_DEVELOPMENT_MODE` in `GetCurrentPackageInfo`: what
+  `tools\Swap-AgentmasterLayout.ps1` and `amb install` make). A layout swap updates such an install, and a GitHub release
+  is no update for it: swaps keep its version at the numbers it started from, so the newest release can be OLDER than
+  the build it runs (2026-12-03: v0.9.0 of 11-13 offered to production's build of 11-28), and Update now would remove its
+  registration and install the MSIX, which `amb install` then refuses. So it gets no startup prompt and no hourly check;
+  its startup writes one line instead (`check (startup) off: This install runs from a layout folder (<folder>): a layout
+  swap (amb install) updates it, not a GitHub release. — <how the previous run ended>`, `UpdaterOffStartupLine` +
+  `DescribeLastRun`), and the cog's update row shows that note (`CurrentUpdaterChannelOffNote`) with Check for updates
+  disabled. It keeps the running stamp (`KeepsRunningStamp`), for that line.
 
 ## Quiet after a restart
 
@@ -29,7 +41,8 @@ since it **closed**, or, when it never closed (a crash, a kill, a swap's stop, t
 
 - **The running stamp** (`<profile>\last-seen-running.json`, `RunningStampKeeper` in `Updater.h`): `seenRunningUnixMs`,
   `startedUnixMs`, `closed`, `pid`, and a `note`. One keeper per process (`g_amRunningStamp` in `WindowEmperor.cpp`),
-  on the updater's channel only (the stamp has no other reader):
+  wherever `KeepsRunningStamp` says so: the updater's channel, and a release package in a layout folder (off the channel,
+  but its startup line says how the previous run ended, `DescribeLastRun`):
   - **BeginRun**, right before the startup check, reads the stamp the previous run left and only then writes this run's
     (started and seen now, not closed). The startup check gets the previous run's copy.
   - **StartHeartbeat** (`_setupUpdateAutocheck`, beside the hourly timer) rewrites it every minute from a thread-pool
@@ -227,7 +240,8 @@ only when the window cannot be created, or with `AGENTMASTER_UPDATE_PROMPT=taskd
 - `ReadPrefs` falls back to a stray top-level key; `WriteUpdateState` migrates strays into the envelope,
   refuses to rebuild an unparseable non-empty file, and writes atomically (temp + flush + `MoveFileExW`).
 - `<profile>\last-seen-running.json`: when Agentmaster last ran on this profile (*Quiet after a restart*). Written by
-  the app on the updater's channel at launch, every minute, and at a normal close; read once, at the next launch.
+  the app on the updater's channel and in a layout folder (`KeepsRunningStamp`) at launch, every minute, and at a normal
+  close; read once, at the next launch.
 
 ## Hardening and logging
 

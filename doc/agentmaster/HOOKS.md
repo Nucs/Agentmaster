@@ -77,6 +77,46 @@ OBSERVER.md §21. What it means for the hooks:
   holds the history itself (every line carries `forkedFrom`), so the summary needs no extra link.
 - **`/cd <path>`** keeps the session id (the transcript moves to the new folder's project): nothing to follow.
 
+### Nested claudes — a claude that an agent runs never takes the tab (2026-12-22, NOT BUILT yet)
+
+**What happened.** An agent's Bash tool can run a claude of its own (`claude -p "…"`, a script that asks a model). That child
+inherits everything that marks the tab: `WT_SESSION`, `CCMGR_HOOK_PIPE` and, through the PATH shim, our `--settings`. So its
+hooks looked exactly like the tab's own, and its `SessionStart` read as "this tab's claude switched conversation". The tab was
+re-homed: the parent was marked closed while it kept working, its title, note, side panel pin and Telegram topic went to the
+child, its queue could no longer be delivered, and a restart reopened the child. Nothing undid it, because the parent's process
+never changed, and only a changed pid revives an archived record. Production's log of 2026-10-21 holds 14 such runs; 13 took the
+tab, eight of them within 50 minutes in one tab. It happened again on 2026-12-22, while this fix was being tested.
+
+**What tells the two apart** is the process that ran the hook, so the bridge reads it (`HooksBridge.cpp`):
+`GetNamedPipeClientProcessId` names the forwarder, and `ResolveHookSender` (`ProcessInspect.cpp`) walks up its parents
+(`NtQueryInformationProcess`, no Toolhelp snapshot, well under a millisecond, read as soon as the client connects, because the
+forwarder exits right after its write). `JudgeHookSender` (pure) takes the nearest `claude.exe` above it as the sender, and notes
+whether another one stands above that. The walk ends at Agentmaster's own process, and at a parent YOUNGER than its child (a
+reused id). The answer travels on `HookMessage` (`claudePid`, `claudeStartUnixMs`, `insideAnotherClaude`), never on the wire.
+
+**The rule** (`SessionRegistry::_DropNestedClaudeHook`, the first thing `OnHookEvent` does). The registry remembers the claude that
+runs each tab (pid + start, from every hook it accepts), and judges in this order:
+
+1. The sender could not be read: nested only when this session was judged nested in this tab before. Otherwise handled as before
+   senders were read. A run's last `SessionEnd` often comes from a process that is already gone.
+2. The sender is the tab's own claude: never nested, whatever conversation it names. `/clear`, `/resume` and `/branch` keep the
+   process, so they re-home the tab as always.
+3. The tab's own claude still runs, and the sender is another, younger one: **nested**. The hook is dropped whole: no record, no
+   card, no topic, no state change, no token written. An OLDER sender is the real host instead (a claude never starts before its
+   parent), so a nested run whose hook came first cannot keep the tab.
+4. The tab's own claude has ended: the new one takes the tab over (the user typed `claude` again).
+5. No hook of the tab's own claude was seen yet: nested when the process tree shows a claude above the sender AND the tab already
+   has another live session.
+
+One `[nested-claude] dropped …` line per run in `hooks.log`. A nested run with `--resume <an existing session>` is dropped too,
+so it can neither move that record's state nor write this tab's token on it.
+
+**Limits.** A nested claude that is started detached, after its parent claude ended, takes the tab over like a typed one (rule 4).
+The Fleet Observer still counts the child as a claude under the tab, as it did.
+
+**Tests:** `tests_nested_claude.cpp` (`TestNestedClaudes`): the chain, every rule, the unknowns, and real processes over the real
+pipe (copies of `cmd.exe` named `claude.exe`: the outer sends its SessionStart, runs an inner one, then sends a prompt).
+
 ## Transport
 
 There is **no JSON on the wire** and no network. One hook invocation produces one **UTF-8,
@@ -217,7 +257,7 @@ before the prompt is sent, `Stop` before the turn ends, `PreCompact` before comp
   spaces needs nothing). The host is Windows PowerShell 5.1 by full path (`ResolveHookHostExe`),
   measured the quickest steady start for the forwarder: ~0.21–0.40 s, against pwsh 7's
   ~0.29–0.69 s. The forwarder is written for 5.1 anyway (its BOM and ASCII body exist for 5.1's
-  parser). `ResolvePwshLauncher`'s pick is the fallback on a Windows without 5.1.
+  parser). The PowerShell 7 sessions run in (`FindPowerShell7`) is the fallback on a Windows without 5.1.
 - **The version gate** (`SelectHookExecHost`). An older claude does not know `args`: it would run
   `command` through its shell with **no arguments**, and the forwarder would never see its `-File`.
   So exec form is written only when the resolved native `claude.exe` carries a PE FileVersion
@@ -715,7 +755,9 @@ to the listed tools, ~0.4 s of background PowerShell per call, was offered and d
   the CLI says NeedsApproval where the app says Running.
 - The summary's "last user msg" clock counts the answer to a listed tool like an AskUserQuestion answer
   (`AnalyzeSessionTranscript`, through `IsInteractiveTool`). Its analysis is cached by the transcript's stamp, so a
-  list change reaches an unchanged transcript at its next write.
+  list change reaches an unchanged transcript at its next write; the kept incremental analysis
+  (`IncrementalTranscriptAnalysis`, TAB_OVERLAY.md §13e) remembers the list its lines were judged by and starts over
+  from the first line when it changed.
 
 **Limits:**
 - The latest assistant line wins, as for AskUserQuestion: a question call followed by another tool_use block (a
@@ -803,7 +845,9 @@ away the fact that a turn was in flight, so the four seams that apply it to a Cl
 fact first (`RestoredMidTurnFlag`): the `sessions.json` load, the restored launch, "Restart session" and
 "Deactivate". It is set for `Running`, `NeedsApproval` and `Error`. `Error` counts so that a cut-off
 session, which persists as `Error`, is found again after a second restart. `SessionRegistry::OnHookEvent`
-clears the hint the moment the session is `Running`.
+clears the hint the moment the session is `Running`. The hint itself is never saved; a session that no
+run started between two app starts keeps its fact in `SessionInfo::busyAtAppRestart`, which the next
+load folds back into the hint (PERSISTENCE.md §14 *A busy session no run started*).
 
 **The synth.** `ShouldSynthesizeCutOff` fires from `Idle`, `WaitingForInput`, `NeedsApproval` and `Done`,
 never from `Running`. It holds while a just-submitted prompt has not reached the transcript (the shared
@@ -907,7 +951,10 @@ prompt, a fork, a user interrupt, a dismissed card).
   NOT BUILT, also Agentmaster's shipped Global env default for every managed claude, ENV_VARS.md §8 v3) it sends
   it at once.
 - The last message must be younger than `CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS` (5 days on this
-  machine). A skipped API-error row has its own bound (that variable, then a server flag, then 6 h).
+  machine). A skipped API-error row has its own bound (that variable, then a server flag, then 6 h). The age runs
+  from the LAST MESSAGE, not from the claude's death, so a turn that waited days on a question before a restart
+  never continues: a reopened window's tab that was busy when Agentmaster went down starts with the bound lifted
+  (PERSISTENCE.md §14 *Claude Code's age bound*).
 - A marker with `rewound: true` makes the next resume treat its leaf as the user's own rewind and NOT
   continue (`rewindAnchorUuid`).
 
@@ -941,16 +988,18 @@ to 256 MiB, only while it needs more):
 
 | Verdict | When | Result |
 |---|---|---|
-| `NotApplicable` | the tail holds no `"isApiErrorMessage":true` (one byte scan, no JSON); the active branch ends in a real message; the conversation went on after the error; an already rewound file | nothing |
-| `Rewind` | the active leaf's message is an API-error row; above it only the failed response's own rows (one `message.id`), bookkeeping rows, earlier error rows and Claude Code's `Continue from where you left off.` rows, down to a user row | the marker line |
+| `NotApplicable` | the tail holds no `"isApiErrorMessage":true` (one byte scan, no JSON); the active branch ends in a real message; the conversation went on after the error (since 2026-12-15, NOT BUILT, never because of a local command, a `!` line or a resume's transcript-only notice: those asides are stepped over, *Interrupted turns* → *The asides*); an already rewound file | nothing |
+| `Rewind` | the active branch's end — past the asides after the error — is an API-error row; above it only the failed response's own rows (one `message.id`), bookkeeping rows, earlier error rows, Claude Code's `Continue from where you left off.` rows and asides typed during the turn, down to a user row | the marker line |
 | `RefusalError` | the error is a refusal, a DLP denial or a safety-monitor block | never retried |
 | `UnknownShape` | two different responses above the error with no user row between, an error at the root | left alone |
 | `NeedMoreHistory` | the walk left the bytes read | read more |
 | `TornTail` | the file does not end with a newline | nothing appended |
 
 The target is the nearest user row. Its kind goes to the log: `tool result` and `prompt` continue the
-turn; `meta` (a slash command's skill text) and `compact summary` are rewound but Claude Code will not
-continue them by itself.
+turn; `meta` (a slash command's skill text), `compact summary` and `local command` (since 2026-12-15: the aside a
+response answered — the older fallback called such a row a `prompt`) are rewound but Claude Code will not continue
+them by itself, so neither the questions nor the automatic restart promise a continuation for them
+(`ApiErrorTakeBackContinues`).
 
 **The seams** (`TerminalPage.AgentSessions.cpp`; each reads `AppSettings::resumeApiErrorTurns` fresh):
 
@@ -960,7 +1009,7 @@ continue them by itself.
 | "Deactivate" (`_DeactivateManagedTab`, resume only, state `Error` or `midTurnAtRestore`) | Plans before the swap, then `_RewindApiErrorAfterExit` waits for the parked claude's exit and appends. A tab woken before that has a live claude, and the append refuses rather than race it. |
 | A restored resume (`_LaunchClaudeSession` with a `restored` record: window restore, Sessions-page "Resume here", a reopened closed session) | `_RewindApiErrorBeforeRestore` appends synchronously before the connection is built, only for a record whose state is `Error` or whose `midTurnAtRestore` is set, so a 600-tab window restore reads no transcript for a healthy tab. |
 | A fork answered "Fork uninterrupted" or "Fork interrupted" (2026-11-06, NOT BUILT: `ForkTurnChoice::TakeBackAndContinue` / `TakeBackAndInterrupt`, `_TakeBackStopForFork`) | Appends to the SOURCE's transcript right before the fork's launch, a live source claude ALLOWED (`RewindApiErrorTailForForkSource`), launches the fork with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` and starts it in place one Low-priority tick later (`_StartForkSoonAfterTakeBack`); "Fork interrupted" also arms the fork stop watch, whose ONE Esc leaves a regular interrupt where the error was. HOOKS.md *Interrupted turns*, situation B. |
-| The automatic restart after a cut-off response or a temporary API failure (2026-11-08, in production 0.8.0.12; the whole cut-off family and the temporary failures 2026-11-10, NOT BUILT: `_RestartAfterConnectionLost`) | A session whose turn died on a response Claude Code cut off — "Connection lost mid-response", "The response stopped arriving", every "… The response above may be incomplete." and "… Try again." stream cut — or on a temporary API failure that outlived Claude Code's own retries ("… This is a server-side issue, usually temporary …", "Repeated 529 Overloaded errors", "Connection error.", …) is restarted by its hosting window as "Restart uninterrupted" — the Restart row above with `LetTurnContinue` — with no question and no tab switch, once the transcript gate agrees (a temporary failure after a back-off of 1, 5, 15 minutes). *Connection lost mid-response — the automatic restart*, below. |
+| The automatic restart after a cut-off response or a temporary API failure (2026-11-08, in production 0.8.0.12; the whole cut-off family and the temporary failures 2026-11-10; one series for 6 hours, the heal that wakes the rest, the carried draft, the badge and the card 2026-11-25, NOT BUILT: `_RestartAfterConnectionLost`) | A session whose turn died on a response Claude Code cut off — "Connection lost mid-response", "The response stopped arriving", every "… The response above may be incomplete." and "… Try again." stream cut — or on a temporary API failure that outlived Claude Code's own retries ("… This is a server-side issue, usually temporary …", "API Error: Overloaded", "Repeated 529 Overloaded errors", "Connection error.", …) is restarted by its hosting window as "Restart uninterrupted" — the Restart row above with `LetTurnContinue` — with no question and no tab switch, once the transcript gate agrees: a series of restarts after 30 s, 1, 2, 4, 8, then every 10 minutes, for 6 hours. *Connection lost mid-response — the automatic restart*, below. |
 
 Since 2026-11-06 (NOT BUILT) the restart's rewind is ASKED about when the restart is interactive: the restart question
 (situation B, *Interrupted turns*). BOTH answers take the error back as above and add `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`
@@ -999,7 +1048,7 @@ second run writes nothing, untouched torn / healthy / refusal files, the window 
 behavior — Claude Code continuing after the line, and the exit re-stamp — was measured on a throwaway
 session with the ConPTY driver (skill `claude-wrap-ConPTY`); the app's seams are not yet run live.
 
-### Interrupted turns — the restart and fork questions (2026-10-22; the restart of a turn that would go on, 2026-11-06)
+### Interrupted turns — the restart and fork questions (2026-10-22; the restart of a turn that would go on, 2026-11-06; the asides after a stop, 2026-12-15, NOT BUILT)
 
 **The request** (the user, 2026-10-22): "When restarting a session and user has interrupted the session, ask
 user if he/she would like to uninterrupt (we edit the session transcripts on disk before restart). This is
@@ -1037,18 +1086,80 @@ of the continued turn in every fork probe. The continued turn fires NO `UserProm
 
 **The rewind — the API-error rewind's line, aimed past the interrupt** (`PlanInterruptRewind`,
 `AgentMaster/ApiErrorRewind.{h,cpp}`; one parse — `ParseBranch` — now serves both rewinds and the classifier):
+from the active leaf down to the interrupt, step over the asides (since 2026-12-15, NOT BUILT: *The asides* below);
 from the interrupt row up, step over bookkeeping rows, the interrupted reply (ONE `message.id`), transient API-error
-rows, Claude Code's own `Continue from where you left off.` rows, and — for `gu` — the cut batch's results between
-the interrupt and the reply. The first other user row is the target; the line is
+rows, Claude Code's own `Continue from where you left off.` rows, asides typed during the turn, and — for `gu` — the
+cut batch's results between the interrupt and the reply. The first other user row is the target; the line is
 `{"type":"last-prompt","lastPrompt":…,"leafUuid":"<target>","explicit":true,"sessionId":…}` (never `rewound`).
 
 | Verdict | When |
 |---|---|
-| `NotApplicable` | no `[Request interrupted by user` bytes in the tail (one scan, no JSON); the branch ends elsewhere; a SHUTDOWN interrupt (Claude Code continues it); the conversation went on; already rewound |
+| `NotApplicable` | no `[Request interrupted by user` bytes in the tail (one scan, no JSON); the branch ends elsewhere (past the asides); a SHUTDOWN interrupt (Claude Code continues it); the conversation went on (a typed prompt, a prompt command, a reply — never an aside); already rewound |
 | `Rewind` | the target is a prompt (resent) or a tool result Claude Code continues |
-| `WouldNotContinue` | the target is a meta row (a slash command's expanded text), a compaction summary, a local command's echo, or a tool result the user denied (all "doesn't want to" results, `backgroundedByTurnAbort`, `toolDenialEndsTurn` in its batch) — a rewind would only hide the reply, so nothing is offered |
+| `WouldNotContinue` | the target is a meta row (a slash command's expanded text), a compaction summary, a local command's echo (a boundary command, or the aside a reply answered), or a tool result the user denied (all "doesn't want to" results, `backgroundedByTurnAbort`, `toolDenialEndsTurn` in its batch) — a rewind would only hide the reply, so nothing is offered |
 | `UnknownShape` | two replies above the interrupt, a refused response, an earlier interrupt, the root, a parent cycle |
 | `NeedMoreHistory` / `TornTail` | as the API-error planner's |
+
+**The asides — what you ran after the stop (2026-12-15, NOT BUILT).** The user's report: session `5e141ead`
+(TraderLab-options, Claude Code 2.1.322) showed `Interrupted · What should Claude do instead?`, then `/login` →
+`Login interrupted`; four Restarts (06:44:14, 06:44:23, 07:45:12, 08:46:00) each logged `[restart-question] 5e141ead not
+asked: the turn is finished (local command: the branch ends at a local command)` and resumed a claude that waited —
+"it was supposed to be able to remove login as-well to be able to clear interrupte as login is a non-agent command but a
+UI command that doesn't touch the agent. We need that and others fixed".
+- **Why it failed.** Claude Code writes a local slash command as USER rows: a `<local-command-caveat>` meta row ("The
+  command below was run directly in Claude Code, not sent to you as a request …"), the `<command-name>` echo and its
+  `<local-command-stdout>` / `-stderr>` output. Both planners judged the first user / assistant row of the active branch,
+  which was the echo's output, so the interrupt planner said "the branch ends elsewhere" and the classifier "local command".
+  The first restart then added a second hider: its claude's "Background shell command didn't finish before the previous
+  session ended" notice, a transcript-only task notification (`queueTranscriptOnly`) under the stdout.
+- **The census** (every transcript on this PC with a user interrupt or an API error: 1,137 files; the method and the
+  numbers are in the commit message). After an Esc or an API error the user ran: local commands as user rows (`/login`, `/model`, `/config`,
+  `/add-dir`, `/autocompact`, `/context`, `/plugin`, `/reload-plugins` — whose output is a `system/local_command` row in
+  2.1.322 —, `/effort`, `/status`, `/compact`, `/clear`), `!` shell lines (`<bash-input>` + `<bash-stdout>`, mostly
+  January–February 2026), prompt commands (no caveat; their meta expansion is the echo's child, then the model answers:
+  `/np-function`, `/compress`, `/commit-now`, `/goal`, …), and restart notices alone after an Esc (`aa493be7`). Branches whose
+  ACTIVE end is such a run today (what a Restart meets): `/login` ×2 (one is `5e141ead`), `/config` ×2, `/model` ×2, `/plugin`
+  ×2, `/context` ×1, `/clear` ×1 (a boundary: it stays as it is), `!` lines ×19, a restart notice alone ×1, a lone caveat ×1.
+  The older strata wrote display-only commands (`/status`, `/btw`, `/resume`, `/doctor`, …) as `system/local_command` rows,
+  which every walk treated as bookkeeping all along.
+- **The rule** (`IsAsideRow`, `WalkBranchEndPastAsides`, `ApiErrorRewind.cpp`): an ASIDE is a user row that is a local
+  command's caveat, echo or output, a `!` line or its output (`<bash-input>`, `<bash-stdout>`, `<bash-stderr>` — never
+  `<bash-notification>`, a background shell's wake), or a transcript-only task notification. Both planners walk from the
+  active leaf over bookkeeping rows and asides to the branch's real end, which must be the interrupt / the API error; a
+  real message written after it still means the conversation went on. On the way up from the stop, asides typed DURING the
+  turn are stepped over to the turn's own user row — unless a reply sits right above them (or nothing does): then the reply
+  below them ANSWERED them (Claude Code 2.1.220 replied to a `!` line), the lowest aside is the target, and nothing is
+  offered (`local command`). A command typed between two rows of ONE reply (same `message.id`) is stepped over.
+- **Never an aside:** an echo whose command ends or moves the conversation (`IsConversationBoundaryCommand`: `/clear`,
+  `/reset`, `/new`, `/compact`, `/resume`, `/rewind`, `/branch`, `/fork`, `/bg`, ASCII case ignored, in either form — a user
+  row or the older strata's `system/local_command` row), a prompt command (an echo with a meta child that is not a caveat:
+  `EchoExpandedIntoPrompt`), a task notification that starts a turn, a typed prompt, a reply, a tool result.
+- **Named, by the user's pick of 2026-12-15** (`AskUserHtmlQuestion` on `!` lines: "Drop it, named"): the take-back
+  moves the asides onto the dead branch with the stop, so the continued turn does not see them (a `!` line's output
+  included). The plans carry `asideRows` (every aside stepped over, notices included) and `asides` (what the USER ran
+  after the stop, oldest first: `/login`, `!git status`); `DescribeAsidesForQuestion` (`InterruptedTurns.h`) lists them
+  ("/login ×2 and /model", five distinct at most, "…, and 2 more"), and the questions say where they go:
+  `UninterruptQuestionBody` and `ForkInterruptQuestionBody` inside the uninterrupted answer (only it takes the stop
+  back), `ApiErrorTurnQuestionBody` before both answers (both take the error back; a fork's source keeps them). Telegram's
+  questions (MESSAGING.md §21.37) carry the same sentence, shortened.
+- **What changes for each seam** (all through the two planners): the first restart question is asked for `5e141ead`'s
+  tail and its "Restart uninterrupted" continues from the last tool result; situation C's fork question likewise; an API
+  error followed by `/login` — the sign-in family's usual course — is taken back by a Restart, a Deactivate, a restored
+  resume, situation B's questions and the automatic restart's transcript gate (which said "the transcript's active branch
+  no longer ends in an API error" before). The classifier is unchanged: Claude Code itself continues nothing from a
+  local-command tail, so the third question still reads such a tail as finished.
+- **Logs:** the rewind lines gain `, N row(s) beside the conversation (/login)` (absent with no asides), and `[nav]
+  restart-question <sid8> (the turn the user interrupted, continues from a tool result; after it: /login)`.
+- **Tests** (`tests_rewind.cpp`, `TestInterruptAsides`, `TestApiErrorAsides`, `TestTurnQuestionTexts`): `5e141ead`'s
+  exact shape (planned onto the tool result, 4 aside rows, `/login` named, the classifier waits before the line and
+  continues after it, idempotent, its first restart's notice-less tail too), a `!` line, `/reload-plugins` with a
+  system-row output, three commands in a row, a lone caveat, a stderr output, a notice alone; never: a prompt after the
+  command, a prompt command (also as an explicit leaf), `/compact`, `/clear`, `Resume` capitalized, the older strata's
+  `/resume` (and its `/status`, still bookkeeping), a wake notification, `<bash-notification>`, a real message on another
+  branch; inside the turn: a `/model` while the reply streamed, a command between two rows of one reply, a reply that
+  answered a `!` line; the API-error side: the sign-in error behind `/login` (and the automatic restart's gate says
+  Restart), a `!` line, a prompt after `/login`, `/compact`, a response that answered a `!` line (the gate says
+  WouldNotContinue); the words of every question with and without asides.
 
 **The restart question.** `_restartPaneConnection` (the tab menu's "Restart session", the `restartConnection`
 action, a dead pane's Enter) and the Manager's Restart ask first when the pane hosts a managed CLAUDE session whose
@@ -1282,7 +1393,7 @@ one cut result; the resume wrote `Continue from where you left off.` and finishe
 live source inside `sleep 40` as `ContinuesTurn`, dropped `Bash`. The app's dialogs, the fan-out and the stop watch are
 not yet run live.
 
-### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10, NOT BUILT)
+### Connection lost mid-response — the automatic restart (2026-11-08, in production 0.8.0.12, dev 0.0.1.44 and v0.8.2-prerelease; every cut-off response and every temporary API failure 2026-11-10; keep healing until it works 2026-11-25 and a failed sign-in 2026-11-26, both in v0.10.0 and production 0.8.0.24; background work at the error — continue in place 2026-12-21, NOT BUILT)
 
 **The request** (the user, 2026-11-08): "Lets add self healing for error "● API Error: Connection lost mid-response. The
 response above may be incomplete." by restarting session as uninterrupted automatically. As soon as this error state is
@@ -1335,11 +1446,13 @@ should recover from, also consider accepting part of the message and not exact m
 - **A session left on such a row waits forever**, like a cut-off one, and the same "Restart uninterrupted" continues it (the
   take-back lands on the prompt or the tool result; nothing was produced).
 
-So the automatic restart heals two KINDS of API error (`ClassifyAutoRestartError` → `AutoRestartErrorKind`):
+So the automatic restart heals two KINDS of API error (`ClassifyAutoRestartError` → `AutoRestartErrorKind`) — three since
+2026-11-26: a failed sign-in is the third (*A failed sign-in*, below):
 
 | Kind | What Claude Code writes (2.1.310's templates and real rows on this PC) | When |
 |---|---|---|
 | **CutOff** | the stream cuts above (`IsCutOffResponseError`) | at once |
+| **SignIn** (2026-11-26) | "Not logged in · Please run /login", "Please run /login · API Error: 401 …" / "… 403 …", "Login expired", "OAuth token revoked", "… another Claude Code process is refreshing it …" (`kSignInFailurePhrases`) | once the shared Claude login changed, paced 30 s … 30 min |
 | **Transient** | "… This is a server-side issue, usually temporary — try again in a moment." (every 5xx: "500 Internal server error", "529 Overloaded", "502 Bad Gateway") · "Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary." · "Internal server error" / `{"type":"api_error","message":"Internal server error"}` (older) · "Overloaded" · "Server is temporarily limiting requests (not your usage limit) · Rate limited" · "Request rejected (429) · this may be a temporary capacity issue." · "Connection error." · "Connection dropped (ECONNRESET)" · "Connection lost" / "… while your computer was asleep" · "Connection closed before the response finished" · "Connection refused — a firewall or proxy may be blocking it" · "Connection to the API was lost (EPIPE). This is usually temporary" · "Unable to connect to API (ECONNREFUSED)" · "Can't reach the API server" · "No internet route" · "The socket connection was closed unexpectedly" (older) · "Request timed out" · "No response from API (waited 5m) …" · "Stream idle timeout - no chunks received" (2.1.220–2.1.291) · "The model returned an empty response (retry also failed)." · "The model's tool call could not be parsed (retry also failed)." | after a back-off |
 
 **The match is by PHRASES, never the exact message:** case-insensitive ASCII words anywhere in the text
@@ -1350,29 +1463,250 @@ status in front or a changed tail still match. **The HTTP status counts too:** t
 every 5xx are temporary whatever the words (`IsTransientHttpStatus`); a bare 429 is not (a usage limit is a 429 too).
 
 **Never restarted, checked FIRST** — anything that needs the user, even when its text also carries a "temporary" phrase
-("Unable to connect to API: SSL certificate verification failed"):
+("Unable to connect to API: SSL certificate verification failed") or a sign-in phrase ("Your organization has disabled API key
+authentication · Run /login to sign in …"):
 
 - the words of `kAutoRestartNeverPhrases`: a usage or session limit ("hit your"), "extra usage", "usage credits", "spend
-  limit", "credit balance", billing, "/login", "log in", "sign in", "authentication", OAuth, "api key", "credentials",
-  "verification", "/model" ("Opus is experiencing high load, please use /model to switch to Sonnet" — a model choice is the
-  user's), "safeguards" (a refusal), "content filtering", "prompt is too long", "context window", "output token maximum",
-  "autocompact", "certificate", "ssl error";
-- a 4xx status but 408 and 429 (`IsUserActionHttpStatus`: a bad request, a sign-in, a missing model, a prompt too large — the
-  same request would be refused again);
-- every wording neither list knows. The lists only ever ADD a restart for words they know.
+  limit", "credit balance", billing, "api key", "verification", "/model" ("Opus is experiencing high load, please use /model to
+  switch to Sonnet" — a model choice is the user's), "safeguards" (a refusal), "content filtering", "prompt is too long",
+  "context window", "output token maximum", "autocompact", "certificate", "ssl error";
+- (2026-11-26) the sign-in words of every OTHER error, `kAutoRestartSignInNeverPhrases` — "/login", "log in", "sign in",
+  "authentication", OAuth, "credentials" (a cloud provider's credentials, an organization's sign-in rule, an apiKeyHelper) —
+  checked right AFTER the failed sign-ins (`kSignInFailurePhrases`, which name /login themselves); they sat in
+  `kAutoRestartNeverPhrases` until then;
+- a 4xx status but 408 and 429 (`IsUserActionHttpStatus`: a bad request, a missing model, a prompt too large — the same
+  request would be refused again), except on a failed sign-in (a 401 / 403 of its own);
+- every wording no list knows. The lists only ever ADD a restart for words they know.
 
-The rule order is `ClassifyAutoRestartError`'s: never-phrases and a user-action status → None; a cut-off response → CutOff; a
-temporary phrase or status → Transient; anything else → None.
+The rule order is `ClassifyAutoRestartError`'s: never-phrases → None; a failed sign-in → SignIn; the other sign-in words and a
+user-action status → None; a cut-off response → CutOff; a temporary phrase or status → Transient; anything else → None.
 
-**The back-off** (`TransientRestartBackoffMs`). Claude Code has just spent minutes on the same failure, so an outage gets time
-to pass before the restart sends the request again. The steps are `/goal`'s: 1 minute before the first restart, 5 before the
-second, 15 before the third (`kTransientRestartBackoffMs`), by the restarts the ledger counts in the last hour. Each step is
-lengthened by a share fixed per session (0–20 %, an FNV-1a hash of its id, not a random draw: the gate is pure and re-judged
-every tick), so one outage that hits a whole fleet does not restart every tab in the same second. The back-off runs from the
-Error episode's start (`SessionInfo::stateChangedAtUnixMs`). **The budget:** at most 3 restarts for temporary failures per
-session within 60 minutes (`kTransientRestartBudget`, `kTransientRestartWindowMs`). The hour holds the whole ladder (1 + 5 + 15
-minutes, plus Claude Code's own retries before each new row), so a server that stays down sees three restarts, and the fourth
-error is the user's. A cut-off response keeps its own budget (3 in 30 minutes). Restarts of either kind count against both.
+**Keep healing until it works (2026-11-25; in v0.10.0 and production 0.8.0.24).** Production session `bd8f5806` ("AsmSdk comfort", KvNode) stopped on
+`API Error: Overloaded` (`apiErrorStatus` 529, `error:"unknown"`) at 06:54:04. Claude Code 2.1.322 gave up after 3 tries in 13 s:
+it obeys the API's `x-should-retry: false` (its SDK's `shouldRetry`), which the API sets on Overloaded while it sheds load, so
+even `CLAUDE_CODE_RETRY_WATCHDOG=1` — set in the user's own `~/.claude/settings.json` — did not keep it retrying in place (2.1.322's
+changelog: "Fixed Claude Code retrying requests the API marked not to retry … in unattended retry mode … indefinitely"). The
+1-minute restart (06:55:08) met Overloaded again 36 s later, the held Error toast was shown, and the 5-minute one (07:00:11)
+healed it — while nothing on screen said a restart was coming: the user opened the tab at 06:59:32, saw only the error, and
+reported "This session got stuck at this error but did not self recover". Session `3c9c2455` ("asmfoundation wasm") hit the same
+error 31 s later and was never restarted: an unsent draft (`TODO: release`) held it with no end. The user asked for a design
+"that will self heal from this error by restarting" and picked, in an AskUserHtmlQuestion of that day:
+
+| Question | The user's pick |
+|---|---|
+| How long to keep restarting | "Doubling, for 6 h" — "Like you said but every 10 min is the max we wait between tries and also 10% jitter to not overload machine if many tabs are" |
+| Where a waiting restart shows | "Tab badge countdown", "Telegram card", "Toast only at give-up" — "BUT only one toast of the same error type can be created in 5m (others are no-op if was within recent 5m)" (not chosen: the side-panel and board card line, the tab dot's orbit) |
+| An unsent draft | "Carry the draft" — "Always, safely" |
+| Many sessions, one outage | "Heal wakes the rest" |
+
+**The schedule — one SERIES per stretch of trouble** (`ConnectionLostRestart.h`, `AutoRestartBackoffMs`): 30 s, 1, 2, 4 and
+8 minutes, then 10 minutes for every later restart (`kAutoRestartStepsMs`; the last step is the cap, `kAutoRestartMaxWaitMs`).
+Each wait is SHORTENED by the session's own share for that step, 0–10 % (`AutoRestartJitterPercent`: an FNV-1a hash of the id
+and the step, never a random draw — the gate is pure and re-judged every tick), so 10 minutes stays the longest wait and a
+fleet's restarts spread over up to a minute at the cap. A cut-off response's FIRST restart of a series still runs at once; every
+later one, of either kind, waits its step. The wait runs from the Error episode's start (`SessionInfo::stateChangedAtUnixMs`).
+- **The series** (`AutoRestartSeriesFor`, the ledger's `NoteRestart`): a new Error episode CONTINUES the series of the
+  session's newest automatic restart when it began less than 10 minutes after it (`kAutoRestartSeriesGapMs`: a continuation
+  that met the outage again 36 s later continues it; a session that worked longer than the longest step has recovered, and
+  its next error starts a new series at 30 s). The step is the restarts the series already made.
+- **The ceiling:** no restart starts later than 6 hours after the series' first error (`kAutoRestartSeriesMs` — the ceiling of
+  Claude Code's own unattended retry mode). Then the registry gate GIVES UP (`ConnectionLostRestartGate::GiveUp`), and the
+  session waits in Error for the user with one toast. This replaces the budgets of 2026-11-08 (3 in 30 minutes for a cut-off
+  response) and 2026-11-10 (3 in 60 minutes, after 1, 5, 15 minutes, for a temporary failure); "never twice for one error row"
+  stays.
+- **A heal wakes the rest** (`ConnectionLostRestartLedger::NoteHeal`, `FleetHealUnixMs`, `ClaimWakeSlot`): when a session the
+  automatic restart restarted gets a REAL reply back — a transcript assistant row with usage, newer than its restart
+  (`SessionInfo::lastRealReplyUnixMs`, the scanner's quiet mirror; never the synthetic error row) — every other session waiting
+  on an API error the restart heals, whose Error episode began before that reply, restarts at its slot of the app's wake queue
+  instead of at its own step: one by one, 10 s apart (`kAutoRestartWakeGapMs`), in the order the gates claim slots. A woken
+  restart is a step of its series. Simulated over 61 outage lengths (20 sessions, a 2-hour outage): 235 restarts as with own
+  steps only, and every session back +3:50 after the API answers on average (+4:42 at worst) instead of +16:46 (+18:24); one
+  probe per step would have cost 31 restarts but +13:25 (+21:13) — the design pages of that day.
+- **The draft is carried, always** (`_CaptureDraftForAutoRestart`): an unsent draft no longer holds the restart. Right before
+  the restart the box is read LIVE (`_ReadInputBoxProbeForSession`, 1,000 rows: a readable empty box carries nothing; an
+  unreadable one, no box drawn or a menu over it falls back to the draft the last scan recorded); after the swap the draft goes
+  back on the record (the restart seam's one eager clear undone) and into the session store, and the type-back types it into
+  the new box once the continued turn has come to rest (`_ArmDraftRestore`'s **AutoRestart lane**, `DraftFillOrigin::AutoRestart`:
+  its pasted text from the paste journal, a LIVE resolve like a fork's; ONE fill, Resume's recipe, never sent, read back to
+  check; a placeholder it cannot resolve is never re-typed as a label). Regardless of `restoreDraftOnResume` (the user's
+  "Always"). The lane exists because the Resume lane's hands-off latch (`RestoredDraftSessionTakenOver`: a turn in flight, or
+  transcript activity after the arm) reads the continuation the restart itself starts as "someone drives the session" and would
+  drop the draft for good. Instead it WAITS: while the restart's outcome is watched (until the new claude draws, the pane still
+  shows the OLD screen with the old box and its draft, which a read would take for the user's own text), while the session
+  works (Running, an approval dialog), and while a delivery or a draft swap owns the box; its settle (1.5 s) and its 10-minute
+  cap count only the time at rest. A turn that ran over the fill marks it (`PendingDraftRestore::ranAfterInject`): an empty box
+  at rest then means the text was sent or cleared, and it is never typed again. While the entry is armed the scan holds the
+  memory (the 3 dots stay), and the restart gate holds the series' next restart ("a draft fill … owns the input box"): a
+  continuation that dies again gets the draft typed back into its box at the error first, and the next capture reads it there.
+  **Safely:** a box whose live text differs from the last scan's draft means the user is typing right now
+  (`_AutoRestartBoxChanging`, both through `NormalizePromptTextForCompare`): the gate HOLDS ("you are typing in its input box")
+  until it settles, at most 30 s an episode (`kAutoRestartTypingHoldMaxMs`, so a box the scan reads differently from the probe
+  can never hold it forever).
+- **The plan is published on the record** (`_PublishAutoRestartPlan`; transient `SessionInfo::autoRestartDueUnixMs`,
+  `autoRestartTry`, `autoRestartSeriesEndUnixMs`, `autoRestartHold`): written through the notifying Update only when it changes
+  (once per step, never per tick), cleared when no restart waits. The tab badge's restart row (TAB_OVERLAY.md) and the Telegram
+  card (MESSAGING.md §21.62) render it.
+- **Restart now and Stop** (`_AutoRestartNow` / `_AutoRestartStop`; the badge's ⟳ / ✕, Telegram's 🔁 / ✋ through
+  `kAutoRestartNowAction` / `kAutoRestartStopAction`): Restart now skips the rest of the wait once
+  (`ConnectionLostRestartFacts::restartNow`; a hold still holds, the transcript gate still reads); Stop declines this Error
+  episode (`userStopped`: "you stopped the automatic restart of this error"), forgets the series (`EndSeries`) and shows no
+  toast; a later error, after the user's own action, starts a new series.
+- **Toasts** (the user's "toast only at give-up"): no Error toast while a restart is planned — the Running → Error toast is held
+  in every phase that will still restart (Judging, Waiting, Held, Restarted) and DROPPED when the restart heals or the series'
+  next try follows; the one toast comes when the automatic restart gives up (`_AutoRestartGiveUp`: the 6 hours, a transcript-
+  gate refusal, a refused restart, a lost read): "Stopped restarting by itself after N tries: Overloaded (529). It waits for
+  you." (`AutoRestartGiveUpToastText`). A decline (the switch off, an adopted tab, …) shows the held toast as before; the user's
+  own Stop shows none. **The throttle** (the user's "only one toast of the same error type can be created in 5m"): every Error
+  toast — a give-up, a released one, a plain Running → Error — passes the app-wide `ErrorToastThrottle` by error type
+  (`ErrorToastTypeKey`: "http 529" for the row's or the text's status, else the first line lowered with its digits folded);
+  another of the same type within 5 minutes (`kErrorToastThrottleMs`) is a no-op (`[notify-throttle]`).
+- **The runner give-back** follows the series (`ShouldGiveRunnerBackAfterSeries`): the stop-on-error pause is recorded at the
+  series' first error, but a series often heals on a later episode (`bd8f5806` healed on its second restart), so a pause of any
+  episode of the healed series comes back. Until 2026-11-25 only the healed episode's own pause did, so a runner paused by the
+  first error stayed paused after a heal on the second restart.
+- **Why a restart, not Claude Code's own retries:** its in-place retry cannot heal this error (the API says not to retry, and
+  2.1.322 obeys — even in its unattended mode), and its fallback model (`--fallback-model`) would change the session's model. A
+  later, fresh request is what heals: the restart's continuation is exactly that.
+
+**A failed sign-in (2026-11-26; in v0.10.0 and production 0.8.0.24).** The user: "13d69ce6-bae2-450c-8b8e-1ca3a3111723 this session has reached an
+error state we don't support with auto recover system, "Not logged in · Please run /login" … we should also try to auto recover
+from this but with 30m delay top cap and same scale like now". Production session `a2dad9de` ("cloud container requirements";
+`13d69ce6` is the user's fork of it) stopped mid-turn at 18:49:26.275 on `{"text":"Not logged in · Please run /login",
+"error":"authentication_failed","isApiErrorMessage":true,"failedResponseHadNoToolCall":true}` (no `apiErrorStatus`); the
+shared login file `~/.claude/.credentials.json` was rewritten 146 ms LATER (18:49:26.42); the registry stamped the Error at
+18:49:28.9; the user's own "Restart uninterrupted" at 18:50:21 healed it at once (`[api-error-rewind] … rewound past "Not logged
+in · Please run /login" (authentication_failed …)`). Every text naming /login was a never-phrase, so the gate ignored it
+without a line. This PC's transcripts hold the family's other shapes too: "Not logged in · Please run /login" ×7 in 3 sessions
+within 3 minutes (2026-07-22, 2.1.217), "Please run /login · API Error: 401 Invalid authentication credentials" ×2 (2026-06-20,
+2.1.183, `apiErrorStatus` 401) and "Please run /login · API Error: 403 Unable to verify organization membership." (2026-08-24,
+2.1.225, 403), all `authentication_failed`.
+
+- **How Claude Code keeps its login** (2.1.322's bundle): on Windows the OAuth tokens live in `<CLAUDE_CONFIG_DIR | ~/.claude>\
+  .credentials.json`, shared by every claude.exe of the user, and a claude tracks the file by its MODIFICATION TIME — before
+  each request it compares the time with the one it last loaded and reloads the login when it moved (`if (mtime !==
+  lastCredentialsMtimeMs) { … reload }`). A /login in any tab, or one claude refreshing the token, rewrites the file for all of
+  them; a claude whose request raced such a rewrite (a torn read, a token rotated under it) shows "Not logged in" while the
+  file already holds a good login, and a fresh claude reads it. Its changelog: "Fixed jobs exiting with `Not logged in` when
+  another terminal or host signs in again to the same account and organization on the same home". The texts (its error
+  mapper): `Not logged in · Please run /login` (a 401 or a request sent without credentials), `Please run /login · API Error:
+  <status> <message>` (another first-party 401 / 403), `OAuth token revoked · Please run /login`, `Login expired · Please run
+  /login`, `Login reached its time limit · Please run /login`, `Authentication required · Sign in again to continue` (cloud
+  sessions), `Could not refresh your login because another Claude Code process is refreshing it (or exited mid-refresh) · Try
+  again in a minute; …` (`server_error`), and the print-mode twins (`Failed to authenticate: OAuth token revoked …`, `… OAuth
+  session expired and could not be refreshed`, `Failed to refresh OAuth token: another Claude Code process is refreshing it …`).
+- **The user's picks** (an AskUserHtmlQuestion of that day): the whole **/login family**; **"a sign-in wakes them"**; **"6 hours,
+  as now"** — and a note: "Can we instead of restart, detect how claude code keeps track of login and just monitor for state
+  change, no reading anything important. This will be better that continous restarts".
+- **The kind** (`AutoRestartErrorKind::SignIn`, `kSignInFailurePhrases`): "not logged in", "please run /login", "login
+  expired", "sign in again to continue", "login reached its time limit", "oauth token has expired", "oauth token revoked", "oauth
+  token has been revoked", "oauth access token has been revoked", "oauth session expired", "another claude code process is
+  refreshing it", "invalid authentication credentials" — deliberately NARROW: a text where a sign-in is only part of another
+  remedy (an API key, an organization's setting, a cloud provider's credentials) stays the user's. Checked after the never-
+  phrases (a sign-in text that also names a limit or billing stays the user's) and before the 4xx rule (these rows are 401 /
+  403).
+- **The login decides** (`JudgeSignInLoginChange`, the user's note): the window reads the login file's write time — metadata
+  only (`ClaudeLoginFileWrittenUnixMs`, `GetFileAttributesExW`; the file is never opened, no token is read) — and a restart is
+  tried only when the login CHANGED since the failing claude loaded it: written within a minute before the Error episode began
+  or any time after it (`kSignInRaceWindowMs`: the token race — the scanner stamps the episode seconds after the row; a2dad9de's
+  write came 146 ms after its row), or after the series' newest automatic restart (the restarted claude loaded the login at its
+  start, so only a later write is new to it). While it has not, the gate HOLDS — "for a sign-in — run /login in any tab (the
+  Claude login has not changed since it failed)" (`kSignInHoldReason`), shown on the badge and the Telegram card with no
+  countdown, the toast still held: a login that stays broken costs NO restarts.
+- **A sign-in wakes them** (the user's pick): a write more than 15 s after the episode began (`SignInLoginWakes`,
+  `kSignInWakeSettleMs`: the user's /login in any tab, another Claude Code's refresh) gives the session its slot of the app's
+  wake queue (`ClaimWakeSlot`, 10 s apart) INSTEAD of its step, even a step already passed — so a fleet held for a sign-in
+  restarts one by one, never every claude.exe in one tick. The slot is keyed by the EPISODE, so the further writes of a refresh
+  storm keep it; the restart spends it; the next episode, begun after that write, is never woken by it again. ⚠ The settle: a
+  write within seconds of the error may be the FAILING claude's own save of a refreshed token (a2dad9de's came 146 ms after its
+  row); it counts as a change, so the pace restarts it, but a wake on it would restart a session whose login keeps failing that
+  way as fast as the wake queue allows, for six hours.
+- **The user's scale paces it** (`kAutoRestartSignInStepsMs`): 30 s, 1, 2, 4, 8, 16, then 30 minutes (each up to 10 % shorter
+  per session, `kAutoRestartSignInMaxWaitMs` the cap) is the LEAST wait between two tries of a login that keeps changing without
+  healing (a refresh refused again) — and the whole schedule when the login cannot be watched (no file: signed out, or a
+  login kept elsewhere), as the user first asked. Its first try waits its 30 s too (only a cut-off response's first restart
+  runs at once). The series' gap stays 10 minutes (it is measured from a restart to the next error, which a restarted claude
+  whose login still fails writes within seconds).
+- **6 hours, as now:** past them the gate gives up ("the automatic restart has watched the Claude login for 6 hours and the
+  sign-in still fails") with the one give-up toast; a sign-in after that does not restart it.
+- **Restart now** (the badge's ⟳, Telegram's 🔁) skips the wait for a sign-in as well as the step: the user asked for a restart.
+- **Limits:** the file is found through Agentmaster's own environment (`ClaudeCredentialsFilePath`: `CLAUDE_CONFIG_DIR`, else
+  `%USERPROFILE%\.claude`), like the transcripts (`ClaudeProjectsDir`): a session whose per-folder env or preset points
+  `CLAUDE_CONFIG_DIR` elsewhere keeps its login there, unwatched (its file may also not exist → the pace alone). A Claude Code
+  that keeps its login in another store (2.1.322 probes a versioned store when one is configured) reads as unwatched too.
+
+**Background work at the error — continue in place (2026-12-21, NOT BUILT).** The user, right after the healing series shipped:
+"What if we have a shell running?" — a turn that dies on an API error this feature heals while a shell it started in the
+background (`run_in_background`, a Monitor watch) or a background agent still runs. A restart ends that work with the claude.exe
+that owns it.
+
+- **What the code did** (read from Claude Code 2.1.322's bundle and this PC's data). Its heartbeat is `status = isLoading ||
+  delegatedActive ? "busy" : "idle"`, then `"idle"` plus a running `local_bash` task reads `"shell"` (`delegatedActive`: a running
+  `local_agent` / `remote_agent` / `in_process_teammate` / `local_workflow`) — after the turn died as before it. The scanner's
+  quiet-tail synths stand down under either (`quietForMs = 0`), recon-error included, so such a session read **Running** over a
+  dead turn: no Error, no plan, no toast, no 6-hour ceiling; the gate's own background-work hold was reachable only in a race. 18
+  healable API errors on this PC came while a background shell had been started; 10 provably ran at the error, and in 7 of them
+  the shell's own completion notice — Claude Code delivers it as a turn of its own, a fresh request — was answered, 0 to 35
+  minutes later (`9ad57a4c`, 2026-11-27 19:57: cut off while a coverage run and a CI watch ran, no `[recon-error]`, no
+  `[auto-restart]` line; 61 s later the notice's turn went on). A shell that never ends (a dev server, a watcher, `tail -f`) left
+  the dead turn there with no sign.
+- **The user's picks** (an AskUserHtmlQuestion of that day): **"Continue in place"** — never end the work: the same claude gets
+  "Continue" through the session link, a fresh request on the series' own schedule — with a **judge**: "Spawn sonnet 5.5 to decide
+  (judge) if the bash is expected to end in the next few minutes or is background and can just be restarted. sonnet 5.5 will be
+  given transcript and the full bash it is judging. based on the judgment we decide if we should restart or not as we don't want
+  to interrupt nothing."
+- **The detection** (`SessionScanner.cpp`, `ApiErrorSettleQuietMs`): recon-error's 2-s settle reads the PARENT transcript's own
+  quiet — not the subagent side-file fold, not the working-heartbeat override; only the compaction window still stands it down.
+  An API-error row at the active leaf is positive proof the turn died (Claude Code writes it only once it gave up). Every other
+  synth keeps the heartbeat's hold: a FINISHED turn with a shell running still reads Running.
+- **The judge** (`BackgroundWorkJudge.{h,cpp}`, once per Error episode, on a thread of its own; `[auto-restart-judge]` lines):
+  1. *Which work runs* (`ReadLiveBackgroundWork`): every background launch in the transcript (a tool result with
+     `toolUseResult.backgroundTaskId`, an async agent's `agentId`, a Monitor's `taskId`) with no end — a task notification with
+     a final status (completed / failed / killed / stopped) in a user line, a queue-operation or a `queued_command` attachment,
+     Claude Code's resume-time "… didn't finish before the previous session ended", a `TaskStop` / `KillShell` call — launched
+     after the running claude.exe started (its pid's creation time, 5 s slack: older work died with an earlier claude). The read
+     widens 2 → 8 → 32 MiB while the heartbeat reads `shell` and no shell is named.
+  2. *No model needed* (`PreJudgeBackgroundWork`): `busy` (an agent, teammate or workflow — always work) or a live agent ->
+     MustNotInterrupt; a `shell` heartbeat with no shell named -> MustNotInterrupt; nothing live -> Restartable.
+  3. *The shells*: one hidden `claude -p` — Sonnet 5.5 (`kBackgroundWorkJudgeModel`), effort low, AI titles' clean recipe, the
+     system prompt in `<profile>\auto-restart-judge\system.txt` — reads the conversation's last 3 turns (Compact, 24K
+     characters at most) and each shell's FULL command, how long it ran and the end of its output (40 lines, escapes stripped),
+     and answers JSON per shell: `restartable` (runs until stopped, loses nothing when started again: a dev server, a watcher,
+     a log tail), `ends-soon` or `long-job` (finite work — never restartable, however long it runs); doubt picks a finite verdict.
+     Each verdict is cached per session and shell for the process (512 at most).
+  4. *The verdict* (`CombineShellJudgments`): Restartable only when every live shell is judged restartable; a finite shell, a
+     missing verdict, a failed call, a timeout (90 s; the window gives up waiting after 150 s) -> MustNotInterrupt.
+- **The gate** (`DecideConnectionLostRestart`, after the typing and box holds, before the login watch and the back-off):
+  background work with no verdict yet HOLDS ("judging its background work (would a restart interrupt it?)" — Restart now does not
+  skip it); Restartable -> the restart, as for any session (the resumed claude's own "didn't finish" notice tells the model what
+  stopped); MustNotInterrupt with a live session link -> method `ContinueInPlace` on every Wait and Go (the series' schedule, its
+  6 hours, Restart now — "Continue now" — and the heal that wakes the rest are the restart's); MustNotInterrupt with no link
+  (bundled mods off, a Claude Code older than 2.1.322, a link that refused this episode's continuation) -> a hold "for its
+  background work to end …", never a restart: the work's own completion notice is then the retry, and a failure of that turn is a
+  new episode with nothing left running.
+- **The continuation** (`_ContinueInPlaceAfterApiError`): its transcript gate is `DecideContinueInPlaceFromPlan` (the same tail
+  read; no take-back, so only: the error is still the turn's end, it is one this feature heals, the row was not tried yet). The
+  session link's `submit` (the background-work wake's own command) sends "Continue" as agentmaster-link's prompt, with
+  `ContinueInPlaceContext` as the system-reminder: the error, the try's number, that Claude Code was NOT restarted because the
+  named work still runs, "continue where it stopped; a cut-off reply is picked up without repeating it". Nothing is ended,
+  restarted or typed (the box and its draft are untouched). The try is noted in the ledger once the mod answered, at the send's
+  own time; the outcome watch (the restart's rules) waits for that answer. A submit not taken (an old mod, a dropped prompt, a
+  lost link, 30 s with no answer) marks the link down for the episode: the gate then holds for the work.
+- **The words**: the badge's row "⟳ continues by itself in 0:27 · try 2 · …" / "⟳ continuing now", its button "⟳ Continue now",
+  its tooltip; the Telegram card's "🔁 Continues by itself at 07:00 · …" and 🔁 Continue now (answer `continuing`, toast
+  "Continuing it now, in place - its background work keeps running."); the give-up toast "Stopped continuing by itself after N
+  tries: …" (`SessionInfo::autoRestartInPlace`, transient, published with the plan).
+- **Logs**: `[auto-restart] <sid8> judging its background work before anything goes (claude's heartbeat: shell)…`,
+  `[auto-restart-judge] <sid8> must not be interrupted: Bash "Run the dev server" (b1): restartable — a dev server; Bash "Run the
+  tests" (b2): ends-soon — a test run (claude-sonnet-5-5, 6123 ms)`, `[auto-restart] <sid8> background work judged … — a restart
+  would interrupt it: it continues in place …`, `waiting 30 s before the continuation in place: … — automatic try 1 of its series
+  … — no restart: its background work keeps running (…)`, `[nav] auto-continue-begin` / `auto-continue-done`, `healed: the API
+  answered the continuation (running) N s after the continuation in place`, `the continuation in place did not go (…): it waits
+  for its background work to end instead`.
+- **Limits**: the in-place continuation keeps a cut-off response's partial reply in the conversation (a running claude cannot be
+  rewound — as when the user types "continue"); `$.prompt.submit` at an API-error rest is Claude Code's queued-prompt path (the
+  same one the 7 completion-notice turns above took), not yet run on the bench. A session whose claude is not ours to drive
+  (adopted) is still declined. Tests: `TestBackgroundWorkJudge` (`tests_bgjudge.cpp`), including the settle on a real scanner
+  thread under `shell` and `busy`.
 
 **What happens now.** The window that hosts the session's tab answers the restart question itself — "Restart uninterrupted",
 `RestartTurnChoice::LetTurnContinue` (situation B of *Interrupted turns*: the take-back line once the old claude exited, plus
@@ -1387,13 +1721,14 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
    | Verdict | When | What happens |
    |---|---|---|
    | Ignore | not a live Claude session hosted here; not in an unacknowledged Error; an error the restart does not heal (`ClassifyAutoRestartError` → None: it needs the user, or its words are unknown); a DORMANT tab (its own start takes the error back: the restore and Deactivate seams do, and the shipped switch continues it) | nothing, nothing logged |
-   | Decline | the switch is off (`autoRestartOnConnectionLost`); an ADOPTED session (its ConPTY is the user's shell: a restart would replay the shell); `resumeApiErrorTurns` off (a restart could not take the error back); a recorded stop intent (`SessionInfo::stopForkedTurn` — "Fork interrupted" / "Restart interrupted": "uninterrupted" is the answer the user did not give) | logged once per Error episode; the session waits for the user, as before (a toast a back-off held shows now) |
-   | Hold | an unsent draft in the box (a restart wipes it — the restart seam's one eager clear); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) that a restart would end | logged once per reason; restarted once the reason passes (a toast a back-off held shows now) |
-   | Wait | a TEMPORARY failure whose back-off (`ConnectionLostRestartFacts::backoffMs`: `TransientRestartBackoffMs` of the ledger's count in the last hour) has not passed since the Error episode began (`errorAgeMs`) | the track is `Waiting`, logged once with the time left; the liveness sweep re-judges it every tick and restarts it once the back-off passed; the Running → Error toast stays held |
-   | Go | anything else | the transcript gate |
+   | Decline | the switch is off (`autoRestartOnConnectionLost`); an ADOPTED session (its ConPTY is the user's shell: a restart would replay the shell); `resumeApiErrorTurns` off (a restart could not take the error back); a recorded stop intent (`SessionInfo::stopForkedTurn` — "Fork interrupted" / "Restart interrupted": "uninterrupted" is the answer the user did not give); the user's own Stop (2026-11-25: the badge's ✕, Telegram's ✋ — `userStopped`) | logged once per Error episode; the session waits for the user, as before (a toast a wait held shows now — none after the user's own Stop) |
+   | GiveUp (2026-11-25) | the series has gone on for 6 hours since its first error (`seriesOver`) | `_AutoRestartGiveUp`: the track settles, the plan is cleared, the one give-up toast (throttled) |
+   | Hold | the user TYPING in the box right now (2026-11-25: `draftTyping`, at most 30 s an episode — an unsent draft itself is carried, no longer a hold); the box owned by a delivery, the draft swap, a draft type-back or the fork stop watch; background work (claude's heartbeat `busy` / `shell`, or its subagent / tool-result side files written within 15 s) while the JUDGE's verdict on it is out (2026-12-21: "judging its background work (would a restart interrupt it?)"; *Background work at the error*, below), or work that must not be interrupted when no session link can continue it in place ("for its background work to end …"); then (2026-11-26) a failed sign-in whose Claude login has not changed since it failed (`JudgeSignInLoginChange` → Unchanged: "for a sign-in — run /login in any tab …", skipped by Restart now) | logged once per reason; restarted (or continued in place) once the reason passes; the plan shows the hold; the toast stays held |
+   | Wait | the series' step (`ConnectionLostRestartFacts::backoffMs`: `AutoRestartBackoffMs` of the series' count — a failed sign-in's own pace —, or an earlier wake slot; a sign-in after a failed sign-in's episode began: its slot alone) has not passed since the Error episode began (`errorAgeMs`) — skipped once by Restart now (`restartNow`) | the track is `Waiting`, logged once with the time left and the try's number; the plan shows its due time; the liveness sweep re-judges it every tick and restarts it once the step passed; the Running → Error toast stays held |
+   | Go | anything else | the transcript gate (the plan reads "restarting now") |
 
-   The checks run in that order: a decline stays a decline whatever holds, a hold or a decline comes before the back-off (the
-   restart's own pacing), and a session out of Error is never logged.
+   The checks run in that order: a decline stays a decline whatever holds, a series past its 6 hours gives up whatever holds, a
+   hold or a decline comes before the wait (the restart's own pacing), and a session out of Error is never logged.
    An Error EPISODE is identified by `SessionInfo::stateChangedAtUnixMs` (the registry's stamp of the Error entry), so the
    window reads the transcript at most once per episode.
 2. **The transcript gate** (`DecideConnectionLostRestartFromPlan`), on one tail read off the UI thread
@@ -1408,11 +1743,14 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
    | `not-this-error` | the transcript's active error is one the restart does not heal |
    | `would-not-continue` | the take-back lands on a meta row or a compaction summary |
    | `already-restarted` | the previous automatic restart of this session was made for this very error row — it did not take it back (another tab's claude runs the conversation, the old claude outlived the 15 s wait), so a second one would fail alike |
-   | `over-budget` | a cut-off response: 3 automatic restarts of this session within 30 minutes (`kConnectionLostRestartBudget`, `kConnectionLostRestartWindowMs`) — a connection that keeps dropping leaves the session in Error; a temporary failure: 3 within 60 minutes (`kTransientRestartBudget`, `kTransientRestartWindowMs`) — a server that stays down does too |
 
-   The memory of restarts is one process-wide ledger (`SharedConnectionLostRestartLedger`: per session, the last error row
-   and the restart times, kept for the longest window; in memory only), noted BEFORE each restart runs. `Look` counts them in
-   both windows (`AutoRestartHistory::restartsInWindow` / `restartsInTransientWindow`).
+   (`over-budget` — 3 restarts in 30 or 60 minutes — is gone since 2026-11-25: how many restarts a stretch of trouble gets is
+   the series' 6 hours, the registry gate's GiveUp, judged on a fresh record right before this gate.) Every refusal but
+   `nothing-to-take-back` (the session moved on by itself: no toast) is a give-up (`_AutoRestartGiveUp`, its one toast).
+
+   The memory of restarts is one process-wide ledger (`SharedConnectionLostRestartLedger`, wall clock, in memory only): per
+   session the last error row and its series (`AutoRestartHistory`: the newest restart's time, the series' first error and
+   its count), noted BEFORE each restart runs (`NoteRestart`); for the app the newest heal and the wake queue.
 3. **The restart** (`_RestartAfterConnectionLost`): the session's OWN pane — the one whose connection's `WT_SESSION` is the
    record's `tabToken`; without a match only a tab with a single terminal pane — then `_RestartManagedSession(pane,
    LetTurnContinue)`. ⚠ Never `_RestartClaudeSessionLocal`: it restarts the tab's ACTIVE pane and falls through to the upstream
@@ -1424,23 +1762,26 @@ window brought forward. The pure rules are `AgentMaster/ConnectionLostRestart.h`
 4. **The watch** (`_CheckConnectionLostRestartOutcome`, `DecideConnectionLostRestartOutcome`): after the restart the session
    passes through Idle (the restart's normalization), maybe Error again (the error stays the active leaf until the take-back
    line is written, and the scanner asserts it anew — expected, never a failure), Waiting (`[recon-error-release]`) and Running
-   (the continuation). **Healed** = Running / NeedsApproval, or a turn ended after the restart out of Error
-   (`SessionInfo::turnEndUnixMs` newer than the restart: only a real Stop or a terminal reply line stamps it, and the old
-   claude's hooks are dropped once retired — a continuation answered faster than a scan, measured with the e2e mock in
-   flows/06 INT-01). **Not healed** = 2 minutes (`kConnectionLostRestartConfirmMs`) without either, or a turn that ended with
-   the session in Error again (the continuation failed; a new error then starts a new track — a temporary failure on the
-   next back-off step). ⚠ For a temporary failure "healed" can come early: while the server is still down, the continued
-   claude retries the request in place (flows/05 STA-04 E6: "running the whole time"), and only its next error row shows that
-   the outage went on. The ladder and the hour's budget bound that case, not the watch.
+   (the continuation). Since 2026-11-25 (`DecideConnectionLostRestartOutcome(live, state, turnEnded, ran, realReply, since)`):
+   **Healed** = a REAL reply came back after the restart (`SessionInfo::lastRealReplyUnixMs`), or a turn ended after the
+   restart out of Error (`SessionInfo::turnEndUnixMs` newer than the restart: only a real Stop or a terminal reply line stamps
+   it, and the old claude's hooks are dropped once retired — a continuation answered faster than a scan, measured with the e2e
+   mock in flows/06 INT-01); a heal wakes the rest. **Continuing** = Running / NeedsApproval with no reply yet (a request in
+   flight, or Claude Code retrying in place — flows/05 STA-04 E6's "running the whole time"): watched on, no confirm window
+   while it runs. **Not healed** = the continuation ran and the session is in Error again (`ranSinceRestart`: decided at
+   once), a turn that ended in Error, or 2 minutes (`kConnectionLostRestartConfirmMs`) with nothing running; the window then
+   opens the NEW episode's track at once (so the same drain's Running → Error toast is held by it) — the series' next step.
+   **Ended** = it ran and came to rest out of Error with no reply (the user's Esc): the track goes, nothing failed, nobody is
+   woken. Until 2026-11-25 Running alone counted as healed, so a continuation whose request met Overloaded again was "healed"
+   and its next error read as a new stretch of trouble.
 
-**The Error toast waits for the outcome.** The Running → Error completion toast of a session whose track is judging — or
-waiting out a temporary failure's back-off — is HELD on the track (`_HoldToastForConnectionLostRestart`, called by
-`_EvaluateAgentNotification` right before it would fire): dropped when the restart heals the session, shown — with the
-session's state at that moment, through `_FireAgentCompletionToast` and its cog switches, focused-tab skip and duplicate guard —
-when the gate declines or holds (after the read, or while a back-off runs), when the transcript gate says no, when the restart
-is refused, or when the watch says not healed. A session held from the start (a draft) toasts at once, as before. During a
-long outage this usually means one toast per session, when the automatic restarts stop (the last one did not heal, or the
-budget is spent), instead of one per error.
+**The Error toast waits for the outcome.** The Running → Error completion toast of a session whose track will still restart —
+judging, waiting for its step, held, or restarted (2026-11-25) — is HELD on the track (`_HoldToastForConnectionLostRestart`,
+called by `_EvaluateAgentNotification` right before it would fire): dropped when the restart heals the session and when the
+series' next try follows; replaced by the give-up toast when the automatic restart gives up; shown — with the session's state at
+that moment, through `_FireAgentCompletionToast` and its cog switches, focused-tab skip, duplicate guard and the Error toast
+throttle — only when the gate declines (not after the user's own Stop). So a long outage shows one toast, when the series gives
+up, and an outage that stops a whole fleet one per 5 minutes (the throttle).
 
 **The queue is given back.** The scheduler's stop-on-error backstop paused an Auto runner when the API error put the session
 in Error. It now records what it took and in which Error episode (`AutorunnerState::stopOnErrorPausedMode` /
@@ -1452,20 +1793,39 @@ give-back never undoes a choice made after the pause. An interrupt hold's Off is
 **The setting.** `AppSettings::autoRestartOnConnectionLost` (default ON; the cog's Sessions tab, under "Continue a turn that
 ended in an API error"), read live from each window's settings copy. Off: the session waits at the error, as before.
 
-**Logs** (hooks.log): `[auto-restart] <sid8> a cut-off response: "<title>" stopped on "API Error: Connection lost mid-response…"
-— reading its transcript to restart it uninterrupted` (`a temporary API failure: …` for the other kind); for a temporary
-failure first `[auto-restart] <sid8> waiting 1 min 7 s before the restart: the back-off after a temporary API failure (Claude
-Code's own retries have just given up) — automatic restart 1 of at most 3 in 60 min ("<title>" stopped on "API Error: 529
-Overloaded…")`, then `no longer waiting (…)`; `[notify-hold] <sid8> running -> error (an API error that this window restarts by
-itself …)`; `[nav] auto-restart-begin <sid8> (a cut-off response: error row <uuid8>, taken back to the tool result <target8>;
-automatic restart 1 of at most 3 in 30 min)` (`a temporary API failure: … of at most 3 in 60 min`), the restart's own `[restart]
-claude <id> (resume)` and `[api-error-rewind] <sid8> restart: rewound past …`, `[nav] auto-restart-done <sid8> (restarted in place,
-uninterrupted …)`; `[auto-restart] <sid8> healed: the turn runs again (running) N s after the automatic restart; its held Error
-toast is dropped (held N s); the Prompt Queue Runner is back to Full (stop-on-error had paused it for the API error)` (and
-autorunner.log's `[auto-restart] <sid> runner back to Full`). Refusals: `[auto-restart] <sid8> not restarted: <why>`, `waiting
-before the restart: <why>`, `no longer waiting (<why>)`, `not restarted yet: <the back-off> (N s left)`, `not restarted
-(<verdict>): <reason> — the session waits at the error for you`, `NOT healed: …`, `let go: the Error episode ended …`, and
-`[notify-release] <sid8> the held running -> error toast is shown as <state> after N s: <why>`.
+**Logs** (hooks.log; the wording since 2026-11-25): `[auto-restart] <sid8> waiting 30 s before the restart: the wait before
+the next automatic restart (the API failed again just now) — automatic restart 1 of its series (it keeps trying for 6 h after the
+series' first error, at most 10 min apart) ("<title>" stopped on "API Error: Overloaded")`, then `no longer waiting (…)` (`— you
+pressed Restart now`), `[auto-restart] <sid8> a temporary API failure: "<title>" stopped on "…" — reading its transcript to
+restart it uninterrupted (try 1 of its series)` (`a cut-off response: …` for the other kind); `[notify-hold] <sid8> running ->
+error (… no toast unless the automatic restart gives up)`; `[nav] auto-restart-begin <sid8> (a temporary API failure: error row
+<uuid8>, taken back to the tool result <target8>; automatic restart 1 of its series; carrying an unsent draft of N chars)`, the
+restart's own `[restart] claude <id> (resume)` and `[api-error-rewind] <sid8> restart: rewound past …`, `[auto-restart] <sid8>
+carries the unsent draft across the restart (read from the live box, chars=N, journal=N paste(s))` and the type-back's
+`[draft-restore] <sid8> armed: the unsent draft the automatic restart carried will be typed back once the continued turn comes to
+rest (chars=N)` (later, once that turn rests: `remembered draft typed back into the input box (…) - NOT submitted, verifying`
+and `draft RESTORED + VERIFIED in the input box (…)`, or `the box is empty after a turn ran over the carried draft (it was sent,
+or cleared) - not typed again`), `[nav] auto-restart-done <sid8> (restarted in place, uninterrupted …)`; `[auto-restart] <sid8>
+healed: the API answered the continuation (running) N s after the automatic restart; its held Error toast is dropped (held N s);
+every other session waiting on an API error restarts now, 10 s apart; the Prompt Queue Runner is back to Full (…)` (and
+autorunner.log's `[auto-restart] <sid> runner back to Full`); `NOT healed: … — the series' next try follows; its held Error toast
+is dropped`; `let go: the continued turn came to rest (…) N s after the automatic restart, with no reply`; `[auto-restart] <sid8>
+gives up: the automatic restarts have gone on for 6 hours and the API still fails — after N automatic restart(s) the session
+waits at the error for you (…)` and `[notify] <sid8> the automatic restart gave up (http 529)`, or `[notify-throttle] <sid8> …
+not shown: a toast of the same error type (http 529) showed within the last 5 min`; the buttons: `[auto-restart] <sid8> Restart
+now: the user skips the rest of the wait`, `… Stop: the user takes this error over — no automatic restart, no toast`, `…
+Telegram's Restart now -> restarting`, `[nav] auto-restart-now (tab badge) <sid8> -> held`. Refusals: `[auto-restart] <sid8> not
+restarted: <why>`, `waiting before the restart: <why>`, `not restarted yet: <the wait> (N s left)`, `not restarted now: <why>`,
+`not restarted (nothing-to-take-back): …`, `let go: the Error episode ended …`, and `[notify-release] <sid8> the held running ->
+error toast is shown as <state> after N s: <why>` (a decline). A failed sign-in (2026-11-26): `[auto-restart] <sid8> waiting
+before the restart: for a sign-in — run /login in any tab (the Claude login has not changed since it failed) ("<title>" stopped
+on "Not logged in · Please run /login")`; `waiting 27 s before the restart: the wait before the next automatic restart (the
+Claude login changed around the error) — automatic restart 1 of its series (it watches the Claude login for 6 h after the series'
+first error and restarts when it changes, its tries paced up to 30 min apart) (…)`; `waiting 8 s before the restart: its turn
+after a sign-in (the Claude login changed: the waiting sessions restart one by one, 10 s apart) — …`; `… (the Claude login file
+cannot be watched: the sign-in pace alone)`; `[auto-restart] <sid8> a failed sign-in: "<title>" stopped on "…" — reading its
+transcript to restart it uninterrupted (try N of its series)`; `gives up: the automatic restart has watched the Claude login for
+6 hours and the sign-in still fails — …`.
 
 **Tests.** `TestConnectionLostRestart` (`tests_rewind.cpp`): the cut-off family's match (every text above, an older wording,
 "mid-response" without the sentence; HTTP errors, usage limits, refusals and unrelated "may be incomplete" messages not
@@ -1487,6 +1847,150 @@ a decline turned into a hold, the outcome rule, the record, the forgetting, the 
 transcript of `d42f0aea`, read by the compiled planner (a probe linked from the harness objects; nothing written): `Rewind`
 onto the tool result `3df489fc` past a 2-row half-response, `restart`, then `already-restarted` for a second attempt. The app's
 seams (the drain, the restart, the toast, the watch) are not run live yet: flows/06 INT-12 lists the checks.
+**The 2026-11-25 checks** (the same suite, which those of the budgets and the 1/5/15 ladder gave way to): the schedule (30 s, 1,
+2, 4, 8, 10 minutes; every wait its step at most 10 % shorter, never longer than 10 minutes; a share per session and step that
+differs between sessions and between steps; a cut-off response's first restart at once, a later one paced); the series (an error
+36 s after a restart continues it, one at 10 minutes starts a new one, its count and first error), the 6-hour ceiling to the
+millisecond; the gate's new verdicts and their order (the user's Stop before the give-up and every hold, the give-up before a hold
+and a wait, typing holds while a draft alone no longer does, Restart now skips only the wait); this morning's `bd8f5806` shape
+through the transcript gate (`API Error: Overloaded` after a tool result, with and without the row's 529) and a 26th restart not
+refused there; the outcome (Continuing while it runs without a reply, Healed on a reply even when a new error follows, NotHealed
+at once when it ran and is in Error again, Ended for an Esc); the series' runner give-back; the ledger (the series continued and
+started over, the user's Stop forgetting it, one heal per restart and never one older than it, the wake queue 10 s apart,
+idempotent per heal, never in the past, a slot spent by the restart, a new heal's new slot); the toast throttle (the type by status,
+digits folded, 5 minutes to the millisecond, a clock that went back, a full map forgetting only expired types) and the words (the
+label, the countdown, the badge's two lines, the give-up toast). `TestTranscriptScan` (`tests_transcript.cpp`): a real reply's
+own timestamp, never an error row's, a `<synthetic>` line's or a usage-less one's. `TestAutoRestartTelegram`
+(`tests_messaging_card.cpp`): who has a plan, the card's line (a clock time that a second later reads the same, the hold escaped),
+its place under the error, 🔁 Restart now · ✋ Stop in place of 🔄 Restart Session (with the picture button too), the verbs' data
+within 64 bytes, the window actions' words, every answer's toast. Not run live yet: the badge's row and countdown, the carried
+draft's type-back, the give-up and throttled toasts, the wake across windows, Telegram's buttons (flows/06 INT-12 phase 8).
+**The 2026-11-26 checks** (a failed sign-in, the same suite): `TestAutoRestartClassifier` — 21 sign-in texts a SignIn (this PC's
+rows of 2.1.183 / 2.1.217 / 2.1.225 / 2.1.322 and 2.1.322's bundle, interactive and print mode, any case), a 401 / 403 never
+vetoing one, a never-phrase still winning in the same text, and 8 more texts None (an API key, an organization's sign-in rules,
+a disabled or past-due subscription, AWS credentials, an apiKeyHelper, OAuth not allowed for an organization); the sign-in pace (30 s, 1, 2,
+4, 8, 16, 30 minutes; every wait its step at most 10 % shorter, never past 30 minutes; its first five steps the other kinds'
+own; no restart at once; 27–30 minutes past its last step), the cap per kind, the series' gap still 10 minutes, the schedule
+words; `TestSignInLoginWatch` — a2dad9de's race (written 2.5 s before the episode's stamp) a change, the minute's window to the
+millisecond, an hour-old login unchanged, a sign-in after the error a change, no file unwatched, after a restart only a later
+write a change (one write never loops), the wake's 15-s settle to the millisecond (a write within it, or none, never wakes);
+`TestSignInRegistryGate` — a2dad9de's first try waits its 30 s then goes, a write 3 s after the episode a change paced by its
+step and never the wake, an unchanged
+login holds for a sign-in hours after its step (naming /login), Restart now skips that hold, the other holds come first, the
+6 hours give up in the sign-in's words, the switch declines and a dormant tab is ignored as for any kind, a sign-in's wake waits
+for its slot and says so, a failed restart's unchanged login holds while a later write lets the next try go at its step, an
+unwatched login walks the pace, a cut-off response ignores the login facts; the transcript gate on a2dad9de's row shape
+(`authentication_failed`, no status, after a tool result: taken back onto the tool result, restarted, never twice) and on a 401
+"Please run /login" row; the words (the badge tooltip of a temporary failure word for word the 2026-11-25 text, a sign-in's
+naming the login watch, its pace and the draft; the label "Not logged in"; the hold line leading with /login). Not run live yet:
+flows/06 INT-12 phase 9.
+
+### Background work a restart stopped — the wake (2026-12-04, NOT BUILT)
+
+**The request** (the user, 2026-12-04): "We have a new reason a session did not continue. sometimes a session will go idle
+while a background shell is running and when agentmaster restarts or just that tab restarts or even forks, it will fail because
+that shell no longer runs. '● Background shell command didn't finish before the previous session ended' is what i see, when a
+session restarts (excluding forks) how do we recover from these".
+
+**What Claude Code does** (2.1.322, read from its bundle). A turn can end while background work it started still runs — a
+`run_in_background` Bash call (`toolUseResult.backgroundTaskId`), a Monitor watch (`toolUseResult.taskId`; Claude Code counts
+it as a shell), a background Agent (`toolUseResult.agentId`, `isAsync`) — and the model waits for that work's completion
+notice, which wakes it (`shouldQuery` true). A restart ends the work with the claude.exe that owns it: at its exit the stopped
+claude enqueues a `killed` notice per task (`Background command "<description>" was stopped`, with `<output-file>`) that it
+never delivers. The resumed claude's load (`j2t` → `gve`) finds every task with no completion record and, for shells (`Ri`),
+workflows (`Mi`) and agents it cannot restart from disk (`Vn`; the disk-resumable ones it restarts itself, "was restarted after
+the previous session ended"), queues a task notification whose summary is `ot(x)` = "`<x>` didn't finish before the previous
+session ended" (one per task, or one aggregate past one shell / 20 agents, with an `__orphan_summary__:<kind>` scan marker), as
+a `queue-operation` enqueue line in the transcript — with **`shouldQuery: false`**. Nothing wakes the model: once the session is
+idle the notice is written transcript-only (a user line, `origin.kind` `task-notification`, `queueTranscriptOnly`) and waits for
+the user's next message. A resume that CONTINUES a turn (CLAUDE_CODE_RESUME_INTERRUPTED_TURN) absorbs it instead.
+
+**The evidence** (`orphan_scan.py` over every transcript on the PC, 2026-12-04): 56 such notices; in 20 of them the turn had
+ENDED while the work ran (the user's case). On the 12-04 production swap, `abbe55db` (proxmox) had ended its turn with "The
+background watcher will bring me back then to insert the table" over a Bash wait loop; after the swap it sat idle with the
+notice. `e31c68f7` (AsmSdk, `gh run watch`) waited 6.5 h for the user's "Keep preparing", `a6fb831f` (OptunaSharp) 17.6 h for
+"Kindly complete", `b6edbce7` (TraderLab) 27.8 h.
+
+**The user's picks** (the design questions of 2026-12-04): wake it with a prompt (their note: "Resume"); only for work its LAST
+turn waited on; the tab's Restart keeps today's "Restart interrupted / uninterrupted" question with its answers mapped; and for
+the words, "consider system-reminder (see online if user can send one)".
+
+**How a system-reminder gets in** (read from the mod API's types, then proved live): a mod's `$.prompt.submit({ text })` starts a
+turn of its own once the session is idle, which the model reads as "The agentmaster-link plugin sent a message:\n<text>\n\nThis
+is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place." (never as the
+user's words). A plugin's own `prompt.submit` hooks never see its own submission ("every hook but the calling one"; the test kit
+showed the `context` never attached), but the CLASSIC `UserPromptSubmit` event fires for every prompt, a plugin's included, and
+a mod's `classic.UserPromptSubmit` hook may answer `additionalContext`, which Claude Code hands the model as
+`<system-reminder>\nUserPromptSubmit hook additional context: …\n</system-reminder>` and never shows the user. The live check
+(the claude-code-debug bench: a real claude.exe 2.1.322 in a ConPTY, a scripted fake Messages API, a fake session link): the
+mod answered `isSubmitted: true` in 81 ms; the next request carried exactly those two blocks; the screen showed "Resume" and never
+the context.
+
+**What Agentmaster does** (`BackgroundWorkWake.{h,cpp}` the reading, `TerminalPage.AgentBgWake.cpp` the watch, agentmaster-link
+0.2.0's `submit` the send; `AppSettings::wakeAfterStoppedBackgroundWork`, default ON, the cog's SESSIONS tab):
+
+1. **The arm.** Every start a window makes on a session's OWN conversation arms a watch (`_ArmBackgroundWorkWake`): the
+   launch path's resume (`_LaunchClaudeSession` with a transcript: a reopened window's tab, a Sessions-page / AI-search resume,
+   Telegram's reactivate — seam `resume`), `_RestartManagedSession`'s resume (Restart session, the automatic restart, the
+   banner's Enter — seam `restart`) and `_DeactivateManagedTab`'s parked resume (seam `deactivate`). Never a fork or a re-fork
+   (the notices would be the SOURCE's, whose claude may still run the work: the user's "excluding forks"), an attach, or a fresh
+   conversation; never a restart answered "Restart interrupted" (`StopContinuedTurn`) or a session with a recorded stop intent
+   (`stopForkedTurn`) — "Restart uninterrupted" (`LetTurnContinue`), the first question's "uninterrupted", and every restart
+   nobody asked about arm. A dormant tab's watch waits APART (`_bgWakeDormant`: a reopened window arms one per Claude tab, ~700
+   in production's fleet, and the liveness tick never walks them) until its control starts the connection
+   (`_BgWakeNoteStarted`, from `_TrackSessionStartedOn`), which starts its clocks and hands it to the sweep; a Restart's starts
+   at the arm. A second arm of a session replaces the first wherever it waits; a read still in flight for the first is dropped
+   by its generation (a send that went out still gets its log line).
+2. **The read** (the liveness tick, `_SweepBackgroundWorkWakes`; one atomic load per tick while no watch has started — no UI
+   hop). A started watch reads the transcript on a worker, only when the file grew: its last 256 KiB plus everything the file
+   grew since the watch's first read — so what the new claude writes after its notice (a continued turn's lines run to
+   megabytes) never pushes the notice out of reach —, then 2 / 8 / 32 MiB until the last turn's first prompt is in the window.
+   `PlanBackgroundWake`: (1) the first stopped-work notice enqueued at or after the start
+   (less 5 s) marks the new claude — none: wait, up to 3 minutes after the start (a resume that stopped nothing ends here, with
+   no log line); (2) after it, an assistant line, a queue `remove` or a `queued_command` attachment of the notice means a turn
+   ran, a real prompt means the user took over (also one stamped after the notice but written ABOVE it: Claude Code's writes
+   reach the file out of order now and then — 12-01's `d200c5ad`); (3) before it, the last conversation line says how the last
+   turn ended: the user's Esc keeps it stopped, a tool call or result in flight, a shutdown cut, an API error or an unanswered
+   prompt is another feature's (Claude Code's continuation, the cut-off reader, the automatic restart); (4) the last real prompt
+   starts the last turn — task notifications (the model's own work waking it), meta lines (Claude Code's "Continue from where
+   you left off."), command echoes and the compact summary do not; a previous wake (a plugin prompt) does; (5) the notices'
+   tasks launched after it (a tool result carrying the id, or the notice's `<tool-use-id>`) are the wake's — none: older work,
+   left for the user's next message.
+3. **The send.** With a Wake verdict the watch waits (15 minutes at most) for the session to REST — Idle or Waiting-for-you for
+   3 s, no delivery holding its box, its session link live (Running or Needs approval re-reads: a typed prompt ends the watch) —
+   then a worker reads once more and, still Wake, sends the link command `submit` `{text: "Resume", context: [...]}`
+   (`BackgroundWakeContext`: what restarted it, each stopped task with its tool, description, id and output file — from its
+   launch's result or the stopped claude's own exit notice —, and "check what each one got done, start again in the background
+   whatever your work still waits on, carry on; if none of it is needed, say so briefly and stop"). The mod submits "Resume" and
+   attaches the context (above).
+4. **The log** (`[bg-wake]` in hooks.log): "the restart stopped background work its last turn waited on (Bash "Wait …"
+   (beohybq90)) [resume]: "Resume" goes once the session rests", then "woke it: "Resume" sent through its session link … (N ms)",
+   or "not woken (<verdict>): <why> (stopped: <ids>)", "not woken: the session link no-link (its claude runs without the
+   agentmaster-link mod …)", "… is older than 0.2.0 and knows no submit", "… did not rest … within 15 min".
+
+**Not covered**: a dormant tab of a reopened window whose session was NOT busy at the restart (state Waiting / Idle) is woken
+only when the user enters it (the restore wake starts only busy tabs: PERSISTENCE.md §14) — a session idle-waiting on background
+work normally reads Running (`recon-subagent`), so it is woken. Work the last turn started and left running that is not a wait
+— a docs server, an emulator — wakes the session too: a launch does not say whether the turn waits on it, so the context leaves
+the call to the model ("start again whatever your work still waits on … if none of it is needed, say so briefly and stop"). A
+claude without the agentmaster-link mod (bundled mods off, Claude Code older than 2.1.322) is never woken (logged). The
+Telegram mirror shows the wake's turn like any prompt ("Resume").
+The restart question's text stays "Restart a session in the middle of a turn?" for a session that is Running only because of
+background work (the user's pick).
+
+**Tests**: `TestBackgroundWorkWake` (tests_bgwake.cpp, 58 checks: the notices, the user's 12-04 case end to end, every rule
+that keeps a session asleep, the kinds, the windows and the file reads, the context, the command, the mod's answers); the mod's
+own kit (`claude plugin test`, 16 tests: the submit's context through `classic.UserPromptSubmit`, a refusal, a submit without
+text; the negative control on 0.1.0 fails exactly those). Live: flows/06 INT-13 (not run yet).
+
+**The real resumes** (2026-12-04: `BackgroundWorkWake.cpp` compiled as is into a probe, run over every resume on this PC that
+wrote such a notice, each transcript cut where it stood a minute after its resume): 59 resumes. 14 woken, each a turn that had
+ended waiting on its own work — `gh run watch` and "wait until … finishes" loops (`abbe55db`, `e31c68f7`, `a6fb831f`,
+`5bdc4ebd`, `12e53a2b`), Monitor watches of e2e, install and benchmark runs (up to 8 in one turn), a background agent, and twice
+work that was no wait (a docs server, an emulator: above). Not woken: 30 where a turn ran by itself (a continued turn absorbed
+the notice), 6 where a prompt came first, 4 the user had interrupted, 4 whose work predated the last turn, 1 cut mid-step;
+none left waiting. Before the reach-back of the read (step 2), 15 of them stayed waiting: what the new claude wrote after the
+notice had pushed it out of the 256-KiB window.
 
 ### Transcript watcher — the scanner's change feed (ReadDirectoryChangesW)
 
@@ -1536,14 +2040,42 @@ keeps three things:
 Its callback is the scanner's `Wake()`, coalesced to one per 100 ms, so an append becomes a pass
 at once instead of on the next tick.
 
+**The process-wide index** (PRESSURE_POINTS.md §6). The scanner PUBLISHES its watcher
+(`PublishProcessTranscriptWatcher`, withdrawn in `Stop()` before the watcher goes; a shared lock
+keeps a reader from ever being inside a destroyed watcher) and installs ClaudeSpawn's lookup
+(`SetTranscriptIndexLookup(&LookupProcessTranscriptIndex)`). Two resolvers then read it:
+
+- `ResolveClaudeTranscriptPath` takes only a **Found** from the index; an Absent (or no index)
+  still walks, so every `""` it returns is the walk's verdict, which launch decisions (resume or
+  fresh, re-fork, retiring a record) rely on.
+- `LookupClaudeTranscriptPath`, the FAST lookup, trusts the healthy index both ways: for readers
+  that ask again and again (a Telegram topic waiting for its first transcript, the inferred-folder
+  color scan). Its `""` can be milliseconds behind a just-created transcript.
+- `ProcessTranscriptStamp(id)` hands any reader the session's change sequences: the Telegram
+  follow stats a topic's transcript only when its sequence moved (`kFollowResyncMs`, 30 s, the
+  belt).
+
+The index lists a project folder whose pattern reaches MAX_PATH in the extended-length form, so it
+holds every transcript the walk finds.
+
+**The audit** (`kTranscriptWatchAuditMs`, every 10 minutes while healthy): the watcher re-lists
+every project folder (the full index's own walk, `ListAllTranscripts`; 31–47 ms on ~5,200
+transcripts) and compares the listing with its index (`DiffTranscriptAudit`). A disagreement is
+only a suspect: `kTranscriptWatchAuditConfirmMs` (5 s) later, after the notifications queued
+meanwhile were applied, each suspect is probed again and the index corrected only where disk and
+index still disagree, one `[watch] audit: …` line each (a probe that fails for any reason but "not
+there" removes nothing). Its clocks run on every turn of the event loop, so a stream of appends
+cannot starve it. It replaced a per-session cross-check that walked every project folder once a
+minute for each session without a transcript (87 sessions × 311 folders ≈ 450 probes a second on
+the 2026-12-04 fleet) and never once logged a miss in weeks of `scanner.log`.
+
 **What the scanner does with it** (`SessionScanner::_reconcileSession`):
 
 - **Resolve from the index.** A healthy index answers from memory, and an empty answer is
-  authoritative: the transcript's creation arrives as a notification. Once a minute a still-
-  unresolved session cross-checks the index against the classic walk (`kScanIndexCrossCheckMs`).
-  A hit logs `[watch] index missed …`, the belt against an index bug. With **no** healthy watcher
-  the classic walk still runs, but backed off to once per 3 s per unresolved session
-  (`kScanResolveRetryMs`) instead of every pass.
+  authoritative: the transcript's creation arrives as a notification. The belt against an index
+  bug is the watcher's **audit** (below). With **no** healthy watcher the classic walk still runs,
+  but backed off to once per 3 s per unresolved session (`kScanResolveRetryMs`) instead of every
+  pass.
 - **Skip the stat and the side walk for a cold, unchanged session.** A session is **HOT**
   (`ScanNeedsFreshTail`) while its tail can demote it — `Running`, `NeedsApproval` — or while a sent
   prompt awaits its echo (the lost-send verdict must read the echo line).
@@ -1555,8 +2087,12 @@ at once instead of on the next tick.
     hot sessions (`kScanHotSideRefreshMs`, well inside the 2 s stop quiescence it feeds).
   - The watcher's stamp is taken **before** the stat, so a change landing mid-pass bumps the
     sequence again and the next pass re-reads.
-- **Snapshot only the live sessions** (`SnapshotLive()`). Every use in the pass only ever looked at
-  `s.live`.
+- **Snapshot only the live sessions**, as SHARED lean records (`SessionRegistry::SharedLiveForScan`,
+  PRESSURE_POINTS.md §6). Every use in the pass only ever looked at `s.live`. The registry keeps one
+  immutable lean copy per live record and copies a record again only after a write (`Record::Mut`,
+  which every write path must go through: the compiler enforces it), so an unchanged record costs
+  a pointer, not a copy. The reconcile still runs for every live session every pass. The cursor
+  cleanup runs only when a session left (`_scan` holds more entries than there are live sessions).
 - **Keep passes ≥ 100 ms apart** (`kScanMinPassGapMs`), even when woken. Registry notifies (every
   hook of every session) and watcher batches used to chain passes back to back. The adaptive
   cadence (300 ms Running / 2.5 s idle) is unchanged.
@@ -1717,12 +2253,44 @@ time of writing, so a checkout/reset there would bring the outage back.
   cog's optional Claude-session settings (`model`, `includeCoAuthoredBy`, `permissions.defaultMode`)
   — each emitted only when it differs from Claude's default, so an all-defaults config stays
   byte-for-byte the prior hooks-only file.
-- **Hand-typed `claude`** (a `+` tab): a transparent **PATH shim** (`~/.agentmaster/shim/claude.cmd`
-  + a POSIX `claude`, authored by `MaterializeClaudeShim`) prepends `--dangerously-skip-permissions --settings <ours>` (only when you didn't already pass `--settings`) then execs
-  the real claude (resolved *before* the PATH prepend so it never finds itself). Combined with the
+- **Hand-typed `claude`** (a `+` tab): a transparent **PATH shim** (*The claude shim*, below) adds our `--settings`, then runs
+  the real claude. Combined with the
   `bridge.json` pipe-discovery and the payload `session_id` fallback, a bare `claude` self-wires —
   **when** it inherits our process env. See the degradation caveat above; the Fleet Observer is the
   reliable detection/bind path that needs none of this.
+
+### The claude shim — `claude` typed in a tab (its quoting and its permission switch, 2026-12-22, NOT BUILT yet)
+
+`MaterializeClaudeShim` (engine start) writes `<profile>\shim\claude.cmd` for cmd and PowerShell and an extensionless `claude` for
+Git Bash, and puts the folder first on the process PATH. Each runs the claude PATH would have found without it
+(`ResolveRealClaude`), with `--settings <ours>` in front of the caller's arguments. A caller's own `--settings` wins: then nothing
+is added.
+
+- **The permission switch.** The shims also pass `--dangerously-skip-permissions`, as they always did, unless
+  `AppSettings::shimSkipPermissions` is off (Settings ▸ Sessions ▸ "Skip them for a claude you type in a tab too", default ON). It
+  is a setting of its own: `skipPermissions` is about the sessions Agentmaster starts. It lives in a file the scripts look for,
+  `<profile>\shim\skip-permissions.on`, so a Save never rewrites a script. cmd reads a running batch file again after every
+  command, and a rewrite under a claude that has run for hours would make cmd go on somewhere in the new text. A missing file
+  means "ask", so a write that failed fails to the safe side.
+- **The arguments are never read twice.** The first script put `%*` between quotes of its own (`set "AMARGS=%*"`), which turns
+  every quoted argument inside out: a prompt's `|`, `&` and `>` ran as commands (`claude -p "x & del y"` ran `del y`), and delayed
+  expansion ate the text between two `!`. Now the copy is made without quotes, delayed expansion is on for one line only, and
+  `%*` stays the last thing on each run line. `endlocal` in front of the run drops the script's variables, so claude starts in the
+  caller's own environment. A claude that is itself a `.cmd` (npm) is entered without `call`: `call` reads the line a second time
+  and changes `^` and `%`.
+- **Folders with foreign letters.** cmd reads a script in the console's code page, so `C:\Users\José\…` spelled out names nothing.
+  `%USERPROFILE%`, `%LOCALAPPDATA%` or `%APPDATA%` stands for the folder when one of them covers it. Only a path none of them
+  covers (a claude in `D:\Программы`) is read under `chcp 65001`, and the console gets its own code page back before anything runs.
+- **Never a shim for the real claude.** An Agentmaster started from inside a tab inherits a PATH with a shim on it.
+  `ResolveRealClaude` skips every `claude.cmd` that carries the words `Agentmaster managed-claude shim`, this install's and
+  another one's, or a shim would call itself without end.
+
+**Limits, which belong to every `.cmd`:** `%NAME%` in a prompt is expanded by cmd, and PowerShell hands a prompt that holds both a
+`"` and an `&` to cmd without quotes. Typing the full path of `claude.exe` avoids both.
+
+**Tests:** `tests_claude_shim.cpp` (`TestClaudeShim`) RUNS the scripts in the real cmd, both PowerShells and Git Bash, with the
+harness itself standing in for claude: ten awkward prompts, plain, foreign and odd folders, npm's `claude.cmd`, the exit codes, the
+switch, and the PATH lookup. ⚠ Check a change here by running it: reading the first script showed none of its faults.
 
 ## Workspace trust — how a session gets past the startup modal
 
@@ -1909,9 +2477,10 @@ they must agree — see Gotchas in `CLAUDE.md`:
 | `hooks-settings.json` | `MaterializeSharedHookFiles` | the `--settings` config wiring the eight hooks (exec form for claude ≥ 2.1.139, each with its `timeout` — see *Hook invocation*) |
 | `bridge.json` | `WriteBridgeDiscovery` | live-bridge discovery (`{ pid, pipe }`) for the shim |
 | `forwarder-errors.log` | the forwarder | local trace of a hook delivery that never reached the bridge (no sid / no pipe / a dead-pipe connect timeout) — otherwise invisible, since the bridge-side `hooks.log` only sees lines that arrived |
-| `shim/claude.cmd`, `shim/claude` | `MaterializeClaudeShim` | the transparent `claude` PATH shim |
+| `shim/claude.cmd`, `shim/claude` | `MaterializeClaudeShim` | the transparent `claude` PATH shim (*The claude shim*) |
+| `shim/skip-permissions.on` | `SetClaudeShimSkipsPermissions` | while it exists, the shims pass `--dangerously-skip-permissions` |
 | `hooks.log` | engine | runtime traces (`[engine] bridge listening …`, `[hooks] claude <ver> -> EXEC-form hooks …`, `[SessionStart]`, `[Stop]`, …) |
-| `scanner.log` | `SessionScanner` + `TranscriptWatcher` | the PULL reconciler's traces (`[recon-*]`, …) and the watcher's (`[watch] watching …`, `[watch] cannot watch …`, `[watch] index missed …`) |
+| `scanner.log` | `SessionScanner` + `TranscriptWatcher` | the PULL reconciler's traces (`[recon-*]`, …) and the watcher's (`[watch] watching …`, `[watch] cannot watch …`, `[watch] audit: …`) |
 
 **Outside the profile** — the only two files we ever touch, both under Claude's own config, both
 additive and both gated:

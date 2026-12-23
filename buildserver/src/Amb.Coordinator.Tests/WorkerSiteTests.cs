@@ -108,6 +108,28 @@ public sealed class WorkerSiteTests : IDisposable
         Assert.Null(homepc.DockurDiskCache);
         Assert.Equal(TimeSpan.FromMinutes(3), homepc.GuestSilence);
         Assert.Equal(TimeSpan.FromMinutes(10), homepc.GuestHello);
+        Assert.Null(homepc.BuildParallelism);
+        Assert.Null(worker.BuildParallelism);
+    }
+
+    /// <summary>worker2's settings (buildserver/site/worker2/amb-coordinator.env, 2026-11-27): its own name and letter, every
+    /// host thread usable, the 80-vCPU 96 GB build VM and its fixed 8 × 10 split; the rest as the worker's.</summary>
+    [Fact]
+    public void Worker2SettingsComeFromTheEnvironment()
+    {
+        Dictionary<string, string> env = WorkerEnvironment(_root);
+        env["AMB_SITE_NAME"] = "worker2";
+        env["AMB_BUILD_LETTER"] = "x";
+        env["AMB_USABLE_VCPUS"] = "104";
+        env["AMB_BUILD_MEMORY_MIB"] = "98304";
+        env["AMB_BUILD_VCPUS"] = "80";
+        env["AMB_BUILD_PARALLELISM"] = " 8 x 10 ";
+        CoordinatorOptions worker2 = CoordinatorOptions.FromEnvironment(name => env.GetValueOrDefault(name));
+        Assert.Equal(("worker2", "x"), (worker2.SiteName, worker2.BuildLetter));
+        Assert.Equal(new LinuxReserves(8192, 2048, 104, 51200), worker2.LinuxReserves);
+        Assert.Equal(new Resources(98304, 80, Resources.Gib(35)), worker2.Sizing.Build!.Min);
+        Assert.Equal(new Resources(98304, 80, Resources.Gib(35)), worker2.Sizing.Build!.Preferred);
+        Assert.Equal((8, 10), worker2.BuildParallelism);
     }
 
     /// <summary>A malformed size, a zero, a least above the most, or a letter that request or slot ids use is refused at
@@ -137,6 +159,12 @@ public sealed class WorkerSiteTests : IDisposable
             ("AMB_GUEST_HELLO_MINUTES", "4"),
             ("AMB_GUEST_HELLO_MINUTES", "61"),
             ("AMB_GUEST_HELLO_MINUTES", "20m"),
+            ("AMB_BUILD_PARALLELISM", "8"),
+            ("AMB_BUILD_PARALLELISM", "8x0"),
+            ("AMB_BUILD_PARALLELISM", "0x10"),
+            ("AMB_BUILD_PARALLELISM", "8x65"),
+            ("AMB_BUILD_PARALLELISM", "8x10x2"),
+            ("AMB_BUILD_PARALLELISM", "eight x ten"),
         })
         {
             Dictionary<string, string> env = WorkerEnvironment(_root);

@@ -17,7 +17,7 @@ everywhere. 0.7.10: a fork's separator reads `fork <id8>`.
 
 ```text
  Show Transcript (any session menu, the badge, the summary panel)
-     ─► the card (90% × 80%) at the level LAST PICKED in any window ─► tabs Default · Max · Full · Compact · Minimal (1–5)
+     ─► the card (94% × 84%) at the level LAST PICKED in any window ─► tabs Default · Max · Full · Compact · Minimal (1–5)
      ─► rendered off-thread, built in time slices (the top first) ─► folds · Expand all · ↵ wrap · chain links · Copy · ↻
      ─► closed by Esc · a click outside · ✕ · any tab switch / move / drag / the Manager page ─► focus back to the terminal
  the summary (per-tab panel, side panel, the Manager's Summary pane, the hover card, Copy ▸ Summary)
@@ -121,17 +121,22 @@ transcript, including the sessions it continues and the subagents it spawned.
 
 **Phases**
 1. **A fork.** *Do:* open the summary panel (the badge's pencil) of F-CHAIN's fork. *Expect:* Messages numbered 1..N straight
-   through: the parent's prompts first, then a thin rule `─ fork <parent id8> ─────`, then the fork's own prompts; each
+   through and drawn NEWEST FIRST (since 2026-11-28, TAB_OVERLAY.md §13e *Newest first*): the fork's own prompts first, the
+   latest on top (`N.`), then a thin rule `─ fork <parent id8> ─────`, then the parent's prompts down to `1.`; each
    prompt listed once (the fork's copies of the parent's prompts appear under the parent, keeping their ▸ when this
    terminal shows them).
-2. **The separator.** *Do:* hover it; click it. *Expect:* the tooltip names the session, its title and "a fork"; the click
-   copies the parent's FULL id (never the word `fork`) with the chime and the tip "Copied session id of up to here".
+2. **The separator.** *Do:* hover it; click it. *Expect:* the tooltip names the session, its title, that the conversation
+   below the line is its own, and that the session above is "a fork of it"; the click copies the parent's FULL id (never
+   the word `fork`) with the chime and the tip "Copied the session id of the conversation below".
 3. **Other links.** *Expect:* a plan-mode restart, a `/clear` successor and a `/handover` successor each show their
-   predecessor's part above a bare-id separator (no `fork` word).
+   predecessor's part below a bare-id separator (no `fork` word).
 4. **The ⏮ toggle.** *Do:* click ⏮ (leftmost in the times bar). *Expect:* only the part after the last compaction is listed;
    the setting is global (`summaryPanelShowHistory`, default ON) and survives a restart.
-5. **Copy ▸ Summary.** *Expect:* the whole conversation, each separator a `──── <full id> ────` rule (`──── fork <full id>
-   ────` for a fork).
+5. **Copy ▸ Summary.** *Expect:* the whole conversation, newest first like the panel (`N.` on top), each separator a
+   `──── <full id> ────` rule (`──── fork <full id> ────` for a fork).
+6. **Newest first everywhere.** *Expect:* the tab's hover card, the side panel's Sum area and the Sessions page's detail
+   box list the same session's messages latest-first with the same numbers; the Agent Manager's Summary tab is the one
+   exception (newest first, numbered 1 = newest). A compaction line's hover says it summarized everything below.
 
 **Edge cases**
 - **E1 Upstream only** → the PARENT's summary never lists its fork's prompts.
@@ -191,6 +196,34 @@ transcript, including the sessions it continues and the subagents it spawned.
    line) drops to the compaction's `postTokens` the moment it ends, not at the next assistant line;
    the summary, Copy ▸ Transcript, the title and the prompt lists still hold the three earlier prompts; the ▸ jump list
    restarts after the compaction (earlier parts listed without ▸).
+
+---
+
+### TRN-08 · Code is highlighted, off the UI thread, in the theme picked
+
+> **Since** not built · **P1** · **Needs** mock · **Spec** TRANSCRIPT_OVERLAY.md §3o
+
+**Preconditions.** F-S whose turns write `C:\e2e\w\t1\app.py` (a function, a string, a comment) and `notes.txt`, then
+reply with a ```` ```cpp ```` block, a ```` ```text ```` block and an unnamed 6-line SQL block
+(`[[mock write …; reply "…"]]`).
+
+**Phases**
+1. **Blocks.** *Do:* Show Transcript (Default). *Expect:* the ```` ```cpp ```` block colored (Rider: blue keywords, amber
+   strings, green comments) in place - nothing on the page moves when the colors arrive; the ```` ```text ```` block
+   plain; the unnamed SQL block colored (a guess). *Check:* [LOG]
+   `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms`; [UIA] the block's text unchanged (runs only).
+2. **Diff cards.** *Do:* key 9 (Diff). *Expect:* `app.py`'s card colored over its green / red bands; `notes.txt`'s card
+   plain; Expand on `app.py` → the revealed lines colored a moment later.
+3. **Theme.** *Do:* the palette button left of ↵ → Monokai. *Expect:* the code on screen recolors in place (the reader's
+   line kept); switch to Default → Monokai there too. *Check:* [LOG] `[nav] transcript-code-theme <sid8> monokai (menu,
+   remembered)`; [OS] settings.json `transcriptOverlayCodeTheme: "monokai"`; reopen in another window → Monokai.
+
+**Edge cases**
+- **E1 The UI thread stays free** → open F-CORP's largest session at Max: typing in another tab answers at once while its
+  code colors (MGR-06's probe: within 250 ms).
+- **E2 A switch mid-coloring** → switch tabs while a big view still colors: the new tab colors first; the old one is
+  finished when shown again.
+- **E3 An unknown theme id** in settings.json → Rider Dark, the id kept on disk.
 
 ---
 

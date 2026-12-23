@@ -62,6 +62,23 @@ GIB = 1024
 """MiB per GiB (the coordinator's resources are in MiB)."""
 
 
+REMOTE_SITES = ("worker", "worker2")
+"""The sites on worker machines (worker1's CT 803; worker2's CT 903 since 2026-11-27): reached through worker.py's
+helpers, which `worker.select_site` points at one of them; "home" is this PC's WSL site."""
+
+
+def is_remote(site: str) -> bool:
+    """Whether a site is on a worker machine (reached over ssh and its link home) rather than this PC.
+
+    Args:
+        site: "home", "worker" or "worker2".
+
+    Returns:
+        True for "worker" and "worker2".
+    """
+    return site in REMOTE_SITES
+
+
 def ensure_coordinator(site: str = "home") -> None:
     """Starts the coordinator in the site unless it answers, as `amb` does.
 
@@ -70,7 +87,7 @@ def ensure_coordinator(site: str = "home") -> None:
     started only when someone stopped it.
 
     Args:
-        site: "home" or "worker".
+        site: "home", "worker" or "worker2".
 
     Raises:
         sitectl.SiteError: it did not start (its log's last lines are in the message).
@@ -81,7 +98,7 @@ def ensure_coordinator(site: str = "home") -> None:
                 return
     except OSError:
         pass  # Expected when it idled out: start it below.
-    if site == "worker":
+    if is_remote(site):
         worker.in_ct(f"{worker.SITE_ROOT}/bin/coordinator-up.sh\n", timeout=120)
     else:
         sitectl.up()
@@ -91,12 +108,12 @@ def base_url(site: str) -> str:
     """The coordinator's URL as this PC reaches it.
 
     Args:
-        site: "home" or "worker".
+        site: "home", "worker" or "worker2".
 
     Returns:
         homepc's site through WSL's localhost forwarding, or the worker's through the link home.
     """
-    return worker.URL if site == "worker" else BASE_URL
+    return worker.URL if is_remote(site) else BASE_URL
 
 
 def kit_path(site: str, local: Path, name: str) -> str:
@@ -104,7 +121,7 @@ def kit_path(site: str, local: Path, name: str) -> str:
     into the site's kit folder (replaced whole, SHA-256 checked).
 
     Args:
-        site: "home" or "worker".
+        site: "home", "worker" or "worker2".
         local: the folder on this PC.
         name: its name in the kit folder.
 
@@ -114,7 +131,7 @@ def kit_path(site: str, local: Path, name: str) -> str:
     Raises:
         sitectl.SiteError: the upload failed.
     """
-    if site != "worker":
+    if not is_remote(site):
         return str(local)
     worker.upload([(name, local)], f"{worker.HOST_DATA}/kit/{name}.new")
     # The kit's folder holds the upload under <name>/ (upload packs the folder by its name): moved into place whole.
@@ -355,8 +372,8 @@ def main(argv: list[str]) -> int:
         The exit code.
     """
     parser = argparse.ArgumentParser(description="The build server's Windows images.")
-    parser.add_argument("--site", choices=["home", "worker"], default="home",
-                        help="the site the image is made in (default home: this PC's WSL site)")
+    parser.add_argument("--site", choices=["home", *REMOTE_SITES], default="home",
+                        help="the site the image is made in (default home: this PC's WSL site; worker2 = the Mumbai server)")
     sub = parser.add_subparsers(dest="command", required=True)
     base = sub.add_parser("base", help="install a base image (dockur's unattended install + the bootstrap)")
     base.add_argument("--name", default="am-base")
@@ -379,17 +396,19 @@ def main(argv: list[str]) -> int:
     sub.add_parser("list", help="list the images in the site")
     args = parser.parse_args(argv)
     site = args.site
+    if is_remote(site):
+        worker.select_site(site)  # worker.py's helpers (ssh, the container, the URL) act on this machine from here on
     if args.command == "list":
         listing = ("for d in /srv/buildserver/images/*/; do [ -d \"$d\" ] || continue; "
                    "printf '%s %s\\n' \"$(basename \"$d\")\" \"$(du -sh \"$d\" | cut -f1)\"; "
                    "qemu-img info \"$d/data.qcow2\" 2>/dev/null | grep -E 'backing file:|disk size:' | sed 's/^/    /'; "
                    "done\n")
-        out = (worker.in_ct(listing, timeout=60) if site == "worker" else sitectl.in_distro(listing, timeout=60)).stdout.decode()
+        out = (worker.in_ct(listing, timeout=60) if is_remote(site) else sitectl.in_distro(listing, timeout=60)).stdout.decode()
         print(out or "no images")
         return 0
     try:
         ensure_coordinator(site)
-        client = Coordinator(worker.admin_token() if site == "worker" else sitectl.admin_token(), base_url(site))
+        client = Coordinator(worker.admin_token() if is_remote(site) else sitectl.admin_token(), base_url(site))
     except sitectl.SiteError as exc:
         print(f"images: {exc}", file=sys.stderr)
         return 2
@@ -408,7 +427,7 @@ def request_body(args: argparse.Namespace, site: str) -> dict:
 
     Args:
         args: the parsed command line.
-        site: "home" or "worker".
+        site: "home", "worker" or "worker2".
 
     Returns:
         The CreateRequest body.
@@ -444,7 +463,7 @@ def request_body(args: argparse.Namespace, site: str) -> dict:
                  {"source": kit_path(site, REPO / ".PowershellModules" / "VSSetup", "vssetup"),
                   "target": "image/psmodules/VSSetup"}]
         # The pinned downloads stay on this PC: the worker's steps fetch them themselves.
-        if DOWNLOAD_CACHE.is_dir() and site != "worker":
+        if DOWNLOAD_CACHE.is_dir() and not is_remote(site):
             stage.append({"source": str(DOWNLOAD_CACHE), "target": "image/dl"})
         body = {"kind": "Layer",
                 "inputs": {"image": args.base, "newImage": args.name, "steps": build_layer_steps(), "stage": stage},

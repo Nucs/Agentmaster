@@ -64,7 +64,7 @@ namespace winrt::TerminalApp::implementation
         void SetAgentManaged(bool value) noexcept { _agentManaged = value; }
         bool AgentManaged() const noexcept { return _agentManaged; }
         // Agentmaster: suppress the profile's closeOnExit auto-close for this pane. Claude sessions must
-        // NOT auto-close when claude.exe exits: the liveness sweep (_SweepClaudeLiveness) archives the
+        // NOT auto-close when claude.exe exits: the liveness sweep (_LaneArchiveDead) archives the
         // session and intentionally leaves the dead tab open for the user to read. Without this, a
         // graceful claude exit (Ctrl+C, natural completion) triggers CloseRequested → Pane::Close() →
         // Tab::Closed → _RemoveTab, bypassing the "leave dead tab open" design. Non-projected (get_self).

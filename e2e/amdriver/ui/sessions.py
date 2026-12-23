@@ -1,5 +1,7 @@
 """The Sessions page: every Claude Code session on disk in one table, opened from the Agent Manager toolbar's
-"Sessions" button (SESSIONS.md; TerminalPage.AgentSessionsPage.cpp).
+"Sessions" button (SESSIONS.md; TerminalPage.AgentSessionsPage.cpp) — `open` here — and from a tab too: the tab row ▾
+menu's "Sessions…", the + launcher's footer, and the side panel's ⋯ ▸ "Sessions…" (sidepanel.SidePanel.open_sessions, a
+build of 2026-11-24 or later). Over a tab the page covers the window the same way, the tab still selected under it.
 
 What it is to UI Automation (measured on 0.8.0 with the probe pqprobe1, 2026-10-24): the page is laid over the Agent
 Manager page, so its controls FOLLOW the page's in the window's content element (the Manager's stay in the tree):
@@ -26,6 +28,9 @@ from ..waits import wait_until
 
 BACK = "←  Back"
 """The page's Back button (an arrow, two spaces)."""
+SEARCH_BOX = "search for sessions"
+"""The page's search box's name (its placeholder): the page puts the keyboard there each time it opens, so typing searches
+at once (TerminalPage::_ShowSessionsPage)."""
 TITLE_COLUMN = "Title"
 """The table's first sortable column header: the table's scroll viewer follows the headers."""
 

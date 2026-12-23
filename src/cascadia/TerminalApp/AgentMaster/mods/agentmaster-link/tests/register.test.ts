@@ -1,5 +1,5 @@
 import type { HttpInit, HttpResponse, On } from 'claude-code'
-import type { MockClock } from 'claude-code/testing'
+import type { Engine, MockClock } from 'claude-code/testing'
 import { expect, mock, test } from 'claude-code/testing'
 
 /** The endpoint and token Agentmaster gives a launch (well-formed). */
@@ -12,12 +12,17 @@ const SESSION_ID = 'sess-1'
 /** One request the mod made, as the test's http.fetch hook saw it. */
 type Sent = { url: string; init?: HttpInit }
 
+/** One prompt that reached the engine's prompt.submit, as the test's stand-in saw it, with the classic event's context. */
+type Submitted = { text: string; context?: readonly string[]; origin?: unknown }
+
 /** What a test world records. */
 type World = {
   /** Every request, in order. */
   sent: Sent[]
   /** Every prompt `$.model.fork` was asked. */
   forks: string[]
+  /** Every prompt that reached the engine's prompt.submit, with what its classic UserPromptSubmit event answered. */
+  submits: Submitted[]
   /** The mocked clock (the mod's backoff sleeps). */
   clock: MockClock
 }
@@ -40,10 +45,18 @@ function answer(status: number, body: string): HttpResponse {
  * @param on the test's hook registrar
  * @param env the variables set
  * @param route answers each request, by its URL and its index among them
+ * @param drop when given, the engine's prompt.submit refuses every prompt with this text
+ * @param test the test's own `$`, whose `$.classic` raises the classic events as core would (a hook's `$` has none)
  * @returns the world the hooks fill in
  */
-function seat(on: On, env: Record<string, string>, route: (url: string, index: number, init?: HttpInit) => HttpResponse): World {
-  const world: World = { sent: [], forks: [], clock: mock.clock(on) }
+function seat(
+  on: On,
+  env: Record<string, string>,
+  route: (url: string, index: number, init?: HttpInit) => HttpResponse,
+  drop?: string,
+  test?: Engine,
+): World {
+  const world: World = { sent: [], forks: [], submits: [], clock: mock.clock(on) }
   on('env.get', ($, e) => ({ value: env[e.name] }))
   on('session.id', () => ({ value: SESSION_ID }))
   on('session.version', () => ({ value: { version: '2.1.322', base: '2.1.322', builtAt: '2026-11-12T00:00:00Z' } }))
@@ -58,6 +71,15 @@ function seat(on: On, env: Record<string, string>, route: (url: string, index: n
         effort: 'low',
       },
     }
+  })
+  // The settings hooks beneath every plugin: none configured, so they answer nothing of their own.
+  on('classic.UserPromptSubmit', () => ({}))
+  on('prompt.submit', async ($, e) => {
+    // Core's part, as a session runs it: the UserPromptSubmit settings hooks (the classic event, where the mod's own
+    // context rides as additionalContext), then the prompt enters.
+    const classic = test === undefined ? undefined : await test.classic.UserPromptSubmit({ prompt: e.text })
+    world.submits.push({ text: e.text, context: classic?.additionalContext, origin: e.origin })
+    return drop === undefined ? { text: e.text, origin: e.origin } : { drop }
   })
   on('http.fetch', ($, e) => {
     const index = world.sent.length
@@ -97,7 +119,7 @@ test('hello, a held poll, a fork run and its result posted, then the release', a
   expect(hello.url).toBe(`${ENDPOINT}/v1/hello`)
   expect(hello.init?.method).toBe('POST')
   expect(hello.init?.headers?.['x-am-token']).toBe(TOKEN)
-  expect(JSON.parse(String(hello.init?.body))).toEqual({ protocol: 1, mod: '0.1.0', claude: '2.1.322', session: SESSION_ID })
+  expect(JSON.parse(String(hello.init?.body))).toEqual({ protocol: 1, mod: '0.2.0', claude: '2.1.322', session: SESSION_ID })
 
   expect(world.sent[1].url).toBe(`${ENDPOINT}/v1/commands?hold=5000&session=${SESSION_ID}`)
   expect(world.sent[1].init?.headers?.['x-am-token']).toBe(TOKEN)
@@ -131,4 +153,57 @@ test('a command the mod does not know is answered, never dropped', async ($, on)
   const result = JSON.parse(String(posted?.init?.body)).results[0]
   expect(result).toEqual(expect.objectContaining({ id: 'c9', isAnswered: false, reason: 'unknown-command' }))
   expect(world.forks).toEqual([])
+})
+
+/**
+ * A link that hands the mod one command on its first poll, then releases it.
+ *
+ * @param command the command's JSON text
+ * @returns the route
+ */
+function oneCommand(command: string): (url: string, index: number) => HttpResponse {
+  return (url, index) => {
+    if (url.endsWith('/v1/hello')) return answer(200, '{"protocol":1,"hold":5000}')
+    if (url.endsWith('/v1/results')) return answer(200, '{"ok":true,"taken":1}')
+    return index === 1 ? answer(200, `{"commands":[${command}]}`) : answer(200, '{"commands":[],"release":true}')
+  }
+}
+
+/**
+ * The one result the mod posted.
+ *
+ * @param world the test's world
+ * @returns the posted result object
+ */
+function postedResult(world: World): Record<string, unknown> {
+  const posted = world.sent.find(s => s.url.endsWith('/v1/results'))
+  return JSON.parse(String(posted?.init?.body)).results[0]
+}
+
+test('a submit command submits its text as the plugin, its context attached, and answers yes', async ($, on) => {
+  const world = seat(on, { AM_LINK: ENDPOINT, AM_LINK_TOKEN: TOKEN }, oneCommand('{"id":"s1","kind":"submit","text":"Resume","context":["The restart stopped your wait loop.","",7]}'), undefined, $)
+  await $.session.start({ cwd: 'C:/proj', surface: 'terminal', isInteractive: true })
+  await world.clock.settle()
+  // One prompt reached the engine, framed as this plugin's (its origin); its classic UserPromptSubmit event answered the
+  // words of the command's context as additionalContext (the model's system-reminder).
+  expect(world.submits.length).toBe(1)
+  expect(world.submits[0]?.text).toBe('Resume')
+  expect(world.submits[0]?.context).toEqual(['The restart stopped your wait loop.'])
+  expect(world.submits[0]?.origin).toEqual(expect.objectContaining({ kind: 'plugin', name: 'agentmaster-link' }))
+  expect(postedResult(world)).toEqual(expect.objectContaining({ id: 's1', isSubmitted: true }))
+})
+
+test('a submit a hook refuses is answered with the refusal', async ($, on) => {
+  const world = seat(on, { AM_LINK: ENDPOINT, AM_LINK_TOKEN: TOKEN }, oneCommand('{"id":"s2","kind":"submit","text":"Resume"}'), 'not now', $)
+  await $.session.start({ cwd: 'C:/proj', surface: 'terminal', isInteractive: true })
+  await world.clock.settle()
+  expect(postedResult(world)).toEqual(expect.objectContaining({ id: 's2', isSubmitted: false, reason: 'dropped', error: 'not now' }))
+})
+
+test('a submit without a text submits nothing', async ($, on) => {
+  const world = seat(on, { AM_LINK: ENDPOINT, AM_LINK_TOKEN: TOKEN }, oneCommand('{"id":"s3","kind":"submit","text":"  "}'), undefined, $)
+  await $.session.start({ cwd: 'C:/proj', surface: 'terminal', isInteractive: true })
+  await world.clock.settle()
+  expect(world.submits).toEqual([])
+  expect(postedResult(world)).toEqual(expect.objectContaining({ id: 's3', isSubmitted: false, reason: 'bad-command' }))
 })

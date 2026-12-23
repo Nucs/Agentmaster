@@ -114,6 +114,20 @@ namespace winrt::TerminalApp::implementation
             }
             return target; // open already: that tab is the answer (nothing new was opened)
         }
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the resume runs in the record's folder (or, for a session the
+        // registry never knew, the row's); one that is gone only fails. Held here, BEFORE any record is seeded: the dialog's answer
+        // resumes again — in the folder picked when the session was moved (the record names it then; an unknown session takes it
+        // from the argument).
+        if (!_FolderGatePasses(target, existing ? existing->workingDir : dir, L"its resume", [weak = get_weak(), sessionId, dir, title, insertPosition](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_ResumeSessionFromDisk(sessionId, newFolder.empty() ? dir : newFolder, title, insertPosition);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"sessions resume-done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)"); // pairs the BEGIN
+            return {};
+        }
         // Native-exe-only policy gate (auto-recovering): everything past here LAUNCHES a claude (seed an
         // archived-shaped record, then _RestoreArchivedSession --resume), so gate + prompt here — BEFORE
         // seeding a phantom record we'd otherwise leave behind. The already-live branch above only jumps
@@ -182,6 +196,18 @@ namespace winrt::TerminalApp::implementation
         // gives the full row-clicked -> source -> new-id chain the user asked to be able to follow.
         // A launch-model pick rides the line (model=<id>).
         ::Agentmaster::LogNav(L"sessions fork-click row=" + ::Agentmaster::ShortId(parentId) + L" \"" + title.substr(0, 80) + L"\" dir=" + dir + (modelOverride.empty() ? std::wstring{} : (L" model=" + modelOverride)) + (_openClaudeTabInBackground ? L" [bg]" : L""));
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the fork starts in its source's folder; one that is gone only
+        // fails. "Choose the folder…" moves the SOURCE session there (its conversation, its record), then forks in the new folder.
+        if (!_FolderGatePasses(parentId, dir, L"a fork of it", [weak = get_weak(), parentId, dir, title, modelOverride, insertPosition, forkTurn](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_ForkSessionFromDisk(parentId, newFolder.empty() ? dir : newFolder, title, modelOverride, insertPosition, forkTurn);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"sessions fork-done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)"); // pairs the BEGIN
+            return {};
+        }
         // Native-exe-only policy gate (auto-recovering): a fork is a claude launch (--fork-session).
         // _LaunchClaudeSession's backstop is SILENT, so gate + prompt here to surface the install notice.
         if (!::Agentmaster::EnsureClaudeAvailable())
@@ -2159,6 +2185,13 @@ namespace winrt::TerminalApp::implementation
                 p.visibleMirror->store(false, std::memory_order_relaxed); // mirror == ON-SCREEN, now false
             }
         }
+        // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): a page that covered the side panel (the Sessions
+        // page) is gone, so the top edge above the panel stops revealing the auto-hidden tab row again. Once, after every
+        // page moved; change-gated (no page was showing: nothing raised), noexcept.
+        _ApplyTabRowAutoHide();
+        // Agentmaster (UI_THREAD.md §20i item 6): the side panel's summary is uncovered too — it wakes (a tab switch runs this
+        // every time; with no page showing the view is unchanged and this costs a compare). noexcept.
+        _SidePanelSyncSummaryView();
     }
 
     void TerminalPage::_RestoreAgentPageOverlays()
@@ -2187,6 +2220,13 @@ namespace winrt::TerminalApp::implementation
                 p.onRestore();
             }
         }
+        // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): a page brought back over the side panel (the
+        // Sessions page) covers it again, so the whole top edge may reveal the auto-hidden tab row. Once, after every page
+        // moved; change-gated, noexcept.
+        _ApplyTabRowAutoHide();
+        // Agentmaster (UI_THREAD.md §20i item 6): a page brought back over the side panel puts its summary to sleep again.
+        // noexcept.
+        _SidePanelSyncSummaryView();
     }
 
     void TerminalPage::_SetAgentPageOverlayOpenIntent(std::atomic<bool>* visibleMirror, bool open)

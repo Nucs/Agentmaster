@@ -262,6 +262,9 @@ namespace winrt::TerminalApp::implementation
         // first lays out (a default-valued setting leaves the style's own value in place). The strip's first
         // layout pass with this tab is the settle at the end of this function (_ApplyTabDragPolicy).
         _ApplyTabSizingToTab(tabViewItem);
+        // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): a tab born while this window's auto-hidden row is away keeps
+        // its tag ribbons closed until the row is back (popups cannot follow the row's slide).
+        _ApplyTabRowAwayToHeader(tabViewItem);
         // Agentmaster: [tab-new] timestamps the strip INSERTION exactly — the v0.6.7 MUX AV lived in
         // the insert->drag window, so the gap between this line and a [nav] tab-drag-begin is the
         // forensic measurement. Covers every tab kind (managed launches also log [spawn]/[rehome]).
@@ -957,6 +960,11 @@ namespace winrt::TerminalApp::implementation
             _rearrangeFrom = std::nullopt;
             _rearrangeTo = std::nullopt;
         }
+
+        // Agentmaster (TAB_TRAIL.md): the tab left this window (a close, or a move to another window): its shell entry goes, and
+        // every window's ‹ › are repainted — a closed session's stop is stepped over from now on (it stays in the lists). After
+        // the successor's selection above, which recorded its own visit. Never throws.
+        _TabTrailNoteTabRemoved(tab);
     }
 
     // Method Description:
@@ -1283,6 +1291,7 @@ namespace winrt::TerminalApp::implementation
                 _sessionRegistry->SetPromptSubmitter(id, nullptr); // PENDING_INPUT.md §9 — same lifetime as the injector
                 _claudeTabs.erase(id);
                 _claudeOverlays.erase(id);
+                _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
                 ::Agentmaster::AppendStateLog(L"hooks.log", L"[pane-close] archived " + id + (leftWaiting ? L" (waiting for you -> idle)" : L"") + L"\n");
             }
             if (!closing.empty())
@@ -2068,7 +2077,7 @@ namespace winrt::TerminalApp::implementation
     // Exceptions:
     // - whatever an Agentmaster step lets escape (_ApplyAgentTabSelection) — the same exposure those
     //   steps had when they were written inline here; the content swap itself is CATCH_LOG-wrapped.
-    void TerminalPage::_OnTabSelectionChanged(const IInspectable& sender, const WUX::Controls::SelectionChangedEventArgs& /*eventArgs*/)
+    void TerminalPage::_OnTabSelectionChanged(const IInspectable& sender, const WUX::Controls::SelectionChangedEventArgs& eventArgs)
     {
         // Agentmaster (Shift+Click background-activate): our own selection-revert (below) re-enters this
         // handler synchronously — no-op it so the revert doesn't run the switch side effects. Likewise the
@@ -2133,6 +2142,21 @@ namespace winrt::TerminalApp::implementation
             if (selectedIndex >= 0 && selectedIndex < gsl::narrow_cast<int32_t>(_tabs.Size()))
             {
                 const auto tab{ _tabs.GetAt(selectedIndex) };
+                // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a tab whose session has not started and whose working
+                // folder is gone would start the moment its content is laid out — and fail ("Could not access starting
+                // directory"). So, BEFORE the page comes down and the content swaps, the gate may hold the switch: the selection
+                // goes back to the tab you were on (the item SelectionChanged removed) and the dialog asks on the next tick.
+                {
+                    winrt::Windows::Foundation::IInspectable previousItem{ nullptr };
+                    if (eventArgs && eventArgs.RemovedItems().Size() > 0)
+                    {
+                        previousItem = eventArgs.RemovedItems().GetAt(0);
+                    }
+                    if (_FolderGateHoldsTabSelection(tab, previousItem))
+                    {
+                        return;
+                    }
+                }
                 // Agentmaster (the Agent Manager PAGE): a tab coming on screen takes the page down first —
                 // flag, lens, Home paint — before _UpdatedSelectedTab swaps the tab's content into the
                 // page's place (which is also what removes the page's root). No-op when the page is not up.

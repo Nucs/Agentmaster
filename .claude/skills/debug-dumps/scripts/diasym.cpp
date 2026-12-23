@@ -1,5 +1,7 @@
 // Agentmaster: minimal DIA symbolizer. Maps an RVA in a module to function + source:line.
 // Usage: diasym.exe <pdb-path> <rva-hex> [more-rva-hex...]
+// An RVA no function covers is named as a public or data symbol instead (a vtable names an object's class).
+//        diasym.exe <pdb-path> --find <pattern>   (list the functions whose name matches a * / ? wildcard pattern)
 #include <windows.h>
 #include <dia2.h>
 #include <diacreate.h>
@@ -33,6 +35,29 @@ static void symbolize(IDiaSession* session, DWORD rva) {
         fn->Release();
     } else {
         wprintf(L"Function : <not found>\n");
+        // Agentmaster (2026-12-05): no function covers the RVA, so it may be DATA - a C++ object's first 8 bytes are
+        // its vtable pointer, and naming that vtable ("CTextBlock::`vftable'") names the object's class, which is
+        // how a crashed element is identified from a full dump (SKILL.md §5b). A public symbol (Microsoft's PDBs
+        // keep every vftable and global as one) or a data symbol (our own PDBs) answers it; the offset shows how
+        // far into the symbol the RVA falls (a vftable of a class with several bases has one table per base).
+        static const enum SymTagEnum kDataTags[] = { SymTagPublicSymbol, SymTagData };
+        for (const auto tag : kDataTags) {
+            IDiaSymbol* data = nullptr;
+            if (FAILED(session->findSymbolByRVA(rva, tag, &data)) || !data) {
+                continue;
+            }
+            BSTR name = nullptr;
+            // 0x1000 = UNDNAME_NAME_ONLY: a vftable's full undecoration adds the storage class and qualifiers.
+            if (FAILED(data->get_undecoratedNameEx(0x1000, &name)) || !name) {
+                data->get_name(&name);
+            }
+            DWORD dataRva = 0; data->get_relativeVirtualAddress(&dataRva);
+            wprintf(L"%s : %s  (offset into it: 0x%X)\n", tag == SymTagPublicSymbol ? L"Public  " : L"Data    ",
+                    name ? name : L"<unnamed>", rva - dataRva);
+            if (name) SysFreeString(name);
+            data->Release();
+            break;
+        }
     }
 
     IDiaEnumLineNumbers* lines = nullptr;
@@ -59,7 +84,7 @@ static void symbolize(IDiaSession* session, DWORD rva) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 3) { wprintf(L"usage: diasym <pdb> <rva-hex> [rva-hex...]\n"); return 2; }
+    if (argc < 3) { wprintf(L"usage: diasym <pdb> <rva-hex> [rva-hex...]\n       diasym <pdb> --find <pattern>\n"); return 2; }
     HRESULT hr = CoInitialize(nullptr);
 
     IDiaDataSource* source = nullptr;
@@ -72,6 +97,35 @@ int wmain(int argc, wchar_t** argv) {
     IDiaSession* session = nullptr;
     hr = source->openSession(&session);
     if (FAILED(hr) || !session) { wprintf(L"openSession failed 0x%08X\n", hr); return 1; }
+
+    // Agentmaster (2026-12-05): `diasym <pdb> --find <pattern>` lists every function whose name matches a DIA wildcard
+    // pattern (* and ?, case-insensitive, matched against the undecorated qualified name, e.g.
+    // "DirectUI::ToolTipService::OnOwner*"), with its RVA and length - the way to find a framework function to
+    // disassemble (dumpbin /disasm /range:<base+rva>,<base+rva+len>) when no crash stack names it.
+    if (argc >= 4 && wcscmp(argv[2], L"--find") == 0) {
+        IDiaSymbol* global = nullptr;
+        if (FAILED(session->get_globalScope(&global)) || !global) { wprintf(L"no global scope\n"); return 1; }
+        IDiaEnumSymbols* found = nullptr;
+        if (SUCCEEDED(global->findChildren(SymTagFunction, argv[3], nsCaseInRegularExpression, &found)) && found) {
+            IDiaSymbol* fn = nullptr;
+            ULONG fetched = 0;
+            while (SUCCEEDED(found->Next(1, &fn, &fetched)) && fetched == 1) {
+                BSTR name = nullptr;
+                fn->get_name(&name);
+                DWORD fnRva = 0; fn->get_relativeVirtualAddress(&fnRva);
+                ULONGLONG len = 0; fn->get_length(&len);
+                wprintf(L"0x%06X  len=0x%llX  %s\n", fnRva, (unsigned long long)len, name ? name : L"<unnamed>");
+                if (name) SysFreeString(name);
+                fn->Release();
+            }
+            found->Release();
+        }
+        global->Release();
+        session->Release();
+        source->Release();
+        CoUninitialize();
+        return 0;
+    }
 
     for (int i = 2; i < argc; ++i) {
         DWORD rva = (DWORD)wcstoul(argv[i], nullptr, 16);

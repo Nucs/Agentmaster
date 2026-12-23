@@ -687,3 +687,53 @@ void TestVoiceNoteRoute()
           "a typed message and a photo are not");
     CHECK(!Msg::IsVoiceNoteMessage(parse(L"{\"voice\":\"not an object\"}")), "a malformed voice field is not one");
 }
+
+// MESSAGING.md §21.43 / §21.30 "Your words in full" — the 🎤 echo under a voice note (BuildVoiceEchoPages): until 2026-12-21 a
+// transcript past 3,500 characters was cut with "…"; now the echo is never cut — a long one goes on in the next messages.
+void TestVoiceEchoPages()
+{
+    std::wprintf(L"\n== TestVoiceEchoPages (MESSAGING.md 21.43: the voice note's echo shows the whole transcript, over several messages when it must) ==\n");
+    using Msg::BuildVoiceEchoPages;
+
+    // ---- a usual note: ONE message, exactly the echo it always was ----
+    CHECK(BuildVoiceEchoPages(L"Run the tests & <check> them", L"") == std::vector<std::wstring>{ L"\U0001F3A4 <i>Run the tests &amp; &lt;check&gt; them</i>" },
+          "a short transcript is one echo, '🎤 ' and the words in italics, escaped");
+    CHECK(BuildVoiceEchoPages(L"Run the tests", L"claude.exe not found") ==
+              std::vector<std::wstring>{ L"\U0001F3A4 <i>Run the tests</i>\n\x26A0\xFE0F not corrected: claude.exe not found" },
+          "a failed correction says so under the words, as before");
+    CHECK(BuildVoiceEchoPages(L"one\ntwo", L"") == std::vector<std::wstring>{ L"\U0001F3A4 <i>one</i>\n<i>two</i>" }, "the transcript's line breaks are kept, each line in its tags");
+
+    // ---- a long note (about ten minutes of speech): every word, over several messages ----
+    std::wstring spoken;
+    for (int i = 0; spoken.size() < 9000; ++i)
+    {
+        spoken += (i ? L" " : L"") + std::wstring{ (i % 9 == 0) ? L"R&D" : (i % 13 == 0 ? L"\U0001F4C4" : L"session") };
+    }
+    const auto pages = BuildVoiceEchoPages(spoken, L"timed out");
+    bool inBudget = true;
+    bool headed = true;
+    bool pointed = true;
+    std::wstring back;
+    for (size_t i = 0; i < pages.size(); ++i)
+    {
+        const std::wstring& page = pages[i];
+        inBudget = inBudget && page.size() <= Msg::kVoiceEchoPageMaxChars;
+        headed = headed && (i == 0 ? page.rfind(L"\U0001F3A4 <i>", 0) == 0
+                                   : page.rfind(L"\x21AA\xFE0F \U0001F3A4 <i>continued</i> \x00B7 " + std::to_wstring(i + 1) + L" of " + std::to_wstring(pages.size()) + L"\n<i>", 0) == 0);
+        pointed = pointed && ((i + 1 < pages.size()) == (page.find(L"continued below") != std::wstring::npos));
+        // The words: every italic span but the bot's own ("continued", "continued below").
+        for (size_t a = page.find(L"<i>"); a != std::wstring::npos; a = page.find(L"<i>", a + 3))
+        {
+            const size_t b = page.find(L"</i>", a);
+            const std::wstring span = Msg::TgStripTags(std::wstring_view{ page }.substr(a + 3, b - a - 3));
+            if (span != L"continued" && span != L"continued below")
+            {
+                back += span;
+            }
+        }
+    }
+    CHECK(pages.size() >= 3 && inBudget, "a 9,000-character transcript goes over three or more echo messages, each within the budget");
+    CHECK(headed && pointed, "the first echo looks as always; each next one is headed 'continued · k of n'; all but the last point on");
+    CHECK(back == spoken && pages.back().find(L"not corrected: timed out") != std::wstring::npos && spoken.find(L"\x2026") == std::wstring::npos,
+          "the echoes' words put together are the transcript, character for character, and the failed correction is said last");
+}

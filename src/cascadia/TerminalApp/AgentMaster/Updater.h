@@ -1793,23 +1793,24 @@ namespace Agentmaster::Updater
     }
 
     /// <summary>
-    /// The startup check's verdict on a launch: the words of its "skipped" log line when the launch comes within the quiet
-    /// window of the previous run, or "" when the launch may offer an update.
+    /// How the previous run on this profile ended, in the words of the [update] trail: "the previous run (pid N) closed 42s
+    /// ago, after running 3h12m", "... was last seen running 3m ago and ended without closing (a crash, a kill, a swap or
+    /// an update) ...", or that no earlier run is recorded. The line that tells a crash, a kill or a swap's stop from a
+    /// normal close at the next launch (2026-12-03: it was the first clue that production's "crash" was a swap).
     /// </summary>
     /// <param name="lastRun">The previous run's stamp, read before this run wrote its own (RunningStampKeeper::BeginRun).</param>
     /// <param name="nowMs">The launch time, in Unix milliseconds (UTC).</param>
-    /// <param name="quietMs">The quiet window (kQuietAfterLastRunMs).</param>
-    /// <returns>
-    /// "" when no earlier run is known or it is at least <paramref name="quietMs"/> away; otherwise the reason, naming the
-    /// previous run, how it ended, how long ago, and that the hourly check asks later.
-    /// </returns>
-    /// <exception cref="std::bad_alloc">The text could not be built (RunStartupUpdateCheck catches it and asks as usual).</exception>
-    /// <remarks>Pure apart from allocation; the harness pins it.</remarks>
-    inline std::wstring QuietAfterLastRunVerdict(const RunningStamp& lastRun, long long nowMs, long long quietMs = kQuietAfterLastRunMs)
+    /// <returns>The description; never empty.</returns>
+    /// <exception cref="std::bad_alloc">The text could not be built.</exception>
+    /// <remarks>
+    /// Pure apart from allocation; the harness pins it. QuietAfterLastRunVerdict words its "skipped" line with it, and the
+    /// startup line of an install off the updater's channel that still keeps a stamp (a layout folder) uses it alone.
+    /// </remarks>
+    inline std::wstring DescribeLastRun(const RunningStamp& lastRun, long long nowMs)
     {
-        if (!IsWithinQuietAfterLastRun(nowMs, lastRun.seenRunningUnixMs, quietMs))
+        if (lastRun.seenRunningUnixMs <= 0)
         {
-            return {};
+            return L"no earlier run is recorded on this profile";
         }
         const long long since = nowMs - lastRun.seenRunningUnixMs;
         std::wstring who = L"the previous run";
@@ -1836,7 +1837,29 @@ namespace Agentmaster::Updater
         {
             what += L", after running " + FormatAgoShort(lastRun.seenRunningUnixMs - lastRun.startedUnixMs);
         }
-        return what + L" \x2014 a launch within " + FormatSpanShort(quietMs) +
+        return what;
+    }
+
+    /// <summary>
+    /// The startup check's verdict on a launch: the words of its "skipped" log line when the launch comes within the quiet
+    /// window of the previous run, or "" when the launch may offer an update.
+    /// </summary>
+    /// <param name="lastRun">The previous run's stamp, read before this run wrote its own (RunningStampKeeper::BeginRun).</param>
+    /// <param name="nowMs">The launch time, in Unix milliseconds (UTC).</param>
+    /// <param name="quietMs">The quiet window (kQuietAfterLastRunMs).</param>
+    /// <returns>
+    /// "" when no earlier run is known or it is at least <paramref name="quietMs"/> away; otherwise the reason, naming the
+    /// previous run, how it ended, how long ago (DescribeLastRun), and that the hourly check asks later.
+    /// </returns>
+    /// <exception cref="std::bad_alloc">The text could not be built (RunStartupUpdateCheck catches it and asks as usual).</exception>
+    /// <remarks>Pure apart from allocation; the harness pins it.</remarks>
+    inline std::wstring QuietAfterLastRunVerdict(const RunningStamp& lastRun, long long nowMs, long long quietMs = kQuietAfterLastRunMs)
+    {
+        if (!IsWithinQuietAfterLastRun(nowMs, lastRun.seenRunningUnixMs, quietMs))
+        {
+            return {};
+        }
+        return DescribeLastRun(lastRun, nowMs) + L" \x2014 a launch within " + FormatSpanShort(quietMs) +
                L" of the last run offers no update (the hourly check asks later; the cog's check stays live)";
     }
 
@@ -1845,9 +1868,11 @@ namespace Agentmaster::Updater
     /// StartHeartbeat rewrites it every minute from a thread-pool timer, EndRun stops the timer and marks the run closed.
     /// </summary>
     /// <remarks>
-    /// <para>One per process, in the EXE (WindowEmperor.cpp's g_amRunningStamp), and only on the updater's channel
-    /// (IsUpdaterChannel): the stamp has no other reader. The ticks run on a thread-pool thread, never the UI thread —
-    /// all windows share that one thread, and a file write on a slow or scanned disk would stall every window.</para>
+    /// <para>One per process, in the EXE (WindowEmperor.cpp's g_amRunningStamp), and only where KeepsRunningStamp() says so:
+    /// the updater's channel (whose startup check reads it for "quiet after a restart") and a release package registered
+    /// from a layout folder (off the channel, but its startup line still says how the previous run ended: DescribeLastRun).
+    /// The ticks run on a thread-pool thread, never the UI thread — all windows share that one thread, and a file write on a
+    /// slow or scanned disk would stall every window.</para>
     /// <para>The process normally ends in TerminateProcess, so the destructor rarely runs; when it does (the harness) it
     /// stops the timer and waits for a running tick, so no callback can run into freed memory. Neither copyable nor
     /// movable: the timer's callback holds this object's address.</para>
@@ -2559,37 +2584,194 @@ namespace Agentmaster::Updater
 
     // ============================ channel gate ============================
 
-    // True when THIS install is a channel the GitHub releases actually target: the published
-    // RELEASE package (Agentmaster) OR a PORTABLE copy (unpackaged + the `.portable` marker — the
-    // release zips, which self-update IN PLACE via the zip asset; IsPortableUpdateTarget). The
-    // updater is gated to these EVERYWHERE — the startup auto-prompt AND the cog's "Check for
-    // updates" + the on-open label — because dev / plain-unpackaged builds:
-    //   * never publish to GitHub (there are no AgentmasterDev releases), and
-    //   * carry the unstamped 0.0.1.0 manifest placeholder, so EVERY release looks "newer", and
-    //   * would install the SEPARATE release family side-by-side (a different package) on "Update",
-    //     not update themselves — a dev build updates by rebuilding.
-    // So a dev cog must NOT present a release as a self-update (the confusing "dev checked an update").
-    // AGENTMASTER_UPDATE_STARTUP forces it on so the full flow can still be exercised from a dev build.
-    // NOTE: a LOCALLY-built RELEASE install is also 0.0.1.0 (only CI stamps the version), so it shows
-    // "available" until it picks up a CI-published build — that's correct: same family, real in-place
-    // update to the published release. A locally-assembled portable layout (marker, no .am-version)
-    // reads 0.0.0 the same way and adopts the newest published zip on its first "Update now".
-    // No-throw: this gate runs UNGUARDED on the launch path (_setupUpdateAutocheck) and in the cog;
-    // an undeterminable channel reads as "not the updater channel" — the updater goes quiet, the
-    // app never breaks.
-    inline bool IsUpdaterChannel()
+    /// <summary>
+    /// How the running package is registered, as far as the updater cares: whether it is a DEVELOPMENT-MODE registration — a
+    /// loose layout folder registered with `Add-AppxPackage -Register`, which is what tools\Swap-AgentmasterLayout.ps1 and
+    /// `amb install` make (production on the owner's PC runs that way) — and the folder it runs from.
+    /// </summary>
+    struct PackageRegistration
+    {
+        /// <summary>The package is registered in development mode (PACKAGE_PROPERTY_DEVELOPMENT_MODE): a layout folder.
+        /// False for an MSIX installed from a release, for an unpackaged run, and when the read failed.</summary>
+        bool layoutFolder{ false };
+        /// <summary>The folder the package runs from (its install location); empty when unpackaged or unknown.</summary>
+        std::wstring folder;
+    };
+
+    /// <summary>
+    /// Reads the running package's registration: GetCurrentPackageInfo for the head package only, its PACKAGE_INFO flags
+    /// (PACKAGE_PROPERTY_DEVELOPMENT_MODE) and path.
+    /// </summary>
+    /// <returns>The registration; all defaults for an unpackaged run (APPMODEL_ERROR_NO_PACKAGE) or any failure.</returns>
+    /// <remarks>
+    /// Never throws: a failed read is logged (an allocation failure) or silent (Windows' own error: unpackaged is the normal
+    /// case) and reads as "not a layout folder", which leaves the updater exactly as it was before this rule. Plain Win32
+    /// (appmodel.h, kernel32), so the EXE and the TerminalApp DLL both use it. Use CurrentPackageRegistration: this reads
+    /// anew on every call.
+    /// </remarks>
+    inline PackageRegistration ReadCurrentPackageRegistration() noexcept
     {
         try
         {
-            if (!detail::GetEnv(L"AGENTMASTER_UPDATE_STARTUP").empty())
+            UINT32 length = 0;
+            UINT32 count = 0;
+            // The size first: a packaged process answers ERROR_INSUFFICIENT_BUFFER with the bytes it needs; an unpackaged one
+            // APPMODEL_ERROR_NO_PACKAGE, which is the normal "not packaged" and reads as all defaults.
+            LONG rc = ::GetCurrentPackageInfo(PACKAGE_FILTER_HEAD, &length, nullptr, &count);
+            if (rc != ERROR_INSUFFICIENT_BUFFER || length == 0)
             {
-                return true;
+                return {};
             }
-            if (IsPackaged())
+            // A vector of bytes from operator new is aligned for the PACKAGE_INFO records (pointers) it receives.
+            std::vector<BYTE> buffer(length);
+            rc = ::GetCurrentPackageInfo(PACKAGE_FILTER_HEAD, &length, buffer.data(), &count);
+            if (rc != ERROR_SUCCESS || count == 0)
             {
-                return !Profiles::IsDevPackage();
+                return {};
             }
-            return IsPortableUpdateTarget(); // the portable zip updates in place; other unpackaged runs stay off
+            const auto* info = reinterpret_cast<const PACKAGE_INFO*>(buffer.data());
+            PackageRegistration registration;
+            registration.layoutFolder = (info[0].flags & PACKAGE_PROPERTY_DEVELOPMENT_MODE) != 0;
+            if (info[0].path)
+            {
+                registration.folder = info[0].path; // points into `buffer`: copied before the buffer goes
+            }
+            return registration;
+        }
+        catch (...)
+        {
+            // Only bad_alloc reaches here (the buffer or the path's copy).
+            try
+            {
+                LogUpdate(Profiles::ResolveProfileDir(), L"package registration read CRASHED (exception \x2014 read as not a layout folder: the updater behaves as before)");
+            }
+            catch (...)
+            {
+                // logger-failed: nothing left to report through
+            }
+            return {};
+        }
+    }
+
+    /// <summary>The running package's registration (ReadCurrentPackageRegistration), read once per module.</summary>
+    /// <returns>The registration, the same object for the module's whole life.</returns>
+    /// <remarks>
+    /// Never throws: the read itself never throws, and a package's registration cannot change under a running process (a
+    /// swap stops the process before it registers another folder). One copy per binary (the EXE and the DLL each read once).
+    /// </remarks>
+    inline const PackageRegistration& CurrentPackageRegistration() noexcept
+    {
+        static const PackageRegistration registration = ReadCurrentPackageRegistration();
+        return registration;
+    }
+
+    /// <summary>Why this install is, or is not, on the updater's channel (UpdaterChannelVerdict).</summary>
+    enum class UpdaterChannelState
+    {
+        /// <summary>On the channel: the release package installed from GitHub (its MSIX), a portable copy, or a run forced
+        /// on with AGENTMASTER_UPDATE_STARTUP.</summary>
+        On,
+        /// <summary>The dev package (AgentmasterDev): no releases are published for it; a dev build updates by rebuilding.</summary>
+        DevBuild,
+        /// <summary>
+        /// The release package registered from a layout folder (development mode: a swap, `amb install`). A layout swap
+        /// updates it. A GitHub release is no update for it: swaps keep its version at the numbers it started from, so the
+        /// newest release can be OLDER than the build it runs (2026-12-03: v0.9.0 of 11-13 offered to a build of 11-28),
+        /// and "Update now" would remove the layout registration and install the MSIX, which `amb install` then refuses.
+        /// </summary>
+        LayoutFolder,
+        /// <summary>An unpackaged run that is not a portable copy (the harness, tools, a local build run by its path).</summary>
+        Unpackaged,
+    };
+
+    /// <summary>
+    /// PURE: the updater's channel verdict for an install, from the facts that decide it.
+    /// </summary>
+    /// <param name="forced">AGENTMASTER_UPDATE_STARTUP is set (forces the channel on, to exercise the flow from any build).</param>
+    /// <param name="packaged">The process runs with a package identity.</param>
+    /// <param name="devPackage">That package is the dev identity (AgentmasterDev).</param>
+    /// <param name="layoutFolder">That package is registered in development mode, from a layout folder.</param>
+    /// <param name="portableTarget">An unpackaged run is a portable copy that updates in place (IsPortableUpdateTarget).</param>
+    /// <returns>The state; only UpdaterChannelState::On checks GitHub and prompts.</returns>
+    /// <remarks>
+    /// The dev package outranks a layout folder: every dev install is one, and the dev note says what applies to it. The
+    /// harness pins every row (TestUpdaterVersionLogic).
+    /// </remarks>
+    inline constexpr UpdaterChannelState UpdaterChannelVerdict(bool forced, bool packaged, bool devPackage, bool layoutFolder, bool portableTarget) noexcept
+    {
+        if (forced)
+        {
+            return UpdaterChannelState::On;
+        }
+        if (packaged)
+        {
+            if (devPackage)
+            {
+                return UpdaterChannelState::DevBuild;
+            }
+            return layoutFolder ? UpdaterChannelState::LayoutFolder : UpdaterChannelState::On;
+        }
+        return portableTarget ? UpdaterChannelState::On : UpdaterChannelState::Unpackaged;
+    }
+
+    /// <summary>
+    /// PURE: whether an install in <paramref name="state"/> keeps the running stamp (RunningStampKeeper): the updater's
+    /// channel (its startup check reads the stamp for "quiet after a restart") and a layout folder (its startup line says
+    /// how the previous run ended, the clue that tells a crash, a kill or a swap's stop from a normal close).
+    /// </summary>
+    /// <param name="state">The channel state.</param>
+    /// <returns>True for On and LayoutFolder.</returns>
+    inline constexpr bool StateKeepsRunningStamp(UpdaterChannelState state) noexcept
+    {
+        return state == UpdaterChannelState::On || state == UpdaterChannelState::LayoutFolder;
+    }
+
+    /// <summary>
+    /// PURE: the note the cog's update row shows off the updater's channel, saying why nothing is offered.
+    /// </summary>
+    /// <param name="state">The channel state.</param>
+    /// <param name="folder">The folder the package runs from (PackageRegistration::folder); only a layout folder's note
+    /// names it, and an empty one is left out.</param>
+    /// <returns>"" on the channel; the layout folder's note; otherwise the dev build's note (the text every install off the
+    /// channel showed before layout folders had their own).</returns>
+    /// <exception cref="std::bad_alloc">The text could not be built.</exception>
+    inline std::wstring UpdaterChannelOffNote(UpdaterChannelState state, std::wstring_view folder)
+    {
+        switch (state)
+        {
+        case UpdaterChannelState::On:
+            return {};
+        case UpdaterChannelState::LayoutFolder:
+        {
+            std::wstring note = L"This install runs from a layout folder";
+            if (!folder.empty())
+            {
+                note += L" (";
+                note += folder;
+                note += L")";
+            }
+            note += L": a layout swap (amb install) updates it, not a GitHub release.";
+            return note;
+        }
+        default:
+            return L"Dev build \x2014 the updater manages the Release install (rebuild to update this one).";
+        }
+    }
+
+    /// <summary>This install's channel state: UpdaterChannelVerdict over the running process's facts.</summary>
+    /// <returns>The state; Unpackaged (off, like an undeterminable channel before this function existed) on any failure.</returns>
+    /// <remarks>Never throws; a failure is logged once per call with the gate's words.</remarks>
+    inline UpdaterChannelState CurrentUpdaterChannelState() noexcept
+    {
+        try
+        {
+            const bool forced = !detail::GetEnv(L"AGENTMASTER_UPDATE_STARTUP").empty();
+            const bool packaged = IsPackaged();
+            // Only a packaged run asks about its registration or identity: an unpackaged one has neither.
+            const bool devPackage = packaged && Profiles::IsDevPackage();
+            const bool layoutFolder = packaged && CurrentPackageRegistration().layoutFolder;
+            const bool portableTarget = !packaged && IsPortableUpdateTarget();
+            return UpdaterChannelVerdict(forced, packaged, devPackage, layoutFolder, portableTarget);
         }
         catch (...)
         {
@@ -2601,8 +2783,75 @@ namespace Agentmaster::Updater
             {
                 // logger-failed: nothing left to report through
             }
-            return false;
+            return UpdaterChannelState::Unpackaged;
         }
+    }
+
+    /// <summary>Whether this run keeps the running stamp (StateKeepsRunningStamp of CurrentUpdaterChannelState).</summary>
+    /// <returns>True on the updater's channel and in a layout folder.</returns>
+    /// <remarks>Never throws. WindowEmperor begins the stamp and starts its heartbeat under this gate.</remarks>
+    inline bool KeepsRunningStamp() noexcept
+    {
+        return StateKeepsRunningStamp(CurrentUpdaterChannelState());
+    }
+
+    /// <summary>The cog's note for this install off the updater's channel (UpdaterChannelOffNote of the current state).</summary>
+    /// <returns>The note; "" on the channel; the dev build's note if the text could not be built.</returns>
+    /// <remarks>Never throws.</remarks>
+    inline std::wstring CurrentUpdaterChannelOffNote() noexcept
+    {
+        try
+        {
+            return UpdaterChannelOffNote(CurrentUpdaterChannelState(), CurrentPackageRegistration().folder);
+        }
+        catch (...)
+        {
+            try
+            {
+                LogUpdate(Profiles::ResolveProfileDir(), L"channel note CRASHED (exception \x2014 the dev build's note shown)");
+            }
+            catch (...)
+            {
+                // logger-failed: nothing left to report through
+            }
+            try
+            {
+                return L"Dev build \x2014 the updater manages the Release install (rebuild to update this one).";
+            }
+            catch (...)
+            {
+                return {}; // bad_alloc again: an empty note, never a throw out of a noexcept function
+            }
+        }
+    }
+
+    // True when THIS install is a channel the GitHub releases actually target: the published
+    // RELEASE package (Agentmaster) OR a PORTABLE copy (unpackaged + the `.portable` marker — the
+    // release zips, which self-update IN PLACE via the zip asset; IsPortableUpdateTarget). The
+    // updater is gated to these EVERYWHERE — the startup auto-prompt AND the cog's "Check for
+    // updates" + the on-open label — because dev / plain-unpackaged builds:
+    //   * never publish to GitHub (there are no AgentmasterDev releases), and
+    //   * carry the unstamped 0.0.1.0 manifest placeholder, so EVERY release looks "newer", and
+    //   * would install the SEPARATE release family side-by-side (a different package) on "Update",
+    //     not update themselves — a dev build updates by rebuilding.
+    // So a dev cog must NOT present a release as a self-update (the confusing "dev checked an update").
+    // AGENTMASTER_UPDATE_STARTUP forces it on so the full flow can still be exercised from a dev build.
+    // A RELEASE package registered from a LAYOUT FOLDER (development mode: tools\Swap-AgentmasterLayout.ps1,
+    // `amb install`) is off the channel too (UpdaterChannelState::LayoutFolder): a layout swap updates it,
+    // and a GitHub release is no update for it — swaps keep its version at the numbers it started from, so
+    // the newest release can be OLDER than the build it runs (2026-12-03: v0.9.0 of 11-13 offered to a build
+    // of 11-28), and "Update now" would remove its registration and install the MSIX, which `amb install`
+    // then refuses. It still keeps the running stamp (KeepsRunningStamp), for its startup line.
+    // NOTE: a release install built locally and installed as an MSIX would also read 0.0.1.0 (only CI stamps
+    // the version), so it shows "available" until it picks up a CI-published build — correct: same family,
+    // real in-place update to the published release. A locally-assembled portable layout (marker, no
+    // .am-version) reads 0.0.0 the same way and adopts the newest published zip on its first "Update now".
+    // No-throw: this gate runs UNGUARDED on the launch path (_setupUpdateAutocheck) and in the cog;
+    // an undeterminable channel reads as "not the updater channel" — the updater goes quiet, the
+    // app never breaks (CurrentUpdaterChannelState logs the failure and reads it as off).
+    inline bool IsUpdaterChannel()
+    {
+        return CurrentUpdaterChannelState() == UpdaterChannelState::On;
     }
 
     // ============================ check orchestration ============================
@@ -2717,9 +2966,28 @@ namespace Agentmaster::Updater
     }
 
     /// <summary>
-    /// The startup check (WindowEmperor, BEFORE the "Reopen your N windows?" prompt): clears an inherited decline, honors the
-    /// update script's restarted-after-update marker, stays quiet for a launch within 20 minutes of the previous run (a
-    /// restart), and otherwise runs the shared check and prompt.
+    /// PURE: the startup line of an install off the updater's channel that keeps the running stamp (a layout folder): why
+    /// nothing is offered, then how the previous run ended.
+    /// </summary>
+    /// <param name="note">The channel note (UpdaterChannelOffNote).</param>
+    /// <param name="lastRun">The previous run's stamp (RunningStampKeeper::BeginRun's answer).</param>
+    /// <param name="nowMs">The launch time, in Unix milliseconds (UTC).</param>
+    /// <returns>"check (startup) off: &lt;note&gt; — &lt;DescribeLastRun&gt;", for the [update] trail.</returns>
+    /// <exception cref="std::bad_alloc">The text could not be built.</exception>
+    inline std::wstring UpdaterOffStartupLine(std::wstring_view note, const RunningStamp& lastRun, long long nowMs)
+    {
+        std::wstring line = L"check (startup) off: ";
+        line += note;
+        line += L" \x2014 ";
+        line += DescribeLastRun(lastRun, nowMs);
+        return line;
+    }
+
+    /// <summary>
+    /// The startup check (WindowEmperor, BEFORE the "Reopen your N windows?" prompt): clears an inherited decline, says once
+    /// why an install in a layout folder checks nothing (and how its previous run ended), honors the update script's
+    /// restarted-after-update marker, stays quiet for a launch within 20 minutes of the previous run (a restart), and
+    /// otherwise runs the shared check and prompt.
     /// </summary>
     /// <param name="owner">The prompt's owner window (the startup passes nullptr: no window exists yet).</param>
     /// <param name="lastRun">
@@ -2738,6 +3006,29 @@ namespace Agentmaster::Updater
         // (the installer's relaunch and any child-spawned instance carry the parent's env; without
         // this, a decline could outlive its process and silently kill the new run's checks too).
         MarkDeclinedThisRun(L"");
+        // A release package registered from a layout folder is off the channel (UpdaterChannelState::LayoutFolder), and the
+        // shared core below would return without a word. The trail says it once per launch here instead, with how the
+        // previous run ended: the line that tells a crash, a kill or a swap's stop from a normal close at the next launch.
+        try
+        {
+            if (CurrentUpdaterChannelState() == UpdaterChannelState::LayoutFolder)
+            {
+                LogUpdate(Profiles::ResolveProfileDir(), UpdaterOffStartupLine(CurrentUpdaterChannelOffNote(), lastRun, NowUnixMs()));
+                return false;
+            }
+        }
+        catch (...)
+        {
+            // bad_alloc building the line: nothing is lost but the line — off the channel, the core below does nothing.
+            try
+            {
+                LogUpdate(Profiles::ResolveProfileDir(), L"layout-folder startup line CRASHED (exception \x2014 the updater stays off for this install)");
+            }
+            catch (...)
+            {
+                // logger-failed: nothing left to report through
+            }
+        }
         // ...except the launch the update script itself makes after an update it did not finish (cancelled,
         // declined, failed): the user just chose to keep this version, so this run behaves as "Remind me next
         // restart" (the startup + hourly checks stay quiet; the cog's check stays live). Measured in the test

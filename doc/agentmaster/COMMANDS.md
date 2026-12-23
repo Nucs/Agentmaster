@@ -283,11 +283,22 @@ them).
    TUI-init Enter-eaten window (the Enter-retry class of problem does not exist here — a
    MULTI-LINE body is safe precisely because nothing is typed into the TUI: the whole document
    is ONE argv), and the prompt fires a real `UserPromptSubmit`, so state (`Running`) and the
-   Typed record ride the normal push path. PS-quoted via `PsDoubleQuote` (`` ` ``→` `` ``,
+   Typed record ride the normal push path. PS-quoted via `PsProgramArgument` = `PsDoubleQuote` (`` ` ``→` `` ``,
    `"`→`` `" ``, `$`→`` `$ ``) because the managed commandline is invoked by the pwsh host's `&`
    operator (`BuildPwshHostedCommandline`) — PowerShell parsing, not CreateProcessW, governs its
    args (a claude launch is never the `cmd /c` batch form: native-exe-only policy), and a PS
-   double-quoted string legally spans newlines. **The size ceiling that forces the budget:** the
+   double-quoted string legally spans newlines. ⚠ **PowerShell reads curly quotes as quotes**
+   (`PowerShellQuote.h`): `“ ” „` end a double-quoted string like `"` does, and `‘ ’ ‚ ‛` a single-quoted
+   one like `'`. Until 2026-12-22 (NOT BUILT yet) only the ASCII ones were escaped, so a briefing with an
+   even number of curly quotes reached claude in pieces, one with a single curly quote did not parse and
+   claude never started, and text between two of them RAN as PowerShell. `PsDoubleQuote` now puts a
+   backtick before each, `PsSingleQuote` doubles each with itself, and `PsEscapedCost` counts them; the
+   installer's twin (`PortableInstall.h` `PsQuote`) and the two places that quoted a path by hand use the
+   same rule. `tests_powershell.cpp` proves it in the real PowerShells, a whole launch line included.
+   ⚠ **PowerShell 7.0 to 7.2 hand a plain `"` to a program unescaped** (7.3 does it right, 5.1 never did): there
+   `PsProgramArgument` adds the backslash claude's own argument parser takes away again, and `PsEscapedCost` counts it
+   (POWERSHELL7.md §1).
+   **The size ceiling that forces the budget:** the
    prompt crosses TWO CreateProcessW hops capped at 32,767 chars each, and the binding one is the
    outer `-EncodedCommand` wrap — base64(UTF-16LE) costs ≈2.67× the pwsh script, so the script
    must stay ≤ ~12,200 chars. The script is more than the inner commandline: the console guard
@@ -429,7 +440,7 @@ dispatched to `_HandleCommandHandover(…, standby=true)`.
 `_HandleCommandHandover` wrote the same UI-thread-only maps from the UI thread — a genuine
 cross-thread `unordered_map` race (narrow, never observed, real). Both are now
 `fire_and_forget` + `Impl` coroutines that marshal to the UI thread first (the
-`_ScanPendingInput` idiom, terminate-nets included) — which is also what makes the standby
+`_RunAgentLanesTick` idiom, terminate-nets included) — which is also what makes the standby
 lane's `ReadPendingInputDraft` (a UI-affine TermControl call) legal.
 
 ## 6. The shipped command definition — one of only TWO writes outside the profile

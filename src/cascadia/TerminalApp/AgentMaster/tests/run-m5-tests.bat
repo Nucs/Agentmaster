@@ -42,7 +42,9 @@ REM and the cards' and rows' "created 4d1h, active 2m4s ago" timing line (Sessio
 REM where the header's "+" launcher card opens (SIDE_PANEL.md 2e - PointerCardPlacement.h, header-only too),
 REM and which rows of the virtualized card list get cards (SIDE_PANEL.md 2f - VirtualListWindow.h, header-only too),
 REM and when the AI view's list changes (SIDE_PANEL.md 2h - SidePanelAiList.h, header-only; it reads the types of
-REM SessionSearchAgent.h, whose .cpp stays out: no agent function is called).
+REM SessionSearchAgent.h, whose .cpp stays out: no agent function is called),
+REM and the "Sess" toggle's closed-session history (SIDE_PANEL.md 2r - SidePanelHistory.h, header-only; its text rule calls
+REM SessionSearch.cpp's matchers and its facts Persistence.cpp's NormDirKey, both already in this suite).
 REM tests_taskbar.cpp: the taskbar unread badge (NOTIFICATIONS.md section 8) and the unread frame on a window's taskbar preview
 REM (section 9, TaskbarThumbnail.h); gdi32.lib comes in through both headers' #pragma comment.
 REM tests_turns.cpp + TranscriptTurns.cpp: the Copy > Transcript levels; the fixtures + goldens it reads are in turns\ (beside the exe).
@@ -72,6 +74,8 @@ REM tests_messaging_newthread.cpp: MESSAGING.md 21.17 - the title links, the You
 REM picker (MessagingNewThread.h, header-only) + SessionRegistry::PlaceSamples (SessionRegistry.cpp, already linked).
 REM tests_messaging_titlerows.cpp: MESSAGING.md 21.54 - every message in a topic names its session: the token's lift, the row's
 REM place (line 1, a marker's, line 2 under a header), the Markdown and caption forms, the card and the replay (header-only).
+REM tests_messaging_cardedits.cpp: MESSAGING.md 21.67 - which edits are worth a call to Telegram (MessagingCardEdits.h, header-only), and
+REM the real MessagingService from a card's change to Telegram's answer, without its threads (messaging_test_peer.h).
 REM tests_messaging_card.cpp + ScreenImage.cpp: MESSAGING.md 21.24 - the card's two pages of buttons (MessagingModels.h), the
 REM styled screen snapshot's format (ScreenSnapshot.h, header-only) and the Screen Image renderer, which draws real PNGs with
 REM Direct2D + DirectWrite + WIC (d2d1 / dwrite / windowscodecs / ole32 come in through ScreenImage.cpp's pragmas) and the
@@ -131,6 +135,11 @@ REM (VoiceCorrect.h, pure; its claude call, VoiceCorrect.cpp, is not linked: no 
 REM as a LINK dependency of Messaging.cpp (the service's voice lanes and thread); the transcriber behind its seam
 REM (VoiceTranscriber.cpp, VoiceWorker.cpp, VoiceHttp.cpp, VoiceCorrect.cpp) is TerminalApp-only, like the Search agent's
 REM bridge: with no factory set, the harness's service answers a voice note "not available in this build".
+REM tests_voice_text.cpp: MESSAGING.md 21.66 - the voice2text topic's pure half (MessagingVoiceText.h, header-only: the name and
+REM icon, the records and their JSON, the merge plan and its one-new-line join, the look, the toasts and texts), the voice route
+REM of its thread (MessagingVoice.h), its state round trip (MessagingModels.h), and the real service from a note to the message
+REM Telegram gets (messaging_test_peer.h, shared with tests_messaging_cardedits.cpp). Messaging.VoiceText.cpp is also a LINK
+REM dependency of Messaging.cpp, Messaging.Inbound.cpp and Messaging.Voice.cpp (the topic's create, a transcript's post, the merge).
 set "AM_VCPKG=%AM_ROOT%\obj\x64\vcpkg\x64-windows-static"
 set "AM_MD_SRC=conversation_image_stub.cpp"
 set "AM_MD_FLAGS="
@@ -151,6 +160,8 @@ REM settings.json helpers - so this unit compiles the update prompt window too, 
 REM No engine .cpp joins; no dialog is ever shown (the asking path is modal: an e2e / manual check).
 REM tests_tabrow.cpp: TAB_STRIP.md "Auto-hiding the tab row" - when the auto-hiding title bar row shows (TabRowAutoHide.h,
 REM header-only and pure, so no engine .cpp joins; the window host that applies it, NonClientIslandWindow.cpp, stays out).
+REM tests_tabtrail.cpp: TAB_TRAIL.md - the TAB TRAIL, Back / Forward through the tabs visited across windows (TabTrail.h,
+REM header-only and pure; its file tab-trail.json goes through Persistence.cpp, already linked). No window is made.
 REM tests_side_question.cpp + SessionLink.cpp + SideQuestion.cpp + Messaging.Btw.cpp: MESSAGING.md 21.56 - /btw, the side question:
 REM the pure halves (SideQuestion.h, SessionLink.h, MessagingBtw.h, header-only), the session link's server over REAL loopback with
 REM a scripted mod (SessionLink.cpp: Winsock on 127.0.0.1 only; ws2_32 and bcrypt come in through its #pragma comment), and the
@@ -162,11 +173,44 @@ REM (MessagingQueueTickets.h, header-only: the keycaps, the button data, why a m
 REM merge text, the X / plus replies, an edit's reading, the /queue list, the tickets' state-file form), the left-over rule in the
 REM scheduler (Scheduler.h) and the new prompt fields' round trip in sessions.json (Persistence.cpp). Messaging.Queue.cpp is a LINK
 REM dependency of Messaging.cpp and Messaging.Inbound.cpp (the tick's tickets, the taps, the replies); no test calls Telegram.
+REM tests_tab_lanes.cpp: UI_THREAD.md 20e - the tab lanes on a worker, the pure half (TabLanes.h, header-only): the liveness rule, the started reconcile, the first panes.
+REM tests_board_virtual.cpp: UI_THREAD.md 20j item 4 - the Agent Manager page virtualized and edited in place, the pure half (BoardVirtualList.h, header-only): the card key, the default strides
+REM tests_nested_claude.cpp: HOOKS.md "Nested claudes" - an agent's `claude -p` never takes the tab from the session that runs it: the
+REM process chain (ProcessInspect.cpp), the registry's rules (SessionRegistry.cpp) and real processes over the real pipe (HooksBridge.cpp;
+REM copies of cmd.exe named claude.exe, in %TEMP%). No new engine .cpp joins, and no test starts claude.
+REM tests_powershell.cpp: COMMANDS.md - what PowerShell reads as a quote (PowerShellQuote.h, header-only), checked in REAL PowerShell (5.1
+REM and, when there is one, 7), and the app's whole launch line with this exe standing in for claude. No new engine .cpp joins.
+REM tests_claude_shim.cpp: HOOKS.md "The claude shim" - the generated claude.cmd and POSIX claude, RUN in the real cmd, both PowerShells
+REM and Git Bash with awkward prompts and folders (this exe stands in for claude), and the permission switch. No new engine .cpp joins.
+REM tests_powershell7.cpp + PowerShell7Install.cpp: POWERSHELL7.md - finding PowerShell 7 (FindPowerShell7In, in ClaudeSpawn.cpp) and installing
+REM it. No test downloads, elevates or installs; the signature check reads real files (winhttp, wintrust and crypt32 come in through its pragmas).
+REM tests_keepawake.cpp + KeepAwake.cpp: AGENT_MANAGER.md "Keep Awake" - the ONE app-wide Keep Awake: the pure rule (KeepAwake.h) and
+REM the hub (KeepAwake.cpp) on a FAKE power backend over a real registry, so no test keeps this machine awake (a Windows power
+REM request is the live check). KeepAwake.cpp is also a LINK dependency of Engine.cpp (SharedEngine attaches SharedKeepAwake).
+REM tests_log_appender.cpp: UI_THREAD.md 20j item 5 - the logs keep their files open (LogAppender.h, header-only), on real files in a scratch
+REM folder: stamps, the held handle and its readers, the 250-ms idle close, a rename / delete while held, atomic appends from two appenders.
+REM tests_incremental_summary.cpp: UI_THREAD.md 20j item 6 - the incremental summary analysis (ProcessInspect's IncrementalTranscriptAnalysis,
+REM TranscriptStore's BranchGraph): every update equals the classic analysis of what it consumed, on scratch files and a few real ones.
+REM tests_summary_pacing.cpp: UI_THREAD.md 20j item 6 - the summary panel's pacing and sleep, the pure half (SummaryPacing.h, header-only): the gaps,
+REM the UI thread's and the worker's steps, and a simulated panel over a fake clock.
+REM tests_window_normal_rect.cpp: PERSISTENCE.md 21 - the window record's NORMAL rectangle, the pure half (WindowNormalRect.h, header-only): the source,
+REM workspace -> screen, the DPI scaling, the floor, the reachable title bar, the move / centering, the old drift vs the exact round trip.
+REM tests_code_highlight.cpp: TRANSCRIPT_OVERLAY.md 3o - the overlay's CODE HIGHLIGHTING, the pure half (CodeHighlight.h + the generated
+REM CodeHighlightThemes.h + CodeHighlightBundle.h, header-only): highlight.js's HTML -> runs, languages, themes, the bundle's size and hash.
+REM CodeHighlighter.cpp (the QuickJS-ng thread) stays out: it needs vcpkg's quickjs-ng, which this suite does not link.
+REM tests_folder_move.cpp + SessionFolderMove.cpp: FOLDER_GATE.md - THE MISSING-FOLDER GATE's engine half: Claude Code's project
+REM folder name (its own vectors), the folder probe, the plan and its refusals, and the move's transaction in a scratch folder under
+REM %TEMP% - the move done byte for byte, and a failure injected at every step before the point of no return rolled back to exactly
+REM the files there were (bcrypt.lib comes in through SessionFolderMove.cpp's pragma).
+REM tests_messaging_statedb.cpp + MessagingStateDb.cpp: MESSAGING.md 21.64 - the Telegram bot's STATE STORE (state.db): the pure cut / join / write plan, the store on a scratch folder, and LoadMessagingStateStoreIn end to end (first start, the migration of state.json, a plain start, the import of a state.json another build wrote, a damaged store set aside, JSON mode).
 REM tests_messaging_note.cpp + Messaging.Note.cpp: MESSAGING.md 21.59 - the session's NOTE in Telegram: the pure half
 REM (MessagingNote.h, header-only: the note prompt's window and what it does with a message, the expiry, /note's reading, the
 REM composed note, the texts, the PC-change verdict), the card's note block and its Note pages (MessagingModels.h), and the store's
 REM cut report (NormalizeSessionNote's wasCut). Messaging.Note.cpp is a LINK dependency of Messaging.cpp and Messaging.Inbound.cpp
 REM (the tick's note pass, the card's facts, the topic's note text, /note, the Note page's taps); no test calls Telegram.
+REM Messaging.Hold.cpp: MESSAGING.md 21.60 / OBSERVER.md 22 - the CONVERSATION HOLD in Telegram (the tick's notice per waiting gate,
+REM Start anyway's GO file). A LINK dependency of Messaging.cpp (_holdTick) and Messaging.Inbound.cpp (_startHeldAnyway); its pure
+REM half (ConversationHold.h, MessagingHold.h) is tested in tests_spawn_sched.cpp (TestConversationHold).
 REM tests_ai_title.cpp + SessionTitler.cpp: AI_TITLES.md - AI session titles: the pure half (AiSessionTitle.h, header-only: who
 REM gets a title, what a prompt does to the mark, the example titles, the prompts, the command line, the answer read and
 REM cleaned), SessionRegistry::TitleSamples, the mark and settings round trips, and the titler hook tap on a real registry.
@@ -176,6 +220,21 @@ REM tests_background.cpp: OBSERVER.md section 21 - Claude Code BACKGROUND SESSIO
 REM verbs, the job a tab shows, a job's parent, the followed name, the sticky card order), the presence rows' background
 REM fields, `claude attach` and the spawn builders' lookup, and the registry's rules. No new engine .cpp joins: the units it
 REM calls (TranscriptStore, ProcessInspect, ClaudeSpawn, SessionRegistry, Persistence) are already on the line.
+REM tests_notify_card.cpp + StatusIconPicture.cpp + NotificationSummarizer.cpp: NOTIFICATIONS.md section 11 - the CARD
+REM NOTIFICATIONS' engine half: the pure rules (NotificationCard.h: the style word, the Do-not-disturb route, the click payload,
+REM the stack and its clock; NotificationSummary.h: the summary's model, cut, prompt and cleaning; StatusIconAnimation.h: the
+REM icon picture's timeline) and REAL GIFs drawn with Direct2D + WIC and decoded back (d2d1 / windowscodecs / propsys / shlwapi
+REM come in through StatusIconPicture.cpp's pragmas). NotificationSummarizer.cpp is compiled and linked only: no test starts
+REM claude (the summary call is the live check of NOTIFICATIONS.md section 11.4).
+REM tests_lowrampark.cpp: AGENT_MANAGER.md "The low-RAM park" - which tab the park may take (LowRamPark.h, header-only, so no engine .cpp joins)
+REM tests_bgwake.cpp + BackgroundWorkWake.cpp: HOOKS.md "Background work a restart stopped - the wake" - Claude Code's resume-time
+REM "stopped" notices, the reading of a transcript tail that decides the wake (the user's 12-04 case and every rule that keeps a
+REM session asleep), the kinds, the windows and the file reads on scratch files, the context, the link command and the answers.
+REM tests_bgjudge.cpp + BackgroundWorkJudge.cpp: HOOKS.md "Background work at the error - continue in place" (2026-12-21) - the live
+REM background work read from a transcript (launches, ends, stops, an earlier claude's work), the verdict without a model, the
+REM prompts and the judge's answer, the verdict over the shells, the output tail's cleaning, the continuation's words, the cache,
+REM and the scanner's API-error settle under a "shell" / "busy" heartbeat on a REAL scanner thread. No test starts claude (the
+REM judge's call is the live check of HOOKS.md's section).
 REM tests_fleetdb.cpp + FleetDb.cpp + FleetWriter.cpp: SESSIONS_STORE.md - the FLEET STORE (sessions.db): the database against real
 REM SQLite files in scratch folders, the startup open with the one-time migration of sessions.json, the writer, and REAL kills of
 REM child processes (this exe run with --fleet-child) mid-commit and mid-migration. SQLite is NOT optional, unlike cmark:
@@ -190,7 +249,8 @@ if not exist "%AM_VCPKG%\lib\sqlite3.lib" (
   echo [error] SQLite is missing: %AM_VCPKG%\lib\sqlite3.lib - run a full msbuild, or vcpkg install with the manifest's terminal feature
   exit /b 2
 )
-set "AM_SQLITE_SRC=..\FleetDb.cpp ..\FleetWriter.cpp %AM_VCPKG%\lib\sqlite3.lib"
+REM MessagingStateDb.cpp (MESSAGING.md 21.64): the Telegram bot's state store in SQLite - a LINK dependency of Messaging.cpp.
+set "AM_SQLITE_SRC=..\FleetDb.cpp ..\FleetWriter.cpp ..\MessagingStateDb.cpp %AM_VCPKG%\lib\sqlite3.lib"
 set "AM_SQLITE_FLAGS=/I%AM_VCPKG%\include"
 REM tests_teams.cpp: TEAMS_CHANNEL.md - the bot-less Teams connector's pure core (TeamsModels.h, header-only and pure: no
 REM Win32, no I/O) and its settings' round trip (Persistence.cpp, already linked). GraphClient.cpp + TeamsAuth.cpp +
@@ -205,7 +265,7 @@ if exist "%AM_WV2%\include\WebView2.h" if exist "%AM_WV2%\x64\WebView2LoaderStat
   set "AM_WV2_FLAGS=/I%AM_WV2%\include"
   set "AM_WV2_LIB=%AM_WV2%\x64\WebView2LoaderStatic.lib advapi32.lib"
 )
-cl /std:c++20 /EHsc /nologo /W3 /utf-8 /MP /DUNICODE /D_UNICODE %AM_MD_FLAGS% %AM_SQLITE_FLAGS% %AM_WV2_FLAGS% /Fe:m5_tests.exe m5_tests.cpp tests_state.cpp tests_spawn_sched.cpp tests_persistence.cpp tests_transcript.cpp tests_summary_anchor.cpp tests_commands.cpp tests_tabdrag.cpp tests_invisible.cpp tests_taskbar.cpp tests_turns.cpp tests_markdown.cpp tests_sidepanel.cpp tests_presets.cpp tests_harness.cpp tests_sessiondb.cpp tests_messaging.cpp tests_messaging_search.cpp tests_messaging_directory.cpp tests_messaging_newthread.cpp tests_messaging_titlerows.cpp tests_messaging_card.cpp tests_conversation_image.cpp tests_messaging_taps.cpp tests_messaging_steer.cpp tests_messaging_enter.cpp tests_messaging_outbox.cpp tests_messaging_files.cpp tests_tuimenus.cpp tests_claude_status.cpp tests_ask.cpp tests_rewind.cpp tests_restorewake.cpp tests_tabtools.cpp tests_voice.cpp tests_update_notes.cpp tests_bundled_mods.cpp tests_reopen.cpp tests_tabrow.cpp tests_side_question.cpp tests_messaging_queue.cpp tests_messaging_note.cpp tests_ai_title.cpp tests_background.cpp tests_fleetdb.cpp tests_teams.cpp %AM_MD_SRC% %AM_SQLITE_SRC% ..\ApiErrorRewind.cpp ..\BundledMods.cpp ..\TranscriptTurns.cpp ..\SessionRegistry.cpp ..\HooksBridge.cpp ..\ClaudeSpawn.cpp ..\Persistence.cpp ..\SessionScanner.cpp ..\TranscriptWatcher.cpp ..\CommandWatch.cpp ..\ProcessInspect.cpp ..\ProcessInspect.Transcript.cpp ..\ProcessInspect.Content.cpp ..\ProcessInspect.Window.cpp ..\ProcessInspect.Summary.cpp ..\TranscriptStore.cpp ..\SessionSearch.cpp ..\SessionStore.cpp ..\Scheduler.cpp ..\Engine.cpp ..\SessionDbRefresher.cpp ..\SessionDbClient.cpp ..\Messaging.cpp ..\Messaging.Inbound.cpp ..\Messaging.Questions.cpp ..\Messaging.Menus.cpp ..\Messaging.Status.cpp ..\Messaging.Btw.cpp ..\Messaging.Queue.cpp ..\Messaging.Note.cpp ..\SideQuestion.cpp ..\SessionLink.cpp ..\ClaudeStatus.cpp ..\Messaging.Files.cpp ..\Messaging.Voice.cpp ..\MessagingFileServer.cpp ..\TelegramApi.cpp ..\GraphClient.cpp ..\TeamsAuth.cpp ..\TeamsService.cpp ..\MessagingOutboxJournal.cpp ..\ScreenImage.cpp ..\ProcessObserver.cpp ..\ClaudeInvisibleChars.cpp ..\AgentHarnessCore.cpp ..\SessionSearchTools.cpp ..\SessionSearchLog.cpp ..\SessionTitler.cpp %AM_WV2_LIB% ole32.lib user32.lib oleaut32.lib icu.lib
+cl /std:c++20 /EHsc /nologo /W3 /utf-8 /MP /DUNICODE /D_UNICODE %AM_MD_FLAGS% %AM_SQLITE_FLAGS% %AM_WV2_FLAGS% /Fe:m5_tests.exe m5_tests.cpp tests_state.cpp tests_spawn_sched.cpp tests_nested_claude.cpp tests_powershell.cpp tests_claude_shim.cpp tests_powershell7.cpp tests_persistence.cpp tests_transcript.cpp tests_summary_anchor.cpp tests_commands.cpp tests_tabdrag.cpp tests_invisible.cpp tests_taskbar.cpp tests_turns.cpp tests_markdown.cpp tests_sidepanel.cpp tests_presets.cpp tests_harness.cpp tests_sessiondb.cpp tests_messaging.cpp tests_messaging_search.cpp tests_messaging_directory.cpp tests_messaging_newthread.cpp tests_messaging_titlerows.cpp tests_messaging_card.cpp tests_messaging_cardedits.cpp tests_conversation_image.cpp tests_messaging_taps.cpp tests_messaging_steer.cpp tests_messaging_enter.cpp tests_messaging_outbox.cpp tests_messaging_files.cpp tests_tuimenus.cpp tests_claude_status.cpp tests_ask.cpp tests_rewind.cpp tests_restorewake.cpp tests_tabtools.cpp tests_voice.cpp tests_voice_text.cpp tests_update_notes.cpp tests_bundled_mods.cpp tests_reopen.cpp tests_tabrow.cpp tests_tabtrail.cpp tests_side_question.cpp tests_messaging_queue.cpp tests_messaging_note.cpp tests_ai_title.cpp tests_background.cpp tests_fleetdb.cpp tests_notify_card.cpp tests_lowrampark.cpp tests_bgwake.cpp tests_bgjudge.cpp tests_messaging_statedb.cpp tests_tab_lanes.cpp tests_board_virtual.cpp tests_keepawake.cpp tests_log_appender.cpp tests_incremental_summary.cpp tests_summary_pacing.cpp tests_window_normal_rect.cpp tests_code_highlight.cpp tests_folder_move.cpp tests_teams.cpp %AM_MD_SRC% %AM_SQLITE_SRC% ..\ApiErrorRewind.cpp ..\BackgroundWorkWake.cpp ..\BackgroundWorkJudge.cpp ..\BundledMods.cpp ..\TranscriptTurns.cpp ..\SessionRegistry.cpp ..\HooksBridge.cpp ..\ClaudeSpawn.cpp ..\PowerShell7Install.cpp ..\Persistence.cpp ..\SessionScanner.cpp ..\TranscriptWatcher.cpp ..\CommandWatch.cpp ..\ProcessInspect.cpp ..\ProcessInspect.Transcript.cpp ..\ProcessInspect.Content.cpp ..\ProcessInspect.Window.cpp ..\ProcessInspect.Summary.cpp ..\TranscriptStore.cpp ..\SessionSearch.cpp ..\SessionStore.cpp ..\Scheduler.cpp ..\Engine.cpp ..\KeepAwake.cpp ..\SessionDbRefresher.cpp ..\SessionDbClient.cpp ..\Messaging.cpp ..\Messaging.Inbound.cpp ..\Messaging.Questions.cpp ..\Messaging.Menus.cpp ..\Messaging.Status.cpp ..\Messaging.Btw.cpp ..\Messaging.Queue.cpp ..\Messaging.Note.cpp ..\Messaging.Hold.cpp ..\SideQuestion.cpp ..\SessionLink.cpp ..\ClaudeStatus.cpp ..\Messaging.Files.cpp ..\Messaging.Voice.cpp ..\Messaging.VoiceText.cpp ..\MessagingFileServer.cpp ..\TelegramApi.cpp ..\GraphClient.cpp ..\TeamsAuth.cpp ..\TeamsService.cpp ..\MessagingOutboxJournal.cpp ..\ScreenImage.cpp ..\ProcessObserver.cpp ..\ClaudeInvisibleChars.cpp ..\AgentHarnessCore.cpp ..\SessionSearchTools.cpp ..\SessionSearchLog.cpp ..\SessionTitler.cpp ..\StatusIconPicture.cpp ..\NotificationSummarizer.cpp ..\SessionFolderMove.cpp %AM_WV2_LIB% ole32.lib user32.lib oleaut32.lib icu.lib
 if errorlevel 1 (
   echo [error] compile failed
   exit /b 1

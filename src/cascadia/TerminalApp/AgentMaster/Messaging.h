@@ -61,17 +61,22 @@
 #include "MessagingFileServer.h" // §21.32.4: the file links' server, secret and LAN addresses (no Windows header in it)
 #include "MessagingStartNote.h" // the start note's facts, kind, sound and text (§21.18)
 #include "MessagingModels.h"
+#include "MessagingCardEdits.h" // §21.67: which edits are worth a call (the card's facts, the steps, the verdicts, the last gate)
 #include "MessagingNewThread.h" // §21.17: the new-thread folder picker (lists, text, buttons, callback data)
 #include "MessagingNewThreadWizard.h" // §21.25: the new-thread wizard (create a folder, a model, a window; records + persistence)
 #include "MessagingTaps.h" // §21.28: a tapped button's answer, held while its work runs (TapAnswer, TapHold, TapScope)
 #include "MessagingSteer.h" // §21.33: /steer, the words sent NOW (the decision, the texts, the prompt, the watch's verdict)
-#include "MessagingSessionControl.h" // §21.41: the card's ⎋ Esc and 🌙 Deactivate (the window actions, its decisions, the answers' words and texts)
+#include "MessagingSessionControl.h" // §21.41 + §21.61: the card's ⎋ Esc, ⏎ Enter and 🌙 Deactivate (the window actions, its decisions, the answers' words and texts)
 #include "MessagingEnter.h" // §21.47: /enter, ONE Enter in the terminal (the window action, its decision, the read-back, the answers and texts)
 #include "MessagingFromQueue.h" // §21.44: a topic message that waited in the queue (when it waits, the mirror's test, its 🫡)
 #include "MessagingQueueTickets.h" // §21.57: queue management from a topic (the tickets, their buttons, the ❌ / ➕ replies, an edit's reading)
+#include "MessagingVoiceSlot.h" // §21.65: a voice note is a queued prompt from its arrival (when it gets a slot, the slot and its fill, the texts)
 #include "MessagingNote.h" // §21.59: the session's note in Telegram (the prompt's window and its verdicts, /note, the texts)
+#include "MessagingRetitle.h" // §21.63: /retitle - the command word, its two reactions and its texts
+#include "SessionTitler.h" // §21.63: RequestAiRetitle and AiRetitleOutcome (the titler's answer to a /retitle, _retitleAnswered)
 #include "MessagingOutbox.h" // §21.50: the durable outbox's pure core (the journal's lines and fold, the answer table, the classes, lanes, probes)
 #include "MessagingOutboxJournal.h" // §21.50: the durable outbox's files (the journal, dead.jsonl, .lock, the flusher)
+#include "MessagingStateDb.h" // §21.64: the bot's state store in SQLite (state.db: the head row and one row per topic)
 #include "TuiMenus.h" // §21.34: a local command's dialog answered from Telegram (/add-dir: the screen parser, the press, the card)
 #include "RemoteLaunch.h"
 #include "WindowTabTools.h" // §21.25: WindowCensus (ServiceHooks::windowCensus)
@@ -85,6 +90,10 @@ namespace Agentmaster
     class Scheduler;
     class AskRegistry; // §21.30: the open question dialogs whose hook waits for an answer (HooksBridge.h)
     struct AskEntryInfo; // §21.30: one of them, as AskRegistry::Snapshot shows it (HooksBridge.h)
+    namespace StateCompat
+    {
+        struct ResidueNode; // PERSISTENCE.md §17: what a stored document holds that this build does not understand (StateCompat.h)
+    }
 }
 
 namespace Agentmaster::Msg
@@ -224,6 +233,56 @@ namespace Agentmaster::Msg
     /// <exception cref="std::bad_alloc">The document could not be built.</exception>
     json::Value MessagingStateRoundTrip(const json::Value& disk);
 
+    /// <summary>
+    /// What <see cref="LoadMessagingStateStoreIn"/> made of the bot's state at a start (MESSAGING.md §21.64): the state to run
+    /// with, and the store it lives in — or no store, when this start runs on state.json as before (JSON mode).
+    /// </summary>
+    struct MessagingStateStoreLoad
+    {
+        /// <summary>
+        /// The state to run with in <c>file.state</c>. In JSON mode the whole state.json load as before (its bytes, where it came
+        /// from, its note); with a store only <c>file.state</c> is set.
+        /// </summary>
+        MessagingStateFileLoad file;
+        /// <summary>The open store; null = JSON mode (the store could not be used or made this start: state.json is saved as before).</summary>
+        std::unique_ptr<StateDb> db;
+        /// <summary>The stored document's residue (PERSISTENCE.md §17): what it holds that this build does not understand; null = none.</summary>
+        std::shared_ptr<const StateCompat::ResidueNode> residue;
+        /// <summary>
+        /// True when this start must save nothing at all: the store is read-only (another process holds it, or a newer build's
+        /// format). Writing state.json instead would hand that build an older view to import.
+        /// </summary>
+        bool saveDisabled{ false };
+        /// <summary>True when state.json is a file this start knows readable (the migration's source, or the store's own last
+        /// export): only then may the export copy it over state.json.prev.</summary>
+        bool jsonReadable{ false };
+        /// <summary>The "[msg] ..." log lines of what happened (a migration, an import, a store set aside, a fall-back).</summary>
+        std::vector<std::wstring> notes;
+    };
+
+    /// <summary>
+    /// Opens the bot's state at a start (MESSAGING.md §21.64), in this order:
+    /// <list type="number">
+    /// <item>An existing state.db is opened. Read-only (another process holds its lock, its format or its document's version is
+    /// newer): its state is used and nothing is saved this start. Damaged (the quick check fails, a row is unreadable or not a
+    /// state document): it is set aside — renamed to state.db.could-not-read-&lt;stamp&gt; with its WAL, never written over — and
+    /// rebuilt from state.json as in 2. Usable: when state.json's size and time differ from the stamp the store recorded at its
+    /// last export or import, an older build (a rollback) wrote it since, and it is imported over the store's document (its
+    /// older-writer repair first, its backup when it is torn); otherwise the store's document is the state.</item>
+    /// <item>No store: state.json (repaired, or its backup) is moved into a new one — written to state.db.migrating in one
+    /// durable transaction, read back and compared row by row, checkpointed, renamed into place. state.json stays: it is the
+    /// export an older build reads. With no state.json either, an empty store is made (a first start).</item>
+    /// <item>Anything that cannot be done leaves this start in JSON mode (no store; state.json saved as before), and the next
+    /// start tries again. A state.json that is there but gives nothing usable never becomes a store.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="profileDir">The profile folder (state.json's shadow lives under it).</param>
+    /// <param name="stateFile">state.json's full path; the store is state.db beside it.</param>
+    /// <returns>The state and the store (MessagingStateStoreLoad).</returns>
+    /// <exception cref="std::bad_alloc">The state could not be built.</exception>
+    /// <remarks>Runs once per bot start, off the UI thread (the store's quick check reads every page: milliseconds at 1 MB).</remarks>
+    MessagingStateStoreLoad LoadMessagingStateStoreIn(const std::wstring& profileDir, const std::wstring& stateFile);
+
     // ===== what the service needs from the app ================================================
 
     // Each member may be empty (the test harness): the service then answers "not available".
@@ -277,6 +336,9 @@ namespace Agentmaster::Msg
         // answered or the time is up, and must never run on a window's UI thread: the service calls it on a worker thread of
         // its own. Empty = no window step (the launch goes to the engine's choice of window).
         std::function<std::vector<WindowCensus>(uint32_t timeoutMs)> windowCensus;
+        // POWERSHELL7.md: why NO session can start on the PC at the moment (it has no PowerShell 7), as whole sentences for a topic;
+        // "" = they can. Asked before every start the bot makes (_folderMissingNote), on its own threads. Empty = never blocked.
+        std::function<std::wstring()> startBlocked;
         // §21.40: the native claude.exe the engine launches sessions with (Engine::claudeExePath; "" = Claude Code not found), for
         // /status's account and plan usage, which Claude Code prints itself (ClaudeStatusProbe). Called on the poll thread when a
         // report starts (_startClaudeStatusReport hands the path to the report's worker), and (§21.43) on the voice thread for
@@ -291,6 +353,13 @@ namespace Agentmaster::Msg
     // (OnTapHoldsGone, private — only a TapHold calls it, through the interface).
     class MessagingService : public std::enable_shared_from_this<MessagingService>, public TapReleaseSink
     {
+        /// <summary>
+        /// §21.67: the m5 suite's way in (tests/messaging_test_peer.h defines it; no other program does): the card's path from a
+        /// change to the outbox and back from the answer runs there without threads, clocks or a network, and so does the voice2text
+        /// topic's (§21.66) from a transcript, a tap or a refusal to the message Telegram gets.
+        /// </summary>
+        friend struct MessagingServiceTestPeer;
+
     public:
         /// <summary>Creates the service stopped. Apply() starts it when the settings ask for it.</summary>
         /// <param name="registry">The fleet (the topics' input, the queue the prompts go into).</param>
@@ -572,6 +641,20 @@ namespace Agentmaster::Msg
         /// change sets them again (the file on disk is untouched).</exception>
         /// <exception cref="std::system_error">From std::unique_lock on a lock failure the OS reports (not expected).</exception>
         void _saveStateIfDirty(bool force, int64_t lockWaitMs = -1);
+        /// <summary>
+        /// Writes the state document as state.json, the guarded way: the file's residue (PERSISTENCE.md §17) and the writer stamp,
+        /// the no-op gate (bytes equal to the last write are not written), the backup copy at most once a minute, the state-file
+        /// guard, the atomic write, the shadow. JSON mode's save, and the store's EXPORT (§21.64: the file an older build reads).
+        /// Caller holds `_stateSaveMtx`.
+        /// </summary>
+        /// <param name="doc">The document (consumed).</param>
+        /// <param name="now">The save's wall clock (the backup copy's gap).</param>
+        /// <param name="lockWaitMs">The longest wait for `_mtx` when a failure marks the state dirty again (as _saveStateIfDirty).</param>
+        /// <param name="markDirtyOnFailure">True in JSON mode: a failed write marks the state dirty, so the next tick tries again.
+        /// False for the export: the store already holds the state, and the export stays due.</param>
+        /// <returns>True when state.json now holds the document (written, or already holding exactly these bytes).</returns>
+        /// <exception cref="std::bad_alloc">Serializing may fail to allocate (the file on disk is then untouched).</exception>
+        bool _writeStateJson(json::Value doc, int64_t now, int64_t lockWaitMs, bool markDirtyOnFailure);
 
         // ----- the outbox -----
         /// <summary>
@@ -686,7 +769,10 @@ namespace Agentmaster::Msg
         }
         /// <summary>
         /// Queues an item; an item with no seq yet (0) gets the next one, an item that carries one keeps it (a fallback, a chunk).
-        /// A queued item with the same non-empty key is replaced. §21.28: inside a TapScope (a tapped button's handler or a
+        /// A queued item with the same non-empty key is replaced. §21.67: an EDIT that replaces a queued edit takes its place in the
+        /// order and the better of their two priorities - it is the same call with a newer text. At the back of the queue instead,
+        /// a card that changed every few seconds never got its turn behind a long backlog, and a tapped button's edit fell from an
+        /// answer's priority to a card's when the next change replaced it. §21.28: inside a TapScope (a tapped button's handler or a
         /// continuation of its work) the item also gets one hold per tap in scope — the tap's answer then waits until Telegram has
         /// answered this call — and a replaced item hands its holds to its replacement; an answerCallbackQuery item never holds.
         /// </summary>
@@ -694,6 +780,43 @@ namespace Agentmaster::Msg
         /// <exception cref="std::bad_alloc">If the item, its holds or the outbox cannot grow (a hold made so far goes, which may
         /// answer a tap early, never late).</exception>
         void _enqueue(OutItem item);
+        /// <summary>
+        /// §21.67: runs an item's callback with Telegram's answer, or with the last gate's when the call was not worth making. What the
+        /// callback queues holds the item's tapped buttons (§21.28); the item's own holds go when it does. Send thread. Never
+        /// throws: a throwing callback is logged (Rule #18), and what it would have recorded is found again by its own state machine.
+        /// </summary>
+        /// <param name="item">The answered item.</param>
+        /// <param name="r">The answer.</param>
+        void _answerItem(OutItem& item, const TgResult& r) noexcept;
+        /// <summary>
+        /// §21.67, the LAST GATE's question: does this item only ask for what its message shows already (ShownEdits)? Asked right
+        /// before the call, after a late render (OutItem::beforeSend) had its say. Send thread; takes `_mtx`.
+        /// </summary>
+        /// <param name="item">The item about to go.</param>
+        /// <param name="print">Out: the edit's print, for _noteEditAnswered; nullopt for anything the gate does not watch - a post, a
+        /// delete, an edit that uploads a file (its bytes are no part of its parameters), a send of the secretary bot.</param>
+        /// <returns>True when the call would change nothing: the item is answered "message is not modified" instead.</returns>
+        /// <remarks>Never throws: a print that cannot be made is no print, and the edit simply goes.</remarks>
+        bool _editChangesNothing(const OutItem& item, std::optional<uint64_t>& print) noexcept;
+        /// <summary>
+        /// §21.67: what Telegram's answer to an edit says about its message: shown (taken, or "not modified"), or not certain any more
+        /// (every other answer but a 429, which leaves the message as it was). Send thread; takes `_mtx`. Never throws: a print that
+        /// cannot be kept is forgotten.
+        /// </summary>
+        /// <param name="item">The item that went.</param>
+        /// <param name="print">The print _editChangesNothing gave; nullopt forgets the message when the item was an edit.</param>
+        /// <param name="r">The answer.</param>
+        void _noteEditAnswered(const OutItem& item, const std::optional<uint64_t>& print, const TgResult& r) noexcept;
+        /// <summary>
+        /// §21.67: makes what is queued for a topic go FIRST, in its order: every post into the thread, and the delete of a card its
+        /// session replaced. A ring (a card re-posted with sound) and a turn's reply go at the head of the queue, so what the topic
+        /// was told before them must be lifted too, or it would land below them. A history replay is left alone: it is hundreds of
+        /// messages, and it waits for everyone by design.
+        /// </summary>
+        /// <param name="sessionId">The topic's session (its replaced card's delete).</param>
+        /// <param name="threadId">The topic's thread; 0 does nothing.</param>
+        /// <exception cref="std::bad_alloc">If a key cannot be built (nothing was lifted then).</exception>
+        void _liftThreadPosts(const std::wstring& sessionId, int64_t threadId);
         /// <summary>The next outbox sequence number (for a message whose parts and fallbacks must keep one place). Takes `_mtx`.</summary>
         uint64_t _takeOutSeq();
 
@@ -1063,9 +1186,10 @@ namespace Agentmaster::Msg
         /// a message id (the STICKY CARD, §21.5). Marks the record's card "in flight" (-1) until Telegram answers;
         /// a refused send leaves it 0 with `cardPostedMs` = now, and `_refreshCard` tries a new card a minute later.
         /// `ping` sends it WITH SOUND — the notification for a state the user must know about (claude exited, an
-        /// Error, a permission prompt; §21.6), which the card itself now says instead of a bot message. `textHash`
-        /// (CardTextHash) is recorded as the text the topic shows. The answer is matched to its topic by THREAD,
-        /// so a topic carried over to another session meanwhile (a Rekey) still learns its card's message id.
+        /// Error, a permission prompt; §21.6), which the card itself now says instead of a bot message. `face`
+        /// (§21.67: the card's text, facts and place line) is recorded as what the topic shows, once Telegram took the post. The
+        /// answer is matched to its topic by THREAD, so a topic carried over to another session meanwhile (a Rekey) still learns its
+        /// card's message id - and nothing else: the post showed the old conversation.
         /// `prio` is the outbox priority of the old card's delete and the new card's send: the cards' own (CardEdit) by default;
         /// SendPriority::Final when a tapped button waits for this post (§21.28: a directory dot's re-post, a tap's change that met
         /// a missing card), so the user's wait is not spent behind the fleet's work logs and card edits.
@@ -1076,7 +1200,39 @@ namespace Agentmaster::Msg
         /// settles a tap's or an edge's picture it carried (_settleTapPicture: delivered, or dropped with a toast or a log line
         /// that says why).
         /// </summary>
-        void _postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, uint32_t textHash, SendPriority prio = SendPriority::CardEdit, std::shared_ptr<const CardPicture> picture = nullptr);
+        void _postCard(const std::wstring& sessionId, int64_t threadId, const std::wstring& text, json::Value markup, int64_t deleteFirst, bool ping, const CardFace& face, SendPriority prio = SendPriority::CardEdit, std::shared_ptr<const CardPicture> picture = nullptr);
+        /// <summary>
+        /// §21.67: records what a topic's card SHOWS, from the answer of the post or edit that put it there: the text's hash and the
+        /// place line on the topic's record (saved, so the next start compares against it), the facts and the draft on the card's
+        /// state. The one writer of TopicRecord::cardTextHash, cardModel, cardEffort and cardContextK besides the resets. Caller
+        /// holds `_mtx` and marks the state dirty.
+        /// </summary>
+        /// <param name="sessionId">The topic's session now (a Rekey may have moved it since the call was queued).</param>
+        /// <param name="t">Its record.</param>
+        /// <param name="face">What the card shows.</param>
+        /// <exception cref="std::bad_alloc">If the card's state cannot be made or a label copied.</exception>
+        void _noteCardShownLocked(const std::wstring& sessionId, TopicRecord& t, const CardFace& face);
+        /// <summary>
+        /// §21.67: takes a card's edit back out of the outbox, unsent - the card is back at what the topic shows, or a re-post is about
+        /// to replace the message. The tapped buttons the edit held are handed over, never dropped in silence: they go on waiting
+        /// with the caller's next send, or are answered when the caller lets the holds go. An edit already on the wire cannot be
+        /// taken back; its answer then finds that nobody waits for it. Caller holds `_mtx`.
+        /// </summary>
+        /// <param name="sessionId">The card's session.</param>
+        /// <param name="holds">Receives the edit's tap holds.</param>
+        /// <returns>True when an edit was still queued.</returns>
+        /// <exception cref="std::bad_alloc">If the key or the hold list cannot be allocated.</exception>
+        bool _dropCardEditLocked(const std::wstring& sessionId, std::vector<TapHoldRef>& holds);
+        /// <summary>
+        /// §21.67: a card edit Telegram did not take. The card waits for no answer any more; a REFUSED text (a 4xx) is not sent again
+        /// until it changes, since the same call would be refused every 20 s, and a failure that says nothing about the text (no
+        /// answer, a 5xx) leaves it due. Send thread; takes `_mtx`.
+        /// </summary>
+        /// <param name="sessionId">The card's session.</param>
+        /// <param name="serial">The edit's number (CardState::queuedSerial); a newer edit's wait is left alone.</param>
+        /// <param name="textHash">The text that was refused.</param>
+        /// <param name="r">The answer.</param>
+        void _noteCardEditFailed(const std::wstring& sessionId, uint64_t serial, uint32_t textHash, const TgResult& r);
         /// <summary>
         /// §21.42: whether card posts and edits carry a picture at all - the one the card has (§21.49: a 🖼️ tap's, or the held photo
         /// by its file_id) - and, since §21.55, whether a state edge takes one by itself: the cog's switch
@@ -1250,16 +1406,19 @@ namespace Agentmaster::Msg
         /// and whether its title links to its topic (§21.17, cardLinked), on the record matched by thread and card id; a rich edit
         /// that went as HTML (refused, or past the rich limit) marks this text refused (CardState::richRefusedHash), so the slow
         /// form upgrade does not retry it until the text changes. §21.42 named it (it was inline in _refreshCard), so an edit made
-        /// later - once its picture settled - could take it along.
+        /// later - once its picture settled - could take it along. §21.67: it runs only when Telegram took the edit (or answered that
+        /// the card shows it already), so it is also where the card's new face becomes what the topic SHOWS (_noteCardShownLocked).
         /// </summary>
+        /// <param name="sessionId">The session whose card was edited (the card's state waits for this answer under it).</param>
         /// <param name="threadId">The card's topic.</param>
         /// <param name="cardMessageId">The card message the edit targets.</param>
-        /// <param name="hash">The card's hash (CardTextHash of the classic text and the buttons).</param>
+        /// <param name="face">What the edit puts on the card.</param>
+        /// <param name="serial">The edit's number: only the newest edit's answer ends the card's wait (CardState::queuedSerial).</param>
         /// <param name="wantRich">The edit asked for the rich form.</param>
         /// <param name="wantLinked">The edit's title links to its topic (the bot's username was known).</param>
         /// <returns>The handler, given whether the card shows the rich form (callable from the send loop's thread; takes `_mtx`).</returns>
         /// <exception cref="std::bad_alloc">If the handler cannot be allocated.</exception>
-        std::function<void(bool)> _cardEditFormHandler(int64_t threadId, int64_t cardMessageId, uint32_t hash, bool wantRich, bool wantLinked);
+        std::function<void(bool)> _cardEditFormHandler(const std::wstring& sessionId, int64_t threadId, int64_t cardMessageId, const CardFace& face, uint64_t serial, bool wantRich, bool wantLinked);
         /// <summary>
         /// §21.42: hands one picture to the drawing worker - one thread, started when a job arrives and ending when the queue is
         /// empty, so taps on several cards draw one picture at a time (~90-185 ms each, never on a UI thread). Any thread; takes
@@ -1690,6 +1849,12 @@ namespace Agentmaster::Msg
         /// are what it shows: at an answer's priority, holding the tapped button, without moving the card's edit gap. And a card
         /// whose ONLY change is 🖼️ itself (the cog's switch flipped, or the first start of a build that has the button) is re-edited
         /// through the slow upgrade's slot like a form-only change, so adding the button never edits the whole chat in a burst.
+        /// §21.67: an edit must be worth its call. What the topic shows is what Telegram answered; while an edit is on its way, the
+        /// card is compared with what that edit will show. One still in the outbox is brought up to date in its place (the same
+        /// call says the newest), and taken back when the card is again what the topic shows. Any other difference goes by
+        /// DecideCardEdit: a changed fact now or after the gap, a ticking context size or a draft being typed only with the next
+        /// change, and a difference no fact explains (a restart, a new day, the global pause, a new build's layout) through the slow
+        /// lane. A ring goes at the head of the queue, with its topic's earlier posts before it (_liftThreadPosts).
         /// </remarks>
         /// <param name="sessionId">The topic's session.</param>
         /// <param name="force">Edit now, past the edit gap.</param>
@@ -1706,7 +1871,9 @@ namespace Agentmaster::Msg
         /// for a card whose rich form Telegram refused for this very text (CardState::richRefusedHash). Taking the slot stamps it
         /// and logs how many cards still wait. Takes `_mtx`. §21.49: a card whose only change is its 🖼️ button (`pictureButton`)
         /// takes the same slot - the same one edit per gap across all topics, shared with the form upgrade - and its log line says
-        /// so instead of counting the form's cards.
+        /// so instead of counting the form's cards. §21.67: so does a card whose session did not change, only how it is drawn
+        /// (SlowCardEdit::Drawing), and the lane opens kCardSlowEditsOpenMs after the bot's start: a card edited while the start is
+        /// still settling is edited twice.
         /// </summary>
         /// <param name="sessionId">The topic's session.</param>
         /// <param name="hash">The card's classic hash (what TopicRecord::cardTextHash holds).</param>
@@ -1714,9 +1881,9 @@ namespace Agentmaster::Msg
         /// <param name="wantLinked">§21.17: whether the card's title should link to its topic (the bot's username is known). A card
         /// that lacks its link is upgraded through this slot too, even when Telegram refused its rich form for this text (the
         /// edit then falls back to the classic form, which carries the link).</param>
-        /// <param name="pictureButton">§21.49: the edit only adds or removes the card's 🖼️ (the log line's words).</param>
+        /// <param name="why">What the edit is for (the refused-form rule and the log line's words).</param>
         /// <returns>True when the card is re-edited now.</returns>
-        bool _takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, bool pictureButton = false);
+        bool _takeCardFormatSlot(const std::wstring& sessionId, uint32_t hash, bool wantRich, bool wantLinked, SlowCardEdit why = SlowCardEdit::Form);
         /// <summary>
         /// The bot's @username WITHOUT the '@' for the topic links of titles (§21.17), "" until this run's first getMe answered.
         /// A copy of `_botUsername` behind its own LEAF lock (`_linkBotMtx`), so every send path can read it whatever its caller
@@ -1795,6 +1962,17 @@ namespace Agentmaster::Msg
             int64_t lastTranscriptCheckMs{ 0 };
             int64_t lastResolveMs{ 0 };
             /// <summary>
+            /// PRESSURE_POINTS.md §6 — the follow's change gate (_followTranscript): the transcript the last read was of, whether
+            /// that read reached the file's end (no torn line or capped read left behind), the watch's epoch and transcript
+            /// sequence taken just before it, and when it stat'ed. While all of them still hold and the watch is healthy, nothing
+            /// was written to the file since, and the tick skips its stat — at most kFollowResyncMs apart.
+            /// </summary>
+            std::wstring followPath;
+            bool followCaughtUp{ false };
+            uint64_t followSeenEpoch{ 0 };
+            uint64_t followSeenTranscriptSeq{ 0 };
+            int64_t followLastStatMs{ 0 };
+            /// <summary>
             /// §21.12: the current turn's PROMPT (its message id as its send answers; see PromptRef) — the final reply quotes it
             /// and its status follows the turn. Null until the mirror sees a prompt in this run (then rebuilt from the
             /// TopicRecord's persisted promptMessageId).
@@ -1867,6 +2045,34 @@ namespace Agentmaster::Msg
             // the edge at most; a read that brings no picture, a picture dropped unread or the session's next edge ends the wait at
             // once (CardRingWaitsForPicture), and a change into Running before the ring went drops the ring itself.
             int64_t ringWaitsUntilTickMs{ 0 };
+            // §21.67: the newest EDIT of this card that Telegram has not answered yet - what it puts on the card (textHash 0 = none
+            // waits), its number (an older edit's late answer must not end a newer one's wait), the form it asks for, and when it was
+            // queued (kCardEditAnswerStallMs: an answer that never comes is forgotten). While one waits, the card is compared with
+            // THIS face: it is what the topic will show.
+            CardFace queued;
+            uint64_t queuedSerial{ 0 };
+            bool queuedRich{ false };
+            bool queuedLinked{ false };
+            int64_t queuedAtTickMs{ 0 };
+            // §21.67: the facts and the draft the shown card stands for: recorded with every answered post and edit; before the
+            // first of a run, what the card's first look found - so what differs then came with the restart, not from the session
+            // (0 when the topic's record knows no text: the card is another conversation's, and any facts are a change).
+            uint32_t shownFacts{ 0 };
+            uint32_t shownDraft{ 0 };
+            // §21.67: the last look: the wanted text's hash and its facts (rendered again only when the text moved; 0 = no look yet),
+            // and the draft's words with the moment they last changed (0 = before the first look: they have stood still).
+            uint32_t seenHash{ 0 };
+            uint32_t seenFacts{ 0 };
+            uint32_t seenDraft{ 0 };
+            int64_t draftSinceTickMs{ 0 };
+            // §21.67: the same for the context size (thousands of tokens): how long it has stood still (kCardContextSettleMs).
+            int64_t seenContextK{ 0 };
+            int64_t contextSinceTickMs{ 0 };
+            // §21.67: the text Telegram refused for good (a 4xx): not sent again until the card says something else. 0 = none.
+            uint32_t refusedHash{ 0 };
+            // §21.67: since when newer messages sit below the card (GetTickCount64 ms; 0 = none do): how long its edits have been
+            // waiting for the re-post that replaces it (kCardEditRepostWaitMs).
+            int64_t behindSinceTickMs{ 0 };
         };
         void _followTranscript(const std::wstring& sessionId, TopicRecord& topic, Mirror& m, const SessionInfo& s);
         void _applyItems(const std::wstring& sessionId, TopicRecord& topic, Mirror& m, const std::vector<TopicItem>& items, const SessionInfo& s);
@@ -1974,10 +2180,14 @@ namespace Agentmaster::Msg
         /// again and no 60 s default runs; 0 (the default) asks on the card as before. Ignored for any other text.</param>
         /// <param name="queuedId">§21.57.7: receives the new prompt's id when it was queued (a ➕ re-queue's own post becomes its ticket);
         /// nullptr (the default) = not wanted.</param>
-        /// <returns>True when the prompt went into the queue; false when the session is closed or the text was refused (each answered
-        /// in the topic).</returns>
+        /// <param name="voiceSlotId">§21.65: the SLOT a voice note was given at its arrival ("" = none, the default): the words then
+        /// FILL that prompt (_fillVoiceSlot — its place, id and ticket stay, a ⚡ Steer tapped meanwhile runs) instead of queueing a
+        /// new one, and a slot that left the queue meanwhile is never queued again by this call.</param>
+        /// <returns>True when the prompt went into the queue (or filled its slot); false when the session is closed, the text was
+        /// refused (each answered in the topic), or the slot is gone.</returns>
         /// <exception cref="std::bad_alloc">If the prompt, a reply or a log line cannot be allocated.</exception>
-        bool _queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption = 0, std::wstring* queuedId = nullptr);
+        bool _queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption = 0,
+                                std::wstring* queuedId = nullptr, const std::wstring& voiceSlotId = {});
         /// <summary>
         /// Runs an Agentmaster /command in a session's topic — typed, or a card button that names one (§21.24) — and replies in the
         /// topic (a refused or unknown one says why). §21.28: called from a tapped button, it runs inside the tap's scope, so its
@@ -1997,6 +2207,16 @@ namespace Agentmaster::Msg
         // An action token's lifetime in hours as milliseconds (the backlog question lives 2 h, a confirm 1 h).
         static int64_t kTokenTtlMsFor(int hours) noexcept;
         void _sweepTokens();
+        /// <summary>
+        /// /sendnow and the /queue list's ▶ Send next now: the Manager's Send-now recipe for the session's FIRST waiting prompt —
+        /// the delete check for a phone message (§21.57.6), the Sent mark committed to the store, then the one send seam
+        /// (SessionRegistry::SubmitPrompt), rolled back to Pending with a line when it is not accepted. §21.65: when that first
+        /// prompt is a voice note whose words are still being transcribed, nothing is marked or sent — its steer is remembered
+        /// instead (_steerQueuedPrompt), so it goes the moment its words are in, and the reply says so. Poll thread.
+        /// </summary>
+        /// <param name="sessionId">The topic's session.</param>
+        /// <param name="threadId">The topic (every answer is a reply there).</param>
+        /// <exception cref="std::bad_alloc">If a reply or a record cannot be allocated.</exception>
         void _sendnow(const std::wstring& sessionId, int64_t threadId);
         /// <summary>
         /// /steer (§21.33): the words go into the session's input box NOW — the Manager's Send now with a new prompt, so a running
@@ -2101,13 +2321,18 @@ namespace Agentmaster::Msg
         /// §21.57.5 ⚡ Steer: /steer's path for a prompt that already WAITS — DecideSteer on the session's facts, the delete check,
         /// the prompt first in the queue and marked Sent, SubmitPrompt with its own id, the steer watch (_steers) so a later decline
         /// is told once. A tab that is not running, an ended claude or an open menu keep it FIRST in the queue (the toast says why).
+        /// §21.65: a voice note whose words are still being transcribed (its slot) is not moved and not sent: the steer is
+        /// REMEMBERED (_voiceSteers) and runs the moment the words fill the slot (_fillVoiceSlot calls this again then) — the user's
+        /// "as if I pressed steer right after the transcription"; its ticket says so meanwhile.
         /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="promptId">The waiting prompt.</param>
         /// <param name="threadId">The topic (the watch's notice goes there).</param>
+        /// <param name="sentNow">Receives true when the words were handed to the session's input box now (the "⚡ Sent now." path),
+        /// false for every other outcome (kept first, refused, remembered for a slot); nullptr (the default) = not wanted.</param>
         /// <returns>The toast.</returns>
         /// <exception cref="std::bad_alloc">If a record or a log line cannot be allocated.</exception>
-        std::wstring _steerQueuedPrompt(const std::wstring& sessionId, const std::wstring& promptId, int64_t threadId);
+        std::wstring _steerQueuedPrompt(const std::wstring& sessionId, const std::wstring& promptId, int64_t threadId, bool* sentNow = nullptr);
         /// <summary>
         /// §21.57.5 🗑 Delete (and ❌, the /queue list's ✖): takes a waiting prompt out of the queue, takes the ✍ off its messages, and
         /// turns its ticket into "Removed" with ↩ Undo for kQueueUndoWindowMs (the prompt as it was is kept for that long).
@@ -2203,6 +2428,27 @@ namespace Agentmaster::Msg
         /// <returns>The outcome, plain text (one sentence).</returns>
         /// <exception cref="std::bad_alloc">If the outcome text or a hold cannot be allocated.</exception>
         std::wstring _reactivate(const std::wstring& sessionId);
+        /// <summary>
+        /// FOLDER_GATE.md (THE MISSING-FOLDER GATE, Telegram's half): why a start of the session would fail — the PC has no
+        /// PowerShell 7 (ServiceHooks::startBlocked, asked first), or its working folder was moved, renamed or deleted — in plain
+        /// words for the topic; "" when nothing is known to stand in the way.
+        /// The poll thread never blocks on an offline share: the folder is asked through SharedFolderProber (a bounded wait),
+        /// and only a quick "not a folder" is read again exactly (ProbeWorkingFolder: an access refusal is not "missing").
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <returns>The reason, plain text (whole sentences, the folder named), or "".</returns>
+        /// <remarks>Never throws: a failure is logged (Rule #18) and reads "" (the start goes on, as before the gate).</remarks>
+        std::wstring _folderMissingNote(const std::wstring& sessionId) const noexcept;
+        /// <summary>
+        /// FOLDER_GATE.md: starts a dormant tab for the phone (the "start" session action), unless its folder is missing — then the
+        /// tab stays dormant and the topic is told why, at most once per session in ten minutes (every waiting message would
+        /// otherwise repeat it). Replaces the bare "start" call of every place that starts a tab so its queue can deliver.
+        /// </summary>
+        /// <param name="sessionId">The session whose tab should start.</param>
+        /// <param name="where">The calling path, for the log line.</param>
+        /// <returns>True when the start was asked of the window; false when the folder is missing (nothing started).</returns>
+        /// <exception cref="std::bad_alloc">If a text cannot be allocated (the callers' own try blocks catch it).</exception>
+        bool _startDormantTab(const std::wstring& sessionId, const wchar_t* where);
         /// <summary>
         /// A directory DOT's tap (§21.16.7): puts the tab's topic FIRST in Telegram's thread list — the way into a topic on
         /// Telegram Android, which opens no topic from a link. It asks the tick for a silent re-post of the topic's sticky card
@@ -2435,6 +2681,90 @@ namespace Agentmaster::Msg
         /// <param name="result">What the window did (ParseRemoteEscResult of its word).</param>
         /// <param name="taps">The request's tap holds (each tap's toast is set through them).</param>
         void _onEscAnswered(const std::wstring& sessionId, int64_t threadId, bool fromCard, SessionState stateAtTap, RemoteEscResult result, const std::vector<TapHoldRef>& taps) noexcept;
+        /// <summary>
+        /// The card's ⏎ Enter (§21.61; the user's pick of 2026-11-25, "The raw key, exactly like Esc"): ONE Enter key into the
+        /// session's terminal, at once - no question, whatever the screen shows (a prompt is submitted, an open menu or dialog gets
+        /// its highlighted option picked). What the service can refuse alone is answered here as the toast: a closed session, a
+        /// parked tab, an exited claude, a Codex session, a tab waiting at the conversation hold's gate (an Enter there would start
+        /// a second claude: _conversationHoldWaiting), a second Enter within kRemoteEnterKeyGapMs. Everything else goes to the
+        /// hosting window (_pressEnterKeyRemote), which judges it again on its UI thread, reads what the key meets, presses, and
+        /// answers - its answer becomes the toast.
+        /// </summary>
+        /// <remarks>
+        /// ⚠ An empty return means "the window's answer sets the toast": the caller must NOT answer the tap itself then - the
+        /// window's reply runs on its own UI thread, possibly before this returns, and an answer("") after it would wipe its toast.
+        /// §21.28: the button stays busy until the window answered, and - when the key met a prompt or a Needs-approval dialog -
+        /// until the card shows what came of it (RemoteEnterKeyAwaitsCard, _awaitCardChange). Not /enter (§21.47, _enterRemote):
+        /// that typed command presses only on a prompt in the box; this card button has no typed twin.
+        /// </remarks>
+        /// <param name="sessionId">The card's session.</param>
+        /// <param name="threadId">The topic (unused by the outcome, which is a toast; passed on like ⎋ Esc's).</param>
+        /// <returns>The toast of a refusal decided here; "" when the request went to the window.</returns>
+        /// <exception cref="std::bad_alloc">If the record, the hold file's read, the toast or the request cannot be allocated.</exception>
+        /// <exception cref="std::system_error">If the stamp's mutex cannot be locked (_claimEnterKeyPress).</exception>
+        std::wstring _enterKeyFromCard(const std::wstring& sessionId, int64_t threadId);
+        /// <summary>
+        /// §21.61: claims the session's next ⏎ Enter against kRemoteEnterKeyGapMs (RemoteEnterKeyTooSoon on the monotonic clock) and
+        /// stamps it, so a double tap stays ONE key - a second Enter right behind the first would press into whatever the first one
+        /// opened (a multi-step dialog's next step). The stamp goes in BEFORE the request leaves (a second tap can arrive before the
+        /// window's answer) and is taken back when the window wrote nothing (_releaseEnterKeyPress), so a refused Enter never blocks
+        /// the retry it invites. Its own stamp, apart from ⎋ Esc's: an Esc then an Enter are two keys the user chose.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <returns>True when the Enter may be asked for now; false inside the previous one's window (nothing stamped).</returns>
+        /// <exception cref="std::bad_alloc">If the stamp's entry cannot be allocated.</exception>
+        /// <exception cref="std::system_error">If the mutex cannot be locked.</exception>
+        bool _claimEnterKeyPress(const std::wstring& sessionId);
+        /// <summary>§21.61: takes a claimed ⏎ Enter's stamp back (the window wrote nothing, or nobody answered). Never throws: a failure is logged and the stamp then expires by itself after kRemoteEnterKeyGapMs.</summary>
+        /// <param name="sessionId">The session.</param>
+        void _releaseEnterKeyPress(const std::wstring& sessionId) noexcept;
+        /// <summary>
+        /// §21.61: sends kPressEnterKeyAction to the windows; the one that hosts the tab judges it (DecideRemoteEnterKey), reads what
+        /// the key meets (only for the toast), writes ONE Enter and answers, and _onEnterKeyAnswered sets the tapped button's toast.
+        /// When no window answers at all (every window's copy of the reply goes without a call: no window hosts the tab), the reply's
+        /// guard sets kRemoteEnterKeyUnansweredText and takes the stamp back. The caller has claimed the press (_claimEnterKeyPress).
+        /// </summary>
+        /// <remarks>
+        /// §21.28: the reply and its guard carry the holds of the calling scope's tap (the card's ⏎ Enter), so the button stays busy
+        /// until the outcome is in.
+        /// </remarks>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The topic (passed to the outcome's teller; a toast needs none).</param>
+        /// <param name="stateAtTap">The session's state when the user tapped (the toast's wording, and whether the card is awaited).</param>
+        /// <exception cref="std::bad_alloc">If the request, its reply or its guard cannot be allocated.</exception>
+        void _pressEnterKeyRemote(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap);
+        /// <summary>
+        /// §21.61: the window's answer to a ⏎ Enter request, on THAT window's UI thread (inside a scope of the request's taps): the toast
+        /// (RemoteEnterKeyOutcomeText - what the key met, or why nothing was pressed), the stamp taken back when nothing was written,
+        /// the card awaited when the key met something the card will show (RemoteEnterKeyAwaitsCard, §21.28), and the [nav] line.
+        /// Never throws: a failure is logged (Rule #18), and the tap is then answered with what was set so far.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <param name="stateAtTap">As _pressEnterKeyRemote's.</param>
+        /// <param name="answer">What the window did and what the key met (ParseRemoteEnterKeyReply of its reply).</param>
+        /// <param name="taps">The request's tap holds (each tap's toast is set through them).</param>
+        void _onEnterKeyAnswered(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap, const RemoteEnterKeyAnswer& answer, const std::vector<TapHoldRef>& taps) noexcept;
+        /// <summary>
+        /// §21.62 (the user's pick of 2026-11-25, "Telegram card"): the card's 🔁 Restart now (`now` true) and ✋ Stop (`now` false) -
+        /// sends kAutoRestartNowAction / kAutoRestartStopAction to the windows; the one that hosts the tab runs its planned automatic
+        /// restart at once (the wait skipped; a hold still holds) or stops it for this error (no restart, no toast at the PC), and
+        /// answers with an AutoRestartControlResultWord that becomes the tapped button's toast. A tap the service can answer alone
+        /// (a closed session, no plan on the record any more: a stale card) is answered here, with no round trip.
+        /// </summary>
+        /// <remarks>
+        /// §21.28: the reply and its guard carry the holds of the tap, so the button stays busy until the window answered - and,
+        /// when it acted, until the card's edit (the plan's line goes) is in. When no window answers at all (none hosts the tab),
+        /// the guard sets the Failed toast. Stateless like every card verb: the window judges the session's CURRENT plan.
+        /// </remarks>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The topic (passed to the outcome's teller; a toast needs none).</param>
+        /// <param name="now">True for 🔁 Restart now, false for ✋ Stop.</param>
+        /// <returns>The toast when the service answered alone; empty when the window's answer sets it (the caller must then leave
+        /// the tap alone: an answer("") after the window's reply would wipe its toast).</returns>
+        /// <exception cref="std::bad_alloc">If the request, its reply or its guard cannot be allocated.</exception>
+        /// <exception cref="std::system_error">If a mutex cannot be locked.</exception>
+        std::wstring _autoRestartFromCard(const std::wstring& sessionId, int64_t threadId, bool now);
         /// <summary>
         /// §21.41: the shared park of the card's 🌙 Deactivate and /deactivate (typed at rest, or its "Park now") - sends
         /// kDeactivateAction to the windows (with kDeactivateCutOffTurnArg only when the user confirmed cutting a turn off); the one
@@ -2884,7 +3214,8 @@ namespace Agentmaster::Msg
         /// spaces) and a model to pre-pick (ParseNewSessionArgs).</param>
         /// <param name="msg">The user's message (its id is quoted by the line where it was asked; with `holdMessage`, its copy is
         /// what the thread holds).</param>
-        /// <param name="fromThread">Where it was asked: 0 = the main view, else the Search topic's thread.</param>
+        /// <param name="fromThread">Where it was asked: 0 = the main view, else the Search topic's thread or (§21.66) the voice2text
+        /// topic's — the refusals are answered there, and the logs name which.</param>
         /// <param name="holdMessage">True: the message's WORDS open the thread — it is named after them (NewThreadNameForMessage),
         /// and holds them as the session's first prompt, remembered as moved (their edits go there, and no reply inside the thread
         /// quotes them). False: /newsession — the thread is named kNewSessionThreadName and holds nothing.</param>
@@ -2993,7 +3324,7 @@ namespace Agentmaster::Msg
         /// <param name="colorMode">The tab color mode of the sync.</param>
         /// <param name="inStartupHold">§21.25: the sync's start-up hold (windows still restoring their tabs): no bind times out
         /// meanwhile — its deadline starts over when the hold ends.</param>
-        void _adoptBoundThreads(const std::unordered_map<std::wstring, SessionInfo>& byId, TabColorMode colorMode, bool inStartupHold);
+        void _adoptBoundThreads(const std::unordered_map<std::wstring, std::shared_ptr<const SessionInfo>>& byId, TabColorMode colorMode, bool inStartupHold);
         /// <summary>
         /// The owner renamed a session's topic in Telegram (forum_topic_edited): the session takes the name as its title, without
         /// the state glyph and color square the service shows before it (StripTopicNameDecoration) — like /rename, so the tab,
@@ -3129,6 +3460,9 @@ namespace Agentmaster::Msg
             // §21.43: a note in the 🔎 Search topic — no session; _voiceRun gives the transcriber the fleet's folders and tab
             // titles as its vocabulary instead (VOICE.md §5.6). Said explicitly: an empty sessionId must never be read as it.
             bool forSearch{ false };
+            // §21.66: a note in the 🎤 voice2text topic — no session either: the same fleet vocabulary as a Search note (_voiceRun),
+            // and its transcript is POSTED as the topic's text (_voiceTextPost), never read. Never set together with forSearch.
+            bool forText{ false };
             int64_t threadId{ 0 };
             int64_t messageId{ 0 }; // the voice note's message (the reply quotes it; the queued prompt's reactions land on it)
             std::wstring fileId; // Telegram's file_id (getFile names the download)
@@ -3153,9 +3487,18 @@ namespace Agentmaster::Msg
             // (_handleSearchMessage), never queued for a session; false for every held plain message (those go through
             // _handleMessage again, which finds the Search topic by their thread).
             bool forSearch{ false };
+            // §21.66: a voice note of the 🎤 voice2text topic — its transcript is posted back as the topic's text with ⬆️ Merge
+            // (_voiceTextPost), never read as a prompt or a search; false for every held plain message (those go through
+            // _handleMessage again, which finds the voice2text topic by their thread).
+            bool forText{ false };
             std::wstring sessionId; // "" for a Search note
             json::Value msg; // the update's message (a voice item's is read again with the transcript as its text)
             Voice::VoiceTranscript result; // a done voice item's outcome
+            // §21.65: the note's SLOT — the queued prompt that holds its place from its arrival ("" = no slot: the note goes the old
+            // way, through its thread's lane). A note with a slot is kept in `_voiceSlots`, never in a lane: it is in the queue
+            // already, so nothing the user sends after it has to wait behind it (the queue keeps the order; the user's pick).
+            std::wstring slotPromptId;
+            int64_t threadId{ 0 }; // §21.65: a slot item's thread (a lane item's is its lane's key)
         };
 
         mutable std::mutex _voiceMtx;
@@ -3170,6 +3513,11 @@ namespace Agentmaster::Msg
         std::deque<VoiceJob> _voiceJobs; // FIFO across every topic: one engine, one note at a time
         std::map<int64_t, std::deque<VoiceLaneItem>> _voiceLanes; // thread → its lane (exists while it holds anything)
         uint64_t _voiceSeq{ 0 }; // the last lane item number
+        // §21.65: the notes that have a SLOT in their session's queue, in arrival order, until their transcript is in and read (or
+        // fails). Kept apart from the lanes ON PURPOSE: a lane holds every later message of its thread, and a note with a slot must
+        // not — the queue keeps its order. The tick delivers each one as it is done (_voiceDeliverSlot); _voiceStop gives up the
+        // ones still pending and takes their slots out of the queues.
+        std::deque<VoiceLaneItem> _voiceSlots;
 
         mutable std::mutex _mtx; // guards everything below not marked atomic; never held across a network call
         std::condition_variable _tickCv;
@@ -3309,6 +3657,23 @@ namespace Agentmaster::Msg
         /// Guarded by `_stateSaveMtx`.
         /// </summary>
         bool _stateFileReadable{ false };
+        /// <summary>
+        /// §21.64: the bot's state store (state.db: the head row and one row per topic, a save writing only the changed rows);
+        /// null in JSON mode (this start could not use or make it: state.json is saved as before). Opened by _loadState, closed by
+        /// Stop. Guarded by `_stateSaveMtx`.
+        /// </summary>
+        std::unique_ptr<StateDb> _stateDb;
+        /// <summary>
+        /// §21.64: what the stored document holds that this build does not understand (PERSISTENCE.md §17), put back into every
+        /// write; after a write, what that write carried. Null = nothing. Guarded by `_stateSaveMtx`.
+        /// </summary>
+        std::shared_ptr<const StateCompat::ResidueNode> _stateDbResidue;
+        /// <summary>§21.64: this start saves nothing at all (the store is read-only: another process's, or a newer build's). Guarded by `_stateSaveMtx`.</summary>
+        bool _stateSaveDisabled{ false };
+        /// <summary>§21.64: the store changed since state.json was last exported (the export is skipped otherwise). Guarded by `_stateSaveMtx`.</summary>
+        bool _stateExportDirty{ false };
+        /// <summary>§21.64: when state.json was last exported from the store (0 = not yet in this start: the first change exports). Guarded by `_stateSaveMtx`.</summary>
+        int64_t _lastStateExportMs{ 0 };
         uint64_t _registryObserver{ 0 };
         bool _tickRequested{ false };
         int64_t _lastMarkerMs{ 0 };
@@ -3369,6 +3734,19 @@ namespace Agentmaster::Msg
         /// from the log which kind had piled up; not counted in the line's call total (the census counts each call once).
         /// </summary>
         std::map<std::wstring, uint32_t> _editsByKind;
+        /// <summary>
+        /// §21.67: the edits that did NOT go since the last traffic line, by why, under `_mtx`; logged and cleared with the census as
+        /// `spared(…)`: "same" the last gate's (an edit that would have changed nothing), "withdrawn" a card's queued edit taken
+        /// back because the card was again what the topic shows, or because a re-post replaced it. A growing "same" says that some
+        /// caller asks for the same thing twice.
+        /// </summary>
+        std::map<std::wstring, uint32_t> _editsSpared;
+        /// <summary>§21.67: what every message this run edited shows (the last gate), under `_mtx`. Cleared at every start of the bot and
+        /// when the token names another bot (another chat, other message ids).</summary>
+        ShownEdits _shownEdits;
+        /// <summary>§21.67: numbers the card edits (CardState::queuedSerial), under `_mtx`. Never reset: an answer still on its way when
+        /// the bot restarts must not match an edit of the new run.</summary>
+        uint64_t _cardEditSerial{ 0 };
         int64_t _lastTrafficLogMs{ 0 };
         /// <summary>
         /// The topic list's ORDER keys (§21.8), refreshed by every sync from the live sessions: session id ->
@@ -3740,6 +4118,39 @@ namespace Agentmaster::Msg
         std::map<int64_t, int64_t> _voiceEchoNotes;
         /// <summary>The most echo -> note pairs _voiceEchoNotes keeps (a ❌ or ➕ reply to an older echo finds no note and is answered so).</summary>
         static constexpr size_t kVoiceEchoNotesMax = 400;
+        /// <summary>§21.65: a ⚡ Steer tapped on a voice note while its words were still being transcribed (its slot).</summary>
+        struct VoiceSteer
+        {
+            std::wstring sessionId; // the session whose queue holds the slot
+            int64_t threadId{ 0 }; // the topic the tap came from (the steer's watch and a deferred notice go there)
+            int64_t armedMs{ 0 }; // when it was tapped (wall-clock ms; the log says how long the words took after it)
+        };
+        /// <summary>
+        /// §21.65: the steers waiting for their note's words, by the slot's prompt id. Set by ⚡ Steer (and /sendnow, ▶ Send next now)
+        /// on a slot; taken by the fill, which runs the steer at that moment (the user's "as if I pressed steer right after the
+        /// transcription"); erased when the slot is given up or removed. In memory only, like the slot itself.
+        /// </summary>
+        std::unordered_map<std::wstring, VoiceSteer> _voiceSteers;
+        /// <summary>§21.65: a note's outcome that came while its slot was OUT of the queue (removed with ↩ Undo still possible).</summary>
+        struct VoiceLate
+        {
+            std::wstring sessionId; // the session whose queue held the slot
+            bool ok{ false }; // the transcription succeeded (`text` = the words) or failed (`text` = the reason)
+            std::wstring text; // the words, or the failure's reason
+            int64_t untilMs{ 0 }; // dropped after this (the Undo window it could serve is over)
+        };
+        /// <summary>
+        /// §21.65: the outcomes kept for ↩ Undo, by the slot's prompt id (_noteVoiceLate, _resolveVoiceSlotLate). Without them an
+        /// Undo after the words came in would put back a slot no transcript will ever fill — a prompt the scheduler holds the queue
+        /// on for good. Pruned by the voice tick past `untilMs`. In memory only.
+        /// </summary>
+        std::unordered_map<std::wstring, VoiceLate> _voiceLate;
+        /// <summary>
+        /// §21.65: the first voice tick of this bot run has swept the tickets a run before left transcribing (_sweepLostVoiceTickets).
+        /// Reset by _voiceStart (a stop and a start in one process sweep again); atomic because _voiceStart and the tick may run on
+        /// different threads.
+        /// </summary>
+        std::atomic<bool> _voiceLostTicketsSwept{ false };
         /// <summary>A ➕ re-queue whose post is in (§21.57.7): the tick queues it as the session's prompt (never the send thread).</summary>
         struct AgainPost
         {
@@ -3813,6 +4224,12 @@ namespace Agentmaster::Msg
         // land within kRemoteEscGapMs - a quick double Esc on an empty box opens Claude Code's Rewind menu. An entry is taken back
         // when the window wrote nothing (_releaseEscPress); at most one per session ever escaped, like _screenImageTapMs.
         std::unordered_map<std::wstring, int64_t> _escPressMs;
+        // §21.61, under `_mtx`: when each session's last ⏎ Enter (the card's raw key) was asked for (GetTickCount64, monotonic;
+        // _claimEnterKeyPress), so two never land within kRemoteEnterKeyGapMs - a double tap's second Enter would press into
+        // whatever the first one opened. Taken back when the window wrote nothing (_releaseEnterKeyPress), like _escPressMs, and
+        // kept apart from it (an Esc then an Enter are two keys the user chose).
+        // ⚠ A data member of MessagingService: a build over older intermediates must purge (Building FAST #5).
+        std::unordered_map<std::wstring, int64_t> _enterKeyPressMs;
         // §21.42: the cards' screenshots - the cog's switch (AppSettings::messagingCardScreenshots, set by Apply), the refusals of a
         // card WITH a picture in a row (a picture that goes through resets it), and the stop for the rest of the run after
         // kCardPictureRefusalsToStop of them (_noteCardPictureRefused).
@@ -4001,6 +4418,10 @@ namespace Agentmaster::Msg
             bool pictureDrawing{ false }; // the current question's previews are being drawn (one picture at a time per card)
             bool decided{ false }; // a decision or a release went to the registry: nothing more goes to the hook
             int64_t finishedMs{ 0 }; // when the card left Open / Sending for good (0 = not yet); forgotten kAskCardKeepMs later
+            // §21.30 "Your words in full": TgPagesHash of the continuation messages already posted under the card (BuildAskCardText's
+            // `more`: a final outcome's words past the card's budget); 0 = none. Every edit renders the card again and gets the
+            // same pages (the split's budget never moves). The hash makes the pages go once, and again only if the words change.
+            uint64_t morePostedHash{ 0 };
         };
         /// <summary>
         /// A question the mirror met that no card shows yet: it waits kAskPairWaitMs for its hook's request, then is posted as the
@@ -4055,6 +4476,9 @@ namespace Agentmaster::Msg
         /// ARRIVAL too, so it never waits through a folder pick to fail — and HOLDS any other message whose thread's lane is not
         /// empty (an edit replaces the held message it edits), the Search topic's included. Poll thread; also the tick thread,
         /// for the hand-over (`heldByNewThread`).
+        /// §21.65: a session's note whose transcript would be read as a PROMPT (DecideVoiceSlot, at its arrival: live, no note
+        /// prompt and no question card waiting, an open session) gets a SLOT in the queue at once (_queueVoiceSlot) and goes to
+        /// `_voiceSlots`, not to its thread's lane — so the messages after it are NOT held: they are queued behind its slot at once.
         /// </summary>
         /// <param name="msg">The Telegram message.</param>
         /// <param name="sessionId">The session whose topic the thread is ("" = none: the Search topic, a new thread, the main view).</param>
@@ -4105,6 +4529,263 @@ namespace Agentmaster::Msg
         /// <param name="threadId">Its thread.</param>
         /// <param name="item">The item.</param>
         void _voiceDeliver(int64_t threadId, VoiceLaneItem& item) noexcept;
+
+        // ----- §21.65: a voice note is a queued prompt from its arrival (Messaging.Voice.cpp, Messaging.Inbound.cpp) -----
+
+        /// <summary>
+        /// §21.65: gives a note that ARRIVED a SLOT in its session's queue — MakeVoiceSlotPrompt at D30's place (after the phone's
+        /// earlier messages, before the runner's own and the left-over ones), the §21.44 "waited" stamp when something is ahead of
+        /// it — and starts a dormant tab so the session is up when the words come. The note keeps its 👀 (no ✍ until the words are
+        /// in: the user's pick); its ticket is posted by the next tick, at once. Nothing when the session closed meanwhile. Poll
+        /// thread, or the tick thread (a new thread's hand-over). Takes no service lock while it calls the registry.
+        /// </summary>
+        /// <param name="sessionId">The topic's session.</param>
+        /// <param name="noteMessageId">The voice note's message.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <returns>The slot's prompt id, or "" when no slot was made (the session is gone or closed).</returns>
+        /// <exception cref="std::bad_alloc">If the prompt or a log line cannot be allocated.</exception>
+        std::wstring _queueVoiceSlot(const std::wstring& sessionId, int64_t noteMessageId, int64_t threadId);
+        /// <summary>
+        /// §21.65: the transcript of a note with a slot FILLS it — _queueRemotePrompt's path for such a note (its one funnel, so a
+        /// bare "/add-dir" is still refused with its usage line and "/add-dir &lt;path&gt;" is watched): the words become the slot's
+        /// text (FillVoiceSlotPrompt; its id, place and ticket stay), ✍ replaces the note's 👀, the "waited" stamp is taken if
+        /// something holds it now, a dormant tab is started, the scheduler is asked to advance — and a ⚡ Steer tapped while it was
+        /// transcribed runs NOW, exactly as if tapped this moment (_steerQueuedPrompt); when that steer cannot send at once, a
+        /// silent reply under the note says why (the tap's toast is long gone). Poll or tick thread, under no service lock.
+        /// </summary>
+        /// <param name="sessionId">The session whose queue holds the slot (the one the note was sent to).</param>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <param name="text">The prompt's words (the topic's reading of the transcript).</param>
+        /// <param name="messageId">The voice note's message.</param>
+        /// <param name="threadId">The topic.</param>
+        /// <returns>True when the slot was filled; false when it is no longer a waiting slot (removed meanwhile) or the text was
+        /// refused (a bare /add-dir, answered in the topic) — the caller then gives the slot up or keeps the words for ↩ Undo.</returns>
+        /// <exception cref="std::bad_alloc">If a reply, the reaction or a log line cannot be allocated.</exception>
+        bool _fillVoiceSlot(const std::wstring& sessionId, const std::wstring& slotId, const std::wstring& text, int64_t messageId, int64_t threadId);
+        /// <summary>
+        /// §21.65: GIVES UP a note's slot: takes it out of its session's queue when it is still a waiting slot, forgets its remembered
+        /// steer and its reaction records (so the reaction sync never takes a reaction off the note that another reading set), and —
+        /// with `endTicket` — ends its ticket as Gone (deleted at the next tick). The scheduler is asked to advance (a prompt behind
+        /// it may go now). Any thread, under no service lock.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <param name="endTicket">True: the ticket ends now (a failed transcription, words read as something else). False: the
+        /// ticket is left Live for the next start to tell the user (_voiceStop: the tick no longer runs).</param>
+        /// <returns>True when a waiting slot was taken out of the queue.</returns>
+        /// <exception cref="std::bad_alloc">If the read cannot be allocated.</exception>
+        bool _dropVoiceSlot(const std::wstring& sessionId, const std::wstring& slotId, bool endTicket);
+        /// <summary>
+        /// §21.65: a note whose slot LEFT the queue while it was transcribed (🗑 Delete, a ❌ reply, the /queue list's ✖, the PC's
+        /// Delete) got its outcome: its words — or its failure — are kept for ↩ Undo (until kQueueUndoWindowMs from now), never
+        /// queued by themselves, so an Undo puts back a prompt with words instead of a slot no transcript will ever fill. Then
+        /// _resolveVoiceSlotLate checks once more: an Undo may have put the slot back between this delivery's look and now.
+        /// </summary>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <param name="sessionId">Its session.</param>
+        /// <param name="ok">The transcription succeeded (`text` holds the words) or failed (`text` holds the reason).</param>
+        /// <param name="text">The words, or the failure's reason.</param>
+        /// <exception cref="std::bad_alloc">If the record cannot be allocated.</exception>
+        void _noteVoiceLate(const std::wstring& slotId, const std::wstring& sessionId, bool ok, const std::wstring& text);
+        /// <summary>
+        /// §21.65: settles a slot that is BACK in its queue (↩ Undo) while its note's outcome came when it was out of it
+        /// (_voiceLate): the words fill it (read like an edit of a waiting message: a command that would be refused gives the slot
+        /// up), a failure gives it up with the usual "could not transcribe" reply. Called after every Undo of a slot and after every
+        /// late outcome; whichever comes second does the work, and one taker only (the record is taken under `_mtx`). Nothing when
+        /// no outcome waits, or the slot is not back. Any thread, under no service lock.
+        /// </summary>
+        /// <param name="slotId">The slot's prompt id.</param>
+        /// <exception cref="std::bad_alloc">If a read, a reply or a log line cannot be allocated.</exception>
+        void _resolveVoiceSlotLate(const std::wstring& slotId);
+        /// <summary>
+        /// §21.65, once per bot run at its first voice tick: a ticket that still shows "🎤 transcribing…" from a run before (its
+        /// record says so, QueueTicket::transcribing) stands for a note whose slot was lost with that run — slots are never saved and
+        /// the voice job lived in memory. Each one ends as Gone (deleted at the next render), the note's stale 👀 comes off, and the
+        /// usual "could not transcribe … send it again" reply goes under the note, while its thread is still a session's topic.
+        /// Tick thread.
+        /// </summary>
+        void _sweepLostVoiceTickets() noexcept;
+        /// <summary>
+        /// §21.65: the 🎤 echo under a voice note (the transcript, with "⚠️ not corrected: …" when the correction failed), posted
+        /// silently quoting the note, with its id recorded for the note (a ❌ or ➕ reply to the echo acts on the note's prompt).
+        /// The one echo of both deliveries (_voiceDeliver, _voiceDeliverSlot). §21.30 "Your words in full": the transcript is never
+        /// cut. A long one goes on in more messages (BuildVoiceEchoPages), each quoting the note with its id recorded the same way.
+        /// Tick thread.
+        /// </summary>
+        /// <param name="threadId">The note's thread.</param>
+        /// <param name="noteMessageId">The note's message.</param>
+        /// <param name="r">The transcript.</param>
+        /// <exception cref="std::bad_alloc">If the text or the outbox item cannot be allocated.</exception>
+        void _postVoiceEcho(int64_t threadId, int64_t noteMessageId, const Voice::VoiceTranscript& r);
+        /// <summary>
+        /// §21.65: one done note that has a SLOT. A failure gives the slot up (its ticket deleted, the usual reply under the note); a
+        /// slot that left the queue while it was transcribed keeps the outcome for ↩ Undo (_noteVoiceLate) and is never queued again
+        /// by itself; otherwise the echo, then the transcript read by _handleTopicMessage with the slot's mark (kVoiceSlotMessageKey:
+        /// the readings decided at the note's arrival are skipped, a plain prompt FILLS the slot) — and a slot still waiting after that
+        /// reading (the words were a /btw, a command, a refused one) is given up. Tick thread.
+        /// </summary>
+        /// <param name="threadId">The note's thread.</param>
+        /// <param name="item">The done item.</param>
+        void _voiceDeliverSlot(int64_t threadId, VoiceLaneItem& item) noexcept;
+
+        // ----- §21.66: the 🎤 VOICE2TEXT topic (Messaging.VoiceText.cpp; its pure half: MessagingVoiceText.h) -----
+        // A dedicated topic like 🔎 Search: a voice note there comes back as TEXT (its words and nothing else, never cut: a copy of the
+        // message is ready to paste), and every transcript after the first carries ⬆️ Merge, which appends it to the transcript above on
+        // one new line and deletes it. No text the bot posts there carries the 🎤 (WithoutMicrophone; the owner's rule of 2026-12-23).
+        // Its thread and its transcripts live in MessagingState (voiceTextThreadId, voiceTextEntries), under `_mtx` like the rest.
+
+        /// <summary>
+        /// §21.66, every tick (right after _ensureSearchTopic): keeps the 🎤 voice2text topic in existence while voice notes are on
+        /// (AppSettings::messagingVoiceEnabled — a topic where every note is refused would only clutter the list). No topic yet (a
+        /// first start with this build, another bot, or one found gone) → createForumTopic with its name, its 🎤 icon and its violet
+        /// creation color (the icon refused → made without it), then the topic's opening message. A topic the state names → ONCE per
+        /// bot start an editForumTopic with its own name and icon: ok or TOPIC_NOT_MODIFIED = it is there (a name the user changed is
+        /// put back); "message thread not found" twice, kVoiceTextGoneProbeGapMs apart = the user deleted it: forgotten with its
+        /// records, and the next tick makes a new one — the owner's "next time you launch it will auto create itself as it's
+        /// missing". A topic deleted while the app runs is found by the outbox's own probes (a held post) and forgotten in
+        /// _settleGoneThread.
+        /// </summary>
+        /// <remarks>
+        /// Paced like every topic call (_awaitCallSlot, _handleTickFlood), and never while creates of the chat are paused (§21.51). A
+        /// refused or unanswered call is tried again after kVoiceTextRetryMs, never on every 1.5 s tick. Tick thread only: the
+        /// _voiceText* retry, check and refusal members are the tick thread's.
+        /// </remarks>
+        /// <exception cref="std::bad_alloc">A call's parameters or a log line may fail to allocate; the tick loop's catch logs it
+        /// (Rule #18), and the next tick tries again.</exception>
+        void _ensureVoiceTextTopic();
+        /// <summary>
+        /// §21.66: a done voice2text note's words POSTED as the topic's text: the words and nothing else (VoiceTextPages, never cut),
+        /// silent, quoting the note — the one page with ⬆️ Merge when the words fit one message and the bot keeps a transcript above
+        /// it — and recorded at the end of MessagingState::voiceTextEntries (found by its note until the post's answer gives its
+        /// message id; a refused post drops the record). Words that are all white space get VoiceTextNoWordsHtml instead. Posted
+        /// whatever the 🎤 echo switch says: the transcript is the topic's whole point. Tick thread (_voiceDeliver).
+        /// </summary>
+        /// <param name="threadId">The note's thread. When it is no longer the voice2text topic (one made again since), the words are
+        /// posted there without a record: they belong to the old topic's list.</param>
+        /// <param name="noteMessageId">The voice note's message (the transcript quotes it).</param>
+        /// <param name="text">The words (the transcript, and the note's caption after it).</param>
+        /// <param name="correctionError">Why the correction failed ("" = it ran, or was not asked for): it follows in a message of its own
+        /// (VoiceTextNotCorrectedHtml), so it is never copied with the words.</param>
+        /// <exception cref="std::bad_alloc">If a page, the record or a log line cannot be allocated.</exception>
+        void _voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError);
+        /// <summary>
+        /// §21.66, every tick (right after _ensureVoiceTextTopic): ONE transcript that a build before 2026-12-23 posted with the 🎤 and
+        /// italics (NextVoiceTextToMakePlain) is edited to its words alone, its ⬆️ Merge kept, so the ones already in the topic copy as
+        /// cleanly as the new ones. Its record is busy until Telegram answers (_onVoiceTextMadePlain), so no merge plans with it
+        /// meanwhile; the next one goes after that answer. Nothing to do — nearly every tick — is one look at the records.
+        /// </summary>
+        /// <remarks>
+        /// Only once this start's check found the topic (`_voiceTextChecked`), behind every post and answer in the outbox
+        /// (SendPriority::WorkLogEdit), and each message once in its life: VoiceTextEntry::plain is saved. Tick thread only.
+        /// </remarks>
+        /// <exception cref="std::bad_alloc">If the edit cannot be allocated; the record is freed first, and the tick loop's catch logs it
+        /// (Rule #18).</exception>
+        void _voiceTextMakePlain();
+        /// <summary>
+        /// §21.66: Telegram's answer to _voiceTextMakePlain's edit (send thread). Taken, "not modified", or refused with any other 400 →
+        /// the record counts as done (VoiceTextEntry::plain); "message to edit not found" → its record goes (the user deleted the
+        /// message); no answer or a passing refusal → the same edit again after kVoiceTextPlainRetryMs. Never throws (Rule #18 inside).
+        /// </summary>
+        /// <param name="messageId">The transcript's message.</param>
+        /// <param name="r">Telegram's answer to the edit.</param>
+        void _onVoiceTextMadePlain(int64_t messageId, const TgResult& r) noexcept;
+        /// <summary>
+        /// §21.66: a message TYPED in the voice2text topic: /newsession opens a new session's thread (§21.48: it works everywhere,
+        /// _openNewSessionThread); any other command (/help, or one of a session's: /search and /search_tab were read before, as in
+        /// every topic) gets VoiceTextHelpHtml; plain words are left as they are — the owner's own notes beside the transcripts.
+        /// Poll thread, or the tick handing back a message that waited behind a voice note.
+        /// </summary>
+        /// <param name="msg">The message.</param>
+        /// <param name="threadId">The voice2text topic.</param>
+        /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+        void _handleVoiceTextMessage(const json::Value& msg, int64_t threadId);
+        /// <summary>§21.66: a ⬆️ Merge tap (kVoiceTextMergeCallbackData) on the transcript `messageId`: _voiceTextMerge's first try. Poll thread.</summary>
+        /// <param name="data">The callback data (only kVoiceTextMergeCallbackData is a merge; anything else answers with no toast).</param>
+        /// <param name="threadId">The thread the button sits in (logged).</param>
+        /// <param name="messageId">The message the button sits on: the transcript to merge into the one above.</param>
+        /// <returns>The tap's toast (a failure that the edit's answer finds replaces it).</returns>
+        /// <exception cref="std::bad_alloc">If the plan or the edit cannot be allocated.</exception>
+        std::wstring _onVoiceTextTap(const std::wstring& data, int64_t threadId, int64_t messageId);
+        /// <summary>
+        /// §21.66: one MERGE: planned under `_mtx` (PlanVoiceTextMerge), both records marked busy, and ONE editMessageText queued that
+        /// gives the transcript above the merged words (its own ⬆️ Merge passed again: an edit without a keyboard removes it). The
+        /// edit's answer goes to _onVoiceTextMergeEdited. Runs inside the tap's scope, so the button spins until the merge and the
+        /// delete after it are in (§21.28). Poll thread for a tap; the send thread for a retry after a target found deleted.
+        /// </summary>
+        /// <param name="sourceMessageId">The transcript tapped.</param>
+        /// <param name="attempt">0 for a tap; 1 or more for a retry after targets found deleted (capped by kVoiceTextMergeAttemptsMax).</param>
+        /// <returns>The toast for the plan (the edit's answer may replace it).</returns>
+        /// <exception cref="std::bad_alloc">If the plan, the edit or a log line cannot be allocated.</exception>
+        std::wstring _voiceTextMerge(int64_t sourceMessageId, int attempt);
+        /// <summary>
+        /// §21.66: Telegram's answer to a merge's edit (send thread, inside the tap's scope). Taken (or "not modified": an earlier try
+        /// went through and its answer was lost) → the target's record holds the merged words, the tapped record goes, and the tapped
+        /// message is retired (_voiceTextRetire). The target gone ("message to edit not found": the user deleted it) → its record goes
+        /// and the merge tries the transcript above it (_voiceTextMerge, attempt + 1). Anything else → both records are free again,
+        /// and the toast says Telegram refused it. Never throws (Rule #18 inside).
+        /// </summary>
+        /// <param name="sourceMessageId">The transcript tapped.</param>
+        /// <param name="targetMessageId">The transcript merged into.</param>
+        /// <param name="merged">The merged words the edit carried.</param>
+        /// <param name="attempt">The merge's try (see _voiceTextMerge).</param>
+        /// <param name="r">Telegram's answer to the edit.</param>
+        void _onVoiceTextMergeEdited(int64_t sourceMessageId, int64_t targetMessageId, const std::wstring& merged, int attempt, const TgResult& r) noexcept;
+        /// <summary>
+        /// §21.66: the merged-away transcript LEAVES the chat (the owner's pick, "Deleted"; the voice note stays): deleteMessage while
+        /// Telegram lets a bot delete it (CardTooOldToDelete's 48 h rule), else — or when the delete is refused for any reason but
+        /// "already gone" — an edit to kVoiceTextMergedAwayHtml with no button. Queued in the caller's tap scope. Any thread.
+        /// </summary>
+        /// <param name="messageId">The merged-away transcript.</param>
+        /// <param name="postedMs">When it was posted (0 = unknown: the delete is tried).</param>
+        /// <exception cref="std::bad_alloc">If an outbox item cannot be allocated.</exception>
+        void _voiceTextRetire(int64_t messageId, int64_t postedMs);
+        /// <summary>
+        /// §21.66: sets `text` as the toast of every tap the calling thread's scope holds (TapAnswer::SetToast) — how an edit's answer,
+        /// on the send thread, tells the tapped ⬆️ Merge what happened. Nothing outside a scope. Never throws.
+        /// </summary>
+        /// <param name="text">The toast.</param>
+        void _toastScopeTaps(const std::wstring& text) noexcept;
+
+        /// <summary>§21.66, tick thread: a refused or unanswered create of the voice2text topic is tried again only from this time on.</summary>
+        int64_t _voiceTextCreateRetryAtMs{ 0 };
+        /// <summary>§21.66, tick thread: the start's check of an existing voice2text topic is tried again only from this time on.</summary>
+        int64_t _voiceTextCheckRetryAtMs{ 0 };
+        /// <summary>
+        /// §21.66, under `_mtx` (the send thread writes it, the tick reads it): _voiceTextMakePlain queues no edit before this time — set
+        /// when one got no answer or a passing refusal. Every start sets it back to 0.
+        /// </summary>
+        int64_t _voiceTextPlainRetryAtMs{ 0 };
+        /// <summary>
+        /// §21.66, tick thread: this bot start has checked the voice2text topic the state names (it is there), or made it — no more
+        /// checks until the next start (_start clears it).
+        /// </summary>
+        bool _voiceTextChecked{ false };
+        /// <summary>
+        /// §21.66, tick thread: how many "message thread not found" answers the start's check got in a row — the second, at least
+        /// kVoiceTextGoneProbeGapMs after the first, forgets the topic. Any other answer, and every start, sets it back to 0.
+        /// </summary>
+        int _voiceTextGoneAnswers{ 0 };
+        /// <summary>
+        /// §21.66, tick thread: Telegram refused the 🎤 icon in this run (TopicIconRefused), so the topic is made — and checked —
+        /// without one until the next start, which tries again. Separate from the state icons' and the Search topic's refusals: a
+        /// refusal of one id says nothing about the others.
+        /// </summary>
+        bool _voiceTextIconRefused{ false };
+        /// <summary>
+        /// §21.65: may a note that arrives now get a slot — is a NOTE PROMPT (§21.59) open for this session in this thread? Read
+        /// without side effects (the prompt's own reading, _takeNoteText, claims it). Takes `_notesMtx` (a leaf).
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="threadId">The thread the note came in.</param>
+        /// <returns>True when a note prompt waits there.</returns>
+        bool _noteWindowOpenIn(const std::wstring& sessionId, int64_t threadId) const;
+        /// <summary>
+        /// §21.65: may a note that arrives now get a slot — is a QUESTION CARD (§21.30) open for this session? Read without side
+        /// effects (the card's own reading, _takeQuestionText, takes a message). Takes `_mtx`.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <returns>True when the session has an open card.</returns>
+        bool _questionCardOpenFor(const std::wstring& sessionId) const;
 
         // ===== §21.32.4: the Telegram FILE LINKS (Messaging.Files.cpp) =====================================================
 
@@ -4365,6 +5046,9 @@ namespace Agentmaster::Msg
         /// rendered AGAIN right before the call (the item's beforeSend), so the edit always shows the card's latest state however
         /// many changes came while it waited; its answer queues one more edit when a change came after that render. Nothing for a
         /// card whose message is not known (its post's answer catches up instead).
+        /// §21.30 "Your words in full": a final outcome whose words do not fit the card (BuildAskCardText's `more`) gets them in
+        /// continuation messages. They are posted here, silently, quoting the card, once per distinct set of pages
+        /// (QuestionCard::morePostedHash), and the card ends in "⤵️ continued below".
         /// </summary>
         /// <param name="key">The card's key.</param>
         /// <exception cref="std::bad_alloc">If the text or the outbox item cannot be allocated.</exception>
@@ -4716,6 +5400,32 @@ namespace Agentmaster::Msg
         void _runNoteCommand(const std::wstring& sessionId, const std::wstring& args, int64_t messageId, int64_t threadId);
 
         /// <summary>
+        /// /retitle [wish] in a session's topic (§21.63, AI_TITLES.md §12): asks the AI titler for a new title from the session's
+        /// conversation (RequestAiRetitle; the words after the command are the user's wish, NormalizeAiRetitleWish). Queued: ✍ on
+        /// the command, and the titler's worker answers later through _retitleAnswered. Refused at once, with a reply that quotes
+        /// the command: an unknown session, a Codex one (RetitleNotClaudeHtml), a /retitle of this session still running
+        /// (RetitleBusyHtml), a full queue or no titler (RetitleNotTakenHtml). Works whatever the cog's AI-title switches say. Poll
+        /// thread; never blocks on the model call.
+        /// </summary>
+        /// <param name="sessionId">The topic's session.</param>
+        /// <param name="args">The command's words (RemoteCommand::args): the wish.</param>
+        /// <param name="messageId">The command's message (the reactions go on it, the replies quote it).</param>
+        /// <param name="threadId">The topic.</param>
+        /// <exception cref="std::bad_alloc">If a text or a reply cannot be allocated.</exception>
+        void _retitleFromTopic(const std::wstring& sessionId, const std::wstring& args, int64_t messageId, int64_t threadId);
+
+        /// <summary>
+        /// The titler's answer to a /retitle (§21.63), on the titler's worker thread: renamed = 👌 on the command and nothing posted
+        /// (the topic's change line, which follows every rename of the title, is the answer); kept = the ✍ comes off and
+        /// RetitleKeptHtml says why, quoting the command. Logs `[msg] <sid8> retitle …` and one [nav] line.
+        /// </summary>
+        /// <param name="sessionId">The session the command was for.</param>
+        /// <param name="messageId">The command's message.</param>
+        /// <param name="threadId">The topic it was sent in.</param>
+        /// <param name="outcome">How the titler's job ended.</param>
+        void _retitleAnswered(const std::wstring& sessionId, int64_t messageId, int64_t threadId, const AiRetitleOutcome& outcome) noexcept;
+
+        /// <summary>
         /// Opens a NOTE PROMPT for the session (§21.59): a window of kNoteWindowMs - an open one is REPLACED (its prompt message goes)
         /// - and the prompt posted in the topic with ForceReply (NotePromptHtml, NotePromptPlaceholder), silent, at an answer's
         /// priority, outside the sticky card's clock. The card is refreshed, so its Note page shows ✖ Cancel the prompt. Any thread;
@@ -4791,5 +5501,51 @@ namespace Agentmaster::Msg
         std::unordered_map<std::wstring, NoteWindow> _noteWindows; // session id -> its open note prompt (at most one per session)
         uint64_t _noteWindowSeq{ 0 }; // the windows opened this run (NoteWindow::seq); under `_notesMtx`
         uint64_t _notesEpochSeen{ UINT64_MAX }; // the SessionNotesEpoch() of the last every-topic pass; the tick thread's own (no lock)
+
+        // ===== §21.60: the CONVERSATION HOLD (OBSERVER.md §22; Messaging.Hold.cpp, the words in MessagingHold.h) ==================
+
+        /// <summary>
+        /// The tick's hold pass (§21.60): every HELD file in &lt;profile&gt;\conversation-hold\ is a managed tab whose resume waits
+        /// because another live claude runs its conversation (the gate, ClaudeSpawn.h BuildConversationHoldGateScript). For each one
+        /// whose gate process lives, ONE notice is posted in the session's topic (ConversationHoldNoticeHtml) with ▶ Start anyway —
+        /// once per waiting gate, so a hold is told once however many ticks it lasts, and a new hold later is told again. A HELD file
+        /// whose gate process is gone (its tab closed mid-wait) is deleted. A session with no topic is looked at again next tick.
+        /// Tick thread; never throws (a failure is logged, Rule #18, and the next tick tries again).
+        /// </summary>
+        /// <param name="nowMs">The wall clock (Unix ms); unused today, taken like every tick pass's.</param>
+        void _holdTick(int64_t nowMs) noexcept;
+
+        /// <summary>
+        /// ▶ Start anyway (the hold notice's button, "c:holdgo:&lt;session id&gt;"): reads the session's HELD file AT the tap and, when its
+        /// gate still waits, writes the GO file naming that gate's process (ConversationHold.h) — the gate starts claude within a
+        /// second, beside the other claude. Stateless: no window is asked, so it works whichever window hosts the tab. Poll thread.
+        /// </summary>
+        /// <param name="sessionId">The held session (the button's data).</param>
+        /// <returns>The tap's toast (ConversationHoldStartAnywayToast): started, not waiting any more, or could not.</returns>
+        /// <exception cref="std::bad_alloc">The toast could not be built (everything else is contained and logged).</exception>
+        std::wstring _startHeldAnyway(const std::wstring& sessionId);
+
+        /// <summary>
+        /// Whether the session's tab waits at the conversation hold's gate right now (§21.60): its HELD file parses and names a live
+        /// gate process - the same test as ▶ Start anyway's (_startHeldAnyway), so the two never disagree about a hold. §21.61's ⏎ Enter
+        /// asks it before it writes anything: the gate reads keys while it waits, and an Enter there means "start a second claude on
+        /// this conversation anyway" - a choice only the hold notice's ▶ Start anyway (or the PC, with the notice in front of the user)
+        /// may make. Reads the file only (no lock, no window); a HELD file whose gate process is gone reads as not waiting (the tick's
+        /// hold pass removes it).
+        /// </summary>
+        /// <remarks>
+        /// ⚠ The read happens right before the request leaves, a dispatcher hop before the window writes the key, and it sees only a
+        /// gate that already waits: a gate that STARTS in that gap, or a tab whose gate script is still starting (its HELD file not
+        /// written yet), is not seen, and an Enter typed then waits in the console's input and reaches the gate's key loop as Start
+        /// anyway. A tap can meet that only within a second or two of the tab's own start (MESSAGING.md §21.61, still open).
+        /// </remarks>
+        /// <param name="sessionId">The session (its id names its HELD file; an id not in claude's own form has none).</param>
+        /// <returns>True while a live gate waits for the session's conversation.</returns>
+        /// <exception cref="std::bad_alloc">If the file's path or text cannot be allocated.</exception>
+        bool _conversationHoldWaiting(const std::wstring& sessionId) const;
+
+        // §21.60's state: session id -> the waiting gate process whose notice was posted. The tick thread's own (no lock): only _holdTick
+        // reads and writes it; the button reads the files, never this map.
+        std::unordered_map<std::wstring, uint32_t> _holdNoticesPosted;
     };
 }

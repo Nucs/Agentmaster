@@ -36,6 +36,8 @@
 #include <set> // the forbidden direct dialog calls (TestDialogEchoCoverage)
 #include "../DialogEcho.h" // the dialog echo + caller sink + hand-off reply (TestDialogEcho, TestDialogEchoCoverage; CLI.md §2b)
 #include "../ConnectionLostRestart.h" // ShouldGiveRunnerBackAfterRestart — the stop-on-error pause's record (TestInterruptHold; HOOKS.md "Connection lost mid-response — the automatic restart")
+#include "../InstanceGuard.h" // one live instance per profile: what a launch that lost its profile does on its way out (TestInstanceGuard; PROFILES.md §2e)
+#include "../ConversationHold.h" // the conversation hold's id form and files (TestConversationHold; OBSERVER.md §22)
 
 // The updater tests odr-use RunStartupUpdateCheck (the fresh-launch latch-clear check), which pulls
 // ShowUpdatePrompt -> TaskDialogIndirect — imported from comctl32 BY ORDINAL (345), which only
@@ -1276,6 +1278,85 @@ void TestProfileBootstrap()
         CHECK(P::detail::ProfileMutexVerdict(true, ERROR_ALREADY_EXISTS) == S::HeldElsewhere, "mutex: it existed -> held by another instance");
         CHECK(P::detail::ProfileMutexVerdict(false, ERROR_ACCESS_DENIED) == S::HeldElsewhere, "mutex: access denied -> held by an ELEVATED instance (before 2026-10-21 this was ignored)");
         CHECK(P::detail::ProfileMutexVerdict(false, ERROR_INVALID_NAME) == S::Unknown, "mutex: any other failure -> unknown (never block startup)");
+
+        // One live instance per profile, MACHINE-WIDE (2026-11-23, PROFILES.md §2e). The machine-wide name's refused create is
+        // probed: a probe that finds no such mutex means this process may not create there (Unknown: the local name decides);
+        // a probe that opens it, or is refused it too, proves it exists (an instance with administrator rights made it).
+        CHECK(P::detail::GlobalProfileMutexVerdict(true, ERROR_SUCCESS, ERROR_SUCCESS) == S::Acquired, "global mutex: a new mutex -> acquired");
+        CHECK(P::detail::GlobalProfileMutexVerdict(true, ERROR_ALREADY_EXISTS, ERROR_SUCCESS) == S::HeldElsewhere, "global mutex: it existed -> held elsewhere");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_ACCESS_DENIED, ERROR_ACCESS_DENIED) == S::HeldElsewhere, "global mutex: refused create + refused probe -> it exists: held by an instance with other rights");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_ACCESS_DENIED, ERROR_SUCCESS) == S::HeldElsewhere, "global mutex: refused create + a probe that opened it -> it exists: held elsewhere");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND) == S::Unknown, "global mutex: refused create + no such name -> unknown (the local name decides)");
+        CHECK(P::detail::GlobalProfileMutexVerdict(false, ERROR_INVALID_NAME, ERROR_SUCCESS) == S::Unknown, "global mutex: any other failure -> unknown");
+        // Either name held -> held: an older build holds only the local name, another session / other rights only the global one.
+        CHECK(P::detail::CombineProfileMutexStates(S::HeldElsewhere, S::Acquired) == S::HeldElsewhere, "combine: global held -> held");
+        CHECK(P::detail::CombineProfileMutexStates(S::Acquired, S::HeldElsewhere) == S::HeldElsewhere, "combine: local held (an older build) -> held");
+        CHECK(P::detail::CombineProfileMutexStates(S::Unknown, S::HeldElsewhere) == S::HeldElsewhere, "combine: an unreadable global + a held local -> held");
+        CHECK(P::detail::CombineProfileMutexStates(S::Acquired, S::Acquired) == S::Acquired, "combine: both created here -> acquired");
+        CHECK(P::detail::CombineProfileMutexStates(S::Unknown, S::Acquired) == S::Acquired, "combine: global unreadable, local created -> acquired (as before 2026-11-23)");
+        CHECK(P::detail::CombineProfileMutexStates(S::Acquired, S::Unknown) == S::Acquired, "combine: global created, local unreadable -> acquired");
+        CHECK(P::detail::CombineProfileMutexStates(S::Unknown, S::Unknown) == S::Unknown, "combine: neither readable -> unknown (never block startup)");
+        // The names: one hash, of the NORMALIZED folder — two spellings of one folder share both names, two folders never do, and
+        // the local name is byte for byte what builds before 2026-11-23 took (so an older copy and this one still see each other).
+        const auto names = P::detail::ProfileMutexNamesFor(L"C:\\Users\\x\\.agentmaster");
+        const auto spelled = P::detail::ProfileMutexNamesFor(L"c:/users/X/.agentmaster/");
+        const auto devNames = P::detail::ProfileMutexNamesFor(L"C:\\Users\\x\\.agentmaster-dev");
+        CHECK(names.global.rfind(L"Global\\Agentmaster.profile.", 0) == 0 && names.local.rfind(L"Local\\Agentmaster.profile.", 0) == 0, "names: Global\\ + Local\\ prefixes");
+        CHECK(names.global.substr(std::wstring_view{ L"Global\\" }.size()) == names.local.substr(std::wstring_view{ L"Local\\" }.size()), "names: one hash for both");
+        CHECK(names.global == spelled.global && names.local == spelled.local, "names: two spellings of one folder share the mutex");
+        CHECK(names.global != devNames.global && names.local != devNames.local, "names: release and dev profiles keep separate mutexes");
+        {
+            wchar_t legacy[64];
+            ::swprintf_s(legacy, L"Local\\Agentmaster.profile.%016llx", static_cast<unsigned long long>(P::detail::Fnv1a64(P::detail::NormPathKey(L"C:\\Users\\x\\.agentmaster"))));
+            CHECK(names.local == legacy, "names: the local name is the pre-2026-11-23 name, byte for byte");
+        }
+        // The names as LITERALS. tools\Swap-AgentmasterLayout.ps1 computes them on its own (its profile lock keeps a launch
+        // out while a swap runs, 2026-12-03) and tools\tests\Test-SwapProfileLock.ps1 pins this same literal: a change to
+        // NormPathKey or Fnv1a64 changes the names, and the swap script's copy (Get-ProfileLockNames) must change with them.
+        CHECK(names.global == L"Global\\Agentmaster.profile.1389fba184fa59a1" && names.local == L"Local\\Agentmaster.profile.1389fba184fa59a1",
+              "names: C:\\Users\\x\\.agentmaster's pinned names, which the swap script computes too");
+        // The real kernel: a Global\ mutex created by this (normal-rights) process, then met again — the second take reads held
+        // elsewhere and holds nothing, which is what a later launch of the same profile sees. A test-only name, never a profile's.
+        {
+            const std::wstring testName = L"Global\\Agentmaster.m5test." + std::to_wstring(::GetCurrentProcessId()) + L"." + std::to_wstring(::GetTickCount64());
+            HANDLE first = nullptr;
+            HANDLE second = nullptr;
+            const auto firstState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, first);
+            const auto secondState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, second);
+            CHECK(firstState == S::Acquired && first != nullptr, "kernel: the first take of a machine-wide name creates it (a normal process may create in Global\\)");
+            CHECK(secondState == S::HeldElsewhere && second == nullptr, "kernel: the second take reads held elsewhere and keeps no handle");
+            if (first)
+            {
+                ::CloseHandle(first);
+            }
+            HANDLE third = nullptr;
+            const auto thirdState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, third);
+            CHECK(thirdState == S::Acquired && third != nullptr, "kernel: once its holder closed it, the name is free again (it can never go stale)");
+            if (third)
+            {
+                ::CloseHandle(third);
+            }
+        }
+        // What the swap's profile lock relies on: the verdict reads whether the NAME exists, never who owns it. The swap
+        // (tools\Swap-AgentmasterLayout.ps1, Enter-ProfileLock) holds the names with UNOWNED handles, so a name kept alive
+        // by nothing but an unowned handle must still read held elsewhere — or a launch during a swap would start the old
+        // version again and keep the package in use until the swap rolled back (2026-12-03).
+        {
+            const std::wstring testName = L"Global\\Agentmaster.m5test.unowned." + std::to_wstring(::GetCurrentProcessId()) + L"." + std::to_wstring(::GetTickCount64());
+            const HANDLE unowned = ::CreateMutexW(nullptr, FALSE, testName.c_str());
+            HANDLE taken = nullptr;
+            const auto takenState = P::detail::TakeProfileMutexName(testName, /*probeRefusedCreate*/ true, taken);
+            CHECK(unowned != nullptr && takenState == S::HeldElsewhere && taken == nullptr,
+                  "kernel: a name held only by an unowned handle (the swap's profile lock) reads held elsewhere, and the take keeps no handle");
+            if (unowned)
+            {
+                ::CloseHandle(unowned);
+            }
+            if (taken)
+            {
+                ::CloseHandle(taken);
+            }
+        }
     }
 
     // PersistedDebugModeEnabled reads the ENGINE ENVELOPE — {version, settings:{debugMode}} — the
@@ -2671,7 +2752,7 @@ void TestSchedulerIntegration()
         for (int i = 0; i < 200 && !sent; ++i)
         {
             const auto snap = reg->Get(id);
-            sent = snap && snap->queue[0].status == PromptStatus::Sent;
+            sent = snap && snap->queue[0].status == PromptStatus::Sent && injected.load() > 0; // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             if (!sent)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2723,7 +2804,7 @@ void TestSchedulerIntegration()
         for (int i = 0; i < 200 && !sent; ++i)
         {
             const auto snap = reg->Get(id);
-            sent = snap && snap->queue[0].status == PromptStatus::Sent;
+            sent = snap && snap->queue[0].status == PromptStatus::Sent && injected.load() > 0; // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             if (!sent)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2789,7 +2870,12 @@ void TestSchedulerIntegration()
         for (int i = 0; i < 300 && !sentAfterWake; ++i)
         {
             const auto snap = reg->Get(id);
-            sentAfterWake = snap && snap->queue[0].status == PromptStatus::Sent;
+            // Wait for the INJECTION too, not just the Sent mark (the race 0a1c9c688 closed in the global-pause check below):
+            // the scheduler marks the prompt Sent, commits that mark to the fleet store (PersistFleetNowDurable,
+            // synchronous=FULL; Rule #4: on the disk before anything is typed) and only then types it. A poll that stopped at
+            // Sent read the injector's count inside that commit's milliseconds: x20261205-3's m5 run in a worker2 VM failed
+            // here on 2026-12-05 while nothing in the scheduler or the registry had changed since a run that passed it.
+            sentAfterWake = snap && snap->queue[0].status == PromptStatus::Sent && injected.load() > 0;
             if (!sentAfterWake)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2863,7 +2949,11 @@ void TestSchedulerIntegration()
         for (int i = 0; i < 200 && !sentAfterResume; ++i)
         {
             const auto snap = reg->Get(id);
-            sentAfterResume = snap && snap->queue[0].status == PromptStatus::Sent;
+            // Wait for the INJECTION too, not just the Sent mark: the scheduler marks the prompt Sent, commits that mark to the
+            // fleet store (PersistFleetNowDurable, synchronous=FULL — Rule #4: on the disk before anything is typed) and only
+            // then types it. A poll that saw Sent read the injector's count inside that commit's milliseconds: two runs in a row
+            // failed on 2026-12-04 (autorunner.log: the [send] line came after the test had moved on).
+            sentAfterResume = snap && snap->queue[0].status == PromptStatus::Sent && injected.load() > 0;
             if (!sentAfterResume)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -3416,7 +3506,7 @@ void TestStateSettle()
         int64_t sentSeenAt = 0;
         for (int i = 0; i < 300 && sentSeenAt == 0; ++i)
         {
-            if (isSent())
+            if (isSent() && injected.load() > 0) // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             {
                 sentSeenAt = NowMsTest();
                 break;
@@ -3468,7 +3558,7 @@ void TestStateSettle()
         for (int i = 0; i < 300 && sentSeenAt == 0; ++i)
         {
             const auto cur = reg->Get(id);
-            if (cur && !cur->queue.empty() && cur->queue[0].status == PromptStatus::Sent)
+            if (cur && !cur->queue.empty() && cur->queue[0].status == PromptStatus::Sent && injected.load() > 0) // the injection too: the Sent mark is committed before the prompt is typed (Rule #4)
             {
                 sentSeenAt = NowMsTest();
                 break;
@@ -4241,6 +4331,39 @@ void TestUpdaterVersionLogic()
         staleRun.seenRunningUnixMs = now - 25 * kMin;
         CHECK(U::QuietAfterLastRunVerdict(staleRun, now).empty(), "verdict: 25 minutes after the last run -> \"\" (the launch may prompt)");
         CHECK(U::QuietAfterLastRunVerdict(U::RunningStamp{}, now).empty(), "verdict: no earlier run known -> \"\"");
+
+        // DescribeLastRun: the words the quiet verdict begins with, and all a layout folder's startup line says of the
+        // previous run (2026-12-04: production in a layout folder went off the updater's channel but keeps this line).
+        CHECK(U::DescribeLastRun(U::RunningStamp{}, now) == L"no earlier run is recorded on this profile", "last run: no stamp -> says none is recorded");
+        CHECK(U::DescribeLastRun(closedRun, now) == L"the previous run (pid 4242) closed 42s ago, after running 3h12m", "last run: a closed run, word for word");
+        CHECK(U::DescribeLastRun(crashedRun, now).find(L"3m ago and ended without closing (a crash, a kill, a swap or an update)") != std::wstring::npos,
+              "last run: a run that never closed is said so, with its last stamp's age");
+        CHECK(U::QuietAfterLastRunVerdict(closedRun, now).rfind(U::DescribeLastRun(closedRun, now), 0) == 0, "verdict: begins with DescribeLastRun's words");
+
+        // The updater's channel (UPDATER.md "The channel gate"): every row of the verdict, the stamp rule and the notes.
+        using Ch = U::UpdaterChannelState;
+        CHECK(U::UpdaterChannelVerdict(true, false, false, false, false) == Ch::On && U::UpdaterChannelVerdict(true, true, true, true, false) == Ch::On,
+              "channel: AGENTMASTER_UPDATE_STARTUP forces it on, whatever the install");
+        CHECK(U::UpdaterChannelVerdict(false, true, false, false, false) == Ch::On, "channel: the release package installed from a release (an MSIX) is on");
+        CHECK(U::UpdaterChannelVerdict(false, true, false, true, false) == Ch::LayoutFolder, "channel: the release package in a layout folder (a swap, amb install) is off");
+        CHECK(U::UpdaterChannelVerdict(false, true, true, true, false) == Ch::DevBuild && U::UpdaterChannelVerdict(false, true, true, false, false) == Ch::DevBuild,
+              "channel: the dev package is a dev build, in a layout folder or not");
+        CHECK(U::UpdaterChannelVerdict(false, false, false, false, true) == Ch::On, "channel: a portable copy is on");
+        CHECK(U::UpdaterChannelVerdict(false, false, false, false, false) == Ch::Unpackaged, "channel: any other unpackaged run is off");
+        CHECK(U::StateKeepsRunningStamp(Ch::On) && U::StateKeepsRunningStamp(Ch::LayoutFolder) && !U::StateKeepsRunningStamp(Ch::DevBuild) &&
+                  !U::StateKeepsRunningStamp(Ch::Unpackaged),
+              "stamp: kept on the channel and in a layout folder, nowhere else");
+        CHECK(U::UpdaterChannelOffNote(Ch::On, L"Q:\\x").empty(), "note: none on the channel");
+        CHECK(U::UpdaterChannelOffNote(Ch::LayoutFolder, L"Q:\\agentmaster-layouts\\Release") ==
+                  L"This install runs from a layout folder (Q:\\agentmaster-layouts\\Release): a layout swap (amb install) updates it, not a GitHub release.",
+              "note: a layout folder's names the folder and amb install");
+        CHECK(U::UpdaterChannelOffNote(Ch::LayoutFolder, L"").find(L"()") == std::wstring::npos, "note: no folder known -> no empty parentheses");
+        CHECK(U::UpdaterChannelOffNote(Ch::DevBuild, L"x") == U::UpdaterChannelOffNote(Ch::Unpackaged, L"x") && U::UpdaterChannelOffNote(Ch::DevBuild, L"x").rfind(L"Dev build", 0) == 0,
+              "note: a dev build and a plain unpackaged run keep the dev build's note");
+        CHECK(U::UpdaterOffStartupLine(L"NOTE.", closedRun, now) == L"check (startup) off: NOTE. \x2014 the previous run (pid 4242) closed 42s ago, after running 3h12m",
+              "startup line: the note, then how the previous run ended");
+        // The live read: the harness runs unpackaged, so its registration is no layout folder and names no folder.
+        CHECK(!U::CurrentPackageRegistration().layoutFolder && U::CurrentPackageRegistration().folder.empty(), "registration: an unpackaged run is no layout folder");
 
         // The file: round trip, and everything that must read as "no stamp".
         wchar_t tmp[MAX_PATH]{};
@@ -7937,6 +8060,273 @@ void TestTranscriptLookupLongPath()
     CHECK(ResolveClaudeTranscriptPathIn(L"", longId).empty() && ResolveClaudeTranscriptPathIn(projects, L"").empty(), "lookup: an empty folder or id finds nothing");
     CHECK(ResolveClaudeTranscriptPathIn(root + L"\\no-such-folder", longId).empty(), "lookup: a projects folder that is not there finds nothing");
 
+    // Agentmaster (PRESSURE_POINTS.md §6): the transcript WATCH's index must hold the long transcript too — its "no transcript" is
+    // final for the fast lookup (LookupClaudeTranscriptPath), so a deep working folder's project folder is listed in the
+    // extended-length form like the walk probes it. A watcher over this tree, its audit off, indexes both transcripts.
+    {
+        TranscriptWatcher w{ projects, 0 };
+        w.Start({});
+        bool indexed = false;
+        for (int i = 0; i < 250 && !indexed; ++i) // up to 5 s for the first full index
+        {
+            indexed = w.Healthy() && w.Resolve(longId) == longFile && w.Resolve(shortId) == shortFile;
+            if (!indexed)
+            {
+                ::Sleep(20);
+            }
+        }
+        CHECK(indexed, "lookup: the transcript watch's index holds the transcript past MAX_PATH (plain form), and the short one");
+        w.Stop();
+    }
+
     // The extended-length form removes the whole tree, the long names included.
     std::filesystem::remove_all(std::filesystem::path{ L"\\\\?\\" + root }, ec);
+}
+
+// One live instance per profile, machine-wide (2026-11-23, PROFILES.md §2e; InstanceGuard.h): what a launch that lost its profile
+// to a running instance does on its way out — the pure parts. BringProfileHolderForward raises other processes' windows and is
+// checked by hand; here, only its "nothing to find" answers (they touch no window).
+void TestInstanceGuard()
+{
+    namespace G = ::Agentmaster::InstanceGuard;
+
+    // ElevationVariantClassName: " Admin" toggled at the branding's end, and only there.
+    const std::wstring normal = L"Windows Terminal Dev Agentmaster_56k4f06dsfp9r 0123456789abcdef";
+    const std::wstring admin = L"Windows Terminal Dev Admin Agentmaster_56k4f06dsfp9r 0123456789abcdef";
+    const size_t brandingEnd = std::wstring_view{ L"Windows Terminal Dev" }.size();
+    CHECK(G::ElevationVariantClassName(normal, brandingEnd, /*elevated*/ false) == admin, "variant: a normal process finds the ADMIN instance's class");
+    CHECK(G::ElevationVariantClassName(admin, brandingEnd, /*elevated*/ true) == normal, "variant: an elevated process finds the NORMAL instance's class");
+    CHECK(G::ElevationVariantClassName(G::ElevationVariantClassName(normal, brandingEnd, false), brandingEnd, true) == normal, "variant: toggling twice is the identity");
+    CHECK(G::ElevationVariantClassName(normal, brandingEnd, /*elevated*/ true) == normal, "variant: an 'elevated' name without the segment at the branding's end is left unchanged");
+    CHECK(G::ElevationVariantClassName(normal, normal.size() + 5, false) == normal, "variant: a branding end past the name is left unchanged (never a wrong window)");
+    const std::wstring brandingHolds = L"Windows Terminal Dev Admin Admin X";
+    CHECK(G::ElevationVariantClassName(brandingHolds, brandingEnd, true) == L"Windows Terminal Dev Admin X", "variant: only the segment AT the branding's end is removed");
+
+    // BringProfileHolderForward: an empty name and a class nobody registered find nothing and touch nothing.
+    {
+        const auto none = G::BringProfileHolderForward(L"");
+        CHECK(none.holderPid == 0 && none.window == nullptr && !none.foreground && !none.restored, "surface: an empty class name finds nothing");
+        const auto missing = G::BringProfileHolderForward(L"Agentmaster m5 no such class " + std::to_wstring(::GetTickCount64()));
+        CHECK(missing.holderPid == 0 && missing.window == nullptr, "surface: a class nobody registered finds nothing");
+    }
+
+    // DescribeHeldProfileExit: the rule, the profile, the kind of launch, its rights, and what became of the holder's window.
+    {
+        G::HolderSurfaceResult raised;
+        raised.holderPid = 30056;
+        raised.window = reinterpret_cast<HWND>(static_cast<intptr_t>(0x206C4));
+        raised.foreground = true;
+        const auto toast = G::DescribeHeldProfileExit(L"C:\\Users\\x\\.agentmaster", G::LaunchKind::ToastClick, /*elevated*/ false, raised);
+        CHECK(toast.rfind(L"[instance] this launch exits: ", 0) == 0, "exit line: the [instance] tag first");
+        CHECK(toast.find(L"C:\\Users\\x\\.agentmaster") != std::wstring::npos && toast.find(L"one live instance per profile, machine-wide") != std::wstring::npos, "exit line: names the profile and the rule");
+        CHECK(toast.find(L"a notification click (-ToastActivated -Embedding)") != std::wstring::npos && toast.find(L"with normal rights") != std::wstring::npos, "exit line: a toast click with normal rights");
+        CHECK(toast.find(L"(pid 30056) was brought to the front") != std::wstring::npos, "exit line: the holder's pid and the raise");
+        G::HolderSurfaceResult flashed = raised;
+        flashed.foreground = false;
+        flashed.restored = true;
+        const auto normalLaunch = G::DescribeHeldProfileExit(L"D:\\p", G::LaunchKind::Normal, /*elevated*/ true, flashed);
+        CHECK(normalLaunch.find(L"a normal launch, with administrator rights") != std::wstring::npos, "exit line: a normal launch with administrator rights");
+        CHECK(normalLaunch.find(L"taskbar button flashes") != std::wstring::npos && normalLaunch.find(L"(restored from minimized)") != std::wstring::npos, "exit line: a refused foreground flashes, a minimized window restored");
+        G::HolderSurfaceResult starting;
+        starting.holderPid = 77;
+        const auto noWindow = G::DescribeHeldProfileExit(L"D:\\p", G::LaunchKind::Embedding, false, starting);
+        CHECK(noWindow.find(L"a COM activation (-Embedding)") != std::wstring::npos && noWindow.find(L"(pid 77) has no window yet") != std::wstring::npos, "exit line: an -Embedding launch, a holder with no window yet");
+        const auto notFound = G::DescribeHeldProfileExit(L"D:\\p", G::LaunchKind::Normal, false, G::HolderSurfaceResult{});
+        CHECK(notFound.find(L"was not found in this desktop") != std::wstring::npos, "exit line: a holder in another session / another install");
+    }
+
+    // The interactive box and the elevated start's line name what the user needs to know.
+    {
+        const auto notice = G::HeldProfileNoticeText(L"C:\\Users\\x\\.agentmaster");
+        CHECK(notice.find(L"C:\\Users\\x\\.agentmaster") != std::wstring::npos && notice.find(L"Only one Agentmaster runs on a profile at a time") != std::wstring::npos, "notice: the profile and the rule");
+        const auto note = G::ElevatedStartNote();
+        CHECK(note.rfind(L"[startup] running with administrator rights", 0) == 0 && note.find(L"brings it to the front and exits") != std::wstring::npos, "elevated note: the tag and what a normal launch does");
+    }
+}
+
+// Never a second claude on one conversation — the CONVERSATION HOLD (2026-11-23, OBSERVER.md §22, MESSAGING.md §21.60):
+// ConversationHold.h (the id form, the HELD / GO files), ProcessInspect's presence reading (the row rule, a real live holder from a
+// scratch presence folder, the words), ClaudeSpawn's gate (which specs resume, the script, the hosted command line) and
+// MessagingHold.h (the Telegram notice and toasts). The gate's PowerShell itself runs in tools\conversation-hold-probe.
+void TestConversationHold()
+{
+    const std::wstring id = L"bcb6488d-55bf-4723-8331-5e0021001b37";
+
+    // The id form: only claude's hyphenated GUID reaches a script or a file name.
+    CHECK(IsConversationHoldId(id) && IsConversationHoldId(L"BCB6488D-55BF-4723-8331-5E0021001B37"), "id: claude's GUID form, either case");
+    CHECK(!IsConversationHoldId(L"") && !IsConversationHoldId(id.substr(1)) && !IsConversationHoldId(id + L"0"), "id: a wrong length is refused");
+    CHECK(!IsConversationHoldId(L"bcb6488d_55bf-4723-8331-5e0021001b37") && !IsConversationHoldId(L"bcb6488d-55bf-4723-8331-5e0021001b3g"), "id: a hyphen out of place or a non-hex digit is refused");
+    CHECK(!IsConversationHoldId(L"bcb6488d-55bf-4723-8331-5e0021'1b37"), "id: a quote (a script injection) is refused");
+
+    // The files.
+    CHECK(ConversationHoldHeldPathIn(L"C:\\p", id) == L"C:\\p\\conversation-hold\\" + id + L".held", "files: the HELD file under the profile");
+    CHECK(ConversationHoldHeldPathIn(L"C:\\p\\", id) == ConversationHoldHeldPathIn(L"C:\\p", id), "files: a trailing separator adds no second one");
+    CHECK(ConversationHoldGoPathIn(L"C:\\p", id) == L"C:\\p\\conversation-hold\\" + id + L".go", "files: the GO file beside it");
+    CHECK(ConversationHoldGoFileText(30120) == L"30120", "files: a GO file holds the waiting gate's process id only");
+    {
+        const auto file = ParseConversationHoldFile(L"gatePid=4242\r\nholderPid=30120\r\nholderStart=06:37:58\r\nholderCwd=K:\\a=b\\Gym.NET\r\nsinceUnixMs=1795410000000\r\nfuture=x\r\n");
+        CHECK(file && file->gatePid == 4242 && file->holderPid == 30120, "held file: the two processes (CRLF lines)");
+        CHECK(file && file->holderStart == L"06:37:58" && file->holderCwd == L"K:\\a=b\\Gym.NET" && file->sinceUnixMs == 1795410000000, "held file: the start, a folder holding '=', the wait's start; an unknown key skipped");
+        CHECK(!ParseConversationHoldFile(L"holderPid=30120\n"), "held file: no gate process -> nothing to act on");
+        CHECK(!ParseConversationHoldFile(L"gatePid=4242\n"), "held file: no holder -> nothing to act on");
+        CHECK(!ParseConversationHoldFile(L"gatePid=99999999999999999999999\nholderPid=1\n"), "held file: an overflowing number is no process");
+        CHECK(!ParseConversationHoldFile(L""), "held file: empty (being written) -> nothing yet");
+    }
+
+    // The presence row rule (FindLiveClaudeOnConversation's reading, pure).
+    {
+        SessionPresenceRow row;
+        row.pid = 30120;
+        row.sessionId = id;
+        CHECK(PresenceRowRunsConversation(row, id), "row: an older claude's row (no kind) of the conversation runs it");
+        row.kind = L"interactive";
+        CHECK(PresenceRowRunsConversation(row, L"BCB6488D-55BF-4723-8331-5E0021001B37"), "row: an interactive row runs it (the id compared ignoring case)");
+        CHECK(!PresenceRowRunsConversation(row, L"00000000-0000-4000-8000-000000000000") && !PresenceRowRunsConversation(row, L""), "row: another conversation, or no id, never");
+        auto bg = row;
+        bg.kind = L"bg";
+        auto daemon = row;
+        daemon.kind = L"daemon";
+        CHECK(!PresenceRowRunsConversation(bg, id) && !PresenceRowRunsConversation(daemon, id), "row: a background job's row (attached to instead) and a daemon's row never count");
+        auto spare = row;
+        spare.spare = true;
+        auto parked = row;
+        parked.parkedJobId = L"7c488ed3";
+        CHECK(!PresenceRowRunsConversation(spare, id) && !PresenceRowRunsConversation(parked, id), "row: a spare, or a window whose conversation moved into a job, never");
+    }
+
+    // A REAL live holder from a scratch presence folder: a row naming THIS test process (alive, its own creation time as procStart)
+    // is found; the same row under a wrong procStart (a reused pid) or a dead pid is not. Never the user's ~\.claude.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / (L"am-m5-convhold-" + std::to_wstring(::GetCurrentProcessId()));
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        FILETIME create{}, exitTime{}, kernel{}, user{};
+        ::GetProcessTimes(::GetCurrentProcess(), &create, &exitTime, &kernel, &user);
+        const unsigned long long ft = (static_cast<unsigned long long>(create.dwHighDateTime) << 32) | create.dwLowDateTime;
+        const DWORD self = ::GetCurrentProcessId();
+        auto writeRow = [&](const std::wstring& name, DWORD pid, unsigned long long procStart, const char* kind) {
+            std::ofstream f{ dir / name, std::ios::binary };
+            f << "{\"pid\":" << pid << ",\"sessionId\":\"bcb6488d-55bf-4723-8331-5e0021001b37\",\"cwd\":\"K:\\\\source\\\\Gym.NET\",\"startedAt\":1795410700376,\"procStart\":\"" << procStart << "\",\"kind\":\"" << kind << "\"}";
+        };
+        writeRow(L"1.json", self, ft, "interactive");
+        const auto found = FindLiveClaudeOnConversationIn(dir.wstring(), id);
+        CHECK(found && found->pid == self && found->cwd == L"K:\\source\\Gym.NET" && found->startUnixMs > 0, "holder: a live process whose row names the conversation is found, with its folder and start");
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), L"00000000-0000-4000-8000-000000000000"), "holder: another conversation finds nothing");
+        fs::remove(dir / L"1.json", ec);
+        writeRow(L"2.json", self, ft + 50'000'000ULL, "interactive"); // 5 s later: another process under a reused pid
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), id), "holder: a row whose procStart is not the process's own never counts (a reused pid)");
+        fs::remove(dir / L"2.json", ec);
+        writeRow(L"3.json", self, ft, "bg");
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), id), "holder: a background job's row is not a holder (the spawn attaches to it)");
+        fs::remove_all(dir, ec);
+        CHECK(!FindLiveClaudeOnConversationIn(dir.wstring(), id) && !FindLiveClaudeOnConversationIn(L"", id), "holder: a missing folder, or none, finds nothing");
+        // The live directory with a made-up id: nothing (the same promise FindLiveBackgroundJobId's test makes).
+        CHECK(!FindLiveClaudeOnConversation(L"00000000-0000-4000-8000-0000000000cc") && !FindLiveClaudeOnConversation(L""), "holder: no live claude runs a made-up or empty id");
+        LiveConversationHolder h;
+        h.pid = 30120;
+        h.cwd = L"K:\\source\\Gym.NET";
+        CHECK(ConversationHolderText(h, L"06:37:58") == L"a live claude (pid 30120, started 06:37:58, in K:\\source\\Gym.NET)", "words: pid, start, folder");
+        CHECK(ConversationHolderText(LiveConversationHolder{ 7, 0, L"" }, L"") == L"a live claude (pid 7)", "words: what is unknown is left out");
+        CHECK(LocalClockText(0).empty() && LocalClockText(1795410700376).size() == 8, "words: an unknown instant is empty, a known one HH:MM:SS");
+    }
+
+    // Which specs resume a conversation (and so get the gate).
+    {
+        ClaudeSpawnSpec resume;
+        resume.sessionId = id;
+        resume.commandline = L"\"C:\\c\\claude.exe\" --dangerously-skip-permissions --resume " + id + L" --settings \"C:\\p\\hooks-settings.json\"";
+        CHECK(ResumedConversationOf(resume) == id, "resume: --resume <its own id> is a resume");
+        auto fork = resume;
+        fork.commandline = L"\"C:\\c\\claude.exe\" --resume 11111111-2222-4333-8444-555555555555 --fork-session --session-id " + id + L" --settings \"x\"";
+        CHECK(ResumedConversationOf(fork).empty(), "resume: a fork starts a NEW conversation beside its source - no gate");
+        auto attach = resume;
+        attach.attachJobId = L"7c488ed3";
+        CHECK(ResumedConversationOf(attach).empty(), "resume: an attach to a background job runs no conversation of its own - no gate");
+        auto fresh = resume;
+        fresh.commandline = L"\"C:\\c\\claude.exe\" --session-id " + id + L" --settings \"x\"";
+        CHECK(ResumedConversationOf(fresh).empty(), "resume: a fresh launch has no transcript yet - no gate");
+        auto longer = resume;
+        longer.commandline = L"\"C:\\c\\claude.exe\" --resume " + id + L"0 --settings \"x\"";
+        CHECK(ResumedConversationOf(longer).empty(), "resume: a longer token that merely starts with the id does not count");
+        auto atEnd = resume;
+        atEnd.commandline = L"claude --resume " + id;
+        CHECK(ResumedConversationOf(atEnd) == id, "resume: the id at the very end counts");
+    }
+
+    // The gate script and the hosted command line.
+    {
+        const auto gate = ConversationHoldGateIn(L"C:\\Users\\O'Brien\\.agentmaster", id);
+        CHECK(gate.heldFilePath == L"C:\\Users\\O'Brien\\.agentmaster\\conversation-hold\\" + id + L".held" && gate.logFilePath == L"C:\\Users\\O'Brien\\.agentmaster\\hooks.log", "gate: its files under the profile");
+        const std::wstring script = BuildConversationHoldGateScript(gate);
+        CHECK(script.rfind(L"&{try{", 0) == 0 && script.size() > 7 && script.substr(script.size() - 9) == L"}catch{}}", "gate: one self-contained script block, everything inside one try");
+        CHECK(script.find(L"@@") == std::wstring::npos, "gate: every placeholder replaced");
+        CHECK(script.find(L"$q='" + id + L"'") != std::wstring::npos, "gate: the conversation as a single-quoted literal");
+        CHECK(script.find(L"'C:\\Users\\O''Brien\\.agentmaster\\conversation-hold\\" + id + L".go'") != std::wstring::npos, "gate: a path's apostrophe doubled (PowerShell's only escape in single quotes)");
+        CHECK(script.find(L"-gt 1){continue}") != std::wstring::npos && script.find(L"$r.parkedJobId -or $r.spare") != std::wstring::npos, "gate: the procStart match (1 ms) and the row rule");
+        CHECK(script.find(L"TotalMilliseconds -lt 3000") != std::wstring::npos, "gate: the 3-second grace for a claude that is leaving");
+        CHECK(script.find(L"-eq \"$PID\"") != std::wstring::npos, "gate: a GO file must name THIS gate's process");
+        CHECK(std::all_of(script.begin(), script.end(), [](wchar_t c) { return c == L'\n' || (c >= 0x20 && c < 0x7F); }), "gate: printable ASCII and newlines only (base64'd onto the command line)");
+        auto bad = gate;
+        bad.conversationId = L"not-a-guid";
+        CHECK(BuildConversationHoldGateScript(bad).empty(), "gate: an id not in claude's form gets no gate");
+        auto noLog = gate;
+        noLog.logFilePath.clear();
+        CHECK(BuildConversationHoldGateScript(noLog).empty(), "gate: an empty path gets no gate");
+
+        auto decode = [](const std::wstring& b64) -> std::wstring {
+            auto val = [](wchar_t c) -> int {
+                if (c >= L'A' && c <= L'Z')
+                    return c - L'A';
+                if (c >= L'a' && c <= L'z')
+                    return c - L'a' + 26;
+                if (c >= L'0' && c <= L'9')
+                    return c - L'0' + 52;
+                if (c == L'+')
+                    return 62;
+                if (c == L'/')
+                    return 63;
+                return -1;
+            };
+            std::vector<unsigned char> bytes;
+            int acc = 0, accBits = 0;
+            for (const wchar_t c : b64)
+            {
+                const int v = val(c);
+                if (v < 0)
+                    continue;
+                acc = (acc << 6) | v;
+                accBits += 6;
+                if (accBits >= 8)
+                {
+                    accBits -= 8;
+                    bytes.push_back(static_cast<unsigned char>((acc >> accBits) & 0xFF));
+                }
+            }
+            std::wstring out;
+            for (size_t i = 0; i + 1 < bytes.size(); i += 2)
+            {
+                out.push_back(static_cast<wchar_t>(bytes[i] | (static_cast<unsigned>(bytes[i + 1]) << 8)));
+            }
+            return out;
+        };
+        const std::wstring inner = L"\"C:\\c\\claude.exe\" --resume " + id + L" --settings \"C:\\p\\hooks-settings.json\"";
+        const std::wstring pwsh = L"C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+        const auto gated = BuildPwshHostedCommandline(pwsh, inner, {}, &gate);
+        CHECK(decode(gated.substr(gated.rfind(L' ') + 1)) == WrapPwshScriptInConsoleGuard(script + L"\n& " + inner), "hosted: the gate runs FIRST, inside the console guard, then the agent");
+        const auto withKey = BuildPwshHostedCommandline(pwsh, inner, L"AM_PRESET_TOKEN", &gate);
+        const auto withKeyScript = decode(withKey.substr(withKey.rfind(L' ') + 1));
+        CHECK(withKeyScript.find(script + L"\n$env:ANTHROPIC_AUTH_TOKEN") != std::wstring::npos, "hosted: the gate waits BEFORE a preset's key moves into the environment");
+        CHECK(BuildPwshHostedCommandline(pwsh, inner, {}, &bad) == BuildPwshHostedCommandline(pwsh, inner), "hosted: a gate that cannot be built leaves the line exactly as before");
+        CHECK(BuildPwshHostedCommandline(pwsh, inner, {}, nullptr) == BuildPwshHostedCommandline(pwsh, inner), "hosted: no gate - byte-identical to before");
+        // The worst case still fits CreateProcessW: long profile and claude paths, a preset's key carrier, the gate.
+        const std::wstring longDir = L"C:\\Users\\" + std::wstring(120, L'u') + L"\\.agentmaster";
+        const auto longGate = ConversationHoldGateIn(longDir, id);
+        const std::wstring longInner = L"\"C:\\" + std::wstring(200, L'c') + L"\\claude.exe\" --resume " + id + L" --settings \"" + longDir + L"\\launch-settings\\x.json\" --plugin-dir \"" + longDir + L"\\mods\\a\" --plugin-dir \"" + longDir + L"\\mods\\b\" --plugin-dir \"" + longDir + L"\\mods\\c\" --plugin-dir \"" + longDir + L"\\mods\\d\"";
+        const auto longLine = BuildPwshHostedCommandline(L"C:\\" + std::wstring(150, L'p') + L"\\pwsh.exe", longInner, L"AM_PRESET_TOKEN", &longGate);
+        CHECK(longLine.size() < 32767, "hosted: the gated worst case stays under CreateProcessW's 32,767");
+    }
+    // Telegram's words (MessagingHold.h) are TestConversationHoldTelegram's (tests_messaging_card.cpp): this file's Msg() fixture
+    // and the Agentmaster::Msg namespace cannot meet in one unit.
 }

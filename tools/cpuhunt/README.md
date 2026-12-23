@@ -15,6 +15,9 @@ frame thread, render threads, GPU devices). Run the scripts with `python -I`.
 | `proccpu.py <pid> <seconds>` | Who uses the CPU: the target, its process tree (sessions, ConPTY hosts, shells, short-lived helpers such as hook forwarders) and the rest of the machine. Polls every 250 ms, so processes that live inside the window are counted. |
 | `wakes.py <pid> <frame tid>` | Is XAML's frame loop driven by an animation (steady 60 Hz runs) or by property changes (bursts and gaps)? Which threads move with it (correlation per 100 ms)? |
 | `uiclass.py <stacksnap .folded> [ms/s]` | What the UI thread did, by activity: the frame tick's composition walk / animation tick / layout, our dispatcher lanes by name, input. |
+| `tlan.py <stacksnap .timeline> [hooks lines] [--burst-ms 40]` | The UI thread's busy time by entry (our first meaningful frame, else a named XAML area), the busy stretches of 40 ms or more with what ran in each, and each `[ui-latency]` wait of the recording with its stacks. The `.timeline` is `stacksnap sample`'s per-sample file (wall-clock time, class, stack). |
+| `under.py <stacksnap .timeline> <frame regex> [--leaf]` | Where the time goes BELOW one frame (an inclusive histogram from the anchor down): what makes a lane or an XAML area costly. |
+| `around.py <stacksnap .timeline> <HH:MM:SS.mmm>[,before,after] …` | What the UI thread ran around a moment hooks.log stamped (a `[nav]` action): entries, our paths, a busy/waiting strip. |
 
 Dump-side companion: `tools/leakhunt/xamltree.py` attributes XAML's composition nodes (what every frame
 walks) and its measured TextBlocks (~17 KB of DirectWrite state each) to their places in the element tree.

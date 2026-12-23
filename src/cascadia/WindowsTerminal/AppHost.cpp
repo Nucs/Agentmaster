@@ -11,6 +11,8 @@
 #include "VirtualDesktopUtils.h"
 #include "WindowEmperor.h"
 #include "../types/inc/utils.hpp"
+#include "../TerminalApp/AgentMaster/StartupTiming.h" // Agentmaster: Startup::Note, the EXE-safe hooks.log writer (the loop-fed pointer watch's catches)
+#include "../TerminalApp/AgentMaster/WindowNormalRect.h" // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle — its source, the workspace conversion, the DPI scaling, the reachable title bar
 
 using namespace winrt::Windows::UI;
 using namespace winrt::Windows::UI::Composition;
@@ -21,6 +23,37 @@ using namespace winrt::Microsoft::Terminal;
 using namespace winrt::Microsoft::Terminal::Settings::Model;
 using namespace ::Microsoft::Console;
 using namespace std::chrono_literals;
+
+namespace
+{
+    // Agentmaster (UI_THREAD.md §20f, the loop-fed pointer watch): report the exception being handled — wil's trace plus
+    // one "[pointer-loop] <context> threw (0x...)" line in hooks.log (Rule #18: a catch may recover silently for the user,
+    // never for us). Its callers run for pointer moves, so the lines are throttled: the first three, then every 1000th (a
+    // failure that repeats at every move must not flood the log). Call it ONLY from inside a catch block: it classifies the
+    // current exception (LOG_CAUGHT_EXCEPTION rethrows it internally). UI thread. Never throws.
+    //   context - what was being done, for the line.
+    void LogPointerLoopCaught(const std::wstring_view context) noexcept
+    {
+        const HRESULT caught = LOG_CAUGHT_EXCEPTION(); // wil's own trace, and the classified HRESULT for the line below
+        static uint32_t failures = 0; // UI thread only (every window shares it)
+        ++failures;
+        if (failures > 3 && failures % 1000 != 0)
+        {
+            return;
+        }
+        try
+        {
+            wchar_t code[16]{};
+            ::swprintf(code, 16, L"0x%08X", static_cast<unsigned>(caught));
+            ::Agentmaster::Startup::Note(std::wstring{ L"[pointer-loop] " } + std::wstring{ context } + L" threw (" + code + L"), failure #" + std::to_wstring(failures));
+        }
+        catch (...)
+        {
+            // ⚠ DELIBERATELY BARE (Rule #18's logging-path exemption): only bad_alloc can land here, while building the log
+            // line itself, and the logger needs the same allocation. Degradation: no hooks.log line for this failure.
+        }
+    }
+}
 
 // This magic flag is "documented" at https://msdn.microsoft.com/en-us/library/windows/desktop/ms646301(v=vs.85).aspx
 // "If the high-order bit is 1, the key is down; otherwise, it is up."
@@ -139,9 +172,11 @@ void AppHost::_TaskbarUnreadFrameChanged(const winrt::Windows::Foundation::IInsp
     }
 }
 
-// Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page's auto-hide setting or hold changed — re-read both (the
-// event carries none, the SetTaskbarProgress idiom) and hand them to the NonClientIslandWindow, which owns the title bar
-// that floats and hides. Only a window with tabs in the title bar has one: with the system title bar (showTabsInTitlebar
+// Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the page's auto-hide setting, its hold or the top edge's no-reveal
+// ends changed — re-read all four (the event carries none, the SetTaskbarProgress idiom) and hand them to the
+// NonClientIslandWindow, which owns the title bar that floats and hides. The ends (TAB_STRIP.md "Never from above the open
+// side panel") are how many DIPs from the window's left / right edge the page's open side panel takes: the top edge there
+// never brings the row out. Only a window with tabs in the title bar has one: with the system title bar (showTabsInTitlebar
 // off, decided at this window's creation) the setting does nothing. UI thread (the page raises it from its dispatcher);
 // SetTitlebarAutoHide makes XAML and Win32 calls on this window only and never calls back into the page.
 // Arguments: both unused.
@@ -150,7 +185,7 @@ void AppHost::_TabRowAutoHideChanged(const winrt::Windows::Foundation::IInspecta
 {
     if (_useNonClientArea && _windowLogic && _window)
     {
-        static_cast<NonClientIslandWindow*>(_window.get())->SetTitlebarAutoHide(_windowLogic.TabRowAutoHide(), _windowLogic.TabRowAutoHideHold());
+        static_cast<NonClientIslandWindow*>(_window.get())->SetTitlebarAutoHide(_windowLogic.TabRowAutoHide(), _windowLogic.TabRowAutoHideHold(), _windowLogic.TabRowNoRevealLeftDip(), _windowLogic.TabRowNoRevealRightDip());
     }
 }
 
@@ -164,6 +199,59 @@ void AppHost::_TabRowPeekRequested(const winrt::Windows::Foundation::IInspectabl
     if (_useNonClientArea && _windowLogic && _window)
     {
         static_cast<NonClientIslandWindow*>(_window.get())->PeekTitlebar(_windowLogic.TabRowPeekMs(), _windowLogic.TabRowPeekInstant());
+    }
+}
+
+// Agentmaster (UI_THREAD.md §20f): see AppHost.h. UI thread (the page raises it from its layout apply).
+void AppHost::_ContentPointerMovesWantedChanged(const winrt::Windows::Foundation::IInspectable& /*sender*/,
+                                                const winrt::Windows::Foundation::IInspectable& /*args*/)
+{
+    try
+    {
+        _contentPointerMovesWanted = _windowLogic && _windowLogic.ContentPointerMovesWanted();
+    }
+    catch (...)
+    {
+        // The last answer stays (a page being torn down). Rule #18: logged.
+        LogPointerLoopCaught(L"reading the page's ContentPointerMovesWanted");
+    }
+}
+
+// Agentmaster (UI_THREAD.md §20f): see AppHost.h. Runs for EVERY pointer move over this window, inside the message loop:
+// the tab row's half is one call into its own window (which returns at once while auto-hide is off or the row is out), and
+// the page's half costs nothing while the page wants no moves (a cached bool).
+void AppHost::OnLoopPointerMove(const MSG& msg) noexcept
+{
+    if (!_window)
+    {
+        return;
+    }
+    if (_useNonClientArea)
+    {
+        static_cast<NonClientIslandWindow*>(_window.get())->AutoHideOnLoopPointerMove(msg); // noexcept
+    }
+    if (!_contentPointerMovesWanted || !_windowLogic)
+    {
+        return;
+    }
+    float x = 0.0f;
+    float y = 0.0f;
+    if (!_window->IslandDipsFromScreen({ GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam) }, x, y))
+    {
+        return; // no island (yet, or any more): nothing for the card to judge
+    }
+    try
+    {
+        _windowLogic.ContentPointerMoved(x,
+                                         y,
+                                         IS_POINTER_INCONTACT_WPARAM(msg.wParam) != 0,
+                                         !IslandWindow::PointerIsTouch(GET_POINTERID_WPARAM(msg.wParam)));
+    }
+    catch (...)
+    {
+        // The page's own handler is noexcept, so only the call across the TerminalWindow interface can land here (a page
+        // being torn down). Rule #18: logged, throttled (this runs per move).
+        LogPointerLoopCaught(L"handing a move to the page");
     }
 }
 
@@ -299,6 +387,19 @@ void AppHost::Initialize()
         }
     });
 
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hiding row went away or came fully back — the page
+    // closes (or re-places) the tabs' tag ribbons, popups that cannot follow the row's slide. Only a window with tabs in
+    // the title bar has such a row. Revoked in _revokeWindowCallbacks like every window callback.
+    if (_useNonClientArea)
+    {
+        _windowCallbacks.TitlebarAwayChanged = static_cast<NonClientIslandWindow*>(_window.get())->TitlebarAwayChanged([this](bool away) {
+            if (_windowLogic)
+            {
+                _windowLogic.TabRowAwayChanged(away);
+            }
+        });
+    }
+
     // Load bearing: make sure the PropertyChanged handler is added before we
     // call Create, so that when the app sets up the titlebar brush, we're
     // already prepared to listen for the change notification
@@ -318,6 +419,11 @@ void AppHost::Initialize()
     _revokers.TabRowAutoHideChanged = _windowLogic.TabRowAutoHideChanged(winrt::auto_revoke, { this, &AppHost::_TabRowAutoHideChanged });
     _revokers.TabRowPeekRequested = _windowLogic.TabRowPeekRequested(winrt::auto_revoke, { this, &AppHost::_TabRowPeekRequested });
     _TabRowAutoHideChanged(nullptr, nullptr);
+    // Agentmaster (UI_THREAD.md §20f): the page says when it wants this window's pointer moves (its side panel collapsed);
+    // the message loop hands them over (OnLoopPointerMove). Subscribed after Create like the two above; the explicit read
+    // covers a page that decided earlier.
+    _revokers.ContentPointerMovesWantedChanged = _windowLogic.ContentPointerMovesWantedChanged(winrt::auto_revoke, { this, &AppHost::_ContentPointerMovesWantedChanged });
+    _ContentPointerMovesWantedChanged(nullptr, nullptr);
     _revokers.IdentifyWindowsRequested = _windowLogic.IdentifyWindowsRequested(winrt::auto_revoke, { this, &AppHost::_IdentifyWindowsRequested });
     _revokers.WindowSizeChanged = _windowLogic.WindowSizeChanged(winrt::auto_revoke, { this, &AppHost::_WindowSizeChanged });
 
@@ -456,6 +562,11 @@ void AppHost::_revokeWindowCallbacks()
     _window->DragRegionClicked(_windowCallbacks.DragRegionClicked);
     _window->WindowVisibilityChanged(_windowCallbacks.WindowVisibilityChanged);
     _window->MaximizeChanged(_windowCallbacks.MaximizeChanged);
+    // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): registered only on a window with tabs in the title bar.
+    if (_useNonClientArea)
+    {
+        static_cast<NonClientIslandWindow*>(_window.get())->TitlebarAwayChanged(_windowCallbacks.TitlebarAwayChanged);
+    }
 }
 
 // Method Description:
@@ -472,6 +583,161 @@ void AppHost::_HandleRequestLaunchPosition(const winrt::Windows::Foundation::IIn
                                            winrt::TerminalApp::LaunchPositionRequest args)
 {
     args.Position(_GetWindowLaunchPosition());
+    // Agentmaster (PERSISTENCE.md §21): the window's normal rectangle with its monitor's DPI, for the window record (the record
+    // re-applies it at the next launch as the exact outer rect). Left empty when unreadable: the record keeps its last one.
+    RECT normal{};
+    UINT dpi = USER_DEFAULT_SCREEN_DPI;
+    if (_GetWindowNormalRect(normal, dpi))
+    {
+        args.NormalRect(winrt::Windows::Foundation::Rect{ static_cast<float>(normal.left),
+                                                          static_cast<float>(normal.top),
+                                                          static_cast<float>(normal.right - normal.left),
+                                                          static_cast<float>(normal.bottom - normal.top) });
+        args.NormalDpi(dpi);
+    }
+}
+
+// See AppHost.h.
+bool AppHost::_GetWindowNormalRect(RECT& rect, UINT& dpi) noexcept
+{
+    try
+    {
+        // A save can run late in a teardown, after the window is gone (the same guard _GetWindowLaunchPosition has).
+        if (!_window)
+        {
+            return false;
+        }
+        const auto hwnd = _window->GetHandle();
+        if (!hwnd)
+        {
+            return false;
+        }
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        if (!::GetWindowPlacement(hwnd, &placement))
+        {
+            LOG_LAST_ERROR();
+            return false;
+        }
+        const auto toScreenRect = [](const RECT& r) {
+            return ::Agentmaster::ScreenRect{ r.left, r.top, r.right, r.bottom };
+        };
+        const bool maximized = ::IsZoomed(hwnd) || placement.showCmd == SW_SHOWMAXIMIZED;
+        const bool minimized = ::IsIconic(hwnd) || placement.showCmd == SW_SHOWMINIMIZED;
+        ::Agentmaster::ScreenRect normal{};
+        if (::Agentmaster::PickNormalRectSource(maximized, minimized) == ::Agentmaster::NormalRectSource::Placement)
+        {
+            // Maximized or minimized: the window's own rectangle is the maximized one or the minimized parking spot, so the
+            // placement's normal rectangle is the one that comes back — in WORKSPACE coordinates, moved to screen coordinates
+            // by the work area's offset inside the window's monitor (0 with a bottom taskbar).
+            MONITORINFO monitorInfo{};
+            monitorInfo.cbSize = sizeof(monitorInfo);
+            if (!::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitorInfo))
+            {
+                LOG_LAST_ERROR();
+                return false;
+            }
+            normal = ::Agentmaster::WorkspaceToScreen(toScreenRect(placement.rcNormalPosition), toScreenRect(monitorInfo.rcWork), toScreenRect(monitorInfo.rcMonitor));
+        }
+        else
+        {
+            // Normal or snapped: what the user sees is what comes back.
+            normal = toScreenRect(_window->GetWindowRect());
+        }
+        if (normal.Empty())
+        {
+            return false;
+        }
+        const RECT normalRect{ normal.left, normal.top, normal.right, normal.bottom };
+        UINT dpiX = USER_DEFAULT_SCREEN_DPI;
+        UINT dpiY = USER_DEFAULT_SCREEN_DPI;
+        if (FAILED(::GetDpiForMonitor(::MonitorFromRect(&normalRect, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
+        {
+            dpiX = USER_DEFAULT_SCREEN_DPI; // the record then reads the size as 96-DPI pixels: right on every 100 % monitor
+        }
+        rect = normalRect;
+        dpi = dpiX;
+        return true;
+    }
+    catch (...)
+    {
+        // Rule #18. The record keeps the normal rectangle it had; the next save asks again.
+        LOG_CAUGHT_EXCEPTION();
+        return false;
+    }
+}
+
+// See AppHost.h.
+bool AppHost::_ApplySavedNormalRect(const HWND hwnd) noexcept
+{
+    try
+    {
+        if (_windowLogic.IsQuakeWindow())
+        {
+            return false; // the quake window docks to its monitor's top half: its own placement below
+        }
+        const auto saved = _windowLogic.GetLaunchNormalRect();
+        if (!(saved.Width > 0 && saved.Height > 0))
+        {
+            return false; // none to apply (see TerminalWindow::GetLaunchNormalRect for every reason)
+        }
+        ::Agentmaster::ScreenRect rect{ static_cast<int32_t>(lroundf(saved.X)),
+                                        static_cast<int32_t>(lroundf(saved.Y)),
+                                        static_cast<int32_t>(lroundf(saved.X + saved.Width)),
+                                        static_cast<int32_t>(lroundf(saved.Y + saved.Height)) };
+        // Where it lands: the monitor under the middle of its title bar. None (a monitor unplugged or rearranged since): the
+        // nearest monitor, and the window moves onto its work area — never a window whose title bar no one can reach.
+        const auto probe = ::Agentmaster::TitleBarProbePoint(rect);
+        auto monitor = ::MonitorFromPoint(POINT{ probe.x, probe.y }, MONITOR_DEFAULTTONULL);
+        const bool reachable = monitor != nullptr;
+        if (!reachable)
+        {
+            const RECT savedRect{ rect.left, rect.top, rect.right, rect.bottom };
+            monitor = ::MonitorFromRect(&savedRect, MONITOR_DEFAULTTONEAREST);
+        }
+        MONITORINFO monitorInfo{};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        if (!::GetMonitorInfoW(monitor, &monitorInfo))
+        {
+            LOG_LAST_ERROR();
+            return false;
+        }
+        UINT dpiX = USER_DEFAULT_SCREEN_DPI;
+        UINT dpiY = USER_DEFAULT_SCREEN_DPI;
+        if (FAILED(::GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
+        {
+            dpiX = USER_DEFAULT_SCREEN_DPI;
+        }
+        const auto savedDpi = _windowLogic.GetLaunchNormalRectDpi();
+        // The size was saved in its monitor's pixels: on a monitor of another DPI the same window is that many more or fewer.
+        rect = ::Agentmaster::ScaleRectSizeForDpi(rect, savedDpi, dpiX);
+        const ::Agentmaster::ScreenRect work{ monitorInfo.rcWork.left, monitorInfo.rcWork.top, monitorInfo.rcWork.right, monitorInfo.rcWork.bottom };
+        if (!reachable)
+        {
+            rect = ::Agentmaster::MoveRectIntoWorkArea(rect, work);
+        }
+        if (_windowLogic.CenterOnLaunch())
+        {
+            rect = ::Agentmaster::CenterRectIn(rect, work); // the setting centers a restored window too, as it always did
+        }
+        if (!::SetWindowPos(hwnd, nullptr, rect.left, rect.top, rect.Width(), rect.Height(), SWP_NOACTIVATE | SWP_NOZORDER))
+        {
+            LOG_LAST_ERROR();
+            return false; // the old path places it instead
+        }
+        // The DPI where the window launches may differ from the one it was created at (the old path's own refresh).
+        _window->RefreshCurrentDPI();
+        ::Agentmaster::Startup::Note(L"[window-restore] the saved normal rect " + std::to_wstring(rect.left) + L"," + std::to_wstring(rect.top) + L" " +
+                                     std::to_wstring(rect.Width()) + L"x" + std::to_wstring(rect.Height()) + L" at " + std::to_wstring(dpiX) +
+                                     L" dpi (saved at " + std::to_wstring(savedDpi) + L" dpi)" + (reachable ? L"" : L", moved onto the nearest work area"));
+        return true;
+    }
+    catch (...)
+    {
+        // Rule #18. The old path (x/y + GetLaunchDimensions) places the window instead.
+        LOG_CAUGHT_EXCEPTION();
+        return false;
+    }
 }
 
 LaunchPosition AppHost::_GetWindowLaunchPosition()
@@ -539,6 +805,17 @@ void AppHost::_HandleCreateWindow(const HWND /* hwnd */, const til::rect& propos
 void AppHost::_initialResizeAndRepositionWindow(const HWND hwnd, til::rect proposedRect, LaunchMode& launchMode)
 {
     launchMode = _windowLogic.GetLaunchMode();
+
+    // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): a window record that carries the
+    // window's normal rectangle places the window at exactly that outer rect — the old path below rebuilt the window from the
+    // terminal area's size plus a fixed 40-px title bar, which lost the side panel's width and gained the auto-hidden row's 40 px
+    // at every restart. The launch mode (maximized, full screen, focus) is applied later on top of it, so a maximized window's
+    // restore-down size is its real one. No usable rectangle (an older record, the command line, a tear-out, the floor, the
+    // quake window): the old path, unchanged.
+    if (_ApplySavedNormalRect(hwnd))
+    {
+        return;
+    }
 
     // Acquire the actual initial position
     auto initialPos = _windowLogic.GetInitialPosition(proposedRect.left, proposedRect.top);

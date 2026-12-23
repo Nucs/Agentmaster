@@ -20,8 +20,10 @@
 
 #include "m5_tests.h"
 
+#include <algorithm> // std::count / std::find: the words-in-full checks
 #include <atomic>
 #include <chrono>
+#include <iterator> // std::size: SpokenAnswer's word table
 #include <optional>
 #include <string>
 #include <thread>
@@ -829,6 +831,393 @@ namespace
         CHECK(msg::BuildAskCardHtml(m, now).size() <= msg::kAskCardMaxChars, "ask long: with the longest own answer too");
     }
 
+    /// <summary>
+    /// The text inside every `open`…`close` span of an HTML text, in order, entities turned back (TgStripTags). The checks read a
+    /// card's or a page's words through it, minus the bot's own bold or italic lines.
+    /// </summary>
+    /// <param name="html">The HTML.</param>
+    /// <param name="open">The opening tag ("&lt;b&gt;").</param>
+    /// <param name="close">The closing tag ("&lt;/b&gt;").</param>
+    /// <returns>The spans' plain texts.</returns>
+    std::vector<std::wstring> SpansOf(std::wstring_view html, std::wstring_view open, std::wstring_view close)
+    {
+        std::vector<std::wstring> out;
+        size_t pos = 0;
+        for (;;)
+        {
+            const size_t a = html.find(open, pos);
+            if (a == std::wstring_view::npos)
+            {
+                return out;
+            }
+            const size_t b = html.find(close, a + open.size());
+            if (b == std::wstring_view::npos)
+            {
+                return out;
+            }
+            out.push_back(msg::TgStripTags(html.substr(a + open.size(), b - a - open.size())));
+            pos = b + close.size();
+        }
+    }
+
+    /// <summary>True when the text holds a lone surrogate (a high half without its low half, or a low half without its high one).</summary>
+    /// <param name="s">The text.</param>
+    /// <returns>True when a surrogate pair was torn.</returns>
+    bool HasLoneSurrogate(std::wstring_view s)
+    {
+        for (size_t i = 0; i < s.size(); ++i)
+        {
+            const bool high = s[i] >= 0xD800 && s[i] <= 0xDBFF;
+            const bool low = s[i] >= 0xDC00 && s[i] <= 0xDFFF;
+            if (high && (i + 1 >= s.size() || !(s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF)))
+            {
+                return true;
+            }
+            if (low && (i == 0 || !(s[i - 1] >= 0xD800 && s[i - 1] <= 0xDBFF)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>How many times `needle` occurs in `hay` (non-overlapping).</summary>
+    /// <param name="hay">The text.</param>
+    /// <param name="needle">What to count (not empty).</param>
+    /// <returns>The count.</returns>
+    size_t CountOf(std::wstring_view hay, std::wstring_view needle)
+    {
+        size_t n = 0;
+        for (size_t pos = hay.find(needle); pos != std::wstring_view::npos; pos = hay.find(needle, pos + needle.size()))
+        {
+            ++n;
+        }
+        return n;
+    }
+
+    /// <summary>
+    /// A long, voice-like answer: one paragraph of words with the three characters HTML escapes and an emoji (a surrogate pair)
+    /// among them, so a split meets entities and pairs.
+    /// </summary>
+    /// <param name="chars">At least this many UTF-16 units.</param>
+    /// <returns>The text (no line break, no blank at either end).</returns>
+    std::wstring SpokenAnswer(size_t chars)
+    {
+        static constexpr const wchar_t* kWords[] = { L"the", L"build", L"for", L"2026", L"R&D", L"<form>", L"\U0001F4C4", L"and", L"a>b", L"tabs" };
+        std::wstring out;
+        for (size_t i = 0; out.size() < chars; ++i)
+        {
+            out += (out.empty() ? L"" : L" ") + std::wstring{ kWords[i % std::size(kWords)] };
+        }
+        return out;
+    }
+
+    // MESSAGING.md §21.30 "Your words in full" (the user's report of 2026-12-21: a 67-second voice note answered a question card
+    // with 648 characters, and the finished card showed its first 300 — "it's shrunk. It's cutting in the end and I don't want
+    // it to cut"): the splitter that keeps styled words whole across messages (TelegramFormat.h), then every place the card shows
+    // the user's words — the finished card (and its continuation messages past the budget), Sending, the PC's answer, a reply,
+    // the timeout's selection, the review, a tab's own answer and note.
+    void TestAskWordsInFull()
+    {
+        constexpr int64_t now = 1760000000000;
+
+        // ---- TgWordsLinesOf: one line per line of the text, CR LF / CR / LF alike, the end trimmed, the lead on the first ----
+        {
+            const auto lines = msg::TgWordsLinesOf(L"L ", L"a\r\nb\rc\n\nd  \n", msg::TgWordsStyle::Bold);
+            CHECK(lines.size() == 5 && lines[0].lead == L"L " && lines[0].text == L"a" && lines[1].lead.empty() && lines[1].text == L"b" && lines[2].text == L"c" &&
+                      lines[3].text.empty() && lines[4].text == L"d" && lines[4].style == msg::TgWordsStyle::Bold,
+                  "words: a line per line of the text (CR LF is one break, a lone CR one too), the trailing blanks gone, the lead on the first");
+            CHECK(msg::TgWordsLinesOf(L"L ", L"  \n", msg::TgWordsStyle::Bold).size() == 1 && msg::TgWordsLinesOf(L"", L"", msg::TgWordsStyle::Plain).empty(),
+                  "words: no words = the lead alone, or nothing at all");
+            CHECK(msg::TgRenderWordsLine(msg::TgWordsLine{ L"x ", L"a<b&", msg::TgWordsStyle::Bold }) == L"x <b>a&lt;b&amp;</b>" &&
+                      msg::TgRenderWordsLine(msg::TgWordsLine{ L"x ", L"", msg::TgWordsStyle::Italic }) == L"x ",
+                  "words: a line renders its lead, then its words escaped in their tags; no tags around no words");
+        }
+
+        // ---- TgSplitWords: a long paragraph over pages — every page in its room and balanced, nothing lost, cuts after a space ----
+        {
+            const std::wstring text = SpokenAnswer(10000);
+            const auto lines = msg::TgWordsLinesOf(L"\U0001F3A4 ", text, msg::TgWordsStyle::Italic);
+            const auto pages = msg::TgSplitWords(lines, 1000, 1500);
+            bool inRoom = !pages.empty() && pages[0].size() <= 1000;
+            bool balanced = true;
+            bool noTorn = true;
+            bool atSpace = true;
+            std::wstring back;
+            for (size_t i = 0; i < pages.size(); ++i)
+            {
+                inRoom = inRoom && (i == 0 || pages[i].size() <= 1500);
+                balanced = balanced && CountOf(pages[i], L"<i>") == 1 && CountOf(pages[i], L"</i>") == 1;
+                noTorn = noTorn && !HasLoneSurrogate(pages[i]);
+                const auto spans = SpansOf(pages[i], L"<i>", L"</i>");
+                const std::wstring words = spans.empty() ? std::wstring{} : spans[0];
+                atSpace = atSpace && (i + 1 == pages.size() || (!words.empty() && words.back() == L' '));
+                back += words;
+            }
+            CHECK(pages.size() >= 8 && inRoom, "split: a 10,000-character paragraph goes over pages, each within its room (the first's own, smaller)");
+            CHECK(balanced && noTorn, "split: every page is balanced HTML (its piece in its own <i>…</i>) and no surrogate pair is torn");
+            CHECK(back == text, "split: the pages' words put together are the text, character for character: nothing is cut");
+            CHECK(atSpace, "split: every page but the last ends right after a space (a word boundary, the space kept)");
+            CHECK(pages[0].rfind(L"\U0001F3A4 <i>", 0) == 0 && pages[1].rfind(L"<i>", 0) == 0, "split: the lead goes with the first piece only");
+        }
+        {
+            // Short lines are never torn: each page holds whole lines, and the pages put together are the text, line for line.
+            std::wstring text;
+            for (int i = 0; i < 200; ++i)
+            {
+                text += (i ? L"\n" : L"") + std::wstring{ L"line number " } + std::to_wstring(i) + (i % 7 == 0 ? L"\n" : L""); // a blank line now and then
+            }
+            const auto pages = msg::TgSplitWords(msg::TgWordsLinesOf(L"", text, msg::TgWordsStyle::Bold), 300, 500);
+            std::wstring back;
+            bool whole = true;
+            bool noBlankFirst = true;
+            for (size_t i = 0; i < pages.size(); ++i)
+            {
+                whole = whole && CountOf(pages[i], L"<b>") == CountOf(pages[i], L"</b>");
+                noBlankFirst = noBlankFirst && !pages[i].empty() && pages[i][0] != L'\n';
+                for (const auto& span : SpansOf(pages[i], L"<b>", L"</b>"))
+                {
+                    whole = whole && span.rfind(L"line number ", 0) == 0;
+                    back += span + L"|";
+                }
+            }
+            std::wstring expected;
+            for (int i = 0; i < 200; ++i)
+            {
+                expected += L"line number " + std::to_wstring(i) + L"|";
+            }
+            CHECK(pages.size() > 1 && whole && back == expected, "split: lines that fit a page are never torn; every line comes back whole, in order");
+            CHECK(noBlankFirst, "split: a blank line never opens a page");
+        }
+        {
+            // A line a page holds whole moves to the next page instead of being torn; a longer one fills the room left first; the
+            // first page's own line fills it even when a fresh page would hold it; a first page with no room may stay empty.
+            std::vector<msg::TgWordsLine> lines{ msg::TgWordsLine{ L"", L"0123456789", msg::TgWordsStyle::Plain },
+                                                 msg::TgWordsLine{ L"", std::wstring(300, L'x'), msg::TgWordsStyle::Bold } };
+            const auto moved = msg::TgSplitWords(lines, 250, 500);
+            CHECK(moved.size() == 2 && moved[0] == L"0123456789" && moved[1] == L"<b>" + std::wstring(300, L'x') + L"</b>",
+                  "split: a line a page holds whole goes whole to the next page, never torn over the break");
+            std::vector<msg::TgWordsLine> longer{ lines[0], msg::TgWordsLine{ L"", std::wstring(600, L'x'), msg::TgWordsStyle::Bold } };
+            const auto filled = msg::TgSplitWords(longer, 250, 500);
+            CHECK(filled.size() == 2 && filled[0].size() <= 250 && filled[1].size() <= 500 && filled[0].rfind(L"0123456789\n<b>x", 0) == 0 &&
+                      std::count(filled[0].begin(), filled[0].end(), L'x') + std::count(filled[1].begin(), filled[1].end(), L'x') == 600,
+                  "split: a line longer than a page fills the room left, then goes on in the next page, every character kept");
+            const auto first = msg::TgSplitWords({ lines[1] }, 100, 500);
+            CHECK(first.size() == 2 && first[0].size() <= 100 && first[0].rfind(L"<b>x", 0) == 0, "split: the first page's first line fills its small room (a card shows the start)");
+            const auto none = msg::TgSplitWords(lines, 0, 500);
+            CHECK(none.size() == 2 && none[0].empty() && none[1] == L"0123456789\n<b>" + std::wstring(300, L'x') + L"</b>",
+                  "split: a first page with no room stays empty and the words open on the second");
+            const auto tiny = msg::TgSplitWords({ msg::TgWordsLine{ L"", L"abc", msg::TgWordsStyle::Plain } }, 0, 1);
+            CHECK(tiny.size() == 4 && tiny[1] == L"a" && tiny[2] == L"b" && tiny[3] == L"c", "split: a page room too small for anything still ends, one character a page, nothing lost");
+            std::wstring pairs;
+            for (int i = 0; i < 40; ++i)
+            {
+                pairs += L"\U0001F600";
+            }
+            bool noTorn = true;
+            std::wstring back;
+            for (const auto& page : msg::TgSplitWords({ msg::TgWordsLine{ L"", pairs, msg::TgWordsStyle::Plain } }, 7, 9))
+            {
+                noTorn = noTorn && !HasLoneSurrogate(page);
+                back += page;
+            }
+            CHECK(noTorn && back == pairs, "split: odd rooms over a run of emoji never tear a pair, and lose none");
+        }
+        {
+            const std::vector<std::wstring> a{ L"ab", L"c" };
+            const std::vector<std::wstring> b{ L"a", L"bc" };
+            CHECK(msg::TgPagesHash(a) == msg::TgPagesHash(std::vector<std::wstring>{ L"ab", L"c" }) && msg::TgPagesHash(a) != msg::TgPagesHash(b) && msg::TgPagesHash({}) != 0,
+                  "pages hash: the same pages hash the same, a moved page break does not, and it is never 0");
+        }
+
+        // ---- the finished card: the user's case — a 648-character voice answer shows WHOLE, not its first 300 ----
+        const std::wstring question = L"Which of the build targets should the release cover, and should it include the older installers or only the new ones?";
+        const std::wstring oneInput = LR"({"questions":[{"question":")" + question + LR"(","header":"Targets","options":[{"label":"All targets"},{"label":"Only the new ones"}]}]})";
+        {
+            auto m = ModelFor(oneInput);
+            const std::wstring spoken = SpokenAnswer(648);
+            m.choices[0].otherText = spoken;
+            m.outcomeAtMs = now;
+            m.phase = msg::AskCardPhase::Answered;
+            const msg::AskCardText t = msg::BuildAskCardText(m, now);
+            const auto bold = SpansOf(t.html, L"<b>", L"</b>");
+            CHECK(t.more.empty() && t.html.size() <= msg::kAskCardMaxChars && bold.size() == 2 && bold[1] == spoken,
+                  "card: the user's case: a 648-character spoken answer shows whole on the finished card (it showed its first 300)");
+            CHECK(t.html.find(L"\x2026") == std::wstring::npos && t.html.find(L"continued") == std::wstring::npos, "card: no ellipsis, nothing continued: it fits");
+            CHECK(t.html.find(L"<i>" + msg::TgEscapeHtml(question) + L"</i>") != std::wstring::npos, "card: the question beside it is whole too");
+            m.phase = msg::AskCardPhase::Sending;
+            CHECK(SpansOf(msg::BuildAskCardHtml(m, now), L"<b>", L"</b>").back() == spoken, "card: Sending shows the whole answer too");
+            m.choices[0].otherText = L"first line\nsecond line";
+            m.phase = msg::AskCardPhase::Answered;
+            CHECK(msg::BuildAskCardHtml(m, now).find(L"<b>first line</b>\n<b>second line</b>") != std::wstring::npos,
+                  "card: a typed answer keeps its line breaks (they were spaces), each line in its own tags");
+        }
+        {
+            // Every other outcome with the user's words, past the old cut (answerCut × 5 = 1,500): whole.
+            auto m = ModelFor(oneInput);
+            m.outcomeAtMs = now;
+            const std::wstring atPc = SpokenAnswer(1800);
+            m.phase = msg::AskCardPhase::AnsweredAtPc;
+            m.atPcAnswer = atPc;
+            CHECK(SpansOf(msg::BuildAskCardHtml(m, now), L"<b>", L"</b>").back() == atPc, "card: the PC's answer past 1,500 characters shows whole");
+            m.phase = msg::AskCardPhase::TimedOut;
+            m.timeoutMs = 60000;
+            const std::wstring timedOut = msg::BuildAskCardHtml(m, now);
+            CHECK(timedOut.find(L"<i>Selected before that:</i>\n<b>") != std::wstring::npos && SpansOf(timedOut, L"<b>", L"</b>").back() == atPc,
+                  "card: the timeout's selection shows whole, under its line");
+            m.phase = msg::AskCardPhase::Replied;
+            m.reply = SpokenAnswer(2000);
+            CHECK(SpansOf(msg::BuildAskCardHtml(m, now), L"<b>", L"</b>").back() == m.reply, "card: a reply instead of the answer shows whole");
+        }
+        {
+            // The questions shorten first: four 900-character questions beside a 2,500-character answer.
+            std::wstring four = LR"({"questions":[)";
+            for (int i = 0; i < 4; ++i)
+            {
+                four += (i ? L"," : L"") + std::wstring{ L"{\"question\":\"" } + std::wstring(900, static_cast<wchar_t>(L'a' + i)) + L"\",\"header\":\"H" + std::to_wstring(i) +
+                        L"\",\"options\":[{\"label\":\"x\"}]}";
+            }
+            four += L"]}";
+            auto m = ModelFor(four);
+            const std::wstring longAnswer = SpokenAnswer(2500);
+            m.choices[0].otherText = longAnswer;
+            for (size_t i = 1; i < 4; ++i)
+            {
+                m.choices[i].picks = { 0 };
+            }
+            m.outcomeAtMs = now;
+            m.phase = msg::AskCardPhase::Answered;
+            const msg::AskCardText t = msg::BuildAskCardText(m, now);
+            const auto bold = SpansOf(t.html, L"<b>", L"</b>");
+            CHECK(t.more.empty() && t.html.size() <= msg::kAskCardMaxChars && std::find(bold.begin(), bold.end(), longAnswer) != bold.end() &&
+                      t.html.find(L"H0 \x2192 <b>") != std::wstring::npos && t.html.find(std::wstring(300, L'a')) == std::wstring::npos && t.html.find(L"\x2026</i>") != std::wstring::npos,
+                  "card: four long questions are shortened so the answer fits whole beside them");
+        }
+
+        // ---- past the card's budget: the card holds the start, the continuation messages the rest — no character lost ----
+        {
+            auto m = ModelFor(oneInput);
+            const std::wstring huge = SpokenAnswer(8000);
+            m.choices[0].otherText = huge;
+            m.outcomeAtMs = now;
+            m.phase = msg::AskCardPhase::Answered;
+            const msg::AskCardText t = msg::BuildAskCardText(m, now);
+            // The words are every bold span but the card's own ("Answered from Telegram") and a page's header ("Your answer, continued").
+            const auto wordsOf = [](std::wstring_view html) {
+                std::wstring w;
+                for (const auto& span : SpansOf(html, L"<b>", L"</b>"))
+                {
+                    if (span != L"Answered from Telegram" && span != L"Your answer, continued")
+                    {
+                        w += span;
+                    }
+                }
+                return w;
+            };
+            std::wstring back = wordsOf(t.html);
+            bool pagesFit = true;
+            bool headers = true;
+            bool markers = true;
+            for (size_t i = 0; i < t.more.size(); ++i)
+            {
+                const std::wstring& page = t.more[i];
+                pagesFit = pagesFit && page.size() <= msg::kAskMorePageMaxChars && !HasLoneSurrogate(page) && CountOf(page, L"<b>") == CountOf(page, L"</b>");
+                headers = headers && page.rfind(L"\x21AA\xFE0F <b>Your answer, continued</b> \x00B7 " + std::to_wstring(i + 2) + L" of " + std::to_wstring(t.more.size() + 1) + L"\n", 0) == 0;
+                markers = markers && ((i + 1 < t.more.size()) == (page.find(L"continued below") != std::wstring::npos));
+                back += wordsOf(page);
+            }
+            CHECK(t.html.size() <= msg::kAskCardMaxChars && t.more.size() >= 2 && pagesFit, "card: an 8,000-character answer: the card and every continuation stay in their budgets");
+            CHECK(back == huge, "card: the card's words and the continuations' put together are the answer, character for character");
+            CHECK(headers && markers && t.html.find(L"\x2935\xFE0F <i>continued below</i>") != std::wstring::npos,
+                  "card: the card ends in 'continued below', each continuation is headed '2 of n' and points on but the last");
+            // The split never moves: the warning that comes after 60 s, a new day's clock — the same pages, so they are posted once.
+            m.unconfirmed = true;
+            const msg::AskCardText unconfirmed = msg::BuildAskCardText(m, now);
+            const msg::AskCardText nextDay = msg::BuildAskCardText(m, now + 2LL * 86400000LL);
+            CHECK(unconfirmed.html.size() <= msg::kAskCardMaxChars && unconfirmed.html.find(L"did not confirm") != std::wstring::npos &&
+                      msg::TgPagesHash(unconfirmed.more) == msg::TgPagesHash(t.more) && msg::TgPagesHash(nextDay.more) == msg::TgPagesHash(t.more),
+                  "card: the 'not confirmed' warning and a clock with its date change neither the card's budget nor the continuations");
+            m.unconfirmed = false;
+            m.phase = msg::AskCardPhase::Sending;
+            const msg::AskCardText sending = msg::BuildAskCardText(m, now);
+            CHECK(sending.more.empty() && sending.html.size() <= msg::kAskCardMaxChars && sending.html.find(L"continued below once Claude Code has your answer") != std::wstring::npos,
+                  "card: Sending posts nothing yet (it may still be refused); it says the rest follows once Claude Code has it");
+            m.phase = msg::AskCardPhase::AnsweredAtPc;
+            m.atPcAnswer = huge;
+            const msg::AskCardText atPc = msg::BuildAskCardText(m, now);
+            CHECK(!atPc.more.empty() && atPc.more[0].find(L"The answer, continued") != std::wstring::npos, "card: the PC's long answer goes on below too, named as the answer");
+            m.phase = msg::AskCardPhase::Closed;
+            CHECK(msg::BuildAskCardText(m, now).more.empty(), "card: a card that shows no words has no continuation");
+            CHECK(msg::AskCardWordsFinal(msg::AskCardPhase::Answered) && msg::AskCardWordsFinal(msg::AskCardPhase::TimedOut) && !msg::AskCardWordsFinal(msg::AskCardPhase::Sending) &&
+                      !msg::AskCardWordsFinal(msg::AskCardPhase::Closed),
+                  "card: only the final outcomes that show words post continuations");
+        }
+        {
+            // The existing worst case: four questions, each with a 4,000-character answer — 16,000 'z' come back, none lost.
+            std::wstring four = LR"({"questions":[)";
+            for (int i = 0; i < 4; ++i)
+            {
+                four += (i ? L"," : L"") + std::wstring{ L"{\"question\":\"Q" } + std::to_wstring(i) + L"?\",\"header\":\"H" + std::to_wstring(i) + L"\",\"options\":[{\"label\":\"x\"}]}";
+            }
+            four += L"]}";
+            auto m = ModelFor(four);
+            for (auto& c : m.choices)
+            {
+                c.otherText = std::wstring(4000, L'z');
+            }
+            m.outcomeAtMs = now;
+            m.phase = msg::AskCardPhase::Answered;
+            const msg::AskCardText t = msg::BuildAskCardText(m, now);
+            size_t zs = std::count(t.html.begin(), t.html.end(), L'z');
+            bool fit = t.html.size() <= msg::kAskCardMaxChars;
+            for (const auto& page : t.more)
+            {
+                zs += std::count(page.begin(), page.end(), L'z');
+                fit = fit && page.size() <= msg::kAskMorePageMaxChars && page.find(L"Your answers, continued") != std::wstring::npos;
+            }
+            CHECK(fit && zs == 16000 && t.html.find(L"H0 \x2192 <b>z") != std::wstring::npos, "card: four 4,000-character answers: every character shown, the card and the pages in budget");
+        }
+
+        // ---- the open card: the review and a tab show the user's words whole whenever they fit ----
+        {
+            const std::wstring input = LR"({"questions":[{"question":"One?","header":"A","options":[{"label":"x"},{"label":"y"}]},)"
+                                       LR"({"question":"Two?","header":"B","options":[{"label":"p"},{"label":"q"}]}]})";
+            auto m = ModelFor(input);
+            m.choices[0].otherText = SpokenAnswer(1000);
+            m.choices[1].otherText = L"line one\nline two";
+            msg::AskGoTab(m, 2);
+            const std::wstring review = msg::BuildAskCardHtml(m, now);
+            const auto bold = SpansOf(review, L"<b>", L"</b>");
+            CHECK(review.size() <= msg::kAskCardMaxChars && std::find(bold.begin(), bold.end(), m.choices[0].otherText) != bold.end() &&
+                      review.find(L"\x2192 <b>line one</b>\n<b>line two</b>") != std::wstring::npos && review.find(L"Shortened here") == std::wstring::npos,
+                  "review: a 1,000-character answer and a two-line one show whole (the old review cut at 300, on one line)");
+            for (auto& c : m.choices)
+            {
+                c.otherText = std::wstring(4000, L'r');
+            }
+            const std::wstring tooLong = msg::BuildAskCardHtml(m, now);
+            CHECK(tooLong.size() <= msg::kAskCardMaxChars && tooLong.find(std::wstring{ msg::kAskWordsShortenedHtml }) != std::wstring::npos,
+                  "review: answers no review can hold are shortened as the last step, and it says they go to Claude whole");
+        }
+        {
+            // A multi-select tab: the own answer waits for ✅ Done there, and shows whole.
+            const std::wstring input = LR"({"questions":[{"question":"Which?","header":"Many","multiSelect":true,"options":[{"label":"a"},{"label":"b"}]},)"
+                                       LR"({"question":"Two?","header":"B","options":[{"label":"p"},{"label":"q"}]}]})";
+            auto m = ModelFor(input);
+            m.awaiting = msg::AskTextTarget::Answer;
+            const std::wstring own = SpokenAnswer(1500);
+            msg::AskTakeText(m, own, msg::AskTextTarget::Answer);
+            const std::wstring tab = msg::BuildAskCardHtml(m, now);
+            CHECK(m.current == 0 && tab.size() <= msg::kAskCardMaxChars && tab.find(L"Your own answer:</b> <i>" + msg::TgEscapeHtml(own) + L"</i>") != std::wstring::npos &&
+                      tab.find(L"Shortened here") == std::wstring::npos,
+                  "tab: a 1,500-character own answer shows whole (the old tab cut it at 600)");
+            m.choices[0].otherText = std::wstring(3900, L'o');
+            const std::wstring cut = msg::BuildAskCardHtml(m, now);
+            CHECK(cut.size() <= msg::kAskCardMaxChars && cut.find(std::wstring{ msg::kAskWordsShortenedHtml }) != std::wstring::npos,
+                  "tab: an own answer no tab can hold is shortened as the last step, and the tab says it goes to Claude whole");
+        }
+    }
+
     void TestAskPreviewSheet()
     {
         auto m = ModelFor(kLayoutInput);
@@ -1146,6 +1535,7 @@ void TestAskQuestion()
     TestAskTabs();
     TestAskCancelAndReply();
     TestAskLongContent();
+    TestAskWordsInFull();
     TestAskPreviewSheet();
     TestAskChatAboutThis();
     TestAskHookWiring();

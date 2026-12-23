@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Agentmaster — the DIRECTORY (MESSAGING.md §21.16): ONE pinned message per bot chat, in the chat's main view ("All", the
-// General topic of a bot forum), that lists what the chat holds — its DEDICATED topics (🔎 Search today; the list is open for
-// more) and every bookmark tag of Agentmaster that an open tab carries, with those tabs — under two rows of fleet counts. The
+// General topic of a bot forum), that lists what the chat holds — its DEDICATED topics (🔎 Search, and 🎤 voice2text since §21.66;
+// the list is open for more) and every bookmark tag of Agentmaster that an open tab carries, with those tabs — under two rows of fleet counts. The
 // user's request (2026-10-17): "a pinned message per bot … a nice list of dedicated topics, out of which we right now have
 // Search but will more in future. Also a pin all tags and the tabs in the tag. make sure the message shows titles with coloring
 // and when clicked jumps to the topic … Also a two rows of stats"; and, once the first directory was up, "Tags with 0 tabs
@@ -88,7 +88,7 @@ namespace Agentmaster::Msg
 
     /// <summary>
     /// One DEDICATED topic of the chat (§21.16's first section): a topic the service keeps for a purpose rather than for a tab —
-    /// 🔎 Search today. The service lists them in a fixed order; a new one only adds an entry.
+    /// 🔎 Search, and 🎤 voice2text once it exists (§21.66). The service lists them in a fixed order; a new one only adds an entry.
     /// </summary>
     struct DirectoryTopic
     {

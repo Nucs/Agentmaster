@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <functional> // CollectDeadConsoleGroup's injected console-host lookup (the orphan reaper)
+#include <memory> // IncrementalTranscriptAnalysis keeps its state behind a std::unique_ptr (the header stays free of the parser)
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,6 +27,11 @@
 #include <vector>
 
 #include "Activity.h" // ClaudeProcessFacts, RunningApp
+// Agentmaster (the summary's message order, 2026-11-28): the box renderers below take a SummaryMessageOrder with a
+// DEFAULT argument, which needs the enum's enumerators, so the full header comes in (a forward declaration of the
+// row type used to be enough). It is as light as this header (only <functional> / <string> / <string_view> /
+// <vector>, all included above, and no other engine header), so no unit that includes ProcessInspect.h grows.
+#include "SummaryConversation.h" // SummaryConversationRow, SummaryMessageOrder — the Messages list's rows and order
 
 namespace Agentmaster
 {
@@ -37,6 +43,10 @@ namespace Agentmaster
     {
         struct Value;
     }
+
+    // Agentmaster (OBSERVER.md §22, the conversation hold): PresenceRowRunsConversation takes one presence row by reference, so a
+    // forward declaration keeps this header from pulling TranscriptStore.h into every observer unit (the .cpp includes it).
+    struct SessionPresenceRow;
 
     // One row of a Toolhelp process snapshot: pid, parent pid, and the leaf image name.
     struct ProcEntry
@@ -81,6 +91,58 @@ namespace Agentmaster
     bool ProcessAlive(uint32_t pid);
 
     /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): one process on the way up from a hook's forwarder to the claude that ran it.
+    /// </summary>
+    struct HookAncestor
+    {
+        /// <summary>The process id.</summary>
+        uint32_t pid{};
+        /// <summary>Its creation time (Unix ms), or 0 when it could not be read. With the pid it names one process for good: a
+        /// pid alone is reused.</summary>
+        int64_t startUnixMs{};
+        /// <summary>Its image's leaf name in any case ("claude.exe"), or "" when it could not be read.</summary>
+        std::wstring image;
+    };
+
+    /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): which claude process sent a hook. A `claude -p` that an agent runs from its Bash
+    /// tool inherits the tab's WT_SESSION and Agentmaster's hooks, so its hooks look exactly like the tab's own; the sending
+    /// process is the one thing that tells the two apart.
+    /// </summary>
+    struct HookSender
+    {
+        /// <summary>The claude that ran the hook: the claude.exe nearest above the forwarder. 0 = unknown (a client that is no
+        /// claude's child, a process that could not be read), and then nothing may be concluded from the other two.</summary>
+        uint32_t claudePid{};
+        /// <summary>That claude's creation time (Unix ms), or 0 when unread.</summary>
+        int64_t claudeStartUnixMs{};
+        /// <summary>True when a SECOND claude.exe stands further up: the sender was started by another claude.</summary>
+        bool insideAnotherClaude{ false };
+    };
+
+    /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): reads the sender out of the forwarder's ancestors. Pure, so the harness checks
+    /// every shape: exec-form hooks (the forwarder is claude's own child) and shell-form ones (a shell stands in between).
+    /// </summary>
+    /// <param name="chain">The forwarder first, then its parent, its grandparent and so on. The caller ends it below
+    /// Agentmaster's own process, so a claude that merely started Agentmaster is never counted.</param>
+    /// <returns>The sender; claudePid 0 when the chain holds no claude.exe.</returns>
+    HookSender JudgeHookSender(const std::vector<HookAncestor>& chain) noexcept;
+
+    /// <summary>
+    /// Agentmaster (HOOKS.md "Nested claudes"): the claude behind a hook, from the process id of the pipe client that delivers it.
+    /// Costs one OpenProcess per ancestor (well under a millisecond), never a Toolhelp snapshot, because it runs on every hook.
+    /// </summary>
+    /// <remarks>
+    /// Call it as soon as the client connects: the forwarder exits right after it wrote its line, and a process that is gone has
+    /// no parent to read. A parent id that names a process YOUNGER than its child is a reused id (the real parent exited), so the
+    /// walk ends there instead of naming a stranger.
+    /// </remarks>
+    /// <param name="forwarderPid">The pipe client's process id (GetNamedPipeClientProcessId).</param>
+    /// <returns>The sender; all zero when nothing could be read. Never throws (a failure is logged, Rule #18).</returns>
+    HookSender ResolveHookSender(uint32_t forwarderPid) noexcept;
+
+    /// <summary>
     /// Agentmaster (OBSERVER.md §21): the job id of the LIVE Claude Code background session that runs `sessionId` right now, if
     /// any — the answer the spawn builders need before they resume a conversation (ClaudeSpawn.h SetBackgroundJobLookup), set
     /// as their lookup by TerminalPage.AgentEngine.cpp.
@@ -101,6 +163,81 @@ namespace Agentmaster
     /// when the presence directory cannot be read. Never throws: a failure is logged (Rule #18) and answers "" — the
     /// launch then resumes as it always did.</returns>
     std::wstring FindLiveBackgroundJobId(std::wstring_view sessionId) noexcept;
+
+    // ===== Never a second claude on one conversation — the CONVERSATION HOLD (OBSERVER.md §22, 2026-11-23) ====================
+    // Two claude processes on one conversation write one transcript and do the same work twice: on 2026-11-23 a second
+    // Agentmaster's restore wake resumed conversations a first one was running, with CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1, so the
+    // second claude CONTINUED their turns ("Continue from where you left off.") and re-sent an unanswered "go ahead and push to
+    // master". Claude Code itself does nothing to stop an interactive `--resume` of a conversation another interactive claude runs.
+    // Agentmaster therefore looks at claude's own presence rows before it starts a resume: the automatic starts skip such a
+    // conversation, and every resume's launch script waits in its tab while one runs (ClaudeSpawn.h BuildConversationHoldGateScript).
+
+    /// <summary>
+    /// PURE: does presence row <paramref name="row"/> say that an INTERACTIVE claude runs conversation <paramref name="sessionId"/>
+    /// now? The row's process is NOT checked here (FindLiveClaudeOnConversation does that): this is the row's own reading.
+    /// </summary>
+    /// <param name="row">One presence row, raw (a crashed claude's file lingers; the caller proves its process).</param>
+    /// <param name="sessionId">The conversation (compared ignoring ASCII case: claude writes lower case, a typed id may differ).</param>
+    /// <returns>True for a row of an interactive claude (kind "interactive", or none — claude before 2.1.3xx wrote no kind) whose
+    /// sessionId is the conversation. False for a background job's row (kind "bg": the spawn builders ATTACH to it instead —
+    /// SetBackgroundJobLookup), a daemon's row ("daemon" / "daemon-worker" run no conversation), a spare (its id is a placeholder),
+    /// an interactive row whose window moved its conversation into a job (parkedJobId: it runs no more turns of the id it shows),
+    /// and every row of another conversation.</returns>
+    bool PresenceRowRunsConversation(const SessionPresenceRow& row, std::wstring_view sessionId) noexcept;
+
+    /// <summary>A live claude that runs a conversation (FindLiveClaudeOnConversation's answer).</summary>
+    struct LiveConversationHolder
+    {
+        /// <summary>The claude process.</summary>
+        uint32_t pid{};
+        /// <summary>When it started: its process creation time (ProcessStartUnixMs) when readable, else the row's startedAt; 0 when
+        /// neither is known.</summary>
+        int64_t startUnixMs{};
+        /// <summary>The folder it runs in (the row's cwd; "" when the row names none).</summary>
+        std::wstring cwd;
+    };
+
+    /// <summary>
+    /// The LIVE interactive claude that runs <paramref name="sessionId"/> right now, if any — the question every automatic start of
+    /// a resume asks first (the restore wake, Activate All), and the answer Telegram's start of a dormant tab reports. Reads the
+    /// presence rows directly (one small file per live claude), never the observer's table: the observer's first survey may not
+    /// have run, and its table holds only claudes it bound. A row counts when PresenceRowRunsConversation says so, its process
+    /// lives, and the row is that process's own (PresenceRowMatchesProcess: a crashed claude's file under a reused pid never
+    /// counts). Works across rights: a normal-rights process can read an elevated claude's creation time (QUERY_LIMITED).
+    /// </summary>
+    /// <param name="sessionId">The conversation about to be resumed.</param>
+    /// <returns>The holder; nullopt when no live claude runs it, for an empty id, or when the presence directory cannot be read.
+    /// Never throws: a failure is logged (Rule #18) and answers nullopt — the start then goes on as it always did, and the launch
+    /// script's own gate still checks at the real start.</returns>
+    /// <remarks>
+    /// ⚠ The caller's OWN claude for that conversation counts as a holder too: ask only for a tab whose claude is not running (a
+    /// dormant tab, a closed session), or compare the answer's pid with the tab's own claude.
+    /// </remarks>
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversation(std::wstring_view sessionId) noexcept;
+
+    /// <summary>
+    /// FindLiveClaudeOnConversation over an explicit presence directory — the harness's seam: a test writes rows into a scratch
+    /// folder (one naming the test's own live process proves the positive answer) and never touches the user's ~\.claude.
+    /// </summary>
+    /// <param name="sessionsDir">The presence directory (claude's &lt;config&gt;\sessions).</param>
+    /// <param name="sessionId">The conversation.</param>
+    /// <returns>As FindLiveClaudeOnConversation. Never throws (logged, Rule #18).</returns>
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversationIn(std::wstring_view sessionsDir, std::wstring_view sessionId) noexcept;
+
+    /// <summary>
+    /// PURE: the holder in the words every log line and the Telegram notice use — "a live claude (pid 30120, started 06:37:58, in
+    /// K:\source\Gym.NET)".
+    /// </summary>
+    /// <param name="holder">The holder.</param>
+    /// <param name="clockText">Its start as local wall-clock text (LocalClockText); "" leaves the start out.</param>
+    /// <returns>The words.</returns>
+    /// <exception cref="std::bad_alloc">The text could not be built.</exception>
+    std::wstring ConversationHolderText(const LiveConversationHolder& holder, std::wstring_view clockText);
+
+    /// <summary>The local wall-clock time of a Unix-ms instant as "HH:MM:SS" — the form hooks.log's own stamps use.</summary>
+    /// <param name="unixMs">The instant; 0 or negative = unknown.</param>
+    /// <returns>"HH:MM:SS", or "" for an unknown instant or one the system cannot convert. Never throws past allocation.</returns>
+    std::wstring LocalClockText(int64_t unixMs);
 
     // ===== Orphaned console groups — the reaper's primitives (OBSERVER.md §13a) ==============
     //
@@ -646,6 +783,99 @@ namespace Agentmaster
     // behind the v0.6.x resume crash-loop). An append moves (size, mtime) => a fresh analyze.
     SessionSummary AnalyzeSessionTranscript(std::wstring_view transcriptPath, size_t maxBytes);
 
+    /// <summary>
+    /// The CLASSIC analysis: the whole text read at once and walked three times (the live branch, the main pass, the
+    /// compaction segments), no cache, no kept state. What a HEAD read (maxBytes != 0) always runs, and the reference the
+    /// incremental analysis must equal (TestIncrementalSummaryAnalysis) — never needed by an ordinary caller, which goes
+    /// through AnalyzeSessionTranscript.
+    /// </summary>
+    /// <param name="transcriptPath">The transcript .jsonl.</param>
+    /// <param name="maxBytes">0 for the whole file; otherwise a HEAD read of that many bytes (no live branch, no compaction
+    /// restarts, no previous segments, the unterminated last line left out).</param>
+    /// <returns>The summary; `found` false when the file cannot be read or is empty.</returns>
+    /// <remarks>Never throws: a failure is logged ([exc]) and answered with an empty summary, as AnalyzeSessionTranscript
+    /// answers.</remarks>
+    SessionSummary AnalyzeSessionTranscriptClassic(std::wstring_view transcriptPath, size_t maxBytes) noexcept;
+
+    /// <summary>
+    /// The INCREMENTAL summary analysis of one transcript (UI_THREAD.md §20i, item 6): it keeps the analysis state — the
+    /// live-branch graph (BranchGraph), the compaction segments, the main pass's lists and sets — and each Update feeds it
+    /// only the complete lines the file gained since, so a growing transcript costs its new bytes instead of its whole
+    /// size (a 460 MB transcript: ~20 s per whole pass, ~0.2 s per update; 44-105 MB ones: 2.3-4.7 s, 30-70 ms). The answer
+    /// is AnalyzeSessionTranscriptClassic over the lines fed (the file up to ConsumedBytes): the new lines are fed only
+    /// when every line fed before keeps its live-branch verdict.
+    /// </summary>
+    /// <remarks>
+    /// What an update does not feed yet, the next one does: an unterminated last line (usually a write in progress), and a
+    /// HOLD-BACK — a trailing run of at most 64 lines that starts at a leaf marker naming a message not written yet (Claude
+    /// Code writes some `last-prompt` markers 6-15 lines before their message; fed in between, the leaf would name no node,
+    /// which the live-branch rule reads as keep-all: two whole passes). An unterminated last line that already parses as a
+    /// JSON object — the classic pass would count it — is answered by one classic pass of the whole file (a file written
+    /// without a final newline), the state staying where it is. Starts over from the first byte (one whole pass, streamed in
+    /// chunks: no whole-file copy in memory) when: it is new; the file is another file (its id changed), shrank, or its
+    /// bytes before the fed end changed (a hash of the last 4 KiB); the question-tool list changed (its verdicts on earlier
+    /// lines would differ); or the new lines changed an earlier line's live-branch verdict (a double-ESC rewind, a stratum's
+    /// first leaf marker). Measured on real transcripts at a 150-line cadence: 96-99 % of updates incremental. ⚠ It relies on
+    /// the transcript being APPEND-ONLY (Claude Code only appends; Agentmaster only appends its rewind line, Rule #6): the
+    /// prefix check sees a replaced file, a shorter one and a change in the last 4 KiB before the fed end, but a same-length
+    /// edit of an earlier line stays unseen until the next whole pass. Not thread-safe: one owner at a time (the analysis
+    /// cache hands it to one thread). The cache in ProcessInspect.Content.cpp keeps up to 12, within a memory budget.
+    /// </remarks>
+    class IncrementalTranscriptAnalysis
+    {
+    public:
+        /// <summary>An analysis that has fed nothing yet (its first Update is a whole pass).</summary>
+        IncrementalTranscriptAnalysis();
+        /// <summary>Frees the kept state.</summary>
+        ~IncrementalTranscriptAnalysis();
+        IncrementalTranscriptAnalysis(const IncrementalTranscriptAnalysis&) = delete;
+        IncrementalTranscriptAnalysis& operator=(const IncrementalTranscriptAnalysis&) = delete;
+        /// <summary>Moves the kept state (the source is left empty: its next Update is a whole pass).</summary>
+        IncrementalTranscriptAnalysis(IncrementalTranscriptAnalysis&&) noexcept;
+        /// <summary>Moves the kept state (the source is left empty: its next Update is a whole pass).</summary>
+        /// <returns>This analysis.</returns>
+        IncrementalTranscriptAnalysis& operator=(IncrementalTranscriptAnalysis&&) noexcept;
+
+        /// <summary>Brings the analysis up to the file's current end and answers the summary.</summary>
+        /// <param name="transcriptPath">The transcript .jsonl (always the same file for one analysis; another file is
+        /// detected and starts over).</param>
+        /// <returns>The summary, equal to AnalyzeSessionTranscriptClassic(path, 0) on the same bytes; `found` false when
+        /// the file cannot be opened (the kept state is left as it was) or is empty.</returns>
+        /// <exception cref="std::bad_alloc">When the state or a read buffer cannot grow (the state may then be half fed:
+        /// the caller drops the analysis, as the cache does).</exception>
+        SessionSummary Update(const std::wstring& transcriptPath);
+
+        /// <summary>An estimate of the kept state's heap use (the analysis cache's memory budget).</summary>
+        /// <returns>Approximate bytes.</returns>
+        size_t EstimatedBytes() const noexcept;
+
+        /// <summary>How many bytes of the file were fed (the offset just past the last complete line fed).</summary>
+        /// <returns>The fed bytes.</returns>
+        uint64_t ConsumedBytes() const noexcept;
+
+        /// <summary>How many Updates fed the file from its first byte (the first, and every start-over).</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t WholePasses() const noexcept;
+
+        /// <summary>How many Updates fed only the lines added since the one before.</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t IncrementalPasses() const noexcept;
+
+        /// <summary>How many Updates were answered by a classic pass because the file ended in an unterminated line that
+        /// already parses.</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t TailFallbacks() const noexcept;
+
+        /// <summary>How many Updates left complete lines for the next one: a hold-back at a leaf marker whose message was
+        /// not written yet (see the class remarks).</summary>
+        /// <returns>The count (diagnostics and the tests).</returns>
+        uint64_t HeldBackUpdates() const noexcept;
+
+    private:
+        struct Impl; // ProcessInspect.Content.cpp: the graph, the segments, the main pass, the fed offset and the checks
+        std::unique_ptr<Impl> _impl;
+    };
+
     // Agentmaster (conversation lineage): split a transcript's COMPLETE text into segments at each
     // in-file `/compact` boundary, each carrying its REAL user prompts (deduped within the segment) +
     // the label of the compaction that ended it. File order — the LAST segment is the active
@@ -763,8 +993,9 @@ namespace Agentmaster
     constexpr wchar_t kSummarySepMark = L'\x1F'; // ASCII Unit Separator — never occurs in transcript content
     // Agentmaster (the summary's conversation chain): the SESSION-separator sentinel of a whole-conversation
     // Messages list. RenderSessionSummaryBox, given a `conversation`, writes each separator row as a line of
-    // its own — this mark, then the earlier session's FULL id — right after that session's last prompt
-    // ("the conversation up to here is <id>"). The same mark and line shape as the per-tab summary panel's
+    // its own — this mark, then the earlier session's FULL id — at the boundary after that session's last prompt
+    // ("the conversation up to here is <id>" in time order; drawn newest first, `order` NewestFirst, the line sits
+    // ABOVE that prompt and names the part below it). The same mark and line shape as the per-tab summary panel's
     // own renderer (AgentTabOverlay.Internal.h kSessionSepMark), so one display convention serves both. \x1E
     // (ASCII Record Separator) never occurs in transcript content, and a session id never contains it.
     constexpr wchar_t kSummarySessionSepMark = L'\x1E';
@@ -774,7 +1005,8 @@ namespace Agentmaster
     // a /compact cut the conversation. Every display draws it as a dim labeled rule (the summary panel, the rich hover
     // card), the copied Summary as a plain-text rule. \x1D (ASCII Group Separator) never occurs in transcript content.
     constexpr wchar_t kSummaryCompactionMark = L'\x1D';
-    struct SummaryConversationRow; // SummaryConversation.h — one row of a whole-conversation Messages list
+    // (SummaryConversationRow — one row of a whole-conversation Messages list — comes from SummaryConversation.h,
+    // included at the top for SummaryMessageOrder.)
     // Agentmaster: `wrapNewlines` / `truncate` are the GLOBAL summary-panel toggles (AppSettings:
     // summaryPanelWrapNewlines / summaryPanelTruncate). The defaults reproduce the prior session-end.js
     // look (collapse newlines to a literal "\n"; cap each numbered message at ~240 chars) so existing
@@ -788,7 +1020,17 @@ namespace Agentmaster
     // default) the list is `a.userMsgs` alone — only the part after the LAST /compact, so a session
     // compacted since its last prompt lists no message at all. Each prompt honors `wrapNewlines` /
     // `truncate` like a `userMsgs` one. The rows are only read here; the pointer is not kept.
-    std::wstring RenderSessionSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines = false, bool truncate = true, const std::vector<SummaryConversationRow>* conversation = nullptr);
+    // `order` (Agentmaster, the summary's message order, 2026-11-28): which end of the Messages list is drawn on
+    // top — `conversation` and `a.userMsgs` alike. NewestFirst (kSummaryListOrder: the rich hover card, the Sessions
+    // page's detail box) walks the list backwards, so the latest prompt is the first line and the numbers count DOWN
+    // to 1 — each prompt keeps the number OldestFirst gives it — and every separator / compaction line lands mirrored,
+    // still between the same two prompts. OldestFirst (the DEFAULT, so a caller that passes nothing keeps the
+    // transcript's order: the Agent Manager's Summary tab, which reverses `a.userMsgs` itself and numbers it 1 =
+    // newest, and the renderer's tests) is the time order. Only the Messages section moves: the header, Tasks, the
+    // Recap above it and the Skills / Files lists below it read the same in both.
+    // Returns the box text ("" when a throw was contained and logged). Never throws: an exception inside is caught,
+    // logged to hooks.log (LogSwallowedException) and answered with "".
+    std::wstring RenderSessionSummaryBox(const SessionSummary& a, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, const std::wstring& planFile, bool full, bool wrapNewlines = false, bool truncate = true, const std::vector<SummaryConversationRow>* conversation = nullptr, SummaryMessageOrder order = SummaryMessageOrder::OldestFirst);
 
     // Port of session-end.js formatDuration: "2h 12m (20:21 -> 22:33)" from two ISO timestamps, the
     // HH:MM shown in LOCAL time (like the hook). Empty if either timestamp is missing/unparseable.
@@ -916,10 +1158,15 @@ namespace Agentmaster
     // file) -> ParseCodexRolloutText. Filesystem only. (Phase C1)
     CodexRolloutInfo ReadCodexRolloutInfo(std::wstring_view rolloutPath, size_t maxBytes, size_t maxPrompts);
 
-    // Agentmaster: the Codex analog of RenderSessionSummaryBox (shared by the overlay's summary
-    // panel; the Sessions page is Claude-only so it never calls this). full=false = prompts only;
+    // Agentmaster: the Codex analog of RenderSessionSummaryBox (the rich hover card's body for a managed
+    // Codex session; the Sessions page is Claude-only so it never calls this). full=false = prompts only;
     // full=true = the complete box (header + id + Dir + Folder + Resume + Model + Branch + prompts).
-    std::wstring RenderCodexSummaryBox(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full);
+    // `order` (the summary's message order, 2026-11-28): which end of the rollout's prompt list is drawn on top —
+    // NewestFirst (kSummaryListOrder, the hover card) puts the latest prompt first and counts the numbers DOWN to 1,
+    // each prompt keeping the number the rollout's order gives it; OldestFirst (the DEFAULT) is the rollout's order.
+    // Returns the box text ("" when a throw was contained and logged). Never throws: an exception inside is caught,
+    // logged to hooks.log (LogSwallowedException) and answered with "".
+    std::wstring RenderCodexSummaryBox(const CodexRolloutInfo& info, const std::wstring& id, const std::wstring& cwd, const std::wstring& transcriptPath, const std::wstring& resumeCmd, const std::wstring& liveGlyph, const std::wstring& liveLabel, bool full, SummaryMessageOrder order = SummaryMessageOrder::OldestFirst);
 
     // ===== Codex turn-state (Phase C2): rollout-tail -> Running / Waiting / Idle ===============
     // Codex's turn lifecycle is EXPLICIT in the rollout (no stop_reason guessing): the event_msg

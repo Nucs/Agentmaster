@@ -8,6 +8,7 @@
 #include "ClaudeSpawn.h" // LogSwallowedException (the never-lose-a-swallowed-exception policy), AppendStateLog, ShortId
 #include "HookWire.h"
 #include "Json.h" // the ask request's session id
+#include "ProcessInspect.h" // ResolveHookSender (HOOKS.md "Nested claudes": which claude process sent a hook)
 
 #include <windows.h>
 
@@ -194,6 +195,19 @@ namespace Agentmaster
 
             if (connected && _running.load())
             {
+                // Agentmaster (HOOKS.md "Nested claudes"): which claude is this? Read before the line itself, while the forwarder
+                // is certainly still there: it exits right after its write, and a process that is gone has no parent to follow.
+                HookSender sender;
+                if (ULONG clientPid = 0; ::GetNamedPipeClientProcessId(pipe, &clientPid))
+                {
+                    sender = ResolveHookSender(static_cast<uint32_t>(clientPid));
+                }
+                const auto stampSender = [&sender](HookMessage& msg) noexcept {
+                    msg.claudePid = sender.claudePid;
+                    msg.claudeStartUnixMs = sender.claudeStartUnixMs;
+                    msg.insideAnotherClaude = sender.insideAnotherClaude;
+                };
+
                 // Read messages until the client disconnects (each forwarder writes one
                 // line then closes, but tolerate several).
                 std::string accum;
@@ -262,6 +276,7 @@ namespace Agentmaster
                             {
                                 msg->ts = NowMs();
                             }
+                            stampSender(*msg);
                             try
                             {
                                 _sink(*msg);
@@ -294,6 +309,7 @@ namespace Agentmaster
                         {
                             msg->ts = NowMs();
                         }
+                        stampSender(*msg);
                         try
                         {
                             _sink(*msg);

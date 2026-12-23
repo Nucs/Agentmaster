@@ -2704,6 +2704,11 @@ namespace Agentmaster
         {
             return L"the prompt sent last has not started its turn yet";
         }
+        if (starts(L"voice note transcribing"))
+        {
+            // MESSAGING.md §21.65: the next prompt is a Telegram voice note that holds its place while its words are transcribed.
+            return L"it is a voice note from Telegram whose words are still being transcribed: it goes once they are in";
+        }
         if (starts(L"manual gate"))
         {
             return L"it is marked to be sent only by Send now";

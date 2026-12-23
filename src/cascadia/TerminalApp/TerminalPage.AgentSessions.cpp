@@ -47,6 +47,7 @@
 #include "AgentMaster/Engine.h" // SharedEngine (AM_SESSION stamp; restoreMutex barrier)
 #include "AgentMaster/HooksBridge.h" // PipeName for the spawn spec
 #include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): launch-target snapshot (launchArgs) + compile + the key read
+#include "AgentMaster/LowRamPark.h" // JudgeLowRamPark & co. - which tab the low-RAM park may take (AGENT_MANAGER.md "The low-RAM park")
 #include "AgentMaster/FleetDb.h" // PersistFleetNow / FleetBulkScope — the fleet store's critical commits and the restore's one batch (SESSIONS_STORE.md §4.4)
 #include "AgentMaster/Persistence.h" // DeriveSessionTitle / LoadSessionsForStartup / LoadAppSettings / dir colors
 #include "AgentMaster/ProcessInspect.h" // ProcessAlive / ProcessStartUnixMs / ResolveSessionId
@@ -407,6 +408,18 @@ namespace winrt::TerminalApp::implementation
         // in the downstream [spawn] line. A launch-model pick rides the line (model=<id>) so "which
         // model did that session start on" reads straight off the journey.
         ::Agentmaster::LogNav(L"open-new claude dir=" + std::wstring{ workingDir } + (model.empty() ? std::wstring{} : (L" model=" + std::wstring{ model })) + (_openClaudeTabInBackground ? L" [bg]" : L""));
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): a new session in a folder that is gone only fails. Nothing of it
+        // exists yet, so "Choose the folder…" moves nothing: the session opens in the folder picked.
+        if (!_FolderGatePasses({}, std::wstring{ workingDir }, L"a new session", [weak = get_weak(), workingDir, title, insertPosition, model, presetSessionId](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_SpawnClaudeSession(newFolder.empty() ? workingDir : winrt::hstring{ newFolder }, title, insertPosition, model, presetSessionId);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"open-new claude done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)"); // pairs the BEGIN
+            return {};
+        }
         // Native-exe-only policy gate (auto-recovering). A page / tab-menu spawn that reaches here did
         // NOT pass through the Manager's rich modal, so prompt with the page dialog instead of silently
         // no-op'ing at _LaunchClaudeSession's backstop. (A Manager-tab spawn already gated upstream and
@@ -796,6 +809,12 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[handover-here] " + ::Agentmaster::ShortId(origin.id) + L" blocked - no native claude.exe\n");
             return {};
         }
+        if (!_PowerShellReady())
+        {
+            // POWERSHELL7.md: uninstalled under a running session. The origin tab stays as it is.
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[handover-here] " + ::Agentmaster::ShortId(origin.id) + L" blocked - no PowerShell 7\n");
+            return {};
+        }
         // Resolve the ORIGIN SESSION's pane specifically — by its connection's WT_SESSION == the
         // record's tabToken (the liveness sweep's discipline), NOT the tab's active/first pane: in
         // a user split the focused pane could be a sibling shell, and swapping THAT would replace
@@ -884,7 +903,10 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::StoreLaunchArgs(spec.sessionId, *launchArgs);
         }
-        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+        // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a spec that RESUMES a conversation gets the gate that waits in the tab
+        // while another live claude runs it; a fresh launch (this successor's own new id) gets none, and its script is as before.
+        const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
         auto newConn = _BuildAgentConnection(hostedCmd, dir, title, spec.env, /*inheritCursor*/ true);
         if (!newConn)
         {
@@ -932,6 +954,7 @@ namespace winrt::TerminalApp::implementation
         // connection, which shuts the origin claude down.
         control.HardResetWithoutErase();
         control.Connection(newConn);
+        _LaneMarkAllDirty(); // UI_THREAD.md §20e: the control's connection changed — the lanes' tab table walks it again
         newConn.Start();
 
         // ONE bookkeeping seam re-homes the tab onto the successor (see the function comment):
@@ -972,6 +995,14 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[launch-blocked] no native claude.exe; refusing to spawn \"" + std::wstring{ title } + L"\"\n");
             _NoteRemoteLaunchRefusal(::Agentmaster::RemoteLaunchResult::ClaudeMissing, {});
+            return nullptr;
+        }
+        // POWERSHELL7.md: the same backstop for PowerShell 7, behind the doors that ask. A window's restore is let through: its tabs
+        // are made without starting, and each waits for its own turn at a door.
+        if (!_relaunchingRestoredWindowTab && !_PowerShellReady())
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[launch-blocked] no PowerShell 7; refusing to spawn \"" + std::wstring{ title } + L"\"\n");
+            _NoteRemoteLaunchRefusal(::Agentmaster::RemoteLaunchResult::Failed, ::Agentmaster::PowerShell7MissingText());
             return nullptr;
         }
 
@@ -1112,6 +1143,41 @@ namespace winrt::TerminalApp::implementation
         {
             _RewindApiErrorBeforeRestore(*restored, appSettings);
         }
+        // Agentmaster (PERSISTENCE.md §14 "Claude Code's age bound"): a reopened window's tab whose session was busy when
+        // Agentmaster went down must see its interrupted turn CONTINUE, but Claude Code re-runs one only while the conversation's
+        // last message is younger than CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS — the owner's settings say 5 days, counted
+        // from the last message, so a turn that waited days on a question before the stop (d8fab464, 2026-12-05) was resumed
+        // at every start and never continued. This one start lifts the bound through the content-addressed launch settings
+        // file (the hooks plus this env, as a preset's — a --settings value beats the owner's settings files): the compiled
+        // launch is created for a plain session (no preset, no model pick: it then adds nothing but the file). Never for a
+        // resume the user asks for from the history (_relaunchingRestoredWindowTab), a fork / re-fork, or an attach: the
+        // owner's bound exists so an OLD session does not continue a turn by itself when it is opened again.
+        if (restored && ::Agentmaster::RestoreWakeLiftsResumeAgeBound(_relaunchingRestoredWindowTab, wantResume && effectiveForkFrom.empty() && liveJobForResume.empty(), *restored))
+        {
+            if (!compiledLaunch)
+            {
+                compiledLaunch.emplace();
+            }
+            // Replace a value a preset set, else add it: the bound has ONE value per launch.
+            bool replaced = false;
+            for (auto& kv : compiledLaunch->settingsEnv)
+            {
+                if (kv.first == ::Agentmaster::kResumeInterruptedTurnMaxAgeEnv)
+                {
+                    kv.second = std::wstring{ ::Agentmaster::kRestoreWakeResumeMaxAgeMs };
+                    replaced = true;
+                }
+            }
+            if (!replaced)
+            {
+                compiledLaunch->settingsEnv.emplace_back(std::wstring{ ::Agentmaster::kResumeInterruptedTurnMaxAgeEnv }, std::wstring{ ::Agentmaster::kRestoreWakeResumeMaxAgeMs });
+            }
+            compiledLaunch->sessionSettings = true;
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[restore-wake] " + ::Agentmaster::ShortId(restored->id) +
+                                                            L" was busy when Agentmaster went down: its start lifts Claude Code's interrupted-turn age bound (" +
+                                                            std::wstring{ ::Agentmaster::kResumeInterruptedTurnMaxAgeEnv } + L"=" + std::wstring{ ::Agentmaster::kRestoreWakeResumeMaxAgeMs } +
+                                                            L" in its launch settings file), so a turn that waited before the stop still continues\n");
+        }
         const auto spec = ::Agentmaster::BuildClaudeSpawn(dir, ttl, _hooksBridge->PipeName(), resumeId, appSettings, effectiveForkFrom, ::Agentmaster::SharedEngine().claudeExePath, forkIntoId, {}, launchPrompt, compiledLaunch ? &*compiledLaunch : nullptr);
         // OBSERVER.md §21: the spec ATTACHES (`claude attach <job>`) when a live Claude Code background job runs the resumed
         // conversation (the builder asked the background-job lookup): this tab SHOWS a running conversation, it reloads nothing.
@@ -1139,7 +1205,12 @@ namespace winrt::TerminalApp::implementation
         // claude; --settings is inside spec.commandline. (BuildPwshHostedCommandline; pwsh resolved once at
         // engine init.) spec.authTokenEnv (PRESETS): the host script moves a preset's key into
         // ANTHROPIC_AUTH_TOKEN for the claude call only.
-        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+        // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a RESUME (a restored tab, a Sessions-page or Telegram resume, a
+        // reopened window's dormant tab) gets the gate that waits in the tab while another live claude runs the conversation —
+        // whenever the tab actually starts (its first layout, an Activate, a wake), not only now. A fresh launch, a fork or an
+        // attach to a background job gets none (ConversationHoldGateForSpec), and its script is as before.
+        const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+        const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
         // Agentmaster (HOOKS.md "Interrupted turns", situation B): a caller's extra variables go AFTER the spec's own, so they
         // win (_BuildAgentConnection inserts in order, the last value of a name replacing an earlier one) — a fork whose source's
         // API error was taken back gets CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 here. Every other launch passes none.
@@ -1162,7 +1233,7 @@ namespace winrt::TerminalApp::implementation
         // Agentmaster: suppress the profile's closeOnExit auto-close for this Claude pane.
         // The ConPTY root is now pwsh (it hosts claude), so this fires when the user EXITS pwsh
         // (claude quitting just drops to the pwsh prompt — the connection stays alive). When pwsh
-        // does exit, the pane must NOT auto-close: _SweepClaudeLiveness intentionally leaves dead
+        // does exit, the pane must NOT auto-close: the liveness sweep (_LaneArchiveDead) intentionally leaves dead
         // tabs open for the user to read while archiving the session. Without this, a graceful exit
         // fires CloseRequested → Pane::Close() → Tab::Closed → _RemoveTab, bypassing the design.
         pane->WalkTree([](auto&& p) {
@@ -1418,6 +1489,17 @@ namespace winrt::TerminalApp::implementation
             _ArmDraftRestore(spec.sessionId, info.pendingInput, _sessionRegistry->PasteJournal(spec.sessionId), DraftFillOrigin::Resume, std::wstring{});
         }
 
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): a RESUME of the session's own conversation — a
+        // reopened window's tab, a Sessions-page or AI-search resume, Telegram's reactivate — watches the new claude's first lines
+        // for background work its last turn waited on that the restart stopped (TerminalPage.AgentBgWake.cpp). Never a fork or a
+        // re-fork (the notices would be the SOURCE's, whose claude may still run that work: the user's "excluding forks"), never
+        // an attach (the background job runs on), never a fresh conversation (nothing ran to stop). Armed BEFORE
+        // _TrackSessionStarted below: a dormant tab's watch starts its clocks when the control starts its connection.
+        if (wantResume && !attaching && effectiveForkFrom.empty())
+        {
+            _ArmBackgroundWorkWake(spec.sessionId, L"resume", false);
+        }
+
         // Agentmaster (HOOKS.md "Interrupted turns"): a REOPENED fork whose user chose "Fork interrupted" and that was not
         // stopped for good yet (a background tab never visited, an app closed before the Esc, a stop whose fork would still
         // continue on its next start) continues its source's turn again when this connection starts — a re-fork reads the
@@ -1572,7 +1654,14 @@ namespace winrt::TerminalApp::implementation
                     // 2026-10-09 incident (c47e90a2) is that fact being lost right here. Remember it
                     // BEFORE the normalization; the scanner joins it with the transcript tail and reads
                     // a turn that never finished as Error instead of a ready Idle.
-                    s.midTurnAtRestore = ::Agentmaster::RestoredMidTurnFlag(s.state, s.midTurnAtRestore);
+                    // Agentmaster (PERSISTENCE.md §14 "A busy session no run started"): busy when Agentmaster last went down —
+                    // by the saved state, or by the mark a run that never started this session saved for it (busyAtAppRestart:
+                    // the normalization below makes the record Idle and the next write saves that Idle, so without the mark the
+                    // SECOND start lost the fact — 2026-12-04's 12:58 and 13:16 swaps). Folded into the cut-off flag too, so
+                    // the restore wake starts the tab and the scanner judges its tail exactly as at the first start.
+                    // SessionRegistry::SetStarted(true) spends the mark.
+                    s.busyAtAppRestart = ::Agentmaster::RestoredMidTurnFlag(s.state, s.busyAtAppRestart);
+                    s.midTurnAtRestore = ::Agentmaster::RestoredMidTurnFlag(s.state, s.midTurnAtRestore || s.busyAtAppRestart);
                     s.state = ::Agentmaster::RestoredSessionState(s.state);
                     // The question-guard flag (persisted too) rides ONLY a preserved needs-you state:
                     // keep it for a WaitingForInput turn that ended on a question (so the Autorunner queue
@@ -2103,6 +2192,7 @@ namespace winrt::TerminalApp::implementation
         }
         _claudeTabs.erase(sessionId);
         _claudeOverlays.erase(sessionId); // drop the per-tab overlay (detaches its registry observer)
+        _deferredOverlays.erase(sessionId); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         _StripSessionFromSavedWindows(sessionId);
         _RenderSessionsTable(); // refresh the Sessions page if it happens to be open (guarded no-op otherwise)
         ::Agentmaster::AppendStateLog(L"hooks.log", L"[remove-record] " + sessionId + L"\n");
@@ -2281,6 +2371,7 @@ namespace winrt::TerminalApp::implementation
         }
         _claudeTabs.erase(sessionId);
         _claudeOverlays.erase(sessionId); // drop the per-tab overlay (detaches its registry observer)
+        _deferredOverlays.erase(sessionId); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         // Nav audit BEGIN (the user closed this tab) beside the [archive] mechanism line. Close always
         // archives — the record stays resumable from Sessions; nothing on disk is deleted. Logged BEFORE
         // tab.Close() tears down the ConPTY (claude.exe exits), so a close-begin with no close-done flags a
@@ -2343,6 +2434,7 @@ namespace winrt::TerminalApp::implementation
         }
         _claudeTabs.clear();
         _claudeOverlays.clear(); // releases the overlays' com_ptrs (detaches their registry observers)
+        _deferredOverlays.clear(); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         ::Agentmaster::PersistFleetNow(); // SESSIONS_STORE.md §4.4: critical — the changed records committed now, never the whole fleet
     }
 
@@ -2507,6 +2599,17 @@ namespace winrt::TerminalApp::implementation
         {
             return nullptr; // unknown, or already Open
         }
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the restore runs in the record's folder; one that is gone only
+        // fails. The Sessions page's resume passed the same gate first (its approval, or the moved record, lets this one pass).
+        if (!_FolderGatePasses(info->id, info->workingDir, L"its restore", [weak = get_weak(), sessionId, insertPosition](std::wstring) {
+                if (const auto self = weak.get())
+                {
+                    self->_RestoreArchivedSession(sessionId, insertPosition);
+                }
+            }))
+        {
+            return nullptr;
+        }
         // Kind-aware restore: a Codex record resumes via `codex resume <uuid>` (gated on its rollout),
         // a Claude record via `claude --resume <id>`. Both fall back to fresh when the transcript is gone.
         // Returns the launched tab so the caller's nav-END can name the actually-opened id (a resume that
@@ -2543,6 +2646,18 @@ namespace winrt::TerminalApp::implementation
         // toggle on Codex, or an External "Open New Codex Session Here"). The minted handle id lands
         // in the downstream [codex-spawn] line; the observer fills its rollout uuid on first prompt.
         ::Agentmaster::LogNav(L"open-new codex dir=" + std::wstring{ workingDir } + (_openClaudeTabInBackground ? L" [bg]" : L""));
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): as a new Claude session — "Choose the folder…" opens it in the
+        // folder picked.
+        if (!_FolderGatePasses({}, std::wstring{ workingDir }, L"a new Codex session", [weak = get_weak(), workingDir, title, insertPosition](std::wstring newFolder) {
+                if (const auto self = weak.get())
+                {
+                    self->_SpawnCodexSession(newFolder.empty() ? workingDir : winrt::hstring{ newFolder }, title, insertPosition);
+                }
+            }))
+        {
+            ::Agentmaster::LogNav(L"open-new codex done (held \x2014 a question decides: its folder is missing, or PowerShell 7 is)");
+            return;
+        }
         const auto spawnedTab = _LaunchCodexSession(workingDir, title, std::nullopt, {}, insertPosition);
         // Nav audit END (pairs with the open-new codex BEGIN above): the minted DURABLE handle id (the
         // registry/tab key). The real rollout uuid is filled later by the observer on first prompt — so
@@ -2556,6 +2671,13 @@ namespace winrt::TerminalApp::implementation
     {
         if (!_sessionRegistry)
         {
+            return nullptr;
+        }
+        // POWERSHELL7.md: Codex is hosted in PowerShell 7 as well; the same backstop as _LaunchClaudeSession's.
+        if (!_relaunchingRestoredWindowTab && !_PowerShellReady())
+        {
+            ::Agentmaster::AppendStateLog(L"hooks.log", L"[launch-blocked] no PowerShell 7; refusing to spawn codex \"" + std::wstring{ title } + L"\"\n");
+            _NoteRemoteLaunchRefusal(::Agentmaster::RemoteLaunchResult::Failed, ::Agentmaster::PowerShell7MissingText());
             return nullptr;
         }
 
@@ -2726,6 +2848,16 @@ namespace winrt::TerminalApp::implementation
     // both the resume AND the fork on the rollout still existing.
     void TerminalPage::_AdoptExternalCodex(uint32_t pid, winrt::hstring cwd, bool fork)
     {
+        // POWERSHELL7.md: adopting starts a session here; the one outside goes on untouched while this waits.
+        if (!_PowerShellGatePasses(L"adopting a Codex session", [weak = get_weak(), pid, cwd, fork]() {
+                if (const auto self = weak.get())
+                {
+                    self->_AdoptExternalCodex(pid, cwd, fork);
+                }
+            }))
+        {
+            return;
+        }
         const std::wstring dir{ cwd };
         const int64_t start = ::Agentmaster::ProcessStartUnixMs(pid);
         const std::wstring uuid = ::Agentmaster::ResolveCodexSession(dir, start).sessionId;
@@ -2786,6 +2918,16 @@ namespace winrt::TerminalApp::implementation
     // found".
     void TerminalPage::_AdoptExternalClaude(uint32_t pid, winrt::hstring cwd, bool fork)
     {
+        // POWERSHELL7.md: adopting starts a session here; the one outside goes on untouched while this waits.
+        if (!_PowerShellGatePasses(L"adopting a Claude session", [weak = get_weak(), pid, cwd, fork]() {
+                if (const auto self = weak.get())
+                {
+                    self->_AdoptExternalClaude(pid, cwd, fork);
+                }
+            }))
+        {
+            return;
+        }
         // Native-exe-only policy gate (auto-recovering): adopt resumes/forks the external's conversation
         // into a NEW managed claude (a launch). The Manager's external-row Adopt already gates with the
         // rich modal upstream, so when Claude is missing this is reached only via non-Manager callers —
@@ -3103,6 +3245,19 @@ namespace winrt::TerminalApp::implementation
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[restart] no record for " + managedId + L" \x2014 skipped\n");
             return true;
         }
+        // Agentmaster (FOLDER_GATE.md — THE MISSING-FOLDER GATE): the restarted claude runs in the record's folder; one that is
+        // gone only fails. A restart made by hand asks (its answer restarts this pane again, the same turn choice); the automatic
+        // restart and a Telegram restart are refused with the reason (no dialog). Held = HANDLED (true): the pane keeps its
+        // connection, and the caller must never fall through to the upstream shell replay.
+        if (!_FolderGatePasses(managedId, info->workingDir, L"its restart", [weak = get_weak(), paneContent, turnChoice](std::wstring) {
+                if (const auto self = weak.get())
+                {
+                    self->_RestartPaneWithTurnChoice(paneContent, turnChoice);
+                }
+            }))
+        {
+            return true;
+        }
 
         const std::wstring dir = info->workingDir;
         const std::wstring title = info->title;
@@ -3118,6 +3273,10 @@ namespace winrt::TerminalApp::implementation
         // starts it after the old claude (`interruptHolders`) has exited and the line is appended.
         bool holdStartForInterruptRewind = false;
         std::shared_ptr<::Agentmaster::ProcessExitWait> interruptHolders;
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): set when this restart RESUMES the session's own
+        // conversation (not a re-fork, an attach or a fresh start) and the user did not ask it to stay stopped — the wake's watch
+        // is armed once the new connection is in place (below).
+        bool armBackgroundWake = false;
 
         TerminalConnection::ConptyConnection newConn{ nullptr };
         if (isCodex)
@@ -3168,7 +3327,11 @@ namespace winrt::TerminalApp::implementation
             const auto spec = ::Agentmaster::BuildClaudeRestartSpec(dir, title, _hooksBridge->PipeName(), managedId, appSettings, ::Agentmaster::SharedEngine().claudeExePath, info->forkParentId, compiledLaunch ? &*compiledLaunch : nullptr);
             // Re-host in pwsh (as the launch path does) so the relaunched session keeps the same
             // quit-to-pwsh-prompt behavior rather than dying into a dead pane.
-            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+            // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): a restart that RESUMES gets the gate too. Its own old claude is
+            // usually still leaving when the new script runs: the gate's 3-second grace lets it go without a word, and a claude of
+            // ANOTHER window or Agentmaster on the same conversation makes the tab wait with a notice instead of starting a second.
+            const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
             // Agentmaster (HOOKS.md "Interrupted turns" — the first restart question's "Restart uninterrupted"). Planned NOW, while the old
             // claude still runs (the user answered a moment ago, but the file may have moved since: a hook's row, the old claude's
             // last lines). Only a RESUME reads the tail — a re-fork / fresh restart has no interrupt of its own to take back. When
@@ -3216,6 +3379,13 @@ namespace winrt::TerminalApp::implementation
             // Log the mode straight off the built spec (no second transcript stat / no race).
             reforked = spec.commandline.find(L"--fork-session") != std::wstring::npos;
             const bool resumed = !reforked && spec.commandline.find(L"--resume ") != std::wstring::npos;
+            // The user's pick of 2026-12-04 ("Today's question, mapped"): "Restart interrupted" (StopContinuedTurn) keeps stopped
+            // background work stopped; "Restart uninterrupted" (LetTurnContinue, the automatic restart's answer too) and every
+            // restart nobody asked about may wake it. A stop intent recorded on the session (a "Fork interrupted" / "Restart
+            // interrupted" not yet spent) holds it too, unless this very answer lets the turn go on (it is cleared below).
+            const bool letsTurnGoOn = turnChoice == ::Agentmaster::RestartTurnChoice::Uninterrupt || turnChoice == ::Agentmaster::RestartTurnChoice::LetTurnContinue;
+            armBackgroundWake = resumed && spec.attachJobId.empty() && turnChoice != ::Agentmaster::RestartTurnChoice::StopContinuedTurn &&
+                                (!info->stopForkedTurn || letsTurnGoOn);
             // OBSERVER.md §21: an ATTACH (a live Claude Code background job runs the conversation) is neither: it reconnects the
             // tab's viewer, and the job's turn goes on. No rewind below plans for it (neither `resumed` nor `specResumes`).
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[restart] claude " + managedId +
@@ -3379,6 +3549,7 @@ namespace winrt::TerminalApp::implementation
         // "press Enter to restart" INTO the restarted pane (the reported banner). Same teardown, silent.
         control.HardResetWithoutErase();
         control.Connection(newConn);
+        _LaneMarkAllDirty(); // UI_THREAD.md §20e: the control's connection changed — the lanes' tab table walks it again
         if (holdStartForInterruptRewind)
         {
             // HOOKS.md "Interrupted turns": the same hold for the first question's "Restart uninterrupted" — wait for the old claude, take the
@@ -3429,6 +3600,14 @@ namespace winrt::TerminalApp::implementation
                     _ArmForkTurnStop(managedId, L"restart");
                 }
             }
+        }
+
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): the restarted claude's first lines are watched for
+        // background work the old one's last turn waited on and this restart just stopped. Its clocks start now: the connection
+        // started above (or starts once a rewind's hold ends, seconds later — still well inside the notice wait).
+        if (armBackgroundWake)
+        {
+            _ArmBackgroundWorkWake(managedId, L"restart", true);
         }
 
         // Re-point this session's stdin injector at the freshly-started connection (Claude only — Codex
@@ -3790,7 +3969,10 @@ namespace winrt::TerminalApp::implementation
             // durable, so the woken claude can never park on the startup trust modal.
             ::Agentmaster::PrepareManagedClaudeWorkspace(dir, appSettings);
             const auto spec = ::Agentmaster::BuildClaudeRestartSpec(dir, title, _hooksBridge->PipeName(), sid, appSettings, ::Agentmaster::SharedEngine().claudeExePath, info->forkParentId, compiledLaunch ? &*compiledLaunch : nullptr);
-            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv);
+            // Agentmaster (the CONVERSATION HOLD, OBSERVER.md §22): the parked tab's resume carries the gate, which decides when the
+            // tab is entered again — hours later, perhaps, when another window or Agentmaster may run the conversation meanwhile.
+            const auto holdGate = ::Agentmaster::ConversationHoldGateForSpec(spec);
+            const std::wstring hostedCmd = ::Agentmaster::BuildPwshHostedCommandline(::Agentmaster::SharedEngine().pwshExePath, spec.commandline, spec.authTokenEnv, holdGate ? &*holdGate : nullptr);
             newConn = _BuildAgentConnection(hostedCmd, dir, title, spec.env, /*inheritCursor*/ false);
             reforked = spec.commandline.find(L"--fork-session") != std::wstring::npos;
             // The same reading _RestartManagedSession logs, straight off the built commandline. OBSERVER.md §21: a conversation a
@@ -3904,6 +4086,7 @@ namespace winrt::TerminalApp::implementation
         {
             ::Agentmaster::AgentLogCaughtException(L"_DeactivateManagedTab (content swap)");
         }
+        _LaneMarkAllDirty(); // UI_THREAD.md §20e: the pane's content (and its control) changed — the lanes' tab table walks it again
         if (!swapped)
         {
             ::Agentmaster::AppendStateLog(L"hooks.log", L"[deactivate] " + sid8 + L" skipped - the tab refused the content swap (the session keeps running)\n");
@@ -3988,6 +4171,15 @@ namespace winrt::TerminalApp::implementation
         // _LaunchClaudeSession does for a restored tab (it replaces the map entry; the old overlay's
         // registry observer goes with it).
         _AttachClaudeOverlay(tab, sid);
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"): the park ends the claude together with any
+        // background work its last turn waited on; when the tab is entered again, the resumed claude's first lines are watched
+        // for it. A RESUME only (a re-fork, an attach or a fresh conversation stopped nothing of its own), and not while the user
+        // asked the session's turn to stay stopped. Armed before the start tracking below, which starts the watch's clocks.
+        if (!isCodex && parkMode == L"resume" && !info->stopForkedTurn)
+        {
+            _ArmBackgroundWorkWake(sid, L"deactivate", false);
+        }
+
         // started=true the moment THIS control initializes — entering the tab lays it out, or Activate
         // initializes it in place. Named explicitly (not the tab's first control) so a split tab whose
         // first pane is a running shell cannot mark the parked session started at once.
@@ -4016,6 +4208,133 @@ namespace winrt::TerminalApp::implementation
                                           L" (a never-initialized control on a not-started " + parkMode +
                                           L" connection wt=" + newWt + L", replacing wt=" + oldWt + L" \x2014 starts when the tab is entered or activated)\n");
         return true;
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2 - the owner's rule of 2026-12-04: park
+    // "when RAM runs low", and only a session "idle and uninteracted for 24h"). Declared in TerminalPage.h. The order of
+    // the checks keeps the common case free: the setting (off by default), then this window's 30-s throttle, then one
+    // GlobalMemoryStatusEx, then the process-wide pacing clock - only under real pressure does it look at a single tab.
+    // Each tab is judged from one LEAN registry copy (GetForCards: no queue, no texts); the one winner's queue is then read
+    // from a full Get, because the lean copy's empty queue means "not copied", never "nothing queued". The park itself is
+    // _DeactivateManagedTab, unchanged: it keeps the tab, draft, queue and runner mode, and refuses what it always refused.
+    // Agentmaster (the "Always" mode, the owner's pick of 2026-12-21 "Always, after 24 quiet hours"; AppSettings::
+    // idleParkAlways): with it on, the RAM line stops being a condition - the park judges this window's tabs at every check,
+    // with the same judge, quiet time and pacing, and logs "[idle park]" instead of "[low-ram park]" when the RAM line was
+    // not what made it act.
+    void TerminalPage::_MaybeParkIdleTabForLowRam() noexcept
+    {
+        try
+        {
+            const uint32_t belowMb = ::Agentmaster::ClampLowRamParkBelowMb(_appSettings.lowRamParkBelowMb);
+            const bool always = _appSettings.idleParkAlways;
+            if ((belowMb == 0 && !always) || !_sessionRegistry || _claudeTabs.empty())
+            {
+                return;
+            }
+            const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            if (now - _lowRamParkCheckedUnixMs < ::Agentmaster::kLowRamParkCheckMs && now >= _lowRamParkCheckedUnixMs)
+            {
+                return; // checked within the last 30 s (a clock that jumped BACK re-arms the check at once)
+            }
+            _lowRamParkCheckedUnixMs = now;
+            MEMORYSTATUSEX mem{};
+            mem.dwLength = sizeof(mem);
+            // A failed reading stops only the RAM-line mode: "Always" needs no reading (the log then says 0 MB free).
+            const bool memRead = ::GlobalMemoryStatusEx(&mem) != FALSE;
+            if (!memRead && !always)
+            {
+                return;
+            }
+            const uint64_t availMb = memRead ? mem.ullAvailPhys / (1024ull * 1024ull) : 0;
+            if (!::Agentmaster::IdleParkWanted(availMb, memRead ? belowMb : 0, always))
+            {
+                return;
+            }
+            // Which mode acts, for the log: the RAM line when it is crossed (also with "Always" on), else "Always".
+            const bool forLowRam = memRead && ::Agentmaster::IdleParkIsForLowRam(availMb, belowMb);
+            auto& engine = ::Agentmaster::SharedEngine();
+            int64_t lastPark = engine.lowRamParkLastUnixMs.load(std::memory_order_acquire);
+            if (now - lastPark < ::Agentmaster::kLowRamParkGapMs && now >= lastPark)
+            {
+                return; // some window parked a tab within the last minute: let the RAM reading settle first
+            }
+
+            // The quietest tab of THIS window that may go. The window's own on-screen tab never does.
+            const uint32_t idleHours = ::Agentmaster::ClampLowRamParkIdleHours(_appSettings.lowRamParkIdleHours);
+            const auto shown = _managerPageVisible ? winrt::TerminalApp::Tab{ nullptr } : _GetFocusedTab();
+            winrt::TerminalApp::Tab best{ nullptr };
+            std::wstring bestId;
+            int64_t bestQuiet = 0;
+            size_t blockedByQueue = 0;
+            for (const auto& [id, weakTab] : _claudeTabs)
+            {
+                const auto tab = weakTab.get();
+                if (!tab)
+                {
+                    continue;
+                }
+                const auto rec = _sessionRegistry->GetForCards(id);
+                if (!rec)
+                {
+                    continue;
+                }
+                auto facts = ::Agentmaster::LowRamParkFactsOf(*rec, now);
+                facts.onScreen = shown && tab == shown;
+                if (::Agentmaster::JudgeLowRamPark(facts, now, idleHours) != ::Agentmaster::LowRamParkVerdict::Park)
+                {
+                    continue;
+                }
+                const int64_t quiet = ::Agentmaster::LowRamParkQuietSinceUnixMs(facts);
+                if (best && !::Agentmaster::LowRamParkGoesFirst(quiet, id, bestQuiet, bestId))
+                {
+                    continue; // a quieter tab is already the candidate: skip the full copy below
+                }
+                // The full record, for the queue only (a Pending prompt, or a Sent one not yet echoed, keeps the tab).
+                const auto full = _sessionRegistry->Get(id);
+                if (!full || ::Agentmaster::LowRamParkQueueHolds(*full))
+                {
+                    ++blockedByQueue;
+                    continue;
+                }
+                best = tab;
+                bestId = id;
+                bestQuiet = quiet;
+            }
+            if (!best)
+            {
+                return; // nothing here may go (other windows judge their own tabs)
+            }
+            // Claim the process-wide slot: only the window whose compare-exchange moves the clock parks now.
+            if (!engine.lowRamParkLastUnixMs.compare_exchange_strong(lastPark, now, std::memory_order_acq_rel))
+            {
+                return;
+            }
+            const int64_t quietHours = (now - bestQuiet) / 3'600'000;
+            if (forLowRam)
+            {
+                ::Agentmaster::AppendStateLog(L"hooks.log",
+                                              L"[low-ram park] " + ::Agentmaster::ShortId(bestId) + L" free RAM " + std::to_wstring(availMb) +
+                                                  L" MB < " + std::to_wstring(belowMb) + L" MB; quiet " + std::to_wstring(quietHours) +
+                                                  L" h (>= " + std::to_wstring(idleHours) + L" h); " + std::to_wstring(blockedByQueue) +
+                                                  L" kept for a queued prompt - deactivating\n");
+            }
+            else
+            {
+                // The "Always" mode: the RAM line (if any) is not crossed; the free RAM is logged for the record.
+                ::Agentmaster::AppendStateLog(L"hooks.log",
+                                              L"[idle park] " + ::Agentmaster::ShortId(bestId) + L" quiet " + std::to_wstring(quietHours) +
+                                                  L" h (>= " + std::to_wstring(idleHours) + L" h); free RAM " + std::to_wstring(availMb) +
+                                                  L" MB; " + std::to_wstring(blockedByQueue) + L" kept for a queued prompt - deactivating\n");
+            }
+            const std::wstring navWhat = forLowRam ? std::wstring{ L"low-ram park" } : std::wstring{ L"idle park" };
+            ::Agentmaster::LogNav(navWhat + L" begin id=" + ::Agentmaster::ShortId(bestId));
+            const bool parked = _DeactivateManagedTab(best);
+            ::Agentmaster::LogNav(navWhat + L" end id=" + ::Agentmaster::ShortId(bestId) + (parked ? L" parked" : L" skipped"));
+        }
+        catch (...)
+        {
+            ::Agentmaster::AgentLogCaughtException(L"TerminalPage::_MaybeParkIdleTabForLowRam");
+        }
     }
 
     // Agentmaster (deactivate): the tab context menu's "Deactivate ▸" dispatcher. scope (Tab.h's
@@ -4927,6 +5246,16 @@ namespace winrt::TerminalApp::implementation
         {
             return false; // not a known managed session
         }
+        // POWERSHELL7.md: a fork is a start. Held = handled (true): the caller must not duplicate the tab in some other way.
+        if (!_PowerShellGatePasses(L"a fork of " + ::Agentmaster::ShortId(sourceId), [weak = get_weak(), sourceId, insertPosition, modelOverride, forkTurn]() {
+                if (const auto self = weak.get())
+                {
+                    self->_ForkManagedSessionById(sourceId, insertPosition, modelOverride, nullptr, forkTurn);
+                }
+            }))
+        {
+            return true;
+        }
         // Nav audit BEGIN: the user forked a LIVE managed session (the WT tab "Fork session" / _DuplicateTab,
         // or the board/tree "Fork session" menu). Logs the SOURCE + kind before the launch; the matching
         // fork-managed-done names the new id. A begin with no done = a crash between the two. A launch-model
@@ -5059,6 +5388,7 @@ namespace winrt::TerminalApp::implementation
             });
         }
         _claudeOverlays.erase(id); // releases the overlay com_ptr -> detaches its registry observer
+        _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         _claudeTabs.erase(id); // drop the per-window binding; the injector + live flag stay untouched
         _agentNotifyLastState.erase(id); // System notifications: drop the toast track with the binding (the destination window re-tracks; a stale prev==Running here could phantom-fire if the tab later moved back)
         _agentNotifyRunningSinceMs.erase(id);
@@ -5146,6 +5476,7 @@ namespace winrt::TerminalApp::implementation
             }
         }
         _claudeOverlays.erase(id); // releases the overlay com_ptr -> detaches its registry observer
+        _deferredOverlays.erase(id); // Agentmaster (PRESSURE_POINTS.md item 4, stage 2): a badge not made yet goes too
         _claudeTabs.erase(id); // drop the per-window binding; the injector + live flag stay untouched
         _agentNotifyLastState.erase(id); // System notifications: drop the toast track with the binding (the move-out twin above)
         _agentNotifyRunningSinceMs.erase(id);

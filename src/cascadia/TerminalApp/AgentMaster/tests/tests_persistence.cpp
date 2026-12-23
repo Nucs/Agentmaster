@@ -23,6 +23,9 @@
 
 #include "../Engine.h" // the window-lifecycle `...In` seams (TestEngineWindowLifecycle)
 #include "../LaunchPresets.h" // PERSISTENCE.md §17: launch-presets.json's consumed migration key (TestStateCompat)
+#include "../SidePanelHistory.h" // SIDE_PANEL.md §2r: the "Sess" scope bits whose tokens the settings and the window record store (TestWindowRecord, TestAppSettings)
+#include "../SidePanelCardReach.h" // SIDE_PANEL.md §2t: the collapsed card's day count, stored per window record (TestWindowRecord)
+#include "../SidePanelFilters.h" // SIDE_PANEL.md §2l "The sections remember": the funnel panel's section bits, stored as tokens in settings.json (TestAppSettings)
 #include "../StateBackups.h" // PERSISTENCE.md §17: the snapshots, the shadow paths, the version-change check (TestStateCompat)
 #include "../StateCompat.h" // PERSISTENCE.md §17: the residue, the lookups, the writer stamp, the older-writer repair (TestStateCompat)
 #include "../WindowName.h" // AGENT_MANAGER.md "The window name": the header's name rules (TestWindowRecord)
@@ -547,6 +550,14 @@ void TestWindowRecord()
     in.geometry.width = 1280;
     in.geometry.height = 800;
     in.geometry.launchMode = L"maximized";
+    // PERSISTENCE.md §21: the window's normal rectangle (screen pixels, its monitor's DPI) — every field non-default, with a
+    // negative left (a monitor left of the primary), so a dropped or swapped field fails the round-trip.
+    in.geometry.hasNormalRect = true;
+    in.geometry.normalLeft = -1700;
+    in.geometry.normalTop = 120;
+    in.geometry.normalWidth = 1163;
+    in.geometry.normalHeight = 990;
+    in.geometry.normalDpi = 144;
 
     // A Claude tab is a REFERENCE — just the session id (its full record lives in sessions.json).
     TabEntry claude;
@@ -597,6 +608,8 @@ void TestWindowRecord()
     in.sidePanelCollapsed = 1; // collapsed (the tri-state's TRUE)
     in.sidePanelSummaryHidden = 1; // the "Sum" toggle OFF (the tri-state's TRUE) — set so a dropped key fails the round-trip
     in.sidePanelAiMode = 1; // the filter box's "AI" toggle ON (SIDE_PANEL.md §2h; the tri-state's TRUE) — set so a dropped key fails the round-trip
+    in.sidePanelHistory = 1; // the header's "Sess" toggle ON (SIDE_PANEL.md §2r; the tri-state's TRUE) — set so a dropped key fails the round-trip
+    in.sidePanelHistoryScopes = static_cast<int>(kSidePanelHistoryScopePaths | kSidePanelHistoryScopeReplies); // two non-adjacent scopes, so a dropped or shifted bit fails
     in.sidePanelGlobal = true; // GLOBAL card scope — non-default (LOCAL is the fixed default; an absent key == false) so a dropped key fails the round-trip
 
     const auto out = DeserializeWindowRecord(SerializeWindowRecord(in));
@@ -605,6 +618,26 @@ void TestWindowRecord()
     CHECK(out.geometry.hasPosition && approx(out.geometry.x, 120) && approx(out.geometry.y, -40), "geometry position (negative y) round-trip");
     CHECK(out.geometry.hasSize && approx(out.geometry.width, 1280) && approx(out.geometry.height, 800), "geometry size round-trip");
     CHECK(out.geometry.launchMode == L"maximized", "geometry launchMode round-trip");
+    CHECK(out.geometry.hasNormalRect && approx(out.geometry.normalLeft, -1700) && approx(out.geometry.normalTop, 120) &&
+              approx(out.geometry.normalWidth, 1163) && approx(out.geometry.normalHeight, 990) && approx(out.geometry.normalDpi, 144),
+          "geometry normal rectangle round-trip (PERSISTENCE.md §21)");
+    {
+        // A record an older build wrote (no normal rectangle) reads as none, and writes none back: it stays what it was.
+        WindowRecord older = in;
+        older.geometry.hasNormalRect = false;
+        const auto olderText = SerializeWindowRecord(older);
+        CHECK(olderText.find(L"hasNormalRect") == std::wstring::npos && olderText.find(L"normalWidth") == std::wstring::npos,
+              "geometry without a normal rectangle writes none of its keys (an older record is unchanged)");
+        CHECK(!DeserializeWindowRecord(olderText).geometry.hasNormalRect, "geometry without a normal rectangle reads as none");
+        // Trusted only whole: a zero size or an impossible DPI reads as none (the restore then takes the older fields), never
+        // as a 0-px window.
+        WindowRecord zero = in;
+        zero.geometry.normalWidth = 0;
+        CHECK(!DeserializeWindowRecord(SerializeWindowRecord(zero)).geometry.hasNormalRect, "a normal rectangle with no width reads as none");
+        WindowRecord badDpi = in;
+        badDpi.geometry.normalDpi = 5000;
+        CHECK(!DeserializeWindowRecord(SerializeWindowRecord(badDpi)).geometry.hasNormalRect, "a normal rectangle with an impossible DPI reads as none");
+    }
 
     CHECK(out.tabs.size() == 3, "tab count + order preserved");
     if (out.tabs.size() == 3)
@@ -639,6 +672,9 @@ void TestWindowRecord()
     CHECK(out.sidePanelCollapsed == 1, "sidePanelCollapsed committed TRUE round-trips as 1 (not the -1 unset)");
     CHECK(out.sidePanelSummaryHidden == 1, "sidePanelSummaryHidden (the Sum toggle OFF) committed TRUE round-trips as 1 (not the -1 unset)");
     CHECK(out.sidePanelAiMode == 1, "sidePanelAiMode (the AI toggle ON) committed TRUE round-trips as 1 (not the -1 unset)");
+    CHECK(out.sidePanelHistory == 1, "sidePanelHistory (the Sess toggle ON) committed TRUE round-trips as 1 (not the -1 unset)");
+    CHECK(out.sidePanelHistoryScopes == static_cast<int>(kSidePanelHistoryScopePaths | kSidePanelHistoryScopeReplies), "sidePanelHistoryScopes (the Sess hover panel's scopes) round-trip through their tokens");
+    CHECK(SerializeWindowRecord(in).find(L"\"sidePanelHistoryScopes\":\"paths replies\"") != std::wstring::npos, "sidePanelHistoryScopes is stored as its tokens, never the bit mask");
     CHECK(out.sidePanelGlobal == true, "sidePanelGlobal (the per-window card-list scope) round-trips GLOBAL");
 
     // Tolerant of a missing / corrupt document.
@@ -668,6 +704,8 @@ void TestWindowRecord()
         CHECK(sideLegacy.sidePanelCollapsed == -1, "missing sidePanelCollapsed -> -1 unset (older record follows the global default)");
         CHECK(sideLegacy.sidePanelSummaryHidden == -1, "missing sidePanelSummaryHidden -> -1 unset (a record from before the Sum toggle follows the global default)");
         CHECK(sideLegacy.sidePanelAiMode == -1, "missing sidePanelAiMode -> -1 unset (a record from before the AI toggle follows the global default)");
+        CHECK(sideLegacy.sidePanelHistory == -1, "missing sidePanelHistory -> -1 unset (a record from before the Sess toggle follows the global default)");
+        CHECK(sideLegacy.sidePanelHistoryScopes == -1, "missing sidePanelHistoryScopes -> -1 unset (a record from before the Sess scopes follows the global default)");
         // The card-list scope has NO global default: an absent key is LOCAL, full stop — a
         // pre-feature record must never reopen listing another window's tabs.
         CHECK(sideLegacy.sidePanelGlobal == false, "missing sidePanelGlobal -> LOCAL (a pre-feature record never lists another window's tabs)");
@@ -716,6 +754,26 @@ void TestWindowRecord()
             aiChosenOff.sidePanelAiMode = 0;
             CHECK(DeserializeWindowRecord(SerializeWindowRecord(aiChosenOff)).sidePanelAiMode == 0, "sidePanelAiMode committed FALSE round-trips as 0 (written, unlike the unset -1)");
         }
+        // The "Sess" toggle and its scopes (SIDE_PANEL.md §2r) — the same tri-state rules: unset is not written; a committed
+        // FALSE and an EMPTY scope list are real choices (0) that round-trip; a value of the wrong type is no choice (-1); an
+        // unknown token is skipped, never an error, so a newer build's scope or a hand edit can only search less widely.
+        {
+            WindowRecord unsetSess;
+            unsetSess.windowId = L"w";
+            const auto unsetText = SerializeWindowRecord(unsetSess);
+            CHECK(unsetText.find(L"sidePanelHistory") == std::wstring::npos, "sidePanelHistory and its scopes -1 unset are not written (absent == follow the global defaults)");
+            WindowRecord sessChosenOff;
+            sessChosenOff.windowId = L"w";
+            sessChosenOff.sidePanelHistory = 0;
+            sessChosenOff.sidePanelHistoryScopes = 0;
+            const auto offBack = DeserializeWindowRecord(SerializeWindowRecord(sessChosenOff));
+            CHECK(offBack.sidePanelHistory == 0, "sidePanelHistory committed FALSE round-trips as 0 (written, unlike the unset -1)");
+            CHECK(offBack.sidePanelHistoryScopes == 0, "sidePanelHistoryScopes committed EMPTY round-trips as 0 (no scope chosen, unlike the unset -1)");
+            const auto sessBad = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelHistory\":\"yes\",\"sidePanelHistoryScopes\":3}}");
+            CHECK(sessBad.windowId == L"w" && sessBad.sidePanelHistory == -1 && sessBad.sidePanelHistoryScopes == -1, "a non-bool Sess and non-string scopes -> -1 unset (follow the global defaults)");
+            const auto sessOdd = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelHistoryScopes\":\"Fuzzy, telepathy;prompts\"}}");
+            CHECK(sessOdd.sidePanelHistoryScopes == static_cast<int>(kSidePanelHistoryScopeFuzzy | kSidePanelHistoryScopePrompts), "scope tokens read without case and with any separator; an unknown token is skipped");
+        }
         CHECK(sideBad.sidePanelGlobal == false, "sidePanelGlobal non-bool -> LOCAL (never another window's tabs on a corrupt value)");
         // The scope key is written ONLY for a GLOBAL choice: `false` carries no information (no
         // global default exists to override), so a never-flipped window's record stays byte-identical
@@ -731,6 +789,44 @@ void TestWindowRecord()
             const auto text = SerializeWindowRecord(global);
             CHECK(text.find(L"sidePanelGlobal") != std::wstring::npos, "sidePanelGlobal GLOBAL (true) is written");
             CHECK(DeserializeWindowRecord(text).sidePanelGlobal == true, "sidePanelGlobal GLOBAL survives the on-disk shape");
+        }
+        // The collapsed card's REACH (SIDE_PANEL.md §2t): this window's count of the days of use without opening its panel, and
+        // the day it last moved — per window, written together as "yyyy-mm-dd" text and a number, only once the count moved.
+        {
+            CHECK(sideLegacy.sidePanelCardLastDay == 0 && sideLegacy.sidePanelCardDaysUnopened == 0,
+                  "missing sidePanelCard* -> no day, 0 days (a pre-feature record keeps the whole edge)");
+            WindowRecord counted;
+            counted.windowId = L"w-card";
+            counted.sidePanelCardLastDay = SidePanelCardDayNumber(2026, 11, 27);
+            counted.sidePanelCardDaysUnopened = 6;
+            const auto text = SerializeWindowRecord(counted);
+            CHECK(text.find(L"\"sidePanelCardLastDay\":\"2026-11-27\"") != std::wstring::npos, "sidePanelCardLastDay is stored as its yyyy-mm-dd text");
+            CHECK(text.find(L"\"sidePanelCardDaysUnopened\":6") != std::wstring::npos, "sidePanelCardDaysUnopened is stored as a number");
+            const auto back = DeserializeWindowRecord(text);
+            CHECK(back.sidePanelCardLastDay == SidePanelCardDayNumber(2026, 11, 27) && back.sidePanelCardDaysUnopened == 6,
+                  "the card's count and its day round-trip through the on-disk shape");
+            WindowRecord never;
+            never.windowId = L"w-never";
+            CHECK(SerializeWindowRecord(never).find(L"sidePanelCard") == std::wstring::npos,
+                  "a count that never moved is OMITTED (the record stays byte-identical to a pre-feature one)");
+            WindowRecord openedToday;
+            openedToday.windowId = L"w-open";
+            openedToday.sidePanelCardLastDay = SidePanelCardDayNumber(2026, 11, 27);
+            openedToday.sidePanelCardDaysUnopened = 0; // the panel was open today: the count started over
+            const auto openText = SerializeWindowRecord(openedToday);
+            CHECK(openText.find(L"\"sidePanelCardLastDay\":\"2026-11-27\"") != std::wstring::npos && openText.find(L"\"sidePanelCardDaysUnopened\":0") != std::wstring::npos,
+                  "a count that started over today is written (its day is what keeps the rest of today from counting)");
+            const auto bad = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardLastDay\":\"2026-02-30\",\"sidePanelCardDaysUnopened\":-4}}");
+            CHECK(bad.windowId == L"w" && bad.sidePanelCardLastDay == 0 && bad.sidePanelCardDaysUnopened == 0,
+                  "an impossible day and a negative count read as no day, 0 days");
+            const auto wrongTypes = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardLastDay\":20784,\"sidePanelCardDaysUnopened\":\"6\"}}");
+            CHECK(wrongTypes.windowId == L"w" && wrongTypes.sidePanelCardLastDay == 0 && wrongTypes.sidePanelCardDaysUnopened == 0,
+                  "a numeric day and a text count (hand edits) read as no day, 0 days");
+            const auto odd = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardLastDay\":\"2026-11-27\",\"sidePanelCardDaysUnopened\":7.5}}");
+            CHECK(odd.sidePanelCardLastDay == SidePanelCardDayNumber(2026, 11, 27) && odd.sidePanelCardDaysUnopened == 7, "a fractional count is cut to whole days");
+            const auto huge = DeserializeWindowRecord(L"{\"version\":1,\"window\":{\"windowId\":\"w\",\"sidePanelCardDaysUnopened\":1e15}}");
+            CHECK(huge.sidePanelCardDaysUnopened == kSidePanelCardMaxDays && huge.sidePanelCardLastDay == 0, "a runaway count stops at the cap; a count without a day keeps its count");
+            CHECK(DeserializeWindowRecord(SerializeWindowRecord(huge)).sidePanelCardDaysUnopened == kSidePanelCardMaxDays, "the capped count is written and read back as the cap");
         }
     }
 
@@ -799,6 +895,7 @@ void TestAppSettings()
     {
         AppSettings in;
         in.skipPermissions = false;
+        in.shimSkipPermissions = false; // non-default (default true = the claude shim's behaviour before it had a switch)
         in.model = L"opus";
         in.launchModels = L"Opus 4.6 | claude-opus-4-6\nMine | my-model"; // non-default (default = the shipped 3-model kDefaultLaunchModels list) — launch-model picker
         in.includeCoAuthoredBy = false;
@@ -839,6 +936,14 @@ void TestAppSettings()
         in.tabColorPickerAdvancedOpen = false; // non-default (default true = ... and its More/Less "advanced" inputs expanded)
         in.transcriptOverlayLevel = L"compact"; // non-default (default "default") — the transcript overlay's last-picked level tab
         in.transcriptOverlayWrapLines = false; // non-default (default true = long lines wrap) — the transcript overlay's line-wrap toggle
+        in.transcriptOverlayShowChain = false; // non-default (default true = every session of the chain shows) — the transcript overlay's chain toggle (TRANSCRIPT_OVERLAY.md §3p)
+        in.transcriptOverlayFullScreen = true; // non-default (default false = the 94% x 84% card) — the transcript overlay's full-screen toggle (TRANSCRIPT_OVERLAY.md §3n)
+        in.transcriptOverlayDiffShowTemp = false; // non-default (default true = every file shows) — the Diff tab's temp button (TRANSCRIPT_OVERLAY.md §3l "Temp files")
+        in.transcriptOverlayDiffSyncOutline = false; // non-default (default true = the outline follows the page) — the Diff tab's sync button (§3l "Scroll sync")
+        in.transcriptOverlayDiffOutlineWidth = 312.0; // non-default (default 0 = the 240 DIP default) — the Diff outline's dragged width
+        // Non-default (default "rider-dark") — the code highlighting theme (TRANSCRIPT_OVERLAY.md §3o); an id no build knows,
+        // so the round trip also proves an unknown theme is kept verbatim (a newer build's theme survives an older build's save).
+        in.transcriptOverlayCodeTheme = L"future-theme";
         // Non-default (default: every list empty = every box clear) — the transcript overlay's box tabs (TRANSCRIPT_OVERLAY.md §3j),
         // each its own list; "futureBox" stands for a newer build's box this one does not know, which must survive verbatim.
         in.transcriptOverlayCustomBoxes = { L"ops", L"narration" };
@@ -861,8 +966,8 @@ void TestAppSettings()
         in.tabMinHeight = 44; // non-default (default 32)
         in.waitingForYouTimeoutMinutes = 0; // 0 = never decay — MUST round-trip as 0, not fall back to the default
         in.serverCacheMinutes = 17; // non-default (default 5) — the ⚡ "still cached" window
-        in.treeSort = ExplorerSort::ByPid; // non-default (default Newest) — Explorer Tree sort
-        in.boardSort = ExplorerSort::Newest; // non-default (default MostActive) — Triage Board sort
+        in.treeSort = ExplorerSort::ByPid; // non-default (default MostRecent) — Explorer Tree sort
+        in.boardSort = ExplorerSort::Newest; // non-default (default MostRecent) — Triage Board sort
         in.autoTestingShowsSummary = false; // non-default (default true = Summary) — Manager Auto-Testing pane tab
         // System notifications (the cog's "Notifications" tab): every switch defaults ON, so store OFF.
         in.notificationsEnabled = false;
@@ -883,11 +988,14 @@ void TestAppSettings()
         in.sidePanelCollapsed = true; // non-default (default false = expanded)
         in.sidePanelSummaryHidden = true; // non-default (default false = the summary area shown) — the "Sum" toggle OFF
         in.sidePanelAiMode = true; // non-default (default false = the session cards) — the filter box's "AI" toggle ON (SIDE_PANEL.md §2h)
+        in.sidePanelHistory = true; // non-default (default false = the open cards alone) — the header's "Sess" toggle ON (SIDE_PANEL.md §2r)
+        in.sidePanelHistoryScopes = kSidePanelHistoryScopePrompts | kSidePanelHistoryScopeFuzzy; // non-default (default 0 = names only)
         // The side panel header's scroll-to-tab toggle (a GLOBAL preference, not a new-window default):
         // an explicit OFF must survive the round-trip (the default is ON).
         in.sidePanelScrollToSelectedTab = false;
         const auto out = DeserializeAppSettings(SerializeAppSettings(in));
         CHECK(out.skipPermissions == false, "settings skipPermissions round-trip");
+        CHECK(out.shimSkipPermissions == false, "settings shimSkipPermissions round-trip");
         CHECK(out.env == L"FOO=bar;BAZ=qux", "settings env round-trip");
         CHECK(out.model == L"opus", "settings model round-trip");
         CHECK(out.launchModels == L"Opus 4.6 | claude-opus-4-6\nMine | my-model", "settings launchModels round-trip (verbatim)");
@@ -964,6 +1072,12 @@ void TestAppSettings()
         CHECK(out.tabColorPickerAdvancedOpen == false, "settings tabColorPickerAdvancedOpen round-trip");
         CHECK(out.transcriptOverlayLevel == L"compact", "settings transcriptOverlayLevel round-trip (the remembered level name)");
         CHECK(out.transcriptOverlayWrapLines == false, "settings transcriptOverlayWrapLines round-trip (the transcript overlay's line-wrap toggle)");
+        CHECK(out.transcriptOverlayShowChain == false, "settings transcriptOverlayShowChain round-trip (the transcript overlay's chain toggle)");
+        CHECK(out.transcriptOverlayFullScreen == true, "settings transcriptOverlayFullScreen round-trip (the transcript overlay's full-screen toggle)");
+        CHECK(out.transcriptOverlayDiffShowTemp == false, "settings transcriptOverlayDiffShowTemp round-trip (the Diff tab's temp button)");
+        CHECK(out.transcriptOverlayDiffSyncOutline == false, "settings transcriptOverlayDiffSyncOutline round-trip (the Diff tab's sync button)");
+        CHECK(out.transcriptOverlayDiffOutlineWidth == 312.0, "settings transcriptOverlayDiffOutlineWidth round-trip (the Diff outline's dragged width)");
+        CHECK(out.transcriptOverlayCodeTheme == L"future-theme", "settings transcriptOverlayCodeTheme round-trip, an unknown id kept verbatim (the code highlighting theme)");
         // Named first: a braced list's commas would split CHECK's macro arguments (braces do not shield commas from the preprocessor).
         const std::vector<std::wstring> wantCustomBoxes{ L"ops", L"narration" };
         const std::vector<std::wstring> wantUserOnlyBoxes{ L"answers", L"futureBox" };
@@ -1006,6 +1120,8 @@ void TestAppSettings()
         CHECK(out.sidePanelCollapsed == true, "settings sidePanelCollapsed round-trip (collapsed stored)");
         CHECK(out.sidePanelSummaryHidden == true, "settings sidePanelSummaryHidden round-trip (the Sum toggle OFF stored)");
         CHECK(out.sidePanelAiMode == true, "settings sidePanelAiMode round-trip (the AI toggle ON stored as the new-window default)");
+        CHECK(out.sidePanelHistory == true, "settings sidePanelHistory round-trip (the Sess toggle ON stored as the new-window default)");
+        CHECK(out.sidePanelHistoryScopes == (kSidePanelHistoryScopePrompts | kSidePanelHistoryScopeFuzzy), "settings sidePanelHistoryScopes round-trip (through their tokens)");
         CHECK(out.sidePanelScrollToSelectedTab == false, "settings sidePanelScrollToSelectedTab round-trip (the scroll-to-tab toggle's explicit OFF stored + honored)");
     }
 
@@ -1076,6 +1192,38 @@ void TestAppSettings()
         CHECK(on.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab PRESENT true -> ON");
     }
 
+    // Agentmaster (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04): the funnel panel's expanded
+    // sections are ONE app-wide memory. The default (Active within open) must hold on BOTH load paths - the struct default (a
+    // missing file) and the absent-key fallback (a settings.json from before the setting) - while a PRESENT "" is the user's
+    // "every section folded" and must win; the stored form is the tokens, never the mask's number.
+    {
+        const uint32_t active = SidePanelFacetBit(SidePanelFacet::Active);
+        const uint32_t state = SidePanelFacetBit(SidePanelFacet::State);
+        const uint32_t tag = SidePanelFacetBit(SidePanelFacet::Tag);
+        CHECK(AppSettings{}.sidePanelFilterSections == active, "settings sidePanelFilterSections struct default: Active within open, By State and By Tag folded");
+        const auto preSetting = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"model\":\"opus\"}}");
+        CHECK(preSetting.model == L"opus" && preSetting.sidePanelFilterSections == active,
+              "settings sidePanelFilterSections ABSENT key (a settings.json from before the setting) -> Active within open (the default)");
+        const auto folded = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelFilterSections\":\"\"}}");
+        CHECK(folded.sidePanelFilterSections == 0u, "settings sidePanelFilterSections PRESENT \"\" == every section folded -> kept (not the default)");
+        const auto odd = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelFilterSections\":\"Tag, telepathy;STATE\"}}");
+        CHECK(odd.sidePanelFilterSections == (state | tag), "settings sidePanelFilterSections tokens read without case and with any separator; an unknown token is skipped");
+        const auto damaged = DeserializeAppSettings(L"{\"version\":1,\"settings\":{\"sidePanelFilterSections\":7}}");
+        CHECK(damaged.sidePanelFilterSections == active, "settings sidePanelFilterSections that is no string reads as absent -> the default (never 'everything folded')");
+        AppSettings in;
+        in.sidePanelFilterSections = state | active; // two non-adjacent sections, so a dropped or shifted bit fails
+        const std::wstring text = SerializeAppSettings(in);
+        CHECK(text.find(L"\"sidePanelFilterSections\":\"state active\"") != std::wstring::npos, "settings sidePanelFilterSections is stored as its tokens, in the panel's order");
+        CHECK(DeserializeAppSettings(text).sidePanelFilterSections == (state | active), "settings sidePanelFilterSections round-trips through its tokens");
+        AppSettings none;
+        none.sidePanelFilterSections = 0;
+        const auto noneBack = DeserializeAppSettings(SerializeAppSettings(none));
+        CHECK(noneBack.sidePanelFilterSections == 0u, "settings sidePanelFilterSections 0 (every section folded) round-trips as 0, not as the default");
+        AppSettings stray;
+        stray.sidePanelFilterSections = SidePanelFacetBit(SidePanelFacet::Draft) | tag; // a bit that is no section is never stored
+        CHECK(DeserializeAppSettings(SerializeAppSettings(stray)).sidePanelFilterSections == tag, "settings sidePanelFilterSections stores section bits only");
+    }
+
     // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the setting is OFF on both load paths - the struct default (a
     // missing file, the empty block below) AND the absent-key fallback (a VALID settings.json from before the setting
     // existed). If they disagreed, an upgrade would hide every existing user's tab row. A PRESENT true is the user's ON.
@@ -1103,6 +1251,12 @@ void TestAppSettings()
         CHECK(out.tabColorPickerCustomOpen == true && out.tabColorPickerAdvancedOpen == true, "settings tab color picker opens with Custom + advanced expanded by default on empty");
         CHECK(out.transcriptOverlayLevel == L"default", "settings transcriptOverlayLevel default \"default\" (the overlay opens at Default) on empty");
         CHECK(out.transcriptOverlayWrapLines == true, "settings transcriptOverlayWrapLines default true (long lines wrap) on empty");
+        CHECK(out.transcriptOverlayShowChain == true, "settings transcriptOverlayShowChain default true (every session of the chain shows: \"checked by default\") on empty");
+        CHECK(out.transcriptOverlayFullScreen == false, "settings transcriptOverlayFullScreen default false (the 94% x 84% card) on empty");
+        CHECK(out.transcriptOverlayDiffShowTemp == true, "settings transcriptOverlayDiffShowTemp default true (every file shows) on empty");
+        CHECK(out.transcriptOverlayDiffSyncOutline == true, "settings transcriptOverlayDiffSyncOutline default true (the outline follows the page) on empty");
+        CHECK(out.transcriptOverlayDiffOutlineWidth == 0.0, "settings transcriptOverlayDiffOutlineWidth default 0 (the default width) on empty");
+        CHECK(out.transcriptOverlayCodeTheme == L"rider-dark", "settings transcriptOverlayCodeTheme default \"rider-dark\" (JetBrains Rider Dark, the user's pick) on empty");
         CHECK(out.transcriptOverlayCustomBoxes.empty() && out.transcriptOverlayUserOnlyBoxes.empty() && out.transcriptOverlayAssistantOnlyBoxes.empty(),
               "settings transcriptOverlay<Tab>Boxes default empty (every box clear: each box tab starts at its side of Minimal) on empty");
         CHECK(out.launcherKind == L"claude", "settings launcherKind default \"claude\" (every launcher opened on Claude before the kind chip) on empty");
@@ -1129,8 +1283,13 @@ void TestAppSettings()
         CHECK(out.flashRingColor == L"#CCFF0000", "settings flashRingColor default (80% red) on empty");
         CHECK(out.pendingDotsLightColor == L"#FFE0A92B", "settings pendingDotsLightColor default (gold, on dark) on empty");
         CHECK(out.pendingDotsDarkColor == L"#FF5A3E00", "settings pendingDotsDarkColor default (amber, on light) on empty");
-        CHECK(out.treeSort == ExplorerSort::Newest, "settings treeSort default (Newest) on empty");
-        CHECK(out.boardSort == ExplorerSort::MostActive, "settings boardSort default (MostActive) on empty");
+        // Every sort that offers MOST RECENT starts on it (the owner's pick, 2026-11-27): the tree, and the board with the
+        // side panel's card order, which share boardSort. An absent key reads as the same default a fresh AppSettings has.
+        CHECK(out.treeSort == ExplorerSort::MostRecent, "settings treeSort default (MostRecent) on empty");
+        CHECK(out.boardSort == ExplorerSort::MostRecent, "settings boardSort default (MostRecent) on empty");
+        const AppSettings fresh{};
+        CHECK(fresh.treeSort == ExplorerSort::MostRecent && fresh.boardSort == ExplorerSort::MostRecent,
+              "AppSettings' own sort defaults are MostRecent, the same as an absent key");
         CHECK(out.autoTestingShowsSummary == true, "settings autoTestingShowsSummary default (Summary) on empty");
         // System notifications: a pre-feature settings.json gets the default rule — a toast on
         // Running -> ANYTHING else (master + every target state + skip-focused + sound all ON).
@@ -1151,7 +1310,10 @@ void TestAppSettings()
         CHECK(out.sidePanelCollapsed == false, "settings sidePanelCollapsed default false (expanded) on empty");
         CHECK(out.sidePanelSummaryHidden == false, "settings sidePanelSummaryHidden default false (the summary area shown — the pre-toggle layout) on empty");
         CHECK(out.sidePanelAiMode == false, "settings sidePanelAiMode default false (the session cards — the pre-toggle layout) on empty");
+        CHECK(out.sidePanelHistory == false, "settings sidePanelHistory default false (the open cards alone) on empty");
+        CHECK(out.sidePanelHistoryScopes == 0u, "settings sidePanelHistoryScopes default 0 (names, folders, branches, ids only) on empty");
         CHECK(out.sidePanelScrollToSelectedTab == true, "settings sidePanelScrollToSelectedTab default true (scroll-to-tab ON) on empty");
+        CHECK(out.sidePanelFilterSections == SidePanelFacetBit(SidePanelFacet::Active), "settings sidePanelFilterSections default Active within open on empty");
         const auto out2 = DeserializeAppSettings(L"not json");
         CHECK(out2.skipPermissions == true && out2.confirmBeforeKill == true, "settings defaults on garbage");
         CHECK(out2.uiStallAutoRestart == true, "settings uiStallAutoRestart defaults ON on garbage (the restart tier is a default-armed backstop)");
@@ -1190,7 +1352,8 @@ void TestAppSettings()
     }
 
     // ExplorerSort token parsing for treeSort/boardSort: each token -> its mode; an unknown token falls
-    // back to Newest. boardSort additionally defaults to MostActive when the KEY is absent (above).
+    // back to MostRecent, the default of both, as an absent KEY does (above). A stored "newest" or "active" (the
+    // earlier defaults, written by every save before 2026-11-27) is a choice and keeps its order.
     {
         const auto a = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"alpha\",\"treeSort\":\"active\"}}");
         CHECK(a.boardSort == ExplorerSort::Alpha, "settings boardSort 'alpha' honored");
@@ -1205,8 +1368,18 @@ void TestAppSettings()
         CHECK(recBack.boardSort == ExplorerSort::MostRecent && recBack.treeSort == ExplorerSort::MostRecent, "settings MostRecent round-trips through its 'recent' token for both sorts");
         const auto recTok = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"recent\",\"treeSort\":\"recent\"}}");
         CHECK(recTok.boardSort == ExplorerSort::MostRecent && recTok.treeSort == ExplorerSort::MostRecent, "settings 'recent' token -> MostRecent for both sorts");
-        const auto bad = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"bogus\"}}");
-        CHECK(bad.boardSort == ExplorerSort::Newest, "settings boardSort unknown token -> Newest");
+        const auto bad = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"bogus\",\"treeSort\":\"\"}}");
+        CHECK(bad.boardSort == ExplorerSort::MostRecent, "settings boardSort unknown token -> MostRecent (the default)");
+        CHECK(bad.treeSort == ExplorerSort::MostRecent, "settings treeSort empty token -> MostRecent (the default)");
+        const auto earlier = DeserializeAppSettings(L"{\"settings\":{\"boardSort\":\"active\",\"treeSort\":\"newest\"}}");
+        CHECK(earlier.boardSort == ExplorerSort::MostActive && earlier.treeSort == ExplorerSort::Newest,
+              "settings a stored earlier default ('active' board, 'newest' tree) is kept, never moved to the new default");
+        CHECK(ExplorerSortFromString(L"newest") == ExplorerSort::Newest && ExplorerSortFromString(L"Newest") == ExplorerSort::MostRecent,
+              "ExplorerSortFromString: 'newest' by name; a word in another case is unknown -> MostRecent");
+        for (const auto order : { ExplorerSort::Newest, ExplorerSort::Oldest, ExplorerSort::MostActive, ExplorerSort::MostRecent, ExplorerSort::Alpha, ExplorerSort::ByPid })
+        {
+            CHECK(ExplorerSortFromString(ToString(order)) == order, "ExplorerSortFromString(ToString(order)) round-trips every order");
+        }
     }
 
     // tabRenameCommitMode: each token parses to its mode; an unknown token falls back to the default.
@@ -1334,6 +1507,7 @@ void TestAppSettings()
         CHECK(out.model == L"sonnet", "settings present model honored");
         CHECK(out.maxAutoSends == 3u, "settings present maxAutoSends honored");
         CHECK(out.skipPermissions == true, "settings missing skipPermissions -> default");
+        CHECK(out.shimSkipPermissions == true, "settings missing shimSkipPermissions -> on, as the shim always was");
     }
 
     // Tab title naming trio: present values honored (incl. the branch tokens); absent keys land

@@ -9,25 +9,38 @@
 // ends, a compaction a parentUuid-only walk can't cross, a fork + plan-restart family, a team lead with its
 // subagents) is rendered at each of the five levels and compared BYTE FOR BYTE with turns\expected\, which
 // turns\make_goldens.py writes by running the reference script itself. A mismatch prints the first differing
-// line of each side. Plus focused checks of the level ladder, the timestamp reader and the JSONL reader.
+// line of each side. Plus focused checks of the level ladder, the timestamp reader and the JSONL reader. Plus the overlay's
+// ONE PARSE PER OPEN (TestTranscriptTurnsLoaded: a transcript loaded once renders every view exactly as its file does, also
+// from several threads at once).
 // Plus the summary panel's WHOLE-CONVERSATION view, which reuses this port's chain walk (section 8):
-// TestSummaryConversation (SummaryConversation.h's numbered list, pure) and TestConversationUpstream
+// TestSummaryConversation (SummaryConversation.h's numbered list, pure), TestSummaryMessageOrder (every summary
+// drawn newest first, each message keeping its number: the display-order rules and the engine's renderers in both
+// orders) and TestConversationUpstream
 // (CollectConversationUpstream end to end on synthetic transcripts — every kind of link, never downstream,
 // the cache rules). Plus the transcript overlay's DIFF tab (TestTranscriptDiff: TranscriptDiff.h's pure half and the
-// RenderTranscriptDiff document on a synthetic session). Shared CHECK/fixtures/decls live in m5_tests.h.
+// RenderTranscriptDiff document on a synthetic session). Plus the overlay's VIRTUALIZED views (TestTranscriptVirtualList:
+// TranscriptVirtualList.h's item heights and offsets against naive sums, the plans against the side panel's proven row plans,
+// the anchor shift, and a plan grown one item at a time, nearest the viewport first). Shared CHECK/fixtures/decls live in
+// m5_tests.h.
 #include "m5_tests.h"
 
-#include "../SummaryConversation.h" // BuildSummaryConversation / CodexSummaryConversation / SummarySeparatorLabel (TestSummaryConversation, TestConversationUpstream)
+#include "../CliShowTurns.h" // `agentmaster show --last / --turn / --wait`: counts, the wait's verdicts, exit codes (TestCliShowTurns)
+#include "../SummaryConversation.h" // BuildSummaryConversation / CodexSummaryConversation / SummarySeparatorLabel (TestSummaryConversation, TestConversationUpstream); the display order (TestSummaryMessageOrder)
 #include "../TranscriptLevelGuide.h" // kTranscriptLevelGuide / TranscriptLevelTip (TestTranscriptLevelGuide)
 #include "../TranscriptTurns.h"
 #include "../TranscriptDiff.h" // the overlay's Diff tab: unified diffs, the net change per turn, the cards' arithmetic (TestTranscriptDiff)
 #include "../TranscriptViews.h" // the overlay's box tabs: names, boxes, options, ticks, tips (TestTranscriptViews)
+#include "../TranscriptVirtualList.h" // the overlay's virtualized views: item heights, plans, growth (TestTranscriptVirtualList)
 
 #include <algorithm> // std::find (the conversation-chain tests), std::any_of (the level guide's coverage)
+#include <atomic> // TestTranscriptTurnsLoaded: the threads' counters
+#include <thread> // TestTranscriptTurnsLoaded: one load rendered by several threads at once
+#include <cmath> // std::nan / std::isfinite / HUGE_VAL - TestTranscriptVirtualList
 #include <set> // TestTranscriptViews: the names seen
 #include <cwchar> // std::swprintf
 #include <fstream>
 #include <iterator> // std::size
+#include <limits> // std::numeric_limits - TestTranscriptDiff's NaN cases (the scroll sync's shares, widths and offsets)
 #include <map>
 #include <stdexcept> // std::runtime_error (a throwing recorded-predecessor lookup)
 #include <string_view> // the level guide's em-dash scan
@@ -367,6 +380,174 @@ void TestTranscriptTurns()
         }
     }
     std::wprintf(L"  %d of %d goldens match\n", matched, total);
+}
+
+// Agentmaster (TRANSCRIPT_PERF.md P5, "Parse once per open"; not part of the port): a transcript LOADED once
+// (LoadTranscriptForRender, the transcript overlay's one parse per open) renders byte for byte what its FILE renders - every
+// level, every box tab (no box, every box, half of them) and the Diff tab, for all 11 skill fixtures (the chain and agent ones
+// with births.json's pinned creation times) - from ONE load per fixture, the file render taken as the truth (the goldens pin
+// it). Then the claim the overlay relies on: one load rendered by several threads at once gives the very texts it gave alone.
+// And the edges: a missing transcript loads as null; options with the chain off still equal the file's (a head-alone render).
+void TestTranscriptTurnsLoaded()
+{
+    std::wprintf(L"\n[TranscriptTurns] one load, many renders (LoadTranscriptForRender == the file renders)\n");
+    const fs::path root = TurnsHarnessDir() / L"turns";
+    if (!fs::is_directory(root / L"expected"))
+    {
+        CHECK(false, "TurnsLoaded: tests\\turns\\expected is missing (the fixtures ship beside m5_tests.exe)");
+        return;
+    }
+    CHECK(LoadTranscriptForRender(root / L"no-such-transcript.jsonl") == nullptr, "TurnsLoaded: a missing transcript loads as null");
+
+    // Every option set the overlay renders with: the five levels, then each box tab with no box, every box and every other box
+    // (a mid set that turns calls on and some details off), each paired with a name for the report.
+    std::vector<std::pair<std::wstring, TurnsOptions>> views;
+    for (int level = 0; level < kTurnsLevelCount; ++level)
+    {
+        views.emplace_back(TurnsLevelName(static_cast<TurnsLevel>(level)), TurnsOptionsForLevel(static_cast<TurnsLevel>(level)));
+    }
+    std::vector<std::wstring> everyBox;
+    std::vector<std::wstring> everyOtherBox;
+    for (size_t index = 0; index < std::size(kTranscriptViewBoxes); ++index)
+    {
+        everyBox.emplace_back(kTranscriptViewBoxes[index].name);
+        if (index % 2 == 0)
+        {
+            everyOtherBox.emplace_back(kTranscriptViewBoxes[index].name);
+        }
+    }
+    for (int view = kTranscriptFirstBoxView; view < kTranscriptFirstBoxView + kTranscriptBoxViewCount; ++view)
+    {
+        const std::wstring name = TranscriptViewName(view);
+        views.emplace_back(name + L" (no box)", TranscriptViewOptions(view, {}));
+        views.emplace_back(name + L" (every box)", TranscriptViewOptions(view, everyBox));
+        views.emplace_back(name + L" (every other box)", TranscriptViewOptions(view, everyOtherBox));
+    }
+
+    static const wchar_t* const kFixtures[] = {
+        L"fixture_session.jsonl",
+        L"fixture_compaction.jsonl",
+        L"fixture_malformed.jsonl",
+        L"fixture_questions.jsonl",
+        L"fixture_preserved.jsonl",
+        L"chain/a4a4a4a4-0000-4000-8000-000000000004.jsonl",
+        L"chain/a1a1a1a1-0000-4000-8000-000000000001.jsonl",
+        L"chain/b2b2b2b2-0000-4000-8000-000000000002.jsonl",
+        L"chain/b3b3b3b3-0000-4000-8000-000000000003.jsonl",
+        L"agents/c1c1c1c1-0000-4000-8000-000000000001.jsonl",
+        L"agents/c2c2c2c2-0000-4000-8000-000000000002.jsonl",
+    };
+    // A fixture's creation-time lookup: births.json's pinned times in a chain / agents folder (a checkout scrambles the real
+    // ones), else the file's own (both sides of every compare below use the same lookup, so they see the same chain).
+    const auto bornFor = [](const fs::path& file) -> TurnsBirthFn {
+        const fs::path birthsFile = file.parent_path() / L"births.json";
+        if (!fs::is_regular_file(birthsFile))
+        {
+            return {};
+        }
+        return [births = LoadTurnsBirths(birthsFile)](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+    };
+    int matched = 0;
+    int total = 0;
+    // Compares one loaded render with its file render: both rendered, not empty, equal. Reports the first difference.
+    const auto compare = [&matched, &total](const std::wstring& what, const std::optional<std::wstring>& want, const std::optional<std::wstring>& got) {
+        ++total;
+        const bool ok = want.has_value() && got.has_value() && !want->empty() && *got == *want;
+        if (ok)
+        {
+            ++matched;
+            return;
+        }
+        std::wprintf(L"    %ls: %ls\n", what.c_str(), !want ? L"the FILE render failed" : !got ? L"the LOADED render failed" : L"the texts differ");
+        if (want && got)
+        {
+            PrintFirstTurnsDifference(*got, *want);
+        }
+    };
+    for (const wchar_t* fixture : kFixtures)
+    {
+        const fs::path file = root / fs::path{ fixture };
+        const TurnsBirthFn born = bornFor(file);
+        // ONE load per fixture, rendered at every view below: what the overlay does with one open.
+        const auto loaded = LoadTranscriptForRender(file, born);
+        const std::string loadedLabel = "TurnsLoaded: " + NarrowAsciiForCheck(fixture) + " loads";
+        CHECK(loaded != nullptr, loadedLabel.c_str());
+        if (!loaded)
+        {
+            continue;
+        }
+        for (const auto& [name, opts] : views)
+        {
+            compare(std::wstring{ fixture } + L" " + name, RenderTranscriptTurnsFile(file, opts, /*utc*/ true, born), RenderTranscriptTurnsLoaded(*loaded, opts, /*utc*/ true));
+        }
+        compare(std::wstring{ fixture } + L" diff", RenderTranscriptDiffFile(file, /*utc*/ true, born), RenderTranscriptDiffLoaded(*loaded, /*utc*/ true));
+    }
+    std::wprintf(L"  %d of %d loaded renders equal their file render\n", matched, total);
+    CHECK(total == static_cast<int>(std::size(kFixtures) * (views.size() + 1)), "TurnsLoaded: every fixture loaded and rendered at every view and the Diff tab");
+    CHECK(matched == total, "TurnsLoaded: every fixture x view renders the same from one load as from its file");
+
+    // ---- one load, several threads at once (the overlay's tabs render on pool threads, sharing the open's load) ----
+    {
+        const fs::path file = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl"; // a three-session chain
+        const TurnsBirthFn born = bornFor(file);
+        const auto loaded = LoadTranscriptForRender(file, born);
+        CHECK(loaded != nullptr, "TurnsLoaded threads: the chain fixture loads");
+        if (loaded)
+        {
+            // The texts rendered alone first: what every thread must reproduce. The last entry is the Diff tab.
+            std::vector<std::wstring> alone;
+            for (const auto& view : views)
+            {
+                alone.push_back(RenderTranscriptTurnsLoaded(*loaded, view.second, /*utc*/ true).value_or(L"<failed>"));
+            }
+            alone.push_back(RenderTranscriptDiffLoaded(*loaded, /*utc*/ true).value_or(L"<failed>"));
+            std::atomic<int> renders{ 0 };
+            std::atomic<int> wrong{ 0 };
+            std::vector<std::thread> threads;
+            for (size_t t = 0; t < 8; ++t)
+            {
+                // Each thread walks every view three times from its own starting point, so different renders overlap.
+                threads.emplace_back([&, t]() {
+                    for (size_t pass = 0; pass < 3 * alone.size(); ++pass)
+                    {
+                        const size_t index = (t * 3 + pass) % alone.size();
+                        const std::wstring got = index < views.size() ? RenderTranscriptTurnsLoaded(*loaded, views[index].second, /*utc*/ true).value_or(L"<failed>") :
+                                                                        RenderTranscriptDiffLoaded(*loaded, /*utc*/ true).value_or(L"<failed>");
+                        ++renders;
+                        if (got != alone[index])
+                        {
+                            ++wrong;
+                        }
+                    }
+                });
+            }
+            for (auto& thread : threads)
+            {
+                thread.join();
+            }
+            CHECK(renders.load() == static_cast<int>(8 * 3 * alone.size()), "TurnsLoaded threads: 8 threads rendered every view three times each");
+            CHECK(wrong.load() == 0, "TurnsLoaded threads: every render made beside the others equals the one made alone");
+        }
+    }
+
+    // ---- the chain off: the head transcript alone, as the file render reads it ----
+    {
+        const fs::path file = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl";
+        const TurnsBirthFn born = bornFor(file);
+        const auto loaded = LoadTranscriptForRender(file, born);
+        TurnsOptions headAlone = TurnsOptionsForLevel(TurnsLevel::Default);
+        headAlone.chain = false;
+        const auto want = RenderTranscriptTurnsFile(file, headAlone, /*utc*/ true, born);
+        const auto got = loaded ? RenderTranscriptTurnsLoaded(*loaded, headAlone, /*utc*/ true) : std::nullopt;
+        const auto chained = loaded ? RenderTranscriptTurnsLoaded(*loaded, TurnsOptionsForLevel(TurnsLevel::Default), /*utc*/ true) : std::nullopt;
+        CHECK(want && got && !want->empty() && *got == *want, "TurnsLoaded: the chain off renders the head alone, as the file render does");
+        // Proof that the branch was taken: the chained render shows the three sessions, the head-alone one does not.
+        CHECK(got && chained && *got != *chained && chained->find(L"Session chain") != std::wstring::npos && got->find(L"Session chain") == std::wstring::npos,
+              "TurnsLoaded: ...which differs from the chained render (no Session chain block)");
+    }
 }
 
 namespace
@@ -795,6 +976,424 @@ void TestTranscriptTurnsLastTurn()
         const std::wstring none = RenderTranscriptTurns({}, opts, /*utc*/ true);
         CHECK(none.find(L"### Turn") == std::wstring::npos, "TurnsLastTurn: a transcript with no turn renders no turn");
     }
+}
+
+namespace
+{
+    // ---- the turn selection (TurnsSelection): what a golden says a selection prints ----
+
+    // One printable ENTRY of a golden: a "### Turn N" or the "### Work before the first prompt" pseudo-turn. Its text starts at
+    // its "_Before this turn: ..._" note when it has one (RenderTurn writes it above the heading, a blank line between), else at
+    // its heading, and ends where the next thing in the body starts: the next entry, a session heading ("## Session k of M"),
+    // the "After the last turn:" paragraph, or the golden's end. So every entry's text ends in "\n\n" (its own last line's
+    // "\n" plus Document's join), exactly as a selected render lays two printed entries out.
+    struct GoldenEntry
+    {
+        size_t start = 0; // the first character of the entry's text (its note, else its heading)
+        size_t end = 0; // one past its last character
+        int number = 0; // "Turn N" -> N; 0 = the work before the first prompt
+    };
+
+    // A golden cut into what a selection keeps or drops.
+    struct GoldenLayout
+    {
+        std::vector<GoldenEntry> entries; // in order
+        bool hasFirstNotes = false; // a "Before the first turn: ..." head paragraph (kept only with the first entry)
+        size_t afterNotes = std::wstring::npos; // where "After the last turn: ..." starts (kept only with the last entry)
+    };
+
+    // Every offset in `text` where a line starts with `lead` (offset 0 counts as a line start).
+    std::vector<size_t> TurnsLineStartsWith(const std::wstring& text, std::wstring_view lead)
+    {
+        std::vector<size_t> starts;
+        for (size_t at = 0; at < text.size();)
+        {
+            if (text.compare(at, lead.size(), lead) == 0)
+            {
+                starts.push_back(at);
+            }
+            const size_t nl = text.find(L'\n', at);
+            if (nl == std::wstring::npos)
+            {
+                break;
+            }
+            at = nl + 1;
+        }
+        return starts;
+    }
+
+    // Cuts a golden into entries, its first-turn notes and its after-notes (see GoldenEntry). A quoted or indented "### Turn"
+    // (a reply, an agent's report, a written file) never starts a line, so only real headings count.
+    GoldenLayout LayoutOfTurnsGolden(const std::wstring& golden)
+    {
+        GoldenLayout layout;
+        std::vector<std::pair<size_t, int>> headings; // (offset, number)
+        for (const size_t at : TurnsLineStartsWith(golden, L"### Turn "))
+        {
+            headings.emplace_back(at, std::stoi(golden.substr(at + 9, golden.find_first_not_of(L"0123456789", at + 9) - (at + 9))));
+        }
+        for (const size_t at : TurnsLineStartsWith(golden, L"### Work before the first prompt"))
+        {
+            headings.emplace_back(at, 0);
+        }
+        std::sort(headings.begin(), headings.end());
+        // Everything that ends an entry: the next entry's start (its note or heading), a session heading, the after-notes.
+        std::vector<size_t> boundaries = TurnsLineStartsWith(golden, L"## Session ");
+        const std::vector<size_t> after = TurnsLineStartsWith(golden, L"After the last turn: ");
+        if (!after.empty())
+        {
+            layout.afterNotes = after.back();
+            boundaries.push_back(layout.afterNotes);
+        }
+        for (const auto& [heading, number] : headings)
+        {
+            size_t start = heading;
+            // "_Before this turn: X._\n\n### Turn 3": the note's own line, a blank line above the heading.
+            if (heading >= 3 && golden.compare(heading - 2, 2, L"\n\n") == 0)
+            {
+                const size_t previousEnd = golden.rfind(L'\n', heading - 3);
+                const size_t lineStart = previousEnd == std::wstring::npos ? 0 : previousEnd + 1;
+                if (golden.compare(lineStart, 19, L"_Before this turn: ") == 0)
+                {
+                    start = lineStart;
+                }
+            }
+            layout.entries.push_back({ start, golden.size(), number });
+            boundaries.push_back(start);
+        }
+        for (auto& entry : layout.entries)
+        {
+            for (const size_t boundary : boundaries)
+            {
+                if (boundary > entry.start && boundary < entry.end)
+                {
+                    entry.end = boundary;
+                }
+            }
+        }
+        layout.hasFirstNotes = !TurnsLineStartsWith(golden, L"Before the first turn: ").empty();
+        return layout;
+    }
+
+    // What a selection of the entries [from, to) prints after its head paragraphs: each entry's text in order (the session
+    // headings between them are not in any entry's text, so they drop out by themselves), then the after-notes when `withAfter`.
+    std::wstring GoldenEntriesText(const std::wstring& golden, const GoldenLayout& layout, size_t from, size_t to, bool withAfter)
+    {
+        std::wstring text;
+        for (size_t i = from; i < to && i < layout.entries.size(); ++i)
+        {
+            text += golden.substr(layout.entries[i].start, layout.entries[i].end - layout.entries[i].start);
+        }
+        if (withAfter && layout.afterNotes != std::wstring::npos)
+        {
+            text += golden.substr(layout.afterNotes);
+        }
+        if (text.empty())
+        {
+            text = L"\n"; // Document with an empty body: "" joined, plus its final "\n"
+        }
+        return text;
+    }
+
+    // The entry numbers a layout holds from `from` on, as TurnsRenderFacts::shownTurns lists them.
+    std::vector<int> GoldenEntryNumbers(const GoldenLayout& layout, size_t from, size_t to)
+    {
+        std::vector<int> numbers;
+        for (size_t i = from; i < to && i < layout.entries.size(); ++i)
+        {
+            numbers.push_back(layout.entries[i].number);
+        }
+        return numbers;
+    }
+}
+
+// Agentmaster (TurnsSelection - the agentmaster CLI's `show <ref> --last [N]` / `--turn K`, CLI.md §5, the user's request of
+// 2026-11-27): NOT part of the port, so - like Last Turn above - it is pinned by CUTTING the reference's goldens. For every one
+// of the 11 fixtures at each of the 5 levels: the default selection prints the golden byte for byte and counts its turns;
+// `--last 1` prints exactly lastTurnOnly's text (the selection generalizes it); `--last N` for every N from 1 to past the
+// whole conversation prints the golden's last N entries with no session heading and no chain block, the first-turn notes only
+// when the first entry is printed; `--turn K` for every K prints that entry alone, and K past the end prints no turn and still
+// counts them all. Then the after-notes on a synthetic transcript, a missing file, and the facts reset.
+void TestTranscriptTurnsSelection()
+{
+    std::wprintf(L"\n[TranscriptTurns] turn selection (TurnsSelection, `agentmaster show --last [N] / --turn K`): the goldens cut to the asked turns\n");
+
+    const fs::path root = TurnsHarnessDir() / L"turns";
+    if (!fs::is_directory(root / L"expected"))
+    {
+        CHECK(false, "TurnsSelection: tests\\turns\\expected is missing (the fixtures ship beside m5_tests.exe)");
+        return;
+    }
+    // make_goldens.py's FIXTURES, as TestTranscriptTurns lists them.
+    static const wchar_t* const kFixtures[] = {
+        L"fixture_session.jsonl",
+        L"fixture_compaction.jsonl",
+        L"fixture_malformed.jsonl",
+        L"fixture_questions.jsonl",
+        L"fixture_preserved.jsonl",
+        L"chain/a4a4a4a4-0000-4000-8000-000000000004.jsonl",
+        L"chain/a1a1a1a1-0000-4000-8000-000000000001.jsonl",
+        L"chain/b2b2b2b2-0000-4000-8000-000000000002.jsonl",
+        L"chain/b3b3b3b3-0000-4000-8000-000000000003.jsonl",
+        L"agents/c1c1c1c1-0000-4000-8000-000000000001.jsonl",
+        L"agents/c2c2c2c2-0000-4000-8000-000000000002.jsonl",
+    };
+    static const std::pair<const wchar_t*, TurnsLevel> kLevels[] = {
+        { L"minimal", TurnsLevel::Minimal },
+        { L"compact", TurnsLevel::Compact },
+        { L"default", TurnsLevel::Default },
+        { L"full", TurnsLevel::Full },
+        { L"max", TurnsLevel::Max },
+    };
+    int checked = 0;
+    int failed = 0;
+    for (const wchar_t* fixture : kFixtures)
+    {
+        const fs::path file = root / fs::path{ fixture };
+        const fs::path birthsFile = file.parent_path() / L"births.json";
+        // As TestTranscriptTurns renders it: a chained fixture from its FILE with the pinned creation times, any other from its
+        // lines alone.
+        const bool chained = fs::is_regular_file(birthsFile);
+        const auto births = chained ? LoadTurnsBirths(birthsFile) : std::map<std::wstring, double>{};
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        const auto lines = chained ? std::vector<json::Value>{} : ParseTranscriptJsonl(ReadTurnsFileBytes(file));
+        for (const auto& [levelName, level] : kLevels)
+        {
+            const std::wstring golden = WidenTurnsUtf8(ReadTurnsFileBytes(root / L"expected" / TurnsGoldenName(fixture, levelName)));
+            const GoldenLayout layout = LayoutOfTurnsGolden(golden);
+            const size_t entries = layout.entries.size();
+            int turnCount = 0;
+            for (const auto& entry : layout.entries)
+            {
+                turnCount += entry.number > 0 ? 1 : 0;
+            }
+            const std::string where = NarrowAsciiForCheck(TurnsGoldenName(fixture, levelName));
+            const auto render = [&](const TurnsSelection& select, TurnsRenderFacts& facts) {
+                const TurnsOptions opts = TurnsOptionsForLevel(level);
+                return chained ? RenderTranscriptTurnsFileSelected(file, opts, select, /*utc*/ true, &facts, born).value_or(L"<the render failed>") :
+                                 RenderTranscriptTurnsSelected(lines, opts, select, /*utc*/ true, &facts);
+            };
+            // One case's verdict: counted, and on a failure its first difference printed (a golden mismatch is otherwise blind).
+            const auto verdict = [&](bool ok, const std::string& label, const std::wstring& got, const std::wstring& want) {
+                ++checked;
+                CHECK(ok, label.c_str());
+                if (!ok)
+                {
+                    ++failed;
+                    PrintFirstTurnsDifference(got, want);
+                }
+            };
+
+            // ---- the default selection: the reference's document, and every turn counted ----
+            {
+                TurnsRenderFacts facts;
+                const std::wstring all = render(TurnsSelection{}, facts);
+                verdict(!golden.empty() && all == golden && facts.turnCount == turnCount && facts.shownTurns == GoldenEntryNumbers(layout, 0, entries) &&
+                            facts.prePromptWork == (entries > 0 && layout.entries[0].number == 0),
+                        "TurnsSelection: no selection prints " + where + " byte for byte and counts its turns",
+                        all,
+                        golden);
+            }
+
+            // ---- --last 1 is lastTurnOnly ----
+            {
+                TurnsRenderFacts facts;
+                const std::wstring one = render(TurnsSelection{ 1, 0 }, facts);
+                TurnsOptions legacyOpts = TurnsOptionsForLevel(level);
+                legacyOpts.lastTurnOnly = true;
+                const std::wstring legacy = chained ? RenderTranscriptTurnsFile(file, legacyOpts, /*utc*/ true, born).value_or(L"<the render failed>") :
+                                                      RenderTranscriptTurns(lines, legacyOpts, /*utc*/ true);
+                verdict(one == legacy, "TurnsSelection: --last 1 of " + where + " is lastTurnOnly's text", one, legacy);
+            }
+
+            // ---- --last N, for every N up to one past the whole conversation ----
+            for (size_t n = 1; n <= entries + 1; ++n)
+            {
+                TurnsRenderFacts facts;
+                std::wstring got = render(TurnsSelection{ static_cast<int>(n), 0 }, facts);
+                const size_t from = n >= entries ? 0 : entries - n;
+                bool headsInGolden = true;
+                const bool tookFirstNotes = TakeHeadParagraph(got, golden, L"Before the first turn: ", headsInGolden);
+                TakeHeadParagraph(got, golden, L"Paths like ", headsInGolden);
+                const std::wstring want = GoldenEntriesText(golden, layout, from, entries, /*withAfter*/ true);
+                const bool ok = headsInGolden && tookFirstNotes == (layout.hasFirstNotes && (from == 0 || entries == 0)) && got == want &&
+                                facts.turnCount == turnCount && facts.shownTurns == GoldenEntryNumbers(layout, from, entries) &&
+                                got.find(L"## Session ") == std::wstring::npos && got.find(L"**Session chain**") == std::wstring::npos;
+                verdict(ok, "TurnsSelection: --last " + std::to_string(n) + " of " + where + " is the golden's last entries, no session heading", got, want);
+            }
+
+            // ---- --turn K, for every K, and one past the end ----
+            for (size_t index = 0; index < entries; ++index)
+            {
+                const int k = layout.entries[index].number;
+                if (k == 0)
+                {
+                    continue; // the work before the first prompt has no number: --turn never reaches it
+                }
+                TurnsRenderFacts facts;
+                std::wstring got = render(TurnsSelection{ 0, k }, facts);
+                bool headsInGolden = true;
+                const bool tookFirstNotes = TakeHeadParagraph(got, golden, L"Before the first turn: ", headsInGolden);
+                TakeHeadParagraph(got, golden, L"Paths like ", headsInGolden);
+                const std::wstring want = GoldenEntriesText(golden, layout, index, index + 1, /*withAfter*/ index + 1 == entries);
+                const bool ok = headsInGolden && tookFirstNotes == (layout.hasFirstNotes && index == 0) && got == want && facts.turnCount == turnCount &&
+                                facts.shownTurns == std::vector<int>{ k };
+                verdict(ok, "TurnsSelection: --turn " + std::to_string(k) + " of " + where + " is that entry of the golden alone", got, want);
+            }
+            {
+                TurnsRenderFacts facts;
+                const std::wstring beyond = render(TurnsSelection{ 0, turnCount + 1 }, facts);
+                verdict(beyond.find(L"### ") == std::wstring::npos && facts.turnCount == turnCount && facts.shownTurns.empty(),
+                        "TurnsSelection: --turn " + std::to_string(turnCount + 1) + " of " + where + " prints no turn and still counts " + std::to_string(turnCount),
+                        beyond,
+                        L"(no turn heading)");
+            }
+            // An explicit selection wins over lastTurnOnly, so a caller's options never narrow what the CLI asked for.
+            if (turnCount >= 2)
+            {
+                TurnsRenderFacts facts;
+                TurnsOptions withLast = TurnsOptionsForLevel(level);
+                withLast.lastTurnOnly = true;
+                const TurnsSelection firstTurn{ 0, 1 };
+                const std::wstring got = chained ? RenderTranscriptTurnsFileSelected(file, withLast, firstTurn, /*utc*/ true, &facts, born).value_or(L"") :
+                                                   RenderTranscriptTurnsSelected(lines, withLast, firstTurn, /*utc*/ true, &facts);
+                verdict(facts.shownTurns == std::vector<int>{ 1 } && got.find(L"### Turn 1 ") != std::wstring::npos,
+                        "TurnsSelection: --turn 1 wins over lastTurnOnly in " + where,
+                        got,
+                        L"### Turn 1 ...");
+            }
+        }
+    }
+    std::wprintf(L"  %d selection cases against the goldens, %d failed\n", checked, failed);
+
+    // ---- a three-session chain: --last 2 crosses the fork with no session heading and no chain block ----
+    {
+        const fs::path chain = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl";
+        const auto births = LoadTurnsBirths(root / L"chain" / L"births.json");
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        TurnsRenderFacts facts;
+        const std::wstring two = RenderTranscriptTurnsFileSelected(chain, TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 2, 0 }, /*utc*/ true, &facts, born).value_or(L"");
+        CHECK(two.rfind(L"### Turn 4 ", 0) == 0 && two.find(L"### Turn 5 ") != std::wstring::npos && two.find(L"### Turn 3") == std::wstring::npos &&
+                  two.find(L"## Session") == std::wstring::npos && two.find(L"Session chain") == std::wstring::npos && facts.turnCount == 5 &&
+                  facts.shownTurns == std::vector<int>({ 4, 5 }),
+              "TurnsSelection: a three-session chain's --last 2 = Turns 4 and 5 (sessions 2 and 3), numbered in the whole chain, no heading between them");
+    }
+
+    // ---- the notes after the last turn follow the last turn ----
+    {
+        // fixture_session with a /cost run after its last (interrupted) turn: the reference prints it as "After the last turn"
+        // at every level with notes (checked against transcript_turns.py v11 on 2026-11-27).
+        std::string bytes = ReadTurnsFileBytes(root / L"fixture_session.jsonl");
+        bytes += "{\"type\":\"user\",\"uuid\":\"u90\",\"parentUuid\":\"u33\",\"isSidechain\":false,\"sessionId\":\"11111111-2222-3333-4444-555555555555\","
+                 "\"timestamp\":\"2026-01-02T10:20:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>/cost</command-name>\\n"
+                 "            <command-message>cost</command-message>\\n            <command-args></command-args>\"}}\n"
+                 "{\"type\":\"user\",\"uuid\":\"u91\",\"parentUuid\":\"u90\",\"isSidechain\":false,\"sessionId\":\"11111111-2222-3333-4444-555555555555\","
+                 "\"timestamp\":\"2026-01-02T10:20:00.500Z\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Total cost: $0.20</local-command-stdout>\"}}\n";
+        const auto withAfter = ParseTranscriptJsonl(bytes);
+        const TurnsOptions opts = TurnsOptionsForLevel(TurnsLevel::Default);
+        const std::wstring kAfter = L"After the last turn: Jan 02 10:20 - the user ran `/cost`; it replied: Total cost: $0.20.\n";
+        TurnsRenderFacts facts;
+        const std::wstring all = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{}, /*utc*/ true, &facts);
+        const std::wstring last = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{ 1, 0 }, /*utc*/ true, &facts);
+        const std::wstring third = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{ 0, 3 }, /*utc*/ true, &facts);
+        const std::wstring second = RenderTranscriptTurnsSelected(withAfter, opts, TurnsSelection{ 0, 2 }, /*utc*/ true, &facts);
+        CHECK(all.find(kAfter) != std::wstring::npos, "TurnsSelection: the synthetic /cost after the last turn renders as \"After the last turn\" (the reference's text)");
+        CHECK(last.find(kAfter) != std::wstring::npos && third.find(kAfter) != std::wstring::npos,
+              "TurnsSelection: --last and --turn 3 (the last turn) keep the notes after it");
+        CHECK(second.find(L"After the last turn") == std::wstring::npos && second.find(L"### Turn 2 ") != std::wstring::npos && second.find(L"### Turn 3") == std::wstring::npos,
+              "TurnsSelection: --turn 2 leaves the notes after the last turn out (they follow turn 3)");
+        CHECK(second.find(L"Before the first turn") == std::wstring::npos && second.find(L"_Before this turn") == std::wstring::npos,
+              "TurnsSelection: --turn 2 has neither the notes before the first turn nor turn 3's own note");
+        CHECK(third.rfind(L"_Before this turn: Jan 02 10:08", 0) == 0, "TurnsSelection: --turn 3 opens with its own \"_Before this turn\" note (the /cost before it)");
+    }
+
+    // ---- the facts are reset by every call: a missing file and a failed parse leave zeros, never an earlier count ----
+    {
+        TurnsRenderFacts facts;
+        facts.turnCount = 99;
+        facts.prePromptWork = true;
+        facts.shownTurns = { 7 };
+        const auto missing = RenderTranscriptTurnsFileSelected(root / L"no-such-transcript.jsonl", TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 1, 0 }, /*utc*/ true, &facts);
+        CHECK(!missing && facts.turnCount == 0 && !facts.prePromptWork && facts.shownTurns.empty(),
+              "TurnsSelection: a missing transcript renders nothing and leaves the facts zeroed (the CLI's --wait reuses them)");
+        facts.turnCount = 99;
+        const std::wstring empty = RenderTranscriptTurnsSelected({}, TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 3, 0 }, /*utc*/ true, &facts);
+        CHECK(empty == L"\n" && facts.turnCount == 0 && facts.shownTurns.empty(), "TurnsSelection: a transcript with no line renders \"\\n\" and counts no turn");
+        const std::wstring nullFacts = RenderTranscriptTurnsSelected({}, TurnsOptionsForLevel(TurnsLevel::Default), TurnsSelection{ 0, 1 }, /*utc*/ true, nullptr);
+        CHECK(nullFacts == L"\n", "TurnsSelection: facts are optional (null)");
+    }
+}
+
+// CliShowTurns.h - the pure rules of `agentmaster show --last [N] | --turn K | --wait [SECONDS]` (CLI.md §5): which tokens
+// are a count or a wait, which state ends a wait with which outcome, each outcome's exit code and name, and the human
+// view's section heading.
+void TestCliShowTurns()
+{
+    std::wprintf(L"\n[CliShowTurns] show --last / --turn / --wait: counts, the wait's verdicts, exit codes\n");
+    namespace st = Agentmaster::CliShowTurns;
+
+    // ---- counts: an all-digit token in [1, max], nothing else (so `--last kvnode` leaves the ref alone) ----
+    CHECK(st::ParsePositiveCount(L"1", 10) == 1 && st::ParsePositiveCount(L"3", 10) == 3 && st::ParsePositiveCount(L"10", 10) == 10,
+          "CliShowTurns: 1, 3 and the maximum are counts");
+    CHECK(!st::ParsePositiveCount(L"0", 10) && !st::ParsePositiveCount(L"11", 10) && !st::ParsePositiveCount(L"", 10),
+          "CliShowTurns: 0, past the maximum and empty are not counts");
+    CHECK(!st::ParsePositiveCount(L"-1", 10) && !st::ParsePositiveCount(L"+2", 10) && !st::ParsePositiveCount(L"2 ", 10) && !st::ParsePositiveCount(L"3f2a", 10) &&
+              !st::ParsePositiveCount(L"kvnode", 10),
+          "CliShowTurns: a sign, a space, an id prefix and a title are not counts");
+    CHECK(!st::ParsePositiveCount(L"99999999999", st::kMaxTurnNumber) && st::ParsePositiveCount(L"000003", st::kMaxTurnNumber) == 3,
+          "CliShowTurns: eleven digits are refused without overflowing; leading zeros read as the number");
+    CHECK(st::ParsePositiveCount(L"1000000", st::kMaxTurnNumber) == st::kMaxTurnNumber && !st::ParsePositiveCount(L"1000001", st::kMaxTurnNumber),
+          "CliShowTurns: kMaxTurnNumber is the largest --last / --turn");
+
+    // ---- --wait's seconds: 0 = no limit, else a count up to a week ----
+    CHECK(st::ParseWaitSeconds(L"0") == 0 && st::ParseWaitSeconds(L"600") == 600 && st::ParseWaitSeconds(L"604800") == 604800,
+          "CliShowTurns: --wait 0 (no limit), 600 and a week are wait limits");
+    CHECK(!st::ParseWaitSeconds(L"604801") && !st::ParseWaitSeconds(L"kvnode") && !st::ParseWaitSeconds(L"") && !st::ParseWaitSeconds(L"-5"),
+          "CliShowTurns: past a week, a ref, empty and a sign are not wait limits (the token stays the ref)");
+    CHECK(st::kDefaultWaitSeconds == 600, "CliShowTurns: a bare --wait waits 600 s");
+
+    // ---- the wait's verdicts ----
+    const auto is = [](st::WaitVerdict v, bool done, st::WaitOutcome outcome) { return v.done == done && (!done || v.outcome == outcome); };
+    // Without a turn asked: the session stops running.
+    CHECK(is(st::DecideWait(L"Running", false, false, false), false, {}), "CliShowTurns: Running keeps a bare wait waiting");
+    CHECK(is(st::DecideWait(L"WaitingForInput", false, false, false), true, st::WaitOutcome::TurnEnded) &&
+              is(st::DecideWait(L"Idle", false, false, false), true, st::WaitOutcome::TurnEnded),
+          "CliShowTurns: WaitingForInput and Idle end a bare wait: the turn ended (exit 0)");
+    CHECK(is(st::DecideWait(L"NeedsApproval", false, false, false), true, st::WaitOutcome::NeedsYou), "CliShowTurns: NeedsApproval ends a wait: needs you (exit 4)");
+    CHECK(is(st::DecideWait(L"Archived", false, false, false), true, st::WaitOutcome::NoClaude), "CliShowTurns: Archived ends a bare wait: no claude (exit 5)");
+    // With --turn K.
+    CHECK(is(st::DecideWait(L"Idle", true, false, false), false, {}) && is(st::DecideWait(L"WaitingForInput", true, false, false), false, {}),
+          "CliShowTurns: at rest, a turn not there yet keeps waiting (a queued prompt starts it later)");
+    CHECK(is(st::DecideWait(L"Idle", true, true, false), true, st::WaitOutcome::TurnEnded), "CliShowTurns: at rest with turn K there: it ended");
+    CHECK(is(st::DecideWait(L"Running", true, true, false), false, {}), "CliShowTurns: running turn K (nothing after it) keeps waiting");
+    CHECK(is(st::DecideWait(L"Running", true, true, true), true, st::WaitOutcome::TurnEnded), "CliShowTurns: a later turn running means turn K ended");
+    CHECK(is(st::DecideWait(L"Running", true, false, false), false, {}), "CliShowTurns: running an earlier turn keeps waiting for K");
+    CHECK(is(st::DecideWait(L"NeedsApproval", true, false, false), true, st::WaitOutcome::NeedsYou),
+          "CliShowTurns: NeedsApproval ends a --turn wait even before K starts (its prompt cannot be sent)");
+    CHECK(is(st::DecideWait(L"Archived", true, false, false), false, {}) && is(st::DecideWait(L"Archived", true, true, false), true, st::WaitOutcome::NoClaude),
+          "CliShowTurns: with no claude, a missing turn keeps waiting (a resume may start it); a present one ends with no-claude");
+    CHECK(is(st::DecideWait(L"", false, false, false), false, {}) && is(st::DecideWait(L"Done", false, false, false), false, {}),
+          "CliShowTurns: a state the rule does not know never ends a wait");
+
+    // ---- exit codes and names ----
+    CHECK(st::ExitCodeFor(st::WaitOutcome::TurnEnded) == 0 && st::ExitCodeFor(st::WaitOutcome::TimedOut) == 3 && st::ExitCodeFor(st::WaitOutcome::NeedsYou) == 4 &&
+              st::ExitCodeFor(st::WaitOutcome::NoClaude) == 5 && st::ExitCodeFor(static_cast<st::WaitOutcome>(42)) == 3,
+          "CliShowTurns: exit codes 0 / 3 / 4 / 5; an unknown outcome reads as timed out, never ok");
+    CHECK(st::kExitNotFound == 1 && st::kExitUsage == 2, "CliShowTurns: 1 = not found (also a missing turn without --wait), 2 = usage");
+    CHECK(std::wstring{ st::OutcomeName(st::WaitOutcome::TurnEnded) } == L"turn-ended" && std::wstring{ st::OutcomeName(st::WaitOutcome::NeedsYou) } == L"needs-you" &&
+              std::wstring{ st::OutcomeName(st::WaitOutcome::NoClaude) } == L"no-claude" && std::wstring{ st::OutcomeName(st::WaitOutcome::TimedOut) } == L"timed-out",
+          "CliShowTurns: the --json outcome names");
+
+    // ---- the section heading ----
+    CHECK(st::SectionTitle(1, 0) == L"LAST TURN" && st::SectionTitle(3, 0) == L"LAST 3 TURNS" && st::SectionTitle(0, 12) == L"TURN 12" &&
+              st::SectionTitle(3, 12) == L"TURN 12" && st::SectionTitle(0, 0) == L"TURNS",
+          "CliShowTurns: LAST TURN / LAST 3 TURNS / TURN 12 (a turn number wins)");
 }
 
 void TestTranscriptLevelGuide()
@@ -1350,6 +1949,174 @@ void TestSummaryConversation()
             CHECK(mergedBox.find(std::wstring{ kSummaryCompactionMark } + SummaryCompactionLabel({ autoA, autoB }) + L"\n 3. now") != std::wstring::npos,
                   "summary-box: a row of several compactions is ONE line with the merged label");
         }
+    }
+}
+
+// Agentmaster (the summary's message order, 2026-11-28 — the owner's request: "In the tooltip of a session we have 1. 2.
+// 3. ... messages. this order should be reversed", then the picks "keep each number" and "Everywhere"): every summary
+// list of a session's messages is drawn NEWEST FIRST, each message keeping its time-order number. Pins
+// SummaryConversation.h's display-order rules — kSummaryListOrder (the one switch every named surface passes),
+// SummaryDisplayIndex (the mirror), SummaryMessageNumbering (N … 1), SummaryConversationPromptCount, the side words the
+// panel's tips say — and the engine's two box renderers in BOTH orders: a whole conversation of every row kind (its
+// separator and compaction lines mirrored, still between the same two prompts), the walk a line matcher does to find
+// each drawn line's row (the panel's _SetSummaryContent and the copy's separator rewrite use exactly that walk), the
+// classic `userMsgs` list (the Sessions page's detail box), only the Messages moving (the Recap above and the Files below
+// stay put), and a Codex rollout's prompts (the hover card of a Codex session). The default argument stays OldestFirst,
+// so a caller that passes nothing (the Agent Manager's Summary tab) keeps the time order.
+void TestSummaryMessageOrder()
+{
+    std::wprintf(L"\n[SummaryMessageOrder] every summary lists the newest message first, each keeping its number\n");
+
+    // The owner's pick, pinned: the hover card, the Sum area, the per-tab panel, Copy > Summary and the Sessions page all
+    // pass this one constant, so it alone decides their order.
+    CHECK(kSummaryListOrder == SummaryMessageOrder::NewestFirst, "summary-order: every summary list is drawn NEWEST FIRST (the owner's pick of 2026-11-28)");
+
+    // SummaryDisplayIndex: the identity oldest first, the mirror newest first; a one-item list reads the same both ways.
+    CHECK(SummaryDisplayIndex(0, 3, SummaryMessageOrder::OldestFirst) == 0 && SummaryDisplayIndex(1, 3, SummaryMessageOrder::OldestFirst) == 1 &&
+              SummaryDisplayIndex(2, 3, SummaryMessageOrder::OldestFirst) == 2,
+          "summary-order: OldestFirst draws item k as the k-th line (the time order)");
+    CHECK(SummaryDisplayIndex(0, 3, SummaryMessageOrder::NewestFirst) == 2 && SummaryDisplayIndex(1, 3, SummaryMessageOrder::NewestFirst) == 1 &&
+              SummaryDisplayIndex(2, 3, SummaryMessageOrder::NewestFirst) == 0,
+          "summary-order: NewestFirst draws the LAST item first and the first item last");
+    CHECK(SummaryDisplayIndex(0, 1, SummaryMessageOrder::NewestFirst) == 0 && SummaryDisplayIndex(0, 1, SummaryMessageOrder::OldestFirst) == 0,
+          "summary-order: a one-item list is the same in both orders");
+
+    // SummaryMessageNumbering: the top line's number and the step to the next — the same numbers read the other way.
+    {
+        const SummaryNumbering up = SummaryMessageNumbering(5, SummaryMessageOrder::OldestFirst);
+        const SummaryNumbering down = SummaryMessageNumbering(5, SummaryMessageOrder::NewestFirst);
+        CHECK(up.first == 1 && up.step == 1, "summary-order: OldestFirst numbers 1, 2, 3 ... down the list");
+        CHECK(down.first == 5 && down.step == -1, "summary-order: NewestFirst numbers N, N-1 ... 1 down the list (each message keeps its number)");
+    }
+
+    // The side words the panel's separator and compaction tips say: where the EARLIER part lies, and the later part.
+    CHECK(std::wstring{ SummaryEarlierPartSide(SummaryMessageOrder::NewestFirst) } == L"below" &&
+              std::wstring{ SummaryLaterPartSide(SummaryMessageOrder::NewestFirst) } == L"above",
+          "summary-order: newest first, the earlier part lies BELOW a separator or compaction line and the later part ABOVE it");
+    CHECK(std::wstring{ SummaryEarlierPartSide(SummaryMessageOrder::OldestFirst) } == L"above" &&
+              std::wstring{ SummaryLaterPartSide(SummaryMessageOrder::OldestFirst) } == L"below",
+          "summary-order: oldest first, the mirror (the earlier part above, the later part below)");
+
+    // A conversation of every row kind, in TIME order — the shape BuildSummaryConversation builds (TestSummaryConversation
+    // pins the builder): a fork's parent's prompt, the parent's own compaction, the parent's separator, the fork's first
+    // prompt, the fork's compaction, then its current prompt (the one with a jump index).
+    const std::wstring dot = L" \x00B7 ";
+    const std::wstring arrow = L"\x2192";
+    const std::wstring parentCompaction = L"compacted" + dot + L"manual" + dot + L"30k" + arrow + L"5k";
+    const std::wstring ownCompaction = L"compacted" + dot + L"auto" + dot + L"917k" + arrow + L"23k";
+    const std::wstring parentId = L"dddddddd-0000-4000-8000-000000000004";
+    std::vector<SummaryConversationRow> rows;
+    {
+        SummaryConversationRow p1;
+        p1.text = L"parent prompt";
+        SummaryConversationRow c1;
+        c1.compactions = { parentCompaction };
+        SummaryConversationRow s1;
+        s1.sessionId = parentId;
+        s1.continuedBy = L"fork";
+        SummaryConversationRow p2;
+        p2.text = L"first";
+        SummaryConversationRow c2;
+        c2.compactions = { ownCompaction };
+        SummaryConversationRow p3;
+        p3.text = L"now";
+        p3.headIndex = 0;
+        rows = { p1, c1, s1, p2, c2, p3 };
+    }
+    CHECK(SummaryConversationPromptCount(rows) == 3, "summary-order: the prompt count leaves out separator and compaction rows (3 of 6)");
+    CHECK(SummaryConversationPromptCount({}) == 0, "summary-order: an empty list has no prompt");
+    {
+        // Built outside the CHECK: a braced list's comma would split the macro's arguments.
+        const std::vector<SummaryConversationRow> marksOnly{ rows[1], rows[2] };
+        CHECK(SummaryConversationPromptCount(marksOnly) == 0, "summary-order: a list of marks only (a compaction and a separator) numbers nothing");
+    }
+
+    const std::wstring compactionMark{ kSummaryCompactionMark };
+    const std::wstring sessionMark{ kSummarySessionSepMark };
+    SessionSummary bare; // no header, Tasks, Recap or files: the box is the Messages list alone
+    const auto oldestBox = RenderSessionSummaryBox(bare, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, &rows);
+    const auto newestBox = RenderSessionSummaryBox(bare, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, &rows,
+                                                   SummaryMessageOrder::NewestFirst);
+    CHECK(oldestBox == L" 1. parent prompt\n" + compactionMark + parentCompaction + L"\n" + sessionMark + parentId + L"\n 2. first\n" + compactionMark +
+                           ownCompaction + L"\n 3. now",
+          "summary-order: the DEFAULT (no order passed) keeps the time order, numbered 1..3 - the Agent Manager's Summary tab and every older caller");
+    CHECK(newestBox == L" 3. now\n" + compactionMark + ownCompaction + L"\n 2. first\n" + sessionMark + parentId + L"\n" + compactionMark +
+                           parentCompaction + L"\n 1. parent prompt",
+          "summary-order: NewestFirst draws the latest prompt on top and counts down to 1; each separator and compaction line lands mirrored, between the same two prompts");
+
+    // The walk a line matcher does (the panel's _SetSummaryContent, the copy's separator rewrite): the k-th numbered line
+    // from the top belongs to prompt row SummaryDisplayIndex(k, prompts, order), and carries that row's number (index + 1);
+    // the k-th separator line belongs to separator row SummaryDisplayIndex(k, separators, order). Both renderer and matcher
+    // ask the one rule, so every drawn line meets its own row.
+    {
+        std::vector<SummaryConversationRow> promptRows;
+        std::vector<SummaryConversationRow> separatorRows;
+        for (const auto& row : rows)
+        {
+            if (!row.compactions.empty())
+            {
+                continue; // the publish keeps compaction rows out of both lists (their lines carry their whole label)
+            }
+            (row.sessionId.empty() ? promptRows : separatorRows).push_back(row);
+        }
+        size_t promptLines = 0;
+        size_t separatorLines = 0;
+        bool everyLineMet = true;
+        size_t start = 0;
+        while (start <= newestBox.size())
+        {
+            const size_t nl = newestBox.find(L'\n', start);
+            const std::wstring line = newestBox.substr(start, (nl == std::wstring::npos ? newestBox.size() : nl) - start);
+            if (!line.empty() && line[0] == kSummarySessionSepMark)
+            {
+                const bool inRange = separatorLines < separatorRows.size();
+                everyLineMet = everyLineMet && inRange &&
+                               line.substr(1) == separatorRows[SummaryDisplayIndex(separatorLines, separatorRows.size(), SummaryMessageOrder::NewestFirst)].sessionId;
+                ++separatorLines;
+            }
+            else if (!line.empty() && line[0] == L' ')
+            {
+                const bool inRange = promptLines < promptRows.size();
+                const size_t row = inRange ? SummaryDisplayIndex(promptLines, promptRows.size(), SummaryMessageOrder::NewestFirst) : 0;
+                everyLineMet = everyLineMet && inRange && line == L" " + std::to_wstring(row + 1) + L". " + promptRows[row].text;
+                ++promptLines;
+            }
+            if (nl == std::wstring::npos)
+            {
+                break;
+            }
+            start = nl + 1;
+        }
+        CHECK(everyLineMet && promptLines == 3 && separatorLines == 1,
+              "summary-order: walked with SummaryDisplayIndex, every drawn prompt line meets its own row (its number = the row's index + 1) and the separator line its own id");
+    }
+
+    // The classic list (no conversation: the Sessions page's detail box), in both orders, and only the Messages move:
+    // the Recap above them and the Files below them stay where they are.
+    {
+        SessionSummary classic;
+        classic.userMsgs = { L"one", L"two", L"three" };
+        CHECK(RenderSessionSummaryBox(classic, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false) == L" 1. one\n 2. two\n 3. three",
+              "summary-order: the classic list keeps its time order by default");
+        CHECK(RenderSessionSummaryBox(classic, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, nullptr, SummaryMessageOrder::NewestFirst) ==
+                  L" 3. three\n 2. two\n 1. one",
+              "summary-order: the classic list NewestFirst - the latest message on top, each keeping its number");
+        classic.awaySummary = L"where we are";
+        classic.filesEdited = { L"x.cpp" };
+        const std::wstring sectionMark{ kSummarySepMark };
+        CHECK(RenderSessionSummaryBox(classic, L"", L"K:\\x", L"t.jsonl", L"", L"", L"", L"", /*full*/ false, false, true, nullptr, SummaryMessageOrder::NewestFirst) ==
+                  L"Recap: where we are\n" + sectionMark + L"\n 3. three\n 2. two\n 1. one\n" + sectionMark + L"\nFiles Edited:\n* x.cpp",
+              "summary-order: only the Messages section flips - the Recap stays above it and the Files below it");
+    }
+
+    // A Codex rollout's prompts (the hover card of a managed Codex session).
+    {
+        CodexRolloutInfo info;
+        info.userPrompts = { L"alpha", L"beta" };
+        CHECK(RenderCodexSummaryBox(info, L"", L"K:\\x", L"r.jsonl", L"", L"", L"", /*full*/ false) == L" 1. alpha\n 2. beta",
+              "summary-order: a Codex box keeps the rollout's order by default");
+        CHECK(RenderCodexSummaryBox(info, L"", L"K:\\x", L"r.jsonl", L"", L"", L"", /*full*/ false, SummaryMessageOrder::NewestFirst) == L" 2. beta\n 1. alpha",
+              "summary-order: a Codex box NewestFirst - the latest prompt on top, numbers kept");
     }
 }
 
@@ -2303,6 +3070,40 @@ namespace
                "\n";
     }
 
+    // TEMPORARY files on the Diff tab (TRANSCRIPT_OVERLAY.md 3l "Temp files"): one turn in C:/w that creates a file in a
+    // Claude Code session's scratchpad (the hash-named layout's shape, a GUID session folder), one in another account's
+    // default %TEMP% (fixed, so the document reads the same on every machine whatever this process's TEMP is), one in the
+    // project's own "temp" folder (C:/w/temp: never a temp file), and edits a %TEMP% file there and back (its note is a temp
+    // file's too). Raw strings with the delimiter J, as DiffTabTranscript.
+    // Returns the transcript's bytes (12 lines).
+    std::string DiffTempTranscript()
+    {
+        return R"J({"type":"user","uuid":"p01","parentUuid":null,"isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:00.000Z","message":{"role":"user","content":"Probe the temp files"}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p02","parentUuid":"p01","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:01.000Z","message":{"id":"n1","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"C:/Users/someone/AppData/Local/Temp/claude/C--w/aaaaaaaa-0000-4000-8000-000000000001/scratchpad/qa/probe.py","content":"x = 1\n"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p03","parentUuid":"p02","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:02.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w1","content":"File created successfully"}]},"toolUseResult":{"type":"create","filePath":"C:/Users/someone/AppData/Local/Temp/claude/C--w/aaaaaaaa-0000-4000-8000-000000000001/scratchpad/qa/probe.py","content":"x = 1\n","structuredPatch":[]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p04","parentUuid":"p03","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:03.000Z","message":{"id":"n2","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"w2","name":"Write","input":{"file_path":"C:\\Users\\someone\\AppData\\Local\\Temp\\run\\out.log","content":"ok\n"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p05","parentUuid":"p04","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:04.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w2","content":"File created successfully"}]},"toolUseResult":{"type":"create","filePath":"C:\\Users\\someone\\AppData\\Local\\Temp\\run\\out.log","content":"ok\n","structuredPatch":[]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p06","parentUuid":"p05","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:05.000Z","message":{"id":"n3","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"w3","name":"Write","input":{"file_path":"C:/w/temp/notes.md","content":"# n\n"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p07","parentUuid":"p06","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:06.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w3","content":"File created successfully"}]},"toolUseResult":{"type":"create","filePath":"C:/w/temp/notes.md","content":"# n\n","structuredPatch":[]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p08","parentUuid":"p07","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:07.000Z","message":{"id":"n4","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","old_string":"a\nb","new_string":"a\ntmp\nb"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p09","parentUuid":"p08","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:08.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"e1","content":"The file has been updated."}]},"toolUseResult":{"filePath":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","structuredPatch":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":3,"lines":[" a","+tmp"," b"]}]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p10","parentUuid":"p09","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:09.000Z","message":{"id":"n5","role":"assistant","model":"claude-test-1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"e2","name":"Edit","input":{"file_path":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","old_string":"a\ntmp\nb","new_string":"a\nb"}}]}})J"
+               "\n"
+               R"J({"type":"user","uuid":"p11","parentUuid":"p10","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:10.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"e2","content":"The file has been updated."}]},"toolUseResult":{"filePath":"C:/Users/someone/AppData/Local/Temp/run/flag.txt","structuredPatch":[{"oldStart":1,"oldLines":3,"newStart":1,"newLines":2,"lines":[" a","-tmp"," b"]}]}})J"
+               "\n"
+               R"J({"type":"assistant","uuid":"p12","parentUuid":"p11","isSidechain":false,"cwd":"C:/w","sessionId":"eeeeeeee-0000-4000-8000-0000000000e2","timestamp":"2026-01-04T10:00:11.000Z","message":{"id":"n6","role":"assistant","model":"claude-test-1","stop_reason":"end_turn","content":[{"type":"text","text":"Probed."}]}})J"
+               "\n";
+    }
+
     // The line of `text` that starts with `prefix` ("" when none): a turn heading's whole line, wherever its times put its end.
     std::wstring DiffLineStartingWith(const std::wstring& text, std::wstring_view prefix)
     {
@@ -2549,6 +3350,85 @@ void TestTranscriptDiff()
         const std::wstring longTitle = DiffOutlineTitle(std::wstring(300, L'w'));
         CHECK(title == L"Fix the greeting" && longTitle.size() == 121 && longTitle.back() == L'\x2026' && DiffOutlineTitle(L"   ").empty(),
               "Diff: an outline title is the message's first line, its blanks collapsed, cut at 120 characters");
+
+        // ---- temporary files: their "temp/" names (TRANSCRIPT_OVERLAY.md 3l "Temp files", the user's pick "Scratchpad = temp/") ----
+        const std::vector<std::wstring> noRoots;
+        const std::vector<std::wstring> roots{ L"D:\\Tmp\\", L"C:/Users/Me/AppData/Local/Temp" };
+        const std::wstring pad = L"C:\\Users\\Me\\AppData\\Local\\Temp\\claude\\0ff9b25fc6ae1c04\\be399ea4-1047-461b-a54a-074f67dec9e1\\scratchpad\\";
+        CHECK(DiffShownPath(pad + L"qa\\Probe.py", L"K:\\proj", noRoots) == L"temp/qa/Probe.py" &&
+                  DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/claude/K--source-Agentmaster/3a0496ac-fc6e-4719-be21-7e200cd7a639/scratchpad/tg-log.txt", L"", noRoots) ==
+                      L"temp/tg-log.txt",
+              "Diff: a scratchpad file is temp/ + its path inside the scratchpad (both folder layouts; the name keeps its case)");
+        CHECK(DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/claude/K--source-Agentmaster/3a0496ac-fc6e-4719-be21-7e200cd7a639/tasks/br2.output", L"K:/proj", noRoots) ==
+                  L"temp/claude/K--source-Agentmaster/3a0496ac-fc6e-4719-be21-7e200cd7a639/tasks/br2.output",
+              "Diff: a session's other temp folders are plain %TEMP% files (only the scratchpad is flattened)");
+        CHECK(DiffShownPath(L"D:\\Tmp\\probe\\run.log", L"K:\\proj", roots) == L"temp/probe/run.log" && DiffShownPath(L"d:/tmp/x.txt", L"", roots) == L"temp/x.txt",
+              "Diff: a file under a temp root is temp/ + its path inside it (any case, either separator, a trailing one on the root)");
+        CHECK(DiffShownPath(L"C:\\Users\\Someone\\AppData\\Local\\Temp\\probe\\x.txt", L"K:/proj", noRoots) == L"temp/probe/x.txt" &&
+                  DiffShownPath(L"C:/Users/Someone/AppData/Local/Temporary/x.txt", L"", noRoots) == L"C:/Users/Someone/AppData/Local/Temporary/x.txt",
+              "Diff: any account's default temp folder is temp/ too - and only that folder (Temporary is another)");
+        CHECK(DiffShownPath(L"K:\\proj\\src\\a.cpp", L"K:\\proj\\", roots) == L"src/a.cpp" && DiffShownPath(L"E:/other/a.cpp", L"K:/proj", roots) == L"E:/other/a.cpp",
+              "Diff: a file of the session's folder is relative to it; any other file is named whole");
+        CHECK(DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/probe/run.log", L"C:/Users/Me/AppData/Local/Temp/probe", noRoots) == L"run.log" &&
+                  DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/x.txt", L"C:/Users/Me", noRoots) == L"temp/x.txt" &&
+                  DiffShownPath(L"C:/Users/Me/AppData/Local/Temp/x.txt", L"C:/Users/Me/AppData/Local/Temp", noRoots) == L"temp/x.txt",
+              "Diff: the most specific folder names a file - a session working inside %TEMP% keeps its files, one in its home gets temp/, a tie is temp");
+        CHECK(DiffShownPath(L"K:/proj/temp/notes.md", L"K:/proj", noRoots) == L"./temp/notes.md" && DiffShownPath(L"K:/proj/Temp/a", L"K:/proj", noRoots) == L"./Temp/a" &&
+                  DiffShownPath(L"K:/proj/temporal/a", L"K:/proj", noRoots) == L"temporal/a",
+              "Diff: a project's own temp folder is ./temp/ - temp/ only ever marks a temporary file");
+        CHECK(DiffShownPath(L"C:/x/claude/proj/not-a-guid/scratchpad/a.txt", L"", noRoots) == L"C:/x/claude/proj/not-a-guid/scratchpad/a.txt" &&
+                  DiffShownPath(L"C:/x/claude/proj/be399ea4-1047-461b-a54a-074f67dec9e1/scratchpad/a.txt", L"", noRoots) == L"temp/a.txt" &&
+                  DiffShownPath(L"C:/x/notclaude/proj/be399ea4-1047-461b-a54a-074f67dec9e1/scratchpad/a.txt", L"", noRoots) ==
+                      L"C:/x/notclaude/proj/be399ea4-1047-461b-a54a-074f67dec9e1/scratchpad/a.txt",
+              "Diff: a scratchpad is known by its shape (claude/<project>/<session id>/scratchpad), never by its name alone");
+        CHECK(DiffIsGuidSegment(L"BE399EA4-1047-461B-A54A-074F67DEC9E1") && !DiffIsGuidSegment(L"be399ea4-1047-461b-a54a-074f67dec9e") &&
+                  !DiffIsGuidSegment(L"be399ea4x1047-461b-a54a-074f67dec9e1") && !DiffIsGuidSegment(L"ge399ea4-1047-461b-a54a-074f67dec9e1"),
+              "Diff: a session folder is a GUID - 36 characters, hyphens at 8/13/18/23, hex digits of either case");
+        CHECK(DiffUserTempRootLength(L"c:/users/me/appdata/local/temp/x") == 30 && DiffUserTempRootLength(L"c:/users/me/appdata/local/temp") == 30 &&
+                  DiffUserTempRootLength(L"c:/users//appdata/local/temp/x") == 0 && DiffUserTempRootLength(L"c:/program files/appdata/local/temp/x") == 0 &&
+                  DiffUserTempRootLength(L"/users/me/appdata/local/temp/x") == 0,
+              "Diff: the default per-user temp folder is <drive>:/users/<someone>/appdata/local/temp and nothing else");
+        CHECK(IsDiffTempPath(L"temp/x") && !IsDiffTempPath(L"temp/") && !IsDiffTempPath(L"./temp/x") && !IsDiffTempPath(L"Temp/x"),
+              "Diff: a temp name is \"temp/\" and something after it, exactly");
+        CHECK(DiffOutlineFileName(L"temp/run.log") == L"temp/run.log" && DiffOutlineFileName(L"temp/qa/probe.py") == L"temp/\x2026/probe.py" &&
+                  DiffOutlineFileName(L"src/app.py") == L"app.py" && DiffOutlineFileName(L"./temp/notes.md") == L"notes.md" &&
+                  DiffOutlineFileName(L"C:\\x\\y.txt") == L"y.txt",
+              "Diff: an outline entry is the file's name - temp/ first for a temp file, temp/.../ when it lies deeper");
+        CHECK(DiffNoNetChangeNotePath(L"temp/x.txt: changed and changed back in this turn - no net change.") == L"temp/x.txt" &&
+                  DiffNoNetChangeNotePath(L"Some paragraph.").empty() && DiffNoNetChangeNotePath(kDiffNoNetChangeTail).empty(),
+              "Diff: a changed-back note names its file; any other paragraph names none");
+
+        // ---- the scroll sync (TRANSCRIPT_OVERLAY.md 3l "Scroll sync", the user's picks "Most of the screen" + "Glide to the top third") ----
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        CHECK(DiffSpanShare(0, 500, 0, 1000) == 0.5 && DiffSpanShare(-300, 300, 0, 1000) == 0.3 && DiffSpanShare(900, 5000, 0, 1000) == 0.1 &&
+                  DiffSpanShare(0, 5000, 100, 1000) == 1.0 && DiffSpanShare(1000, 2000, 0, 1000) == 0.0 && DiffSpanShare(0, 100, 0, 0) == 0.0 &&
+                  DiffSpanShare(200, 100, 0, 1000) == 0.0 && DiffSpanShare(0, 100, 0, nan) == 0.0,
+              "Diff: a turn's share is the part of the viewport's height it covers (none off screen, none for an empty viewport)");
+        constexpr size_t none = static_cast<size_t>(-1);
+        // The cases are named vectors: CHECK is a macro, and a braced list inside it would split its arguments.
+        const std::vector<DiffTurnOnScreen> longAndShort{ DiffTurnOnScreen{ 4, 0.7 }, DiffTurnOnScreen{ 5, 0.3 } };
+        const std::vector<DiffTurnOnScreen> closeRace{ DiffTurnOnScreen{ 4, 0.45 }, DiffTurnOnScreen{ 5, 0.55 } };
+        const std::vector<DiffTurnOnScreen> clearWin{ DiffTurnOnScreen{ 4, 0.40 }, DiffTurnOnScreen{ 5, 0.60 } };
+        const std::vector<DiffTurnOnScreen> threeWay{ DiffTurnOnScreen{ 3, 0.2 }, DiffTurnOnScreen{ 4, 0.4 }, DiffTurnOnScreen{ 5, 0.4 } };
+        const std::vector<DiffTurnOnScreen> nothing;
+        CHECK(DiffDominantTurn(longAndShort, none) == 4 && DiffDominantTurn(longAndShort, 5) == 4,
+              "Diff: the turn covering most of the screen is lit - from nothing, and over a lit one it beats by more than the margin");
+        CHECK(DiffDominantTurn(closeRace, 4) == 4 && DiffDominantTurn(closeRace, none) == 5,
+              "Diff: a lit turn keeps the light while the best covers less than 15% more of the screen (the gentle threshold)");
+        CHECK(DiffDominantTurn(clearWin, 4) == 5, "Diff: a turn covering 15% more of the screen than the lit one takes the light");
+        CHECK(DiffDominantTurn(longAndShort, 9) == 4 && DiffDominantTurn(nothing, 4) == none,
+              "Diff: a lit turn that left the screen hands over at once; nothing on screen lights nothing");
+        CHECK(DiffDominantTurn(threeWay, none) == 4 && DiffDominantTurn(threeWay, 5) == 5 && DiffDominantTurn(threeWay, 3) == 4,
+              "Diff: a tie goes to the upper turn; a lit turn tied with the best keeps it; one 20% of the screen behind loses it");
+        CHECK(ClampDiffOutlineWidth(0, 1000) == kDiffOutlineDefaultWidth && ClampDiffOutlineWidth(nan, 1000) == kDiffOutlineDefaultWidth &&
+                  ClampDiffOutlineWidth(-5, 1000) == kDiffOutlineDefaultWidth && ClampDiffOutlineWidth(90, 1000) == kDiffOutlineMinWidth &&
+                  ClampDiffOutlineWidth(400, 1000) == 400 && ClampDiffOutlineWidth(800, 1000) == 600 && ClampDiffOutlineWidth(5000, 0) == kDiffOutlineMaxWidth &&
+                  ClampDiffOutlineWidth(300, 200) == kDiffOutlineMinWidth,
+              "Diff: the outline's width - the default for none, at least the minimum, at most 60% of the body (or the cap while it is unknown)");
+        CHECK(DiffOutlineTopThirdOffset(900, 600, 2000) == 700 && DiffOutlineTopThirdOffset(100, 600, 2000) == 0 &&
+                  DiffOutlineTopThirdOffset(3000, 600, 2000) == 2000 && DiffOutlineTopThirdOffset(nan, 600, 2000) == 0 &&
+                  DiffOutlineTopThirdOffset(900, 600, -5) == 0,
+              "Diff: the glide puts the lit entry a third of the way down the outline, within what the outline can scroll");
     }
 
     // ---- the document: a synthetic session, every kind of change ----
@@ -2592,4 +3472,825 @@ void TestTranscriptDiff()
     expect(has(older, L"```diff C:/w/nb.ipynb") && has(older, L"```diff C:/w/multi.py"), "Diff: a NotebookEdit and a MultiEdit are cards too", older);
     const std::wstring olderTurn2 = DiffLineStartingWith(older, L"### Turn 2");
     expect(!olderTurn2.empty() && !has(olderTurn2, L" file"), "Diff: an Edit that never got a result changed nothing", older);
+
+    // ---- temporary files in the document: named temp/..., the real path kept for Expand ----
+    const auto tempLines = ParseTranscriptJsonl(DiffTempTranscript());
+    CHECK(tempLines.size() == 12, "Diff: the temp-files transcript parses to its 12 lines");
+    const std::wstring temps = RenderTranscriptDiff(tempLines, /*utc*/ true);
+    expect(has(temps, L"```diff temp/qa/probe.py \x00B7 new file\n--- /dev/null\n"
+                      L"+++ C:/Users/someone/AppData/Local/Temp/claude/C--w/aaaaaaaa-0000-4000-8000-000000000001/scratchpad/qa/probe.py\n@@ -0,0 +1,1 @@\n+x = 1\n```\n"),
+           "Diff: a scratchpad file's card is named temp/ + its path inside the scratchpad, its +++ line the real path (Expand reads it)", temps);
+    expect(has(temps, L"```diff temp/run/out.log \x00B7 new file\n--- /dev/null\n+++ C:/Users/someone/AppData/Local/Temp/run/out.log\n"),
+           "Diff: a %TEMP% file's card is named temp/ + its path inside %TEMP% (its backslashes as slashes)", temps);
+    expect(has(temps, L"```diff ./temp/notes.md \x00B7 new file\n--- /dev/null\n+++ C:/w/temp/notes.md\n"),
+           "Diff: a file of the session's own temp folder is ./temp/ - never mistaken for a temp file", temps);
+    expect(has(temps, L"_temp/run/flag.txt" + std::wstring{ kDiffNoNetChangeTail } + L"_\n") &&
+               DiffNoNetChangeNotePath(std::wstring{ L"temp/run/flag.txt" } + std::wstring{ kDiffNoNetChangeTail }) == L"temp/run/flag.txt",
+           "Diff: a temp file changed back gets its note under its temp/ name, in the words the overlay finds it by", temps);
+    const std::wstring tempTurn = DiffLineStartingWith(temps, L"### Turn 1");
+    expect(tempTurn.ends_with(L" \x00B7 3 files \x00B7 +3 -0"), "Diff: the heading counts every file the turn changed, temp files too (the overlay takes them off)", temps);
+}
+
+namespace
+{
+    // One range check of TestTranscriptVirtualList: `got` must be exactly [first, last); a miss prints both ranges.
+    //   got         - the range a function answered.
+    //   first, last - the range expected.
+    //   what        - the check's name.
+    void ExpectItemRange(const RowRange& got, size_t first, size_t last, const char* what)
+    {
+        const bool ok = got.first == first && got.last == last;
+        if (!ok)
+        {
+            std::wprintf(L"    got [%zu, %zu), want [%zu, %zu)\n", got.first, got.last, first, last);
+        }
+        CHECK(ok, what);
+    }
+
+    // The deterministic random source of TestTranscriptVirtualList's sweeps (splitmix64): a failure reproduces exactly from
+    // its seed, on every machine.
+    struct VirtualItemsRandom
+    {
+        uint64_t state;
+
+        // The next 64 random bits. Never throws.
+        uint64_t Bits() noexcept
+        {
+            state += 0x9E3779B97F4A7C15ull;
+            uint64_t z = state;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            return z ^ (z >> 31);
+        }
+
+        // A whole number in [0, count) (0 for count 0; the modulo's bias is irrelevant to a sweep). Never throws.
+        //   count   - how many values there are.
+        //   returns - the next one.
+        size_t Below(size_t count) noexcept
+        {
+            return count == 0 ? 0 : static_cast<size_t>(Bits() % count);
+        }
+    };
+
+    // What the Fenwick tree must answer, the slow way: the heights of items [0, i) summed one by one.
+    //   heights - every item's height; i - the item (past the end: the whole list).
+    //   returns - the offset (DIPs).
+    double NaiveItemOffset(const std::vector<double>& heights, size_t i)
+    {
+        double sum = 0.0;
+        for (size_t k = 0; k < i && k < heights.size(); ++k)
+        {
+            sum += heights[k];
+        }
+        return sum;
+    }
+
+    // ItemAt, the slow way: the first item whose [start, start + height) holds `offset` (a zero-height item holds nothing);
+    // above the content, NaN or infinite the first item, at or past its end the last (the first when nothing has a height).
+    //   heights - every item's height (non-empty); offset - DIPs.
+    //   returns - the item's index.
+    size_t NaiveItemAt(const std::vector<double>& heights, double offset)
+    {
+        const double total = NaiveItemOffset(heights, heights.size());
+        if (!std::isfinite(offset) || offset < 0.0)
+        {
+            return 0;
+        }
+        if (offset >= total)
+        {
+            return total > 0.0 ? heights.size() - 1 : 0;
+        }
+        double start = 0.0;
+        for (size_t i = 0; i < heights.size(); ++i)
+        {
+            if (heights[i] > 0.0 && offset >= start && offset < start + heights[i])
+            {
+                return i;
+            }
+            start += heights[i];
+        }
+        return heights.size() - 1; // unreachable while offset < total
+    }
+
+    // A sweep's list: `count` items of 1..maxHeight whole DIPs, about one in `hiddenOneIn` of them 0 (a block of a closed
+    // fold). Whole numbers keep every sum exact, so the tree and the naive sums can be compared with ==.
+    //   random - the sweep's source; count - the items; maxHeight - the tallest; hiddenOneIn - 0 for none hidden.
+    //   returns - the heights.
+    std::vector<double> RandomItemHeights(VirtualItemsRandom& random, size_t count, size_t maxHeight, size_t hiddenOneIn)
+    {
+        std::vector<double> heights(count, 0.0);
+        for (auto& h : heights)
+        {
+            h = (hiddenOneIn > 0 && random.Below(hiddenOneIn) == 0) ? 0.0 : static_cast<double>(1 + random.Below(maxHeight));
+        }
+        return heights;
+    }
+}
+
+// TranscriptVirtualList.h (TRANSCRIPT_PERF.md "The design of the picks", P1): which items of the transcript overlay's
+// VIRTUALIZED views get their real elements. Items differ in height (a one-line note, a 300-line diff card), so every
+// item has its own measured-else-estimated height in a Fenwick tree; the plan uses the side panel's NEAR / FAR margins in
+// DIPs; a plan larger than one tick's budget grows one item at a time, nearest to the viewport first.
+void TestTranscriptVirtualList()
+{
+    std::wprintf(L"\n[TranscriptVirtualList] the transcript overlay's virtualized views: heights, offsets, plans, growth\n");
+    const double nan = std::nan("");
+    const double inf = HUGE_VAL;
+
+    // ---- ItemHeights: the offsets both ways ----
+    {
+        ItemHeights empty;
+        CHECK(empty.Count() == 0 && empty.Total() == 0.0 && empty.OffsetOf(0) == 0.0 && empty.ItemAt(50.0) == 0,
+              "heights: an empty list has no items, no height, and answers 0 everywhere");
+        CHECK(empty.Set(0, 10.0, true) == 0.0 && empty.Count() == 0, "heights: setting an item of an empty list changes nothing");
+
+        ItemHeights h;
+        h.Assign({ 10, 20, 0, 30, 5 });
+        CHECK(h.Count() == 5 && h.Total() == 65.0, "heights: five items, 65 DIPs");
+        CHECK(h.OffsetOf(0) == 0.0 && h.OffsetOf(1) == 10.0 && h.OffsetOf(2) == 30.0 && h.OffsetOf(3) == 30.0 && h.OffsetOf(4) == 60.0,
+              "heights: each item starts where the ones above it end (a zero-height item where the next one starts)");
+        CHECK(h.OffsetOf(5) == 65.0 && h.OffsetOf(99) == 65.0, "heights: an offset past the last item is the whole list");
+        CHECK(h.Height(2) == 0.0 && h.Height(3) == 30.0 && h.Height(9) == 0.0 && !h.Measured(0) && !h.Measured(9),
+              "heights: an assigned height is an estimate; an index past the end has none");
+        CHECK(h.ItemAt(0) == 0 && h.ItemAt(9.5) == 0 && h.ItemAt(10) == 1 && h.ItemAt(29.5) == 1,
+              "item at: an offset belongs to the item whose span holds it; a boundary to the item that starts there");
+        CHECK(h.ItemAt(30) == 3 && h.ItemAt(59.5) == 3, "item at: a zero-height item is stepped over - the item at 30 is the 30-DIP one after it");
+        CHECK(h.ItemAt(60) == 4 && h.ItemAt(64.5) == 4 && h.ItemAt(65) == 4 && h.ItemAt(1000) == 4, "item at: at or past the end, the last item");
+        CHECK(h.ItemAt(-1) == 0 && h.ItemAt(nan) == 0 && h.ItemAt(inf) == 0 && h.ItemAt(-inf) == 0,
+              "item at: above the content, NaN or infinite reads as the first item");
+
+        ItemHeights leading;
+        leading.Assign({ 0, 0, 40, 0, 60 });
+        CHECK(leading.ItemAt(0) == 2 && leading.ItemAt(39.5) == 2 && leading.ItemAt(40) == 4,
+              "item at: a list that opens with a closed fold answers its first VISIBLE item at offset 0");
+        ItemHeights hidden;
+        hidden.Assign({ 0, 0, 0 });
+        CHECK(hidden.Total() == 0.0 && hidden.ItemAt(0) == 0 && hidden.ItemAt(50) == 0, "item at: when nothing has a height, every offset reads as the first item");
+        ItemHeights junk;
+        junk.Assign({ -5, nan, inf, 7 });
+        CHECK(junk.Height(0) == 0.0 && junk.Height(1) == 0.0 && junk.Height(2) == 0.0 && junk.Total() == 7.0,
+              "heights: a negative, NaN or infinite estimate counts as 0");
+    }
+
+    // ---- ItemHeights::Set: a measurement replaces an estimate, never the other way round ----
+    {
+        ItemHeights h;
+        h.Assign({ 10, 20, 0, 30, 5 });
+        CHECK(h.Set(1, 25, true) == 5.0 && h.Total() == 70.0 && h.Measured(1), "set: a measured height replaces the estimate and answers the change");
+        CHECK(h.OffsetOf(2) == 35.0 && h.OffsetOf(4) == 65.0 && h.ItemAt(34.5) == 1, "set: every item below moves by the change");
+        CHECK(h.Set(1, 50, false) == 0.0 && h.Height(1) == 25.0 && h.Measured(1), "set: a new ESTIMATE never replaces a measured height");
+        CHECK(h.Set(1, 50, false, true) == 25.0 && h.Height(1) == 50.0 && !h.Measured(1),
+              "set: ... unless forced (a change of width makes every measurement stale) - and the item is an estimate again");
+        CHECK(h.Set(3, 30.01, true) == 0.0 && h.Height(3) == 30.0 && h.Measured(3),
+              "set: a measurement within the rounding epsilon changes nothing but marks the item measured");
+        CHECK(h.Set(3, 30.5, true) == 0.5 && h.Height(3) == 30.5, "set: half a DIP more is a change");
+        CHECK(h.Set(2, -4, true) == 0.0 && h.Height(2) == 0.0, "set: a negative height counts as 0 (no change for a hidden item)");
+        CHECK(h.Set(2, 12, true) == 12.0 && h.ItemAt(h.OffsetOf(2)) == 2, "set: a hidden item that gets a height is found at its offset again");
+        CHECK(h.Set(7, 99, true) == 0.0 && h.Count() == 5, "set: an index past the end changes nothing");
+    }
+
+    // ---- the tree against the naive sums, over seeded random lists and changes ----
+    {
+        VirtualItemsRandom random{ 0x7A11E57u };
+        size_t states = 0;
+        size_t badOffsets = 0;
+        size_t badItems = 0;
+        size_t badDeltas = 0;
+        for (int round = 0; round < 120; ++round)
+        {
+            const size_t count = 1 + random.Below(300);
+            std::vector<double> naive = RandomItemHeights(random, count, 160, 5);
+            std::vector<bool> naiveMeasured(count, false);
+            ItemHeights tree;
+            tree.Assign(naive);
+            for (int change = 0; change <= 40; ++change)
+            {
+                if (change > 0)
+                {
+                    // One change, mirrored on the naive list by the same rule: an estimate never replaces a measurement
+                    // unless forced.
+                    const size_t i = random.Below(count);
+                    const double height = random.Below(4) == 0 ? 0.0 : static_cast<double>(random.Below(200));
+                    const bool measured = random.Below(2) == 0;
+                    const bool force = random.Below(4) == 0;
+                    double expected = 0.0;
+                    if (measured || !naiveMeasured[i] || force)
+                    {
+                        expected = height - naive[i];
+                        naive[i] = height;
+                        naiveMeasured[i] = measured;
+                    }
+                    if (tree.Set(i, height, measured, force) != expected)
+                    {
+                        ++badDeltas;
+                    }
+                }
+                ++states;
+                if (tree.Total() != NaiveItemOffset(naive, count))
+                {
+                    ++badOffsets;
+                }
+                for (size_t i = 0; i <= count; ++i)
+                {
+                    if (tree.OffsetOf(i) != NaiveItemOffset(naive, i) || (i < count && tree.Measured(i) != naiveMeasured[i]))
+                    {
+                        ++badOffsets;
+                    }
+                }
+                // ItemAt at every item's start (the exact boundaries) and at random offsets in, above and past the content.
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const double at = NaiveItemOffset(naive, i);
+                    if (tree.ItemAt(at) != NaiveItemAt(naive, at))
+                    {
+                        ++badItems;
+                    }
+                }
+                const double total = tree.Total();
+                for (int probe = 0; probe < 20; ++probe)
+                {
+                    const double at = static_cast<double>(random.Below(static_cast<size_t>(total) + 40)) - 20.0 + 0.5 * static_cast<double>(random.Below(2));
+                    if (tree.ItemAt(at) != NaiveItemAt(naive, at))
+                    {
+                        ++badItems;
+                    }
+                }
+            }
+        }
+        CHECK(badOffsets == 0, "sweep: every offset, the total and every measured flag equal the naive sums in every state");
+        CHECK(badItems == 0, "sweep: the item at any offset (every boundary, random offsets in, above and past the content) equals the naive scan");
+        CHECK(badDeltas == 0, "sweep: every Set answers exactly the change the naive list saw (an estimate kept off a measurement unless forced)");
+        CHECK(states == 120 * 41, "sweep: 120 lists, 41 states each");
+    }
+
+    // ---- ItemsInSpan and the viewport clamp ----
+    {
+        ItemHeights ten;
+        ten.Assign(std::vector<double>(10, 100.0));
+        ExpectItemRange(ItemsInSpan(ten, 0, 100), 0, 1, "span: [0, 100) is item 0 alone");
+        ExpectItemRange(ItemsInSpan(ten, 100, 200), 1, 2, "span: [100, 200) is item 1 alone - the item starting at 200 is outside (half-open)");
+        ExpectItemRange(ItemsInSpan(ten, 99.5, 100.5), 0, 2, "span: a span across a boundary touches both items");
+        ExpectItemRange(ItemsInSpan(ten, -50, 50), 0, 1, "span: a span starting above the content starts at item 0");
+        ExpectItemRange(ItemsInSpan(ten, 950, 2000), 9, 10, "span: a span running past the end stops at the last item");
+        ExpectItemRange(ItemsInSpan(ten, -500, -100), 0, 1, "span: a span above the content gives its nearest item, the first");
+        ExpectItemRange(ItemsInSpan(ten, 1500, 1600), 9, 10, "span: a span below the content gives the last item");
+        CHECK(ItemsInSpan(ten, 100, 100).Empty() && ItemsInSpan(ten, 200, 100).Empty(), "span: an empty or inverted span holds no item");
+        CHECK(ItemsInSpan(ten, nan, 500).Empty() && ItemsInSpan(ten, 0, inf).Empty(), "span: a non-finite edge holds no item");
+        CHECK(ItemsInSpan(ItemHeights{}, 0, 500).Empty(), "span: an empty list has no items");
+        ItemHeights folded;
+        folded.Assign({ 10, 0, 0, 10 });
+        ExpectItemRange(ItemsInSpan(folded, 5, 15), 0, 4, "span: the hidden items between two items of the span are part of the range");
+        ExpectItemRange(ItemsInSpan(folded, 10, 20), 3, 4, "span: a span starting where hidden items sit starts at the visible item after them");
+        ExpectItemRange(ItemsInSpan(folded, 0, 10), 0, 1, "span: ... and one ending there stops before them");
+
+        CHECK(ClampTranscriptViewTop(ten, 500, 300) == 500 && ClampTranscriptViewTop(ten, 900, 300) == 700, "clamp: an offset is kept inside [0, total - viewport]");
+        CHECK(ClampTranscriptViewTop(ten, -5, 300) == 0 && ClampTranscriptViewTop(ten, nan, 300) == 0, "clamp: a negative or NaN offset reads as 0");
+        CHECK(ClampTranscriptViewTop(ten, 500, 0) == 100, "clamp: a viewport with no height yet counts as 900 DIPs");
+        ItemHeights two;
+        two.Assign({ 100, 100 });
+        CHECK(ClampTranscriptViewTop(two, 50, 300) == 0, "clamp: content shorter than its viewport cannot scroll");
+    }
+
+    // ---- equal heights: exactly the side panel's proven plan (VirtualListWindow.h) ----
+    // With every item 60 DIPs and a viewport of 600 DIPs or more, the two headers' margins are the same DIPs (NEAR half a
+    // viewport, FAR a viewport), so every plan must be PlanRealizedRows' - over random offsets and realized ranges. Whole
+    // offsets: the side panel's row arithmetic divides, and a fraction could round across a row boundary there.
+    {
+        VirtualItemsRandom random{ 0x5EED60u };
+        size_t cases = 0;
+        size_t mismatches = 0;
+        for (const size_t count : { size_t{ 1 }, size_t{ 5 }, size_t{ 40 }, size_t{ 706 } })
+        {
+            ItemHeights uniform;
+            uniform.Assign(std::vector<double>(count, 60.0));
+            for (const double viewport : { 600.0, 720.0, 1000.0 })
+            {
+                RowRange realized{};
+                for (int step = 0; step < 400; ++step)
+                {
+                    const double top = static_cast<double>(random.Below(count * 60 + 200)) - 100.0;
+                    RowRange current = realized;
+                    if (random.Below(4) == 0)
+                    {
+                        const size_t a = random.Below(count + 4);
+                        current = RowRange{ a, a + random.Below(80) };
+                    }
+                    const RowRange mine = PlanRealizedItems(uniform, top, viewport, current);
+                    const RowRange rows = PlanRealizedRows(count, 60.0, top, viewport, current);
+                    ++cases;
+                    if (!(mine == rows))
+                    {
+                        ++mismatches;
+                    }
+                    realized = mine;
+                }
+            }
+        }
+        CHECK(mismatches == 0, "equal heights: every plan is the side panel's PlanRealizedRows plan");
+        CHECK(cases == 4 * 3 * 400, "equal heights: 4 lists x 3 viewports x 400 viewports");
+    }
+
+    // ---- uneven heights: one tall item (a long card) between short ones ----
+    {
+        std::vector<double> list(30, 40.0);
+        list.push_back(5000.0);
+        list.insert(list.end(), 30, 40.0);
+        ItemHeights tall;
+        tall.Assign(list); // 61 items, 7400 DIPs: the tall one, item 30, spans [1200, 6200)
+        CHECK(tall.Count() == 61 && tall.Total() == 7400.0, "uneven: 30 short items, a 5000-DIP one, 30 short ones");
+        const RowRange inside = PlanRealizedItems(tall, 3000, 600, RowRange{});
+        ExpectItemRange(inside, 30, 31, "uneven: a viewport inside the tall item realizes it alone - it covers NEAR and FAR");
+        ExpectItemRange(PlanRealizedItems(tall, 3000, 600, RowRange{ 25, 40 }), 25, 40,
+                        "uneven: a range around it is kept - its 5560 DIPs are within twice FAR's 5000");
+        ExpectItemRange(PlanRealizedItems(tall, 3000, 600, RowRange{ 0, 61 }), 0, 61, "uneven: ... even the whole list (7400 DIPs) is");
+        ExpectItemRange(PlanRealizedItems(tall, 6300, 600, inside), 30, 61,
+                        "uneven: just past the tall item NEAR reaches item 55 - the FAR range from the tall item to the end");
+        ExpectItemRange(PlanRealizedItems(tall, 9999, 600, RowRange{}), 31, 61,
+                        "uneven: an offset past the end plans from the last viewport (6800): FAR from the tall item's end");
+        ExpectItemRange(ItemsAroundItem(tall, 30, 600), 15, 31, "uneven: a jump to the tall item realizes the 600 DIPs above its top (items 15..29) and it");
+        ExpectItemRange(ItemsAroundItem(tall, 0, 600), 0, 30,
+                        "uneven: a jump to the first item realizes its viewport and the margin below - the tall item starts exactly at the margin's end");
+    }
+
+    // ---- jumps and spacers on the side panel's list shape (706 items of 60 DIPs, a 600-DIP viewport) ----
+    ItemHeights rows;
+    rows.Assign(std::vector<double>(706, 60.0));
+    {
+        const RowRange around = ItemsAroundItem(rows, 500, 600);
+        ExpectItemRange(around, 490, 520, "jump: item 500 at the viewport's top (30000) with FAR on each side: items 490..519");
+        CHECK(PlanRealizedItems(rows, 30000, 600, around) == around, "jump: ... and the plan at the jump's offset keeps that range - no second pass");
+        ExpectItemRange(ItemsAroundItem(rows, 0, 600), 0, 20, "jump: the first item's range is clamped at the top");
+        const RowRange last = ItemsAroundItem(rows, 705, 600);
+        ExpectItemRange(last, 686, 706, "jump: the last item cannot reach the top edge - the range is the last viewport's (41760) FAR");
+        CHECK(PlanRealizedItems(rows, 41760, 600, last) == last, "jump: ... and the plan at the end keeps it");
+        CHECK(ItemsAroundItem(rows, 706, 600).Empty() && ItemsAroundItem(ItemHeights{}, 0, 600).Empty(), "jump: an item past the end gives no range");
+        CHECK(ItemsAroundItem(rows, 300, 0).Contains(300) && ItemsAroundItem(rows, 300, nan).Contains(300), "jump: the range holds the item whatever the viewport reads");
+
+        const auto spacers = TranscriptSpacersFor(rows, around);
+        CHECK(spacers.top == 29400.0 && spacers.bottom == 11160.0, "spacers: items 490..519 realized = 29400 DIPs above and 11160 below");
+        CHECK(spacers.top + SpanOf(rows, around) + spacers.bottom == rows.Total(), "spacers: ... the two and the realized items make the whole list");
+        const auto nothing = TranscriptSpacersFor(rows, RowRange{});
+        CHECK(nothing.top == rows.Total() && nothing.bottom == 0.0, "spacers: nothing realized - the top spacer stands for the whole list");
+        const auto clamped = TranscriptSpacersFor(rows, RowRange{ 700, 900 });
+        CHECK(clamped.top == 42000.0 && clamped.bottom == 0.0, "spacers: a range past the end is clamped to the list");
+    }
+
+    // ---- the anchor keeps the reader's place through any height change ----
+    CHECK(AnchorShift(3, 5, 12.5) == 12.5 && AnchorShift(3, 5, -7.0) == -7.0, "anchor: an item above the reader's anchor moves the offset by its whole change");
+    CHECK(AnchorShift(5, 5, 12.5) == 0.0 && AnchorShift(9, 5, 12.5) == 0.0, "anchor: the anchor itself or an item below it moves nothing");
+    CHECK(AnchorShift(3, 5, nan) == 0.0, "anchor: a NaN change moves nothing");
+    {
+        VirtualItemsRandom random{ 0xA7C40Bu };
+        size_t moved = 0;
+        size_t cases = 0;
+        for (int round = 0; round < 200; ++round)
+        {
+            const size_t count = 2 + random.Below(200);
+            ItemHeights h;
+            h.Assign(RandomItemHeights(random, count, 300, 6));
+            for (int change = 0; change < 30; ++change)
+            {
+                double top = static_cast<double>(random.Below(static_cast<size_t>(h.Total()) + 1));
+                const size_t anchor = h.ItemAt(top);
+                const double onScreen = h.OffsetOf(anchor) - top; // where the anchor's top sits relative to the top edge
+                const size_t changed = random.Below(count);
+                if (changed == anchor)
+                {
+                    continue; // the anchor's own growth happens under the reader's eye: nothing to keep
+                }
+                const double delta = h.Set(changed, static_cast<double>(random.Below(400)), true);
+                top += AnchorShift(changed, anchor, delta);
+                ++cases;
+                if (h.OffsetOf(anchor) - top != onScreen)
+                {
+                    ++moved;
+                }
+            }
+        }
+        CHECK(moved == 0, "anchor sweep: after another item's height changes, the shifted offset keeps the anchor exactly where it was on screen");
+        CHECK(cases > 5000, "anchor sweep: thousands of changes, above and below the anchor");
+    }
+
+    // ---- growing a plan one item at a time, nearest to the viewport first (P3's budget builds it across ticks) ----
+    {
+        ExpectItemRange(IntersectItemRanges(RowRange{ 3, 9 }, RowRange{ 5, 12 }), 5, 9, "intersect: the overlap of two ranges");
+        ExpectItemRange(IntersectItemRanges(RowRange{ 3, 5 }, RowRange{ 7, 9 }), 7, 7, "intersect: ranges that do not meet give an empty range at the later start");
+        CHECK(RealizeStartItem(rows, RowRange{ 200, 230 }, 6000, 600) == 200 && RealizeStartItem(rows, RowRange{ 0, 50 }, 6000, 600) == 49,
+              "start: an item at the top edge outside the plan is moved into it");
+        CHECK(ItemGapToViewport(rows, 100, 6000, 600) == 0.0 && ItemGapToViewport(rows, 99, 6000, 600) == 0.0 && ItemGapToViewport(rows, 98, 6000, 600) == 60.0 &&
+                  ItemGapToViewport(rows, 110, 6000, 600) == 0.0 && ItemGapToViewport(rows, 112, 6000, 600) == 120.0,
+              "gap: 0 inside or touching the viewport, else the DIPs between the item and the viewport's nearer edge");
+
+        const RowRange target = PlanRealizedItems(rows, 6000, 600, RowRange{});
+        ExpectItemRange(target, 90, 120, "grow: the plan at 6000 is FAR, items 90..119");
+        ExpectItemRange(KeptRealizedItems(rows, RowRange{ 95, 125 }, target, 6000, 600), 95, 120, "keep: a realized range still on screen keeps what the plan holds of it");
+        ExpectItemRange(KeptRealizedItems(rows, RowRange{ 111, 125 }, target, 6000, 600), 100, 100,
+                        "keep: an overlap with the plan that shows nothing on screen is dropped - growing starts again at the viewport");
+        const RowRange start = KeptRealizedItems(rows, RowRange{}, target, 6000, 600);
+        ExpectItemRange(start, 100, 100, "grow: nothing realized - growing starts, empty, at the item on the viewport's top edge");
+        std::vector<size_t> order;
+        RowRange grown = start;
+        for (auto step = NextRealizeStep(rows, target, grown, 6000, 600); step != RealizeStep::None && order.size() <= 706;
+             step = NextRealizeStep(rows, target, grown, 6000, 600))
+        {
+            if (step == RealizeStep::Down)
+            {
+                order.push_back(grown.last++);
+            }
+            else
+            {
+                order.push_back(--grown.first);
+            }
+        }
+        CHECK(grown == target && order.size() == 30, "grow: the steps build exactly the plan, each item once");
+        const std::vector<size_t> visibleFirst{ 100, 101, 102, 103, 104, 105, 106, 107, 108, 109 };
+        CHECK(order.size() >= 14 && std::vector<size_t>(order.begin(), order.begin() + 10) == visibleFirst,
+              "grow: the ten visible items come first, top to bottom");
+        CHECK(order.size() >= 14 && order[10] == 110 && order[11] == 99 && order[12] == 111 && order[13] == 98,
+              "grow: then the margins, below and above in turn by distance (a tie goes below)");
+        CHECK(NextRealizeStep(rows, target, target, 6000, 600) == RealizeStep::None, "grow: a range that is the plan has nothing left to build");
+
+        // The sweep: random lists with hidden items, random viewports, jumps and scrolls, and items MEASURED at other
+        // heights between plans - every plan, grown from what was kept, is built nearest first and completely.
+        VirtualItemsRandom random{ 0x6A0E51u };
+        size_t plans = 0;
+        size_t outside = 0;
+        size_t unordered = 0;
+        size_t incomplete = 0;
+        size_t unstable = 0;
+        size_t uncovered = 0;
+        for (int round = 0; round < 150; ++round)
+        {
+            const size_t count = 1 + random.Below(400);
+            ItemHeights h;
+            h.Assign(RandomItemHeights(random, count, 300, 7));
+            const double viewport = static_cast<double>(200 + random.Below(1000));
+            RowRange realized{};
+            double top = 0.0;
+            for (int step = 0; step < 60; ++step)
+            {
+                // A jump anywhere one time in four, else a scroll of up to a viewport either way.
+                if (random.Below(4) == 0)
+                {
+                    top = static_cast<double>(random.Below(static_cast<size_t>(h.Total()) + 1));
+                }
+                else
+                {
+                    top += static_cast<double>(random.Below(static_cast<size_t>(viewport) * 2)) - viewport;
+                }
+                top = ClampTranscriptViewTop(h, top, viewport);
+                const RowRange plan = PlanRealizedItems(h, top, viewport, realized);
+                RowRange built = KeptRealizedItems(h, realized, plan, top, viewport);
+                if (built.first < plan.first || built.last > plan.last)
+                {
+                    ++outside;
+                }
+                double lastGap = -1.0;
+                size_t steps = 0;
+                for (auto next = NextRealizeStep(h, plan, built, top, viewport); next != RealizeStep::None && steps <= count;
+                     next = NextRealizeStep(h, plan, built, top, viewport))
+                {
+                    const size_t item = next == RealizeStep::Down ? built.last : built.first - 1;
+                    if (!plan.Contains(item))
+                    {
+                        ++outside;
+                    }
+                    const double gap = ItemGapToViewport(h, item, top, viewport);
+                    if (gap < lastGap)
+                    {
+                        ++unordered;
+                    }
+                    lastGap = gap;
+                    if (next == RealizeStep::Down)
+                    {
+                        ++built.last;
+                    }
+                    else
+                    {
+                        --built.first;
+                    }
+                    ++steps;
+                }
+                ++plans;
+                if (!(built == plan))
+                {
+                    ++incomplete;
+                }
+                if (!(PlanRealizedItems(h, top, viewport, built) == built))
+                {
+                    ++unstable;
+                }
+                if (!built.Covers(ItemsInSpan(h, top, top + viewport)))
+                {
+                    ++uncovered;
+                }
+                realized = built;
+                // Now and then a realized item is MEASURED at another height than its estimate: the next plan works with it.
+                if (random.Below(3) == 0 && !realized.Empty())
+                {
+                    h.Set(realized.first + random.Below(realized.Size()), static_cast<double>(random.Below(300)), true);
+                }
+            }
+        }
+        CHECK(outside == 0, "grow sweep: what is kept and everything built lies inside the plan");
+        CHECK(unordered == 0, "grow sweep: items are built by their distance to the viewport, never a farther one before a nearer one");
+        CHECK(incomplete == 0, "grow sweep: growing ends exactly at the plan");
+        CHECK(unstable == 0, "grow sweep: a built plan is a fixed point - planning again for the same viewport changes nothing");
+        CHECK(uncovered == 0, "grow sweep: every item on screen is built");
+        CHECK(plans == 150 * 60, "grow sweep: 150 lists, 60 viewports each");
+    }
+
+    // ---- estimates: rough, but proportional to what an item holds ----
+    {
+        CHECK(EstimateVisualLines(0, 10, 500, true) == 1 && EstimateVisualLines(50, 10, 500, true) == 1,
+              "estimate: an empty line and a line that just fits take one visual line");
+        CHECK(EstimateVisualLines(51, 10, 500, true) == 2 && EstimateVisualLines(100, 10, 500, true) == 2 && EstimateVisualLines(101, 10, 500, true) == 3,
+              "estimate: a longer line wraps every 50 characters (500 DIPs at 10 per character)");
+        CHECK(EstimateVisualLines(400, 10, 500, false) == 1, "estimate: without wrap every line is one visual line");
+        CHECK(EstimateVisualLines(400, 10, 0, true) == 1 && EstimateVisualLines(400, nan, 500, true) == 1 && EstimateVisualLines(400, 10, inf, true) == 1,
+              "estimate: an unusable width or character width counts each line once");
+        CHECK(EstimateVisualLines(400, 1000, 500, true) == 400, "estimate: a column narrower than one character still fits one per line");
+        TranscriptMetrics metrics;
+        metrics.width = 500;
+        CHECK(EstimateLinesHeight({ 10, 120, 0 }, 10, 20, metrics) == 100.0, "estimate: 1 + 3 + 1 visual lines of 20 DIPs");
+        CHECK(EstimateLinesHeight({}, 10, 20, metrics) == 20.0, "estimate: no line at all is still one line tall");
+        metrics.wrap = false;
+        CHECK(EstimateLinesHeight({ 10, 120, 0 }, 10, 20, metrics) == 60.0, "estimate: without wrap, three hard lines are three lines");
+    }
+}
+
+namespace
+{
+    // ---- the current session only (TurnsSelection::currentSessionOnly): what a golden says it prints ----
+
+    // Where the golden's LAST session heading ("## Session k of M ...") starts, or npos for a golden without one (no chain,
+    // or a lone session whose plan parent is gone). Only a line start counts: a quoted "## Session" never starts one.
+    size_t LastSessionHeading(const std::wstring& golden)
+    {
+        const auto starts = TurnsLineStartsWith(golden, L"## Session ");
+        return starts.empty() ? std::wstring::npos : starts.back();
+    }
+
+    // The golden without its "**Session chain**" block - the first paragraph and the blank line after it - or the golden as
+    // it is when it does not open with one.
+    std::wstring WithoutChainBlock(const std::wstring& golden)
+    {
+        if (golden.rfind(L"**Session chain**", 0) != 0)
+        {
+            return golden;
+        }
+        const size_t end = golden.find(L"\n\n");
+        return end == std::wstring::npos ? std::wstring{} : golden.substr(end + 2);
+    }
+
+    // How many sessions a golden's chain block lists ("- session k · ..." rows); 0 when it has no block.
+    int ChainBlockSessions(const std::wstring& golden)
+    {
+        if (golden.rfind(L"**Session chain**", 0) != 0)
+        {
+            return 0;
+        }
+        const std::wstring block = golden.substr(0, golden.find(L"\n\n"));
+        return static_cast<int>(TurnsLineStartsWith(block, L"- session ").size());
+    }
+}
+
+// Agentmaster (TurnsSelection::currentSessionOnly - the transcript overlay's chain button unchecked, TRANSCRIPT_OVERLAY.md
+// section 3p, the user's ask of 2026-12-07: "If unchecked then we only show the current session's transcript (although we do
+// maintain original turn numbers and others)"): NOT part of the port, so no golden covers it directly - but a chained golden's
+// part from its LAST session heading on is exactly the current session alone (its own heading kept, its turns keeping their
+// numbers), a lone session whose plan parent is gone is its golden without the chain block, and a golden with no chain is one
+// session whole. So every one of the 11 reference fixtures at each of the 5 levels pins the turns view, its loaded twin and its
+// facts; the Diff document is held to its own unselected render the same way. Then the case no fixture has: a fork made
+// MID-TURN whose claude went on with its parent's turn - that turn is the fork's too (Turn::lastWorkOrigin), under the fork's
+// heading. And the selection's composition with a count and a turn number.
+void TestTranscriptTurnsCurrentSession()
+{
+    std::wprintf(L"\n[TranscriptTurns] the current session only (TurnsSelection::currentSessionOnly: the overlay's chain button unchecked)\n");
+
+    const fs::path root = TurnsHarnessDir() / L"turns";
+    if (!fs::is_directory(root / L"expected"))
+    {
+        CHECK(false, "CurrentSession: tests\\turns\\expected is missing (the fixtures ship beside m5_tests.exe)");
+        return;
+    }
+    TurnsSelection current;
+    current.currentSessionOnly = true;
+    int checked = 0;
+    int failed = 0;
+    // One case's verdict: counted, and on a failure its first difference printed (a golden mismatch is otherwise blind).
+    const auto verdict = [&](bool ok, const std::string& label, const std::wstring& got, const std::wstring& want) {
+        ++checked;
+        CHECK(ok, label.c_str());
+        if (!ok)
+        {
+            ++failed;
+            PrintFirstTurnsDifference(got, want);
+        }
+    };
+
+    // ---- the reference fixtures: the turns view and its loaded twin, at every level ----
+    for (const wchar_t* fixture : kViewFixtures)
+    {
+        const fs::path file = root / fs::path{ fixture };
+        const fs::path birthsFile = file.parent_path() / L"births.json";
+        // As TestTranscriptTurns renders it for its golden: a fixture in a folder with births.json from its FILE (the chain and
+        // the agents found, with the pinned creation times), any other from its lines alone (no chain is walked then).
+        const bool fromFile = fs::is_regular_file(birthsFile);
+        const auto births = fromFile ? LoadTurnsBirths(birthsFile) : std::map<std::wstring, double>{};
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        const auto lines = fromFile ? std::vector<json::Value>{} : ParseTranscriptJsonl(ReadTurnsFileBytes(file));
+        const auto loaded = fromFile ? LoadTranscriptForRender(file, born) : nullptr;
+        if (fromFile && !loaded)
+        {
+            CHECK(false, ("CurrentSession: " + NarrowAsciiForCheck(fixture) + " loads for rendering").c_str());
+            continue;
+        }
+        for (const auto& [levelName, level] : kViewLevels)
+        {
+            const std::wstring golden = WidenTurnsUtf8(ReadTurnsFileBytes(root / L"expected" / TurnsGoldenName(fixture, levelName)));
+            const std::string where = NarrowAsciiForCheck(TurnsGoldenName(fixture, levelName));
+            const GoldenLayout layout = LayoutOfTurnsGolden(golden);
+            int turnCount = 0;
+            for (const auto& entry : layout.entries)
+            {
+                turnCount += entry.number > 0 ? 1 : 0;
+            }
+            const bool chained = golden.rfind(L"**Session chain**", 0) == 0;
+            const size_t heading = LastSessionHeading(golden);
+            // What the current session alone prints: from the last session heading on (a fork or plan-restart chain), the
+            // golden without its chain block (a lone session whose plan parent is gone), or the golden whole (no chain).
+            const std::wstring want = heading != std::wstring::npos ? golden.substr(heading) : WithoutChainBlock(golden);
+            // The entries that prints: the ones after the last session heading, else every one.
+            std::vector<int> wantShown;
+            for (const auto& entry : layout.entries)
+            {
+                if (heading == std::wstring::npos || entry.start > heading)
+                {
+                    wantShown.push_back(entry.number);
+                }
+            }
+            // The chain the render walked: the block's rows for a chained golden; one link for any other file render (the
+            // transcript itself); none for a render of lines alone.
+            const int wantSessions = chained ? ChainBlockSessions(golden) : (fromFile ? 1 : 0);
+            const TurnsOptions opts = TurnsOptionsForLevel(level);
+
+            TurnsRenderFacts facts;
+            std::wstring got = fromFile ? RenderTranscriptTurnsFileSelected(file, opts, current, /*utc*/ true, &facts, born).value_or(L"<the render failed>") :
+                                          RenderTranscriptTurnsSelected(lines, opts, current, /*utc*/ true, &facts);
+            const std::wstring whole = got;
+            // A path legend opens a render whose printed turns name temp paths (none of the chains does): taken off, it must be
+            // the golden's own paragraph.
+            bool headsInGolden = true;
+            if (heading != std::wstring::npos)
+            {
+                TakeHeadParagraph(got, golden, L"Paths like ", headsInGolden);
+            }
+            const bool ok = !golden.empty() && headsInGolden && got == want && facts.turnCount == turnCount && facts.shownTurns == wantShown &&
+                            facts.chainSessions == wantSessions && facts.chained == chained && got.find(L"**Session chain**") == std::wstring::npos;
+            verdict(ok, "CurrentSession: " + where + " alone is the golden from its last session heading on (no chain: the golden itself), numbers kept", got, want);
+
+            if (loaded)
+            {
+                // The overlay renders from the open's ONE load (TRANSCRIPT_PERF.md P5): the same text and the same facts.
+                TurnsRenderFacts loadedFacts;
+                const std::wstring fromLoad = RenderTranscriptTurnsLoaded(*loaded, opts, /*utc*/ true, current, &loadedFacts).value_or(L"<the render failed>");
+                verdict(fromLoad == whole && loadedFacts.turnCount == facts.turnCount && loadedFacts.shownTurns == facts.shownTurns &&
+                            loadedFacts.chainSessions == facts.chainSessions && loadedFacts.chained == facts.chained,
+                        "CurrentSession: " + where + " rendered from a load equals the file render, facts included",
+                        fromLoad,
+                        whole);
+                // The default selection through the new parameters is the golden itself, and still reports the chain.
+                TurnsRenderFacts allFacts;
+                const std::wstring all = RenderTranscriptTurnsLoaded(*loaded, opts, /*utc*/ true, TurnsSelection{}, &allFacts).value_or(L"<the render failed>");
+                verdict(all == golden && allFacts.chainSessions == wantSessions && allFacts.chained == chained && allFacts.turnCount == turnCount,
+                        "CurrentSession: " + where + " with no selection is the golden, and its facts name the chain",
+                        all,
+                        golden);
+            }
+        }
+
+        // ---- the Diff document (the overlay's Diff tab): held to its own unselected render the same way ----
+        if (loaded)
+        {
+            const std::wstring diffAll = RenderTranscriptDiffLoaded(*loaded, /*utc*/ true).value_or(L"<the render failed>");
+            TurnsRenderFacts diffFacts;
+            const std::wstring diffCurrent = RenderTranscriptDiffLoaded(*loaded, /*utc*/ true, current, &diffFacts).value_or(L"<the render failed>");
+            const size_t diffHeading = LastSessionHeading(diffAll);
+            const std::wstring diffWant = diffHeading != std::wstring::npos ? diffAll.substr(diffHeading) : WithoutChainBlock(diffAll);
+            const std::string where = NarrowAsciiForCheck(fixture);
+            verdict(diffCurrent == diffWant && diffFacts.chained == (diffAll.rfind(L"**Session chain**", 0) == 0),
+                    "CurrentSession: the Diff document of " + where + " alone is its unselected render from the last session heading on",
+                    diffCurrent,
+                    diffWant);
+            TurnsRenderFacts fileFacts;
+            const std::wstring diffFile = RenderTranscriptDiffFile(file, /*utc*/ true, born, current, &fileFacts).value_or(L"<the render failed>");
+            verdict(diffFile == diffCurrent && fileFacts.shownTurns == diffFacts.shownTurns && fileFacts.chainSessions == diffFacts.chainSessions,
+                    "CurrentSession: the Diff document of " + where + " from its file equals the loaded render, facts included",
+                    diffFile,
+                    diffCurrent);
+        }
+    }
+    std::wprintf(L"  %d current-session cases against the goldens, %d failed\n", checked, failed);
+
+    // ---- the selection composes with a count and a turn number: an entry must pass both, and the heading goes ----
+    {
+        const fs::path chain = root / L"chain" / L"a4a4a4a4-0000-4000-8000-000000000004.jsonl";
+        const auto births = LoadTurnsBirths(root / L"chain" / L"births.json");
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        const TurnsOptions opts = TurnsOptionsForLevel(TurnsLevel::Default);
+        TurnsSelection lastTwo;
+        lastTwo.lastTurns = 2;
+        lastTwo.currentSessionOnly = true;
+        TurnsRenderFacts facts;
+        const std::wstring two = RenderTranscriptTurnsFileSelected(chain, opts, lastTwo, /*utc*/ true, &facts, born).value_or(L"");
+        CHECK(two.rfind(L"### Turn 5 ", 0) == 0 && two.find(L"### Turn 4") == std::wstring::npos && two.find(L"## Session") == std::wstring::npos &&
+                  facts.shownTurns == std::vector<int>{ 5 } && facts.turnCount == 5,
+              "CurrentSession: --last 2 of a three-session chain, this session only = Turn 5 alone, no heading (a count drops the headings)");
+        TurnsSelection turnTwo;
+        turnTwo.turnNumber = 2;
+        turnTwo.currentSessionOnly = true;
+        const std::wstring none = RenderTranscriptTurnsFileSelected(chain, opts, turnTwo, /*utc*/ true, &facts, born).value_or(L"");
+        CHECK(none.find(L"### ") == std::wstring::npos && facts.shownTurns.empty() && facts.turnCount == 5 && facts.chainSessions == 3,
+              "CurrentSession: --turn 2 (session 1's) with this session only prints no turn, and still counts 5 turns in a 3-session chain");
+    }
+
+    // ---- a fork made MID-TURN whose claude went on with its parent's turn: that turn is the fork's too ----
+    {
+        wchar_t tmp[MAX_PATH]{};
+        ::GetTempPathW(MAX_PATH, tmp);
+        const fs::path scratch = fs::path{ tmp } / (L"am_cursession_" + std::to_wstring(::GetCurrentProcessId()));
+        const fs::path folder = scratch / L"projects" / L"K--am-cursession";
+        {
+            std::error_code ec;
+            fs::remove_all(scratch, ec);
+        }
+        const std::wstring idP = L"66666666-0000-4000-8000-000000000001"; // the parent: turn 2 still running when it was forked
+        const std::wstring idF = L"77777777-0000-4000-8000-000000000002"; // the fork: goes on with turn 2, then a turn of its own
+        const auto at = [](const wchar_t* iso) { return static_cast<double>(TranscriptTimestampToUnixMicros(iso).value_or(0)) / 1e6; };
+        std::map<std::wstring, double> births;
+        births[idP] = at(L"2026-01-20T08:00:00Z");
+        births[idF] = at(L"2026-01-20T09:00:00Z");
+        const TurnsBirthFn born = [births](const fs::path& path) -> std::optional<double> {
+            const auto it = births.find(path.stem().wstring());
+            return it == births.end() ? std::nullopt : std::optional<double>{ it->second };
+        };
+        // The parent: a finished turn, then a turn whose assistant line ended on a tool call (stop_reason tool_use) - the
+        // turn was still running when the fork copied it.
+        const std::string running = "{\"type\":\"assistant\",\"uuid\":\"p-a2\",\"parentUuid\":\"p-u2\",\"timestamp\":\"2026-01-20T08:30:05.000Z\","
+                                    "\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Starting the refactor.\"}],"
+                                    "\"stop_reason\":\"tool_use\"}}\n";
+        const std::string parentLines = UpUserLine("p-u1", "", "2026-01-20T08:00:00.000Z", "plan the refactor") +
+                                        UpAssistantLine("p-a1", "p-u1", "2026-01-20T08:00:10.000Z", "Planned.") +
+                                        UpUserLine("p-u2", "p-a1", "2026-01-20T08:30:00.000Z", "do the refactor") + running;
+        // The fork: the parent's lines copied with the SAME uuids and times, then its OWN assistant line going on with turn 2
+        // (no prompt of its own opens it), then its own prompt (turn 3).
+        const std::string forkLines = parentLines + UpAssistantLine("f-a2", "p-a2", "2026-01-20T09:00:10.000Z", "Refactor finished in the fork.") +
+                                      UpUserLine("f-u3", "f-a2", "2026-01-20T09:10:00.000Z", "now add tests") +
+                                      UpAssistantLine("f-a3", "f-u3", "2026-01-20T09:10:05.000Z", "Tests added.");
+        const fs::path parentPath = folder / (idP + L".jsonl");
+        const fs::path forkPath = folder / (idF + L".jsonl");
+        const bool written = WriteUpstreamTranscript(parentPath, parentLines) && WriteUpstreamTranscript(forkPath, forkLines);
+        CHECK(written, "CurrentSession: the mid-turn fork's two synthetic transcripts were written");
+        const TurnsOptions opts = TurnsOptionsForLevel(TurnsLevel::Minimal);
+        TurnsRenderFacts allFacts;
+        const std::wstring full = RenderTranscriptTurnsFileSelected(forkPath, opts, TurnsSelection{}, /*utc*/ true, &allFacts, born).value_or(L"");
+        // The reference heads the continued turn with the PARENT's heading (it began there): Turn 2 sits above "Session 2 of 2".
+        const size_t turn2 = full.find(L"### Turn 2 ");
+        const size_t forkHeading = full.find(L"## Session 2 of 2 ");
+        CHECK(full.find(L"**Session chain**") == 0 && turn2 != std::wstring::npos && forkHeading != std::wstring::npos && turn2 < forkHeading &&
+                  full.find(L"Refactor finished in the fork.") != std::wstring::npos && allFacts.chainSessions == 2 && allFacts.chained,
+              "CurrentSession: the mid-turn fork's whole chain - the continued Turn 2 under session 1's heading, the fork's work in it");
+        TurnsRenderFacts facts;
+        const std::wstring alone = RenderTranscriptTurnsFileSelected(forkPath, opts, current, /*utc*/ true, &facts, born).value_or(L"");
+        // Want: the fork's own heading, then Turn 2 (continued) and Turn 3, each as the whole render prints it.
+        const GoldenLayout layout = LayoutOfTurnsGolden(full);
+        const std::wstring headingLine = forkHeading == std::wstring::npos ? std::wstring{} : full.substr(forkHeading, full.find(L'\n', forkHeading) + 1 - forkHeading);
+        const std::wstring want = headingLine + L"\n" + GoldenEntriesText(full, layout, 1, layout.entries.size(), /*withAfter*/ true);
+        const bool ok = alone == want && facts.shownTurns == std::vector<int>({ 2, 3 }) && facts.turnCount == 3 && facts.chainSessions == 2 && facts.chained;
+        CHECK(ok, "CurrentSession: the mid-turn fork alone = its heading, then the Turn 2 it continued and its own Turn 3 (Turn 1 left out)");
+        if (!ok)
+        {
+            PrintFirstTurnsDifference(alone, want);
+        }
+        // The Diff document follows the same rule (its options are its own: Minimal + agents).
+        TurnsRenderFacts diffFacts;
+        const std::wstring diffAlone = RenderTranscriptDiffFile(forkPath, /*utc*/ true, born, current, &diffFacts).value_or(L"");
+        CHECK(diffAlone.rfind(L"## Session 2 of 2 ", 0) == 0 && diffFacts.shownTurns == std::vector<int>({ 2, 3 }) && diffFacts.turnCount == 3,
+              "CurrentSession: the mid-turn fork's Diff document alone = its heading, Turn 2 and Turn 3");
+        // The PARENT alone is one session (it continues nothing): its whole render, its running turn included.
+        TurnsRenderFacts parentFacts;
+        const std::wstring parentAll = RenderTranscriptTurnsFileSelected(parentPath, opts, TurnsSelection{}, /*utc*/ true, nullptr, born).value_or(L"<all>");
+        const std::wstring parentAlone = RenderTranscriptTurnsFileSelected(parentPath, opts, current, /*utc*/ true, &parentFacts, born).value_or(L"<alone>");
+        CHECK(parentAlone == parentAll && parentFacts.chainSessions == 1 && !parentFacts.chained && parentFacts.shownTurns == std::vector<int>({ 1, 2 }),
+              "CurrentSession: a transcript that continues nothing alone is its whole render (one session, one link, no chain)");
+        std::error_code ec;
+        fs::remove_all(scratch, ec);
+    }
 }

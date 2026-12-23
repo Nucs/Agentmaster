@@ -304,7 +304,12 @@ re-homes into the current window; full per-window restore (the `WindowRecord` ta
 - **Autosave cost.** `GetWindowLayout` walks the tab tree on the UI thread — debounce and
   only on structural change, never per keystroke.
 - **Restore avalanche.** Many saved windows all reopen — see pruning Option 3 (§9).
-- **Monitor changes.** Restored geometry may be off-screen; rely on WT's existing clamping.
+- **Monitor changes.** Restored geometry may be off-screen; rely on WT's existing clamping. A record's normal rectangle
+  (§21) whose title bar lies on no monitor moves onto the nearest work area, and its size follows the monitor's DPI.
+- **A full screen that is not the window's.** While the transcript's ⛶ view holds a window in Windows Terminal's full
+  screen (TRANSCRIPT_OVERLAY.md §3n), `_CaptureWindowRecord` saves the geometry captured just before (its mode, size and
+  place), so an autosave, a quit or a crash mid-read never brings the window back full screen or at the monitor's size. A
+  full screen the user chose first (F11) is the window's own and saved as it is.
 
 ## 9. Decisions to confirm before coding
 
@@ -685,10 +690,95 @@ at wake time, because the scanner refines a restored record while it waits:
 A record that was Idle, Waiting-for-you or Done at the restart has no flag and is never woken,
 even when the scanner later reads it as Error (an error the user had dismissed comes back as Error
 after a restart): the rule is the state at the restart, and re-running a turn the user abandoned
-would spend tokens on it. A restore-FRESH (the transcript was gone) removes the old id, so it is
+would spend tokens on it.
+
+**A busy session no run started** (2026-12-04, NOT BUILT; the user's "on restart the session didn't
+even start and was kept deactivated"). "The state at the restart" was read from the saved state
+alone, and the load saves a busy record back as Idle (`RestoredSessionState`) while the flag itself
+is never saved. So a run that never STARTED a busy session handed the next start an Idle record, and
+its tab stayed dormant. On 2026-12-04 the 12:58 swap (to 0.8.0.20) found 10 sessions busy (5 Running,
+3 Error, 2 NeedsApproval, from the version-change backup's `sessions.db`); 0.8.0.20's restore of the
+960-tab window never finished (its bind loop: 183,805 `[bind-try]` lines in 18 minutes), so no
+restore wake ran; the 13:16 swap then found six of them saved as Idle: `e31c68f7` and `f1b1aef7`,
+each waiting on a background shell after an ended turn; `9ad57a4c` and `2faaf9ef`, cut mid-turn;
+`f9ce8540` and `d8fab464`, in Error. Its restore wake wanted 3 tabs; the six stayed dormant until
+opened by hand (f1b1aef7 for ten hours; f9ce8540 and d8fab464 not by the evening). The same loss
+follows a quit inside the barrier below, a window closed before its wake, and a conversation-hold
+skip.
+
+Now the app start's load (`_RestoreClaudeSessions`) MARKS such a record
+(`SessionInfo::busyAtAppRestart` = `RestoredMidTurnFlag` over the saved state OR the saved mark) and
+folds the mark into `midTurnAtRestore`, so the restore wake and the scanner see it as at the first
+start. The mark is saved (`"busyAtAppRestart": true`, only while the session is not started, on the
+sessions.json repair's volatile list), and spent when the session's claude starts
+(`SessionRegistry::SetStarted(true)`, and the `/clear` / in-session `/resume` bind that carries
+`started`): from then on the record's own state says what the next start finds. Only the app start
+sets it. A Deactivate mid-turn sets `midTurnAtRestore` but never the mark, so a tab the user parked
+stays parked at the next app start. Tests: `TestRestoreWake`'s "across restarts" checks (the 12-04
+sequence through the document round trip; a start spends it; a park, a session at rest and Done
+carry none).
+
+**What a woken busy tab does next** is the session's. Claude Code continues a turn cut mid-step
+(`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`), a question included: on 2026-12-05 `2b784fcb`, cut by the
+05:34 swap 9.5 hours after it asked (an `AskUserHtmlQuestion`), continued a minute after its wake and
+asked again. An ended turn whose background work the restart stopped gets "Resume" from the
+background-work wake (HOOKS.md *Background work a restart stopped — the wake*).
+
+**Claude Code's age bound** (2026-12-05, NOT BUILT; the user's "I have a session that is now stuck in
+error state although it was running before restart … That should also launch when possible").
+Claude Code re-runs an interrupted turn only while the conversation's LAST MESSAGE is younger than
+`CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS` — the owner set 5 days in `~/.claude/settings.json`
+on 2026-10-09 so that "a session that was closed in the middle of a turn" does not continue it when
+it is opened again weeks later. The age runs from the last message, not from the stop, so a turn
+that WAITED before Agentmaster went down reads stale although it was alive until then: `d8fab464`
+asked its four design questions on 11-28 07:31; the owner opened the tab several times without
+answering; the 12-03 19:12 restart cut it 5 days 12 hours later; and every start since (12-03,
+12-05 05:36) woke it, and its claude loaded the conversation and did nothing — a cut-off Error with
+an idle claude. `e1aada0a` (11-28, the same shape) too. Measured on a copy of d8fab464's transcript
+with claude.exe 2.1.322, an isolated config holding the owner's 5 days and the bench's fake API:
+nothing was re-run; with a `--settings` value of the variable (inline, and as a file as Agentmaster
+passes it) the turn was re-run (`Continue from where you left off.`, then the reply); with no bound,
+re-run too.
+
+So the RE-HOME of a reopened window's tab whose session was busy when Agentmaster went down
+(`busyAtAppRestart`, unspent) lifts the bound for that start (`RestoreWakeLiftsResumeAgeBound`,
+`AgentMaster/RestoreWake.h`): `_LaunchClaudeSession` adds
+`CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS=315360000000` (ten years; not `0`, which Claude Code
+would read as its own 6-hour default for a stepped-over API-error row) to the launch's settings env,
+so the claude starts on the content-addressed launch settings file a preset uses (the same hooks plus
+that env — a `--settings` value beats the owner's files); a plain session gets a compiled launch that
+adds nothing else. `_RestoreOneManagedTab` marks its launch (`_relaunchingRestoredWindowTab`, a scope
+guard like `_openClaudeTabInBackground`). It covers the restore wake's start and the user's later
+visit of that dormant tab (one connection). One `[restore-wake] <id8> was busy when Agentmaster went
+down: its start lifts Claude Code's interrupted-turn age bound …` line per such launch.
+
+Never lifted: a resume the user asks for from the history (the Sessions page, the AI search,
+Telegram's reactivate — the case the owner's bound is for), a fork or re-fork, an attach, a session
+whose claude ran since the stop (the mark is spent), a tab parked mid-turn (Deactivate sets no mark),
+an external session, and Restart session (its own interrupted / uninterrupted question). The lift
+lasts that claude's life, so an in-session `/resume` of another old conversation in that tab is not
+bounded either; the session's launchArgs snapshot never carries it, so a later restart or fork does
+not inherit it. Tests: `TestRestoreWake`'s "age bound" checks. A restore-FRESH (the transcript was gone) removes the old id, so it is
 not a candidate: a new conversation has no turn to continue. At wake time a candidate is also
 skipped when its tab started meanwhile (the focused one, or one the user opened), was closed, or
 moved to another window.
+
+**A conversation a live claude already runs is never woken** (the conversation hold, 2026-11-23,
+OBSERVER.md §22; NOT BUILT yet). The "Running" row above covers only what the scanner has seen.
+This check reads claude's own presence rows: a live interactive claude whose row names the
+conversation (another window, ANOTHER Agentmaster, a plain terminal) carries the turn. A second
+claude resumed with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` would continue it again beside it,
+which is what a second Agentmaster's restore wake did on 2026-11-23. The check runs twice:
+
+- when the wake is planned (`_WakeRestoredBusyTabs`): the tab is listed as skipped,
+  `<id8>(held: a live claude (pid N, started HH:MM:SS, in <cwd>))`;
+- at the wake itself (`_StepRestoreWakeQueue`, before a slot is taken): a claude elsewhere may have
+  started on the conversation since. The tab is dropped like one that came to rest, and no slot is
+  spent.
+
+Each skip writes one `[conv-hold] <id8> not woken by the restore wake: …` line. The tab stays
+dormant. Opened by hand, its launch script's gate waits in the tab until that claude ends, or
+until Enter or Telegram's ▶ Start anyway.
 
 **When, per window: the foreground gate** (`RestoreWakeForegroundStep`, ticked every 250 ms by
 `_TickRestoreWake`). "The tab the window opens to" is the managed session the restore focused,
@@ -947,9 +1037,10 @@ the install scripts and Windows Terminal's own settings code.
   also still fail open (§15). Nothing in this build can change an older build's code. **Covered by §17:** every save keeps
   what it does not understand, a newer format is never written, and the next start of a §17 build puts back from its
   shadows what an older build dropped (after a snapshot).
-- **Two instances on one profile.** The second start asks "profile in use — Continue anyway?" (default No). Answering Yes,
-  or a headless `-Embedding` start (which never asks), runs both, and each saves its own fleet and window records over the
-  other's.
+- **Two instances on one profile.** Closed on 2026-11-23 (PROFILES.md §2e): the profile's instance mutex is machine-wide,
+  and the later launch always exits — there is no "Continue anyway?" any more, and an `-Embedding` start (a notification
+  click on an instance with administrator rights) no longer runs as a second instance that saves its own fleet and window
+  records over the other's. An OLDER build still has the old dialog, and a Yes there still runs both.
 - **Held refs of an unknown session last one run.** After a failed fleet load, the run's saves write the run's own fleet,
   so the next start knows the fleet again and lets those refs go. The §15 recovery folder holds the copy.
 - **`settings.json` read-modify-writes and the engine-init seeders** still replace `settings.json` when it read as defaults.
@@ -1040,7 +1131,8 @@ file as it left it; this build's changes to that file are not saved.
   - never a VOLATILE member, one the app clears once it acted on it: a session's unsent draft (`pendingInput`,
     `pendingInputUnixMs`, `pendingPasteRefs`), its question guard (`lastMessageWasQuestion`), the "Fork interrupted" stop
     (`stopForkedTurn`), a never-messaged fork's source (`forkParentId`), and the bot's held change line and history-replay
-    prompt (`changeLineHeld`, `changeLineFromTitle`, `changeLineFromSquare`, `historyPromptMessageId`). "Absent on every record"
+    prompt (`changeLineHeld`, `changeLineFromTitle`, `changeLineFromSquare`, `historyPromptMessageId`). Nor what a topic's card
+    shows (`cardModel`, `cardEffort`, `cardContextK`, MESSAGING.md §21.67): the older build edited the cards since. "Absent on every record"
     cannot tell "cleared by a writer that knew it" from "never known", and bringing such a member back would act again.
   Records are matched by id: a record the older writer added keeps what it has; one it removed stays removed; a value it
   wrote stands.
@@ -1295,3 +1387,77 @@ changes in the rules of this document:
   imported at the next start of a newer one.
 - **Other processes** (the CLI, the session database service, the e2e driver, the am-agentmaster-cli skill) read the store
   read-only, a consistent snapshot while the app writes (SESSIONS_STORE.md §8.4).
+
+## 20. The sliced restore: the focused tab at once, the rest in slices that yield (2026-12-04, NOT BUILT)
+
+Pressure point 4's sibling, item 5 of PRESSURE_POINTS.md (the owner's pick: "Restore in slices that yield"). On 12-03 a
+restart reopened four windows: the 1,000-tab window's `_RestoreWindowTabs` ran 49.8 s in one loop on the one UI thread
+every window shares, and every window ignored input for ~70 s.
+
+- **The focused tab first.** `_RestoreWindowTabs` makes only the record's focused managed tab (selected), then the shells'
+  one `ProcessStartupActions` batch as before. Every other managed ref waits as a held ref with the outcome `Pending`
+  (HeldTabRefs.h), the focused one too until it is made.
+- **The slices.** `_RunRestoreSlices` (a coroutine) makes the waiting tabs in record order, ~40 ms of tab making per slice,
+  then yields at low priority (`wil::resume_foreground`, the shells' batch's own GH#13136 pattern): input, painting and the
+  other windows run between slices. Each tab is inserted after the nearest earlier record entry whose tab exists, at that
+  tab's CURRENT index + 1 (`RestoreInsertIndex`, pure, harness-tested): the record's order comes back whichever tab was made
+  first, and managed tabs stay ahead of the shells. A slice's tab opens in the background (`_openClaudeTabInBackground`)
+  unless nothing is selected yet.
+- **Ordering with the shells.** With shells, the slices start when the batch ENDS (`_restoreSlicesAfterStartupBatch`, taken
+  in the batch's synchronous prologue and started by a scope guard in its frame, so also at the Agent Manager page's early
+  return and on an exception): the batch's `SwitchToTab` is an index, and no slice may insert a tab before it has run.
+- **Never losing a tab (Rule #16).** A `Pending` ref is held, so every `_CaptureWindowRecord` meanwhile puts it back at its
+  place (`MergeHeldTabRefs`) and the Telegram bot keeps its topic (`NoteWindowHeldSessions`). `_RestoreOneManagedTab` drops
+  a ref's `Pending` hold only once it decided (made, already bound here, live elsewhere, unknown, launch refused - the
+  unsliced restore's own rules), so a launch that throws leaves the record keeping the tab. A window that closes mid-restore
+  stops the slices (`_windowRecordTeardownFlushed`); its last record holds the rest, and the next start restores them.
+- **The end moves.** What the restore did at its end - the held refs sorted and published, the `[rehome] ... resumed=`
+  summary (now with the slice count and the milliseconds), `_BeginRestoreWake`, `NoteWindowRestoreDone` (which holds the
+  bot's deletes, `windowsRestoring`) - runs when the last slice is made (`_FinishWindowRestore`), or at once when nothing
+  waits.
+- **What it changes for the user:** the strip fills in over the restore's seconds instead of appearing at once; a session
+  whose tab is not made yet shows as closed meanwhile (resuming it from the side panel makes its tab, and its slice then
+  finds it bound and skips it).
+
+## 21. The window's normal rectangle: a window comes back at the size it had (2026-12-04, NOT BUILT)
+
+Found at production's 12-04 swap, measured in its 12 version-change backups (Nov 6 – Dec 4) and today's records; the owner's
+pick of four ways: "Save the window's normal rect" (over "Save what the restore adds back", "Only a size floor", "Leave it").
+
+- **The drift.** A record saved `_tabContent`'s size — the terminal area alone — and the restore
+  (`TerminalWindow::GetLaunchDimensions`) made it the window's content and added a fixed 40-px title bar. The terminal area
+  leaves out the side panel's column (192–259 px) and its 3-px splitter, and with the auto-hiding tab row (which floats over
+  the content) it includes the 40 px the row would take. So a window that was not maximized came back narrower by the side
+  panel and, once the row auto-hid, 40 px taller — at EVERY restart. Window `{c00b39cc` in production's backups: 1163 → 904
+  → 702 → 519 → 153 px wide (its height 739 throughout, the row docked), widened by hand to 790, then 400 × 819 → 205 × 859 →
+  10 × 899 with the row auto-hidden; at 10 px its focused tab could not start (a terminal starts on its first non-zero
+  layout). Maximized windows hid it: their size is re-taken from the maximized content each run.
+- **The record keeps the window's NORMAL rectangle** (`WindowGeometry::hasNormalRect`, `normalLeft` / `normalTop` /
+  `normalWidth` / `normalHeight` in screen pixels, `normalDpi`): the window's own rectangle while it is normal or snapped,
+  the placement's (`GetWindowPlacement`'s `rcNormalPosition`, moved from workspace to screen coordinates by the work area's
+  offset inside its monitor) while maximized or minimized. The window host reads it (`AppHost::_GetWindowNormalRect`, filled
+  into the launch-position request beside the position: `LaunchPositionRequest.NormalRect` / `NormalDpi`), and
+  `_CaptureWindowRecord` keeps it — except while FULL SCREEN (the window's rectangle is the monitor's) or when the host cannot
+  answer (a late save in a teardown): the record keeps the one it had. The older `x` / `y` / `width` / `height` are still
+  written as before, for an older build and as the fallback.
+- **The restore applies it as the exact outer rect** (`AppHost::_ApplySavedNormalRect`, first thing in
+  `_initialResizeAndRepositionWindow`; the record's rectangle through `TerminalWindow::GetLaunchNormalRect` /
+  `GetLaunchNormalRectDpi`): the size rescaled from the DPI it was saved at to the monitor it lands on, the position kept; a
+  title bar whose middle lies on no monitor (one unplugged since) moves the window onto the nearest work area; "center on
+  launch" centers it. The launch mode (maximized, full screen, focus) is applied on top, so a maximized window's
+  restore-down size is its real one. One `[window-restore]` line in hooks.log per window placed so.
+- **When it is not used** — the old path then places the window, unchanged: a tear-out (content bounds), a size or position
+  on the command line, WT's own persisted layout with a size or position, the quake window, a record without one (an older
+  build wrote it), or a size under the floor.
+- **The floor** (`kRestoreMinWidthDip` × `kRestoreMinHeightDip`, 400 × 300 DIPs): a saved size below it — the normal
+  rectangle's, or the old fields' in `GetLaunchDimensions` — is not restored; the window gets the default size. The 10-px
+  record comes back usable.
+- **The first restart after the build:** a record an older build wrote has no normal rectangle, so it restores by the old
+  path once more (195 px narrower, 40 px taller), and the first save of the new build writes the rectangle: exact from then
+  on.
+- **The rules are pure** (`AgentMaster/WindowNormalRect.h`, harness-tested by `TestWindowNormalRect`: the source, workspace →
+  screen, the DPI scaling, the floor, the reachable title bar, the move and the centering, the old drift against the exact
+  round trip); the record's round trip is in `TestWindowRecord` (written only when captured, trusted only whole).
+- **Check after the build:** un-maximize a window, resize it, restart twice: the same rectangle each time (and the
+  `[window-restore]` line); a maximized window restores down to its last normal size; a window whose record is under the
+  floor opens at the default size.

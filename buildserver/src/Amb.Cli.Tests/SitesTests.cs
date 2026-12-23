@@ -35,12 +35,50 @@ public sealed class SitesTests : IDisposable
         Assert.Equal(Sites.Home, home);
         Assert.False(Sites.TryParse("dock", out _));
         Assert.False(Sites.TryParse(null, out _));
-        Assert.Equal(Sites.Home, Sites.Other(Sites.Worker));
-        Assert.Equal(Sites.Worker, Sites.Other(Sites.Home));
+        Assert.True(Sites.TryParse(" WORKER2 ", out string? worker2));
+        Assert.Equal(Sites.Worker2, worker2);
+        Assert.Equal([Sites.Home, Sites.Worker2], Sites.Others(Sites.Worker));
+        Assert.Equal([Sites.Worker, Sites.Worker2], Sites.Others(Sites.Home));
+        Assert.Equal([Sites.Home, Sites.Worker], Sites.Others(Sites.Worker2));
         Assert.Equal(Sites.Worker, Sites.OfBuild("w20261112-1"));
+        Assert.Equal(Sites.Worker2, Sites.OfBuild("x20261127-1"));
         Assert.Equal(Sites.Home, Sites.OfBuild("b20261025-3"));
         Assert.Null(Sites.OfBuild("r20261112-101010-abcdef"));
         Assert.Null(Sites.OfBuild(null));
+    }
+
+    /// <summary>Each remote site has its own address, SSH alias and container (worker2 since 2026-11-27); the variables
+    /// override them one by one and never cross sites.</summary>
+    [Fact]
+    public void RemoteSitesKeepTheirOwnAddresses()
+    {
+        string?[] saved = [.. new[] { "AMB_WORKER_URL", "AMB_WORKER2_URL", "AMB_WORKER_SSH", "AMB_WORKER2_SSH", "AMB_WORKER_CT", "AMB_WORKER2_CT" }
+            .Select(Environment.GetEnvironmentVariable)];
+        try
+        {
+            foreach (string name in new[] { "AMB_WORKER_URL", "AMB_WORKER2_URL", "AMB_WORKER_SSH", "AMB_WORKER2_SSH", "AMB_WORKER_CT", "AMB_WORKER2_CT" })
+            {
+                Environment.SetEnvironmentVariable(name, null);
+            }
+            Assert.Equal("http://192.168.50.21:2207", Sites.UrlOf(Sites.Worker));
+            Assert.Equal("http://192.168.50.29:2207", Sites.UrlOf(Sites.Worker2));
+            Assert.Equal(("worker", "803"), (Sites.SshOf(Sites.Worker), Sites.CtOf(Sites.Worker)));
+            Assert.Equal(("worker2", "903"), (Sites.SshOf(Sites.Worker2), Sites.CtOf(Sites.Worker2)));
+            Environment.SetEnvironmentVariable("AMB_WORKER2_URL", "http://example.invalid:1");
+            Environment.SetEnvironmentVariable("AMB_WORKER2_CT", "904");
+            Assert.Equal("http://example.invalid:1", Sites.UrlOf(Sites.Worker2));
+            Assert.Equal("http://192.168.50.21:2207", Sites.UrlOf(Sites.Worker));
+            Assert.Equal(("worker", "803"), (Sites.SshOf(Sites.Worker), Sites.CtOf(Sites.Worker)));
+            Assert.Equal("904", Sites.CtOf(Sites.Worker2));
+        }
+        finally
+        {
+            string[] names = ["AMB_WORKER_URL", "AMB_WORKER2_URL", "AMB_WORKER_SSH", "AMB_WORKER2_SSH", "AMB_WORKER_CT", "AMB_WORKER2_CT"];
+            for (int i = 0; i < names.Length; i++)
+            {
+                Environment.SetEnvironmentVariable(names[i], saved[i]);
+            }
+        }
     }
 
     /// <summary>--site and --suite-rev take values (so they are not unknown flags); a missing value is reported.</summary>

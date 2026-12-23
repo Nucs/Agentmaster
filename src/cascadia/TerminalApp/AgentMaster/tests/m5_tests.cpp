@@ -32,6 +32,12 @@ int g_checks = 0;
 
 int wmain(int argc, wchar_t** argv)
 {
+    // The shell tests start this exe in claude's place, with claude's arguments: it reports them and does nothing else.
+    if (const int echoed = RunEchoArgsChild(argc, argv); echoed >= 0)
+    {
+        return echoed;
+    }
+
     // Agentmaster (state isolation): unless the caller already pointed AGENTMASTER_PROFILE
     // somewhere (run-m5-tests.bat exports a WIPED %TEMP% scratch profile), default to that same
     // scratch dir — BEFORE the first AgentmasterStateDir() call anywhere, since the profile
@@ -79,6 +85,7 @@ int wmain(int argc, wchar_t** argv)
     TestNeedsApprovalEdge(); // MOST RECENT: entering / leaving NeedsApproval refreshes the key (tests_state.cpp)
     TestRegistryFanout();
     TestRegistrySnapshotLive();
+    TestRegistrySharedLive(); // PRESSURE_POINTS.md §6 — the shared lean records the scanner and the Telegram tick read (tests_state.cpp)
     TestRegistryLeanReads(); // UI_THREAD.md §10a #4 — the lean registry reads (tests_state.cpp)
     TestForkSourceIdEcho();
     TestSummaryChainLinks(); // the summary's conversation chain: the /clear pairing (tests_state.cpp)
@@ -93,6 +100,8 @@ int wmain(int argc, wchar_t** argv)
     TestSupersedeStaleTabSiblings();
     TestSpawnBuilders();
     TestProfileBootstrap();
+    TestInstanceGuard(); // PROFILES.md §2e: one live instance per profile - what a launch that lost its profile does on its way out (tests_spawn_sched.cpp)
+    TestConversationHold(); // OBSERVER.md §22: never a second claude on one conversation - the gate, the presence reading, Telegram's notice (tests_spawn_sched.cpp)
     TestWorkspaceTrust();
     TestTranscriptLookupLongPath(); // PERSISTENCE.md §16: a transcript past MAX_PATH is found, so its tab resumes (tests_spawn_sched.cpp)
     TestScheduler();
@@ -158,18 +167,27 @@ int wmain(int argc, wchar_t** argv)
     TestScannerDormantHold(); // a parked/restored (dormant) session is never promoted to Running, end to end (tests_transcript.cpp)
     TestCutOffTurn(); // a turn that a shutdown cut off reads Error and comes back to Running when it resumes - the 2026-10-09 incident, pure + end to end (tests_transcript.cpp)
     TestTranscriptWatcher(); // the scanner's ReadDirectoryChangesW change feed (tests_transcript.cpp)
+    TestTranscriptIndexAudit(); // PRESSURE_POINTS.md §6 — the watcher's audit, the process-wide index, ClaudeSpawn's lookup seam (tests_transcript.cpp)
     TestCompactionLifecycle();
     TestConversationFollowup();
     TestTranscriptTurns(); // the Copy > Transcript levels vs the transcript_turns.py goldens (tests_turns.cpp)
+    TestTranscriptTurnsLoaded(); // TRANSCRIPT_PERF.md P5 - one load, many renders, equal to the file renders, threads included (tests_turns.cpp)
     TestTranscriptTurnsEditDiffs(); // All Screen's "File diffs": every file change as a diff, at every level (tests_turns.cpp)
     TestTranscriptTurnsLastTurn(); // All Screen's "Last Turn": the newest turn only, against every golden's tail (tests_turns.cpp)
+    TestTranscriptTurnsSelection(); // `agentmaster show --last [N] / --turn K`: every golden cut to the asked turns, the turn count (tests_turns.cpp)
+    TestTranscriptTurnsCurrentSession(); // the overlay's chain button unchecked: the current session alone, numbers kept, against every golden (tests_turns.cpp)
+    TestCliShowTurns(); // CliShowTurns.h: show's counts, --wait's verdicts and exit codes (tests_turns.cpp)
     TestTranscriptLevelGuide(); // the overlay's (i) panel + tab cheat sheets, row by row against the level ladder (tests_turns.cpp)
     TestTranscriptTurnsSides(); // the overlay's User Only / Assistant Only: one side of each turn, against every golden (tests_turns.cpp)
     TestTranscriptViews(); // the overlay's box tabs: names, the twelve boxes, options, ticks, tips, Custom == each level's golden (tests_turns.cpp)
     TestTranscriptDiff(); // the overlay's Diff tab: unified diffs, the net change per turn, the cards' arithmetic, the document (tests_turns.cpp)
+    TestCodeHighlight(); // the overlay's code highlighting, its pure half: highlight.js HTML -> runs, languages, themes, the bundle (tests_code_highlight.cpp)
+    TestTranscriptVirtualList(); // TRANSCRIPT_PERF.md P1 - the overlay's virtualized views: item heights, plans, the anchor, growth nearest first (tests_turns.cpp)
     TestSummaryConversation(); // the summary's numbered conversation list, pure (tests_turns.cpp)
+    TestSummaryMessageOrder(); // every summary list drawn newest first, each message keeping its number (tests_turns.cpp)
     TestConversationUpstream(); // the summary's whole conversation: the chain walk end to end (tests_turns.cpp)
     TestMarkdownBlocks(); // the transcript overlay's Markdown flattener — a skip without the vcpkg cmark (tests_markdown.cpp)
+    TestTranscriptItems(); // TRANSCRIPT_PERF.md P1 - the overlay's items: the old build's walk made once, the shapes, the estimates; a skip without cmark (tests_markdown.cpp)
     TestAnalyzeFootprint();
     TestCommandWatch();
     TestCommandHandoverE2E();
@@ -179,6 +197,10 @@ int wmain(int argc, wchar_t** argv)
     TestTeammateLiveCorpus();
     TestBringToFrontHeuristics();
     TestBridgeRoundTrip();
+    TestNestedClaudes();
+    TestPowerShellQuotes();
+    TestClaudeShim();
+    TestPowerShell7();
     TestTabDragMath();
     TestTabStripReveal();
     TestKeyedListDiff(); // SIDE_PANEL.md §2c — the side panel card list's order planner (tests_sidepanel.cpp)
@@ -192,11 +214,15 @@ int wmain(int argc, wchar_t** argv)
     TestAiToggleSignal(); // SIDE_PANEL.md §2h — the AI toggles' signals: what a request's end leaves waiting, and one toggle's signal for every input (tests_sidepanel.cpp)
     TestSidePanelPins(); // SIDE_PANEL.md §2j — Pin to Top: pinned cards first, newest on top, the stamp, the carry, sessions.json (tests_sidepanel.cpp)
     TestSidePanelFilters(); // SIDE_PANEL.md §2l — the funnel's filters: facets, matcher, edits, chips, the record's JSON, By Folder's pick history (tests_sidepanel.cpp)
+    TestSidePanelHistory(); // SIDE_PANEL.md §2r — the Sess toggle's history: scopes, text rule, closed facts, order, ranges, divider geometry, words (tests_sidepanel.cpp)
+    TestSidePanelStats(); // SIDE_PANEL.md §2s — the stats row: places, the faceted counts on the matcher, which circles show and how, the closed circle, the count, every circle's texts (tests_sidepanel.cpp)
     TestSidePanelStripReveal(); // SIDE_PANEL.md §2m, §2q — the collapsed card's auto-hide: near = 25 DIPs from the card, and the card's next state for every pointer event (tests_sidepanel.cpp)
     TestSidePanelLeatherCard(); // SIDE_PANEL.md §2q — the collapsed card's leather: the size and place, the two leathers, the tones, the thread, the grain pinned to the mocks (tests_sidepanel.cpp)
+    TestSidePanelCardReach(); // SIDE_PANEL.md §2t — the collapsed card's reach: the whole edge for 5 days of use without opening, then only 15 DIPs around the card; the day count per window (tests_sidepanel.cpp)
     TestSessionTitleEdit(); // SIDE_PANEL.md §2o — the rename card's commit rule: the trim, the box's CR breaks, the line-break-blind comparison, blank / untouched writes nothing (tests_sidepanel.cpp)
     TestLauncherRules(); // TAB_STRIP.md "The + button: the launcher" + SIDE_PANEL.md §2e — the launcher's kind token, shell choices, rows, folder and labels (tests_sidepanel.cpp)
-    TestTabRowAutoHide(); // TAB_STRIP.md "Auto-hiding the tab row" — when the auto-hiding title bar row shows: the bands, the rest, the hide delay, drags, the hold, peeks, keyboard, popups, a finger, the exhaustive sweep (tests_tabrow.cpp)
+    TestTabRowAutoHide(); // TAB_STRIP.md "Auto-hiding the tab row" — when the auto-hiding title bar row shows: the bands, the no-reveal ends (never from above the open side panel), the rest, the hide delay, drags, the hold, peeks, keyboard, popups, a finger, the exhaustive sweep (tests_tabrow.cpp)
+    TestTabTrail(); // TAB_TRAIL.md — Back / Forward's history across windows: visits, pass-through, close successor, step targets, re-keys, restored shells, lists, tab-trail.json (tests_tabtrail.cpp)
     TestAgentHarnessCore(); // SDK_HARNESS.md — the agent harness's model-free half: record, digest, settings, environment, readers (tests_harness.cpp)
     TestSessionSearchTools(); // SESSIONS.md section 9 — the AI search's tools: arguments, one search, result text, handlers, the stepwise gather (tests_harness.cpp)
     TestSessionSearchLog(); // SESSIONS.md section 9.17 — the AI search's conversation log (debug mode): lines, pairing, files, prune (tests_harness.cpp)
@@ -208,7 +234,10 @@ int wmain(int argc, wchar_t** argv)
     TestMessagingDirectory(); // MESSAGING.md §21.16 — the pinned directory (tests_messaging_directory.cpp)
     TestMessagingNewThread(); // MESSAGING.md §21.17 — title links, the You lines' title row, the new-thread picker (tests_messaging_newthread.cpp)
     TestMessagingTitleRows(); // MESSAGING.md §21.54 — every message in a topic names its session: the row, its place, the ⤴ lift (tests_messaging_titlerows.cpp)
+    TestConversationHoldTelegram(); // MESSAGING.md §21.60 — the conversation hold's notice, button and toasts (tests_messaging_card.cpp)
+    TestAutoRestartTelegram(); // MESSAGING.md §21.62 — the automatic restart's plan on the card: its line, 🔁 Restart now / ✋ Stop, the words and toasts (tests_messaging_card.cpp)
     TestMessagingCard(); // MESSAGING.md §21.24 — the card's two pages of buttons, the styled screen snapshot, the Screen Image PNG (tests_messaging_card.cpp)
+    TestMessagingCardEdits(); // MESSAGING.md §21.67 — which edits are worth a call: the rules, the card's facts, the real service from a change to Telegram's answer (tests_messaging_cardedits.cpp)
     TestConversationImage(); // MESSAGING.md §21.39 — All Screen: the part planner, the tall renderer, the layout, end to end (tests_conversation_image.cpp)
     TestMessagingTaps(); // MESSAGING.md §21.28 — a tapped button's answer held while its work runs: holds, scopes, the texts (tests_messaging_taps.cpp)
     TestMessagingFiles(); // MESSAGING.md §21.32.4 — the Telegram file links: the key, the paths, the rewrite, the linked set, the server end to end (tests_messaging_files.cpp)
@@ -232,17 +261,33 @@ int wmain(int argc, wchar_t** argv)
     TestMessagingNote(); // MESSAGING.md §21.59 — the session's note in Telegram: the note prompt's window and its verdicts, the expiry, /note, the composed note, the texts, the card's note block and its Note pages (tests_messaging_note.cpp)
     TestSideQuestion(); // MESSAGING.md §21.56 — /btw: the btw thread, the fork's prompt, the headless lines, the cost guard, the session link (reader, hub, a real loopback round trip), the topic's forms and texts, the stream runner (tests_side_question.cpp)
     TestRestoreWake(); // PERSISTENCE.md §14 — after a restart, the restored tabs that were busy wake once every window's focused tab launched (tests_restorewake.cpp)
+    TestBackgroundWorkWake(); // HOOKS.md "Background work a restart stopped — the wake" — the notices, the reading that decides the wake, the kinds, the windows, the context and the link command (tests_bgwake.cpp)
+    TestBackgroundWorkJudge(); // HOOKS.md "Background work at the error — continue in place" (2026-12-21) — the live work, the verdicts, the judge's words, the gate's method, the scanner's settle (tests_bgjudge.cpp)
+    TestLowRamPark(); // AGENT_MANAGER.md "The low-RAM park" — which tab a low-RAM park may take, the RAM line, the clamps, the settings (tests_lowrampark.cpp)
+    TestMessagingStateDb(); // MESSAGING.md §21.64 — the Telegram bot's state store, state.db (tests_messaging_statedb.cpp)
+    TestTabLanes(); // UI_THREAD.md §20e — the tab lanes' pure rules: liveness, started, the first panes (tests_tab_lanes.cpp)
+    TestBoardVirtualList(); // UI_THREAD.md §20j item 4 — the Agent Manager page's card key and default strides (tests_board_virtual.cpp)
+    TestLogAppender(); // UI_THREAD.md §20j item 5 — the logs' held append handles on real files (tests_log_appender.cpp)
+    TestIncrementalSummaryAnalysis(); // UI_THREAD.md §20j item 6 — the incremental summary analysis vs the classic one (tests_incremental_summary.cpp)
+    TestSummaryPacing(); // UI_THREAD.md §20j item 6 — the summary panel's pacing and sleep rules (tests_summary_pacing.cpp)
+    TestWindowNormalRect(); // PERSISTENCE.md §21 — the window record's normal rectangle rules (tests_window_normal_rect.cpp)
+    TestSessionFolderMove(); // FOLDER_GATE.md — the missing-folder gate's engine half: the project name, the probe, the move and its rollback (tests_folder_move.cpp)
+    TestKeepAwake(); // AGENT_MANAGER.md "Keep Awake" — the app-wide Keep Awake: the pure rule and the hub on a fake power backend (tests_keepawake.cpp)
     TestHeldTabRefs(); // PERSISTENCE.md §16 — a saved tab a restore could not bring back stays in the record (tests_restorewake.cpp)
     TestEngineHeldSessions(); // PERSISTENCE.md §16 — the engine's held-session set, the Telegram bot's window hold (tests_persistence.cpp)
     TestVoiceVocabulary(); // MESSAGING.md §21.43 / VOICE.md §5.5 — the voice notes' session vocabulary vs the POC's goldens (tests_voice.cpp)
     TestVoiceProtocol(); // VOICE.md §6.2 — the voice worker protocol's lines and its answer reader (tests_voice.cpp)
     TestVoiceCorrection(); // VOICE.md §5.5 — the correction layer's prompts, guard, command line and output reader (tests_voice.cpp)
     TestVoiceNoteRoute(); // MESSAGING.md §21.43 — a voice note goes where a typed message of its thread goes (tests_voice.cpp)
+    TestVoiceEchoPages(); // MESSAGING.md §21.43 / §21.30 — the 🎤 echo shows the whole transcript, over several messages when it must (tests_voice.cpp)
+    TestVoiceTextTopic(); // MESSAGING.md §21.66 — the 🎤 voice2text topic: its name and icon, the one-new-line ⬆️ Merge, the plain look, the records, the route, the state (tests_voice_text.cpp)
+    TestVoiceTextService(); // MESSAGING.md §21.66 — the real service from a voice note to the message Telegram gets: the words and nothing else, no 🎤, the clean-up of older ones (tests_voice_text.cpp)
     TestAiSessionTitle(); // AI_TITLES.md - a new session named by AI at its first prompt: the pure half, the registry read, the round trips, the hook tap (tests_ai_title.cpp)
     TestBackgroundSessionRules(); // OBSERVER.md §21 - Claude Code background sessions: the verbs, the shown job, the parent, the followed name, the sticky order (tests_background.cpp)
     TestBackgroundPresenceFacts(); // OBSERVER.md §21 - the presence rows' background fields and the parent's process facts (tests_background.cpp)
     TestBackgroundAttachSpawn(); // OBSERVER.md §21 - `claude attach <job>` and the spawn builders' background-job lookup (tests_background.cpp)
     TestBackgroundRegistry(); // OBSERVER.md §21 - detached jobs, the kept tab title, spares, the end of a tab-less record, /branch (tests_background.cpp)
+    TestNotifyCard(); // NOTIFICATIONS.md §11 - the card notifications' engine half: style, route, payload, stack, clock, summary, icon picture (tests_notify_card.cpp)
     TestTeams(); // TEAMS_CHANNEL.md — the bot-less Teams connector's pure core (tests_teams.cpp)
 
     BenchPromptAnchor();

@@ -16,7 +16,7 @@
       "name": "agentmaster-link",
       "source": "repo",
       "minClaudeCode": "2.1.322",
-      "summary": "Links the tab to Agentmaster so Telegram's /btw is answered inside the session from its prompt cache (off: a headless fork answers)."
+      "summary": "Links the tab to Agentmaster so Telegram's /btw is answered inside the session from its prompt cache (off: a headless fork answers), and so a session whose background work a restart stopped is woken with Resume."
     },
     {
       "name": "prompt-cut",

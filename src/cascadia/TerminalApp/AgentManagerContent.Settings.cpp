@@ -34,6 +34,8 @@
 // (settings-typed ids are printable), so it can never collide with something a user configured.
 static constexpr std::wstring_view kSpecifyModelSentinel = L"" "specify-model";
 #include "AgentMaster/AiSessionTitle.h" // AI_TITLES.md — the TAB TITLES section's AI title model (its default and the "" / "off" reading)
+#include "AgentMaster/NotificationCard.h" // NOTIFICATIONS.md §11 — the Notifications tab's STYLE choice (ParseNotificationStyle / NotificationStyleToken)
+#include "AgentMaster/NotificationSummary.h" // NOTIFICATIONS.md §11.4 — the AI summary model's default and its "" / "off" reading
 #include "AgentMaster/ClaudeSpawn.h" // NewSessionId (prompt ids)
 #include "AgentMaster/BundledMods.h" // BUNDLED_MODS.md — the Claude tab's MODS IN CLAUDE TABS switches and their status line
 #include "AgentMaster/LaunchPresetsOs.h" // PRESETS (HARNESSES.md): the Presets tab (config, keys, placeholders) + the successor combos' preset entries
@@ -298,68 +300,24 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void AgentManagerContent::_CycleKeepAwake()
+    void AgentManagerContent::_CycleKeepAwake() noexcept
     {
-        switch (_keepAwakeMode)
+        try
         {
-        case KeepAwakeMode::Off: _keepAwakeMode = KeepAwakeMode::Always; break;
-        case KeepAwakeMode::Always: _keepAwakeMode = KeepAwakeMode::WhileRunning; break;
-        case KeepAwakeMode::WhileRunning: _keepAwakeMode = KeepAwakeMode::Off; break;
+            // Step from the mode this button SHOWS — the app's mode as this window last heard it (SetKeepAwakeShown) — and
+            // ask the ONE hub (AGENT_MANAGER.md "Keep Awake"): it sets the mode, re-judges the hold at once (While running reads
+            // the fleet in this click), logs the change and tells every window, this one included (its hop repaints later).
+            auto& hub = ::Agentmaster::SharedKeepAwake();
+            hub.SetMode(::Agentmaster::KeepAwakeNextMode(_keepAwakeMode), L"the Agent Manager button");
+            // Repainted now from the hub, so the click's own button never waits for the listener's dispatcher hop.
+            SetKeepAwakeShown(hub.Mode(), hub.Held());
         }
-        // Re-evaluate the hold for the new mode immediately (queries the registry for WhileRunning) + repaint.
-        _RefreshKeepAwakeHold(nullptr);
-    }
-
-    // Compute the DESIRED execution-state hold for the current mode and apply it on a transition only (so a
-    // per-_Refresh call while nothing changed is a no-op OS-wise). WhileRunning holds iff a live session is
-    // actively Running — counted across the whole fleet (the hold is machine-global, and the Manager shows the
-    // whole fleet anyway), so the PC stays awake mid-turn but is allowed to sleep once every agent is at rest.
-    // `sessions`, when non-null, is the snapshot _Refresh already fetched (avoids a second Snapshot() copy).
-    void AgentManagerContent::_RefreshKeepAwakeHold(const std::vector<::Agentmaster::SessionInfo>* sessions)
-    {
-        bool desired = false;
-        switch (_keepAwakeMode)
+        catch (...)
         {
-        case KeepAwakeMode::Off:
-            desired = false;
-            break;
-        case KeepAwakeMode::Always:
-            desired = true;
-            break;
-        case KeepAwakeMode::WhileRunning:
-        {
-            const auto anyRunning = [](const std::vector<::Agentmaster::SessionInfo>& v) {
-                for (const auto& s : v)
-                {
-                    if (s.live && s.state == ::Agentmaster::SessionState::Running)
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            };
-            if (sessions)
-            {
-                desired = anyRunning(*sessions);
-            }
-            else if (_registry)
-            {
-                desired = anyRunning(_registry->SnapshotLive()); // anyRunning tests s.live anyway (perf — no archived deep copy)
-            }
-            break;
+            // Only the repaint can throw (XAML content and brushes; SetMode never throws): the mode is set, and the next hub
+            // notification repaints the button (Rule #18).
+            ::Agentmaster::AgentLogCaughtException(L"_CycleKeepAwake");
         }
-        }
-
-        if (desired != _keepAwakeHeld)
-        {
-            _keepAwakeHeld = desired;
-            constexpr DWORD esContinuous = 0x80000000; // ES_CONTINUOUS
-            constexpr DWORD esSystem = 0x00000001; // ES_SYSTEM_REQUIRED
-            constexpr DWORD esDisplay = 0x00000002; // ES_DISPLAY_REQUIRED
-            // Hold: continuous + system + display. Release: continuous alone clears the prior requirements.
-            ::SetThreadExecutionState(_keepAwakeHeld ? (esContinuous | esSystem | esDisplay) : esContinuous);
-        }
-        _UpdateKeepAwakeButton();
     }
 
     void AgentManagerContent::_UpdateKeepAwakeButton()
@@ -368,8 +326,8 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
-        // Repaint only on an actual (mode, held) transition — _RefreshKeepAwakeHold calls this on every
-        // _Refresh, and rebuilding the content + resource overrides each tick would churn (and flicker).
+        // Repaint only on an actual (mode, held) transition — SetKeepAwakeShown runs after every hub change in every window,
+        // and rebuilding the content + resource overrides each time would churn (and flicker).
         if (_keepAwakeRendered && _keepAwakeRenderedMode == _keepAwakeMode && _keepAwakeRenderedHeld == _keepAwakeHeld)
         {
             return;
@@ -378,20 +336,19 @@ namespace winrt::TerminalApp::implementation
         _keepAwakeRenderedMode = _keepAwakeMode;
         _keepAwakeRenderedHeld = _keepAwakeHeld;
 
-        const wchar_t* glyph = L"\xE708"; // default (Off): QuietHours-ish moon
+        // The icon is the one every Keep Awake surface draws for the mode (the menus' rows too): moon, power button, play.
+        // Always's power button replaced U+EC46, a second, smaller moon that read as "asleep" (KeepAwakeModeGlyph).
+        const wchar_t* glyph = ::Agentmaster::KeepAwakeModeGlyph(_keepAwakeMode);
         const wchar_t* label = L"Keep Awake";
         switch (_keepAwakeMode)
         {
-        case KeepAwakeMode::Off:
-            glyph = L"\xE708";
+        case ::Agentmaster::KeepAwakeMode::Off:
             label = L"Keep Awake";
             break;
-        case KeepAwakeMode::Always:
-            glyph = L"\xEC46"; // PowerButton
+        case ::Agentmaster::KeepAwakeMode::Always:
             label = L"Awake On";
             break;
-        case KeepAwakeMode::WhileRunning:
-            glyph = L"\xE768"; // Play -> "while running"
+        case ::Agentmaster::KeepAwakeMode::WhileRunning:
             label = L"Running Awake";
             break;
         }
@@ -407,11 +364,12 @@ namespace winrt::TerminalApp::implementation
         content.Children().Append(Text(label, 11, false, 1.0));
         _keepAwakeBtn.Content(content);
 
-        // Color: Off -> theme default; actively holding -> green; WhileRunning but idle (armed, not holding)
-        // -> amber, so the user can tell at a glance whether the machine is being kept awake right now. The
-        // colored states use PaintHoldButton so the fill (and white text) hold through hover/press instead of
-        // reverting to the subtle theme hover brush — base/hover(lighter)/pressed(darker) per state.
-        if (_keepAwakeMode == KeepAwakeMode::Off)
+        // Color: Off -> theme default; actively holding -> green; asked but not holding -> amber (While running with
+        // no session running, or a hold Windows refused — KeepAwakeToneOf), so the user can tell at a glance whether
+        // the machine is being kept awake right now. The colored states use PaintHoldButton so the fill (and white
+        // text) hold through hover/press instead of reverting to the subtle theme hover brush — base/hover(lighter)/
+        // pressed(darker) per state. The menus' Keep awake rows paint their selected segment with the same three colors.
+        if (_keepAwakeMode == ::Agentmaster::KeepAwakeMode::Off)
         {
             ClearHoldButton(_keepAwakeBtn);
         }
@@ -1108,6 +1066,10 @@ namespace winrt::TerminalApp::implementation
         _setSkipPermissions.Header(winrt::box_value(L"Skip permission prompts (bypass)"));
         AgentSetTip(_setSkipPermissions, L"Launch new sessions with --dangerously-skip-permissions \x2014 auto-accepts tool prompts so an unattended session never wedges on one. Off pins normal prompts instead. (It does NOT skip Claude's workspace-trust dialog \x2014 that is the setting below.)");
         panel.Children().Append(_setSkipPermissions);
+        _setShimSkipPermissions = ToggleSwitch{};
+        _setShimSkipPermissions.Header(winrt::box_value(L"Skip them for a claude you type in a tab too"));
+        AgentSetTip(_setShimSkipPermissions, L"When you type claude yourself in one of Agentmaster's tabs, start it with --dangerously-skip-permissions as well. Off: it starts in Claude Code's own permission mode, like in any other terminal. Applies to the next claude you type; one that is running keeps its mode. The switch above is for the sessions Agentmaster starts.");
+        panel.Children().Append(_setShimSkipPermissions);
         // Agentmaster: pre-trust the working directory so Claude's startup "Is this a project you
         // trust?" modal can never park an unattended tab (SessionModels.h / ClaudeSpawn.h).
         _setTrustWorkspace = ToggleSwitch{};
@@ -1178,14 +1140,24 @@ namespace winrt::TerminalApp::implementation
         AgentSetTip(_setResumeApiErrorTurns, L"A turn can die on an API error \x2014 \x201C" L"Connection lost mid-response\x201D, an overloaded or rate-limited API, a server error. Resuming such a session (Restart session, entering a Deactivated or restored tab, Resume here on the Sessions page) normally leaves Claude sitting at the error.\n\nWith this on, Agentmaster first adds ONE line to the session's transcript \x2014 the same line Claude Code writes when you rewind with Esc Esc \x2014 that steps the conversation back to just before the failed response. The resumed Claude then sees an interrupted turn and continues it by itself (Claude Code's CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1, which Agentmaster puts in the Global environment variables; a Restart or a Fork asks first: interrupted or uninterrupted). Nothing is deleted: the error and the half-written reply stay in the file on an abandoned branch.\n\nA refusal or a safety block is never retried. Restart waits (up to 15 s) for the old Claude to exit before it writes the line, because that Claude would otherwise put the error back on exit. Off: a resumed errored session waits at the error for you to type.");
         panel.Children().Append(_setResumeApiErrorTurns);
         // HOOKS.md "Connection lost mid-response — the automatic restart" (AppSettings::autoRestartOnConnectionLost; the user's
-        // request of 2026-11-08, widened to every cut-off response and to every temporary API failure on 2026-11-10). Sits under
-        // the take-back switch because it NEEDS it: the restart heals only by taking the error back. Each window reads it from
-        // its own settings copy, which this Save and the broadcast keep current, so it applies to the next such error with no
-        // restart of the app.
+        // request of 2026-11-08, widened to every cut-off response and to every temporary API failure on 2026-11-10, one series of
+        // restarts per stretch of trouble on 2026-11-25, and failed sign-ins on 2026-11-26). Sits under the take-back switch
+        // because it NEEDS it: the restart heals only by taking the error back. Each window reads it from its own settings copy,
+        // which this Save and the broadcast keep current, so it applies to the next such error with no restart of the app.
+        // ⚠ flows/06-interrupted-work.md INT-12 names the header: change both together.
         _setAutoRestartConnectionLost = ToggleSwitch{};
-        _setAutoRestartConnectionLost.Header(winrt::box_value(L"Restart a session by itself after a cut-off response or a temporary API failure"));
-        AgentSetTip(_setAutoRestartConnectionLost, L"When a turn dies because Claude's response was cut off \x2014 \x201C" L"API Error: Connection lost mid-response\x201D, \x201CThe response stopped arriving\x201D, \x201CServer error mid-response\x201D or any other error that ends \x201CThe response above may be incomplete.\x201D, and the \x201C\x2026 before a response was produced. Try again.\x201D ones \x2014 Agentmaster restarts that session by itself as \x201CRestart uninterrupted\x201D: the error is taken back (the switch above) and the restarted Claude continues the turn. No question is asked and the tab is not brought to the front; the restart happens in the window that holds the tab.\n\nA temporary API failure that Claude Code's own retries could not get past \x2014 an overloaded or failing server (\x201C" L"500 Internal server error\x201D, \x201C" L"529 Overloaded\x201D, any 5xx), \x201CServer is temporarily limiting requests (not your usage limit)\x201D, \x201C" L"Connection error.\x201D, \x201CRequest timed out\x201D and the like \x2014 is restarted the same way after a pause: 1 minute, then 5, then 15 (a little longer for some sessions, so one outage does not restart them all at once), at most 3 times per session in an hour. These errors are recognized by their words and by their HTTP status, not by one exact message.\n\nNever restarted: anything that needs you \x2014 a usage or session limit, usage credits, billing, signing in (/login), an API key, \x201Cuse /model to switch\x201D, a refusal, a prompt that is too long, a certificate problem \x2014 nor an error it does not recognize.\n\nIt waits while you have an unsent message in that session's input box (a restart would wipe it), while a prompt is being delivered, and while Claude still runs background work (a shell or an agent) that a restart would end \x2014 then it restarts. It never restarts twice for the same error, and a cut-off response at most 3 times per session in 30 minutes, so a connection that keeps dropping leaves the session in Error for you. A session you chose to keep stopped (\x201C" L"Fork interrupted\x201D / \x201CRestart interrupted\x201D) is never restarted by it.\n\nThe Error notification waits for the outcome: none when the turn runs again, the usual one if it does not within 2 minutes of the restart. A Prompt Queue Runner that the error paused (stop on error) is set back to Auto once the turn runs again.\n\nNeeds \x201C" L"Continue a turn that ended in an API error\x201D: without it a restart cannot continue the turn. Off: the session waits at the error for you, as before.");
+        _setAutoRestartConnectionLost.Header(winrt::box_value(L"Restart a session by itself after a cut-off response, a temporary API failure or a failed sign-in"));
+        AgentSetTip(_setAutoRestartConnectionLost, L"When a turn dies because Claude's response was cut off \x2014 \x201C" L"API Error: Connection lost mid-response\x201D, \x201CThe response stopped arriving\x201D, \x201CServer error mid-response\x201D or any other error that ends \x201CThe response above may be incomplete.\x201D, and the \x201C\x2026 before a response was produced. Try again.\x201D ones \x2014 Agentmaster restarts that session by itself as \x201CRestart uninterrupted\x201D: the error is taken back (the switch above) and the restarted Claude continues the turn. No question is asked and the tab is not brought to the front; the restart happens in the window that holds the tab.\n\nA temporary API failure that Claude Code's own retries could not get past \x2014 an overloaded or failing server (\x201C" L"500 Internal server error\x201D, \x201C" L"529 Overloaded\x201D, any 5xx), \x201CServer is temporarily limiting requests (not your usage limit)\x201D, \x201C" L"Connection error.\x201D, \x201CRequest timed out\x201D and the like \x2014 is restarted the same way. These errors are recognized by their words and by their HTTP status, not by one exact message. A cut-off response restarts at once; every later try of a stretch of trouble waits longer: 30 s, 1, 2, 4, 8, then every 10 minutes (up to 10 % sooner per session, so one outage does not restart them all at once), for 6 hours. The first session the API answers again wakes the others, 10 s apart.\n\nA failed sign-in \x2014 \x201CNot logged in \x00B7 Please run /login\x201D, \x201CPlease run /login \x00B7 API Error: 401\x2026\x201D, \x201CLogin expired\x201D, \x201COAuth token revoked\x201D \x2014 is restarted once the Claude login that every claude.exe shares changes: your /login in any tab, or another Claude Code refreshing it. Agentmaster watches only the time of Claude's login file, never its contents. While the login has not changed it waits for a sign-in instead of restarting; its tries are spaced 30 s, 1, 2, 4, 8, 16, then 30 minutes apart at least, for 6 hours.\n\nNever restarted: anything else that needs you \x2014 a usage or session limit, usage credits, billing, an API key, a cloud provider's credentials, \x201Cuse /model to switch\x201D, a refusal, a prompt that is too long, a certificate problem \x2014 nor an error it does not recognize.\n\nAn unsent message in that session's input box is carried across the restart and typed back. The restart waits while you are typing in that box, while a prompt is being delivered, and while Claude still runs background work (a shell or an agent) that a restart would end. It never restarts twice for the same error. The tab's badge counts down to the next try, with Restart now and Stop (so does the Telegram card). A session you chose to keep stopped (\x201C" L"Fork interrupted\x201D / \x201CRestart interrupted\x201D) is never restarted by it.\n\nThe Error notification waits: one toast only if the automatic restart gives up (at most one per kind of error every 5 minutes). A Prompt Queue Runner that the error paused (stop on error) is set back to Auto once the API answers again.\n\nNeeds \x201C" L"Continue a turn that ended in an API error\x201D: without it a restart cannot continue the turn. Off: the session waits at the error for you, as before.");
         panel.Children().Append(_setAutoRestartConnectionLost);
+        // HOOKS.md "Background work a restart stopped — the wake" (AppSettings::wakeAfterStoppedBackgroundWork; the user's request
+        // of 2026-12-04 and their picks: wake with a prompt, only for work the LAST turn waited on, "Resume" with what stopped as a
+        // system-reminder, today's restart question mapped). Sits with the two switches above: all three get a restarted session
+        // going again. Each window reads it from its own settings copy (this Save and the broadcast keep it current) when it arms
+        // a watch and again when it sends, so it applies to the next restart with no restart of the app.
+        _setWakeStoppedBackgroundWork = ToggleSwitch{};
+        _setWakeStoppedBackgroundWork.Header(winrt::box_value(L"Wake a session whose background work a restart stopped"));
+        AgentSetTip(_setWakeStoppedBackgroundWork, L"A turn can end while background work it started still runs \x2014 a run_in_background shell, a Monitor watch, a background agent \x2014 and Claude waits for that work to finish and wake it. A restart ends that work with its Claude: Agentmaster's own restart (an update, a crash), Restart session, a deactivated tab entered again. The resumed Claude then only notes \x201C" L"Background shell command didn't finish before the previous session ended\x201D and waits for you, often for hours.\n\nWith this on, when Claude Code reports such stopped work that the session's LAST turn started, and the resumed Claude goes on with nothing by itself, Agentmaster sends it \x201CResume\x201D through its bundled agentmaster-link mod (shown as a prompt from that plugin, not as yours), with what stopped \x2014 each command, its description and its output file \x2014 handed to the model as a system-reminder you do not see. Claude then checks what got done, starts again what it still waits on, and carries on.\n\nNever for a fork (its source still runs the work), never for work older than the last turn (a server started turns ago), never after you interrupted that turn, and never when you answered a restart \x201CRestart interrupted\x201D (\x201CRestart uninterrupted\x201D lets it wake). Needs the agentmaster-link mod (Claude Code 2.1.322+, bundled mods on). Logged as [bg-wake] in hooks.log. Off: such a session waits for your next message, as before.");
+        panel.Children().Append(_setWakeStoppedBackgroundWork);
         // SESSIONS.md §9.6 / SIDE_PANEL.md §2h: the AI search's PARK delay — how long its idle claude.exe lives after the
         // last use, on both surfaces (the Sessions page's AI toggle and the side panel's). One number: a park ends only the
         // process, so the trade-off is memory (~400 MB of commit while it lives) against the model's full context (a
@@ -1679,6 +1651,45 @@ namespace winrt::TerminalApp::implementation
         });
         panel.Children().Append(_setClaudeInstallBtn);
 
+        // POWERSHELL 7 (POWERSHELL7.md §4): the PowerShell every session runs in. The button is the same question a start without one
+        // asks; the path is the way out on a PC where nothing may be installed.
+        panel.Children().Append(SettingsSeparator(L"POWERSHELL 7 (every session runs in it)"));
+        _setPowerShell7Status = Text(L"", 12, false, 0.85);
+        _setPowerShell7Status.TextWrapping(TextWrapping::Wrap);
+        AgentSetTitledTip(_setPowerShell7Status, L"The PowerShell 7 sessions run in", L"Found on your PATH, in Program Files, from the Microsoft Store, scoop or a .NET tool, or named below. Its program is pwsh.exe; powershell.exe is the old Windows PowerShell 5.1, which sessions never use.");
+        panel.Children().Append(_setPowerShell7Status);
+        _setPowerShell7Path = TextBox{};
+        _setPowerShell7Path.Header(winrt::box_value(L"Use this pwsh.exe"));
+        _setPowerShell7Path.PlaceholderText(L"blank \x2014 find it by itself; or a full path to pwsh.exe");
+        AgentSetTip(_setPowerShell7Path, L"Name a pwsh.exe instead of letting Agentmaster find one, for example from Microsoft's ZIP, which needs no administrator rights. A path that is gone, or is no PowerShell 7, is passed over. Applies to sessions started from now on.");
+        AgentSetAutomationId(_setPowerShell7Path, L"am.settings.powerShell7Path");
+        panel.Children().Append(_setPowerShell7Path);
+        {
+            auto browse = Button{};
+            browse.Content(winrt::box_value(L"Browse for pwsh.exe\x2026"));
+            AgentSetTip(browse, L"Pick pwsh.exe with a file dialog. Save applies it.");
+            browse.Click([weak = get_weak()](const IInspectable&, const RoutedEventArgs&) {
+                if (const auto self = weak.get())
+                {
+                    self->_BrowseForPwsh();
+                }
+            });
+            panel.Children().Append(browse);
+        }
+        _setPowerShell7Install = Button{};
+        _setPowerShell7Install.Content(winrt::box_value(L"Install PowerShell 7\x2026"));
+        _setPowerShell7Install.Margin(Thickness{ 0, 6, 0, 0 });
+        _setPowerShell7Install.Visibility(Visibility::Collapsed);
+        AgentSetTip(_setPowerShell7Install, L"Download Microsoft's own installer and run it. Windows asks for administrator rights.");
+        AgentSetAutomationId(_setPowerShell7Install, L"am.settings.powerShell7Install");
+        _setPowerShell7Install.Click([weak = get_weak()](const IInspectable&, const RoutedEventArgs&) {
+            if (const auto self = weak.get(); self && self->_powerShell7InstallHandler)
+            {
+                self->_powerShell7InstallHandler();
+            }
+        });
+        panel.Children().Append(_setPowerShell7Install);
+
         // MODS IN CLAUDE TABS (BUNDLED_MODS.md): a switch per Claude Code mod this build ships, ON by default; each one
         // that is on loads into every Claude tab Agentmaster starts (--plugin-dir). The status line below says what the
         // next launch does with each, from the switches' CURRENT positions (each flip recomputes it), before Save.
@@ -1818,6 +1829,25 @@ namespace winrt::TerminalApp::implementation
         _setReapOrphans.Header(winrt::box_value(L"Shut down sessions whose terminal host has died"));
         AgentSetTip(_setReapOrphans, L"A session Agentmaster launched runs inside a hidden console host (OpenConsole.exe). If that host is killed outright \x2014 a force-kill of the app that also killed its console hosts, a crashed host \x2014 the session's pwsh + claude.exe never get the close signal a normal exit sends them, and they keep running with a DEAD console: no terminal can ever reach them again, they hold memory and their MCP servers, and their hooks can feed a newer instance phantom events for a conversation it has since resumed itself.\n\nWhen on (the default), the Fleet Observer ends such a session \x2014 only a process Agentmaster itself launched (its AM_SESSION stamp) whose console host is provably gone, after a 5-second grace \x2014 exactly what the missed close signal would have done. A hand-typed claude, a real Windows Terminal tab or any other program is never touched; a normal window close or app quit never trips this (the host exits AFTER its clients did).\n\nOff: such a session is still recognized as an orphan (it is not shown as an external) but is left running for you to end by hand. Logged as [orphan] / [orphan-reap] in hooks.log.");
         panel.Children().Append(_setReapOrphans);
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): park long-quiet sessions only while
+        // the PC is short of RAM. Two boxes, read on Save through the engine's clamps (LowRamPark.h decides which tab).
+        panel.Children().Append(SettingsSeparator(L"MEMORY"));
+        // Agentmaster (the "Always" mode, the owner's pick of 2026-12-21 "Always, after 24 quiet hours"): first in the section,
+        // because with it on the RAM line below no longer gates the park; the quiet-time box below applies to both modes.
+        _setIdleParkAlways = ToggleSwitch{};
+        _setIdleParkAlways.Header(winrt::box_value(L"Park long-quiet sessions always, not only when RAM is low"));
+        AgentSetTip(_setIdleParkAlways, L"When on, Agentmaster parks a session tab once it has been quiet for the hours below \x2014 whatever the free RAM \x2014 one tab a minute across all windows. Parking is what Deactivate does: claude.exe and its MCP servers end (about 1 GB of commit back per session), and the tab keeps its place, title, unsent draft, queue and runner mode; entering the tab resumes the conversation in a few seconds.\n\nThe same rules as the low-RAM park decide which tab may go: only a session at rest (Idle or Waiting-for-you) whose claude reports itself idle, with nothing queued or being sent, that you are not looking at and that is not pinned in Telegram.\n\nWhy: every dormant tab you open starts its claude, and nothing stops it again \x2014 in five days of production, 41 sessions were running, 34 of them untouched for over a day.\n\nOff (the default): the park acts only while the free RAM is below the line below. Logged as [idle park] in hooks.log.");
+        panel.Children().Append(_setIdleParkAlways);
+        _setLowRamParkBelowMb = TextBox{};
+        _setLowRamParkBelowMb.Header(winrt::box_value(L"Park long-quiet sessions when free RAM is below (MB)"));
+        _setLowRamParkBelowMb.PlaceholderText(L"0 = never (e.g. 4096)");
+        AgentSetTip(_setLowRamParkBelowMb, L"When the PC's free RAM falls below this many MB, Agentmaster parks the session tab that has been quiet the longest \x2014 one tab a minute, across all windows, until the free RAM is back above the line. Parking is what Deactivate does: claude.exe and its MCP servers end (about 1 GB back per session), and the tab keeps its place, title, unsent draft, queue and runner mode; entering the tab resumes the conversation in a few seconds.\n\nOnly a session at rest (Idle or Waiting-for-you) whose claude reports itself idle, with nothing queued or being sent, that you are not looking at, that is not pinned in Telegram, and that has been quiet for the hours below \x2014 since it became idle, or since you last visited it or sent it a prompt, whichever is later.\n\nBlank or 0 = never (the default); otherwise 256\x2013" L"262144. Logged as [low-ram park] in hooks.log.");
+        panel.Children().Append(_setLowRamParkBelowMb);
+        _setLowRamParkIdleHours = TextBox{};
+        _setLowRamParkIdleHours.Header(winrt::box_value(L"\x2026only sessions quiet for at least (hours)"));
+        _setLowRamParkIdleHours.PlaceholderText(L"24 (1\x2013" L"720)");
+        AgentSetTip(_setLowRamParkIdleHours, L"How long a session must have been quiet before the low-RAM park may take it: no activity of its own and no visit or prompt from you for this many hours. Blank resets to 24; the range is 1\x2013" L"720 (30 days).");
+        panel.Children().Append(_setLowRamParkIdleHours);
         // Agentmaster (PERSISTENCE.md §18): what a start does with SEVERAL windows that were open at the last exit. The
         // same setting the startup question's "Remember my choice" writes (the app exe, before any window exists), so this
         // box is also where a remembered answer is seen and undone. Read only at the next start: nothing to apply live.
@@ -2068,6 +2098,19 @@ namespace winrt::TerminalApp::implementation
             {
                 _setNotifySound.IsEnabled(on);
             }
+            // NOTIFICATIONS.md §11: the style and the summary belong to the notifications too.
+            if (_setNotifyStyle)
+            {
+                _setNotifyStyle.IsEnabled(on);
+            }
+            if (_setNotifySummary)
+            {
+                _setNotifySummary.IsEnabled(on);
+            }
+            if (_setNotifySummaryModel)
+            {
+                _setNotifySummaryModel.IsEnabled(on && _setNotifySummary && _setNotifySummary.IsOn());
+            }
         });
         panel.Children().Append(_setNotifyEnabled);
         {
@@ -2091,6 +2134,36 @@ namespace winrt::TerminalApp::implementation
             mkStateBox(_setNotifyDone, L"Done", L"Notify on Running \x2192 Done \x2014 the session ended and claude exited.");
             mkStateBox(_setNotifyError, L"Error", L"Notify on Running \x2192 Error \x2014 the turn died on an API failure (rate limit, overloaded, prompt too long, \x2026).");
         }
+        // NOTIFICATIONS.md §11 (the user's picks of 2026-11-27): HOW a notification looks, and its AI summary. Greyed with the
+        // master like the rest of the notification's settings.
+        panel.Children().Append(SettingsSeparator(L"STYLE"));
+        _setNotifyStyle = ComboBox{};
+        _setNotifyStyle.Header(winrt::box_value(L"Notification style"));
+        _setNotifyStyle.Items().Append(winrt::box_value(L"Agentmaster's card (default)")); // index 0 == "card"
+        _setNotifyStyle.Items().Append(winrt::box_value(L"Windows notification, with the card's animated icon")); // index 1 == "windows"
+        // Index 2 == "original" (the user's "return back to the original notification using windows builtin", 2026-11-28):
+        // Windows' notification as it was before the card, with no picture. The AI summary switch below still applies (their
+        // note: "write an ai summary should be true by default"), so it stays enabled for this style too.
+        _setNotifyStyle.Items().Append(winrt::box_value(L"Windows notification (original)"));
+        AgentSetTip(_setNotifyStyle, L"Agentmaster's card: the session's side panel card pops up in the main screen's bottom-right corner \x2014 its animated status icon, the state in its color, the AI summary, the prompt, Claude's reply, the queue \x2014 and the Windows notification goes quietly into the notification center (a click there brings the card back). A click on the card jumps to the tab; a right click opens the tab's own menu. With Do not disturb, Focus or a full-screen app, Windows' own notification is shown instead.\n\nWindows notification, with the card's animated icon: Windows' own notification, with the card's animated status icon beside the title.\n\nWindows notification (original): Windows' own notification as it was before the card: the session's title, \x201CHas completed after \x2026 and is \x2026\x201D and your prompt, with no picture. With the AI summary on, the summary takes the prompt's line. Like the others, it leaves the notification center once you read the session.");
+        panel.Children().Append(_setNotifyStyle);
+        _setNotifySummary = ToggleSwitch{};
+        _setNotifySummary.Header(winrt::box_value(L"Write an AI summary on each notification"));
+        AgentSetTip(_setNotifySummary, L"When a turn ends, a small model reads it and writes one or two lines of fast context \x2014 what was done and what the session needs from you now \x2014 for the notification. The notification waits for it (at most 20 seconds) and goes out without it after that. Each summary is one hidden Claude Code call on this PC's login: the turn that just ended is sent, as the turn itself already was. Default on.");
+        _setNotifySummary.Toggled([this](const IInspectable&, const RoutedEventArgs&) {
+            // The model only matters while summaries are written (and while notifications are on at all).
+            if (_setNotifySummaryModel && _setNotifySummary && _setNotifyEnabled)
+            {
+                _setNotifySummaryModel.IsEnabled(_setNotifyEnabled.IsOn() && _setNotifySummary.IsOn());
+            }
+        });
+        panel.Children().Append(_setNotifySummary);
+        _setNotifySummaryModel = ComboBox{};
+        _setNotifySummaryModel.Header(winrt::box_value(L"AI summary model"));
+        _setNotifySummaryModel.Items().Append(winrt::box_value(L"Haiku 5.5 (default, fastest)")); // index 0 == claude-haiku-5-5
+        _setNotifySummaryModel.Items().Append(winrt::box_value(L"Sonnet 5.5")); // index 1 == claude-sonnet-5-5
+        AgentSetTip(_setNotifySummaryModel, L"The model that writes the summary. The notification waits for it, so the fastest is the default.");
+        panel.Children().Append(_setNotifySummaryModel);
         panel.Children().Append(SettingsSeparator(L"DELIVERY"));
         _setNotifySuppressFocused = ToggleSwitch{};
         _setNotifySuppressFocused.Header(winrt::box_value(L"Skip when the tab is focused"));
@@ -2403,7 +2476,7 @@ namespace winrt::TerminalApp::implementation
         _setAutoHideTabRow = ToggleSwitch{};
         _setAutoHideTabRow.Header(winrt::box_value(L"Auto-hide the tab row"));
         AgentSetAutomationId(_setAutoHideTabRow, L"am.settings.autoHideTabRow");
-        AgentSetTip(_setAutoHideTabRow, L"Hide the window's top row \x2014 the tabs, Home, + and \x25BE, and the minimize / maximize / close buttons \x2014 like the Windows taskbar's auto-hide. Rest the pointer at the window's top edge and it slides out over the terminal, which never resizes; it slides away 0.6 s after the pointer leaves it. It stays while a menu from it is open and while the Agent Manager page is shown; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Alt+1\x2026" L"9 show it for a moment. The same switch as the \x25BE menu's \x201C" L"Auto-hide the tab row\x201D. Needs Windows Terminal's tabs in the title bar (its default). Applies at once in every window \x2014 no Save needed. Default off.");
+        AgentSetTip(_setAutoHideTabRow, L"Hide the window's top row \x2014 the tabs, Home, + and \x25BE, and the minimize / maximize / close buttons \x2014 like the Windows taskbar's auto-hide. Rest the pointer at the window's top edge and it slides out over the terminal, which never resizes; it slides away 0.6 s after the pointer leaves it. Above the open side panel the edge does nothing, so the panel's header stays reachable. It stays while a menu from it is open and while the Agent Manager page is shown; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Alt+1\x2026" L"9 show it for a moment. The same switch as the \x25BE menu's \x201C" L"Auto-hide the tab row\x201D. Needs Windows Terminal's tabs in the title bar (its default). Applies at once in every window \x2014 no Save needed. Default off.");
         _setAutoHideTabRow.Toggled([this](const IInspectable&, const RoutedEventArgs&) {
             if (_seedingAutoHideTabRow)
             {
@@ -2629,8 +2702,14 @@ namespace winrt::TerminalApp::implementation
         _setAiTitleModel.Header(winrt::box_value(L"AI title model"));
         _setAiTitleModel.Items().Append(winrt::box_value(L"Sonnet 5.5 (default)")); // index 0 == claude-sonnet-5-5
         _setAiTitleModel.Items().Append(winrt::box_value(L"Haiku 5.5 (faster)")); // index 1 == claude-haiku-5-5
-        AgentSetTip(_setAiTitleModel, L"The model that names a new session. Each title is one hidden Claude Code call on this PC's login (a few seconds, a few hundred tokens); the session's first prompt (its first 2,000 characters) and the folder's tab titles are sent, as the prompt itself is anyway.");
+        AgentSetTip(_setAiTitleModel, L"The model that names a new session (and answers Telegram's /retitle). Each title is one hidden Claude Code call on this PC's login (a few seconds, a few hundred tokens); the session's first prompt (its first 2,000 characters) and up to 20 titles of your other tabs are sent, as the prompt itself is anyway.");
         panel.Children().Append(_setAiTitleModel);
+        // AI_TITLES.md §7a — THE INSTRUCTIONS (the user's request of 2026-12-02): each naming call's system prompt in a box of
+        // its own, always shown and scrolling inside, starting on today's built-in prompt — the user's picks that day: "Two
+        // boxes", "Shown, scrolls", "you must maintain today's prompts". The first-prompt naming's box first (the switches
+        // above are its), then /retitle's.
+        _BuildAiTitleInstructionsBox(panel, false, _setAiTitleInstructions, _setAiTitleInstructionsStatus);
+        _BuildAiTitleInstructionsBox(panel, true, _setAiRetitleInstructions, _setAiRetitleInstructionsStatus);
         // FAVORITES.md §5a: which glyph marks a FAVORITE (starred) session on its live tab — Crown
         // (default, a gold crown at the status dot's NW) or Star (the status dot foregrounded on a white,
         // golden-tipped star). GLOBAL across windows; applied live on Save + cross-window broadcast.
@@ -3027,7 +3106,7 @@ namespace winrt::TerminalApp::implementation
             _setSidePanelCard.Items().Append(winrt::box_value(L"Cognac & Cream")); // index 0 == SidePanelCardLeather::Cognac (default)
             _setSidePanelCard.Items().Append(winrt::box_value(L"Charcoal & Silver")); // index 1 == SidePanelCardLeather::Charcoal
             _setSidePanelCard.VerticalAlignment(VerticalAlignment::Center);
-            AgentSetTip(_setSidePanelCard, L"The leather of the small card a collapsed side panel leaves on the terminal's edge (\x22ef \x2192 Collapse the side panel): Cognac & Cream (default, cream stitches on saddle leather) or Charcoal & Silver (silver stitches on pebbled gray, the app's own color). The card hides itself until the pointer comes near the edge; a click on it expands the panel. Every window's card follows on Save.");
+            AgentSetTip(_setSidePanelCard, L"The leather of the small card a collapsed side panel leaves on the terminal's edge (\x22ef \x2192 Collapse the side panel): Cognac & Cream (default, cream stitches on saddle leather) or Charcoal & Silver (silver stitches on pebbled gray, the app's own color). The card hides itself until the pointer comes near the edge (once a window's panel goes unopened for more than 5 days of use, near the card itself); a click on it expands the panel. Every window's card follows on Save.");
             // The preview follows the box at once (a pick before Save shows what Save will give).
             _setSidePanelCard.SelectionChanged([this](const IInspectable&, const SelectionChangedEventArgs&) { _UpdateSidePanelCardPreview(); });
             row.Children().Append(_setSidePanelCard);
@@ -3445,6 +3524,10 @@ namespace winrt::TerminalApp::implementation
         {
             _setSkipPermissions.IsOn(_appSettings.skipPermissions);
         }
+        if (_setShimSkipPermissions)
+        {
+            _setShimSkipPermissions.IsOn(_appSettings.shimSkipPermissions);
+        }
         if (_setTrustWorkspace)
         {
             _setTrustWorkspace.IsOn(_appSettings.trustWorkspaceOnLaunch);
@@ -3484,6 +3567,11 @@ namespace winrt::TerminalApp::implementation
             const auto& exe = ::Agentmaster::SharedEngine().claudeExePath;
             _setClaudeDetected.Text(winrt::hstring{ exe.empty() ? std::wstring{ L"Detected: none \x2014 Claude launch/fork/resume is disabled until a native claude.exe is found" } : (L"Detected: " + exe) });
         }
+        if (_setPowerShell7Path)
+        {
+            _setPowerShell7Path.Text(winrt::hstring{ _appSettings.powerShell7Path });
+        }
+        RefreshPowerShell7Row();
         if (_setClaudeInstallBtn)
         {
             // Offer the one-click fix only when a native claude.exe is missing; label it for the situation.
@@ -3564,6 +3652,10 @@ namespace winrt::TerminalApp::implementation
         {
             _setAutoRestartConnectionLost.IsOn(_appSettings.autoRestartOnConnectionLost); // HOOKS.md "Connection lost mid-response — the automatic restart"
         }
+        if (_setWakeStoppedBackgroundWork)
+        {
+            _setWakeStoppedBackgroundWork.IsOn(_appSettings.wakeAfterStoppedBackgroundWork); // HOOKS.md "Background work a restart stopped — the wake"
+        }
         if (_setSessionsAiPark)
         {
             // Shown clamped, the way every surface that arms the park reads it (a hand-edited 0 shows the 120 it means).
@@ -3593,6 +3685,21 @@ namespace winrt::TerminalApp::implementation
         if (_setReapOrphans)
         {
             _setReapOrphans.IsOn(_appSettings.reapOrphanedSessions);
+        }
+        if (_setLowRamParkBelowMb)
+        {
+            // AGENT_MANAGER.md "The low-RAM park": shown clamped, as the window's check reads it; 0 (off) shows blank so the
+            // placeholder explains it.
+            const uint32_t below = ::Agentmaster::ClampLowRamParkBelowMb(_appSettings.lowRamParkBelowMb);
+            _setLowRamParkBelowMb.Text(below == 0 ? winrt::hstring{} : winrt::hstring{ std::to_wstring(below) });
+        }
+        if (_setLowRamParkIdleHours)
+        {
+            _setLowRamParkIdleHours.Text(winrt::hstring{ std::to_wstring(::Agentmaster::ClampLowRamParkIdleHours(_appSettings.lowRamParkIdleHours)) });
+        }
+        if (_setIdleParkAlways)
+        {
+            _setIdleParkAlways.IsOn(_appSettings.idleParkAlways); // the park's "Always" mode (AGENT_MANAGER.md "The low-RAM park")
         }
         if (_setReopenWindows)
         {
@@ -3670,6 +3777,48 @@ namespace winrt::TerminalApp::implementation
         if (_setNotifySound)
         {
             _setNotifySound.IsOn(_appSettings.notifySound);
+        }
+        // NOTIFICATIONS.md §11: the style (anything but "windows" or "original" is the card, ParseNotificationStyle), the summary
+        // switch and its model, and their enabled state against the master (seeded explicitly, like the rest of this tab).
+        if (_setNotifyStyle)
+        {
+            const auto style = ::Agentmaster::ParseNotificationStyle(_appSettings.notificationStyle);
+            _setNotifyStyle.SelectedIndex(style == ::Agentmaster::NotificationStyle::Windows         ? 1 :
+                                          style == ::Agentmaster::NotificationStyle::WindowsOriginal ? 2 :
+                                                                                                       0);
+            _setNotifyStyle.IsEnabled(_appSettings.notificationsEnabled);
+        }
+        if (_setNotifySummary)
+        {
+            _setNotifySummary.IsOn(_appSettings.notifySummary);
+            _setNotifySummary.IsEnabled(_appSettings.notificationsEnabled);
+        }
+        if (_setNotifySummaryModel)
+        {
+            // Items: 0 Haiku 5.5 (the default, also for "" and "off"), 1 Sonnet 5.5, and a third one for any other id the file
+            // names — shown as it is and written back by the Save (the AI title model's rule). A third item an earlier open added
+            // goes first: the cog seeds again on every open.
+            while (_setNotifySummaryModel.Items().Size() > 2)
+            {
+                _setNotifySummaryModel.Items().RemoveAtEnd();
+            }
+            _notifySummaryModelCustom.clear();
+            const std::wstring model = ::Agentmaster::NotifySummaryModelOrDefault(_appSettings.notifySummaryModel);
+            if (model == ::Agentmaster::kNotifySummaryDefaultModel)
+            {
+                _setNotifySummaryModel.SelectedIndex(0);
+            }
+            else if (model == L"claude-sonnet-5-5")
+            {
+                _setNotifySummaryModel.SelectedIndex(1);
+            }
+            else
+            {
+                _notifySummaryModelCustom = model;
+                _setNotifySummaryModel.Items().Append(winrt::box_value(winrt::hstring{ model }));
+                _setNotifySummaryModel.SelectedIndex(2);
+            }
+            _setNotifySummaryModel.IsEnabled(_appSettings.notificationsEnabled && _appSettings.notifySummary);
         }
         if (_setMsgEnabled)
         {
@@ -4124,6 +4273,21 @@ namespace winrt::TerminalApp::implementation
                 _setAiTitleModel.SelectedIndex(2);
             }
         }
+        // AI_TITLES.md §7a: each instructions box opens on exactly what its call sends — the stored text (normalized: LF line
+        // breaks, the length cap), else the built-in prompt (AiTitleInstructionsOrDefault) — so the box never shows one thing
+        // while the model is told another. Every open re-seeds it: a Cancel's edits are gone on the next open.
+        if (_setAiTitleInstructions)
+        {
+            _setAiTitleInstructions.Text(winrt::hstring{ ::Agentmaster::AiTitle::AiTitleInstructionsOrDefault(_appSettings.aiTitleInstructions,
+                                                                                                             ::Agentmaster::AiTitle::AiTitleSystemPrompt()) });
+        }
+        if (_setAiRetitleInstructions)
+        {
+            _setAiRetitleInstructions.Text(winrt::hstring{ ::Agentmaster::AiTitle::AiTitleInstructionsOrDefault(_appSettings.aiRetitleInstructions,
+                                                                                                               ::Agentmaster::AiTitle::AiRetitleSystemPrompt()) });
+        }
+        // Explicit: a re-seed of the same text raises no TextChanged, and the lines must say what THIS open shows.
+        _RefreshAiTitleInstructionsStatus();
         if (_setFavoriteIcon)
         {
             // Items: 0 == Crown (default), 1 == Star.
@@ -4329,8 +4493,10 @@ namespace winrt::TerminalApp::implementation
         // Updater is gated to the channels the releases target (Updater::IsUpdaterChannel): the
         // RELEASE package + a PORTABLE copy (which self-updates in place via the release's zip
         // asset). On a dev / plain-unpackaged build the GitHub release is NOT a self-update
-        // (different package + always-"behind" the 0.0.1.0 placeholder), so don't check or offer
-        // it: disable the button, hide the changelog links, and explain. The eligible installs
+        // (different package + always-"behind" the 0.0.1.0 placeholder), and neither is it for a
+        // release package registered from a layout folder (a swap or `amb install` updates that one),
+        // so don't check or offer it: disable the button, hide the changelog links, and explain
+        // (Updater::CurrentUpdaterChannelOffNote says which of the two applies). The eligible installs
         // check (silently on open) + show "vX.Y.Z available!".
         const bool updaterChannel = ::Agentmaster::Updater::IsUpdaterChannel();
         // Wedge-proofing: the in-flight flag + "Checking…" label are normally restored by the check's
@@ -4366,7 +4532,10 @@ namespace winrt::TerminalApp::implementation
             }
             else
             {
-                _setUpdateStatus.Text(L"Dev build \x2014 the updater manages the Release install (rebuild to update this one).");
+                // Why nothing is offered (Updater::UpdaterChannelOffNote): a dev build is updated by rebuilding; a release
+                // package registered from a layout folder (a swap, `amb install`) by a layout swap, never by a GitHub
+                // release (2026-12-03: one older than the running build was offered to production).
+                _setUpdateStatus.Text(winrt::hstring{ ::Agentmaster::Updater::CurrentUpdaterChannelOffNote() });
                 _setUpdateStatus.Foreground(SolidColorBrush{ ColorHelper::FromArgb(0xFF, 0x99, 0x99, 0x99) });
             }
         }
@@ -4434,9 +4603,12 @@ namespace winrt::TerminalApp::implementation
     }
 
     // ---- The cog shown over the WINDOW (SIDE_PANEL.md §2i "Settings over the tab") ----------------------------------------
-    // The side panel's ⋯ ▸ Settings (TerminalPage::_SidePanelOpenSettings) shows THIS cog over the tab on screen: its layer
-    // moves out of _root into the window's content area for the stay, and comes back to _root when it is shown on this page
-    // again (_ShowSettings) or parked (ParkSettingsOverlay). AgentManagerContent.h has each member's contract.
+    // Every way to Agentmaster's settings outside this page's own ⚙ — the side panel's ⋯ ▸ Settings, the tab row ▾ menu's and
+    // the "+" launcher footer's "Agentmaster settings" (all through TerminalPage::_OpenAgentmasterSettingsInPlace) — shows
+    // THIS cog over the tab on screen: its layer moves out of _root into the window's content area for the stay, and comes
+    // back to _root when it is shown on this page again (_ShowSettings) or parked (ParkSettingsOverlay). Every move goes
+    // through _MoveSettingsLayer, which finds the layer in _root by its Children (the visual tree cannot name a parent that
+    // is off the live tree). AgentManagerContent.h has each member's contract.
 
     void AgentManagerContent::ShowSettingsOverlayIn(const Panel& host, std::function<void(bool)> closed)
     {
@@ -4584,19 +4756,43 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         // In another panel (_root, or the window's): out of it first — XAML gives an element one parent, and Append of a
-        // parented element throws.
-        if (const auto parent = VisualTreeHelper::GetParent(layer))
+        // parented element throws ("Element is already the child of another element", 0x800F1000).
+        // 1. _root, the layers' home, asked through its Children. Never through the visual tree alone: off the live tree,
+        //    VisualTreeHelper::GetParent answers NULL although the layer is still in _root's Children (the 2026-11-26 probe,
+        //    tools/xaml-offtree-parent-probe), and _root IS off the live tree whenever a tab is on screen — the very moment
+        //    a stay over the window's tab begins. Asking the tree alone, that first move appended a still-parented layer and
+        //    threw, so the side panel's ⋯ ▸ Settings never once opened over a tab (production 0.8.0.18's hooks.log:
+        //    "[exc] ShowSettingsOverlayIn: … Element is already the child of another element."), and the cog's "Specify a
+        //    model" prompt failed the same way over a tab. When target IS _root, this finds nothing (target's own Children
+        //    were asked above) and the layer is in the window's panel: step 2.
+        bool removed = false;
+        if (_root)
         {
-            const auto panel = parent.try_as<Panel>();
-            if (!panel)
-            {
-                // Never built that way (both layers are only ever Panel children); refuse rather than orphan the layer.
-                throw winrt::hresult_error(E_UNEXPECTED, L"a settings layer's parent is not a Panel");
-            }
+            const auto home = _root.Children();
             uint32_t from = 0;
-            if (panel.Children().IndexOf(layer, from))
+            if (home.IndexOf(layer, from))
             {
-                panel.Children().RemoveAt(from);
+                home.RemoveAt(from);
+                removed = true;
+            }
+        }
+        // 2. Anywhere else — the window's panel of a stay over the window, on the way home — through the visual tree. That
+        //    panel is the window's own content area, always in the live tree, where GetParent names it.
+        if (!removed)
+        {
+            if (const auto parent = VisualTreeHelper::GetParent(layer))
+            {
+                const auto panel = parent.try_as<Panel>();
+                if (!panel)
+                {
+                    // Never built that way (both layers are only ever Panel children); refuse rather than orphan the layer.
+                    throw winrt::hresult_error(E_UNEXPECTED, L"a settings layer's parent is not a Panel");
+                }
+                uint32_t from = 0;
+                if (panel.Children().IndexOf(layer, from))
+                {
+                    panel.Children().RemoveAt(from);
+                }
             }
         }
         if (index >= 0 && static_cast<uint32_t>(index) < children.Size())
@@ -4785,6 +4981,10 @@ namespace winrt::TerminalApp::implementation
         {
             _appSettings.skipPermissions = _setSkipPermissions.IsOn();
         }
+        if (_setShimSkipPermissions)
+        {
+            _appSettings.shimSkipPermissions = _setShimSkipPermissions.IsOn();
+        }
         if (_setTrustWorkspace)
         {
             _appSettings.trustWorkspaceOnLaunch = _setTrustWorkspace.IsOn();
@@ -4816,6 +5016,14 @@ namespace winrt::TerminalApp::implementation
         // ENV_VARS.md: global editor -> _appSettings.env; flush the per-directory draft -> dir-env.json.
         _SaveEnvVarsArea();
         _SavePresetsArea(); // PRESETS: launch-presets.json + typed keys into Windows Credential Manager
+        if (_setPowerShell7Path)
+        {
+            // Explorer's "Copy as path" puts quotes around it.
+            std::wstring p{ _setPowerShell7Path.Text() };
+            const auto first = p.find_first_not_of(L" \t\"");
+            const auto last = p.find_last_not_of(L" \t\"");
+            _appSettings.powerShell7Path = first == std::wstring::npos ? std::wstring{} : p.substr(first, last - first + 1);
+        }
         if (_setClaudeExePath)
         {
             std::wstring p{ _setClaudeExePath.Text() };
@@ -4933,6 +5141,10 @@ namespace winrt::TerminalApp::implementation
         {
             _appSettings.autoRestartOnConnectionLost = _setAutoRestartConnectionLost.IsOn(); // HOOKS.md "Connection lost mid-response — the automatic restart"
         }
+        if (_setWakeStoppedBackgroundWork)
+        {
+            _appSettings.wakeAfterStoppedBackgroundWork = _setWakeStoppedBackgroundWork.IsOn(); // HOOKS.md "Background work a restart stopped — the wake"
+        }
         if (_setSessionsAiPark)
         {
             // SESSIONS.md §9.6: the digits of the box (a blank, a "0" or garbage reads 0, which the clamp turns into the
@@ -4978,6 +5190,34 @@ namespace winrt::TerminalApp::implementation
         if (_setReapOrphans)
         {
             _appSettings.reapOrphanedSessions = _setReapOrphans.IsOn();
+        }
+        // AGENT_MANAGER.md "The low-RAM park": the digits of each box, at most seven of them so an absurd entry cannot
+        // overflow before its clamp sees it (blank / garbage reads 0: the line's "never", the quiet time's 24 hours).
+        // Held in a local first: a range-for over a view of the temporary Text() would read a destroyed string.
+        const auto lowRamDigits = [](const winrt::hstring& text) -> uint32_t {
+            uint32_t v = 0;
+            for (const wchar_t c : std::wstring_view{ text })
+            {
+                if (c >= L'0' && c <= L'9' && v < 1000000)
+                {
+                    v = v * 10 + static_cast<uint32_t>(c - L'0');
+                }
+            }
+            return v;
+        };
+        if (_setLowRamParkBelowMb)
+        {
+            const winrt::hstring typed = _setLowRamParkBelowMb.Text();
+            _appSettings.lowRamParkBelowMb = ::Agentmaster::ClampLowRamParkBelowMb(lowRamDigits(typed));
+        }
+        if (_setLowRamParkIdleHours)
+        {
+            const winrt::hstring typed = _setLowRamParkIdleHours.Text();
+            _appSettings.lowRamParkIdleHours = ::Agentmaster::ClampLowRamParkIdleHours(lowRamDigits(typed));
+        }
+        if (_setIdleParkAlways)
+        {
+            _appSettings.idleParkAlways = _setIdleParkAlways.IsOn(); // read live by every window's next check
         }
         if (_setReopenWindows)
         {
@@ -5042,6 +5282,29 @@ namespace winrt::TerminalApp::implementation
         if (_setNotifySound)
         {
             _appSettings.notifySound = _setNotifySound.IsOn();
+        }
+        // NOTIFICATIONS.md §11: the style, the summary and its model — read back even while greyed (they still hold the user's
+        // stored choice, the checkboxes' rule above).
+        if (_setNotifyStyle)
+        {
+            // The list's order is the style's: 0 card, 1 Windows with the icon, 2 the original Windows notification (anything
+            // else, e.g. no selection, saves the default card).
+            const auto index = _setNotifyStyle.SelectedIndex();
+            _appSettings.notificationStyle = std::wstring{ ::Agentmaster::NotificationStyleToken(index == 1 ? ::Agentmaster::NotificationStyle::Windows :
+                                                                                                 index == 2 ? ::Agentmaster::NotificationStyle::WindowsOriginal :
+                                                                                                              ::Agentmaster::NotificationStyle::Card) };
+        }
+        if (_setNotifySummary)
+        {
+            _appSettings.notifySummary = _setNotifySummary.IsOn();
+        }
+        if (_setNotifySummaryModel)
+        {
+            // No selection (-1) reads as the default, like a missing field; the third item writes back the id it shows.
+            const int32_t pick = _setNotifySummaryModel.SelectedIndex();
+            _appSettings.notifySummaryModel = pick == 1                                         ? std::wstring{ L"claude-sonnet-5-5" } :
+                                              (pick == 2 && !_notifySummaryModelCustom.empty()) ? _notifySummaryModelCustom :
+                                                                                                  std::wstring{ ::Agentmaster::kNotifySummaryDefaultModel };
         }
         if (_setMsgEnabled)
         {
@@ -5433,6 +5696,20 @@ namespace winrt::TerminalApp::implementation
                                         (pick == 2 && !_aiTitleModelCustom.empty()) ? _aiTitleModelCustom :
                                                                                       std::wstring{ ::Agentmaster::AiTitle::kAiTitleDefaultModel };
         }
+        // AI_TITLES.md §7a: the two instructions boxes. A box that still holds the built-in prompt (line breaks and trailing
+        // blanks aside) or nothing stores "" — the setting keeps following the built-in prompt, a later build's better wording
+        // included; anything else is the user's own system prompt, stored with LF line breaks (AiTitleInstructionsToSave). Read
+        // by every naming call fresh: no live re-apply.
+        if (_setAiTitleInstructions)
+        {
+            _appSettings.aiTitleInstructions =
+                ::Agentmaster::AiTitle::AiTitleInstructionsToSave(std::wstring_view{ _setAiTitleInstructions.Text() }, ::Agentmaster::AiTitle::AiTitleSystemPrompt());
+        }
+        if (_setAiRetitleInstructions)
+        {
+            _appSettings.aiRetitleInstructions =
+                ::Agentmaster::AiTitle::AiTitleInstructionsToSave(std::wstring_view{ _setAiRetitleInstructions.Text() }, ::Agentmaster::AiTitle::AiRetitleSystemPrompt());
+        }
         if (_setFavoriteIcon)
         {
             // Items: 0 == Crown (default), 1 == Star.
@@ -5518,6 +5795,12 @@ namespace winrt::TerminalApp::implementation
             _appSettings.tabColorPickerAdvancedOpen = disk.tabColorPickerAdvancedOpen; // ditto for the picker's More/Less "advanced" inputs
             _appSettings.transcriptOverlayLevel = disk.transcriptOverlayLevel; // the transcript overlay's last-picked level, written by the overlay's own RMW
             _appSettings.transcriptOverlayWrapLines = disk.transcriptOverlayWrapLines; // the transcript overlay's ↵ line-wrap toggle, written by the overlay's own RMW
+            _appSettings.transcriptOverlayShowChain = disk.transcriptOverlayShowChain; // the transcript overlay's chain toggle, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3p)
+            _appSettings.transcriptOverlayFullScreen = disk.transcriptOverlayFullScreen; // the transcript overlay's ⛶ full-screen toggle, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3n)
+            _appSettings.transcriptOverlayDiffShowTemp = disk.transcriptOverlayDiffShowTemp; // the Diff tab's temp button, written by the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3l "Temp files")
+            _appSettings.transcriptOverlayDiffSyncOutline = disk.transcriptOverlayDiffSyncOutline; // the Diff tab's sync button, the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3l "Scroll sync")
+            _appSettings.transcriptOverlayDiffOutlineWidth = disk.transcriptOverlayDiffOutlineWidth; // the Diff outline's dragged width, the overlay's own RMW
+            _appSettings.transcriptOverlayCodeTheme = disk.transcriptOverlayCodeTheme; // the code highlighting theme, the overlay's own RMW (TRANSCRIPT_OVERLAY.md §3o)
             // The transcript overlay's three box tabs' ticked boxes (TRANSCRIPT_OVERLAY.md §3j), written by the overlay's own RMW on every click.
             _appSettings.transcriptOverlayCustomBoxes = disk.transcriptOverlayCustomBoxes;
             _appSettings.transcriptOverlayUserOnlyBoxes = disk.transcriptOverlayUserOnlyBoxes;
@@ -5541,7 +5824,11 @@ namespace winrt::TerminalApp::implementation
             _appSettings.sidePanelCollapsed = disk.sidePanelCollapsed;
             _appSettings.sidePanelSummaryHidden = disk.sidePanelSummaryHidden; // the header "Sum" toggle's own RMW — this form never edits it
             _appSettings.sidePanelAiMode = disk.sidePanelAiMode; // the filter box's "AI" toggle's own RMW (SIDE_PANEL.md §2h) — this form never edits it
+            _appSettings.sidePanelHistory = disk.sidePanelHistory; // the header "Sess" toggle's own RMW (SIDE_PANEL.md §2r) — this form never edits it
+            _appSettings.sidePanelHistoryScopes = disk.sidePanelHistoryScopes; // the Sess hover panel's scopes — written by their own RMW, never this form
             _appSettings.sidePanelScrollToSelectedTab = disk.sidePanelScrollToSelectedTab; // the header ⌖ toggle's own RMW — this form never edits it
+            _appSettings.sidePanelFilterSections = disk.sidePanelFilterSections; // the funnel panel's expanded sections: a section header's own RMW (SIDE_PANEL.md §2l) — this form never edits it
+            _appSettings.powerShell7AskAtStart = disk.powerShell7AskAtStart; // the PowerShell 7 question's own "Not now" (POWERSHELL7.md)
             _appSettings.autoHideTabRow = disk.autoHideTabRow; // the auto-hiding tab row: its switch here and the strip's ▾ menu item are instant-apply writers (TerminalPage::_SetTabRowAutoHide) — this form's Save never writes it
         }
         // MESSAGING.md: commit the bot token to Windows Credential Manager BEFORE the sink runs, so the engine
@@ -5595,6 +5882,8 @@ namespace winrt::TerminalApp::implementation
             // governs every future session. Record the most behavior-impacting fields (the rest persist to
             // settings.json, the durable record).
             ::Agentmaster::LogNav(std::wstring{ L"settings-save skipPerms=" } + (_appSettings.skipPermissions ? L"1" : L"0") +
+                                  L" shimSkipPerms=" + (_appSettings.shimSkipPermissions ? L"1" : L"0") +
+                                  L" pwsh7=" + (_appSettings.powerShell7Path.empty() ? std::wstring{ L"(auto)" } : _appSettings.powerShell7Path) +
                                   L" trustWorkspace=" + (_appSettings.trustWorkspaceOnLaunch ? L"1" : L"0") +
                                   L" model=" + (_appSettings.model.empty() ? std::wstring{ L"(default)" } : _appSettings.model) +
                                   L" autorunner=" + ::Agentmaster::AutorunnerModeLabel(_appSettings.defaultAutorunnerMode) + /* the machine word: Off / Full */
@@ -6300,6 +6589,105 @@ namespace winrt::TerminalApp::implementation
             text += line;
         }
         _titleNamingPreview.Text(winrt::hstring{ text });
+    }
+
+    void AgentManagerContent::_BuildAiTitleInstructionsBox(const StackPanel& panel, bool retitle, TextBox& box, TextBlock& status)
+    {
+        box = TextBox{};
+        box.Header(winrt::box_value(retitle ? L"AI title instructions \x2014 Telegram's /retitle" : L"AI title instructions \x2014 a new session's first prompt"));
+        box.AcceptsReturn(true);
+        box.TextWrapping(TextWrapping::Wrap);
+        // Prose full of technical words: red squiggles under "emoji" or "Agentmaster" would only pull the eye off the rules.
+        box.IsSpellCheckEnabled(false);
+        box.FontSize(13);
+        // FIXED height (the user's pick "Shown, scrolls"): the header plus ~9 lines of 13-px text; longer text scrolls INSIDE the
+        // box, so the tab's own scroller keeps its length whatever the user writes. The Height covers the header too (the
+        // TextBox template stacks it above the text area).
+        box.Height(220);
+        box.MaxLength(static_cast<int32_t>(::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars));
+        ScrollViewer::SetVerticalScrollBarVisibility(box, ScrollBarVisibility::Auto);
+        AgentSetTip(box, retitle ?
+                             L"The whole system prompt of Telegram's /retitle: what the model is told when you ask a running session for a new title. It starts on Agentmaster's own instructions; add your own rules on how to title, or rewrite it. The model also gets the conversation, the folder, the title the tab has now, the default titles, up to 20 titles of your other tabs and your wish \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next /retitle." :
+                             L"The whole system prompt of the AI title a new session gets at its first prompt: what the model is told. It starts on Agentmaster's own instructions; add your own rules on how to title (a prefix, a language, a length), or rewrite it. The model also gets the folder, the default titles, up to 20 titles of your other tabs as a reference for your style, and the first message \x2014 those are added by Agentmaster and cannot be edited away here.\n\nSaved as your own only when it differs from the default; an emptied box goes back to the default. Applies to the next session named.");
+        // Through the page's weak reference, the mods switches' idiom: the box lives in the overlay this page owns, and a handler
+        // holding the page strongly would keep it alive.
+        box.TextChanged([weak = get_weak()](const IInspectable&, const TextChangedEventArgs&) {
+            if (auto self = weak.get())
+            {
+                self->_RefreshAiTitleInstructionsStatus();
+            }
+        });
+        panel.Children().Append(box);
+
+        // The row under the box: the status line (left, wrapping) and the Reset link (right).
+        auto row = Grid{};
+        ColumnDefinition cStatus;
+        cStatus.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+        ColumnDefinition cReset;
+        cReset.Width(GridLengthHelper::FromValueAndType(0, GridUnitType::Auto));
+        row.ColumnDefinitions().Append(cStatus);
+        row.ColumnDefinitions().Append(cReset);
+        // Tucked up under its box: at the panel's 10-DIP spacing the row would read as the next setting's.
+        row.Margin(Thickness{ 0, -6, 0, 0 });
+        status = Text(L"", 11, false, 0.9);
+        status.TextWrapping(TextWrapping::Wrap);
+        status.TextTrimming(TextTrimming::None); // Text() trims to one line; this line wraps instead
+        Grid::SetColumn(status, 0);
+        row.Children().Append(status);
+        auto reset = HyperlinkButton{};
+        reset.Content(winrt::box_value(L"Reset to the default instructions"));
+        reset.Padding(Thickness{ 4, 2, 4, 2 });
+        reset.FontSize(12);
+        reset.VerticalAlignment(VerticalAlignment::Center);
+        AgentSetTip(reset, L"Put Agentmaster's own instructions back in the box above. Nothing is written until you press Save; Cancel discards it.");
+        reset.Click([weak = get_weak(), retitle](const IInspectable&, const RoutedEventArgs&) {
+            auto self = weak.get();
+            if (!self)
+            {
+                return;
+            }
+            const TextBox& target = retitle ? self->_setAiRetitleInstructions : self->_setAiTitleInstructions;
+            if (!target)
+            {
+                return;
+            }
+            target.Text(winrt::hstring{ retitle ? ::Agentmaster::AiTitle::AiRetitleSystemPrompt() : ::Agentmaster::AiTitle::AiTitleSystemPrompt() });
+            // Explicit: a box that already held the default raises no TextChanged, and its line must still be right.
+            self->_RefreshAiTitleInstructionsStatus();
+            ::Agentmaster::LogNav(retitle ? L"settings-reset ai-retitle-instructions (form only \x2014 Save commits, Cancel discards)" :
+                                            L"settings-reset ai-title-instructions (form only \x2014 Save commits, Cancel discards)");
+        });
+        Grid::SetColumn(reset, 1);
+        row.Children().Append(reset);
+        panel.Children().Append(row);
+    }
+
+    void AgentManagerContent::_RefreshAiTitleInstructionsStatus()
+    {
+        // The question tools' palette (_RefreshQuestionToolsLex): dim for Agentmaster's own text, amber for the user's own — it
+        // changes what every naming call of that kind is told, so it should catch the eye.
+        const SolidColorBrush dim = Fill(0xFF, 0x99, 0x99, 0x99);
+        const SolidColorBrush amber = Fill(0xFF, 0xDA, 0xA5, 0x20);
+        const auto render = [&](const TextBox& box, const TextBlock& status, const std::wstring& builtIn) {
+            if (!box || !status)
+            {
+                return; // the build calls in before the second box exists
+            }
+            const winrt::hstring text = box.Text();
+            const auto kind = ::Agentmaster::AiTitle::JudgeAiTitleInstructions(std::wstring_view{ text }, builtIn);
+            std::wstring line = kind == ::Agentmaster::AiTitle::AiTitleInstructionsKind::Own   ? L"Your own instructions \x2014 Save keeps them; Reset puts the default back." :
+                                kind == ::Agentmaster::AiTitle::AiTitleInstructionsKind::Empty ? L"Empty: Save keeps the default instructions." :
+                                                                                                L"The default instructions.";
+            // The box stops typing at its MaxLength without a word: say so, or a paste cut short would look complete.
+            if (text.size() >= ::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars)
+            {
+                line += L" The box is full (" + std::to_wstring(::Agentmaster::AiTitle::kAiTitleInstructionsMaxChars) + L" characters at the most).";
+            }
+            status.Text(winrt::hstring{ line });
+            status.Foreground(kind == ::Agentmaster::AiTitle::AiTitleInstructionsKind::Own ? amber : dim);
+        };
+        render(_setAiTitleInstructions, _setAiTitleInstructionsStatus, ::Agentmaster::AiTitle::AiTitleSystemPrompt());
+        render(_setAiRetitleInstructions, _setAiRetitleInstructionsStatus, ::Agentmaster::AiTitle::AiRetitleSystemPrompt());
     }
 
     // Agentmaster (tab sizing): put each TAB SIZE slider's live value into its Header ("Minimum width — 130
@@ -8471,6 +8859,60 @@ namespace winrt::TerminalApp::implementation
         });
     }
 
+    void AgentManagerContent::RefreshPowerShell7Row()
+    {
+        if (!_setPowerShell7Status || !_setPowerShell7Install)
+        {
+            return; // the cog was never opened in this window
+        }
+        const auto found = ::Agentmaster::FindPowerShell7(_appSettings.powerShell7Path);
+        std::wstring text;
+        if (found.exe.empty())
+        {
+            text = L"Not installed \x2014 no session can start without it.";
+        }
+        else
+        {
+            text = L"Sessions run in " + found.exe + L" (" + found.where;
+            if (found.version)
+            {
+                text += L", version " + std::to_wstring(found.version->major) + L"." + std::to_wstring(found.version->minor) + L"." + std::to_wstring(found.version->build);
+            }
+            text += L").";
+            if (!_appSettings.powerShell7Path.empty() && found.where != L"set in Settings")
+            {
+                text += L" The path below names no PowerShell 7, so it is not used.";
+            }
+        }
+        _setPowerShell7Status.Text(winrt::hstring{ text });
+        _setPowerShell7Install.Visibility(found.exe.empty() ? Visibility::Visible : Visibility::Collapsed);
+    }
+
+    void AgentManagerContent::_BrowseForPwsh()
+    {
+        if (!_dispatcher)
+        {
+            return;
+        }
+        // Off the click's tick, because a COM modal needs the message pump; and through a weak reference, because the window may be
+        // closed while the dialog is up.
+        _dispatcher.TryEnqueue([weak = get_weak()]() {
+            try
+            {
+                const auto picked = PickProgram(::GetActiveWindow(), L"pwsh.exe", L"Locate PowerShell 7's pwsh.exe");
+                const auto self = weak.get();
+                if (self && self->_setPowerShell7Path && picked && !picked->empty())
+                {
+                    self->_setPowerShell7Path.Text(winrt::hstring{ *picked });
+                }
+            }
+            catch (...)
+            {
+                ::Agentmaster::AgentLogCaughtException(L"AgentManagerContent::_BrowseForPwsh"); // Rule #18. Recovery: the box stays as it was
+            }
+        });
+    }
+
     void AgentManagerContent::_BrowseForClaudeExe(bool fromSettings)
     {
         if (!_dispatcher)
@@ -8480,7 +8922,7 @@ namespace winrt::TerminalApp::implementation
         // Defer off the click tick, then run the COM modal (it needs the message pump — the XAML-Islands
         // rule the profile picker follows). A picked .exe becomes the persisted override + re-resolves.
         _dispatcher.TryEnqueue([this, fromSettings]() {
-            const auto picked = PickClaudeExe(::GetActiveWindow());
+            const auto picked = PickProgram(::GetActiveWindow(), L"claude.exe", L"Locate claude.exe (the native build)");
             if (!picked || picked->empty())
             {
                 return;

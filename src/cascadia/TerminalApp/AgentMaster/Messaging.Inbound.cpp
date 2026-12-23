@@ -18,11 +18,14 @@
 #include <chrono>
 #include <tuple> // the /idle list's (id, title, color square) rows (§21.13)
 
+#include "AiSessionTitle.h" // §21.63: NormalizeAiRetitleWish, AiTitlesSameName (/retitle's wish and its kept answer)
 #include "ApiErrorRewind.h" // HOOKS.md "Interrupted turns": PlanInterruptRewindForSession, AssessForkContinuation, AssessRestartContinuation (the restart and fork questions)
 #include "ClaudeSpawn.h" // LogNav, ShortId, ResolveClaudeTranscriptPath, NewSessionId, LogSwallowedException, ClaudeConversationExists
 #include "FleetDb.h" // PersistFleetNowDurable — /sendnow's and /steer's Sent mark is on the disk before the words are typed (Rule #4)
 #include "FolderProbe.h" // §21.17.4: SharedFolderProber — the poll thread's folder checks wait a bounded time
+#include "SessionFolderMove.h" // FOLDER_GATE.md: ProbeWorkingFolder / WorkingFolderProblemText — a phone start's folder check
 #include "MessagingBtw.h" // §21.56: the /btw command words and the usage text (the session command dispatcher's belt)
+#include "MessagingHold.h" // §21.60: the conversation hold's ▶ Start anyway verb (the card-verb router below)
 #include "MessagingVoice.h" // §21.43: IsVoiceNoteMessage (a just-bound thread's voice note goes to the voice path)
 #include "SideQuestion.h" // §21.56: LoadSideQuestionThread (the usage's thread length)
 #include "Persistence.h" // DeriveSessionTitle
@@ -446,6 +449,91 @@ namespace Agentmaster::Msg
         });
     }
 
+    /// <summary>A refused start's reason as a reply: the folder icon for a missing folder, a warning sign for anything else.</summary>
+    /// <param name="note">_folderMissingNote's answer (not empty).</param>
+    /// <returns>The reply's HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    static std::wstring HeldStartReply(const std::wstring& note)
+    {
+        return (note.rfind(L"Its folder ", 0) == 0 ? std::wstring{ L"\U0001F4C2 " } : std::wstring{ L"\x26A0 " }) + TgEscapeHtml(note);
+    }
+
+    std::wstring MessagingService::_folderMissingNote(const std::wstring& sessionId) const noexcept
+    {
+        try
+        {
+            // POWERSHELL7.md: without PowerShell 7 no session starts at all, whatever its folder.
+            if (_hooks.startBlocked)
+            {
+                if (std::wstring why = _hooks.startBlocked(); !why.empty())
+                {
+                    return why;
+                }
+            }
+            const auto s = _registry ? _registry->GetWithoutQueue(sessionId) : std::nullopt;
+            if (!s || s->workingDir.empty())
+            {
+                return {};
+            }
+            // The bounded ask first (an offline share must not hold the poll thread); only its quick "not a folder" is judged
+            // again, exactly, so an access refusal (which the prober reads as "not a folder") never reads as missing.
+            if (SharedFolderProber().Probe(s->workingDir, 500) != FolderProbeAnswer::NotFolder)
+            {
+                return {};
+            }
+            const auto probe = ProbeWorkingFolder(s->workingDir);
+            if (probe.state == WorkingFolderState::Present)
+            {
+                return {};
+            }
+            return L"Its folder " + s->workingDir + L" " + WorkingFolderProblemText(probe) +
+                   L", so Agentmaster did not start it: a start in a missing folder fails. Put the folder back, or open the session at the PC to point it at the folder's new place.";
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no note — the start goes on as it did before the gate (the PC's own check still holds it).
+            LogSwallowedException(L"MessagingService::_folderMissingNote");
+            return {};
+        }
+    }
+
+    bool MessagingService::_startDormantTab(const std::wstring& sessionId, const wchar_t* where)
+    {
+        if (const std::wstring note = _folderMissingNote(sessionId); !note.empty())
+        {
+            // At most one note per session in ten minutes: each waiting message would otherwise post it again. Function-local (a
+            // MessagingService member would change its layout); its own lock, never _mtx.
+            static std::mutex s_noteMutex;
+            static std::unordered_map<std::wstring, int64_t> s_lastNoteMs;
+            const int64_t now = static_cast<int64_t>(::GetTickCount64());
+            bool due = false;
+            {
+                std::lock_guard lk{ s_noteMutex };
+                const auto it = s_lastNoteMs.find(sessionId);
+                due = it == s_lastNoteMs.end() || now - it->second >= 10 * 60 * 1000;
+                if (due)
+                {
+                    s_lastNoteMs[sessionId] = now;
+                }
+            }
+            if (due)
+            {
+                if (const int64_t thread = _threadOf(sessionId); thread != 0)
+                {
+                    _reply(thread, HeldStartReply(note), false);
+                }
+            }
+            _log(L"[msg] " + ShortId(sessionId) + L" not started (" + std::wstring{ where } + L"): " + note + (due ? L" - the topic was told" : L""));
+            LogNav(L"remote telegram start " + ShortId(sessionId) + L" -> held (" + std::wstring{ where } + L"): " + note);
+            return false;
+        }
+        if (_hooks.sessionAction)
+        {
+            _hooks.sessionAction(sessionId, L"start", L"", nullptr);
+        }
+        return true;
+    }
+
     std::wstring MessagingService::_reactivate(const std::wstring& sessionId)
     {
         const auto s = _registry->Get(sessionId);
@@ -456,6 +544,13 @@ namespace Agentmaster::Msg
         }
         if (!s->started && !s->external)
         {
+            // FOLDER_GATE.md: a tab whose folder is missing stays dormant — the answer says why (the button's toast, or
+            // /reactivate's reply), and nothing starts.
+            if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+            {
+                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> held: " + missing);
+                return missing;
+            }
             // A parked tab (restored, parked, revived, or cut off with the app): its claude starts in place and
             // resumes the conversation; with CLAUDE_CODE_RESUME_INTERRUPTED_TURN a cut-off turn goes on by itself.
             if (_hooks.sessionAction)
@@ -477,6 +572,13 @@ namespace Agentmaster::Msg
         }
         if (s->state == SessionState::Error || s->state == SessionState::Done)
         {
+            // FOLDER_GATE.md: a restart in a folder that is gone only fails — the answer says why, nothing restarts (the
+            // window's restart would otherwise ask at the PC, where nobody may be).
+            if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+            {
+                LogNav(L"remote telegram reactivate " + ShortId(sessionId) + L" -> restart held: " + missing);
+                return missing;
+            }
             // Its claude is up but the turn failed (an API error, a cut-off turn it did not resume), or claude exited
             // and the tab holds a finished process: a restart resumes the same conversation id in the same tab.
             if (_hooks.restartSession)
@@ -815,6 +917,9 @@ namespace Agentmaster::Msg
             }
         }
         int64_t searchThread = 0;
+        // §21.66: the 🎤 voice2text topic — a dedicated topic like Search: never a new session's thread (its messages, its rename and
+        // its creation notice are its own), and a typed message there is left to _handleVoiceTextMessage.
+        int64_t voiceTextThread = 0;
         std::wstring sessionId;
         // §21.17: the thread is a session's topic AND still has its new-thread bind — the tick is binding it right now and hands
         // the bind's messages over (_adoptBoundThreads). A message then joins the bind behind the ones it holds, so the session
@@ -823,6 +928,7 @@ namespace Agentmaster::Msg
         {
             std::lock_guard lk{ _mtx };
             searchThread = _state.searchThreadId;
+            voiceTextThread = _state.voiceTextThreadId;
             for (const auto& [sid, t] : _state.topics)
             {
                 if (t.threadId == threadId && threadId != 0)
@@ -841,7 +947,7 @@ namespace Agentmaster::Msg
         {
             // §21.17: a thread the user opened starts a NEW SESSION — its folder picker goes up at once (before §21.17 the bot
             // answered that topics are made from the tabs).
-            if (threadId != 0 && threadId != searchThread && sessionId.empty())
+            if (threadId != 0 && threadId != searchThread && threadId != voiceTextThread && sessionId.empty())
             {
                 _onUserThreadCreated(threadId, msg);
             }
@@ -857,11 +963,12 @@ namespace Agentmaster::Msg
                 {
                     _onUserTopicRenamed(sessionId, threadId, newName->str);
                 }
-                else if (threadId != 0 && threadId != searchThread)
+                else if (threadId != 0 && threadId != searchThread && threadId != voiceTextThread)
                 {
                     // §21.25: a thread still in its wizard, or whose launch runs — the name is the coming session's title (the
                     // picker says "rename this thread to change it"; before §21.25 such a rename was ignored and the bind
-                    // named the topic back).
+                    // named the topic back). §21.66: a rename of the voice2text topic names no session (the next start's check
+                    // names it back).
                     _onNewThreadRenamed(threadId, newName->str);
                 }
             }
@@ -898,7 +1005,7 @@ namespace Agentmaster::Msg
         // §21.25: a NEW thread whose first and only message is such a command (the user opened a thread to search) is empty once
         // the command left it: the creation never started, and the empty thread is deleted (the user's rule for an aborted
         // creation). A thread with a picker, held messages or a name the user gave it is kept (_abortUntouchedNewThread).
-        const bool wizardCandidate = sessionId.empty() && threadId != 0 && threadId != searchThread;
+        const bool wizardCandidate = sessionId.empty() && threadId != 0 && threadId != searchThread && threadId != voiceTextThread; // §21.66: never the voice2text topic
         if (!edited && IsSearchTabCommand(text))
         {
             if (_jumpToSearchTopic(threadId, msg.I64At(L"message_id", 0)) && wizardCandidate)
@@ -938,6 +1045,17 @@ namespace Agentmaster::Msg
             if (!edited)
             {
                 _handleSearchMessage(msg, threadId);
+            }
+            return;
+        }
+        // §21.66: the 🎤 voice2text topic — its voice notes went to the voice path above (_voiceTake); a typed message is the owner's
+        // own (left alone) or a command (answered with the topic's help). Never a new session's first message, as a thread no session
+        // owns would make it below. An edit asks for nothing.
+        if (threadId != 0 && threadId == voiceTextThread)
+        {
+            if (!edited)
+            {
+                _handleVoiceTextMessage(msg, threadId);
             }
             return;
         }
@@ -1139,6 +1257,10 @@ namespace Agentmaster::Msg
         const std::wstring text = msg.StrAt(L"text");
         const int64_t msgId = msg.I64At(L"message_id", 0);
         const int64_t dateMs = msg.I64At(L"date", 0) * 1000;
+        // §21.65: a voice note's transcript whose note was queued as a prompt at its ARRIVAL (its slot, kVoiceSlotMessageKey). The
+        // readings that arrival decided are skipped below — no note prompt, no question card could take it then, and a voice note is
+        // no ❌ / ➕ gesture — and a plain prompt FILLS that slot. The readings its WORDS decide (/btw, a command) still apply.
+        const std::wstring voiceSlot = msg.StrAt(std::wstring{ kVoiceSlotMessageKey });
         // Any action in a topic marks the session READ on the PC (the Waiting -> Idle decay then works for a
         // session handled only from the phone).
         _registry->UpdateQuiet(sessionId, [](SessionInfo& s) { s.readUnixMs = WallMs(); });
@@ -1147,8 +1269,9 @@ namespace Agentmaster::Msg
         // §21.59: while a NOTE PROMPT waits for this session's text (✏️ / ➕ on the card's Note page), the next message here - or a
         // reply to the prompt - is the note (the user's pick "Reply or next message", 2026-11-18). Taken before everything else,
         // /btw's "btw …" included: the user asked to write and is writing. A /command, a ❌ / ➕ reply to another message (the
-        // queue's gesture) and a message a new thread held go their usual way (DecideNoteWindowMessage).
-        if (_takeNoteText(sessionId, msg, threadId, held))
+        // queue's gesture) and a message a new thread held go their usual way (DecideNoteWindowMessage). §21.65: a voice note with a
+        // slot was a prompt when it arrived (DecideVoiceSlot: no prompt waited then), so a prompt opened since never takes it.
+        if (voiceSlot.empty() && _takeNoteText(sessionId, msg, threadId, held))
         {
             return;
         }
@@ -1162,15 +1285,16 @@ namespace Agentmaster::Msg
         }
         // §21.57.7: a REPLY made of an X alone (❌ … x) removes the replied-to waiting message, a plus alone (➕ +) queues it again — taken
         // before a question card's text, so a lone ❌ is never read as a question's answer. A held message was written before its
-        // session existed: no gesture.
-        if (!held && _takeQueueReply(sessionId, msg, threadId))
+        // session existed: no gesture. §21.65: neither is a voice note with a slot (it is a prompt already, whatever it says).
+        if (!held && voiceSlot.empty() && _takeQueueReply(sessionId, msg, threadId))
         {
             return;
         }
         // §21.30: while the session's QUESTION CARD is open, a plain message is the card's — the answer or the note the user asked
         // to write (✍️ / 📝) or replied to the card with, else asked about (the answer, or the next prompt?). A /command stays a
-        // command; a message a new thread held was written before any question.
-        if (!held && _takeQuestionText(sessionId, msg, threadId))
+        // command; a message a new thread held was written before any question. §21.65: a voice note with a slot was sent before
+        // any open card (DecideVoiceSlot refused a slot while one was open), so it is the session's prompt, not a card's answer.
+        if (!held && voiceSlot.empty() && _takeQuestionText(sessionId, msg, threadId))
         {
             return;
         }
@@ -1227,7 +1351,8 @@ namespace Agentmaster::Msg
                    _buttons({ { { L"Queue", token }, { L"Drop", drop } } }), msgId);
             return;
         }
-        _queueRemotePrompt(sessionId, prompt, msgId, threadId, false);
+        // §21.65: a voice note's slot is FILLED with these words (its place, id and ticket stay); any other message is queued anew.
+        _queueRemotePrompt(sessionId, prompt, msgId, threadId, false, 0, nullptr, voiceSlot);
     }
 
     // The ttl helper (hours) — tokens live kTokenTtlMs by default; a backlog question a little longer.
@@ -1236,8 +1361,22 @@ namespace Agentmaster::Msg
         return static_cast<int64_t>(hours) * 3600 * 1000;
     }
 
-    bool MessagingService::_queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption, std::wstring* queuedId)
+    bool MessagingService::_queueRemotePrompt(const std::wstring& sessionId, const std::wstring& text, int64_t messageId, int64_t threadId, bool fromBacklog, int addDirOption,
+                                              std::wstring* queuedId, const std::wstring& voiceSlotId)
     {
+        if (!voiceSlotId.empty())
+        {
+            // §21.65: the note holds its place since its arrival — its words FILL that prompt and nothing new is queued. A slot gone by
+            // now (the user removed it while the note was transcribed) is never queued again here: the voice lane keeps the words
+            // for ↩ Undo instead. Checked BEFORE the closed-session refusal: a slot queued while the session was open waits on in a
+            // session closed since (left over, §21.57.8), exactly as a typed message queued then does.
+            const bool filled = _fillVoiceSlot(sessionId, voiceSlotId, text, messageId, threadId);
+            if (filled && queuedId)
+            {
+                *queuedId = voiceSlotId;
+            }
+            return filled;
+        }
         const auto s = _registry->Get(sessionId);
         if (!s || !s->live)
         {
@@ -1320,7 +1459,7 @@ namespace Agentmaster::Msg
         {
             try
             {
-                _hooks.sessionAction(sessionId, L"start", L"", nullptr);
+                _startDormantTab(sessionId, L"a queued message"); // FOLDER_GATE.md: never in a missing folder (the topic is told)
             }
             catch (...)
             {
@@ -1330,6 +1469,130 @@ namespace Agentmaster::Msg
         if (_scheduler)
         {
             _scheduler->RequestAdvance(sessionId);
+        }
+        return true;
+    }
+
+    bool MessagingService::_fillVoiceSlot(const std::wstring& sessionId, const std::wstring& slotId, const std::wstring& text, int64_t messageId, int64_t threadId)
+    {
+        // §21.34, the funnel's own rule: a BARE /add-dir would open a path input at the PC that nobody here can fill — refused with
+        // its usage line, and the slot stays a slot (the voice lane gives it up: the words were not a prompt).
+        std::wstring addDirArgs;
+        const bool addDir = ParseAddDirCommandText(text, addDirArgs);
+        if (addDir && addDirArgs.empty())
+        {
+            _reply(threadId, AddDirUsageHtml(), false, json::Value{}, messageId);
+            LogNav(L"remote telegram refused /add-dir " + ShortId(sessionId) + L" -> usage (no path)");
+            return false;
+        }
+        if (addDir)
+        {
+            // §21.34: watched from now on, under the SLOT's id (the prompt that will be sent) — BEFORE its words are in the queue,
+            // since the runner may deliver it the moment they are (the watch reads the transcript from where it stands now).
+            try
+            {
+                _watchAddDir(sessionId, slotId, text, addDirArgs, messageId, threadId, 0);
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the command still goes (filled below); its dialog is then answered at the PC, as before §21.34.
+                LogSwallowedException(L"MessagingService::_fillVoiceSlot (_watchAddDir)");
+            }
+        }
+        bool filled = false;
+        bool live = false;
+        bool started = true;
+        bool external = false;
+        RemoteWait waits = RemoteWait::None;
+        std::vector<int64_t> messageIds; // the prompt's messages: the note's — or the re-post that stands for it in a newer topic (§21.57.8)
+        _registry->Update(sessionId, [&](SessionInfo& ss) {
+            const size_t at = FindVoiceSlot(ss.queue, slotId);
+            if (at == std::wstring::npos)
+            {
+                return; // removed while the note was transcribed (or filled already): nothing to fill
+            }
+            QueuedPrompt& q = ss.queue[at];
+            filled = FillVoiceSlotPrompt(q, text);
+            messageIds = PromptMessageIds(q);
+            if (filled && q.remoteQueuedBusyUnixMs == 0)
+            {
+                // §21.44: a slot that waits for a turn NOW — one typed at the PC, a delivery, or a message ahead of it while it was
+                // transcribed — sits above those posts in the topic, so its send gets the "sent from the queue" line too.
+                waits = RemotePromptWait(ss, at);
+                if (waits != RemoteWait::None)
+                {
+                    q.remoteQueuedBusyUnixMs = WallMs();
+                }
+            }
+            live = ss.live;
+            started = ss.started;
+            external = ss.external;
+        });
+        if (!filled)
+        {
+            return false;
+        }
+        {
+            std::lock_guard lk{ _mtx };
+            _reacted[slotId] = PromptStatus::Pending; // the reaction sync knows its ✍ from now on (it showed 👀 until now)
+            ++_ticketGen[slotId]; // its ticket says why it waits now, not "transcribing"
+            _stateDirty = true;
+            _tickRequested = true;
+        }
+        _tickCv.notify_all();
+        _noteReactedWhere(slotId, sessionId, messageIds); // §21.57.9 fix 1: its ✍ comes off if it leaves the queue by any way
+        for (const int64_t id : messageIds)
+        {
+            _react(id, L"\x270D"); // the user's pick: 👀 while transcribed, ✍ once the words are in and it waits
+        }
+        LogNav(L"remote telegram queue " + ShortId(sessionId) + L" chars=" + std::to_wstring(text.size()) + L" (a voice note's words, its place kept)");
+        _log(L"[msg] " + ShortId(sessionId) + L" queued from topic (message " + std::to_wstring(messageId) + L", " + std::to_wstring(text.size()) +
+             L" chars: a voice note's words fill prompt " + ShortId(slotId) + L", its place kept" +
+             (waits != RemoteWait::None ? std::wstring{ L"; waits: " } + RemoteWaitWords(waits) : std::wstring{}) + L")");
+        // A dormant tab (restored, revived, parked): started so the queue can deliver (§7.1). The slot's arrival tried already; a
+        // second start is harmless — the hosting window skips a tab whose connection is already connecting or connected
+        // (TerminalPage::_ActivateDormantSession), as for every queued message of a dormant tab.
+        if (live && !started && !external && _hooks.sessionAction)
+        {
+            try
+            {
+                _startDormantTab(sessionId, L"a voice note's words"); // FOLDER_GATE.md: never in a missing folder (the topic is told)
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the words wait in the queue; they go when the tab is entered or activated.
+                LogSwallowedException(L"MessagingService::_fillVoiceSlot (start)");
+            }
+        }
+        if (_scheduler)
+        {
+            _scheduler->RequestAdvance(sessionId);
+        }
+        // The user's ⚡ Steer, tapped while the words were being transcribed: it runs NOW, exactly as if tapped this moment (the
+        // user's "as soon as it finishes transcribing … it will immediately act as if I pressed steer"). Taken under the lock, so a
+        // second fill (an ↩ Undo's late words) can never run it twice.
+        VoiceSteer steer;
+        bool armed = false;
+        {
+            std::lock_guard lk{ _mtx };
+            if (const auto it = _voiceSteers.find(slotId); it != _voiceSteers.end())
+            {
+                steer = it->second;
+                _voiceSteers.erase(it);
+                armed = true;
+            }
+        }
+        if (armed)
+        {
+            bool sentNow = false;
+            const std::wstring toast = _steerQueuedPrompt(sessionId, slotId, steer.threadId > 0 ? steer.threadId : threadId, &sentNow);
+            _log(L"[msg] " + ShortId(sessionId) + L" the \x26A1 Steer tapped " + TgShortSpan(WallMs() - steer.armedMs) + L" before the words came in ran now (prompt " +
+                 ShortId(slotId) + L"): " + (sentNow ? std::wstring{ L"sent now" } : L"not sent at once: " + toast));
+            if (!sentNow)
+            {
+                // The tap's toast is long gone: the topic says what the steer met (a menu, a starting tab, a busy box, a closed session).
+                _reply(threadId, VoiceDeferredSteerHtml(toast), false, json::Value{}, messageId);
+            }
         }
         return true;
     }
@@ -1464,7 +1727,7 @@ namespace Agentmaster::Msg
                 // A dormant tab (restored, revived, parked) is started so the words can go, as for a plain message (§7.1).
                 try
                 {
-                    _hooks.sessionAction(sessionId, L"start", L"", nullptr);
+                    _startDormantTab(sessionId, L"/steer"); // FOLDER_GATE.md: never in a missing folder (the topic is told)
                 }
                 catch (...)
                 {
@@ -1563,19 +1826,27 @@ namespace Agentmaster::Msg
             _runNoteCommand(sessionId, cmd.args, msgId, threadId);
             return;
         }
+        if (name == kRetitleCommand)
+        {
+            // §21.63: AI writes the session a new title from its conversation (the words after it: the user's wish); the answer
+            // comes later, from the titler's worker. _retitleFromTopic logs its own outcome.
+            _retitleFromTopic(sessionId, cmd.args, msgId, threadId);
+            return;
+        }
         if (name == L"status" || name == L"card")
         {
             int64_t idleLeaves = 0;
+            CardExtras extras;
             {
                 std::lock_guard lk{ _mtx };
                 if (const auto it = _state.topics.find(sessionId); it != _state.topics.end())
                 {
                     idleLeaves = IdleTopicLeavesAtMs(it->second.idleSinceMs, s->lastActivityUnixMs, _idleGraceMs.load());
+                    extras.place = CardPlaceFactsFor(*s, it->second); // §21.67: the copy names the model and the effort the card names
                 }
             }
             json::Value markup;
             _cardMarkupFor(sessionId, CardButtonFactsFor(*s), CardPage::Main, markup); // §21.24: a copy starts on Main and flips by itself
-            CardExtras extras;
             extras.colorSquare = _titleSquare(&*s); // §21.13: the title with the tab's color, as the tab shows it now
             extras.threadId = _threadOf(sessionId); // §21.17: the title links to the session's topic
             extras.noteText = _noteShownFor(sessionId); // §21.59: the copy shows the note under its title, as the sticky card does
@@ -1642,7 +1913,9 @@ namespace Agentmaster::Msg
                 {
                     if (it->status == PromptStatus::Pending && ++k == n)
                     {
-                        removedText = TgFirstLine(it->text, 80);
+                        // §21.65: a voice note still being transcribed has no words: its label names it. Its transcription runs on, and
+                        // its words are then kept only for an ↩ Undo (its ticket offers one, from the copy the tick saw), never queued.
+                        removedText = TgFirstLine(it->remoteTranscribing ? it->label : it->text, 80);
                         ss.queue.erase(it);
                         removed = true;
                         break;
@@ -2084,6 +2357,13 @@ namespace Agentmaster::Msg
                 _reply(threadId, L"Already running.", false);
                 return;
             }
+            // FOLDER_GATE.md: a tab whose folder is missing stays dormant; the reply says why.
+            if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+            {
+                _reply(threadId, HeldStartReply(missing), false);
+                done(L"ok");
+                return;
+            }
             if (_hooks.sessionAction)
             {
                 _hooks.sessionAction(sessionId, L"start", L"", nullptr);
@@ -2146,6 +2426,13 @@ namespace Agentmaster::Msg
                 }
                 else
                 {
+                    // FOLDER_GATE.md: a restart in a folder that is gone only fails — asked about nothing, refused with the reason.
+                    if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+                    {
+                        _reply(threadId, HeldStartReply(missing), false);
+                        done(L"ok");
+                        return;
+                    }
                     // HOOKS.md "Interrupted turns": a turn the USER interrupted is asked about here, in the topic — ▶ Restart
                     // uninterrupted continues it after the restart (the transcript gets one rewind line first), ⏸ Restart
                     // interrupted keeps it interrupted. The buttons restart.
@@ -2987,6 +3274,14 @@ namespace Agentmaster::Msg
             answer(_filesOnTap(data, threadId));
             return;
         }
+        // §21.66: the 🎤 voice2text topic's ⬆️ MERGE ("v2t:merge") — stateless: the transcript is the message the button sits on, and the
+        // one above it is found in the records at the tap, so it works after a restart too. The toast says what happened; the tap stays
+        // busy until the edit and the delete are in (§21.28).
+        if (data == kVoiceTextMergeCallbackData)
+        {
+            answer(_onVoiceTextTap(data, threadId, messageId));
+            return;
+        }
         // The Search topic's STATELESS buttons (§21.7): "⊘ Clear" and the PICK of an answer's row. They carry no token,
         // so they work again and after a restart; a pick only opens the action menu, whose buttons are tokens.
         if (data == kSearchClearCallbackData)
@@ -3026,6 +3321,13 @@ namespace Agentmaster::Msg
             }
             const std::wstring verb = data.substr(2, sep - 2);
             const std::wstring sid = data.substr(sep + 1);
+            // §21.60: the conversation hold's ▶ Start anyway - stateless, it acts on the session's HELD file as it is now (a GO file
+            // for the waiting gate), and needs no registry record (the gate is the tab's own PowerShell). Before the lookup below.
+            if (verb == kCardVerbStartAnyway)
+            {
+                answer(_startHeldAnyway(sid));
+                return;
+            }
             const auto s = _registry->Get(sid);
             if (!s)
             {
@@ -3080,6 +3382,27 @@ namespace Agentmaster::Msg
                 // otherwise the WINDOW's answer sets it, from its own UI thread and possibly before _escFromCard returns - so the tap
                 // is not answered here at all: an answer("") after that reply would wipe its toast.
                 if (const std::wstring toast = _escFromCard(sid, threadId); !toast.empty())
+                {
+                    answer(toast);
+                }
+                return;
+            }
+            else if (verb == kCardVerbEnterKey)
+            {
+                // §21.61: ⏎ Enter - ONE Enter, the raw key, pressed by the hosting window at once whatever its screen shows. As for
+                // ⎋ Esc: a refusal decided here is the toast; otherwise the WINDOW's answer sets it from its own UI thread, possibly
+                // before _enterKeyFromCard returns, so the tap is not answered here at all (an answer("") after it would wipe it).
+                if (const std::wstring toast = _enterKeyFromCard(sid, threadId); !toast.empty())
+                {
+                    answer(toast);
+                }
+                return;
+            }
+            else if (verb == kCardVerbAutoRestartNow || verb == kCardVerbAutoRestartStop)
+            {
+                // §21.62: 🔁 Restart now / ✋ Stop - the hosting window runs or stops its planned automatic restart, and its answer is
+                // the toast (as for ⎋ Esc: no answer here then, or an answer("") after the window's reply would wipe its toast).
+                if (const std::wstring toast = _autoRestartFromCard(sid, threadId, verb == kCardVerbAutoRestartNow); !toast.empty())
                 {
                     answer(toast);
                 }
@@ -3326,6 +3649,17 @@ namespace Agentmaster::Msg
                 });
                 _reply(threadId, removed ? L"Removed from the queue." : L"It was already sent.", false);
             }
+            else if (std::wstring missing = (k == L"confirm-restartsession" || k == L"restart-uninterrupt" || k == L"restart-keep" || k == L"restart-interrupted" ||
+                                             k == L"restart-uninterrupted") ?
+                                                _folderMissingNote(tok.sessionId) :
+                                                std::wstring{};
+                     !missing.empty())
+            {
+                // FOLDER_GATE.md: every restart button of a session whose folder is gone — a restart there only fails, and the
+                // window's restart would ask at the PC: the answer says why, nothing restarts.
+                _reply(threadId, HeldStartReply(missing), false);
+                LogNav(L"remote telegram " + k + L" " + ShortId(tok.sessionId) + L" -> held: " + missing);
+            }
             else if (k == L"confirm-restartsession")
             {
                 if (_hooks.restartSession)
@@ -3517,6 +3851,21 @@ namespace Agentmaster::Msg
         if (const auto before = _registry->Get(sessionId))
         {
             const auto next = std::find_if(before->queue.begin(), before->queue.end(), [](const QueuedPrompt& q) { return q.status == PromptStatus::Pending; });
+            if (next != before->queue.end() && next->remoteTranscribing)
+            {
+                // §21.65: the next prompt is a voice note whose words are still being transcribed — nothing can be typed yet, and it
+                // must never be marked Sent with no words. "Send it now" then means what ⚡ Steer on its ticket means: it goes the
+                // moment its words are in (the steer is remembered; a second /sendnow says it is set already).
+                bool already = false;
+                {
+                    std::lock_guard lk{ _mtx };
+                    already = _voiceSteers.count(next->id) > 0;
+                }
+                _steerQueuedPrompt(sessionId, next->id, threadId);
+                _reply(threadId, VoiceSendnowArmedHtml(already), false);
+                LogNav(L"remote telegram send-now " + ShortId(sessionId) + L" -> armed:voice-note");
+                return;
+            }
             if (next != before->queue.end() && IsTopicPrompt(*next) && !_remotePreSendCheck(sessionId, *next))
             {
                 _reply(threadId, L"The next queued message was deleted in Telegram: it is left out. /sendnow again sends the one after it.", false);
@@ -3527,11 +3876,17 @@ namespace Agentmaster::Msg
         // The Manager's Send-now recipe: mark the first Pending prompt Sent, then the ONE send seam.
         std::wstring text;
         std::wstring promptId;
+        std::wstring voiceNoteFirst; // §21.65: a voice note's slot that took the first place between the look above and this update
         _registry->Update(sessionId, [&](SessionInfo& s) {
             for (auto& p : s.queue)
             {
                 if (p.status == PromptStatus::Pending)
                 {
+                    if (p.remoteTranscribing)
+                    {
+                        voiceNoteFirst = p.id; // never marked Sent: it has no words yet (and nothing behind it goes before it)
+                        break;
+                    }
                     text = p.text;
                     promptId = p.id;
                     p.status = PromptStatus::Sent;
@@ -3544,6 +3899,14 @@ namespace Agentmaster::Msg
                 }
             }
         });
+        if (!voiceNoteFirst.empty())
+        {
+            // The same answer as the look above gives: its steer is remembered, so it goes the moment its words are in.
+            _steerQueuedPrompt(sessionId, voiceNoteFirst, threadId);
+            _reply(threadId, VoiceSendnowArmedHtml(false), false);
+            LogNav(L"remote telegram send-now " + ShortId(sessionId) + L" -> armed:voice-note");
+            return;
+        }
         if (text.empty())
         {
             _reply(threadId, L"Nothing queued.", false);
@@ -3733,6 +4096,12 @@ namespace Agentmaster::Msg
         if (!_hooks.restartSession)
         {
             return L"Restarting is not available in this build.";
+        }
+        // FOLDER_GATE.md: a restart in a folder that is gone only fails — refused with the reason (the toast), before any question.
+        if (std::wstring missing = _folderMissingNote(sessionId); !missing.empty())
+        {
+            LogNav(L"remote telegram restart (card) " + ShortId(sessionId) + L" -> held: " + missing);
+            return missing;
         }
         // HOOKS.md "Interrupted turns": a turn the USER interrupted is asked about in the thread first (the buttons restart).
         if (_askUninterruptBeforeRestart(sessionId, *s, threadId))
@@ -3934,6 +4303,218 @@ namespace Agentmaster::Msg
             // wrote stands - nothing is retried.
             LogSwallowedException(L"MessagingService::_onEscAnswered");
         }
+    }
+
+    // ===== §21.61: the card's ⏎ Enter - the RAW Enter key, beside ⎋ Esc (the user's picks of 2026-11-25) =================
+
+    std::wstring MessagingService::_enterKeyFromCard(const std::wstring& sessionId, int64_t threadId)
+    {
+        // The lean read: nothing here needs the queue.
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s || !s->live)
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> closed");
+            return L"This session is closed. Resume it from the \U0001F50E Search topic.";
+        }
+        // The service's own reading first, with the box counted as free (only the hosting window can see it): a tap that can press
+        // nothing - a parked tab, an exited claude, a Codex session - is answered at once, with no round trip to a window.
+        if (const RemoteEnterKeyResult early = DecideRemoteEnterKey(*s, /*boxHeld*/ false); early != RemoteEnterKeyResult::Pressed)
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> " + std::wstring{ RemoteEnterKeyResultWord(early) });
+            return RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ early, RemoteEnterKeyScreen::Unknown, {} }, s->state);
+        }
+        if (!_hooks.sessionAction)
+        {
+            // A host without the window round trip (the m5 harness): no fallback write through the registry's injector - the window
+            // is where the box's owner is judged, and a blind Enter past a delivery would submit its half-typed prompt.
+            return L"Not available here.";
+        }
+        // The conversation hold's gate (§21.60, OBSERVER.md §22) reads keys while it waits, and an Enter there means "start a second
+        // claude on this conversation anyway". That is ▶ Start anyway's to decide, on the notice that says what it does - never a
+        // key tapped on a card that may not show the hold at all. Read before the stamp, so this refusal costs no retry.
+        if (_conversationHoldWaiting(sessionId))
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> held (its tab waits at the conversation hold's gate: nothing typed)");
+            return RemoteEnterKeyOutcomeText(RemoteEnterKeyAnswer{ RemoteEnterKeyResult::Held, RemoteEnterKeyScreen::Unknown, {} }, s->state);
+        }
+        // One Enter per kRemoteEnterKeyGapMs: a double tap must stay one key, not a second press into whatever the first opened.
+        if (!_claimEnterKeyPress(sessionId))
+        {
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> repeated (within " + std::to_wstring(kRemoteEnterKeyGapMs / 1000) + L" s of the last Enter)");
+            return std::wstring{ kRemoteEnterKeyRepeatedText };
+        }
+        _pressEnterKeyRemote(sessionId, threadId, s->state);
+        return {}; // the window's answer sets the toast (_onEnterKeyAnswered), and the caller must leave the tap alone
+    }
+
+    bool MessagingService::_claimEnterKeyPress(const std::wstring& sessionId)
+    {
+        // The MONOTONIC clock, as _claimEscPress: a wall-clock step (a time sync, a manual change) must neither block an Enter for
+        // minutes nor let two through at once.
+        const int64_t now = static_cast<int64_t>(::GetTickCount64());
+        std::lock_guard lk{ _mtx };
+        auto& last = _enterKeyPressMs[sessionId];
+        if (RemoteEnterKeyTooSoon(last, now))
+        {
+            return false;
+        }
+        last = now;
+        return true;
+    }
+
+    void MessagingService::_releaseEnterKeyPress(const std::wstring& sessionId) noexcept
+    {
+        try
+        {
+            std::lock_guard lk{ _mtx };
+            _enterKeyPressMs.erase(sessionId);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the stamp stays and expires by itself after kRemoteEnterKeyGapMs; a retry inside that window is
+            // answered with kRemoteEnterKeyRepeatedText, which says to tap again in a moment.
+            LogSwallowedException(L"MessagingService::_releaseEnterKeyPress");
+        }
+    }
+
+    void MessagingService::_pressEnterKeyRemote(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap)
+    {
+        const auto self = weak_from_this();
+        // §21.28: the tapped ⏎ Enter stays busy until the window answered: the reply and its guard carry the holds, which go with
+        // the last copy of the reply (every window's sink copies it once).
+        const std::vector<TapHoldRef> taps = _holdTaps();
+        // The guard reports "no window answered" when every copy of the reply goes without a call (no window hosts the tab): the
+        // stamp is taken back (nothing confirmed a press), and the user is told rather than left with a button that just stops.
+        const auto once = std::make_shared<SessionActionAnswer>([self, sessionId, threadId, taps]() {
+            if (const auto me = self.lock())
+            {
+                const TapScope tapScope{ taps };
+                me->_releaseEnterKeyPress(sessionId);
+                me->_tellRemoteOutcome(threadId, /*fromCard*/ true, std::wstring{ kRemoteEnterKeyUnansweredText }, taps);
+                LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> no-answer (no window hosts its tab)");
+            }
+        });
+        LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> asked the hosting window");
+        _hooks.sessionAction(sessionId, std::wstring{ kPressEnterKeyAction }, std::wstring{}, [self, sessionId, threadId, stateAtTap, taps, once](std::wstring reply) {
+            // The hosting window's UI thread. The claim comes first, so the guard stays silent once a window has answered.
+            if (!once->Claim())
+            {
+                return;
+            }
+            if (const auto me = self.lock())
+            {
+                const TapScope tapScope{ taps }; // _awaitCardChange holds the tap from this scope
+                me->_onEnterKeyAnswered(sessionId, threadId, stateAtTap, ParseRemoteEnterKeyReply(reply), taps);
+            }
+        });
+    }
+
+    void MessagingService::_onEnterKeyAnswered(const std::wstring& sessionId, int64_t threadId, SessionState stateAtTap, const RemoteEnterKeyAnswer& answer, const std::vector<TapHoldRef>& taps) noexcept
+    {
+        try
+        {
+            if (answer.result != RemoteEnterKeyResult::Pressed)
+            {
+                _releaseEnterKeyPress(sessionId); // nothing was written: the retry the toast invites (a busy box) may go at once
+            }
+            _tellRemoteOutcome(threadId, /*fromCard*/ true, RemoteEnterKeyOutcomeText(answer, stateAtTap), taps);
+            if (RemoteEnterKeyAwaitsCard(answer, stateAtTap))
+            {
+                // §21.28: the key met something whose outcome the card shows (a turn that starts, an approval answered): the button
+                // stays busy until that edit is in, or until the hold's limit, which then carries the toast above.
+                _awaitCardChange(sessionId);
+            }
+            LogNav(L"remote telegram enter-key (card) " + ShortId(sessionId) + L" -> " + std::wstring{ RemoteEnterKeyResultWord(answer.result) } +
+                   (answer.result == RemoteEnterKeyResult::Pressed ? L" (it met: " + std::wstring{ RemoteEnterKeyScreenWord(answer.screen) } + L")" : std::wstring{}));
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the tap is answered with what was set so far (its hold's limit at worst), and an Enter the window
+            // wrote stands - nothing is retried (a second Enter could press into whatever the first one opened).
+            LogSwallowedException(L"MessagingService::_onEnterKeyAnswered");
+        }
+    }
+
+    // ===== §21.62: the card's 🔁 Restart now and ✋ Stop - the automatic restart's plan, from the phone (2026-11-25) ===========
+
+    std::wstring MessagingService::_autoRestartFromCard(const std::wstring& sessionId, int64_t threadId, bool now)
+    {
+        // A static literal: the lambdas below capture the pointer, never a view into a temporary.
+        const wchar_t* const verbWord = now ? L"auto-restart-now" : L"auto-restart-stop";
+        // The lean read: nothing here needs the queue.
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s || !s->live)
+        {
+            LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> closed");
+            return L"This session is closed. Resume it from the \U0001F50E Search topic.";
+        }
+        // A stale card (the restart ran, healed or was stopped since the card was drawn): the record has no plan any more, so the
+        // service answers alone - the window would answer the same, after a round trip.
+        if (!SessionHasAutoRestartPlan(*s))
+        {
+            LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> nothing-planned (the record has no plan)");
+            return std::wstring{ AutoRestartControlToast(AutoRestartControlResult::NothingPlanned) };
+        }
+        if (!_hooks.sessionAction)
+        {
+            return L"Not available here."; // a host without the window round trip (the m5 harness): the plan lives in a window
+        }
+        const auto self = weak_from_this();
+        // §21.28: the tapped button stays busy until the window answered: the reply and its guard carry the holds, which go with the
+        // last copy of the reply (every window's sink copies it once).
+        const std::vector<TapHoldRef> taps = _holdTaps();
+        // The guard reports "no window answered" when every copy of the reply goes without a call (no window hosts the tab).
+        const auto once = std::make_shared<SessionActionAnswer>([self, sessionId, threadId, taps, verbWord]() {
+            if (const auto me = self.lock())
+            {
+                try
+                {
+                    const TapScope tapScope{ taps };
+                    me->_tellRemoteOutcome(threadId, /*fromCard*/ true, std::wstring{ AutoRestartControlToast(AutoRestartControlResult::Failed) }, taps);
+                    LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> no-answer (no window hosts its tab)");
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the tap is answered by its hold's limit; nothing ran.
+                    LogSwallowedException(L"MessagingService::_autoRestartFromCard guard");
+                }
+            }
+        });
+        LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> asked the hosting window");
+        _hooks.sessionAction(sessionId, std::wstring{ now ? kAutoRestartNowAction : kAutoRestartStopAction }, std::wstring{},
+                             [self, sessionId, threadId, taps, once, verbWord](std::wstring word) {
+                                 // The hosting window's UI thread. The claim comes first, so the guard stays silent once a window answered.
+                                 if (!once->Claim())
+                                 {
+                                     return;
+                                 }
+                                 if (const auto me = self.lock())
+                                 {
+                                     try
+                                     {
+                                         const TapScope tapScope{ taps }; // _awaitCardChange holds the tap from this scope
+                                         const AutoRestartControlResult result = ParseAutoRestartControlResult(word);
+                                         me->_tellRemoteOutcome(threadId, /*fromCard*/ true, std::wstring{ AutoRestartControlToast(result) }, taps);
+                                         if (result == AutoRestartControlResult::Restarting || result == AutoRestartControlResult::Stopped ||
+                                             result == AutoRestartControlResult::Continuing)
+                                         {
+                                             // The plan's line goes from the card (and 🔄 Restart Session comes back): the button stays
+                                             // busy until that edit is in, or until the hold's limit, which then carries the toast. A
+                                             // continuation in place (2026-12-21) clears the plan the same way a restart does.
+                                             me->_awaitCardChange(sessionId);
+                                         }
+                                         LogNav(L"remote telegram " + std::wstring{ verbWord } + L" (card) " + ShortId(sessionId) + L" -> " +
+                                                std::wstring{ AutoRestartControlResultWord(result) });
+                                     }
+                                     catch (...)
+                                     {
+                                         // Rule #18. Recovery: the tap is answered with what was set so far (its hold's limit at worst);
+                                         // what the window did stands.
+                                         LogSwallowedException(L"MessagingService::_autoRestartFromCard answer");
+                                     }
+                                 }
+                             });
+        return {}; // the window's answer sets the toast, and the caller must leave the tap alone
     }
 
     void MessagingService::_deactivateRemote(const std::wstring& sessionId, int64_t threadId, bool cutOffTurn, bool fromCard)
@@ -4140,7 +4721,14 @@ namespace Agentmaster::Msg
         {
             html += L", and the restarted Claude carries on from the last step that finished.";
         }
-        html += L" Nothing is deleted.\n<b>Restart interrupted</b>: the restarted session waits for you, interrupted as it is now.";
+        html += L" Nothing is deleted.";
+        // What the user ran after the Esc (2026-12-15, ApiErrorRewind.h's THE ASIDES — 5e141ead's /login): the PC dialog's
+        // sentence, shortened — the take-back moves it aside with the interrupt (the user's pick: "Drop it, named").
+        if (const std::wstring asides = DescribeAsidesForQuestion(plan.asides); !asides.empty())
+        {
+            html += L" What you ran after it (" + TgEscapeHtml(asides) + L") goes too: the continued turn won't see it.";
+        }
+        html += L"\n<b>Restart interrupted</b>: the restarted session waits for you, interrupted as it is now.";
         const std::wstring yes = _tokenFor(L"restart-uninterrupt", sessionId, L"", kTokenTtlMsFor(1));
         const std::wstring keep = _tokenFor(L"restart-keep", sessionId, L"", kTokenTtlMsFor(1));
         const std::wstring no = _tokenFor(L"cancel", sessionId, L"", kTokenTtlMsFor(1));
@@ -4192,7 +4780,14 @@ namespace Agentmaster::Msg
             {
                 html += L": <i>" + TgEscapeHtml(outlook.apiErrorPlan.errorText) + L"</i>";
             }
-            html += L". A restarted Claude would wait at it.\n\n<b>Restart uninterrupted</b>: Agentmaster takes the error back (one line added to the transcript; nothing is deleted)";
+            html += L". A restarted Claude would wait at it.";
+            // What the user ran after the error (THE ASIDES — a /login after "Please run /login"): both answers take the error
+            // back, so it goes with it either way (the PC dialog's sentence, shortened).
+            if (const std::wstring asides = DescribeAsidesForQuestion(outlook.apiErrorPlan.asides); !asides.empty())
+            {
+                html += L" What you ran after it (" + TgEscapeHtml(asides) + L") goes with it either way.";
+            }
+            html += L"\n\n<b>Restart uninterrupted</b>: Agentmaster takes the error back (one line added to the transcript; nothing is deleted)";
             if (mode == AutoContinueAtRestart::OffInSettings)
             {
                 html += L"; CLAUDE_CODE_RESUME_INTERRUPTED_TURN is off in your settings, so your next message continues the turn.";
@@ -4269,7 +4864,14 @@ namespace Agentmaster::Msg
             {
                 html += L": <i>" + TgEscapeHtml(outlook.apiErrorPlan.errorText) + L"</i>";
             }
-            html += L". A fork starts from the same conversation, so it would wait at that error too.\n\n<b>Fork uninterrupted</b>: Agentmaster takes the error back for the fork (one line added to the source's transcript; the source stays where it is)";
+            html += L". A fork starts from the same conversation, so it would wait at that error too.";
+            // What the user ran after the source's error (THE ASIDES): both answers take the error back for the fork, so it stays
+            // out of the fork either way; the source keeps it (the PC dialog's sentence, shortened).
+            if (const std::wstring asides = DescribeAsidesForQuestion(outlook.apiErrorPlan.asides); !asides.empty())
+            {
+                html += L" What you ran after it (" + TgEscapeHtml(asides) + L") stays out of the fork either way.";
+            }
+            html += L"\n\n<b>Fork uninterrupted</b>: Agentmaster takes the error back for the fork (one line added to the source's transcript; the source stays where it is)";
             if (mode == AutoContinueAtRestart::OffInSettings)
             {
                 html += L"; CLAUDE_CODE_RESUME_INTERRUPTED_TURN is off in your settings, so your next message in the fork continues the turn.";
@@ -4313,6 +4915,12 @@ namespace Agentmaster::Msg
             else
             {
                 html += L", and the fork starts at once and carries on from the last step that finished.";
+            }
+            // What the user ran after the source's Esc (THE ASIDES): only this answer takes the interrupt back, so only it leaves
+            // that out of the fork (the PC dialog's sentence, shortened).
+            if (const std::wstring asides = DescribeAsidesForQuestion(outlook.interruptPlan.asides); !asides.empty())
+            {
+                html += L" What you ran after it (" + TgEscapeHtml(asides) + L") stays out of the fork.";
             }
             html += L"\n<b>Fork interrupted</b>: the fork waits for you, interrupted like its source.";
             const std::wstring keep = _tokenFor(L"fork-keep-interrupt", req.sessionId, payload, kTokenTtlMsFor(1));
@@ -5410,6 +6018,10 @@ namespace Agentmaster::Msg
         // at the bind as the new topic's own /newsession and opened a SECOND session in the same folder.
         const RemoteCommand command = ParseRemoteCommand(text);
         const bool newSessionCommand = command.kind == RemoteKind::AgentmasterCommand && command.name == L"newsession";
+        // §21.63: /retitle names a session from its CONVERSATION (the user's rule: "only on a thread and not a new thread"): refused
+        // in a new thread, and never held for the session — replayed at the bind, it would rename a session that has not said a
+        // word yet. A thread that became a topic meanwhile runs it as that topic's (below).
+        const bool retitleCommand = command.kind == RemoteKind::AgentmasterCommand && command.name == kRetitleCommand;
         // A thread whose pick is launching, or whose bind is handing its messages over: the message waits for that session too.
         {
             bool bound = false;
@@ -5427,7 +6039,7 @@ namespace Agentmaster::Msg
                     {
                         bound = true;
                         full = b.held.size() >= kNewThreadHeldMax;
-                        if (!full && !newSessionCommand) // §21.48: /newsession is answered below, never handed to the session
+                        if (!full && !newSessionCommand && !retitleCommand) // §21.48 / §21.63: answered below, never handed to the session
                         {
                             b.held.push_back(msg);
                             _stateDirty = true; // §21.25: the binds are persisted
@@ -5455,6 +6067,12 @@ namespace Agentmaster::Msg
                     // (a new session in the same folder).
                     _reply(threadId, L"A new session is already starting in this thread \x2014 it is up in a moment. Then /newsession here opens another one in its folder.", false, json::Value{}, msgId);
                     LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /newsession -> already launching");
+                }
+                else if (retitleCommand)
+                {
+                    // §21.63: the session is coming up but has no conversation yet; once it is up, /retitle in its topic works.
+                    _reply(threadId, RetitleNewThreadHtml(true), false, json::Value{}, msgId);
+                    LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /retitle -> refused:starting");
                 }
                 else if (full)
                 {
@@ -5493,6 +6111,15 @@ namespace Agentmaster::Msg
             }
             LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /newsession");
             _newSessionInThread(threadId, command.args, msgId, true);
+            return;
+        }
+        if (retitleCommand)
+        {
+            // §21.63: a thread no session owns has no conversation to name. Refused here, before the wizard reads the message: it
+            // is no choice and no words for the session. A thread the bot never saw gets no wizard record from it either — its
+            // first real message starts the wizard as before.
+            _reply(threadId, RetitleNewThreadHtml(false), false, json::Value{}, msgId);
+            LogNav(L"remote telegram new-thread " + std::to_wstring(threadId) + L" /retitle -> refused:new-thread");
             return;
         }
         // §21.25: the thread's WIZARD reads the message first (ApplyNewThreadText) — a lone folder path at every step, a model id
@@ -7004,7 +7631,14 @@ namespace Agentmaster::Msg
     {
         const int64_t msgId = msg.I64At(L"message_id", 0);
         const std::wstring name = holdMessage ? NewThreadNameForMessage(msg.StrAt(L"text")) : std::wstring{ kNewSessionThreadName };
-        const std::wstring where = fromThread == 0 ? std::wstring{ L"the main view" } : std::wstring{ L"the Search topic" };
+        int64_t voiceTextThread = 0; // §21.66: /newsession works in the voice2text topic too; the logs name where it was asked
+        {
+            std::lock_guard lk{ _mtx };
+            voiceTextThread = _state.voiceTextThreadId;
+        }
+        const std::wstring where = fromThread == 0                                    ? std::wstring{ L"the main view" } :
+                                   fromThread == voiceTextThread && voiceTextThread > 0 ? std::wstring{ L"the voice2text topic" } :
+                                                                                          std::wstring{ L"the Search topic" };
         {
             // §21.51: while Telegram refuses topics for this chat (BOT_TOPIC_WRONG_HOME), no create is asked for — it would be one
             // more refusal and one more "topic … was created" notice that no bot can delete. The user hears when it may work again.
@@ -7305,6 +7939,90 @@ namespace Agentmaster::Msg
         _sendText(threadId, html, !sound, SendPriority::Final, L"", std::move(markup), nullptr, replyTo);
     }
 
+    void MessagingService::_retitleFromTopic(const std::wstring& sessionId, const std::wstring& args, int64_t messageId, int64_t threadId)
+    {
+        const auto nav = [&](const std::wstring& outcome) { LogNav(L"remote telegram /retitle " + ShortId(sessionId) + L" -> " + outcome); };
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s)
+        {
+            _reply(threadId, L"Unknown session.", false, json::Value{}, messageId);
+            nav(L"refused:unknown");
+            return;
+        }
+        if (s->kind != AgentKind::Claude)
+        {
+            // Refused here, not by the worker: it is a registry fact, and the user hears it at once rather than behind the queue.
+            _reply(threadId, RetitleNotClaudeHtml(), false, json::Value{}, messageId);
+            nav(L"refused:not-claude");
+            return;
+        }
+        const std::wstring wish = AiTitle::NormalizeAiRetitleWish(args);
+        // ✍ BEFORE the job exists. A message's reactions share one outbox key ("react:<id>"), and a newer one replaces a queued
+        // one, so the LAST call wins: set after the queue took the job, a job that fails within milliseconds (no conversation yet)
+        // could take its reaction off first and leave this ✍ behind for good. A refusal below takes it off again.
+        _react(messageId, kRetitleWorkingReaction);
+        // The answer comes on the titler's worker thread. The service is held WEAKLY: an app quit may end it while the model
+        // writes, and a callback that kept it alive would answer into a service already stopped.
+        const AiRetitleStart start = RequestAiRetitle(sessionId, wish, [self = weak_from_this(), sessionId, messageId, threadId](const AiRetitleOutcome& outcome) {
+            if (const auto me = self.lock())
+            {
+                me->_retitleAnswered(sessionId, messageId, threadId, outcome);
+            }
+        });
+        if (start != AiRetitleStart::Queued)
+        {
+            _react(messageId, L""); // no job: nothing is being written
+        }
+        switch (start)
+        {
+        case AiRetitleStart::Queued:
+            nav(wish.empty() ? std::wstring{ L"queued" } : L"queued with a wish (" + std::to_wstring(wish.size()) + L" chars)");
+            return;
+        case AiRetitleStart::AlreadyRunning:
+            _reply(threadId, RetitleBusyHtml(), false, json::Value{}, messageId);
+            nav(L"refused:already-running");
+            return;
+        case AiRetitleStart::QueueFull:
+            _reply(threadId, RetitleNotTakenHtml(true), false, json::Value{}, messageId);
+            nav(L"refused:queue-full");
+            return;
+        case AiRetitleStart::Unavailable:
+        default:
+            _reply(threadId, RetitleNotTakenHtml(false), false, json::Value{}, messageId);
+            nav(L"refused:unavailable");
+            return;
+        }
+    }
+
+    void MessagingService::_retitleAnswered(const std::wstring& sessionId, int64_t messageId, int64_t threadId, const AiRetitleOutcome& outcome) noexcept
+    {
+        try
+        {
+            if (outcome.renamed)
+            {
+                // No reply: the topic's change line ("“🟦 old” changed the title to “🟦 new”", §21.29) follows the registry's new
+                // title within a tick or two, as it does for /rename — one answer per rename. 👌 closes the command.
+                _react(messageId, kRetitleDoneReaction);
+                _log(L"[msg] " + ShortId(sessionId) + L" retitled from topic (message " + std::to_wstring(messageId) + L"): \x201C" + outcome.from + L"\x201D -> \x201C" +
+                     outcome.to + L"\x201D in " + std::to_wstring(outcome.tookMs) + L" ms");
+                LogNav(L"remote telegram /retitle " + ShortId(sessionId) + L" -> renamed");
+                return;
+            }
+            _react(messageId, L""); // the ✍ comes off: nothing is being written any more
+            // The AI's refused answer is shown unless it only repeats the title the tab has (the why says that already).
+            const bool showAnswer = !outcome.to.empty() && !AiTitle::AiTitlesSameName(outcome.to, outcome.from);
+            _reply(threadId, RetitleKeptHtml(outcome.why, showAnswer ? std::wstring_view{ outcome.to } : std::wstring_view{}), false, json::Value{}, messageId);
+            _log(L"[msg] " + ShortId(sessionId) + L" retitle from topic (message " + std::to_wstring(messageId) + L") kept the title: " + outcome.why);
+            LogNav(L"remote telegram /retitle " + ShortId(sessionId) + L" -> kept");
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the topic hears nothing more about this /retitle (a rename, when there was one, stands); the log
+            // says why.
+            LogSwallowedException(L"MessagingService::_retitleAnswered");
+        }
+    }
+
     void MessagingService::_sendHelp(int64_t threadId, bool searchTopic)
     {
         std::wstring html;
@@ -7335,7 +8053,10 @@ namespace Agentmaster::Msg
                    L"/enter \x2014 press Enter at the PC: the prompt waiting in the session's input box is submitted (nothing is pressed into a menu, a dialog or an empty box)\n"
                    // §21.57: the ticket under a waiting message, and the two reply gestures.
                    L"A message that has to wait gets a ticket under it (its number, why it waits): \x26A1 Steer sends it now, \U0001F5D1 Delete takes it out (\x21A9 Undo for 2 minutes), \x23EB Move Up, \U0001F517 Merge \x2191 joins it to the one above (after a preview). Reply \x274C to a waiting message (or voice note) to remove it, \x2795 to any earlier message to queue it again; deleting your message drops it before it is sent; an edit changes it\n"
-                   L"/queue \x00B7 /sendnow \x00B7 /steer &lt;text&gt; \x00B7 /unqueue n\n/runner auto|paused\n/pin \x00B7 /unpin \x2014 never idle\n/wake \x00B7 /moveidle \x00B7 /markunread\n/rename &lt;title&gt;\n/favorite \x00B7 /tags \x00B7 /tag x \x00B7 /untag x\n"
+                   L"/queue \x00B7 /sendnow \x00B7 /steer &lt;text&gt; \x00B7 /unqueue n\n/runner auto|paused\n/pin \x00B7 /unpin \x2014 never idle\n/wake \x00B7 /moveidle \x00B7 /markunread\n/rename &lt;title&gt;\n"
+                   // §21.63: the AI's new title from the conversation (never the one it has, never a default one); words steer it.
+                   L"/retitle [wish] \x2014 AI writes the session a new title from its conversation, never the one it has (<code>/retitle shorter</code>: words after it steer the title)\n"
+                   L"/favorite \x00B7 /tags \x00B7 /tag x \x00B7 /untag x\n"
                    // §21.59: the session's note - the card shows it under its title, and its 🗒️ Note ▸ page (in ⚙️ Session) edits it.
                    L"/note \x2014 the session's note \x00B7 /note &lt;text&gt; writes it \x00B7 /note + &lt;text&gt; adds a line \x00B7 /note - removes it (the card shows it under its title; \x2699\xFE0F Session \x2192 \U0001F5D2\xFE0F Note \x25B8 edits it too)\n"
                    L"/sessionid \x00B7 /path \x00B7 /gitbranch \x00B7 /draft\n/summary \x00B7 /transcript [level] \x00B7 /screen \x00B7 /screenimage\n"
@@ -7345,8 +8066,9 @@ namespace Agentmaster::Msg
                    // (the cog's default level, Full), "diffs" for every file change as a diff, and "last" for the newest turn only.
                    L"/allscreen [level] [diffs] [last] \x2014 the whole conversation as tall pictures, drawn like Claude Code draws it (bare: the default level, full unless set in the cog; diffs: every file change as a diff; last: the last turn only)\n/activate \x00B7 /restartsession \x00B7 /deactivate \x00B7 /interrupt\n"
                    // §21.41: the card's two stopping buttons, the typed commands' twins (one path each, so they behave alike). Both
-                   // live on the Session page only (the user's rule of 2026-10-28 for Esc: "only inside Sessions menu").
-                   L"On \x2699\xFE0F Session's page the card has \x238B Esc (one Esc at once, as at the PC) and \U0001F319 Deactivate (claude stops, the tab keeps its place)\n"
+                   // live on the Session page only (the user's rule of 2026-10-28 for Esc: "only inside Sessions menu"). §21.61: ⏎ Enter
+                   // beside ⎋ Esc, the RAW key (the user's pick of 2026-11-25) - unlike /enter above, it also picks a dialog's option.
+                   L"On \x2699\xFE0F Session's page the card has \x238B Esc and \x23CE Enter (one key at once, as at the PC: Enter submits the prompt in the box, or picks the highlighted option of an open menu or dialog) and \U0001F319 Deactivate (claude stops, the tab keeps its place)\n"
                    // §21.49: the card's 🖼️ (the user's request of 2026-11-10); §21.55 (2026-11-14): the card also takes a picture by
                    // itself after a turn's end, an error and an approval request.
                    L"The card's \U0001F5BC\xFE0F (beside \x2699\xFE0F Session) puts the terminal's screen on the card as it is now; the card also takes one by itself a few seconds after a turn ends, an error or an approval request\n"

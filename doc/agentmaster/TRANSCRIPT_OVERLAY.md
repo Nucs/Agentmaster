@@ -11,6 +11,18 @@ the tabs' cheat-sheet tooltips (§3f, the seventh ask), Compact's reason lines (
 Assistant Only after a separator, with their row of twelve boxes (§3j, the eleventh ask), and the ↑ / ↓ jump buttons
 (§3k) — not built; then the Diff tab after a second separator (§3l, the twelfth ask, same day) — not built.
 2026-11-19: the Diff tab's code wraps, no horizontal scroll bar (§3l, the thirteenth ask) — not built.
+2026-11-26: F4 shows the focused tab's transcript and F4 again closes it; the tab menu's item reads "Show Transcript
+(F4)" (§3m, the fourteenth ask) — not built. Same day: the ⛶ full-screen button, the whole monitor like F11 (§3n, the
+fifteenth ask) — not built. 2026-12-05: the Diff tab names temporary files `temp/…` and its outline's **temp** button
+shows or hides them (§3l *Temp files*, the first of the sixteenth ask's four) — not built; then the outline follows the
+page — the dominant turn lit, its entry gliding to the top third, a sync button, a draggable splitter (§3l *Scroll
+sync*, the second) — not built; then the card grows to 94% × 84% (§3, the third) — not built; then every code block and
+every Diff card's code is highlighted — highlight.js's 192 languages in QuickJS-ng on a thread of its own, JetBrains Rider
+Dark by default, seven other themes in the header's palette menu (§3o, the fourth) — not built; then its colors land in
+place on the built code, with nothing rebuilt (§3o *On the UI thread*, the user's follow-up) — not built. 2026-12-07: the
+chain button — checked by default; unchecked, every tab shows the current session alone, its turns keeping their numbers —
+and the Diff outline's temp and sync buttons dimmed in place when they have nothing to act on (§3p, the seventeenth ask) —
+not built (the engine half passes the m5 harness; ⚠ `SessionModels.h` changed: the first build must be PURGED).
 
 ## 1. The ask (verbatim)
 
@@ -99,6 +111,93 @@ card sideways):
 
 > In transcript tabs, File diff areas must word wrap without horizontal scrollbar
 
+And the fourteenth (2026-11-26):
+
+> Set F4 as default to opening the transcript of current claude tab we are focused on. (same as right click menu context
+> on tab and Show Transcript)
+
+And the fifteenth (2026-11-26, the same session):
+
+> Add full screen button to transcript page (UI) which opens the page ontop of entire current screen its already at, like
+> fullscreen does.
+
+The user's picks, from one round of mockups (four questions, each option a drawn page):
+
+- **Covers:** "Whole monitor, like F11" — the window enters Windows Terminal's own full screen on the monitor it is on
+  and the transcript fills it edge to edge; leaving or closing restores the window exactly as it was.
+- **Remembered:** "Remembered, like ↵ Wrap" — in settings.json for every window, so every later open opens full screen
+  until the user goes back to the card. With it: *"And F4 also closes when page gets the F4 event"* (it does: §3m).
+- **Esc:** "Esc steps back" — the first Esc returns to the card, the next one closes; F11 toggles full screen while the
+  transcript is open; F4 closes from either.
+- **The button:** "Right before ✕" — ↵ Wrap · Copy · Refresh · ⛶ · ✕, where a window keeps its maximize button.
+
+And the sixteenth (2026-12-05), four changes to the Diff tab, to be done one by one, each designed with the user first:
+
+> I have a bunch of requirement changes, go one by one completing each, asking me how you will do it using ask html questions tool
+> The transcript Diff:
+> 1. any files in scratchpad folder should be prefixed temp/, same about %TEMP%
+> 2. syncronize between scrolling on right side and sidemenu left side, have a button on top right that is checked by default - but do it gently when passing a threshold where another turn is not dominant on the screen
+> 3. increase the window default size by 10% of current rounded to all directions.
+> 4. I want the code styled and highlighted, get one that supports many many languages.
+
+The user's pick for the first, from one question (each option a drawn page):
+
+- **Names:** "Scratchpad = temp/" — a scratchpad file is `temp/` + its path inside the scratchpad, any other file under
+  %TEMP% `temp/` + its path inside %TEMP% (a session's `tasks\…` outputs keep the long `claude/<project>/<session>/`
+  middle). With it: *"But also on sidemenu."* and *"Add a toggle for showing/hiding temp files, through temp button"*.
+
+The user's picks for the second, from four questions (each option a live mockup: a fake Diff page to scroll or play):
+
+- **Threshold:** "Most of the screen" — the lit turn is the one covering the most of the page on screen; another takes
+  over only when it clearly dominates (15 % more of the screen than the lit one) or the lit one leaves the screen.
+- **Follow:** "Glide to the top third" — every change glides the outline so the lit entry sits a third of the way down.
+- **Button:** "Outline header, right" — `CHANGED FILES BY TURN [temp] [sync]`, on by default, remembered.
+- **Direction:** "Page drives the outline" — scrolling the outline moves only the outline.
+- With them: *"The vertical line splitting between left and right size should be resizable with drag and drop"*.
+
+The user's pick for the third, from one question (each option the card drawn over a window, today's dashed): "94% x 84%
+(+10% area)" — over "99% x 88%" (+10% of each side) and "100% x 90%" (+10 points): the card's area grows by 10%,
+centered, with the backdrop still visible all around.
+
+The user's picks for the fourth, from three questions (each option a drawn page: the engines' languages, speed, size and
+cost; each theme's colours; each scope on the overlay):
+
+- **Engine:** "highlight.js + QuickJS-ng (Recommended)" — ~190 languages, the language from the file's extension or the
+  fence, a guess for an unnamed block — over Prism + QuickJS-ng (~300 languages, no guessing, version 1 frozen), VS Code's
+  TextMate grammars (a TextMate engine to write, ~10 MB of grammars) and Lexilla (~130 native lexers, about 25 colored
+  well). With it: *"run in a separate thread, dont get the ui thread stuck"*.
+- **Theme:** "JetBrains Rider Dark" — over GitHub Dark (the recommendation) and VS Code Dark+. With it: *"as default, and
+  allow picking others"*.
+- **Scope:** "Diff cards + every code block" — over the Diff cards alone (the recommendation): every fenced code block in
+  every tab too, its language from the fence, else guessed, else plain.
+
+Then, after the first version was committed, the user asked:
+
+> In your changes, Hows the load on UI thread, low?
+
+The answer: the highlighting itself never ran there, but the colors were applied by REBUILDING the visible items, 2–4
+times right after an open. Asked how to apply them (each option drawn as the first second's timeline), the user picked
+**"Recolor in place (Recommended)"** — over "One rebuild per screen" and leaving it as it was (§3o *On the UI thread*).
+
+And the seventeenth (2026-12-07):
+
+> The transcript panel, it shows sessions and their parents. I want a chain icon on top right that checked by default. If
+> unchecked then we only show the current session's transcript (although we do maintain original turn numbers and others)
+
+The user's picks, from one round of mockups (four questions, each option a drawn page of the card or its header):
+
+- **Chain off:** "This session's heading (Recommended)" — the page opens with "Session 3 of 3 · a4a4a4a4 · forked from
+  session 2 … · this session", the heading the chain-on view already shows above this session's part, then its turns
+  numbered as in the whole conversation — over "Turns only" (what the CLI's `show --last` prints), "A note line" and "Keep
+  the chain list".
+- **Placement:** "Left of ↵ Wrap (Recommended)" — palette · ⛓ · ↵ · Copy · Refresh · ⛶ · ✕, the two view toggles side by side
+  — over "Right of ↵ Wrap" and "First, left of the palette".
+- **No chain:** "Dimmed (Recommended)" — on a conversation that continues no earlier session the button stays in place,
+  dimmed, a click doing nothing, its tip saying why — over "Hidden". With it: *"also other toggle icons please"*; asked
+  which (each drawn today and dimmed), the user ticked **Diff: temp** (hidden today when the page has no temp file) and
+  **Diff: sync** (lit today even when the outline lists no turn), not Expand all / Collapse all.
+- **Remembered:** "Remembered, like ↵ Wrap (Recommended)" — over "Every open starts checked".
+
 ## 2. Where it opens
 
 Every entry opens the overlay over **whatever is on screen** (a terminal tab, the Agent Manager page, the
@@ -107,7 +206,8 @@ until a first pick):
 
 | Menu | Entry |
 |---|---|
-| WT tab right-click menu | **Show Transcript** directly below **Copy ▸**; **Copy ▸ Transcript ▸ Show** (session tabs only — both follow the Copy submenu's visibility, `Tab::SetAgentCopyMenuVisible`) |
+| WT tab right-click menu | **Show Transcript (F4)** directly below **Copy ▸** (`kShowTranscriptTabMenuLabel`, naming the key as "Rename tab (F2)" names F2); **Copy ▸ Transcript ▸ Show** (session tabs only — both follow the Copy submenu's visibility, `Tab::SetAgentCopyMenuVisible`) |
+| The keyboard | **F4** (the `agentShowSessionTranscript` action, §3m): the FOCUSED tab's session, as its menu item would; the command palette's "Show session transcript" does the same |
 | Agent Manager session menu (board card ⋯ / right-click, Explorer-tree row, side-panel card — one `_PopulateSessionMenu`) | **Show Transcript** directly below **Copy ▸**; **Copy ▸ Transcript ▸ Show** |
 | Explorer-tree EXTERNAL row menu | **Show Transcript** below **Copy Session Id** (disabled with a reason when the row has no id yet) |
 | Per-tab badge copy button | **Transcript ▸ Show** |
@@ -119,11 +219,15 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
 
 ## 3. What it looks like
 
-- A card **90% of the window wide and 80% tall**, centered, over a 40%-black backdrop that covers the whole
-  page (all of Root's rows). The size comes from a 3×3 star grid (1:8:1 rows, 5:90:5 columns) — no size
-  code, it follows every resize through layout. (60% wide at first, then 85%, then 90% — the follow-ups.)
+- A card **94% of the window wide and 84% tall**, centered, over a 40%-black backdrop that covers the whole
+  page (all of Root's rows). The size comes from a 3×3 star grid (8:84:8 rows, 3:94:3 columns) — no size
+  code, it follows every resize through layout. (60% wide at first, then 85%, then 90% × 80%, then 94% × 84% —
+  the follow-ups; the last one the sixteenth ask's third change, "increase the window default size by 10% of
+  current rounded to all directions", the user's pick "94% x 84% (+10% area)": the AREA grows 10%, each side
+  ×1.049 rounded, centered so it grows the same in every direction.) Full screen (§3n) is unchanged.
 - **Header**: reading-mode icon · "Transcript" · the session line (title · short id · "Codex") · then, at
-  the top-right, **↵ Wrap** (§3c) · Copy · Refresh · Close (✕).
+  the top-right, **🎨 Code colors** (the palette menu of code themes, §3o) · **⛓ Session chain** (§3p) · **↵ Wrap** (§3c) ·
+  Copy · Refresh · **⛶ Full screen** (§3n) · Close (✕).
 - **Tabs**, one per level in the Copy menu's order — **Default · Max · Full · Compact · Minimal** — then a
   hairline separator and the three **box tabs — Custom · User Only · Assistant Only** (§3j), then a second separator
   and the **Diff** tab (§3l) — the current one
@@ -137,7 +241,8 @@ Labels, tooltip and glyph (`\xE736` ReadingMode) are shared constants in `AgentC
   Max, wrapping onto a second line on a narrow window.
 - **Body**: one scroll view per tab (each keeps its own scroll position; switching back is instant), with the
   **↑ / ↓ jump buttons** stacked in its bottom-right corner (§3k).
-- **Keyboard**: Esc closes; 1–9 pick a tab by position; PageUp / PageDown / Home / End / arrows scroll;
+- **Keyboard**: Esc closes — in full screen it first steps back to the card (§3n) — and so does F4, the key that opens it
+  (§3m); F11 toggles full screen (§3n); 1–9 pick a tab by position; PageUp / PageDown / Home / End / arrows scroll;
   Tab cycles inside the card (through the boxes and the fold rows too — Enter / Space opens a fold, Space
   ticks a box — and the Session chain links, §3d); the app's
   tab-switching chords (Ctrl+Tab, …) still work — and close it.
@@ -189,12 +294,17 @@ list into one summary row** and keeps the reply open (Compact and Minimal never 
 - A list that is only "(no tool calls)" becomes a one-line dim note ("no tool calls"), lined up with the
   fold rows' text.
 - A click on a row (or Enter / Space) opens / closes that list (chevron ▸ / ▾). **Expand all** opens every
-  fold of the current level and makes the folds built after it start open; **Collapse all** undoes it. Each
-  level keeps its own Expand-all state (kept across ↻ Refresh); every open starts folded.
-- Build mechanics (`_BuildNext` / `_BuildFold`): the summary row and a Collapsed panel go into the level's
-  chunks; the area's blocks go into the panel, itself chunked by 200 (one real turn held 243 calls — over
-  1,000 elements at Max), so an append to an open fold never re-measures a thousand siblings. A collapsed
-  panel is never measured, which makes a folded Default / Full / Max view cheaper to lay out than before.
+  fold of the current level; **Collapse all** closes them. Each level keeps its own Expand-all state (kept
+  across ↻ Refresh and a box click: a view rendered again starts with its folds as the switch says); every
+  open starts folded.
+- Mechanics (`BuildTranscriptItems` in `AgentMaster/TranscriptItems.h`, `_BuildFoldRow`, `_SetFoldOpen`): the
+  views are virtualized (§4), so the summary row is an ITEM of its own and the area's blocks follow as items
+  marked with the fold, zero-height while it is closed. An open fold's blocks are built only as they come
+  near the viewport (one real turn held 243 calls — over 1,000 elements at Max). A click flips the fold in
+  the view's model (`LevelView::foldOpen`), shows or hides its blocks in the virtualized list, rebuilds its
+  row with the other chevron and builds the changed screen in the same callback, with the line at the top of
+  the view kept where it was (`AgentVirtualItems::KeepTopThrough`). Expand all does the same for every fold
+  whose state differs.
 - Checked without a compile (2026-10-03): a Python port of the flattener's shape (markdown-it, CommonMark)
   plus a line-by-line port of the three area functions agreed with every expectation in
   `tests_markdown.cpp`, classified every item of all 55 goldens and of the 12 most recent real sessions at
@@ -227,16 +337,16 @@ list into one summary row** and keeps the reply open (Compact and Minimal never 
   (`_RememberedWrapLines`); both cog-Save preserve blocks restore it. So the choice made in one window is
   the one every window opens with, and it survives a restart. An overlay that is already open in another
   window keeps its own state until it is opened again (there is no live broadcast).
-- **The reader stays on the same passage.** `FindScrollAnchor` finds the deepest element crossing the top
-  edge of the view — it sums the earlier siblings' `DesiredSize` down through the chunk and fold stacks; a
-  folded list's `DesiredSize` is 0 — and how far into that element the edge sits. After the switch,
-  `UpdateLayout` lays the view out at once, and `RestoreScrollAnchor` scrolls the same element back to the
-  top at the same fraction (`ChangeView` clamps to the extent, so the layout must come first — the board's
-  recipe).
-- Only the level on screen re-lays out at a click. A hidden level catches up, with its own passage kept,
-  when it is shown again (`_SelectLevel` → `_SyncWrapMode`): a collapsed view is not laid out, so the new
-  place could not be read, but it keeps the layout and offset it had when it was last shown, and those two
-  still agree.
+- **The reader stays on the same passage.** The views are virtualized (§4): a switch lays out again only the
+  items built near the viewport (a few screens), and every other item gets a fresh height estimate for the
+  new mode (`AgentVirtualItems::Reestimate`). XAML's own scroll anchoring keeps the line at the top in place
+  through the new heights: every built item is a `CanBeScrollAnchor` candidate, the anchor point is the
+  viewport's top edge (`VerticalAnchorRatio` 0), and the scroll view shifts its offset inside its own
+  `ArrangeOverride` whenever a layout change moves the anchor — the same pass, so nothing jumps for a frame.
+  (The old fully-built view re-measured every block at a switch: 4.4 minutes on a 73-turn Diff tab,
+  TRANSCRIPT_PERF.md.)
+- Only the level on screen switches at a click. A hidden level switches when it is shown again
+  (`_SelectLevel` → `_SyncWrapMode`).
 - Unlogged, like the folds and Expand all — a pure view toggle (the CLAUDE.md logging convention).
 
 ### 3d. Session chain links
@@ -262,34 +372,37 @@ A transcript that continues earlier sessions (a fork, a plan restart — `Transc
   session" before its first message (2 of 25 real chains, 2026-10-05). Its row label stays plain text. A
   one-session chain (a plan restart whose parent transcript is gone) has no headings at all, so nothing in
   it links.
-- **A click before the heading is built**: the build is time-sliced (§4), and a session's heading can be
-  thousands of blocks down. The click is kept as the level's pending jump and done by the build slice that
-  builds the heading (`_Pump`). A newer click replaces it. A heading past the 25,000-block cap never comes,
-  so the end of the build drops the pending jump. A switch to another level drops it too (`_SelectLevel`):
-  only the level on screen builds, so the jump would otherwise fire when the reader comes back, scrolling
-  away from wherever they are reading by then.
+- **A heading that is not built**: the view is virtualized (§4), so a session's heading thousands of blocks
+  down has no element until it comes near the viewport — but its ITEM is known the moment the render lands
+  (`TranscriptItemModel::sessions`). A click jumps there at once: by the estimated heights of the items above
+  it first, then, once the heading is built there and laid out, corrected to its measured place
+  (`AgentVirtualItems::JumpToItem`; the heading is the scroll view's anchor meanwhile, so the items above it
+  being measured do not move it). The reader's own scroll (a wheel turn, a press, an upward key) ends a
+  correction still running.
 - **Mechanics**:
   - `MdFindSessionChain` (`MarkdownBlocks.h`) runs off the UI thread with the parse, once per level. The
     list is the top-level list right under the top-level paragraph whose first run is the bold "Session
     chain". Each session's target is its FIRST top-level heading that starts "Session N of M"
     (`MdSessionHeadingNumber`), so a heading a user typed into a quoted message never counts. N is
     1..4096 (`kMdMaxSessionNumber`).
-  - `_BuildNext` scans only the list's rows (`MdFindSessionRefs`, the plain runs only), keeps the
-    mentions whose session has a heading, and records each session heading's element as it builds it
-    (`LevelView::sessionHeadings`).
+  - The item model (`BuildTranscriptItems`, off the UI thread with the parse) marks the list's rows
+    (`TranscriptItem::chainRow`) and each session's heading item; `_BuildItem` scans a row's mentions
+    (`MdFindSessionRefs`, the plain runs only) each time the row is built and keeps the ones whose session
+    has a heading.
   - `_AppendSessionLinks` splits a run around its mentions into plain Runs and Hyperlinks. A link has no
     NavigateUri; its Click calls `_JumpToSession` through a weak reference, and its screen-reader name is
     "Go to session N". A Hyperlink is a tab stop, so Tab reaches the links.
-  - `_ScrollToSessionHeading`: `UpdateLayout` (a heading built in this very slice has no position yet,
-    and `ChangeView` clamps to the extent) → the heading's top in the content's coordinates
-    (`TransformToVisual`) → `ChangeView`. It then moves keyboard focus to the scroll view: the clicked
-    link, left focused and scrolled out of view, would otherwise be brought back into view (the scroll
-    view's BringIntoViewOnFocusChange) the next time focus returns to it, e.g. on a window activation. It
-    contains its own failures: a pending jump runs inside a build slice, and a failed scroll must never
-    stop the build.
+  - `_JumpToSession` → `_JumpToItem`: the virtualized list's jump (above), then one build tick runs in the
+    click itself, so the target's screen is built before the next frame. It then moves keyboard focus to the
+    scroll view: the clicked link, left focused and scrolled out of view, would otherwise be brought back
+    into view (the scroll view's BringIntoViewOnFocusChange) the next time focus returns to it, e.g. on a
+    window activation. Every step contains its own failures (logged): a failed jump leaves the view where it
+    was.
 - Each level has its own links and targets: each level's blocks are scanned on their own, so a link always
   points into the level it is drawn in. (In the goldens and the real chains above, every level heads the
   same sessions.)
+- The header's **⛓ chain button** (§3p), unchecked, leaves the list out with the earlier sessions: every tab then opens with
+  the current session's own heading, so nothing links.
 - Unlogged, like the folds and Expand all — pure view navigation (the CLAUDE.md logging convention).
 - Checked without a compile (2026-10-05): a Python port (markdown-it) of the flattener's shape, the three
   helpers and the overlay's link rule passed the inline fixture and the edge cases of `tests_markdown.cpp`,
@@ -539,14 +652,15 @@ from **Minimal** and add what the user ticks in a row of boxes:
 - **↓ shows while there is more below**, **↑ while the view is scrolled down from the top**; neither shows on a view too
   short to scroll, while loading, or on an empty tab. They show and hide through Opacity + hit testing + tab stop, never
   Visibility, so the body never re-lays out for them; each update sets only what changed, so it can run on every
-  `ViewChanged` / `SizeChanged` of the view (the view's offset, its content growing as the build appends, its viewport).
+  `ViewChanged` / `SizeChanged` of the view (the view's offset, its extent, its viewport) and after every build tick.
 - **A click** scrolls the tab on screen to its top or its last line with no animation, moves keyboard focus into the view
-  (Home / End / PageUp go on from there) and drops any jump still waiting there (a chain link clicked early, a box
-  click's keep-the-turn jump).
-- **↓ while the tab is still being laid out FOLLOWS the end**: every build slice scrolls on to the new end (the extent
-  of the last layout — no forced layout per slice), and the end of the build settles on the real last line (laid out
-  after the closing note). The reader's own move stops it — a wheel turn, a press in the view (the scroll bar, a touch, a
-  link, a selection), an upward key (Up, PageUp, Home) — and so do ↑ and a switch to another tab. ↓ hides while it follows.
+  (Home / End / PageUp go on from there) and drops a box click's keep-the-turn jump still waiting for its render.
+- **↓ FOLLOWS the real end**: the views are virtualized (§4), so the items near the end are estimated until they are
+  built; ↓ (and End, whose own scroll goes to the estimated end) puts the view on the end and keeps it there while the
+  last items are built and measured (`AgentVirtualItems::JumpToEnd`: each tick pins the end again, the last item the
+  scroll view's anchor meanwhile; ~3 s at most). The reader's own move stops it — a wheel turn, a press in the view (the
+  scroll bar, a touch, a link, a selection), an upward key (Up, PageUp, Home) — and so do ↑ and a switch to another tab. ↓
+  hides while it follows.
 - Tooltips: "Jump to the top (Home)" / "Jump to the bottom (End) - …"; screen-reader names "Jump to the top" / "Jump
   to the bottom". Unlogged — pure view navigation.
 
@@ -595,11 +709,56 @@ conversation with the code it changed.
     by one**, each as Claude Code recorded it ("edit 2 of 3").
   - A `Write` over an existing file with no hunks changed nothing (Claude Code's own verdict) and is left out; a refused
     or unanswered call changed nothing.
-  - The fence's info after `diff` is the file (relative to the session's folder when inside it) and what the block is:
-    `new file`, `N edits`, `by <agent>`, `edit k of N`. A file name holding a backtick gets a tilde fence (CommonMark
-    refuses a backtick fence whose info holds one); MarkdownBlocks keeps the info after its first word (`MdBlock::infoRest`).
+  - The fence's info after `diff` is the file's SHOWN name (`DiffShownPath`: relative to the session's folder when inside
+    it, `temp/…` for a temporary file — *Temp files* below — else whole) and what the block is: `new file`, `N edits`,
+    `by <agent>`, `edit k of N`. The `+++` line keeps the real path (Expand reads it). A file name holding a backtick gets
+    a tilde fence (CommonMark refuses a backtick fence whose info holds one); MarkdownBlocks keeps the info after its
+    first word (`MdBlock::infoRest`).
 - **The turn headings** end with their files and net counts: "### Turn 4 · … · 2 files · +9 -1" — drawn with the files
-  dim, "+9" green and "−1" red.
+  dim, "+9" green and "−1" red. "### Work before the first prompt" (a transcript that opens mid-turn) is drawn the same
+  way: the item model keeps it a plain block (it has no number to jump by), and the build draws it as a turn heading
+  (`IsDiffWorkBeforeHeading` → `_BuildDiffHeading`).
+- **Temp files** (the sixteenth ask's first change; the user's pick "Scratchpad = temp/"): a TEMPORARY file is named
+  `temp/…` — on its card, its outline entry and its changed-back note — and the outline's **temp** button shows or hides
+  every one of them.
+  - **The names** (`TranscriptDiff.h` `DiffShownPath`, harness-tested): a file in a Claude Code session's SCRATCHPAD —
+    `…/claude/<project>/<session id>/scratchpad/` (the project a hash or the folder spelled with dashes, the session id a
+    GUID: `DiffScratchpadRestStart`, known by that shape, never by the name alone) — is `temp/` + its path inside the
+    scratchpad, wherever the scratchpad lies and wherever the session works. Any other file is named by the MOST SPECIFIC
+    folder that holds it: the session's folder (relative, as before) or a temp folder — %TEMP% and %TMP% as the process
+    has them, each also in its long form (`TranscriptTurns.cpp` `DiffTempRoots`, read once; ⚠ never `GetTempPathW`, which
+    answers %USERPROFILE% when neither is set), or any account's default `<drive>:\Users\<someone>\AppData\Local\Temp`
+    (`DiffUserTempRootLength`: a session run under another account, a TEMP recorded in its 8.3 short form) — giving
+    `temp/` + the path inside it. So a session working in its home folder still shows its %TEMP% files as `temp/…`, while
+    a session working INSIDE %TEMP% (a probe, a test fixture) keeps its own files relative; a tie (it works in %TEMP%
+    itself) is temporary. A session's other temp folders (`tasks`, where a background command's output goes) are plain
+    %TEMP% files: `temp/claude/<project>/<session>/tasks/…`. A file of the session's own folder whose name would start
+    with `temp/` (a project's own `temp` or `Temp` folder) is shown as `./temp/…`, so `temp/` marks a temporary file and
+    nothing else (`IsDiffTempPath`, `kDiffTempPrefix`).
+  - **Drawn:** the card's header shows "temp/" semibold in the accent blue (#9ecbff), then the rest of the name; the
+    outline entry reads `temp/<name>`, or `temp/…/<name>` when it lies deeper (`DiffOutlineFileName`), "temp/" in the
+    accent. Every outline file entry's tooltip adds the file's real path on its own line when the shown name is not the
+    whole path; the card's tooltip already names it.
+  - **The temp button**: the outline column's header is FIXED above its list — the words ("CHANGED FILES BY TURN", or
+    why nothing is listed) and, at its right end, a "temp" toggle in the code font on a childless rounded face (the ↵
+    toggle's tinted face while temporary files show; a hairline frame and dim words while hidden). Always in its place:
+    while the view has no temporary file (a card or a changed-back note) — and before its render lands — it is DIMMED (a
+    hairline frame, the faint inactive word, a click doing nothing, its tip saying there is none and what the remembered
+    choice does where there are some; the seventeenth ask's "also other toggle icons please", §3p — it used to collapse).
+    Lit, its tip names the count and says a click flips it for every window. OFF hides every temporary file's card and
+    changed-back note (`_ItemShown`: they take no room and are
+    never built; `LevelView::diffTempItems`, found off the UI thread by `_ScanDiffTempItems` — a note by its words,
+    `DiffNoNetChangeNotePath` / `kDiffNoNetChangeTail`, one constant for the document and the overlay), every temporary
+    file's outline entry and every turn entry whose files are all temporary (never lit then). The headings count what the
+    page shows: each turn's temporary share (`DiffTempTally`: its temporary files once each and their lines) is taken off
+    its "N files · +A −D", and a turn left with none reads like a turn that changed nothing. The outline opens with "N
+    temp files hidden - the temp button shows them", and the status counts without them, then "· N temp files hidden".
+    The flip keeps the reader's line in place (the fold toggles' `KeepTopThrough`); a reader INSIDE a temporary card
+    that just went lands at what followed it.
+  - **Remembered** like ↵ Wrap: `transcriptOverlayDiffShowTemp` (default ON) in settings.json, a freshest-disk RMW at each
+    click, read at every open (a Diff view already built is brought up to it in place); both cog-Save preserve blocks keep
+    it. Logs `[nav] transcript-diff-temp <sid8> shown|hidden (button, remembered)` (or `(remembered)` when an open
+    followed another window's choice).
 - **Each block is a GitHub-style card** (`_BuildDiffCard`, GitHub's dark palette): a header bar — a chevron, "+a −d",
   five diffstat squares (one per line up to five, else in proportion), the file, what the block is, and a **Viewed** box
   (GitHub's: ticked closes the card and dims its outline entry; for this open of the transcript only) — over the hunks:
@@ -633,18 +792,288 @@ conversation with the code it changed.
   after this turn"; a file that cannot be read (moved, deleted, locked, too big) says so. An unnumbered card has no
   expand rows and says why. The arithmetic is `TranscriptDiff.h`'s (`DiffRemainingAbove`, `DiffRemainingBelow`,
   `DiffExpandTake`, `DiffExpandLabel`), harness-tested.
-- **The outline** (the pick "Outline + long page"): a 240 DIP column left of the page, "CHANGED FILES BY TURN" — per turn
-  that changed files "Turn 4 · <its message's first line>" and under it each file's NAME with its "+a −d" (the full path
-  in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its card — at once when built,
-  else the moment the build reaches it (the pending turn / card jumps). The entry of the turn whose heading is at the top
-  of the page is lit (the accent at ~18 %) as the page scrolls, and the outline scrolls to keep it in sight; a turn with no
-  change has no entry, so nothing is lit while the reader is in one. Computed off the UI thread with the parse
-  (`_ScanDiffOutline`); at most 3,000 entries.
-- **Status**: "23 turns · 9 with changes · 14 files · +412 −87 · rendered in X" (files counted once each by path).
+- **The outline** (the pick "Outline + long page"): a column left of the page (240 DIPs until dragged: *Scroll sync*
+  below) under a fixed header ("CHANGED FILES BY TURN", the temp button, *Temp files* above, and the sync button) — per
+  turn that changed files "Turn 4 · <its message's first line>" and under it each file's NAME with its "+a −d" (the shown
+  name and the real path in its tooltip). A click on a turn scrolls its heading to the top of the page, on a file its
+  card — at once, built or not: the virtualized page jumps to the item (known from the render, `TranscriptItemModel::turns`
+  / `cards`), builds it there and corrects to its measured place. The entry of the turn that DOMINATES the screen is lit
+  (the accent at ~18 %) as the page scrolls, and the outline glides to keep it a third of the way down (*Scroll sync*); a
+  turn with no change has no entry, so nothing is lit while the reader is in one. Computed off the UI thread with the
+  parse (`_ScanDiffOutline`); at most 3,000 entries.
+- **Scroll sync** (the sixteenth ask's second change; the user's picks "Most of the screen", "Glide to the top third",
+  "Outline header, right", "Page drives the outline", with the note *"The vertical line splitting between left and right
+  size should be resizable with drag and drop"*):
+  - **Which turn is lit:** the one that covers the MOST of the page's viewport (`_DominantDiffTurn` → `TranscriptDiff.h`
+    `DiffDominantTurn`, harness-tested). Each turn spans from its heading to the next one's (the "Work before the first
+    prompt" heading counts as a turn: its entry lights too); the spans come from the virtualized list's tree
+    (`AgentVirtualItems::ItemOffset`: measured where built, estimated elsewhere), the ones on screen found by a binary
+    search of the turns' tops, so a long session costs a few tree reads per frame. The gentle threshold: the lit turn keeps
+    the light while it is on screen and the best one covers less than 15 % of the viewport more than it
+    (`kDiffDominanceMargin`); a turn that left the screen hands over at once. A short turn passing through never steals the
+    light; a long turn keeps it while it is read. What comes before the first turn (the Session chain list) competes as a
+    turn without an entry, so nothing is lit while it fills the screen.
+  - **How the outline follows:** each change of the lit entry glides it to the outline's top third
+    (`DiffOutlineTopThirdOffset`, the ScrollViewer's own animated `ChangeView`: a short smooth scroll; `_GlideDiffOutlineTo`).
+    Only the page drives: scrolling the outline moves only the outline (browse the list without losing your place), and a
+    click on an entry still jumps the page.
+  - **The sync button**, right of temp in the outline's header: the Segoe Fluent Sync glyph on a childless rounded face,
+    tinted while ON (the default: "checked by default"). OFF: the entry is still lit, but the outline stays where the
+    reader leaves it; turning it ON glides at once. Remembered for every window: `transcriptOverlayDiffSyncOutline`. While
+    the outline shows no turn to follow (no turn changed a file, the temp button hides every entry, or nothing has rendered
+    yet: `_DiffOutlineFollowable`) it is DIMMED in place like temp — a click does nothing, its tip says so (§3p).
+  - **The splitter:** the hairline between the outline and the page is draggable — a near-invisible 9 DIP strip over it
+    (one DIP over the outline, the rest over the page's empty left padding, so it never covers the outline's scroll bar),
+    the resize cursor while hovered or dragged (through the thread's CoreWindow, as the Agent Manager page's splitters do)
+    and the hairline lit in the accent. A drag sets the outline's width 1:1 with the pointer (`ClampDiffOutlineWidth`: at
+    least 150 DIPs, at most 60 % of the body; a narrower window re-clamps it one tick after the frame's resize); the
+    release remembers it for every window (`transcriptOverlayDiffOutlineWidth`, 0 = never dragged = 240); a double-click
+    puts 240 back.
+  - Logs: `[nav] transcript-diff-sync <sid8> on|off (button, remembered)`, `[nav] transcript-diff-outline-width <sid8> <N>
+    (dragged, remembered)` / `default (double-click, remembered)`.
+- **Status**: "23 turns · 9 with changes · 14 files · +412 −87 · rendered in X" (files counted once each by path); with
+  temporary files hidden, the same counts without them, then "· 2 temp files hidden".
 - **Not on Diff**: the box row, Expand all (nothing folds). A Codex session has no Claude Code edit record: the tab says so.
 - Logs: the render's `[transcript] <sid8> show diff: chars=… blocks=… (23 turns · …) rendered in …` and each file read
-  `[transcript] <sid8> diff expand read N lines path=…` (or `nothing (the file cannot be read)`). Card clicks, Viewed and
-  the outline are unlogged view actions; their failures are `[exc]` lines (`AgentTranscriptOverlay diff …`).
+  `[transcript] <sid8> diff expand read N lines path=…` (or `nothing (the file cannot be read)`), and each flip of the temp
+  button `[nav] transcript-diff-temp …`. Card clicks, Viewed and the outline are unlogged view actions; their failures are
+  `[exc]` lines (`AgentTranscriptOverlay diff …`).
+
+### 3m. F4 — the focused tab's transcript
+
+The fourteenth ask (§1): a key for the tab menu's Show Transcript. F4, after F2's rename and F3's note
+([SESSION_NOTES.md](SESSION_NOTES.md) §3b), whose recipe it follows.
+
+- **The action.** A no-argument Windows Terminal action, **`agentShowSessionTranscript`** (ShortcutAction
+  `AgentShowSessionTranscript`, command id `Agentmaster.ShowSessionTranscript`), bound to **`f4`** in `defaults.json` right
+  after F3's line. Its name in the command palette and the settings UI is "Show session transcript"
+  (`AgentShowSessionTranscriptCommandKey`, en-US only). Registered like `agentOpenSessionNote`: `AllShortcutActions.h`,
+  `ActionAndArgs.cpp` (`AgentShowSessionTranscriptKey`), `ActionMap.cpp` (the name), the resw, `defaults.json`; the
+  dispatcher's event and the `_HandleAgentShowSessionTranscript` declaration come from the X-macros. ⚠ The ShortcutAction
+  enum is an IDL type: the first build after it must be PURGED. Windows Terminal binds no F4 (only `alt+f4`, the window's
+  close), so the key takes nothing it ships (the rule of 2026-09-25).
+- **A toggle** (`TerminalPage::_HandleAgentShowSessionTranscript`, `TerminalPage.AgentTranscript.cpp`):
+  - The view is CLOSED: on a tab that hosts a managed session (Claude or Codex — `_ClaudeSessionForTab`, the tab menu's
+    own lookup), the view opens on that session exactly as the menu item opens it (`_ShowTranscriptOverlayForSession`,
+    one dispatcher tick later, at the tab last picked) and the key is handled. Anywhere else the action is NOT handled
+    and the key goes on: a shell tab keeps its own F4 (cmd.exe asks for a character to delete up to), a claude not yet
+    bound to its tab gets the key, and on the Agent Manager page (no tab is focused there) a focused ComboBox opens its
+    list.
+  - The view is OPEN: F4 closes it — whatever conversation it shows (a menu may have opened it on another session) — and
+    the keyboard goes back to the focused tab (`_FocusCurrentTab`). Closing on the key-DOWN is safe, unlike Esc or Enter:
+    F4 makes no character, so nothing of the keystroke follows the keyboard into claude.
+- **Where the key is seen.** With the view closed, through Windows Terminal's own key-binding paths: the terminal's
+  (`TermControl`), the tab row's (a focused tab header acts on the key's release, Windows Terminal's `TabRow`
+  `KeyUp` wiring), the Agent Manager page root's, and the command palette. With the view OPEN every key lands in its
+  card, which hands none to the app, so the window's tunneling handler on Root, `_ManagerPaneNavPreviewKeyDown`, takes
+  the action there (beside Esc and the tab-switching chords) — only while the view is open, so the page's ComboBoxes
+  keep their F4. The `+` button keeps its own F4 (its PreviewKeyDown opens the launcher, TAB_STRIP.md).
+- **A held key.** A held key repeats its key-down. Both halves of the toggle take only the first press: while the view
+  is open, the tunneling handler swallows the key's repeats (`KeyStatus().WasKeyDown`), so a long press that OPENED it
+  does not close it again; and a press that CLOSED it latches its key (`TerminalPage::_transcriptKeyRepeatLatchVk`): its
+  repeats are swallowed at the top of the same handler, before the terminal under the closed view could take one as a
+  new press and open the view again. Any other key-down, a fresh press of F4 included (its first key-down is no
+  repeat), clears the latch, so it never eats a real press.
+- **The tab menu says it**: "Show Transcript (F4)" (`kShowTranscriptTabMenuLabel`, `AgentCopyActions.h`), as "Rename tab
+  (F2)" and "Set Note… (F3)" name their keys in the same menu. The other menus keep "Show Transcript": F4 would not act
+  on a board card's, a tree row's, a side-panel card's or a summary panel's session.
+- **Logs.** `[nav] transcript-show <sid8> (from agentShowSessionTranscript)` and `[nav] transcript-close <sid8>
+  (agentShowSessionTranscript)`; a failure is an `[exc]` line (`_HandleAgentShowSessionTranscript`). The reason names
+  the action, not the key: the user may rebind it or run it from the palette.
+
+### 3n. Full screen — the whole monitor, like F11
+
+The fifteenth ask (§1, with the user's four picks): a button that puts the transcript over the entire screen the window
+is on, "like fullscreen does".
+
+- **The button**: **⛶** right before ✕ (Segoe Fluent's FullScreen, `\xE740`; tip "Full screen (F11): …"); while full
+  screen it is **BackToWindow** (`\xE73F`, "Leave full screen (F11): …") and ✕'s tip says that Esc steps back first. An
+  icon button like Copy / Refresh: its state is its glyph, not a tinted face (`AgentTranscriptOverlay::_UpdateFullScreenButton`).
+- **The view** (`_ApplyFullScreenLayout`): the card spans every cell of the host's 3×3 grid instead of the middle one —
+  square corners, no border — so it covers the backdrop (in full screen there is no "outside" to click). Layout alone: the
+  window's own switch to full screen a tick later, and every resize, re-lay it out.
+- **The window** (`TerminalPage::_SetTranscriptWindowFullscreen` → `_ApplyTranscriptWindowFullscreen`): the overlay
+  reports every change of its view (`SetFullScreenHandler`, calls in pairs), and the page makes the window follow in ONE
+  coalesced dispatcher tick — never in the caller's frame, which can be an input handler or `Close` from a tab switch's
+  `SelectionChanged`. Taking it: the window's record geometry is captured first, then `SetFullscreen(true)` — F11's own
+  path, which hides the tab row and has the window take its monitor. Giving it back: `SetFullscreen(false)` (the window
+  returns exactly as it was, windowed or maximized), only when the transcript made it full screen. A window the user had
+  made full screen first (F11) is left full screen afterwards.
+- **The window record** (PERSISTENCE.md): while the transcript holds the window, `_CaptureWindowRecord` saves the geometry
+  captured before (`_TranscriptHoldsWindowFullscreen`), so an autosave, a quit or a crash mid-read never brings the window
+  back full screen or at the monitor's size.
+- **Remembered, like ↵ Wrap**: `AppSettings::transcriptOverlayFullScreen` (default false), a freshest-disk RMW by the
+  overlay (`_RememberFullScreen`; both cog-Save preserve blocks keep it), read on every FRESH open (`Show` with the
+  overlay closed — a retarget or a level switch keeps the view it has), before the host shows, so the card never flashes
+  at 94% × 84% first. **Only the ⛶ button and F11 write it**: Esc's step back, a close (✕, F4, a tab switch, the Agent
+  Manager page) and a failed open leave the choice as it was — with it on, every open (F4, a menu, any window) takes the
+  monitor until the button or F11 turns it off.
+- **Keys** (both Esc paths — the card's `KeyDown` and the page's tunneling `_ManagerPaneNavPreviewKeyDown` — keep one
+  order): an open (i) guide closes first; then, in full screen, Esc steps back to the card (`LeaveFullScreen`; the window
+  is given back); then Esc closes. **F11** — Windows Terminal's `toggleFullscreen`, F11 and alt+enter by default — flips
+  the transcript's full screen while it is open (`_ToggleTranscriptFullScreen`), taken in the tunneling handler and never
+  dispatched (the action's own handler would make the window full screen behind a 94% × 84% card); a held key's repeats
+  are swallowed. With the transcript closed the key keeps its own meaning. **F4** closes from either view (§3m), and
+  every close gives the window back.
+- **Logs**: `[nav] transcript-fullscreen <sid8> on (button, remembered)` / `on (remembered)` (a fresh open) / `off (esc)`
+  / `off (close)` / `on (toggleFullscreen, remembered)`; the page's `[nav] transcript-fullscreen window full screen`,
+  `… window restored` and `… window was already full screen (left as it is)`. Failures are `[exc]` lines
+  (`AgentTranscriptOverlay full screen layout` / `… full screen handler` / `… full screen button` / `… remembered full
+  screen` / `… remember full screen`, `_SetTranscriptWindowFullscreen`, `_ApplyTranscriptWindowFullscreen[ geometry]`).
+
+### 3o. Code highlighting
+
+The sixteenth ask's fourth change (§1, with the user's three picks): "I want the code styled and highlighted, get one that
+supports many many languages" — highlight.js (192 languages) run by QuickJS-ng on a thread of its own, JetBrains Rider
+Dark by default with other themes to pick, on the Diff cards and every code block.
+
+- **What is colored.** Every fenced CODE BLOCK in every tab — its language from the fence's first word
+  (`CodeFenceLanguage`: lower case, `{.python}` braces dropped, `c++` / `c#` spelled as highlight.js knows them; "text",
+  "plain", "plaintext", "txt", "output", "console" and "log" ask for plain text and are never colored). A fence that names
+  no language is GUESSED (highlight.js's `highlightAuto` over 25 common languages, the glue's `GUESS_SUBSET`) only between
+  40 and 6,000 characters and up to 120 lines (`CodeGuessable`), and a guess counts only at a relevance of 5 or more — a
+  two-word block guesses wrong and a 10-line guess costs ~150 ms. Every DIFF CARD's rows — the language of its file
+  (`CodeLanguageForPath`: the file on disk, else the name the card shows; mapped where highlight.js knows the language by
+  another name — `.h` C++, `.xaml` and every MSBuild / manifest file XML, `.ps1` PowerShell, `.bat` batch, `.toml` INI —,
+  special names: Dockerfile, makefiles, CMakeLists.txt). A file of unknown kind or plain text (`.txt`, `.log`, `.csv`,
+  `.lock`, …) stays plain and is never guessed. Past 120,000 characters a text is drawn plain (`kCodeHighlightMaxChars`).
+- **A hunk is highlighted by SIDE, whole** (`DiffHunkSideText`): its context and added rows as the new side, its context and
+  removed rows as the old side, so a string or a comment spanning rows is colored as one; a context or added row then
+  wears the new side's colors, a removed row the old side's. The side is answered PER LINE (`CodeJob::splitLines`: the
+  highlighter thread cuts it, `SplitCodeRunsByLine`) and which row each line is was recorded with the job
+  (`DiffCard::sideRows`, the render's pool thread), so the UI thread only moves vectors. Lines revealed by **Expand**
+  (§3l) come from the file as it is now: the whole file is highlighted once per read, answered per line
+  (`_SubmitFileHighlight`), and the revealed lines of every built card of that file are recolored in place.
+- **The thread** (`AgentMaster/CodeHighlighter.{h,cpp}`; the user's *"run in a separate thread, dont get the ui thread
+  stuck"*): ONE thread of its own, started by the first batch — an 8 MB stack reservation (QuickJS's JS stack limit is
+  half of it), below-normal priority, "Agentmaster code highlighter" in a debugger. It loads the script once
+  (`CodeHighlightBundle.h`: ~0.13–0.21 s measured), takes the NEWEST batch first (the view the reader just opened), and
+  answers in CHUNKS (24 results, or 60 ms after the last chunk) that the overlay posts to its UI thread at low priority;
+  after 5 idle minutes it ends, freeing the engine (~11 MB). One job is stopped after 4 s (QuickJS's interrupt handler: a
+  pathological regular expression), the engine's heap is capped at 256 MB, and a batch whose view went (a box click's
+  reset, a Refresh, a close, another conversation) is cancelled through its flag — between jobs and inside one. Nothing
+  waits for it: a failure (a script that does not load, a job stopped) leaves that code plain.
+- **On the UI thread** (`AgentTranscriptOverlay`): a view's jobs are collected off the UI thread with its items
+  (`_CollectCodeJobs`, the render's pool thread) and submitted when its render lands (`_SubmitCodeHighlights`) — in
+  document order, since a view opens at its top, rotated to start at the reader's turn when a box click re-rendered it.
+  The page shows its code plain at once, in the theme's text color; each chunk's runs go into the model
+  (`DiffCard::rowRuns`, `LevelView::codeRuns`, kept across the virtualized list's releases) and land IN PLACE on the code
+  text blocks that are built (`LevelView::codeTexts`, `DiffCard::rowCode` / `revealedCode`, kept while their item is
+  built): the same characters, swapped for colored runs (`_SetCodeBlockText`, `_RecolorCardRows`,
+  `_RecolorRevealedCode`). Nothing is released, rebuilt or re-anchored, and no height changes (the code is monospace: a
+  bold or italic style keeps the widths), so the reader's line never moves — on a hidden tab too (no layout is read); an
+  item not built takes its colors at its build. The user's pick when asked how loaded the UI thread was ("Recolor in
+  place", over "One rebuild per screen" and leaving the first version's 2–4 rebuilds of the visible items after an open;
+  each option drawn as the first second's timeline): the UI thread's share of a screen's colors is estimated at 5–20 ms
+  once, against 2–4 rebuilds of 20–70 ms (estimates from the comptree probe's cost per text block, TRANSCRIPT_PERF.md,
+  not measurements).
+- **The runs**: highlight.js answers with its HTML (`<span class="hljs-keyword">def</span> …`); `ParseHighlightHtml`
+  (pure, `AgentMaster/CodeHighlight.h`) turns it into the text and its runs — UTF-16 offsets, each run's scope and the
+  scope of the span around it — and refuses anything else (the code is then plain). A run's look is resolved as CSS would
+  (`ResolveCodeStyle`): its scope, else its base ("hljs-title function_" is also `.hljs-title`), else the enclosing span's
+  scope and its base, else the theme's text. The code's TextBlock gets one XAML `Run` per run; a brush per look (scope ×
+  enclosing scope) is made once and shared (`_codeLooks`), with bold, italic or underline where the theme says.
+- **Themes** (`AgentMaster/CodeHighlightThemes.h`, generated): **JetBrains Rider Dark** (the default, the user's pick;
+  hand-made from Rider's dark scheme), GitHub Dark, VS Code Dark+ (hand-made), One Dark, Monokai, Dracula, Nord and Tokyo
+  Night (parsed from highlight.js's own CSS). The header's **palette button** (Segoe Fluent's Color, `\xE790`, before ↵)
+  opens a menu of them, the current one ticked (`_FillCodeThemeMenu`, filled at each open); a pick recolors the built code
+  of the tab on screen in place at once, and every hidden tab's at its next showing (`_SetCodeTheme`, `_SyncCodeTheme`,
+  `_RecolorRealizedCode`; `LevelView::codeTheme` says which theme a view's built code wears). **Remembered for every window**:
+  `AppSettings::transcriptOverlayCodeTheme` (an id, default `rider-dark`), a freshest-disk RMW by the overlay
+  (`_RememberCodeTheme`; both cog-Save preserve blocks keep it), read on every open; an id this build does not know (a
+  newer build's theme, a hand edit) draws in the default and stays on disk.
+- **The script** (`AgentMaster/CodeHighlightBundle.h`, generated, 1.2 MB): a console stub, highlight.js 11.11.1's core,
+  all 192 of its languages and Agentmaster's glue `__amHighlight(code, language, guess)` → `"<language>\n<HTML>"` or null,
+  as string pieces under MSVC's literal limits. `python tools/code-highlight/code_highlight.py gen` writes both generated
+  headers from the pinned release (its tarball's SHA-256 checked; the cache is `obj/code-highlight`), `check` regenerates
+  in memory and fails on a difference, and the m5 harness checks the script's size and SHA-256 (`TestCodeHighlight`).
+  ⚠ Change the generator, never the headers; a new scope goes LAST in `CodeScope` and in the generator's `SCOPES`.
+- **The engine**: QuickJS-ng 0.11.0 from vcpkg (`quickjs-ng`, the manifest's "terminal" feature, a static library like
+  cmark and SQLite, auto-linked into TerminalApp.dll). Licenses: highlight.js BSD-3-Clause and QuickJS-ng MIT, in
+  `NOTICE.md` and `THIRD-PARTY-NOTICES.txt`.
+- **Measured** (a scratch probe over the real bundle, before the overlay's code): a 300-line Python file 75 ms, C++ 67 ms,
+  C# 58 ms, TypeScript 237 ms; a 10-line guess ~146 ms; the engine ~10.6 MB.
+- **Logs** (hooks.log): `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms` once per thread start, or
+  `… could not be loaded: <why> - code stays plain until the highlighter restarts`; a line per big or slow batch
+  (`[code-highlight] transcript <sid8> <view>: N texts, M highlighted[, K stopped (deadline / memory)] in X ms`: 50 texts
+  or more, 2 s or more, or any stopped job); `[nav] transcript-code-theme <sid8> <id> (menu, remembered)` / `(remembered)`.
+  Failures are `[exc]` lines (`AgentTranscriptOverlay code highlight submit` / `… apply`, `… file highlight submit` /
+  `… apply`, `… code theme` / `… sync code theme` / `… code theme menu`, `… remembered code theme` / `… remember code
+  theme`; the thread's `code highlight deliver` / `… batch` / `… thread`, `SubmitCodeBatch`).
+
+### 3p. The chain button — the whole chain, or this session alone
+
+The seventeenth ask (§1, with the user's four picks): "a chain icon on top right that checked by default. If unchecked then
+we only show the current session's transcript (although we do maintain original turn numbers and others)".
+
+    🎨 ⛓ ↵ ⧉ ↻ ⛶ ✕                       (⛓ checked: the whole chain - today's view)
+
+    ## Session 3 of 3 · `a4a4a4a4` · forked from session 2 on Jan 10 12:00 · this session      (⛓ unchecked)
+    ### Turn 5 · Jan 10 12:05 → last reply Jan 10 12:05
+    …
+
+- **The button**: **⛓** (Segoe Fluent's Link, `\xE71B`) LEFT of ↵ Wrap — the two view toggles side by side (the pick "Left
+  of ↵ Wrap") — built exactly like ↵ (a face inside the content carrying the padding, click-through glyph and face), so the
+  two are one size: **checked** (the default, "checked by default") = ↵'s tinted face and a bright glyph; **unchecked** = no
+  face, a dim glyph. Its tip and screen-reader name say which, how many sessions an unchecked button hides, and that the
+  choice is every window's (`ChainButtonTip`, `_UpdateChainButton`).
+- **Checked**: every tab as before — the Session chain list (§3d) and each session under its own heading, numbered as one
+  conversation. Byte for byte the text it was before the button existed (the default selection).
+- **Unchecked** (the pick "This session's heading"): every tab — the five levels, the three box tabs, the Diff tab — shows the
+  CURRENT session alone: its own "## Session N of M · … · this session" heading on top (the heading the checked view already
+  draws above that part, so the view reads as everything above this heading folded away), then its turns, each keeping its
+  number in the whole conversation ("Turn 5", never "Turn 1"). The chain list goes, and so do the earlier sessions' turns and
+  headings and the notes before the first turn (they belong to the conversation's first entry); the notes after the last
+  turn stay. The status adds "· 2 earlier sessions hidden" (like the Diff tab's "· 2 temp files hidden"); the header's Copy
+  copies what the tab shows (the Copy ▸ Transcript menus keep the whole chain).
+- **Which turns are the current session's** (`TranscriptTurns.cpp` `InCurrentSession`): the turns that BEGAN in it — the
+  merged chain's line origins (`Turn::origin`, a line's session = the file its uuid first appears in), the rule the checked
+  view's headings follow — plus a turn it CONTINUED: a fork made mid-turn whose claude went on with the turn its parent had
+  started writes assistant lines into it (`Turn::lastWorkOrigin`, recorded by the parse, printed by nothing). That turn is
+  shown whole, under the current session's heading (the checked view heads it with the parent's). A fork that did not go on
+  writes no assistant line into its parent's last turn (Claude Code's resume filler is skipped as synthetic), so its view
+  starts at its own first prompt. A transcript that continues nothing — or a lone session whose plan parent's transcript is
+  gone — is one session: everything shows (that lone session loses only its chain list).
+- **Mechanics**: `TranscriptTurns.h` `TurnsSelection::currentSessionOnly` (the CLI's selection struct, CLI.md §5a — it says
+  WHICH turns print; Agentmaster's, not the port's), honored by `Renderer::Document` and by the Diff tab's `DiffDocument`
+  alike (one pick rule; with a count or a turn number too, both must pass and the heading goes); `TurnsRenderFacts` reports
+  the conversation's chain whatever was printed (`chainSessions`, `chained`). The overlay passes the selection to
+  `RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded` (new parameters; their defaults keep every other caller's text)
+  and reads the facts back (`LevelRender::chainKnown` / `chained` / `chainSessions`): `_StartLoad` takes the button's state
+  when a render starts, as it takes a box tab's ticks.
+- **A click** (`_ToggleShowChain` → `_SetShowChain` → `_RerenderForChain`) re-renders every tab that has a render — from the
+  open's one load (§4, P5), so it costs renders, never a new parse — and keeps each reader on the turn they were on: the turn
+  at the top of each view becomes its pending turn jump (the box click's mechanism, §3j), so the new render scrolls to that
+  turn, or to the first one it has after it (unchecking while reading session 1 lands on this session's first turn). The view
+  on screen renders at once, the others when they are shown; keyboard focus stays on the button.
+- **No chain: dimmed** (the pick "Dimmed"): until a render of the open lands, the button shows the remembered state; once the
+  render says the conversation continues no earlier session (and from the start for a Codex session), the button stays in
+  place DIMMED — no face, a faint glyph (`_inactiveBrush`, #555) whatever the remembered state — a click does nothing (not
+  even the remembered choice moves), and its tip says this session continues no earlier one. A Refresh may light it: a fork's
+  first message gives it a transcript of its own, chained to its source (`_chainKnown` follows the latest render).
+- **Dimmed, the other toggles too** (*"also other toggle icons please"*; the user ticked these two): the Diff outline's
+  **temp** button no longer collapses on a page without a temporary file, and its **sync** button no longer looks lit when the
+  outline lists no turn — both stay in place DIMMED, the click doing nothing, the tip saying why and what the remembered
+  choice does elsewhere (§3l). Expand all / Collapse all keeps disappearing on a tab that folds nothing (not ticked).
+- **Remembered** (the pick "Remembered, like ↵ Wrap"): `AppSettings::transcriptOverlayShowChain` (default true), a
+  freshest-disk RMW by the overlay (`_RememberShowChain`; both cog-Save preserve blocks keep it), read on every open
+  (`_RememberedShowChain`) before a render starts; an overlay already open on the same conversation renders again when the
+  choice changed in another window.
+- **An empty view**: when the current session alone prints nothing on a tab (it has no turn of its own yet, or the tab's
+  side leaves its turns empty), the tab says "Nothing to show from this session alone on this tab (N earlier sessions
+  hidden). The chain button, left of ↵, shows the whole chain."
+- **Logs**: `[nav] transcript-chain <sid8> shown|this session only (button, remembered)` (or `(remembered)` when an open
+  followed another window's choice); a render of the current session alone names it in its `[transcript] … show <view>
+  this-session-only (N earlier sessions hidden): …` line. Failures are `[exc]` lines (`AgentTranscriptOverlay chain button` /
+  `… chain button (open)` / `… chain button (render)` / `… chain re-render` / `… chain re-render view` / `… chain log` /
+  `… remembered chain` / `… remember chain` / `… diff outline followable`).
+- **Checked** (2026-12-07, no app build): the m5 harness's `TestTranscriptTurnsCurrentSession` — all 11 reference fixtures at
+  the 5 levels against their goldens (a chained golden alone = its text from its last session heading on; a lone session
+  whose plan parent is gone = its golden without the chain list; any other = the golden itself), the loaded and file renders
+  equal with their facts, the Diff document the same way, the composition with a count and a turn number, and a synthetic
+  fork made mid-turn (its continued Turn 2 under its own heading, Turn 1 out): 127 cases, 0 failed, the suite's baseline
+  otherwise. The changed app units pass a `/Zs` compile under the app's own flags, with a planted negative control failing
+  at its line.
 
 ## 4. Rendering
 
@@ -655,25 +1084,44 @@ conversation with the code it changed.
    Compact) or `ReadConversationText` (Default / Full / Max). A box tab (§3j) is the same turns view under
    the options its boxes and its side make (`TranscriptViewOptions`, taken on the UI thread when the render
    starts); the Diff tab (§3l) is `RenderTranscriptDiffFile`'s own document, whose outline and status words
-   are read off its parsed blocks here too (`_ScanDiffOutline`). Then `ParseMarkdownBlocks`
+   are read off its parsed blocks here too (`_ScanDiffOutline`). **One parse per open** (TRANSCRIPT_PERF.md P5): the
+   open's first render reads and parses the transcript, its chain followed (`LoadTranscriptForRender`), and every
+   later view of the open renders from that same load (`RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded`,
+   byte for byte the file renders' text), so another tab of a ~500 MB session costs its own render instead of another
+   10–13 s parse. The load is checked against the file each time (its path, size and last write time, read before the
+   load): another file (a fork's first message) or a file that changed (a live session wrote more) is loaded again, so
+   no view is older than it would have been without the load. Views rendered at the same time make one load (the
+   others wait for it). The load is dropped — on a pool thread, never the UI thread — at the close, ↻ Refresh and a
+   new conversation (`_DropTranscriptLoad`). Then `ParseMarkdownBlocks`
    (`AgentMaster/MarkdownBlocks.{h,cpp}`, cmark) flattens it into render blocks, `MdFindToolAreas`
    marks the tool-call lists to fold (§3b; wherever the full call lines show), and `MdFindSessionChain` finds the Session chain list and the
-   session headings its links point to (§3d).
-2. **On the UI thread, time-sliced** (`_Pump`): low-priority dispatcher items build blocks into XAML for
-   ~12 ms each (at least 16 blocks), then yield. The top of a long transcript shows at once; the window
-   keeps answering while the rest lays out. Only the CURRENT level builds; a level left mid-build resumes
-   where it stopped. Elements go into chunk panels of 200 so an append never re-measures 10,000 siblings.
-   Each chunk (the level's and an open fold's) is also ONE UI Automation node (`AgentTranscriptChunkPanel`: a
-   code-only `StackPanel` subclass with a plain peer, `AccessibilityView::Raw`): a plain panel has no peer, so
-   without it every block was one flat UIA child list, and another process's UIA search over the window walked
-   it once per block — quadratic, on the UI thread, uncancellable; it froze every window for 40+ minutes on a
-   22,231-block Compact level (UI_THREAD.md §16). Raw keeps what a screen reader reads unchanged.
+   session headings its links point to (§3d). Then `BuildTranscriptItems` (`AgentMaster/TranscriptItems.h`) turns the
+   blocks into ITEMS — the units the view builds and releases, each carrying what the old sequential build carried
+   from block to block (its quote bar's speaker, its fold, its chain row, its turn and session numbers, the Diff tab's
+   card / Bash row / heading forms) and its SHAPE for a height estimate — and on the Diff tab `_PrepareDiffCards` parses
+   every card's diff into its model.
+2. **On the UI thread, VIRTUALIZED** (`AgentVirtualItems.h`; TRANSCRIPT_PERF.md P1 + P3): each view is a list whose
+   items near the viewport have elements, between a spacer above and one below standing for the rest — every item's
+   height kept in a Fenwick tree (`AgentMaster/TranscriptVirtualList.h`), MEASURED once it was laid out, ESTIMATED
+   until then (`EstimateTranscriptItemHeight`). A tick (`_Pump`, a low-priority dispatcher item; only the CURRENT
+   level ticks) plans which items the viewport needs (the side panel's NEAR / FAR margins, in DIPs), releases the rest
+   and builds the missing ones nearest the viewport first — the screen first, the margins after — until ~12 ms or 400
+   work units are spent (a diff card counts its lines; every item is measured inside its tick, so the budget pays for
+   its text layout too). Scrolling builds what comes into view and releases what leaves it; XAML's own scroll anchoring
+   (`CanBeScrollAnchor` on every built item, the anchor point at the top edge) keeps the reader's line in place through
+   every height correction, in the same layout pass. A jump (a chain link, an outline entry, a box click's kept turn)
+   goes by the estimates, then corrects to its target's measured place. A view of any size costs a few screens of
+   elements — on screen, in memory, at its close — and a UI Automation walk over the window meets a few screens of
+   items, never the 22,231-block flat list that froze every window for 40+ minutes on 2026-11-07 (UI_THREAD.md §16).
+   A Diff card's model (open, Viewed, what Expand revealed) survives its XAML being released and rebuilt.
 3. **Caps** (a pathological session degrades to "the view stops here", never a stall): 8 M characters
-   parsed, 25,000 blocks built, 150,000 characters per block (a huge written file). A closing note says
+   parsed, 25,000 blocks, 150,000 characters per block (a huge written file). A closing note says
    when the view was cut; **Copy always copies the whole level**.
 
 Measured inputs (this machine, 2026-10-03, the Python reference): the largest session (29.5 MB transcript)
-renders to 345 KB / 3.7 k lines at Default and 1.5 MB / 22.6 k lines / 619 code blocks at Max.
+renders to 345 KB / 3.7 k lines at Default and 1.5 MB / 22.6 k lines / 619 code blocks at Max. Sessions have grown since:
+2026-12-04 this PC held transcripts of 481–496 MB (150–200 turns, 4,000–8,000 recorded edits); what each step costs on
+them, timed and profiled in the app, is [TRANSCRIPT_PERF.md](TRANSCRIPT_PERF.md).
 
 ### Markdown → XAML rules (`MarkdownBlocks.h` + `_BuildBlockElement`)
 
@@ -704,11 +1152,16 @@ renders to 345 KB / 3.7 k lines at Default and 1.5 MB / 22.6 k lines / 619 code 
 | Trigger | Where |
 |---|---|
 | Click on the backdrop (outside the card) | the backdrop's `PointerPressed` (a sibling of the card, so presses inside never reach it); the close is deferred one tick (no tree mutation inside a pointer handler) |
-| Esc | the card's `KeyDown`, AND page-wide in `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) — an Esc must never fall through to a terminal behind the overlay, where it would interrupt claude's turn. An open command palette / suggestions box keeps its own Esc. An open level guide (§3f) closes first, on either path; the next Esc closes the overlay |
+| Esc | the card's `KeyDown`, AND page-wide in `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) — an Esc must never fall through to a terminal behind the overlay, where it would interrupt claude's turn. An open command palette / suggestions box keeps its own Esc. An open level guide (§3f) closes first, on either path; in full screen (§3n) Esc then steps back to the card (not a close); the next Esc closes the overlay |
 | ✕ | the header button |
+| F4 (the key that opens it, `agentShowSessionTranscript`, §3m) | `TerminalPage::_ManagerPaneNavPreviewKeyDown` (tunneling, on Root) dispatches the action while the view is open → `_HandleAgentShowSessionTranscript` → `_CloseTranscriptOverlay`; on the key-down (F4 makes no character); a held key's repeats are swallowed on both sides of the toggle |
 | Any tab switch, close successor, Agent Manager page shown / left | `_ApplyAgentTabSelection` → `_CloseTranscriptOverlay` |
 | Tab move (moveTab action, Move to start/end, a drag's commit) | `_TryMoveTab` — explicit, because moving the already-selected tab raises no SelectionChanged |
 | Tab drag starts | `_TabReorderActivate`; a tab leaving the window: `_sendDraggedTabToWindow` |
+
+**Full screen** (§3n): every close — any row above — also gives the window back from the transcript's full screen (one
+dispatcher tick later, the page's `_ApplyTranscriptWindowFullscreen`), and lays the hidden card out as the card again;
+in full screen there is no backdrop left to click.
 
 **Focus**: while open the card refuses a focus move to anything else under the page's Root
 (`LosingFocus` → `TryCancel`) — a Manager refresh re-focusing a card or a terminal grabbing focus would
@@ -719,17 +1172,27 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 ## 6. Logging
 
 - `[nav] transcript-show <sid8> [codex] (from <menu>)` — `tab menu`, `session menu`, `tab badge`,
-  `side panel summary`.
+  `side panel summary`, `agentShowSessionTranscript` (F4 or the command palette, §3m).
 - `[nav] transcript-level <sid8> <name>`, `[nav] transcript-copy <sid8> <name> chars=N`,
   `[nav] transcript-refresh <sid8> <name>` — `<name>` the tab's settings name (`compact`, `user-only`, …) —
   `[nav] transcript-close <sid8> (<reason>)` — reasons
   `esc`, `click outside`, `close button`, `tab switch`, `agent manager page`, `tab move`, `tab drag`,
-  `tab moved to another window`.
+  `tab moved to another window`, `agentShowSessionTranscript` (F4 again, §3m).
+- `[nav] transcript-chain <sid8> shown|this session only (<why>[, remembered])` — `button`, `remembered` (an open that
+  followed another window's choice) — the chain button (§3p); a render of the current session alone adds
+  ` this-session-only (N earlier sessions hidden)` to its view name in the `[transcript] … show …` line below.
+- `[nav] transcript-fullscreen <sid8> on|off (<why>[, remembered])` — `button`, `toggleFullscreen` (F11), `esc`,
+  `close`, `remembered` (a fresh open), `failed open`; `, remembered` when the choice was written to settings.json — and
+  the page's `[nav] transcript-fullscreen window full screen` / `window restored` / `window was already full screen (left
+  as it is)` (§3n).
 - `[transcript] <sid8> show <name>: chars=N blocks=M rendered in Xms` — a box tab's name followed by
   ` boxes=<its ticked names, or none>`; the Diff tab's line carries its status words before "rendered":
   ` (23 turns · 9 with changes · 14 files · +412 −87)` — (+ `(capped)` /
   `(parse failed part-way)`, + ` from the fork source <src8>'s transcript (this fork has no messages yet)`
-  for §3e), or `: nothing to show (<why>) path=…`. A Copy ▸ Transcript of such a fork ends its
+  for §3e), or `: nothing to show (<why>) path=…`. After "rendered in Xms" (or the "nothing to show" reason), how the
+  render came by its parsed transcript (§4, P5): ` (the transcript loaded in Nms)` (part of X) — with `: another file` or
+  `: the file changed` when it replaced an earlier load of the open —, ` (the open's load reused)`, or ` (the transcript
+  could not be loaded)`; nothing for a Codex rollout. A Copy ▸ Transcript of such a fork ends its
   `[transcript] <sid8> copy <level>: chars=N …` line with ` from the fork source <src8>'s transcript`.
 - A level pick is the `transcript-level` line (the remembered-level write adds no line; a failed write is
   an `[exc]` line). Opening / closing a fold, Expand all, the ↵ line-wrap toggle, a box click (§3j), the ↑ / ↓
@@ -757,7 +1220,11 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   no PCH), with the GFM pipe-table finder (`MdParseOptions::tables`, §3i; harness: `tests_markdown.cpp`'s "md
   tables" checks — the rules, a quoted table, an item's table, the cap, the user's own comparison table). cmark comes from the vcpkg manifest's `terminal` feature (UIMarkdown's port) and is auto-linked
   into TerminalApp.dll.
-- `src/cascadia/TerminalApp/AgentTranscriptOverlay.{h,cpp}` — the overlay (`winrt::implements`).
+- `src/cascadia/TerminalApp/AgentTranscriptOverlay.{h,cpp}` — the overlay (`winrt::implements`); its one parse per open
+  (§4) is `TranscriptLoad` + `_TakeLoadedTranscript` / `_DropTranscriptLoad` over `TranscriptTurns`'
+  `LoadTranscriptForRender` / `RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded` (Agentmaster's, not part of the
+  port; harness: `tests/tests_turns.cpp` `TestTranscriptTurnsLoaded` — one load per fixture rendered at every level, box
+  tab and the Diff tab equals the file render for all 11 fixtures, also from 8 threads at once).
 - `src/cascadia/TerminalApp/AgentMaster/TranscriptViews.h` — the box tabs (§3j), pure: the views and their settings
   names, the twelve boxes (`kTranscriptViewBoxes`: name, label, feature, group, gate), `TranscriptViewOptions`,
   `TranscriptViewWithBox`, the box and tab tooltips, the guide's paragraph. The one-sided switches live in
@@ -784,7 +1251,44 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   `TerminalPage::_DismissTranscriptLevelGuide` (`TerminalPage.AgentTranscript.cpp`, called from
   `_ManagerPaneNavPreviewKeyDown`).
 - `src/cascadia/TerminalApp/TerminalPage.AgentTranscript.cpp` — the page side (build, open, close; reads
-  the fork link for §3e).
+  the fork link for §3e; F4's handler `_HandleAgentShowSessionTranscript`, §3m).
+- F4 (§3m): the action's registration in `src/cascadia/TerminalSettingsModel/` (`AllShortcutActions.h`,
+  `ActionAndArgs.cpp`, `ActionMap.cpp`, `Resources/en-US/Resources.resw`, `defaults.json`); its routing while the view
+  is open and the held-key latch in `TerminalPage.cpp` (`_ManagerPaneNavPreviewKeyDown`) + `TerminalPage.h`
+  (`_transcriptKeyRepeatLatchVk`); the tab menu's label `kShowTranscriptTabMenuLabel` (`AgentCopyActions.h`, used by
+  `Tab.cpp`); the e2e suite's two forms of the label (`e2e/suites/test_tab_menu.py`).
+- Full screen (§3n): the button, the view, the remembered state and the keys' seams in `AgentTranscriptOverlay.{h,cpp}`
+  (`ToggleFullScreen`, `LeaveFullScreen`, `SetFullScreenHandler`, `_SetFullScreen`, `_ApplyFullScreenLayout`,
+  `_UpdateFullScreenButton`, `_RememberedFullScreen` / `_RememberFullScreen`); the window's follow and the keys' page side in
+  `TerminalPage.AgentTranscript.cpp` (`_SetTranscriptWindowFullscreen`, `_ApplyTranscriptWindowFullscreen`,
+  `_TranscriptHoldsWindowFullscreen`, `_ToggleTranscriptFullScreen`, `_LeaveTranscriptFullScreen`) + `TerminalPage.h`
+  (`_transcriptWindowFullscreen`); Esc and F11 in `TerminalPage.cpp` (`_ManagerPaneNavPreviewKeyDown`); the record's
+  geometry in `TerminalPage.AgentWindowRecord.cpp`; the setting `AppSettings::transcriptOverlayFullScreen`
+  (`SessionModels.h`, `Persistence.cpp`, the two cog-Save preserve blocks, `tests/tests_persistence.cpp`'s round trip and
+  default).
+- Code highlighting (§3o): `src/cascadia/TerminalApp/AgentMaster/CodeHighlight.h` — the pure half (the scopes,
+  `CodeScopeOfClass`, `ParseHighlightHtml`, `SplitCodeRunsByLine`, `DiffHunkSideText`, `CodeLanguageForPath`,
+  `CodeFenceLanguage`, `CodeGuessable`, `CodeTheme` / `ResolveCodeStyle`); `CodeHighlightThemes.h` and
+  `CodeHighlightBundle.h` — GENERATED by `tools/code-highlight/code_highlight.py` (`gen` / `check`); `CodeHighlighter.{h,cpp}`
+  — the thread (QuickJS-ng from vcpkg: `vcpkg.json`'s `quickjs-ng`, `TerminalAppLib.vcxproj`'s entries). The overlay's half
+  in `AgentTranscriptOverlay.{h,cpp}` (`_CollectCodeJobs`, `_SubmitCodeHighlights`, `_ApplyCodeHighlights`,
+  `_SubmitFileHighlight`, `_ApplyFileHighlight`, `_FileLineRuns`, `_SetCodeText`, `_SetCodeBlockText`, `_RecolorCardRows`,
+  `_RecolorRevealedCode`, `_NoteRevealedCode`, `_SetCodeTheme`, `_SyncCodeTheme`, `_RecolorRealizedCode`,
+  `_FillCodeThemeMenu`, `_RememberedCodeTheme` / `_RememberCodeTheme`, `_CancelCodeWork`; the text blocks kept in
+  `LevelView::codeTexts`, `DiffCard::rowCode` / `revealedCode`, the side-to-row maps in `DiffCard::sideRows`); the setting
+  `AppSettings::transcriptOverlayCodeTheme` (`SessionModels.h`,
+  `Persistence.cpp`, the two cog-Save preserve blocks). Harness: `tests/tests_code_highlight.cpp` (`TestCodeHighlight`:
+  the pure half case by case, the themes, the script's size and SHA-256) and `tests/tests_persistence.cpp` (the theme's
+  round trip with an unknown id kept, and its default). Licenses: `NOTICE.md`, `THIRD-PARTY-NOTICES.txt`.
+- The chain button (§3p): `TranscriptTurns.h` (`TurnsSelection::currentSessionOnly`, `TurnsRenderFacts::chainSessions` /
+  `chained`, the selection and facts parameters of `RenderTranscriptTurnsLoaded` / `RenderTranscriptDiffLoaded` /
+  `RenderTranscriptDiffFile`) and `TranscriptTurns.cpp` (`Turn::lastWorkOrigin` set by `ParseTurns`, `InCurrentSession`, the
+  pick in `Renderer::Document` and `DiffDocument`, `RenderDiffHistory`'s selection); the overlay in
+  `AgentTranscriptOverlay.{h,cpp}` (`_ToggleShowChain`, `_SetShowChain`, `_RerenderForChain`, `_UpdateChainButton`,
+  `_RememberedShowChain` / `_RememberShowChain`, `ChainButtonTip`, `EarlierSessionsWords`, `ChainKnowledge`,
+  `LevelView::chainHidden`, the `LevelRender` chain facts, `_DiffOutlineFollowable` and the dimmed temp / sync paints); the
+  setting `AppSettings::transcriptOverlayShowChain` (`SessionModels.h`, `Persistence.cpp`, the two cog-Save preserve blocks,
+  `tests/tests_persistence.cpp`'s round trip and default). Harness: `tests/tests_turns.cpp` `TestTranscriptTurnsCurrentSession`.
 - `src/cascadia/TerminalApp/AgentMaster/ClaudeSpawn.{h,cpp}` — `ResolveClaudeDisplayTranscript` +
   `ForkSourceTranscriptNote` (§3e), shared with the copy actions (`AgentTabOverlay.Actions.cpp`,
   `AgentTabOverlay.Internal.h`), the Manager's Summary pane (`AgentManagerContent.AutoTesting.cpp`) and the
@@ -812,16 +1316,28 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 ## 8. Known limits / follow-ups
 
 - Text selection is per block (a paragraph, a code panel); the header Copy is the whole-level copy.
-- No live refresh: the view is a snapshot; ↻ re-renders (a working session keeps writing).
+- No live refresh: the view is a snapshot; ↻ re-renders (a working session keeps writing). A tab first opened later in
+  the same open renders the file as it is then (§4: a changed file is loaded again), so two tabs of a working session
+  can show different moments until ↻.
 - No find-in-transcript yet.
 - A Codex rollout is plain conversation text parsed as Markdown (Codex has no turns view) — it has no
   speaker headers, so nothing folds.
-- A Markdown table's cells are still one flat UI Automation list under their chunk (UI_THREAD.md §16d): a table
-  of thousands of cells costs that many steps per sibling move inside it.
-- Not virtualized: a level is fully built (time-sliced) — fine at the measured sizes, capped beyond. A
-  folded list's elements are built too (only their layout is skipped); building them lazily on first open
-  would make a big Max level faster still, at the cost of an "Expand all" that builds hundreds of blocks
-  at once.
+- A Markdown table's cells are one flat UI Automation list under their item (UI_THREAD.md §16d): a table of thousands
+  of cells costs that many steps per sibling move inside it (a table is one item: built whole when it comes near the
+  viewport).
+- Virtualized (§4): the items near the viewport are built, the rest stand behind two spacers at their estimated
+  heights. So the scroll bar's thumb and a jump's first landing are as good as the estimates (a jump then corrects
+  itself to its target's measured place, and the thumb settles as items get measured); an item is built whole, so a
+  single huge item (an opened card of thousands of lines, a 150,000-character code block) costs its whole build when
+  it comes into view; a text selection does not survive its item's release (it never spanned two blocks anyway). The
+  25,000-block cap remains (the model costs an `MdBlock` per block). This replaced the fully built views whose Diff tab
+  on big sessions loaded in 3–4 minutes (a 152-turn one in 22), held 2–4 GB and froze every window 7–105 s at its close
+  ([TRANSCRIPT_PERF.md](TRANSCRIPT_PERF.md), measured 2026-12-04 on worker2; the same kit measures the virtualized
+  views once they are built).
+- One parse per open (§4, P5): the open holds its loaded transcript until it closes — ~4× the file's bytes, ~2 GB for a
+  500 MB session — and still parses again when the file changed since (a live session: each new tab is a new read and
+  parse, as before). A reopen parses again (the load is released at every close). Only the head transcript is compared;
+  an earlier session of the chain renamed meanwhile keeps its old heading title until ↻ Refresh.
 - Which folds are open, and Expand all, are not remembered across opens (every open starts folded); only
   the level and the line-wrap state are remembered.
 - A line-wrap click updates the overlay it was made in; an overlay already open in another window keeps
@@ -836,9 +1352,8 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 - A session near the END of a level can't reach the top edge: `ChangeView` clamps to the extent, so a jump
   to a short last part (often "this session") shows its heading lower down, with the end of the level below
   it.
-- A pending jump (a click before the heading is built) is dropped when the build ends without the heading
-  (cut by the 25,000-block cap) and when the reader switches to another level; the click has to be made
-  again.
+- A jump's correction (§3d) stops at the reader's own move (a wheel turn, a press, an upward key) and at a switch to
+  another level; a target past the 25,000-block cap has no item, so its link is never drawn.
 - There is no "back" after a jump; Home (the scroll view has keyboard focus after a jump) returns to the
   list at the top.
 - A fork with no messages yet (§3e) shows its source's WHOLE transcript. A RUNNING fork holds only the
@@ -852,14 +1367,13 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
   terminal (it reads the fork's own transcript, so it finds no prompts until the first message).
 - The box tabs (§3j) are the overlay's only: the Copy ▸ Transcript menus, Telegram's `/transcript` and All Screen keep
   the five levels. A Codex session has no turns view, so its three box tabs show a message instead.
-- A box click renders the tab again from the top and THEN scrolls the reader's turn back to the top once it is built
-  (like a Session chain link clicked early): on a long tab the top shows for a moment first. The place kept is the TURN,
-  not the line inside it.
+- A box click renders the tab again (off the UI thread) and, the moment that render lands, jumps the reader's turn back
+  to the top (its item is known at once). The place kept is the TURN, not the line inside it.
 - A box tab's text is never skipped to match the boxes BEFORE a turn: a turn with only a note before it (a slash
   command the user ran) stays on User Only with its heading and nothing under it.
 - The ↓ end-follow (§3k) learns the reader moved only from their input on the view (wheel, press, Up / PageUp / Home);
   dragging the scroll bar's thumb starts with a press, so it counts, but a scroll caused by anything else (a screen
-  reader's scroll pattern) does not stop it before the build ends.
+  reader's scroll pattern) does not stop it before the end settles (~3 s at most).
 - The Diff tab (§3l) shows only what Claude Code RECORDED as an edit (Edit, MultiEdit, Write, NotebookEdit): a file a
   shell command changed (`sed -i`, a formatter, `git checkout`) has no card — its Bash row is the only trace — and such a
   change between two edits voids that file's net diff (shown edit by edit instead).
@@ -883,13 +1397,40 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 - Each line of an OPEN card is two text blocks and a grid row (the price of wrapping with its numbers kept level): a
   session with thousands of changed lines pays thousands of them while the tab is open; cards over 300 lines start
   closed and pay nothing until opened.
+- F4 (§3m) opens only the FOCUSED tab's transcript. With the keyboard in an Agentmaster surface that does not pass keys
+  to Windows Terminal's bindings — the side panel's boxes, the `+` launcher card, the note editor, the Sessions page — it
+  does nothing, like F2 and F3; on the Agent Manager page it does nothing either (no tab is focused there: the selected
+  card's transcript is its menu's Show Transcript). The Explorer tree's rows answer F2 and F3 themselves but not F4.
+- The tab menu's "(F4)" is static text, like "Rename tab (F2)" and "Set Note… (F3)": a user who binds the action to
+  another key still reads F4 there (the command palette shows the real binding).
+- With keyboard focus inside the open (i) level guide (§3f, a flyout in its own popup), F4 may not reach the window's
+  tunneling handler (not checked): Esc closes the guide, then F4 closes the view.
+- Full screen (§3n) is REMEMBERED: once turned on, every transcript opened afterwards — F4, any menu, any window — takes
+  the whole monitor until the ⛶ button or F11 turns it off; Esc's step back is for that one view only (the user's picks).
+- While the transcript is open, F11 (and alt+enter, the same action) is the transcript's: it cannot leave or enter the
+  WINDOW's own full screen alone — close the transcript first. A window already full screen by F11 stays so when the
+  transcript leaves full screen.
+- In full screen the tab row is hidden (Windows Terminal's full screen); Ctrl+Tab and the other tab chords still switch
+  tabs, and a switch closes the transcript and gives the window back.
+- The chain button (§3p) decides the session of a turn by where the turn BEGAN (and, for a turn a fork went on with, by the
+  fork's own assistant lines): a turn a fork continued is shown WHOLE with the fork alone — its prompt and the work its parent
+  did before the fork too. Which session wrote a note (a slash command between turns) is not known: the notes before the
+  first turn go with the earlier sessions, a note just before this session's first turn stays with that turn.
+- Unchecked, the header's Copy copies the current session alone (it copies what the tab shows); Copy ▸ Transcript, Telegram's
+  `/transcript` and All Screen keep the whole chain, and the CLI has no such switch (`TurnsSelection::currentSessionOnly` is
+  there for it to use).
+- The chain button learns whether a conversation has a chain from its first render: before that it shows the remembered
+  state even on a conversation without one, and a click then is remembered (the render it restarts dims it a moment later).
+- Windows Terminal's OWN window-layout save (`PersistState`, used only with `firstWindowPreference:
+  persistedWindowLayout`, which Agentmaster's DefaultProfile mode does not use) still records a full screen the
+  transcript held at a quit; Agentmaster's window record does not (PERSISTENCE.md).
 
 ## 9. Verification checklist (nothing here has been built)
 
 1. `tests\run-m5-tests.bat` → `[MarkdownBlocks]` passes (or `[info] skipped` without the vcpkg tree).
 2. Lib compile-check, then a dev deploy (user's permission first — CLAUDE.md *Development Rules*).
 3. Open from each entry in §2: a Claude tab, a forked tab, a team lead (agents), a Codex tab, an external
-   row. Check: the remembered level selected (Default on a first run), the 90% × 80% size, the five tabs,
+   row. Check: the remembered level selected (Default on a first run), the 94% × 84% size, the five tabs,
    scrolling, the status line.
 4. Close with Esc, a click outside, ✕, Ctrl+Tab, a click on another tab, a tab drag, Move to start.
    Each time keyboard focus must land back in the terminal (type a key) — or on the Manager page.
@@ -910,9 +1451,9 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 10. Session chain links: open a session forked several times (the screenshot's five-session chain). In the
     "Session chain" list every "session N" and every "from session N" is link-colored; "this session" and
     the quoted titles are not. Click "session 1" → the "Session 1 of 5" heading sits at the top of the view.
-    Open the Max level of a big chain and at once click the last session's link while the status line still
-    says it is building → the view jumps when that heading is built (not before), unless you switch levels
-    first. A session with no turns of its own (a fork forked again at once) has a plain label. Tab reaches
+    Open the Max level of a big chain and at once click the last session's link → the view jumps there at once and
+    settles with the heading exactly at the top (a correction after its first layout; nothing jumps after that).
+    A session with no turns of its own (a fork forked again at once) has a plain label. Tab reaches
     the links; check that Enter follows one. After a jump, switch to another window and back → the view
     stays on the heading (focus moved to the scroll view).
 11. A fork with no messages yet (§3e): fork a session (tab menu → Fork session) and send nothing. Show
@@ -965,8 +1506,8 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
 17. The jump buttons (§3k): on a long level, at the top only ↓ shows, in the middle both (↑ right above ↓, small,
     in the corner, clear of the scroll bar even while hovered), at the end only ↑; a short level shows neither.
     Click ↓ → the last line; ↑ → the first; then Home / End still work (focus is in the view). Open a big Max level
-    and click ↓ at once while the status still says "Laying out …" → the view rides the end and stops on the real last
-    line when the build ends; do it again and turn the wheel up during the build → the following stops there.
+    and click ↓ (or press End) → the view lands on the real last line within a moment, the scroll bar's thumb at the
+    bottom; do it again and turn the wheel up at once → the following stops there.
     Tab reaches a button only while it shows.
 18. The Diff tab (§3l): the tab row ends "… Assistant Only │ Diff ⓘ"; key 9 picks it; its tooltip says what it shows.
     Open a session that edited files across several turns:
@@ -986,8 +1527,135 @@ every close hands focus back through `_FocusCurrentTab(true)` (the focused tab, 
       first line, the band (green / red) covers all its visual lines, and no card shows a horizontal scroll bar; narrow
       the window → the lines re-wrap. A long "@@ … @@ section" row wraps too. With ↵ off a long line is cut at the right
       edge (no scroll bar). Select a line's code → Copy gives it without its numbers or +/- mark.
-    - Scroll the page → the outline lights the turn on top and follows it; click a file entry before the build reaches
-      it (a big session) → the page jumps there the moment it is built.
+    - Scroll the page → the outline lights the turn on top and follows it; click a file entry far down (a big session) →
+      the page jumps there at once and settles on the card.
+    - The virtualized page (§4): open a 50+-turn session's Diff tab → its first screen shows within a second or two of
+      "rendered in …"; scroll fast with the wheel and drag the thumb → cards appear as they come into view, the window
+      keeps answering, and the line under the pointer does not jump when cards above it finish measuring; open a card,
+      tick Viewed on another, Expand a third, scroll far away and back → each is as it was left; toggle ↵ in the middle
+      → the same passage stays on top; close → instant, every window answers.
+    - One parse per open (§4): on a big FINISHED session open the Diff tab, then Minimal, Default and a box tab, and tick
+      a box → hooks.log's first `[transcript] … show` line ends `(the transcript loaded in Nms)`, every later one `(the
+      open's load reused)`, and each later tab shows in a fraction of the first one's time. On a session that is
+      working, a tab opened after it wrote more says `: the file changed`. ↻ Refresh and a reopen load again; the close
+      stays instant and the process's private bytes drop back within seconds (the load released on a pool thread).
     - A Codex tab → the Diff tab's message; a session that never edited a file → "No turn changed a file …" in the
       outline and every turn's messages on the page.
     - hooks.log: `[transcript] <sid8> show diff: … (N turns · …) rendered in …`, and a `diff expand read` line per file.
+19. F4 (§3m) — the first build after it is a PURGED one (a new ShortcutAction). No e2e flow yet; `test_tab_menu.py`
+    only accepts the new label.
+    - A Claude tab focused (the keyboard in its terminal): F4 → the view opens at the tab last picked, on that tab's
+      session; F4 again → it closes and the next key typed reaches claude (no "F4" or stray character in its box). The
+      same from a Codex tab. hooks.log: `[nav] transcript-show <sid8> (from agentShowSessionTranscript)`, then
+      `[nav] transcript-close <sid8> (agentShowSessionTranscript)`.
+    - Open the view from a side-panel card's menu on ANOTHER session, press F4 → it closes.
+    - Inside the open view, Tab to a box, a fold row, a chain link, ↑ / ↓: F4 closes it from each. With the (i) guide
+      open: Esc first (the guide), then F4.
+    - Hold F4 for two seconds on a Claude tab → the view opens once and stays open (no blinking); release, hold F4 again
+      for two seconds → it closes once and stays closed; tap F4 → it opens. Same with the keyboard's repeat delay set
+      shortest (Settings ▸ Bluetooth & devices ▸ Keyboard).
+    - A PowerShell tab: F4 → nothing of Agentmaster's (PSReadLine gets the key); a cmd.exe tab: F4 → "Enter char to
+      delete up to:" (cmd's own F4).
+    - The Agent Manager page: F4 opens nothing; with a ComboBox focused there (the cog's), F4 opens its list.
+    - Tab the focus to the `+` button, F4 → the launcher opens (not the transcript).
+    - The tab menu of a session tab reads "Show Transcript (F4)"; a shell tab's has no such item; the command palette
+      lists "Show session transcript" with F4; Settings ▸ Actions shows it and lets it be rebound — rebound to another
+      key, that key toggles the view and F4 no longer does.
+20. Full screen (§3n) — the first build after it is a PURGED one (`SessionModels.h`, `TerminalPage.h`). No e2e flow yet.
+    - The header reads ↵ · Copy · Refresh · ⛶ · ✕, the ⛶ as tall as its neighbors; hover → "Full screen (F11): …".
+    - A windowed window on a second monitor: ⛶ → the transcript fills THAT monitor edge to edge (no title bar, tab row or
+      taskbar, square corners); the glyph is BackToWindow, its tip "Leave full screen". Click it → the card, and the window
+      back at its place and size. Same from a maximized window (comes back maximized).
+    - Full screen, Esc → the card (window restored); Esc → closed. Full screen, F4 → closed and the window restored; F4
+      again → opens FULL SCREEN (remembered). Turn it off with ⛶ → close → F4 → the card. Another window's next open
+      follows the last choice; a cog Save in between keeps it (`transcriptOverlayFullScreen` in settings.json).
+    - F11 while the transcript is open toggles its full screen (hold F11: no blinking); alt+enter too. With the transcript
+      closed F11 is the window's own again.
+    - Press F11 first (the window full screen), open the transcript, ⛶ on and off → the window stays full screen.
+    - Full screen, Ctrl+Tab → the next tab, the transcript closed, the window restored with its tab row.
+    - Full screen, wait 2 s (going full screen resizes the window, which schedules a record save) → `windows\<id>.json`
+      keeps the launchMode, size and place it had before. Quit while full screen, restart → the window comes back windowed
+      at its old size.
+    - The (i) guide open in full screen: Esc → the guide closes; Esc → the card; Esc → closed.
+    - hooks.log: the `[nav] transcript-fullscreen …` lines of §6.
+21. Temp files on the Diff tab (§3l *Temp files*) — the first build after it is a PURGED one (`SessionModels.h`). No e2e
+    flow yet. Open the Diff tab of a session that wrote files in its scratchpad and elsewhere in %TEMP% (most long
+    sessions here do):
+    - A scratchpad file's card reads `temp/<its path inside the scratchpad>`, "temp/" bold and blue; a %TEMP% file's
+      `temp/<its path inside %TEMP%>` (a background task's output `temp/claude/<project>/<session>/tasks/…`); a file of a
+      project's own `temp` folder `./temp/…`; the card's tooltip shows the real path, and Expand still reads the file.
+    - The outline: "CHANGED FILES BY TURN" stays put while the list scrolls; a temp file's entry reads `temp/<name>` or
+      `temp/…/<name>`, its tooltip the shown name and the real path; the "temp" button at the header's right end is tinted
+      (on); a session that changed no temp file shows no button.
+    - Click temp → every temp card and changed-back note leaves the page, the reader's line stays where it was (inside a
+      temp card: the page starts at what followed it); the temp entries leave the outline, with every turn entry whose files
+      were all temp; the list opens with "N temp files hidden - the temp button shows them"; a heading that counted temp
+      files counts the rest ("3 files · +60 −2" → "1 file · +8 −2"), one with only temp files has no counts; the status
+      ends "… · N temp files hidden · rendered in …". Scroll through a hidden turn → no entry lit. Click again → all back.
+    - Close, reopen (another window too) → the button is as left; a cog Save in between keeps it
+      (`transcriptOverlayDiffShowTemp` in settings.json). Turn it off in window A, open the transcript in window B whose
+      Diff view was built before → B follows at its open.
+    - hooks.log: `[nav] transcript-diff-temp <sid8> hidden (button, remembered)` per click; `… (remembered)` when an open
+      followed another window's choice.
+22. Scroll sync on the Diff tab (§3l *Scroll sync*) — the first build after it is a PURGED one (`SessionModels.h`). No e2e
+    flow yet. Open the Diff tab of a session with long and short turns:
+    - The outline's header reads `CHANGED FILES BY TURN [temp] [sync]`, sync tinted (on).
+    - Scroll the page slowly down through a LONG turn: its entry stays lit the whole time, even when the next turn's
+      heading reaches the top; the next entry lights only once that turn covers clearly more of the screen. A short turn
+      that only passes through never lights. Each change glides the outline (a short smooth scroll) so the lit entry sits
+      a third of the way down. A turn without changes (no entry) lights nothing while it fills the screen; neither does
+      the Session chain list at the top of a forked session's page.
+    - Scroll the OUTLINE with the wheel → the page does not move; scroll the page again → the outline glides back to the
+      lit entry at the next change. Click an entry → the page jumps there and the entry glides to the top third.
+    - Click sync → off (a hairline frame): the entry still lights as the page scrolls, the outline stays put. Click → on:
+      the lit entry glides into place at once. Close, reopen (another window too) → as left; a cog Save keeps it
+      (`transcriptOverlayDiffSyncOutline`).
+    - Hover the hairline between the outline and the page → the resize cursor, the line lit blue; drag right → the outline
+      widens with the pointer (long file names show whole), the page re-wraps; drag far → it stops at 60 % of the body;
+      drag left → it stops at 150 DIPs. Release over the page → the arrow cursor, the line plain again. Double-click the
+      line → 240 again. Reopen → the dragged width (`transcriptOverlayDiffOutlineWidth`); narrow the window → a wide outline
+      shrinks to 60 % of the body.
+    - hooks.log: `[nav] transcript-diff-sync …` per click, `[nav] transcript-diff-outline-width <sid8> <N> (dragged,
+      remembered)` per drag.
+23. Code highlighting (§3o) — the first build after it is a PURGED one (`SessionModels.h`) and installs a new vcpkg port
+    (`quickjs-ng`: the build's vcpkg restore runs; the arm64 release build is its first arm64 build here — QuickJS-ng's
+    own CI builds Windows arm64 with MSVC). No e2e flow yet.
+    - Open the transcript of a session whose replies hold ```` ```python ```` / ```` ```cpp ```` blocks → each block shows
+      plain for a moment, then in Rider's colors (blue keywords, amber strings, green comments, purple types); hooks.log
+      has `[code-highlight] highlight.js 11.11.1 loaded: 192 languages in N ms` once. The colors land IN PLACE: nothing on
+      the page jumps, blinks or scrolls when they arrive (read a line in the middle of the screen while they do). The
+      window stays responsive while a huge session colors (type in another tab during it; `[ui-latency]` shows nothing
+      new).
+    - A block with no language (a pasted log, a short snippet) stays plain unless it clearly reads as code; a ```` ```text
+      ```` / ```` ```console ```` block stays plain.
+    - The Diff tab: a `.cs` / `.py` / `.ts` card is colored on top of its green / red bands, a removed row in the old
+      side's colors, a string spanning several rows colored as one; a `.txt` / `.log` / `.csv` card stays plain; Expand on a
+      colored card → the revealed lines (yellow edge) color a moment later.
+    - The palette button left of ↵: its menu lists eight themes, Rider ticked; pick Monokai → the code on screen recolors at
+      once, in place (nothing moves); switch to another tab → its code is in Monokai too. Close, reopen (another window too)
+      → Monokai; a cog Save keeps it (`transcriptOverlayCodeTheme` in settings.json). A hand-written unknown id → Rider,
+      and the id stays in the file.
+    - Switch tabs while a big session is still coloring → the new tab colors first (the newest batch first); come back →
+      the first tab finished meanwhile, its code colored.
+    - Leave the transcript closed 5 minutes → the highlighter's thread is gone (no "Agentmaster code highlighter" thread in
+      `tools/threadcensus.cs`); the next open loads it again (one more `loaded` line).
+    - hooks.log: `[nav] transcript-code-theme <sid8> monokai (menu, remembered)` per pick; a big session's
+      `[code-highlight] transcript <sid8> <view>: N texts, M highlighted in X ms`.
+24. The chain button (§3p) — the first build after it is a PURGED one (`SessionModels.h`). No e2e flow yet.
+    - Open the transcript of a fork of a fork (three sessions; the tab menu's Fork session twice, a message in each) → the
+      ⛓ button sits left of ↵, tinted (checked), its tip naming 2 earlier sessions; the page shows the Session chain list and
+      all three sessions, as before.
+    - Click ⛓ → it untints; the page opens with "Session 3 of 3 · … · this session", then that session's turns with their
+      numbers in the whole conversation (Turn 5, not Turn 1); no chain list, no Turn 1-4; the status ends "· 2 earlier sessions
+      hidden". Every tab follows (a level, User Only, Diff: its outline lists only this session's turns). Scroll to the middle
+      first and click again → the view comes back on the same turn. Copy → only this session's text.
+    - Close, reopen in another window → unchecked still; restart → still; a cog Save → still (`transcriptOverlayShowChain` in
+      settings.json). Check it again → every session back.
+    - A session that was never forked → ⛓ is dimmed (no face, a faint glyph), a click does nothing, its tip says this
+      session continues no earlier one; a Codex session → dimmed from the start.
+    - A fork made mid-turn (Fork session ▸ uninterrupted on a running session), unchecked → its first view shows the
+      continued turn (with its parent's prompt) under the fork's heading, then its own turns.
+    - The Diff tab of a session with no temp file → the outline's **temp** button stays in place, dimmed (it used to vanish),
+      a click does nothing; a session whose turns changed no file → the **sync** button dims too.
+    - hooks.log: `[nav] transcript-chain <sid8> this session only (button, remembered)` per click; the renders'
+      `[transcript] <sid8> show default this-session-only (2 earlier sessions hidden): …` lines.

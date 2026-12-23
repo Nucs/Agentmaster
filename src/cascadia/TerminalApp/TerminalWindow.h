@@ -103,6 +103,18 @@ namespace winrt::TerminalApp::implementation
         void RequestExitFullscreen();
 
         Windows::Foundation::Size GetLaunchDimensions(uint32_t dpi);
+        // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): the window record's NORMAL rectangle
+        // for this launch — screen pixels at GetLaunchNormalRectDpi(), applied by the window host (AppHost::
+        // _initialResizeAndRepositionWindow) as the window's exact outer rect. Empty (Width 0) whenever the launch must not use it:
+        // a tear-out (content bounds), a size or a position on the command line, WT's own persisted layout carrying a size or a
+        // position (it keeps its precedence), no record or a record without one (an older build wrote it: the window host then
+        // takes the old path, x/y + GetLaunchDimensions), or a saved size under the floor (WindowNormalRect.h's
+        // RestoreSizeUsable: the window then gets the default size). UI thread of the window being created. Never throws (a
+        // failure reads as empty).
+        Windows::Foundation::Rect GetLaunchNormalRect() noexcept;
+        // The DPI of the monitor GetLaunchNormalRect()'s rectangle was captured on (96 when there is none): the window host
+        // rescales the size to the monitor it lands on. Never throws.
+        uint32_t GetLaunchNormalRectDpi() noexcept;
         bool CenterOnLaunch();
         TerminalApp::InitialPosition GetInitialPosition(int64_t defaultInitialX, int64_t defaultInitialY);
         winrt::Windows::UI::Xaml::ElementTheme GetRequestedTheme();
@@ -129,6 +141,11 @@ namespace winrt::TerminalApp::implementation
         bool TabRowAutoHideHold(); // Agentmaster: the page holds the auto-hidden row out (its Agent Manager page is shown); false before the page exists
         uint32_t TabRowPeekMs(); // Agentmaster: the length of the page's last peek request, ms; 0 before the page exists
         bool TabRowPeekInstant(); // Agentmaster: whether that peek places the row at once (no slide); false before the page exists
+        double TabRowNoRevealLeftDip(); // Agentmaster (TAB_STRIP.md "Never from above the open side panel"): how many DIPs from the window's left edge the top edge must not reveal the auto-hidden row (the open side panel docked left); 0 before the page exists
+        double TabRowNoRevealRightDip(); // Agentmaster: the same from the window's right edge (the open side panel docked right); 0 before the page exists
+        void TabRowAwayChanged(bool away); // Agentmaster (TAB_STRIP.md "Auto-hiding the tab row"): the auto-hiding row left (true) or is fully back (false) — the page closes / re-places the tabs' tag ribbons; ignored before the page exists
+        bool ContentPointerMovesWanted(); // Agentmaster (UI_THREAD.md §20f): the page wants this window's pointer moves (its side panel is collapsed); false before the page exists
+        void ContentPointerMoved(float x, float y, bool inContact, bool hovers); // Agentmaster (UI_THREAD.md §20f): one pointer move from the message loop, island DIPs; dropped before the page exists
         winrt::Windows::UI::Xaml::Media::Brush TitlebarBrush();
         winrt::Windows::UI::Xaml::Media::Brush FrameBrush();
         void WindowActivated(const bool activated);
@@ -246,6 +263,7 @@ namespace winrt::TerminalApp::implementation
         FORWARDED_TYPED_EVENT(TaskbarUnreadFrameChanged, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, TaskbarUnreadFrameChanged); // Agentmaster (taskbar preview frame)
         FORWARDED_TYPED_EVENT(TabRowAutoHideChanged, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, TabRowAutoHideChanged); // Agentmaster (the auto-hiding tab row)
         FORWARDED_TYPED_EVENT(TabRowPeekRequested, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, TabRowPeekRequested); // Agentmaster (the auto-hiding tab row's peek)
+        FORWARDED_TYPED_EVENT(ContentPointerMovesWantedChanged, winrt::Windows::Foundation::IInspectable, winrt::Windows::Foundation::IInspectable, _root, ContentPointerMovesWantedChanged); // Agentmaster (UI_THREAD.md §20f: the loop-fed pointer watch)
         FORWARDED_TYPED_EVENT(IdentifyWindowsRequested, Windows::Foundation::IInspectable, Windows::Foundation::IInspectable, _root, IdentifyWindowsRequested);
         FORWARDED_TYPED_EVENT(SummonWindowRequested, Windows::Foundation::IInspectable, Windows::Foundation::IInspectable, _root, SummonWindowRequested);
         FORWARDED_TYPED_EVENT(FocusTabRequested, Windows::Foundation::IInspectable, winrt::TerminalApp::Tab, _root, FocusTabRequested);

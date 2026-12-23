@@ -319,6 +319,126 @@ namespace Agentmaster
         return alive;
     }
 
+    // ===== Who sent a hook (HOOKS.md "Nested claudes") =======================================
+
+    namespace
+    {
+        /// <summary>How many processes ResolveHookSender climbs at most. A real chain holds four to eight (forwarder, a shell,
+        /// claude, a tool's shell, claude, the tab's PowerShell); the bound only stops a damaged parent chain from looping.</summary>
+        constexpr int kHookAncestorsMax = 32;
+
+        /// <summary>Reads one process of the chain: its image, its start and its parent's id.</summary>
+        /// <param name="pid">The process to read.</param>
+        /// <param name="out">Receives the process (pid always; image and start only as far as they could be read).</param>
+        /// <param name="parentPid">Receives the parent's id, 0 when unread. It may name a process that is gone, or a stranger
+        /// that got its id since: the caller checks the start times.</param>
+        /// <returns>False when the process could not be opened (it exited, or it is protected).</returns>
+        /// <exception cref="std::bad_alloc">If the image's name cannot be allocated.</exception>
+        bool ReadHookAncestor(uint32_t pid, HookAncestor& out, uint32_t& parentPid)
+        {
+            out = HookAncestor{};
+            parentPid = 0;
+            // PROCESS_QUERY_LIMITED_INFORMATION is enough for all three reads, and it is granted across integrity levels, so an
+            // elevated claude in a tab is recognized too.
+            const HANDLE h = OpenForQuery(pid);
+            if (h == nullptr)
+            {
+                return false;
+            }
+            out.pid = pid;
+            FILETIME creation{}, exit{}, kernel{}, user{};
+            if (::GetProcessTimes(h, &creation, &exit, &kernel, &user))
+            {
+                out.startUnixMs = FileTimeToUnixMs(creation);
+            }
+            if (const auto ntqip = GetNtQip())
+            {
+                // PROCESS_BASIC_INFORMATION; the parent's id (InheritedFromUniqueProcessId) is its last member.
+                struct Basic
+                {
+                    LONG_PTR exitStatus;
+                    PVOID pebBaseAddress;
+                    ULONG_PTR affinityMask;
+                    LONG_PTR basePriority;
+                    ULONG_PTR uniqueProcessId;
+                    ULONG_PTR inheritedFromUniqueProcessId;
+                } basic{};
+                if (ntqip(h, 0 /*ProcessBasicInformation*/, &basic, sizeof(basic), nullptr) == 0)
+                {
+                    parentPid = static_cast<uint32_t>(basic.inheritedFromUniqueProcessId);
+                }
+            }
+            wchar_t path[MAX_PATH * 2];
+            DWORD length = static_cast<DWORD>(std::size(path));
+            // The name goes in last, and the handle is closed first: the assignment below is the only step that can throw.
+            const bool named = ::QueryFullProcessImageNameW(h, 0, path, &length) != FALSE && length > 0;
+            ::CloseHandle(h);
+            if (named)
+            {
+                const std::wstring_view full{ path, length };
+                const auto cut = full.find_last_of(L"\\/");
+                out.image.assign(cut == std::wstring_view::npos ? full : full.substr(cut + 1));
+            }
+            return true;
+        }
+    }
+
+    HookSender JudgeHookSender(const std::vector<HookAncestor>& chain) noexcept
+    {
+        HookSender sender;
+        for (const auto& process : chain)
+        {
+            if (!ImageNameEq(process.image, L"claude.exe"))
+            {
+                continue; // the forwarder itself, or a shell between two of them
+            }
+            if (sender.claudePid != 0)
+            {
+                sender.insideAnotherClaude = true; // a second claude above the first: the first was started by it
+                break;
+            }
+            sender.claudePid = process.pid;
+            sender.claudeStartUnixMs = process.startUnixMs;
+        }
+        return sender;
+    }
+
+    HookSender ResolveHookSender(uint32_t forwarderPid) noexcept
+    {
+        try
+        {
+            std::vector<HookAncestor> chain;
+            // The walk ends at our own process: every tab's shell is our child, so whatever stands above us (a claude whose tool
+            // started this Agentmaster, say) has nothing to do with the tab.
+            const uint32_t self = ::GetCurrentProcessId();
+            uint32_t pid = forwarderPid;
+            int64_t childStartMs = 0;
+            while (pid != 0 && pid != self && chain.size() < static_cast<size_t>(kHookAncestorsMax))
+            {
+                HookAncestor process;
+                uint32_t parentPid = 0;
+                if (!ReadHookAncestor(pid, process, parentPid))
+                {
+                    break; // gone or unreadable: what stands below it is still judged
+                }
+                if (childStartMs != 0 && process.startUnixMs > childStartMs)
+                {
+                    break; // younger than its "child": the real parent exited and its id went to a stranger
+                }
+                childStartMs = process.startUnixMs;
+                chain.push_back(std::move(process));
+                pid = parentPid;
+            }
+            return JudgeHookSender(chain);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the sender stays unknown, and the hook is handled as it was before senders were read.
+            LogSwallowedException(L"ResolveHookSender");
+            return HookSender{};
+        }
+    }
+
     // ===== Orphaned console groups — the reaper's primitives (OBSERVER.md §13a) ==============
 
     uint32_t ReadConsoleHostPid(uint32_t pid)
@@ -955,6 +1075,138 @@ namespace Agentmaster
             LogSwallowedException(L"FindLiveBackgroundJobId");
         }
         return {};
+    }
+
+    bool PresenceRowRunsConversation(const SessionPresenceRow& row, std::wstring_view sessionId) noexcept
+    {
+        if (sessionId.empty() || !BackgroundIdEquals(row.sessionId, sessionId))
+        {
+            return false;
+        }
+        // Only an interactive claude runs a conversation in a terminal: a "bg" row is a background job (attached to, never
+        // resumed beside: SetBackgroundJobLookup), a "daemon" / "daemon-worker" row runs none. An empty kind is a claude before
+        // 2.1.3xx, which wrote no kind and was always interactive.
+        if (!row.kind.empty() && row.kind != L"interactive")
+        {
+            return false;
+        }
+        // A spare's id is a placeholder; a window whose conversation moved into a job (parkedJobId) shows that job and runs no more
+        // turns of the id its row still names (OBSERVER.md §21).
+        return !row.spare && row.parkedJobId.empty();
+    }
+
+    namespace
+    {
+        // The one reading of both entry points: the rows given, filtered and proved against their processes.
+        //   rows      — presence rows, raw (ReadSessionPresence / ReadSessionPresenceIn).
+        //   sessionId — the conversation (non-empty).
+        //   returns   — the first live holder, or nullopt. Throws std::bad_alloc only (copying the cwd).
+        std::optional<LiveConversationHolder> FirstLiveHolderIn(const std::vector<SessionPresenceRow>& rows, std::wstring_view sessionId)
+        {
+            for (const auto& row : rows)
+            {
+                if (!PresenceRowRunsConversation(row, sessionId))
+                {
+                    continue;
+                }
+                // The row must be its live process's own: a crashed claude's file lingers, and Windows reuses pids. The
+                // creation time is read with QUERY_LIMITED rights, which a normal process has on an elevated one too.
+                if (!ProcessAlive(row.pid))
+                {
+                    continue;
+                }
+                const int64_t started = ProcessStartUnixMs(row.pid);
+                if (!PresenceRowMatchesProcess(row, started))
+                {
+                    continue;
+                }
+                LiveConversationHolder holder;
+                holder.pid = row.pid;
+                holder.startUnixMs = started > 0 ? started : row.startedAtMs;
+                holder.cwd = row.cwd;
+                return holder;
+            }
+            return std::nullopt;
+        }
+    }
+
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversationIn(std::wstring_view sessionsDir, std::wstring_view sessionId) noexcept
+    {
+        try
+        {
+            if (sessionId.empty() || sessionsDir.empty())
+            {
+                return std::nullopt;
+            }
+            return FirstLiveHolderIn(ReadSessionPresenceIn(sessionsDir), sessionId);
+        }
+        catch (...)
+        {
+            // std::bad_alloc reading the rows: answer "no holder" (as FindLiveClaudeOnConversation). Logged, Rule #18.
+            LogSwallowedException(L"FindLiveClaudeOnConversationIn");
+        }
+        return std::nullopt;
+    }
+
+    std::optional<LiveConversationHolder> FindLiveClaudeOnConversation(std::wstring_view sessionId) noexcept
+    {
+        try
+        {
+            if (sessionId.empty())
+            {
+                return std::nullopt;
+            }
+            // The live presence directory (claude's <CLAUDE_CONFIG_DIR | ~\.claude>\sessions, as ReadSessionPresence reads it).
+            return FirstLiveHolderIn(ReadSessionPresence(), sessionId);
+        }
+        catch (...)
+        {
+            // std::bad_alloc reading the rows: answer "no holder", so the start goes on as it always did — the launch script's own
+            // gate still looks again at the real start. Logged, Rule #18.
+            LogSwallowedException(L"FindLiveClaudeOnConversation");
+        }
+        return std::nullopt;
+    }
+
+    std::wstring ConversationHolderText(const LiveConversationHolder& holder, std::wstring_view clockText)
+    {
+        std::wstring text = L"a live claude (pid " + std::to_wstring(holder.pid);
+        if (!clockText.empty())
+        {
+            text += L", started ";
+            text += clockText;
+        }
+        if (!holder.cwd.empty())
+        {
+            text += L", in ";
+            text += holder.cwd;
+        }
+        text += L')';
+        return text;
+    }
+
+    std::wstring LocalClockText(int64_t unixMs)
+    {
+        if (unixMs <= 0)
+        {
+            return {};
+        }
+        // Unix ms -> FILETIME (100-ns ticks since 1601), then the local wall clock, the zone hooks.log's own stamps are written in.
+        constexpr uint64_t kUnixEpochAsFileTime = 116444736000000000ULL;
+        const uint64_t ticks = static_cast<uint64_t>(unixMs) * 10000ULL + kUnixEpochAsFileTime;
+        FILETIME utc{ static_cast<DWORD>(ticks & 0xFFFFFFFFULL), static_cast<DWORD>(ticks >> 32) };
+        FILETIME local{};
+        SYSTEMTIME st{};
+        if (!::FileTimeToLocalFileTime(&utc, &local) || !::FileTimeToSystemTime(&local, &st))
+        {
+            return {};
+        }
+        // Two digits each, by hand: this unit includes no printf family.
+        const auto two = [](WORD v) {
+            std::wstring s = std::to_wstring(static_cast<unsigned>(v));
+            return s.size() < 2 ? L"0" + s : s;
+        };
+        return two(st.wHour) + L":" + two(st.wMinute) + L":" + two(st.wSecond);
     }
 
     ClaudeProcessFacts ReadClaudeFacts(uint32_t pid)

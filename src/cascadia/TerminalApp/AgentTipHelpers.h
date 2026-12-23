@@ -611,7 +611,7 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Show `tip` on `el` RIGHT NOW — the click-feedback twin of AgentSetTip (e.g. the summary panel's
-    // session separator confirming "Copied session id of up to here"). It records the text exactly like
+    // session separator confirming "Copied the session id of the conversation below"). It records the text exactly like
     // AgentSetTip (wiring the hover handlers on first use), then opens the ONE shared tip on `el` with no
     // rest delay — or, when `el`'s tip is already showing, AgentSetTip has just swapped its content in
     // place. Everything else is the normal hover model: leaving `el` closes it, the next hover shows

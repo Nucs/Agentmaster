@@ -186,13 +186,17 @@ namespace Agentmaster
     // Agentmaster: session ordering — the basis for BOTH sort toggles. (1) The Explorer Tree's sort
     // (AppSettings::treeSort) after its LOCAL/GLOBAL/EXTERNAL scope toggle, ordering the directory
     // groups AND the rows within each (and the EXTERNAL census); it cycles Newest -> Oldest ->
-    // MostActive -> MostRecent -> Alpha -> ByPid. (2) The Triage Board's sort (AppSettings::boardSort)
-    // after its LOCAL/GLOBAL toggle, ordering the cards within each state column — and the SIDE PANEL's
-    // card list, which shares it; it cycles MostActive (its DEFAULT) -> MostRecent -> Newest -> Oldest
-    // -> Alpha — the tree's set minus ByPid (host/shell grouping is meaningless once cards are split
-    // across state columns). Both are GLOBAL app settings, persisted to settings.json so the choice is
-    // shared by every window and survives restart. One ExplorerSort comparator (SortKeyLess) serves
-    // both consumers.
+    // MostActive -> MostRecent -> Alpha -> ByPid -> Newest. (2) The Triage Board's sort
+    // (AppSettings::boardSort) after its LOCAL/GLOBAL toggle, ordering the cards within each state
+    // column — and the SIDE PANEL's card list and its closed sessions, which share it; it cycles
+    // MostActive -> MostRecent -> Newest -> Oldest -> Alpha -> MostActive — the tree's set minus ByPid
+    // (host/shell grouping is meaningless once cards are split across state columns). Both start on
+    // MostRecent (the owner's pick, 2026-11-27: every sort that offers MOST RECENT defaults to it), and
+    // an unknown stored token reads as MostRecent too (ExplorerSortFromString). Both are GLOBAL app
+    // settings, persisted to settings.json so the choice is shared by every window and survives
+    // restart. ⚠ Every save writes both keys, so a new default reaches only a profile that never saved
+    // its settings: a profile that did keeps the order it stored. One ExplorerSort comparator
+    // (SortKeyLess) serves both consumers.
     enum class ExplorerSort
     {
         Newest, // most recently created first (conversation ctime, desc); a fresh/never-prompted session floats up
@@ -582,7 +586,26 @@ namespace Agentmaster
         // re-home seams — never by a window close or an app quit (those come back with the window, Rule #16). PERSISTED (omitted
         // when false).
         bool remoteLeftOver{ false };
+        // Agentmaster (MESSAGING.md §21.65 — a voice note is a queued prompt from the moment it arrives, the user's request of
+        // 2026-12-13: "it should be treated as a prompt even before it was accepted … the same functionalities like the other
+        // ones"): this remote prompt is a VOICE NOTE whose words are still being transcribed. It holds the note's place in the
+        // queue (and its id, its ticket, its ⚡ Steer / 🗑 Delete / ⏫ Move Up) until the transcript FILLS it (text, label, this flag
+        // cleared) or the note is given up (a failed transcription, words read as something else, the bot stopped). While set:
+        //   * `text` is EMPTY and `label` is kTranscribingPromptLabel — there are no words to type, so an accidental send types
+        //     nothing (SessionRegistry::SubmitPrompt refuses an empty text, the senders skip it);
+        //   * the scheduler HOLDS on it when it is the first waiting prompt (DecideAdvance: nothing behind it overtakes it), and
+        //     every manual send (the PC's Send now, /sendnow, ⚡ Steer) refuses or defers it — never marks it Sent;
+        //   * it is NEVER WRITTEN TO DISK: ToJson(SessionInfo) leaves the whole prompt out, so a crash or a restart mid-transcription
+        //     loses the note as before §21.65 (the voice job lives in memory) instead of leaving a prompt that can never be filled.
+        // ⚠ TRANSIENT (not persisted, see above); ⚠ a new path that SENDS a queued prompt must skip a prompt with this flag, and a
+        // new path that COPIES prompts into another queue (a template, a fork) must leave it out.
+        bool remoteTranscribing{ false };
     };
+
+    // Agentmaster (MESSAGING.md §21.65): what every surface shows for a voice note whose words are still being transcribed (its
+    // QueuedPrompt::label; the PC's Prompt Queue row, the tab badge's next prompt, the Telegram card's "next:", the AI search's
+    // status). Its `text` stays empty: this label is never typed into a session.
+    inline constexpr std::wstring_view kTranscribingPromptLabel = L"\U0001F3A4 voice note (transcribing\x2026)";
 
     // Agentmaster (bounded queue history): the queue records EVERY message a session received
     // (PromptOrigin — Typed captures ride alongside Autorun prompts, by design), so on a long-lived
@@ -595,7 +618,8 @@ namespace Agentmaster
     // navigation, the "sent" summary, the echo window's recent tail — while bounding the record; the
     // trim may therefore leave the queue ABOVE the cap when the overflow is all pending work. PURE +
     // total; the registry calls it at each append seam and on Upsert (so an oversized queue persisted
-    // by an older build trims on load).
+    // by an older build trims on load). A voice note still being transcribed (QueuedPrompt::remoteTranscribing) is Pending and so
+    // never dropped either.
     inline constexpr size_t kMaxQueueHistoryEntries = 200;
 
     inline void TrimQueueHistory(std::vector<QueuedPrompt>& queue, size_t maxEntries = kMaxQueueHistoryEntries)
@@ -674,11 +698,16 @@ namespace Agentmaster
     // must survive (Rule #4) — so a racing scheduler advance that marks the row Sent between the
     // keystroke and this call simply leaves nothing to pop. PURE + total; the UI runs it inside ONE
     // registry Update so the find + capture + erase are atomic against that race.
+    // MESSAGING.md §21.65: a voice note still being transcribed (QueuedPrompt::remoteTranscribing) is SKIPPED — it has no words to
+    // edit, and popping it would take its place out of the queue, so the transcript that arrives later would find nothing to fill
+    // (the note would be lost without the user deleting it). The pop takes the last prompt that has words instead.
+    //   queue   — the session's queue (the caller's Update lambda, under the registry lock).
+    //   returns — the popped prompt, or nullopt when no waiting prompt with words is left.
     inline std::optional<QueuedPrompt> TakeLastPendingPrompt(std::vector<QueuedPrompt>& queue)
     {
         for (auto it = queue.rbegin(); it != queue.rend(); ++it)
         {
-            if (it->status == PromptStatus::Pending || it->status == PromptStatus::Held)
+            if ((it->status == PromptStatus::Pending || it->status == PromptStatus::Held) && !it->remoteTranscribing)
             {
                 std::optional<QueuedPrompt> taken{ std::move(*it) };
                 queue.erase(std::next(it).base()); // reverse_iterator -> the element it denotes
@@ -1973,6 +2002,34 @@ namespace Agentmaster
         // SessionRegistry::OnHookEvent. Empty/0 whenever the session is not in Error.
         std::wstring errorMessage;
         int errorStatus{ 0 };
+        // Agentmaster (HOOKS.md "Connection lost mid-response — the automatic restart", the 2026-11-25 KEEP HEALING design —
+        // Transient, NOT persisted; Persistence.cpp must not write them): the window hosting the tab PUBLISHES its automatic
+        // restart's plan here, so the tab badge's restart row and the Telegram card can show it (the user's picks: "Tab badge
+        // countdown", "Telegram card"). Written by TerminalPage::_PublishAutoRestartPlan through the NOTIFYING Update, and ONLY
+        // when the plan changes (once per step, never per tick: the badge counts down from the due time on its own), cleared when
+        // the automatic restart is no longer planned (restarted, healed, declined, given up, the episode over).
+        //   autoRestartDueUnixMs       — when the next automatic restart runs (wall clock); 0 = none waits for its time.
+        //   autoRestartTry             — that restart's number in its series (1 = the first); 0 = no plan.
+        //   autoRestartSeriesEndUnixMs — when the series gives up (its first error + kAutoRestartSeriesMs, 6 hours): the card's
+        //                                "until 12:54"; 0 = unknown.
+        //   autoRestartHold            — why a planned restart is HELD ("you are typing in its input box", background work, …: the
+        //                                gate's Hold reason); "" when it only waits for its time (or no plan).
+        //   autoRestartInPlace         — 2026-12-21 (HOOKS.md "Background work at the error — continue in place"): the planned try
+        //                                CONTINUES the session in place — its claude still runs background work a restart would
+        //                                interrupt, so the same claude gets "Continue" through the session link — instead of
+        //                                restarting it. The badge and the Telegram card say "continues by itself", and their
+        //                                Restart now reads "Continue now". false with no plan.
+        int64_t autoRestartDueUnixMs{ 0 };
+        int autoRestartTry{ 0 };
+        int64_t autoRestartSeriesEndUnixMs{ 0 };
+        std::wstring autoRestartHold;
+        bool autoRestartInPlace{ false };
+        // Agentmaster (the same design — Transient, NOT persisted; Persistence.cpp must not write it): the transcript timestamp
+        // (unix ms) of the session's newest REAL reply — an assistant row with usage, never the synthetic API-error row
+        // ("<synthetic>") — mirrored QUIETLY by the SessionScanner as it tails the transcript. It is how the automatic restart
+        // tells "the API answered the continuation" (healed: the heal that wakes every other waiting session) from "the
+        // continuation runs" (Running proves only that the restart started it). 0 until the scanner reads such a row.
+        int64_t lastRealReplyUnixMs{ 0 };
         // Agentmaster (Error triage dismissal — Transient, NOT persisted; Persistence.cpp must not
         // write it): the user manually moved this session's Error card to Idle/Done (the triage
         // "Move to Idle/Done", offered on an Error session like on a Waiting-for-you one). Error is
@@ -2007,7 +2064,25 @@ namespace Agentmaster
         // ClassifyCutOffTurn (SessionScanner.h); it never decides anything by itself.
         // ⚠ Do not clear it on a mere SessionStart or SessionEnd: a resume proves no turn, and that
         // would lose the cut-off the moment its tab is opened.
+        // ⚠ "The next load derives it again" holds only for a session whose claude RAN in between: one no run started keeps
+        // its fact in busyAtAppRestart (below), which the app start's load folds back into this flag.
         bool midTurnAtRestore{ false };
+        // Agentmaster (PERSISTENCE.md §14 "A busy session no run started"; PERSISTED while true — Persistence.cpp writes it only
+        // then, so every other record is byte-unchanged; volatile for the older-writer repair): the session was BUSY (Running,
+        // NeedsApproval or Error) when Agentmaster last went down, and no claude has run it since. Set at ONE seam, the app
+        // start's fleet load (_RestoreClaudeSessions: RestoredMidTurnFlag over the persisted state and this persisted mark),
+        // which also folds it into midTurnAtRestore — so the restore wake (RestoreWakeWantsSession) starts the tab and the scanner
+        // judges its tail although the record now reads Idle. Cleared by SessionRegistry::SetStarted(true): the session's claude
+        // came back, the restart's cut is handed to it (Claude Code's continuation, the cut-off reader, the background-work
+        // wake), and from then on its own state says what the next start finds.
+        // Why: RestoredSessionState makes a busy record Idle and the next write saves that Idle, while midTurnAtRestore is not
+        // saved — so a run that never STARTED the session handed the next start an Idle record, and the restore wake left the
+        // tab dormant. On 2026-12-04 0.8.0.20's restore of a 960-tab window never finished; the 13:16 swap then found six
+        // sessions busy at the 12:58 one (two waiting on a background shell, two cut mid-turn, two in Error) Idle, and they
+        // stayed dormant for hours. The same happens to a quit inside the restore wake's barrier or a conversation-hold skip.
+        // ⚠ Never set it at the restart, deactivate or restored-launch seams: a park (Deactivate) is the user's own, and its
+        // tab must not start by itself at the next app start; nor is it cleared by a park (started -> false).
+        bool busyAtAppRestart{ false };
         // Transient (NOT persisted; Persistence.cpp must not write it): the Claude Code idle RECAP —
         // the latest {"type":"system","subtype":"away_summary"} body the SessionScanner tailed from this
         // session's transcript, normalized (NormalizeRecapText: the "(disable recaps in /config)" hint
@@ -2019,7 +2094,7 @@ namespace Agentmaster
         std::wstring recap;
         // Agentmaster (PENDING_INPUT.md): the session's UNSENT input-box DRAFT — text the user typed
         // into Claude's input box but has NOT yet submitted. Read out-of-band from the rendered terminal
-        // buffer by the UI lane (TerminalPage::_ScanPendingInput -> ControlCore::ReadPendingInputDraft;
+        // buffer by the UI lane (TerminalPage::_PendingScanStarted -> ControlCore::ReadPendingInputDraft;
         // the bottom-most ❯ prompt line wrapped by ── rules, PendingInput.h). This is the ONE session
         // fact hooks can never carry — a draft is by definition not yet submitted, so no UserPromptSubmit
         // ever fires for it — so it is the lone screen-READ fact (analogous to the presence heartbeat;
@@ -2742,6 +2817,13 @@ namespace Agentmaster
         UserOwned, // matches nothing we ever shipped: hand-edited or foreign — NEVER touched
     };
 
+    // Agentmaster (SIDE_PANEL.md §2l "The sections remember"): the default of AppSettings::sidePanelFilterSections — Active within
+    // open, By State and By Tag folded (the user's request of 2026-12-04, "make Active within expanded by default"). The value is
+    // SidePanelFilters.h's SidePanelFacetBit(SidePanelFacet::Active), spelled as a number here because this header cannot
+    // include that one (it includes this); SidePanelFilters.h static_asserts the two are equal, so a renumbered facet enum fails
+    // the build instead of opening another section. Only the in-memory mask uses the number: settings.json stores tokens.
+    inline constexpr uint32_t kDefaultSidePanelFilterSections = 1u << 7;
+
     struct AppSettings
     {
         // --- Claude sessions (spawn recipe; see ClaudeSpawn) ---
@@ -2753,6 +2835,32 @@ namespace Agentmaster
         //        mode; PTY-probed false on 2.1.220). trustWorkspaceOnLaunch below is what suppresses
         //        that dialog.
         bool skipPermissions{ true };
+        /// <summary>
+        /// ON  => a `claude` the user types in a tab starts with --dangerously-skip-permissions too. OFF => it starts in the
+        /// permission mode Claude Code itself would pick, like in any other terminal.
+        /// </summary>
+        /// <remarks>
+        /// Apart from skipPermissions above on purpose: that one is about the sessions Agentmaster starts, which nobody may be
+        /// watching, while a claude typed by hand has its user in front of it. ON is what the shim always did, so a missing key
+        /// changes nothing. Applied by a file beside the shim (SetClaudeShimSkipsPermissions), so the next claude typed follows
+        /// it, in tabs that are open already as well. It reaches only a shell that has the shim on its PATH (HOOKS.md "The
+        /// claude shim").
+        /// </remarks>
+        bool shimSkipPermissions{ true };
+        /// <summary>
+        /// The pwsh.exe sessions run in, when the user names one (POWERSHELL7.md §1). "" = Agentmaster finds it by itself.
+        /// </summary>
+        /// <remarks>
+        /// The way out on a PC where nothing may be installed: Microsoft's ZIP needs no administrator rights, and its pwsh.exe is on
+        /// no PATH. A path that names no PowerShell 7 is passed over and the search goes on, so a deleted folder never blocks the
+        /// sessions of a PC that has another one.
+        /// </remarks>
+        std::wstring powerShell7Path{};
+        /// <summary>
+        /// Whether a start without PowerShell 7 asks to install it. "Not now" in that question turns it off for good; starting a
+        /// session still asks, because none can start without it, and Settings keeps the install.
+        /// </summary>
+        bool powerShell7AskAtStart{ true };
         // Agentmaster: pre-trust a session's working directory before launching claude there, by
         // seeding ~/.claude.json projects[<repo-or-dir>].hasTrustDialogAccepted = true (the remedy
         // Claude Code itself prints; see ClaudeSpawn.h's workspace-trust block for the full gate).
@@ -2914,15 +3022,27 @@ namespace Agentmaster
         // automatically … without switching to it and without opening a prompt"): when a session whose claude runs in a
         // tab of this app enters Error on that error — since 2026-11-10 on ANY response Claude Code cut off ("The response
         // stopped arriving", "Server error mid-response", "… before a response was produced. Try again.", …:
-        // IsCutOffResponseError; the key keeps its first error's name, a public setting since v0.8.2-prerelease) — the
-        // hosting window restarts it by itself as "Restart uninterrupted"
-        // (RestartTurnChoice::LetTurnContinue: the take-back above plus CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1), so the
-        // turn simply goes on. Never while the input box holds an unsent draft, a delivery owns the box or claude still
-        // runs background work (it waits for those to end); never twice for one error row; at most 3 times per session in
-        // 30 minutes (ConnectionLostRestart.h). Needs resumeApiErrorTurns: without the take-back a restart heals nothing.
-        // GLOBAL; cog SESSIONS tab; read live from the page's settings copy. OFF: the session waits at the error for the
-        // user, as before.
+        // IsCutOffResponseError; the key keeps its first error's name, a public setting since v0.8.2-prerelease), on a
+        // TEMPORARY API failure that outlived Claude Code's own retries (2026-11-10) and on a FAILED SIGN-IN (2026-11-26:
+        // "Not logged in · Please run /login" and its family) — the hosting window restarts it by itself as "Restart
+        // uninterrupted" (RestartTurnChoice::LetTurnContinue: the take-back above plus CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1),
+        // so the turn simply goes on. One series per stretch of trouble (30 s, 1, 2, 4, 8, then every 10 minutes, for 6
+        // hours; a failed sign-in only once the shared Claude login changed, paced 30 s … 30 minutes), the unsent draft
+        // carried across, never twice for one error row (ConnectionLostRestart.h). Needs resumeApiErrorTurns: without the
+        // take-back a restart heals nothing. GLOBAL; cog SESSIONS tab; read live from the page's settings copy. OFF: the
+        // session waits at the error for the user, as before.
         bool autoRestartOnConnectionLost{ true };
+        // Agentmaster (HOOKS.md "Background work a restart stopped — the wake"; the user's request of 2026-12-04: a session
+        // that went idle while a background shell ran "will fail because that shell no longer runs" after Agentmaster, its tab
+        // or a fork restarts it — "when a session restarts (excluding forks) how do we recover from these"): after a start
+        // Agentmaster made on a session's OWN conversation (a reopened window's tab, a Resume, a Restart, a deactivated tab
+        // entered again — never a fork), when Claude Code reports background work the restart stopped ("… didn't finish
+        // before the previous session ended", which wakes nothing: shouldQuery false) that the last turn started and the
+        // resumed Claude goes on with nothing, the window hosting the tab sends it "Resume" through the agentmaster-link mod,
+        // with what stopped as a system-reminder (BackgroundWorkWake.h, TerminalPage.AgentBgWake.cpp). A "Restart interrupted"
+        // answer keeps the work stopped. GLOBAL; cog SESSIONS tab; read live from each window's settings copy at the arm and
+        // again at the send. OFF: such a session waits for the user's next message, as before.
+        bool wakeAfterStoppedBackgroundWork{ true };
 
         // --- Behavior sugar ---
         bool confirmBeforeKill{ true }; // confirm before killing a session from the Manager
@@ -2935,6 +3055,26 @@ namespace Agentmaster
         // after a 5 s grace; a hand-typed / real-WT claude is never touched. OFF => such a session is still
         // recognized as an orphan (no External row) but left running. Cog: Behavior -> General.
         bool reapOrphanedSessions{ true };
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park", PRESSURE_POINTS.md item 2): when the PC's FREE RAM falls below
+        // this many MB, park (Deactivate) the session tab quiet the longest, one per minute across all windows, until the
+        // RAM is back above the line - but ONLY a tab whose session has been idle AND untouched for lowRamParkIdleHours
+        // (LowRamPark.h decides). A parked tab keeps its place, draft, queue and runner mode and resumes when entered, so
+        // the cost is a 3-5 s wake on the next visit. 0 = never (the default: a missing value changes nothing, per the
+        // settings rule); 256..262144 otherwise (ClampLowRamParkBelowMb). Cog: Behavior -> MEMORY. Read live at each check.
+        uint32_t lowRamParkBelowMb{ 0 };
+        // Agentmaster (the same feature): how long a session must have been quiet - since it became idle or since the owner
+        // last visited it or sent it a prompt, whichever is later - before the low-RAM park may take it, in HOURS.
+        // 1..720 (ClampLowRamParkIdleHours; 0 / absent -> 24, the owner's rule of 2026-12-04). Cog: Behavior -> MEMORY.
+        uint32_t lowRamParkIdleHours{ 24 };
+        // Agentmaster (AGENT_MANAGER.md "The low-RAM park" -> "Always"; the owner's pick of 2026-12-21, "Always, after 24
+        // quiet hours"): park a long-quiet session WHATEVER the free RAM - the same judge (LowRamPark.h), the same quiet time
+        // (lowRamParkIdleHours) and the same pacing (one tab a minute across all windows), without the RAM line. Why:
+        // production's run of 12-15 -> 12-20 ended with 41 sessions running, 34 of them untouched for over a day (~45 GB of
+        // commit with their MCP servers), because every dormant tab the owner visits starts its claude and nothing stops it
+        // again; replayed with this rule it ends with 7 and costs 5 resumes in 5 days. false = the park acts only under
+        // lowRamParkBelowMb (the default: a missing value changes nothing, per the settings rule). Cog: Behavior -> MEMORY.
+        // Read live at each check.
+        bool idleParkAlways{ false };
         // Agentmaster (UI-stall self-heal — the 2026-08-22 CoreMessaging dispatch wedge; Engine.h's
         // escalation block): when the [ui-stall] watchdog proves the process-wide XAML dispatch is
         // unrecoverably jammed (every window's UI lane dead 3+ minutes, the Win32 pump provably
@@ -3266,6 +3406,54 @@ namespace Agentmaster
         // every open re-reads it, so a flip in one window decides the next open in every window (an
         // overlay already open in another window keeps its state until it is opened again). Default true.
         bool transcriptOverlayWrapLines{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3p): whether the transcript overlay shows the WHOLE SESSION CHAIN — its header's
+        // chain toggle, left of ↵ (the user's ask of 2026-12-07: "a chain icon on top right that checked by default. If
+        // unchecked then we only show the current session's transcript (although we do maintain original turn numbers and
+        // others)"). ON (the default): a fork or plan restart shows the "Session chain" list and every session it continues,
+        // each under its own heading. OFF: every tab shows the current session alone (TranscriptTurns.h
+        // TurnsSelection::currentSessionOnly) - its own heading, its turns keeping their numbers in the whole conversation,
+        // the earlier sessions' turns gone. GLOBAL + persisted exactly like transcriptOverlayWrapLines (the user's pick
+        // "Remembered, like ↵ Wrap"): each click is a freshest-disk RMW written by the overlay itself (never the cog form -
+        // so both cog-Save preserve blocks restore it), and every open re-reads it. A conversation that continues no earlier
+        // session dims the toggle (nothing to hide) and leaves this as it is. Default true.
+        bool transcriptOverlayShowChain{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3n): whether the transcript overlay opens FULL SCREEN — its header's ⛶ toggle
+        // (and F11 while it is open). ON: the transcript fills the whole monitor its window is on, the window entering
+        // Windows Terminal's own full screen for as long as the transcript shows it (restored when it leaves or closes).
+        // OFF (the default): the 94% × 84% card. GLOBAL + persisted exactly like transcriptOverlayWrapLines (the user's pick
+        // of 2026-11-26, "Remembered, like ↵ Wrap"): each flip of the toggle is a freshest-disk RMW written by the overlay
+        // itself (never the cog form — so both cog-Save preserve blocks restore it), and every FRESH open re-reads it, so a
+        // flip in one window decides the next open in every window. ⚠ Only the toggle writes it: Esc's step back to the
+        // card, a close and a tab switch leave the choice as it was. Default false.
+        bool transcriptOverlayFullScreen{ false };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3l "Temp files"): whether the transcript overlay's Diff tab SHOWS its temporary
+        // files - the ones it names "temp/..." (a Claude Code session's scratchpad, %TEMP%) - its outline's temp button. ON
+        // (the default): every file shows. OFF: their cards, their changed-back notes and their outline entries are hidden,
+        // and the turn headings and the status count what is left. GLOBAL + persisted exactly like transcriptOverlayWrapLines
+        // (the user's "Add a toggle for showing/hiding temp files, through temp button"): each click is a freshest-disk RMW
+        // written by the overlay itself (never the cog form - so both cog-Save preserve blocks restore it), and every open
+        // re-reads it. Default true.
+        bool transcriptOverlayDiffShowTemp{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"): whether the Diff tab's outline FOLLOWS the page - its sync
+        // button, right of temp. ON (the default; the user's "checked by default"): the outline lights the turn that fills
+        // most of the screen and glides its entry to the outline's top third. OFF: the entry is still lit, but the outline
+        // stays where the reader leaves it. GLOBAL + persisted like transcriptOverlayDiffShowTemp (the overlay's own RMW at
+        // each click, both cog-Save preserve blocks restore it, every open re-reads it). Default true.
+        bool transcriptOverlayDiffSyncOutline{ true };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3l "Scroll sync"): the Diff tab's outline column width in DIPs, as last dragged
+        // by its splitter (the user's "The vertical line splitting between left and right size should be resizable with drag
+        // and drop"); 0 = never dragged = the default 240. Clamped where it is used (TranscriptDiff.h ClampDiffOutlineWidth:
+        // 150 DIPs at least, 60% of the overlay's body at most), so a hand edit cannot break the view. GLOBAL + persisted like
+        // the toggles above: written by the splitter's release and double-click (the overlay's own RMW), read at every open.
+        double transcriptOverlayDiffOutlineWidth{ 0.0 };
+        // Agentmaster (TRANSCRIPT_OVERLAY.md §3o "Code highlighting"): the THEME the transcript overlay's code is highlighted
+        // in - an id of CodeHighlightThemes.h's kCodeThemes ("rider-dark", "github-dark", "vscode-dark-plus", "one-dark",
+        // "monokai", "dracula", "nord", "tokyo-night"), a word, never an index, so a reorder or a new theme never remaps it.
+        // The user's "JetBrains Rider Dark as default, and allow picking others": default "rider-dark"; an id this build
+        // does not know (a newer build's theme, a hand edit) is drawn in the default and kept on disk until a pick replaces
+        // it. GLOBAL + persisted like the toggles above: the header palette menu's pick is the overlay's own freshest-disk
+        // RMW (never the cog form - both cog-Save preserve blocks restore it), and every open re-reads it.
+        std::wstring transcriptOverlayCodeTheme{ L"rider-dark" };
         // Agentmaster (TAB_STRIP.md "The + button: the launcher", SIDE_PANEL.md §2e): the KIND the launcher card OPENS on — the
         // last kind the user picked on its kind chip, in any window: "claude", "codex", or "profile:{guid}" (a Windows Terminal
         // profile; LauncherRules.h FormatLaunchKindToken / ParseLaunchKindToken — a word, never an enum number, so a reorder
@@ -3311,16 +3499,22 @@ namespace Agentmaster
         uint32_t sessionDbThreads{ 4 };
         uint32_t sessionDbMemoryMb{ 1024 };
         // Agentmaster: Explorer Tree sort order (the toggle after the scope toggle). GLOBAL — it
-        // applies to every window's tree and persists here. Default Newest. See ExplorerSort.
-        ExplorerSort treeSort{ ExplorerSort::Newest };
+        // applies to every window's tree and persists here. Default MostRecent (the newest turn boundary
+        // or needs-approval edge first; Persistence.cpp reads an absent key as "recent" to match). A
+        // default only reaches a profile that never saved its settings: every save writes this key, so a
+        // saved profile keeps its stored order (Newest, the earlier default, included). See ExplorerSort.
+        ExplorerSort treeSort{ ExplorerSort::MostRecent };
         // Agentmaster: Triage Board sort order (the toggle after the board's LOCAL/GLOBAL scope toggle)
-        // — orders the cards WITHIN each state column. A SEPARATE global setting from treeSort, so the
+        // — orders the cards WITHIN each state column, and the side panel's card list and its closed
+        // sessions (⋯ ▸ Card order sets this same value). A SEPARATE global setting from treeSort, so the
         // board and the tree sort independently and each remembers its own choice. GLOBAL like treeSort:
         // shared by every window, persisted here, survives restart (the changing window re-sorts live;
-        // others adopt it on next launch). Default MostActive == most-recently-active first. The board
-        // cycles MostActive/Newest/Oldest/Alpha — the tree's set minus ByPid (pid grouping is meaningless
-        // once cards are split across state columns).
-        ExplorerSort boardSort{ ExplorerSort::MostActive };
+        // others adopt it on next launch). Default MostRecent (the newest turn boundary or needs-approval
+        // edge first; Persistence.cpp reads an absent key as "recent" to match); like treeSort, a saved
+        // profile keeps its stored order (MostActive, the earlier default, included). The board cycles
+        // MostActive/MostRecent/Newest/Oldest/Alpha — the tree's set minus ByPid (pid grouping is
+        // meaningless once cards are split across state columns).
+        ExplorerSort boardSort{ ExplorerSort::MostRecent };
         // Agentmaster: which tab the Manager's bottom-right pane shows. Its top line is a two-state
         // [Summary | Prompt Queue] segmented toggle ("Auto Testing" until 2026-10-09 — hence this
         // field's name, which is also its settings.json key and therefore stays); true == the Summary
@@ -3382,6 +3576,19 @@ namespace Agentmaster
         bool sidePanelCollapsed{ false };
         bool sidePanelSummaryHidden{ false };
         bool sidePanelAiMode{ false };
+        // Agentmaster (SIDE_PANEL.md §2r — the header's "Sess" toggle, right of "Sum"): the two new-window defaults of the
+        // closed-session history, with the same "last one wins" contract as sidePanelSummaryHidden and the same out-of-cog
+        // writer rule (written by TerminalPage::_SidePanelPersistDefaults, a freshest-disk read-modify-write; both cog-Save
+        // preserve blocks restore them from disk):
+        //   sidePanelHistory: "Sess" ON — below the open cards, a divider and every CLOSED session (no open tab anywhere) that
+        //     the typed text and the funnel's filters pass, in the card order, loaded in ranges as the list scrolls. Default
+        //     false (the open cards alone — the list before the toggle).
+        //   sidePanelHistoryScopes: what the typed text ALSO matches while "Sess" is on — the hover panel's scope rows, a mask
+        //     of SidePanelHistory.h's kSidePanelHistoryScope* bits (touched paths, your prompts, Claude's replies and tool
+        //     output, fuzzy). Default 0: the open cards' own rule (names, folders, branches, ids). Stored as the bits' TOKENS
+        //     ("paths prompts"), never the number, so a reordered panel keeps a saved pick; an unknown token is skipped.
+        bool sidePanelHistory{ false };
+        uint32_t sidePanelHistoryScopes{ 0 };
         // Agentmaster (SIDE PANEL): the header's ⌖ "scroll to the selected tab" toggle. ON (the DEFAULT)
         // == selecting a tab scrolls the panel's card list until THAT tab's card is on screen (a card that
         // is already fully visible stays put; one scroll per selection, never a re-scroll on every list
@@ -3394,6 +3601,19 @@ namespace Agentmaster
         // fallback is ON as well — the two must agree, or a pre-toggle file and a missing file would
         // behave differently); a stored false is the user's explicit OFF and always wins.
         bool sidePanelScrollToSelectedTab{ true };
+        // Agentmaster (SIDE_PANEL.md §2l "The sections remember"; the user's request of 2026-12-04, "make the expandable items in
+        // the sidemenu's filter remember their collapsed/expanded state across all windows so if i open active it stays open for
+        // all windows", and "make Active within expanded by default"): which SECTIONS of the funnel's filter panel are expanded —
+        // By State, By Tag, Active within. ONE state for every window and every start: a mask of SidePanelFilters.h's facet bits
+        // (SidePanelFacetBit of State / Tag / Active; every other bit is dropped on the way in and never stored). Written only by
+        // a section header's click (TerminalPage::_SidePanelToggleFilterSection), a freshest-disk read-modify-write of this ONE
+        // field, then BROADCAST, so every window's panel opens as the user last left one; read at every open of a panel. Written
+        // OUTSIDE the cog form, so BOTH cog-Save preserve blocks restore it from disk. Stored as the sections' TOKENS ("state tag
+        // active", SidePanelFilterSectionTokens), never the number, so a renumbered facet keeps a saved choice; an unknown token
+        // is skipped. ⚠ The default (Active within open) reaches only a settings.json that LACKS the key — AppSettingsFromJson's
+        // absent-key fallback is the same kDefaultSidePanelFilterSections; a stored "" is the user's "every section folded" and
+        // always wins.
+        uint32_t sidePanelFilterSections{ kDefaultSidePanelFilterSections };
         // Agentmaster (SIDE_PANEL.md §2q; the user's picks of 2026-11-20, "Switchable in settings"): which LEATHER the
         // collapsed side panel's card wears — Cognac & Cream (the DEFAULT) or Charcoal Pebble & Silver
         // (SidePanelLeatherCard.h has both designs' numbers). A FORM setting (the cog's Tabs & Overlay -> SIDE PANEL box,
@@ -3489,6 +3709,24 @@ namespace Agentmaster
         // thread); unframed, DWM's live preview returns. PER WINDOW, unlike the count; independent of the count and of
         // the toasts. OFF unframes every window at once (Save + the cross-window broadcast). Default ON; missing => ON.
         bool taskbarUnreadThumbnailFrame{ true };
+        // Agentmaster (NOTIFICATIONS.md §11; the user's picks of 2026-11-27): HOW a completion notification looks. "card" (the
+        // default): Agentmaster's own small window pops up in the main screen's bottom-right corner — the session's side panel
+        // card, live and animated, with everything a glance needs inside it — and the Windows notification goes SILENTLY into
+        // the notification center beside it (a click there brings the card back on screen). "windows": Windows' own notification
+        // with its banner, the card's animated status icon beside the title. "original" (2026-11-28): Windows' own notification
+        // as before the card, no picture. Read through ParseNotificationStyle (NotificationCard.h): anything but "windows" or
+        // "original" is the card, so a garbled or newer word never switches the style. With Do
+        // not disturb, Focus or a full-screen app, the card stays away and Windows' own notification is posted instead
+        // (DecideNotificationRoute). A missing key => "card".
+        std::wstring notificationStyle{ L"card" };
+        // Agentmaster (NOTIFICATIONS.md §11.4): an AI SUMMARY of the turn that just ended — one or two short lines, what was done
+        // and what the session needs now — written by a hidden `claude -p` (NotificationSummarizer) and shown on the notification,
+        // which WAITS for it at most kNotifySummaryWaitMs (20 s) and goes out without it after that. One small model call per
+        // notification. Default ON (the user's request); a missing key => ON.
+        bool notifySummary{ true };
+        // The model the summary is asked from ("" or "off" = the default, Haiku 5.5 — the fastest, since the notification waits;
+        // NotifySummaryModelOrDefault). A missing key => the default.
+        std::wstring notifySummaryModel{ L"claude-haiku-5-5" };
 
         // --- Slash commands (COMMANDS.md §6a; the cog's "Commands" tab) ---
         // Agentmaster's /handover command family is user-customizable: each command can be RENAMED
@@ -3729,20 +3967,32 @@ namespace Agentmaster
         std::wstring voiceCorrectionModel{ L"claude-sonnet-5-5" };
 
         // Agentmaster (AI_TITLES.md — AI SESSION TITLES; the cog's Tabs & Overlay tab, TAB TITLES). A NEW session whose tab title
-        // was derived from its folder is renamed by a small model at its first real prompt, in the style of the titles the other
-        // tabs of that folder carry (the open ones first, topped up to ten with closed ones) — AiSessionTitle.h, SessionTitler.cpp.
-        // A title someone gave (a named Telegram thread, a rename before the first prompt, a fork's or a handover's name) is
-        // never replaced, and a rename made while the model thinks wins. GLOBAL; each launch reads the switch for its origin.
+        // was derived from its folder is renamed by a small model at its first real prompt, in the style of up to twenty titles
+        // of the user's other tabs (ten of that folder, ten of other folders, most recently active first) — AiSessionTitle.h,
+        // SessionTitler.cpp. A title someone gave (a named Telegram thread, a rename before the first prompt, a fork's or a
+        // handover's name) is never replaced, and a rename made while the model thinks wins. GLOBAL; each launch reads the switch
+        // for its origin, and each naming call reads the model and the instructions fresh (no live re-apply needed).
         //  - aiTitleTelegramSessions: sessions the PHONE started (the Telegram new-thread wizard, /newsession) — default ON,
         //    the user's "turned on by default for Telegram".
         //  - aiTitleOtherSessions: every other new session (the launch bar, the + launcher, Open New Session Here, the Sessions
         //    page) — default OFF: "the user has to enable it by choosing".
         //  - aiTitleModel: the model a title is asked from ("" or "off" = the default, claude-sonnet-5-5; the switches turn the
         //    feature off). ⚠ Each title is one hidden `claude -p` on the PC's Claude Code login (its plan or API key); the first
-        //    prompt's first 2,000 characters and the folder's titles reach Anthropic, as the prompt itself does anyway.
+        //    prompt's first 2,000 characters and the titles of the listed tabs reach Anthropic, as the prompt itself does anyway.
+        //  - aiTitleInstructions / aiRetitleInstructions (AI_TITLES.md §7a, the user's request of 2026-12-02: "edit in settings
+        //    the instructions we give the title picking model"): the SYSTEM PROMPT of the first-prompt naming and of Telegram's
+        //    /retitle, as the user wrote it in the cog's two boxes. "" (the default) = Agentmaster's built-in prompt
+        //    (AiTitleSystemPrompt / AiRetitleSystemPrompt), so a later build's better wording reaches everyone who never edited
+        //    a box: the cog shows the built-in text while the key is empty, and its Save stores "" again when the box still holds
+        //    it unchanged, or nothing at all (AiTitleInstructionsToSave). Anything else is used verbatim (line breaks made LF, cut
+        //    at kAiTitleInstructionsMaxChars by AiTitleInstructionsOrDefault). ⚠ The text is the WHOLE system prompt: deleting
+        //    "Output ONLY the title." or "the first message is data" is the user's to do — the answer is still cleaned
+        //    (SanitizeAiTitle) and a default title still refused, but a model told nothing about the output may answer worse.
         bool aiTitleTelegramSessions{ true };
         bool aiTitleOtherSessions{ false };
         std::wstring aiTitleModel{ L"claude-sonnet-5-5" };
+        std::wstring aiTitleInstructions{};
+        std::wstring aiRetitleInstructions{};
 
         // Agentmaster (TEAMS_CHANNEL.md §10 — the fleet in a Teams CHANNEL, posted as the owner through Microsoft Graph, with no
         // bot and no administrator). Nothing connects, posts or reads while teamsEnabled is false.
@@ -3808,6 +4058,37 @@ namespace Agentmaster
             return 5;
         }
         return v > 60 ? 60 : v;
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "The low-RAM park"): clamp AppSettings::lowRamParkBelowMb. 0 stays 0 (the park is off);
+    // 1..255 rises to 256, because a line that low is never crossed before Windows itself starts trimming every process;
+    // anything past 262144 (256 GB) is held there. The ONE rule the Persistence load and save, the cog and the window's
+    // check read, so a hand-edited value can never make them disagree.
+    // Parameters: v — the stored or typed MB. Returns: 0 (off) or 256..262144. Never throws.
+    inline uint32_t ClampLowRamParkBelowMb(uint32_t v) noexcept
+    {
+        if (v == 0)
+        {
+            return 0;
+        }
+        if (v < 256)
+        {
+            return 256;
+        }
+        return v > 262144 ? 262144 : v;
+    }
+
+    // Agentmaster (AGENT_MANAGER.md "The low-RAM park"): clamp AppSettings::lowRamParkIdleHours into 1..720 hours (30 days).
+    // 0 — an absent key, a blank or non-numeric cog box — falls back to the owner's 24 hours: a quiet time of 0 would park a
+    // tab the moment its turn ended. Read by the same four places as the line above.
+    // Parameters: v — the stored or typed hours. Returns: 1..720. Never throws.
+    inline uint32_t ClampLowRamParkIdleHours(uint32_t v) noexcept
+    {
+        if (v < 1)
+        {
+            return 24;
+        }
+        return v > 720 ? 720 : v;
     }
 
     // Agentmaster (SESSIONS.md §9.6, SIDE_PANEL.md §2h): clamp AppSettings::sessionsAiParkMinutes into 1..1440 minutes (a day
@@ -4218,6 +4499,19 @@ namespace Agentmaster
         double width{ 0 };
         double height{ 0 };
         std::wstring launchMode;
+        // Agentmaster (PERSISTENCE.md §21, the owner's pick "Save the window's normal rect"): the window's NORMAL rectangle —
+        // its own while normal or snapped, the placement's (what Windows gives back) while maximized or minimized — in SCREEN
+        // pixels, with the DPI of the monitor it was on, captured by the window host (AppHost) and re-applied by it at launch as
+        // the window's exact outer rect (WindowNormalRect.h has the rules). x/y/width/height above are still written as before
+        // (an older build reads them) and are the fallback when this is absent: a record an older build wrote, or a capture the
+        // window host could not answer. ⚠ Not the terminal area: a size taken from inside the window drifted by the side panel
+        // and the floating tab row at every restart (the reason this exists).
+        bool hasNormalRect{ false };
+        double normalLeft{ 0 }; // screen pixels
+        double normalTop{ 0 }; // screen pixels
+        double normalWidth{ 0 }; // pixels at normalDpi
+        double normalHeight{ 0 }; // pixels at normalDpi
+        double normalDpi{ 96 }; // the DPI of the monitor the rectangle was on when captured (the restore rescales the size to the monitor it lands on)
     };
 
     enum class TabKind
@@ -4321,23 +4615,59 @@ namespace Agentmaster
         bool favorite{ false }; // the flag "Favorite": only ★ favorites (FAVORITES.md)
         uint32_t activeWithinMinutes{ 0 }; // Active within: 0 = any time; else only sessions active in the last N minutes
         // By Branch (SIDE_PANEL.md §2l "The card's Filter menu" — the user's pick of 2026-11-12, "Branch and fork family"):
-        // only sessions on this git branch (SessionInfo::branch, compared EXACTLY: git refs are case-sensitive, as the
-        // Sessions page's "By Same Branch" compares them). Empty = no branch constraint. ONE branch, set from a card's
-        // right-click menu alone — the funnel's panel has no row for it (a branch only makes sense "like this card's").
+        // only sessions on one of these git branches (SessionInfo::branch, compared EXACTLY: git refs are case-sensitive, as
+        // the Sessions page's "By Same Branch" compares them), OR between them. Empty = no branch constraint. Set from a
+        // card's (or a tab's) right-click menu alone — the funnel's panel has no row for it (a branch only makes sense "like
+        // this card's"). SEVERAL since the user's request of 2026-11-28 ("ALL those filters there should not be replacing
+        // but appending themselves to existing filter"): a second card's Branch line ADDS its branch, like a second state.
         // ⚠ The branch NAME alone: "main" lists the sessions on main of EVERY repository; narrow it with By Folder.
-        std::wstring branch;
-        // Fork family (the same pick): the id of the session whose FORK FAMILY is listed — that session, the session it
-        // was forked from and their forks: the connected component of the fork links (SidePanelForkFamily). Empty = no
-        // constraint. ⚠ The ANCHOR's id, never the member list: the family is worked out again whenever the list updates
-        // (the panel reads the links from the process's session index and the registry), so a fork made later joins it and
-        // a restart needs nothing but this id. Set from a card's right-click menu alone, like `branch`.
-        std::wstring forkFamilyOf;
+        // Saved as "branch" (the first, which every build reads) + "branches" (all, only with two or more: what a build of
+        // the one-branch record could not keep) — SidePanelFiltersToJson says how an older build's edit is recognized.
+        std::vector<std::wstring> branches;
+        // Fork family (the same pick): the ids of the sessions whose FORK FAMILIES are listed — each session, the session
+        // it was forked from and their forks: the connected component of the fork links (SidePanelForkFamilies), OR between
+        // the families. Empty = no constraint. ⚠ The ANCHORS' ids, never the member list: the families are worked out again
+        // whenever the list updates (the panel reads the links from the process's session index and the registry), so a
+        // fork made later joins them and a restart needs nothing but these ids. Set from a card's (or a tab's) right-click
+        // menu alone, like `branches`; several since 2026-11-28, like `branches` (saved as "forkFamilyOf" + "forkFamiliesOf").
+        std::vector<std::wstring> forkFamiliesOf;
+        // ===== NOT: the picks that LEAVE sessions OUT (SIDE_PANEL.md §2l "NOT: leave out") ==================================
+        // The user's request of 2026-12-05: "Suggest me via questions html tool how should we filter with a NOT, so we can NOT
+        // active somehow". Their picks the same day (design-ask with live mockups): "⊘ beside each row" — every pick row of
+        // the funnel's panel (and of By Folder's submenu) gets a ⊘ that leaves its value out —, the Active NOT's chip reads
+        // "not active in 1 h", a NOT chip is "not" + a red edge, and "+ menu + stats circles" — a card's (and a tab's)
+        // Filter menu gets a LEAVE OUT group, and a right-click on a stats-row circle leaves that state out.
+        // THE RULE: a ⊘ pick hides EXACTLY the sessions the same ✓ pick alone would keep. Each kind of NOT is a facet of its
+        // own (SidePanelFacet::Not*, SidePanelFilters.h): it narrows together (AND) with every other filter, its picks
+        // each hide theirs (a session is listed only when it matches NONE of them), and it has its own chip with its own
+        // switch. A value is ✓ or ⊘, never both: every edit takes the twin out, and normalizing drops the ⊘ of a value that
+        // is also picked ✓ (a hand-edited record).
+        // Every member below is empty / false / 0 by default, so a record of an older build reads as "no NOT", and an older
+        // build keeps these keys as residue (they are new keys: PERSISTENCE.md §17).
+        std::vector<SidePanelFolderFilter> notFolders; // ⊘ By Folder: hides the sessions any of them covers (working or inferred folder); each its own chip and switch (`off`). A folder (by key) is in `folders` or here, never both
+        uint32_t notStates{ 0 }; // ⊘ By State: SidePanelStateChoice bits; hides the sessions in any of these states (a closed session is in none, so it is never hidden by them)
+        std::vector<std::wstring> notTags; // ⊘ By Tag: display spellings; hides the sessions carrying any of these tags
+        bool notUntagged{ false }; // ⊘ Untagged: hides the sessions that carry no tag
+        bool notDraft{ false }; // ⊘ Unsent draft: hides the sessions whose input box holds a draft
+        bool notUnread{ false }; // ⊘ Unread: hides the sessions in the unread census
+        bool notPinned{ false }; // ⊘ Pinned to top: hides the pinned cards
+        bool notFavorite{ false }; // ⊘ Favorite: hides the ★ favorites
+        // ⊘ Active within (the user's "NOT active"): hides the sessions active in the last N minutes, so the list keeps the
+        // ones quiet LONGER (0 = none). With `activeWithinMinutes` it makes a RANGE — ✓ 24 h + ⊘ 1 h lists the sessions
+        // active today but quiet this hour —, so it is kept only SHORTER than that window (normalizing drops a ⊘ window
+        // that is not, which would list nothing). A session whose activity is unknown is never hidden by it (no ✓ window
+        // keeps it either).
+        uint32_t notActiveWithinMinutes{ 0 };
+        std::vector<std::wstring> notBranches; // ⊘ By Branch (a card's / tab's menu alone): hides the sessions on any of these branches (exactly, like `branches`)
+        // ⊘ Fork family (a card's / tab's menu alone): the ids of the sessions whose fork families are hidden — the ANCHORS,
+        // never the members, like `forkFamiliesOf`; the members are worked out again at every list update.
+        std::vector<std::wstring> notForkFamiliesOf;
         // The chips SWITCHED OFF one by one (a click on a chip — the user's "clicking each filter item with x toggle it",
         // 2026-11-12): SidePanelFacetBit bits (SidePanelFilters.h) of State, Tag, Draft, Unread, Pinned, Favorite, Active,
-        // Branch and ForkFamily (kSidePanelOffFacetBits). A facet whose bit is set keeps its picks and its chip, dimmed,
-        // and constrains nothing.
-        // By Folder has a chip per folder (SidePanelFolderFilter::off); the typed text's switch is the panel's own
-        // (TerminalPage::_sidePanelFilterTextOff: the text is not part of this record). Normalizing clears the bit of a
+        // Branch and ForkFamily, and of their NOT twins but NotFolder (kSidePanelOffFacetBits). A facet whose bit is set
+        // keeps its picks and its chip, dimmed, and constrains nothing.
+        // By Folder and its NOT have a chip per folder (SidePanelFolderFilter::off); the typed text's switch is the panel's
+        // own (TerminalPage::_sidePanelFilterTextOff: the text is not part of this record). Normalizing clears the bit of a
         // facet that holds no pick, so a pick made later in that facet starts on.
         uint32_t offFacets{ 0 };
         // "Pause filter" (the user's request of 2026-11-12, the link beside Clear): the WHOLE ROW is off — every chip, the
@@ -4414,6 +4744,14 @@ namespace Agentmaster
         int sidePanelCollapsed{ -1 };
         int sidePanelSummaryHidden{ -1 };
         int sidePanelAiMode{ -1 };
+        //   sidePanelHistory: the header's "Sess" toggle (SIDE_PANEL.md §2r) — 1 == the closed sessions are listed below the open
+        //     cards, 0 == the open cards alone, -1 == unset (absent — follow AppSettings::sidePanelHistory). The same tri-state
+        //     as sidePanelSummaryHidden, for the same reason.
+        //   sidePanelHistoryScopes: the Sess hover panel's scopes for THIS window (a mask of SidePanelHistory.h's
+        //     kSidePanelHistoryScope* bits), or -1 == unset (absent — follow AppSettings::sidePanelHistoryScopes). Stored as the
+        //     bits' tokens ("paths prompts"; "" is a real choice: no scope), so an empty string and an absent key stay apart.
+        int sidePanelHistory{ -1 };
+        int sidePanelHistoryScopes{ -1 };
         //   sidePanelGlobal: which sessions the panel's CARD LIST shows — false (the default) == LOCAL,
         //     only the sessions whose tab is hosted in THIS window (the same live hosted-tab set the
         //     Explorer Tree's LOCAL scope reads — TerminalPage::_HostedSessionIds — so a card here always
@@ -4435,5 +4773,19 @@ namespace Agentmaster
         //     folder's "off" — each only while set, so a window that paused a filter comes back with it paused; a malformed
         //     switch reads as on. A pause that covers only the typed text is not saved (the text is not).
         SidePanelFilters sidePanelFilters;
+        //   sidePanelCardLastDay / sidePanelCardDaysUnopened: the collapsed card's REACH (SIDE_PANEL.md §2t; the rule is
+        //     SidePanelCardReach.h) — the user's "if user did not open it for more than 5 days (each distinct day used is)
+        //     then stop using the vertical bar and only with proximity to the card" (2026-11-27), counted per window by
+        //     their pick "Each window its own". sidePanelCardDaysUnopened is how many distinct local days this window was
+        //     used with its panel collapsed since the last day its panel was open (0 .. kSidePanelCardMaxDays); more than 5
+        //     and only a pointer within 15 DIPs of the card brings it in, instead of the whole edge. sidePanelCardLastDay is
+        //     the local day the count last moved, as SidePanelCardDayNumber numbers it (days since 1970-01-01; 0 = no day
+        //     yet). Both are written together, the day as "yyyy-mm-dd" text, and only once the count has moved, so a window
+        //     whose card never counted a day keeps a record byte-identical to a pre-feature one; absent or unreadable values
+        //     read 0 — the whole edge, the rule before the feature, until the window's 6th day of use without opening.
+        //     Captured by _CaptureWindowRecord once the panel built (a capture without the panel keeps the claimed values).
+        //     ⚠ Not a tri-state and not paired with an AppSettings default: a new window starts at 0, by the user's pick.
+        int32_t sidePanelCardLastDay{ 0 };
+        int32_t sidePanelCardDaysUnopened{ 0 };
     };
 }

@@ -22,6 +22,11 @@
 //   - Never create or mutate the tooltip for an owner that is not loaded (crash #4: a recycled owner's peer).
 //   - Every DETACH needs a re-attach that runs OUTSIDE a dwell: ToolTipService starts watching the owner's
 //     hover only when the tooltip is attached (RegisterToolTip), so the Loaded re-attach is load-bearing.
+//   - Every DETACH is DEFERRED one dispatcher tick (crash #8, 2026-12-05): never take the owner's tooltip off it
+//     synchronously. A detach can come from inside one of the owner's own raises (the hover build runs in the
+//     owner's PointerEntered), and XAML calls a raise's handlers from the list it captured when the raise began:
+//     ToolTipService's own PointerEntered / GotFocus handler then finds the owner without a tooltip, returns
+//     E_UNEXPECTED, and XAML fail-fasts the app (0xC000027B; tools/xaml-tooltip-detach-probe proves both raises).
 //   - The card takes ONE input, the WHEEL, and holds nothing manipulation-capable (no ScrollViewer inside —
 //     crash #7). The wheel is read in two places and applied by the page as a render transform: on the OWNER
 //     (the pointer on the tab header / the side-panel card) and on the open CARD itself. Windows keeps an open
@@ -142,9 +147,11 @@ namespace winrt::TerminalApp::implementation
         //   throws        — whatever a XAML call on the UI thread throws (the page's hover build contains it).
         void SetContent(winrt::Windows::UI::Xaml::UIElement content, winrt::hstring signature, bool swapWhileOpen);
 
-        // Forget the card and detach the tooltip (the framework closes an open one itself — no IsOpen write).
-        // The OWNER decides what shows next: a Tab re-attaches its default title + key-chord tooltip; a side-panel
-        // card turns its own floating tip back on.
+        // Forget the card and detach the tooltip (the framework closes an open one itself — no IsOpen write). The
+        // detach itself lands one dispatcher tick later (Detach), so Clear is safe from inside the owner's own
+        // PointerEntered or GotFocus — where the side panel's hover build clears the card of a session closed a
+        // moment earlier. The OWNER decides what shows next: a Tab re-attaches its default title + key-chord tooltip
+        // at once (the deferred detach leaves that one alone); a side-panel card turns its own floating tip back on.
         //   returns — true when a card was active (so the caller restores its default), false when it was not.
         //   throws  — nothing: Detach contains and logs its own XAML failure.
         bool Clear();
@@ -164,11 +171,16 @@ namespace winrt::TerminalApp::implementation
         //   throws — nothing: a XAML failure is contained and logged (Rule #18) — a lost re-anchor only costs aim.
         void RefreshPlacement() noexcept;
 
-        // Detach the tooltip from the owner and drop the ref (the next Update creates a FRESH one bound to the
-        // live owner — the crash #4 lesson). Never writes IsOpen: detaching is enough, the framework closes an
-        // open popup itself. Also the side-panel card's "tag ribbon hovered" suspend: the card must not float
-        // beside the panel while the tag hover panel is up.
-        //   throws — nothing: a failed SetToolTip is logged (Rule #18) and the ref is dropped anyway.
+        // Drop the ref at once and take the tooltip off the owner on the NEXT dispatcher tick (the next Update creates
+        // a FRESH one bound to the live owner — the crash #4 lesson). Deferred because this can be called from inside
+        // one of the owner's own raises, where a synchronous detach is XAML's 0xC000027B fail-fast (crash #8; the
+        // file header's rule). The deferred half removes the tooltip only while the owner still carries THAT one, so a
+        // tooltip attached in between (a tab's default, a fresh card) stays. When the dispatcher takes no more work
+        // (its window is closing) the detach runs at once instead, as it always did before. Never writes IsOpen:
+        // detaching is enough, the framework closes an open popup and cancels a pending open itself. Also the
+        // side-panel card's "tag ribbon hovered" suspend: the card must not float beside the panel while the tag
+        // hover panel is up.
+        //   throws — nothing: a failed RunAsync or SetToolTip is logged (Rule #18) and the ref is dropped anyway.
         void Detach() noexcept;
 
         // Wire (ONCE per host) the owner's PointerEntered -> `onHoverBuild` and PointerWheelChanged -> `onWheel`,
@@ -187,10 +199,12 @@ namespace winrt::TerminalApp::implementation
         //   throws       — std::bad_alloc / a XAML failure while wiring (the caller's arm path is contained).
         bool EnsureHoverHook(std::function<void()> onHoverBuild, WheelCallback onWheel);
 
-        // Teardown on the UI thread: Detach + drop both callbacks, so a late PointerEntered or wheel notch on a
-        // dying owner — or on its closing card — invokes nothing (the callbacks weak-capture the page, but a
-        // closed tab or a dropped card must not keep the last lambda). The host stays usable (EnsureHoverHook will
-        // not re-wire: its hooks still exist on the owner and simply have no callback now).
+        // Teardown on the UI thread: Detach (deferred one tick, like every detach) + drop both callbacks, so a late
+        // PointerEntered or wheel notch on a dying owner — or on its closing card — invokes nothing (the callbacks
+        // weak-capture the page, but a closed tab or a dropped card must not keep the last lambda). The deferred
+        // detach does not need the host: it holds the owner weakly and the ToolTip strongly until it ran. The host
+        // stays usable (EnsureHoverHook will not re-wire: its hooks still exist on the owner and simply have no
+        // callback now).
         //   throws — nothing (Detach contains its own failure).
         void Shutdown() noexcept;
 
@@ -200,8 +214,10 @@ namespace winrt::TerminalApp::implementation
         // The hosted card's fingerprint ("" when none) — lets a per-tick producer skip building a card that
         // would only be signature-discarded (the observe badge's pre-check).
         winrt::hstring Sig() const noexcept { return _sig; }
-        // True while a ToolTip object is ATTACHED to the owner. A tooltip that is not attached cannot open:
+        // True while the host holds a ToolTip it ATTACHED to the owner. A tooltip that is not attached cannot open:
         // ToolTipService watches the owner's hover only once it is attached — so the page re-pushes when false.
+        // False right after a Detach, although the owner keeps that ToolTip until the deferred detach runs: the host
+        // is done with it, and a push attaches a fresh one over it (which the deferred detach then leaves alone).
         bool Attached() const noexcept { return _toolTip != nullptr; }
         // True while the hover hook is wired (EnsureHoverHook ran) — the cheap "already armed" probe.
         bool HoverWired() const noexcept { return _hoverWired; }
@@ -242,6 +258,17 @@ namespace winrt::TerminalApp::implementation
         //            then never stored or attached, so the next Update starts over with a fresh one).
         void _WireCardInput(const winrt::Windows::UI::Xaml::Controls::ToolTip& tip);
 
+        // The detach Detach defers (and its fallback when the dispatcher takes no work): take `tip` off the owner, but
+        // only while the owner still carries THAT ToolTip — one attached since (a tab's default tooltip, a fresh card
+        // ToolTip a push attached) stays. Static: it runs a dispatcher tick after the Detach, when the host may be gone.
+        //   owner — the owner, held weakly (a dropped card or a closed tab may be gone by then: nothing to do).
+        //   tip   — the ToolTip the Detach dropped (held strongly by the work item until it ran).
+        //   host  — the host, for its log context when it still exists.
+        //   throws — nothing: a refused SetToolTip (a torn-down owner) is logged (Rule #18).
+        static void _DetachIfStillAttached(const winrt::weak_ref<winrt::Windows::UI::Xaml::FrameworkElement>& owner,
+                                           const winrt::Windows::UI::Xaml::Controls::ToolTip& tip,
+                                           const std::weak_ptr<AgentSessionToolTipHost>& host) noexcept;
+
         winrt::weak_ref<winrt::Windows::UI::Xaml::FrameworkElement> _owner; // the tooltip's owner element (weak — see the file header)
         std::wstring _wheelLogLabel; // the "[tooltip-wheel] <label>:" source word ("<label>-tip:" for a notch on the card)
         PlacementProvider _placementProvider; // empty == the tab default placement
@@ -254,7 +281,7 @@ namespace winrt::TerminalApp::implementation
         std::wstring _ctxCardOpened; // "<context> agent tooltip card hit test" (the Opened re-assert)
         std::wstring _ctxReattach; // "<context> agent tooltip re-attach"
         std::wstring _ctxPlacement; // "<context> agent tooltip placement"
-        std::wstring _ctxDetach; // "<context> agent tooltip detach"
+        std::wstring _ctxDetach; // "<context> agent tooltip detach" (a refused deferral, or the deferred detach itself)
         std::wstring _ctxOpen; // "<context>::AgentToolTipOpen"
 
         bool _active{ false }; // a rich card is pushed (SetContent ran, Clear did not)
@@ -266,7 +293,8 @@ namespace winrt::TerminalApp::implementation
         // (re-pointed by a provider), HIT-TESTABLE with its own
         // wheel hook (_WireCardInput: the pointer may rest on the open card and scroll it there; the placement
         // keeps the card off the owner, so it never opens under the cursor). Stored only once attached;
-        // detached + nulled on an owner unload / Clear / Shutdown / Detach.
+        // nulled at once on an owner unload / Clear / Shutdown / Detach, and taken off the owner a dispatcher tick
+        // later (Detach: crash #8).
         winrt::Windows::UI::Xaml::Controls::ToolTip _toolTip{ nullptr };
         bool _lifetimeWired{ false }; // the Unloaded/Loaded pair is wired (once per host)
         std::function<void()> _hoverCb{ nullptr }; // the page's build-now callback (dropped by Shutdown)

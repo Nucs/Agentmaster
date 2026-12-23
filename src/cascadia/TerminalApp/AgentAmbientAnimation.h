@@ -330,6 +330,11 @@ namespace winrt::TerminalApp::implementation
     // Composition visuals because XAML follows a moving XAML element on every frame (see the file header);
     // XAML never sees these. The visuals are built on the first Start(), so a tab that is never warm builds
     // nothing; they then live as long as this object. When the host is collapsed, XAML hides them with it.
+    // Agentmaster (UI_THREAD.md §20g, item 7 — the owner's pick "Trim the known + census the build"): their container
+    // hangs on the host ONLY WHILE THEY RUN. A hosted child visual makes XAML's frame walk visit the host's composition
+    // node and iterate its child visuals on every frame of the window; Stop() detaches it (a still crown shows no ember)
+    // and Start() hangs the same container back. ⚠ So the host's child-visual slot is empty while the crown is still:
+    // nothing else may claim it either way (SetElementChildVisual replaces).
     class AgentEmberSparks
     {
     public:
@@ -349,13 +354,18 @@ namespace winrt::TerminalApp::implementation
 
         // Start (or restart) the three embers, building the visuals on the first call. A restart jumps every
         // ember back to the start of its cycle, so the owner starts only on a real change.
+        // Agentmaster (UI_THREAD.md §20g, item 7): a later call after a Stop() hangs the kept container back on the host
+        // first (nothing is rebuilt).
         // Throws winrt::hresult_error when XAML or Composition refuses (a torn-down host); a later Start()
-        // retries the build.
+        // retries the build (or the attach).
         void Start();
 
         // Stop the embers and leave each one HIDDEN at its resting place (opacity 0, its own Canvas spot):
         // the still crown shows the glow alone. Safe when never started and twice in a row.
-        // Throws winrt::hresult_error when Composition refuses (a visual already closed).
+        // Agentmaster (UI_THREAD.md §20g, item 7): then DETACHES the container from the host, so XAML's frame walk stops
+        // visiting it; the visuals are kept for the next Start().
+        // Throws winrt::hresult_error when Composition or XAML refuses (a visual already closed, a torn-down host); the
+        // container then stays attached and a later Stop() retries.
         void Stop();
 
     private:
@@ -367,6 +377,9 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::UIElement _host{ nullptr };
         // The container attached to the host, and one shape visual per ember (null until built).
         winrt::Windows::UI::Composition::ContainerVisual _container{ nullptr };
+        // Agentmaster (UI_THREAD.md §20g, item 7): whether _container hangs on the host right now — true from the build or
+        // a Start() until a Stop() detaches it.
+        bool _attached{ false };
         std::array<winrt::Windows::UI::Composition::ShapeVisual, 3> _embers{ nullptr, nullptr, nullptr };
         // The one fill brush the three embers share, so SetColor recolors them in one write.
         winrt::Windows::UI::Composition::CompositionColorBrush _brush{ nullptr };

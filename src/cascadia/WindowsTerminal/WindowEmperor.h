@@ -52,6 +52,15 @@ private:
     bool _summonWindow(const SummonWindowSelectionArgs& args) const;
     void _summonAllWindows() const;
     void _dispatchSpecialKey(const MSG& msg) const;
+    // Agentmaster (UI_THREAD.md §20f, item 3: the pointer watches fed by the message loop). Hand one WM_POINTERUPDATE, as
+    // GetMessage returned it and BEFORE it is dispatched, to the AppHost whose top-level window it belongs to
+    // (GetAncestor(msg.hwnd, GA_ROOT): the move is addressed to the island's input window, a child of that window). A move
+    // over any other window — a windowed popup, the update prompt, a notification card — is nobody's here. The watches it
+    // feeds (the auto-hiding tab row's, the collapsed side panel card's) no longer need a XAML PointerMoved handler on the
+    // pointer's path. Runs for every pointer move: one GetAncestor and a compare per window.
+    //   msg     - the message.
+    //   returns - nothing. UI thread. Never throws (AppHost::OnLoopPointerMove is noexcept).
+    void _routeLoopPointerMove(const MSG& msg) const noexcept;
     // Agentmaster (CallerSink.h HandoffReply): `handoffReply` names the reply section of a command line handed over by
     // another process (WM_COPYDATA); a dialog that line opens here is written into it, so that process can echo it to
     // its caller's console. Empty for every other dispatch.
