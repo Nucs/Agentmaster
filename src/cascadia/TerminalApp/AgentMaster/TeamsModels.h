@@ -1744,53 +1744,166 @@ namespace Agentmaster::Teams
 
     // ===== 7. The poll's cadence ============================================================================================
 
-    /// <summary>The poll's delay while hot (§7.3): the owner acts, or a session waits for the owner.</summary>
-    inline constexpr int64_t kPollHotMs = 5'000;
-    /// <summary>The poll's delay normally.</summary>
-    inline constexpr int64_t kPollNormalMs = 30'000;
-    /// <summary>The poll's delay after kPollIdleAfterMs with no change (the owner's 90 s, 2026-11-18).</summary>
-    inline constexpr int64_t kPollIdleMs = 90'000;
-    /// <summary>How long after the owner's last action in Teams the poll stays hot.</summary>
-    inline constexpr int64_t kPollHotWindowMs = 120'000;
-    /// <summary>How long without any change before the poll slows to kPollIdleMs.</summary>
-    inline constexpr int64_t kPollIdleAfterMs = 3'600'000;
-    /// <summary>The least time between two reads (Graph allows 1 read per second per channel).</summary>
-    inline constexpr int64_t kMinReadGapMs = 1'100;
+    // The owner's pace (D-C14, TEAMS_CHANNEL.md §15.7, 2026-12-23): "5s for 10m, 20s for 60m, 60s for the rest and the
+    // session's state change also triggers a poll." It is counted from the last TRIGGER: an alert that Agentmaster posted
+    // (a turn's end, Claude needs the owner, an error), the owner's own action in Teams (a reply, a new post, an emoji that
+    // acts), or the connector's start. v1 polled every 5 s for as long as ANY session waited for the owner, which is all
+    // day with a fleet (§15.1).
 
-    /// <summary>What the poll's cadence is decided by.</summary>
+    /// <summary>The poll's delay for kPollHotWindowMs after a trigger.</summary>
+    inline constexpr int64_t kPollHotMs = 5'000;
+    /// <summary>The poll's delay for the kPollWarmWindowMs after that.</summary>
+    inline constexpr int64_t kPollWarmMs = 20'000;
+    /// <summary>The poll's delay for the rest of the time.</summary>
+    inline constexpr int64_t kPollColdMs = 60'000;
+    /// <summary>How long after a trigger the poll runs every kPollHotMs.</summary>
+    inline constexpr int64_t kPollHotWindowMs = 10 * 60'000;
+    /// <summary>How long, after the hot window, the poll runs every kPollWarmMs.</summary>
+    inline constexpr int64_t kPollWarmWindowMs = 60 * 60'000;
+    /// <summary>
+    /// The least time between two reads. Graph allows 1 read a second per channel, and counts a sustained rate of about 83
+    /// percent of that over a longer window (§15.14): 1.25 s is 80 percent. v1's 1.1 s was over the sustained limit.
+    /// </summary>
+    inline constexpr int64_t kMinReadGapMs = 1'250;
+
+    /// <summary>What the poll's pace is decided by.</summary>
     struct PollFacts
     {
         /// <summary>The clock (Unix ms).</summary>
         int64_t nowMs{ 0 };
-        /// <summary>When the owner last acted in Teams (a reply, a reaction, a new post); 0 = not this run.</summary>
-        int64_t lastOwnerActionMs{ 0 };
-        /// <summary>A session waits for the owner (Waiting for you, Needs approval, an open question).</summary>
-        bool ownerAwaited{ false };
-        /// <summary>When the channel last changed (a delta read with items); the service's start counts as a change.</summary>
-        int64_t lastChangeMs{ 0 };
+        /// <summary>
+        /// When the last trigger was (Unix ms): an alert posted, the owner's action in Teams, or the connector's start
+        /// (so it is never 0 in a running service; 0 reads as "long ago").
+        /// </summary>
+        int64_t lastTriggerMs{ 0 };
     };
 
     /// <summary>
-    /// The delay before the next poll (§7.3, D-C7): 5 s while the owner acted in the last 2 minutes or a session waits for
-    /// them, 90 s after an hour with no change, 30 s otherwise.
+    /// The delay before the next poll (D-C14): kPollHotMs for kPollHotWindowMs after the last trigger, kPollWarmMs for the
+    /// kPollWarmWindowMs after that, kPollColdMs for the rest. A session that waits for the owner for hours does not keep
+    /// the poll fast: its alert was the trigger, and the next one is the owner's own action.
     /// </summary>
     /// <param name="f">The facts.</param>
     /// <returns>The delay in ms.</returns>
     inline int64_t NextPollDelayMs(const PollFacts& f) noexcept
     {
-        if (f.ownerAwaited)
+        if (f.lastTriggerMs <= 0)
         {
-            return kPollHotMs;
+            return kPollColdMs;
         }
-        if (f.lastOwnerActionMs > 0 && f.nowMs - f.lastOwnerActionMs < kPollHotWindowMs)
+        const int64_t since = f.nowMs - f.lastTriggerMs;
+        if (since < kPollHotWindowMs)
         {
-            return kPollHotMs;
+            return kPollHotMs; // also for a trigger "in the future" (the clock was set back): it reads as just now
         }
-        if (f.lastChangeMs > 0 && f.nowMs - f.lastChangeMs >= kPollIdleAfterMs)
+        if (since < kPollHotWindowMs + kPollWarmWindowMs)
         {
-            return kPollIdleMs;
+            return kPollWarmMs;
         }
-        return kPollNormalMs;
+        return kPollColdMs;
+    }
+
+    /// <summary>
+    /// When the next poll runs (Unix ms): the pace's time, pulled forward by a wish for a poll SOON — a session's state
+    /// changed (D-C14), never sooner than kPollHotMs after the poll before it — and by a thread's second read that is due
+    /// (§15.8). Never later than the pace's time.
+    /// </summary>
+    /// <param name="pacedAtMs">The time the pace gives (the last poll's end plus NextPollDelayMs).</param>
+    /// <param name="soonWanted">A poll was asked for soon (a session's state changed).</param>
+    /// <param name="lastPollEndMs">When the last poll ended (Unix ms).</param>
+    /// <param name="secondReadDueMs">When the earliest second read of a thread is due (Unix ms; 0 = none waits).</param>
+    /// <returns>The time of the next poll.</returns>
+    inline int64_t NextPollAtMs(int64_t pacedAtMs, bool soonWanted, int64_t lastPollEndMs, int64_t secondReadDueMs) noexcept
+    {
+        int64_t at = pacedAtMs;
+        if (soonWanted)
+        {
+            at = (std::min)(at, lastPollEndMs + kPollHotMs);
+        }
+        if (secondReadDueMs > 0)
+        {
+            at = (std::min)(at, secondReadDueMs);
+        }
+        return at;
+    }
+
+    /// <summary>The most threads one poll reads after the delta (§15.7): with the reads' gap that is about 10 s of reading.</summary>
+    inline constexpr size_t kThreadReadsPerPoll = 8;
+    /// <summary>A thread that did not fit into this many polls is read first, whatever its class (nothing waits for ever).</summary>
+    inline constexpr int kThreadReadMaxWaitPolls = 3;
+    /// <summary>A thread counts as active for this long after an alert in it or the owner's action in it.</summary>
+    inline constexpr int64_t kThreadActiveWindowMs = 10 * 60'000;
+    /// <summary>A thread that changed and showed nothing new is read once more this much later (§15.8).</summary>
+    inline constexpr int64_t kThreadSecondReadMs = 5'000;
+    /// <summary>
+    /// A thread whose read FAILED (a page that could not be read) is read again at the next polls, this many times in all.
+    /// v1 and M9 waited for the thread's next change, so the owner's reply in a quiet thread could wait without end.
+    /// </summary>
+    inline constexpr int kThreadReadMaxFailures = 5;
+
+    /// <summary>What decides a thread's place among the reads of a poll (§15.7).</summary>
+    struct ThreadReadFacts
+    {
+        /// <summary>Something waits for the owner under it: a question, a confirm, a step, an offer, a prompt in the queue.</summary>
+        bool openWatch{ false };
+        /// <summary>It was alerted in, or the owner acted in it, during the last kThreadActiveWindowMs.</summary>
+        bool recentlyActive{ false };
+        /// <summary>Its place in the order the delta listed the changes (a thread that waits keeps its older number).</summary>
+        uint64_t arrival{ 0 };
+        /// <summary>How many polls it did not fit into.</summary>
+        int waitedPolls{ 0 };
+    };
+
+    /// <summary>
+    /// The order in which a poll reads the threads that changed (§15.7): first the ones that waited kThreadReadMaxWaitPolls
+    /// polls, then the ones with an open watch (the owner's answer is expected there), then the ones active in the last 10
+    /// minutes, then the others; inside one class the order the delta gave, so a thread that waited comes before the same
+    /// class's new changes. The caller reads the first kThreadReadsPerPoll and keeps the rest for its next poll.
+    /// </summary>
+    /// <param name="reads">The threads that wait for a read.</param>
+    /// <returns>Their indices, in the order to read them.</returns>
+    /// <exception cref="std::bad_alloc">If the order cannot be allocated.</exception>
+    inline std::vector<size_t> OrderThreadReads(const std::vector<ThreadReadFacts>& reads)
+    {
+        std::vector<size_t> order(reads.size());
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            order[i] = i;
+        }
+        const auto classOf = [&reads](size_t i) noexcept {
+            const ThreadReadFacts& r = reads[i];
+            if (r.waitedPolls >= kThreadReadMaxWaitPolls)
+            {
+                return 0;
+            }
+            if (r.openWatch)
+            {
+                return 1;
+            }
+            return r.recentlyActive ? 2 : 3;
+        };
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            const int ca = classOf(a);
+            const int cb = classOf(b);
+            return ca != cb ? ca < cb : reads[a].arrival < reads[b].arrival;
+        });
+        return order;
+    }
+
+    /// <summary>
+    /// Is a thread that changed read once more, kThreadSecondReadMs later (§15.8)? Yes when its read showed nothing new —
+    /// no reply the thread had not seen, no change of an emoji on its card or on a watched reply — and nothing explains the
+    /// change: Graph can list a reply a moment after it reports the thread as changed (TEAMS.md open check O10). No when a
+    /// write of Agentmaster's own into the thread ended since the poll before (that write is what the delta reported), and
+    /// no for a read that is itself the second one (one more read per change, never a chain).
+    /// </summary>
+    /// <param name="sawSomethingNew">The read found a new reply or a changed emoji.</param>
+    /// <param name="ownWriteSince">A write of Agentmaster's into the thread ended since the poll before.</param>
+    /// <param name="isSecondRead">This read is the second one.</param>
+    /// <returns>True when a second read is planned.</returns>
+    inline bool ShouldReadThreadAgain(bool sawSomethingNew, bool ownWriteSince, bool isSecondRead) noexcept
+    {
+        return !sawSomethingNew && !ownWriteSince && !isSecondRead;
     }
 
     // ===== 8. Reactions =====================================================================================================
@@ -4594,6 +4707,34 @@ namespace Agentmaster::Teams
         }
         page.nextLink = body.StrAt(L"@odata.nextLink");
         return page;
+    }
+
+    /// <summary>
+    /// Every message of one page of a thread's replies, as Graph listed it (newest first), seen or not (§15.8). A reply's
+    /// emoji come with the page, so a WATCHED reply among a thread's newest 50 needs no request of its own: the service
+    /// reads the watched replies' emoji from the first page of the read it makes anyway.
+    /// </summary>
+    /// <param name="body">The answer's body (`value`: the replies).</param>
+    /// <returns>The messages that have an id (empty for a body that is no page).</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+    inline std::vector<InboundMessage> MessagesOfPage(const json::Value& body)
+    {
+        std::vector<InboundMessage> out;
+        const json::Value* value = body.type == json::Value::Type::Obj ? body.Find(L"value") : nullptr;
+        if (!value || value->type != json::Value::Type::Arr)
+        {
+            return out;
+        }
+        out.reserve(value->arr.size());
+        for (const json::Value& r : value->arr)
+        {
+            InboundMessage m = ParseInboundMessage(r);
+            if (!m.id.empty())
+            {
+                out.push_back(std::move(m));
+            }
+        }
+        return out;
     }
 
     /// <summary>

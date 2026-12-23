@@ -21,7 +21,7 @@
 - **Buttons are emoji reactions** (TEAMS.md §15.4). Agentmaster reads the owner's reaction, acts, and removes it.
 - **Alerts are @mentions of the owner** (TEAMS.md §15.1 #11): at the end of a turn, when Claude needs the owner, and on
   an error. Every other post is silent.
-- **Inbound is polling** (the owner's choice): one small delta read per poll, every 5 s, 30 s or 90 s (§7).
+- **Inbound is polling** (the owner's choice): one small delta read per poll, every 5 s, 20 s or 60 s (§7.3, §15.7).
 - **A new post by the owner opens a new session**, its text the first prompt (§9). Posts of other tools in the same
   channel (a marker prefix) and Agentmaster's own posts never do.
 - It runs beside the Telegram bot: each connector keeps its own state; either one or both can be on.
@@ -36,7 +36,7 @@
 | D-C4 | Which sessions | All Claude tabs (no folder filter). Every mirrored message becomes the company's data (retention, eDiscovery). |
 | D-C5 | Identity | Two tokens, routed by capability: the Azure CLI's (post, edit) and an app the tenant already allows (read, react, post, upload). §4. |
 | D-C6 | Inbound | Polling, with Microsoft's "poll once a day" rule knowingly not followed (TEAMS.md §2.11). No push, no public endpoint. |
-| D-C7 | Poll cadence | 5 s while hot, 30 s normally, 90 s after an hour with no change. §7.3. |
+| D-C7 | Poll cadence | v1: 5 s while hot, 30 s normally, 90 s after an hour with no change. Replaced by D-C14 (§15.7): 5 s for 10 minutes after a trigger, 20 s for the next 60 minutes, 60 s after; a session's state change polls too. §7.3. |
 | D-C8 | Alerts | An @mention of the owner: a turn ends; Claude needs the owner (a question, an approval, a menu: with high importance); an error. Not when an action that the owner started finishes. |
 | D-C9 | A new post by the owner | Always a new session, its text the first prompt (the new-session steps ask what is missing). |
 | D-C10 | Documentation | Generic: nothing specific to one company or tenant. |
@@ -269,16 +269,22 @@ The private channel (posts layout; the chat layout works the same)
   in a stored post, emoji, spacing and tags, does not count), and a reply or a root that matches one of the last 10
   minutes' posts of its thread is Agentmaster's (journaled on the spot).
 
-### 7.3 Cadence (D-C7, `NextPollDelayMs`, pure)
+### 7.3 Cadence (D-C14, `NextPollDelayMs`, pure)
 
-| Condition | Next poll |
+The owner's pace of v2 (§15.7), counted from the last trigger — an alert that Agentmaster posted, the owner's own
+action in Teams, or the connector's start:
+
+| Time since the last trigger | Next poll |
 |---|---|
-| The owner acted in Teams in the last 2 minutes, or a session waits for the owner (Waiting for you, Needs approval, an open question) | 5 s |
-| Nothing changed for 60 minutes | 90 s |
-| Otherwise | 30 s |
+| Under 10 minutes | 5 s |
+| The 60 minutes after that | 20 s |
+| After that | 60 s |
 
-- A `GET` never follows another within 1.1 s (Graph allows 1 read per second per channel). A 429 waits its
-  `Retry-After` and doubles the next delay once.
+- A session's state change makes one poll soon, never sooner than 5 s after the poll before it (`NextPollAtMs`).
+- A `GET` never follows another within 1.25 s (Graph allows 1 read per second per channel, and counts about 83 percent
+  of that over a longer window). A 429 waits its `Retry-After` and doubles the next delay once.
+- v1 polled every 5 s while the owner acted in the last 2 minutes or ANY session waited for the owner, every 90 s after
+  an hour with no change, and every 30 s otherwise (D-C7).
 
 ### 7.4 The backlog
 
@@ -665,8 +671,10 @@ moment where that is too much. The last gates are the functions that hand words 
   from 00:00 to 08:00; v1 makes 17,280 and 5,760. The polls at state changes come on top.
 - **A poll's budget:** the delta (one request), then at most 8 thread reads. First the threads with an open watch (a
   question, a confirm, a step, a backlog offer, a waiting prompt), then the threads alerted or acted in during the last
-  10 minutes, then the others in the delta's order. A thread that did not fit is read at the next poll, before that
-  poll's own changes (`_pendingThreadReads`).
+  10 minutes, then the others in the delta's order (`OrderThreadReads`, pure). A thread that did not fit is read at
+  the next poll, before that poll's own changes of its class (`_pendingReads`; it keeps its place in the order), and
+  first of all once it waited 3 polls. While reads wait, the next poll comes 5 s after the poll before it, whatever
+  the pace says. The legend is read at once, outside the budget: its newest lease says whether this install may act.
 - Reads keep **1.25 s** apart (`kMinReadGapMs`; v1's 1.1 s is over the sustained limit, §15.14).
 
 ### 15.8 Reading a thread
@@ -683,10 +691,13 @@ moment where that is too much. The last gates are the functions that hand words 
   newer page would end the next read before it reaches the older replies. The owner's replies are remembered, and the
   state is saved, before the first one is handled, so a reply runs at most once.
 - A reply's emoji come with the replies page, so a watched reply inside the newest 50 needs no request of its own; an
-  older watched message is read by itself, as before. (M11.)
-- **A thread that changed but shows nothing new** (and no write of Agentmaster's into it ended since the last poll) is
-  read once more 5 s later: Graph can list a reply after it reports the change (open check O10). (M11: it uses that
-  milestone's list of pending reads.)
+  older watched message is read by itself, as before (`_watchedStep` takes the page; `MessagesOfPage`).
+- **A thread that changed but shows nothing new** (and no write of Agentmaster's into it ended since the poll before)
+  is read once more 5 s later: Graph can list a reply after it reports the change (open check O10). Not after a read of
+  the whole channel (a first sync lists every thread and reports no change), and never a third time
+  (`ShouldReadThreadAgain`, `_threadWriteEndedMs`).
+- **A read that failed is made again** at the next poll, 5 times in all (`kThreadReadMaxFailures`). v1 and M9 waited
+  for the thread's next change, so the owner's reply in a quiet thread could wait without end.
 
 ### 15.9 What the owner's messages and emoji do
 
@@ -796,7 +807,7 @@ moment where that is too much. The last gates are the functions that hand words 
 |---|---|---|---|
 | M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8, without its last two rules: M11); the age rule and the emoji rule (§15.9) | yes (§15.15; not compiled: D-C11) | the m5 harness (at home); O9, O15 |
 | M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10, without the PC's notification: M16) | yes (§15.15; not compiled: D-C11) | the harness; two installs, live |
-| M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | no | the harness; O10, O12; a count of requests in the log |
+| M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | part 1, the poll (§15.7, §15.8, the queue's insert rule): yes (§15.15; not compiled: D-C11). The rest: no | the harness; O10, O12; a count of requests in the log |
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | no | the harness |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
@@ -909,3 +920,36 @@ moment where that is too much. The last gates are the functions that hand words 
 - **What the owner sees differently:** the legend's thread holds one lease reply per install that took the channel;
   a second PC in the same channel stays silent and says so in its status line; in a channel that is not private
   nothing is posted.
+
+**M11, part 1: the poll (2026-12-23; not compiled, D-C11).**
+
+- **The pace (§15.7, D-C14).** `NextPollDelayMs` counts from the last TRIGGER (`PollFacts::lastTriggerMs`): the run's
+  start, the owner's last action (`_lastOwnerActionMs`) or the last alert queued (`_lastAlertMs`, set by `_postReply`
+  and `_postToRoot` for a post that alerts). 5 s for 10 minutes, 20 s for the next 60, 60 s after. `ownerAwaited` and
+  `lastChangeMs` left the rule and the service.
+- **A session's state change polls.** `_threadsStep` compares each thread's session state with the last pass
+  (`ThreadRuntime::pollState`; a session's first pass is no change) and sets `_pollSoon`; the poll loop then waits no
+  longer than 5 s after the poll before it (`NextPollAtMs`).
+- **The budget.** `_pollOnce` is: the gate and the lease (§15.3), the delta's pages (`_readDeltaPages`), then
+  `_runThreadReads`. A root that needs a read — a session's thread, a post with a step or an offer, the Search thread —
+  goes into `_pendingReads` (`_noteChangedRoot`; one entry per root); every other root is handled at once. One poll
+  makes 8 of the waiting reads in `OrderThreadReads`' order. The classes read `_state.watched` and `_tracks` (an open
+  watch) and `_threadActiveMs` (an alert or the owner's action in the last 10 minutes).
+- **The watched replies' emoji from the page (§15.8).** `_readThreadReplies` is two halves: `_readThreadPages` (the
+  pages, the memory, the save; it keeps the first page's messages) and `_handleOwnerReplies`. `_readSessionThread`
+  runs the card's emoji, the pages, `_watchedStep` with the first page, then the owner's replies: an emoji still acts
+  before a reply written in the same moment. A watched reply that the page lists as deleted loses its watch.
+- **The second read (§15.8).** `ShouldReadThreadAgain`; `OutboxItem::rootId` names the thread a write goes into, and
+  `_sendOne` notes when it ends (`_threadWriteEndedMs`); a write that ended since the poll before (`_prevPollStartMs`)
+  explains the thread's listing. A read of the whole channel (`_fullSync`, `PendingRead::fullSync`) plans none.
+- **A failed read is made again** (`ThreadRead::failed`, `PendingRead::failedReads`, 5 times in all).
+- **The queue's insert point** is the Telegram bot's own function (`Msg::FreshRemoteInsertIndex`), so a left-over
+  prompt of either connector never blocks a new message (§15.11).
+- **Reads keep 1.25 s apart** (`kMinReadGapMs`).
+- **The harness.** `tests_teams.cpp`: `TestTeamsPoll` (the pace, `NextPollAtMs`, the order, the second read's rule),
+  `MessagesOfPage`. `tests_teams_service.cpp`: `FleetRig` (several sessions with threads) and scenarios 17 to 22.
+- **Not in this part:** the read before a retry, the card rules and the status emoji (§15.10), the tick's shared
+  records (§15.11).
+- **What the owner sees differently:** an answer in Teams is read within 5 s for 10 minutes after an alert or after
+  their own last action, within 20 s for the hour after that, within 60 s later; the channel's read costs about 7,700
+  polls a day on the example day of the decision page, where v1 made 17,280.

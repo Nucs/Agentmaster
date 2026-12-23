@@ -106,6 +106,12 @@ namespace Agentmaster::Teams
         /// lane (a card edit, the legend: a newer one supersedes an older one anyway).
         /// </summary>
         std::wstring lane;
+        /// <summary>
+        /// The root of the thread the write goes into: a reply under it, an edit of it, an emoji on one of its messages
+        /// ("" = a new root post, whose id only its answer knows). When the write ends, the thread's next listing in the delta
+        /// is explained by it (TEAMS_CHANNEL.md §15.8): such a thread is not read a second time for "nothing new".
+        /// </summary>
+        std::wstring rootId;
         /// <summary>How many attempts failed so far with a retryable answer.</summary>
         int attempts{ 0 };
         /// <summary>Not before this time (Unix ms): a retry's back-off or a 429's wait.</summary>
@@ -294,6 +300,13 @@ namespace Agentmaster::Teams
             SessionState lastState{ SessionState::Idle };
             /// <summary>`lastState` holds a pass's value.</summary>
             bool stateSeen{ false };
+            /// <summary>
+            /// The state the last pass saw, for the poll (D-C14: a session's state change makes one poll soon). Apart from
+            /// lastState: that one is the approval step's, and is written only for a session whose thread is shown.
+            /// </summary>
+            SessionState pollState{ SessionState::Idle };
+            /// <summary>`pollState` holds a pass's value (a session's first pass is no change).</summary>
+            bool pollStateSeen{ false };
             /// <summary>The card of a session that left the live set was brought up to date ("closed").</summary>
             bool closedShown{ false };
             /// <summary>No source can edit (§4.2): the last state line posted as a reply instead of a card edit.</summary>
@@ -315,6 +328,49 @@ namespace Agentmaster::Teams
             std::wstring shown;
             /// <summary>When the follow began (Unix ms; it ends after kPromptTrackMaxMs at most).</summary>
             int64_t sinceMs{ 0 };
+        };
+
+        /// <summary>
+        /// A root whose READ waits for its turn in a poll (TEAMS_CHANNEL.md §15.7): a session's thread, a post whose new
+        /// session is under way or whose offer waits, the Search thread. One poll reads kThreadReadsPerPoll of them, in
+        /// OrderThreadReads' order; the rest wait for the next poll. In memory only: a root that waited when the run ended
+        /// is listed by the delta again when it changes, and a thread's memory makes its read complete then.
+        /// </summary>
+        struct PendingRead
+        {
+            /// <summary>The root as the delta last gave it (its reactions with it).</summary>
+            InboundMessage root;
+            /// <summary>Its place in the order the changes came (a root that changes again while it waits keeps its number).</summary>
+            uint64_t arrival{ 0 };
+            /// <summary>How many polls it did not fit into.</summary>
+            int waitedPolls{ 0 };
+            /// <summary>Not before this time (Unix ms; 0 = at the next poll): a second read waits kThreadSecondReadMs.</summary>
+            int64_t notBeforeMs{ 0 };
+            /// <summary>It is a thread's SECOND read (§15.8: the first one showed nothing new): it plans no third.</summary>
+            bool secondRead{ false };
+            /// <summary>
+            /// The delta listed it in a read of the WHOLE channel (a first sync, or the one after a lost link): that listing
+            /// reports no change, so a read that shows nothing new plans no second read.
+            /// </summary>
+            bool fullSync{ false };
+            /// <summary>How many times its read failed (a page that could not be read): after kThreadReadMaxFailures it is given up.</summary>
+            int failedReads{ 0 };
+        };
+
+        /// <summary>What one read of a session's thread found (§15.8), between its pages and the handling of the owner's replies.</summary>
+        struct ThreadRead
+        {
+            /// <summary>The pages were read (false: no reader, a page failed, the thread is gone: nothing was taken).</summary>
+            bool ok{ false };
+            /// <summary>A page could not be READ (no reader now, or a call that failed): the poll tries the thread again, a few
+            /// times (kThreadReadMaxFailures). False for a thread that is gone: there is nothing to read again.</summary>
+            bool failed{ false };
+            /// <summary>How many replies were new to the thread (the owner's, Agentmaster's own, a tool's).</summary>
+            size_t unseen{ 0 };
+            /// <summary>Every message of the first page (the thread's newest 50), for the watched replies' emoji.</summary>
+            std::vector<InboundMessage> firstPage;
+            /// <summary>The owner's new replies, oldest first: remembered and saved already, still to be handled.</summary>
+            std::vector<InboundMessage> owners;
         };
 
         /// <summary>How one poll went.</summary>
@@ -608,16 +664,64 @@ namespace Agentmaster::Teams
         /// <returns>The time.</returns>
         int64_t _graphNowMs() const noexcept;
 
-        /// <summary>The poll thread's body (§7.1, §7.3): a read of the channel's delta at NextPollDelayMs' cadence. Never throws.</summary>
+        /// <summary>
+        /// The poll thread's body (§7.1, §15.7): a read of the channel's delta at the owner's pace (NextPollDelayMs: 5 s for 10
+        /// minutes after a trigger, 20 s for the next hour, 60 s after), pulled forward by a session's state change and by a
+        /// thread's second read that is due (NextPollAtMs). Never throws.
+        /// </summary>
         void _pollLoop() noexcept;
         /// <summary>
-        /// One poll: the delta link's pages (the first sync from the start, or the link a page left), each page's changed roots
-        /// handled at once, and the link saved after every page — a long first sync resumes where it stopped.
+        /// One poll (§15.7): the start's gate and the lease (§15.3); then the delta link's pages (_readDeltaPages), whose
+        /// changed roots are sorted into "now" and "a read that waits" (_noteChangedRoot); then at most kThreadReadsPerPoll
+        /// of the waiting reads (_runThreadReads).
         /// </summary>
         /// <param name="retryAfterSec">Receives a 429's wait (0 = none).</param>
         /// <returns>How it went.</returns>
         /// <exception cref="std::bad_alloc">If a page cannot be read into memory.</exception>
         PollOutcome _pollOnce(int& retryAfterSec);
+        /// <summary>
+        /// The delta's pages of one poll: the first sync from the channel's start, or the link a page left; each page's
+        /// roots noted (an install that works) or kept (one whose start checks run), and the link saved after every page —
+        /// a long first sync resumes where it stopped.
+        /// </summary>
+        /// <param name="http">The client.</param>
+        /// <param name="link">The link to read from ("" is never passed: the caller gives the delta's own path then).</param>
+        /// <param name="changed">Something changed already in this poll (roots kept from the start's checks).</param>
+        /// <param name="retryAfterSec">Receives a 429's wait (0 = none).</param>
+        /// <returns>How it went.</returns>
+        /// <exception cref="std::bad_alloc">If a page cannot be read into memory.</exception>
+        PollOutcome _readDeltaPages(GraphClient& http, std::wstring link, bool changed, int& retryAfterSec);
+        /// <summary>
+        /// A root the delta listed, for an install that works (§15.7): one whose handling needs a READ of a thread — a
+        /// session's thread, a post with a step or an offer under it, the Search thread — is put into the waiting reads (one
+        /// entry per root: a root that changes again while it waits keeps its place and takes the newer content); every
+        /// other one is handled at once (_onChangedRoot: the legend, whose lease decides first; a second legend; a new post).
+        /// </summary>
+        /// <param name="root">The root as the delta gave it.</param>
+        /// <param name="fullSync">The delta listed it in a read of the whole channel (PendingRead::fullSync).</param>
+        /// <exception cref="std::bad_alloc">If the root cannot be kept or handled.</exception>
+        void _noteChangedRoot(const InboundMessage& root, bool fullSync);
+        /// <summary>
+        /// The poll's budget of reads (§15.7): of the reads that wait and are due, the first kThreadReadsPerPoll in
+        /// OrderThreadReads' order are made (_onChangedRoot); the others wait one more poll. Nothing is read by an install
+        /// that does not work: its waiting reads are dropped.
+        /// </summary>
+        /// <exception cref="std::bad_alloc">If the order cannot be made.</exception>
+        void _runThreadReads();
+        /// <summary>
+        /// The changes of a session's thread (§7.2, §15.8), in the order the owner's acts are taken: the card's emoji (they
+        /// came with the delta), the thread's pages (read and remembered), the watched replies' emoji (from the first page
+        /// where the reply is on it), then the owner's new replies. A read that showed nothing new, with no write of
+        /// Agentmaster's own to explain the change, plans ONE more read kThreadSecondReadMs later (ShouldReadThreadAgain).
+        /// A read that FAILED (a page that could not be read) is made again at the next poll, kThreadReadMaxFailures times
+        /// in all: the owner's reply in a quiet thread must not wait for that thread's next change.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="root">Its root as the delta gave it.</param>
+        /// <param name="read">The waiting read whose turn this is (it says whether this is a second read, a full sync's
+        /// listing, and how often the read failed); null for a read made outside the poll's budget.</param>
+        /// <exception cref="std::bad_alloc">If the replies cannot be read into memory.</exception>
+        void _readSessionThread(const std::wstring& sessionId, const InboundMessage& root, const PendingRead* read);
         /// <summary>
         /// A GET with the token that can read (the router), never sooner than kMinReadGapMs after the last read (Graph allows
         /// one read a second per channel).
@@ -643,7 +747,9 @@ namespace Agentmaster::Teams
         /// kept in the state (ChannelState::doneRoots) and never gets a second one, in this run or after a restart; a post
         /// older than a day gets nothing, whatever the state knows.
         /// </remarks>
-        void _onChangedRoot(const InboundMessage& root);
+        /// <param name="read">The waiting read whose turn this is (§15.7: a root that needs a read comes here from
+        /// _runThreadReads); null for a root handled at once (_noteChangedRoot).</param>
+        void _onChangedRoot(const InboundMessage& root, const PendingRead* read = nullptr);
         /// <summary>
         /// Reads a session thread's replies by pages against the thread's memory (§15.8, ReadThreadPage): `replies?$top=50`,
         /// newest first, each page followed to the next until one holds a reply the thread has seen (or one under its floor),
@@ -661,6 +767,21 @@ namespace Agentmaster::Teams
         /// A read that ends at the page limit moves the thread's floor above what it did not read, and says so in the thread.
         /// </remarks>
         void _readThreadReplies(const std::wstring& sessionId, const std::wstring& rootId);
+        /// <summary>
+        /// The first half of _readThreadReplies: the pages, the classification, the thread's memory and the save — everything
+        /// but the handling of the owner's replies, so a caller can take the watched replies' emoji between the two.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="rootId">Its thread's root.</param>
+        /// <returns>What the read found (ok = false: nothing was taken).</returns>
+        /// <exception cref="std::bad_alloc">If the replies cannot be read into memory.</exception>
+        ThreadRead _readThreadPages(const std::wstring& sessionId, const std::wstring& rootId);
+        /// <summary>The second half of _readThreadReplies: each of the owner's new replies handled, oldest first (_handleOwnerReply).</summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="rootId">Its thread's root.</param>
+        /// <param name="owners">The owner's replies a read found (remembered and saved already).</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _handleOwnerReplies(const std::wstring& sessionId, const std::wstring& rootId, const std::vector<InboundMessage>& owners);
         /// <summary>
         /// One reply of the owner in a session's thread (§7.5), first by its age when it is read (§15.9, Graph's clock): 10
         /// minutes old or more = offered, never run (§7.4); older than a day = history, nothing is posted. A young one: a plain
@@ -758,8 +879,10 @@ namespace Agentmaster::Teams
         /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="root">Its root as the delta gave it (with its reactions).</param>
+        /// <returns>True when the card's emoji differ from the last set read (anyone's emoji, added or removed): the thread's
+        /// change is explained by it (§15.8).</returns>
         /// <exception cref="std::bad_alloc">If the reactions cannot be compared.</exception>
-        void _rootReactions(const std::wstring& sessionId, const InboundMessage& root);
+        bool _rootReactions(const std::wstring& sessionId, const InboundMessage& root);
         /// <summary>The legend's reactions: kept for the next comparison; ➕ (a new session) comes with M6 and is removed.</summary>
         /// <param name="root">The legend as the delta gave it.</param>
         /// <exception cref="std::bad_alloc">If the reactions cannot be compared.</exception>
@@ -770,8 +893,12 @@ namespace Agentmaster::Teams
         /// meaningful emoji ends the watch. An emoji the watch's kind gives no meaning stays on the reply.
         /// </summary>
         /// <param name="rootId">The root the watched replies are under (a watch names its root, so no session is needed).</param>
+        /// <param name="page">The thread's newest replies when the caller just read them (§15.8: a reply's emoji come with its
+        /// page, so a watched reply that is on it costs no request); null, or a reply that is not on it = that reply is read
+        /// by itself.</param>
+        /// <returns>True when a watched reply's emoji differ from the last set read.</returns>
         /// <exception cref="std::bad_alloc">If a reply cannot be read into memory.</exception>
-        void _watchedStep(const std::wstring& rootId);
+        bool _watchedStep(const std::wstring& rootId, const std::vector<InboundMessage>* page = nullptr);
         /// <summary>What a watched reply's emoji does (the watch ends first, the owner's emoji is consumed).</summary>
         /// <param name="w">The watch (one with no session is the offer under an old new post: its ✅ starts the post's folder
         /// step from the words the watch carries, its ❌ leaves the post).</param>
@@ -1309,12 +1436,44 @@ namespace Agentmaster::Teams
         int64_t _readLostSinceMs{ 0 };
         /// <summary>Since when no source can edit, in this run (Unix ms; 0 = one can). The tick thread's only.</summary>
         int64_t _editLostSinceMs{ 0 };
-        /// <summary>When the owner last acted in Teams (a reply, a reaction; Unix ms): the poll runs every 5 s for 2 minutes.</summary>
+        /// <summary>
+        /// When the owner last acted in Teams (a reply, a new post, an emoji that acts; Unix ms; 0 = not in this run): one
+        /// of the pace's triggers (D-C14, NextPollDelayMs). Under _mtx.
+        /// </summary>
         int64_t _lastOwnerActionMs{ 0 };
-        /// <summary>When the channel last changed (Unix ms): an hour without a change slows the poll to 90 s.</summary>
-        int64_t _lastChangeMs{ 0 };
-        /// <summary>A session waits for the owner (Waiting for you, Needs approval): the poll runs every 5 s.</summary>
-        bool _ownerAwaited{ false };
+        /// <summary>
+        /// When Agentmaster last queued a post that ALERTS the owner (a turn's end, Claude needs them, an error; Unix ms; 0
+        /// = not in this run): the pace's other trigger — the owner is likely to answer soon. Under _mtx.
+        /// </summary>
+        int64_t _lastAlertMs{ 0 };
+        /// <summary>
+        /// A poll is wanted SOON (D-C14: a session's state changed): the poll's wait ends kPollHotMs after the poll before
+        /// it at the latest. Set under _mtx with a notify; the poll loop clears it.
+        /// </summary>
+        bool _pollSoon{ false };
+        /// <summary>When the last poll ended (Unix ms; 0 = none in this run). Under _mtx.</summary>
+        int64_t _lastPollEndMs{ 0 };
+        /// <summary>When this poll's read of the delta began, and the poll's before it (Unix ms): a write of Agentmaster's own
+        /// that ended after the EARLIER one explains a thread's listing in this one (§15.8). Under _mtx.</summary>
+        int64_t _pollStartMs{ 0 };
+        /// <summary>See _pollStartMs.</summary>
+        int64_t _prevPollStartMs{ 0 };
+        /// <summary>The reads that wait for their turn in a poll (§15.7), in no order (OrderThreadReads makes it). Under _mtx.</summary>
+        std::vector<PendingRead> _pendingReads;
+        /// <summary>
+        /// The delta is read from the channel's START in this run's current sync (a first sync, or the one after a lost
+        /// link), until its last page: such a listing reports no change (PendingRead::fullSync). Under _mtx.
+        /// </summary>
+        bool _fullSync{ false };
+        /// <summary>The last arrival number given to a waiting read. Under _mtx.</summary>
+        uint64_t _readArrival{ 0 };
+        /// <summary>By thread root: when an alert last went into the thread (_postReply) or the owner last acted in it (every
+        /// place that sets _lastOwnerActionMs for a root): §15.7's class of the active threads, read before the quiet ones.
+        /// Entries older than kThreadActiveWindowMs leave at each poll. Under _mtx.</summary>
+        std::map<std::wstring, int64_t> _threadActiveMs;
+        /// <summary>By thread root: when a write of Agentmaster's own into the thread last ended (§15.8: it explains the
+        /// thread's next listing in the delta). Entries older than an hour leave at each poll. Under _mtx.</summary>
+        std::map<std::wstring, int64_t> _threadWriteEndedMs;
         /// <summary>When the last GET went out (Unix ms; reads keep kMinReadGapMs apart).</summary>
         int64_t _lastReadMs{ 0 };
         /// <summary>The prompts from Teams whose status is shown on the owner's replies.</summary>

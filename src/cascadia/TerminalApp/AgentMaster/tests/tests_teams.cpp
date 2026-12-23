@@ -371,27 +371,80 @@ namespace
         CHECK(runJoined == run && whole, "teams: a run with no breaks splits between whole characters and entities");
     }
 
-    /// <summary>Pins the poll's cadence (§7).</summary>
+    /// <summary>
+    /// Pins the poll's pace (TEAMS_CHANNEL.md §15.7, the owner's D-C14: "5s for 10m, 20s for 60m, 60s for the rest and the
+    /// session's state change also triggers a poll"), when the next poll runs, the order of a poll's thread reads, and when
+    /// a thread is read a second time (§15.8).
+    /// </summary>
     void TestTeamsPoll()
     {
         const int64_t now = 1'795'000'000'000LL;
+        const int64_t minute = 60'000;
+        // 1. The pace, from the time since the last trigger.
         T::PollFacts f;
         f.nowMs = now;
-        f.lastChangeMs = now;
-        f.ownerAwaited = true;
-        CHECK(T::NextPollDelayMs(f) == T::kPollHotMs, "teams: a session waiting for the owner polls every 5 s");
-        f.ownerAwaited = false;
-        f.lastOwnerActionMs = now - 60'000;
-        CHECK(T::NextPollDelayMs(f) == T::kPollHotMs, "teams: the owner acted a minute ago: 5 s");
-        f.lastOwnerActionMs = now - 180'000;
-        f.lastChangeMs = now - 600'000;
-        CHECK(T::NextPollDelayMs(f) == T::kPollNormalMs, "teams: normally 30 s");
-        f.lastChangeMs = now - 61 * 60'000;
-        CHECK(T::NextPollDelayMs(f) == T::kPollIdleMs, "teams: an hour with no change: 90 s");
+        f.lastTriggerMs = now;
+        CHECK(T::NextPollDelayMs(f) == 5'000, "teams: right after a trigger: 5 s");
+        f.lastTriggerMs = now - (10 * minute - 1);
+        CHECK(T::NextPollDelayMs(f) == 5'000, "teams: one millisecond under 10 minutes: still 5 s");
+        f.lastTriggerMs = now - 10 * minute;
+        CHECK(T::NextPollDelayMs(f) == 20'000, "teams: 10 minutes after the trigger: 20 s");
+        f.lastTriggerMs = now - (70 * minute - 1);
+        CHECK(T::NextPollDelayMs(f) == 20'000, "teams: one millisecond under 70 minutes: still 20 s");
+        f.lastTriggerMs = now - 70 * minute;
+        CHECK(T::NextPollDelayMs(f) == 60'000, "teams: 70 minutes after the trigger: 60 s");
+        f.lastTriggerMs = now - 24 * 60 * minute;
+        CHECK(T::NextPollDelayMs(f) == 60'000, "teams: a day after it: 60 s, however many sessions wait for the owner");
+        f.lastTriggerMs = now + 30'000;
+        CHECK(T::NextPollDelayMs(f) == 5'000, "teams: a trigger ahead of the clock (the clock was set back) reads as just now");
         T::PollFacts zero;
         zero.nowMs = now;
-        CHECK(T::NextPollDelayMs(zero) == T::kPollNormalMs, "teams: no facts yet: 30 s");
-        CHECK(T::kPollHotMs == 5'000 && T::kPollNormalMs == 30'000 && T::kPollIdleMs == 90'000, "teams: the owner's cadence 5 / 30 / 90 s");
+        CHECK(T::NextPollDelayMs(zero) == 60'000, "teams: no trigger at all: the slow pace");
+        CHECK(T::kPollHotMs == 5'000 && T::kPollWarmMs == 20'000 && T::kPollColdMs == 60'000 && T::kPollHotWindowMs == 10 * minute && T::kPollWarmWindowMs == 60 * minute,
+              "teams: the owner's pace: 5 s for 10 minutes, 20 s for 60 minutes, 60 s for the rest");
+        CHECK(T::kMinReadGapMs == 1'250, "teams: reads keep 1.25 s apart (80 percent of Graph's one read a second)");
+
+        // 2. When the next poll runs: the pace's time, pulled forward — never pushed back.
+        const int64_t paced = now + 60'000;
+        CHECK(T::NextPollAtMs(paced, false, now, 0) == paced, "teams: with nothing else, the pace's time");
+        CHECK(T::NextPollAtMs(paced, true, now, 0) == now + 5'000, "teams: a session's state change polls 5 s after the poll before");
+        CHECK(T::NextPollAtMs(paced, true, now - 20'000, 0) == now - 15'000, "teams: at once when that poll is longer ago");
+        CHECK(T::NextPollAtMs(now + 2'000, true, now, 0) == now + 2'000, "teams: a state change never makes the next poll later");
+        CHECK(T::NextPollAtMs(paced, false, now, now + 5'000) == now + 5'000, "teams: a thread's second read that is due pulls the poll forward");
+        CHECK(T::NextPollAtMs(now + 1'000, false, now, now + 5'000) == now + 1'000, "teams: and never pushes it back");
+
+        // 3. The order of a poll's thread reads: who waited too long, an open watch, an active thread, the others; inside a
+        //    class the order the changes came in.
+        std::vector<T::ThreadReadFacts> reads(5);
+        reads[0].arrival = 1; // quiet
+        reads[1].arrival = 2; // active
+        reads[1].recentlyActive = true;
+        reads[2].arrival = 3; // an open watch
+        reads[2].openWatch = true;
+        reads[3].arrival = 4; // quiet, and it waited three polls
+        reads[3].waitedPolls = T::kThreadReadMaxWaitPolls;
+        reads[4].arrival = 5; // an open watch too, later
+        reads[4].openWatch = true;
+        reads[4].recentlyActive = true;
+        const std::vector<size_t> order = T::OrderThreadReads(reads);
+        CHECK(order.size() == 5 && order[0] == 3 && order[1] == 2 && order[2] == 4 && order[3] == 1 && order[4] == 0,
+              "teams: a poll reads first what waited three polls, then the open watches, then the active threads, then the others");
+        std::vector<T::ThreadReadFacts> same(3);
+        same[0].arrival = 30;
+        same[1].arrival = 10; // it waited one poll: its number is older
+        same[1].waitedPolls = 1;
+        same[2].arrival = 20;
+        const std::vector<size_t> sameOrder = T::OrderThreadReads(same);
+        CHECK(sameOrder.size() == 3 && sameOrder[0] == 1 && sameOrder[1] == 2 && sameOrder[2] == 0, "teams: inside one class the older arrival goes first, so a thread that waited comes before new changes");
+        CHECK(T::OrderThreadReads({}).empty(), "teams: nothing waits, nothing is ordered");
+        CHECK(T::kThreadReadsPerPoll == 8 && T::kThreadReadMaxWaitPolls == 3 && T::kThreadActiveWindowMs == 10 * minute, "teams: 8 thread reads a poll; 3 polls of waiting; active for 10 minutes");
+
+        // 4. A thread is read a second time only when nothing explains why the delta listed it.
+        CHECK(T::ShouldReadThreadAgain(false, false, false), "teams: nothing new, no write of our own, a first read: read once more");
+        CHECK(!T::ShouldReadThreadAgain(true, false, false), "teams: something new was found: no second read");
+        CHECK(!T::ShouldReadThreadAgain(false, true, false), "teams: a write of Agentmaster's own explains the listing: no second read");
+        CHECK(!T::ShouldReadThreadAgain(false, false, true), "teams: a second read plans no third");
+        CHECK(T::kThreadSecondReadMs == 5'000 && T::kThreadReadMaxFailures == 5, "teams: the second read comes 5 s later; a read that fails is made 5 times in all");
     }
 
     /// <summary>Pins the reactions (§8).</summary>
@@ -1789,6 +1842,13 @@ namespace
             const json::Value page = PageJson({ ReplyJson(L"", t40, L"owner", L"x"), ReplyJson(L"77", L"", L"owner", L"no time") }, L"");
             const T::ThreadPage p = T::ReadThreadPage(page, {}, ms40);
             CHECK(p.unseen.size() == 1 && p.unseen[0].id == L"77" && !p.reachedKnown, "teams: no id = skipped; no time = read");
+        }
+        // Every message of a page, seen or not: the watched replies' emoji are read from it (no request of their own).
+        {
+            const json::Value page = PageJson({ ReplyJson(L"40", t40, L"owner", L"d"), ReplyJson(L"", t30, L"owner", L"no id"), ReplyJson(L"20", t20, L"someone", L"b") }, L"");
+            const std::vector<T::InboundMessage> all = T::MessagesOfPage(page);
+            CHECK(all.size() == 2 && all[0].id == L"40" && all[1].id == L"20", "teams: a page's messages, in its order, without the ones that have no id");
+            CHECK(T::MessagesOfPage(json::Value::MkArr()).empty() && T::MessagesOfPage(json::Value::MkObj()).empty(), "teams: a body that is no page has no messages");
         }
 
         // The memory: new ids are added once, kept oldest first.
