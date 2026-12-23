@@ -91,6 +91,24 @@ namespace Agentmaster::Teams
         /// to outlast the slowest pace between two polls (a minute); an hour is past any doubt.
         /// </summary>
         constexpr int64_t kThreadWriteKeepMs = 3'600'000;
+        /// <summary>
+        /// The most posts whose answers came that the run remembers by id (TeamsService::_answeredPostMs, §15.10). At the
+        /// bound the entries older than kAnsweredPostKeepMs leave: writes go out 1.2 s apart, so fewer than this many
+        /// posts are younger than that.
+        /// </summary>
+        constexpr size_t kAnsweredPostsMax = 512;
+        /// <summary>
+        /// How long an answered post is remembered by id. A look for a lost post only asks about messages written since
+        /// that post's first try, and a write's retries end about two minutes after it (kMaxSendAttempts back-offs).
+        /// </summary>
+        constexpr int64_t kAnsweredPostKeepMs = 10 * 60'000;
+        /// <summary>
+        /// How many pages of the channel's newest roots a look for a lost ROOT post reads (50 roots a page, the threads
+        /// that changed last first): the second page only when the first does not hold the post. A reply is looked for on
+        /// one page of its thread's newest replies: nothing but this install's own posts, which wait behind it in their
+        /// lane, and the owner's replies can come after it.
+        /// </summary>
+        constexpr int kSentRootLookPages = 2;
 
         /// <summary>The computer's DNS host name: half of an install's identity in the channel (TEAMS_CHANNEL.md §15.3).</summary>
         /// <returns>The name; "" when Windows cannot say (the install's label then says "this PC").</returns>
@@ -554,6 +572,10 @@ namespace Agentmaster::Teams
                 // What a stopped run had in flight (a history window, a root post) is not waited for: its answers never came.
                 _runtime.clear();
                 _lastThreadsStepMs = 0;
+                // §15.10: the drawing-only card edits count their gap from this run, and the posts whose answers came are
+                // this run's (the outbox, whose retries ask about them, is this run's too).
+                _lastSlowCardEditMs = 0;
+                _answeredPostMs.clear();
                 // M4: the poll's clocks. The run's start names the run (LaunchAsk::runMs) and bounds the Search thread's
                 // requests; since M9 a reply's or a post's AGE by Graph's clock decides what it does (§15.9), not this.
                 _startedMs = TeamsNowMs();
@@ -1853,6 +1875,51 @@ namespace Agentmaster::Teams
             {
                 return; // stopping
             }
+            // A post that was found in the channel after its answer was lost: said once, recorded as answered (a later look
+            // for another post with the same words must not take it), and handed to the write's own answer.
+            const auto answerWithFound = [this, &item](const GraphResult& found) {
+                const std::wstring id = found.body.StrAt(L"id");
+                _log(L"[teams] " + item.what + L": its answer was lost, and the post is in the channel (message " + id + L"): it is not sent again");
+                _noteAnsweredPost(id);
+                if (item.done)
+                {
+                    item.done(found);
+                }
+            };
+            if (item.lookBeforeRetry)
+            {
+                // §15.10: the try before this one got no answer that says whether Graph stored the post. A second POST would
+                // be a second message in the channel, so the place it goes to is read first.
+                GraphResult found;
+                const SentPostLook look = _lookForSentPost(*http, item, found);
+                if (look == SentPostLook::Found)
+                {
+                    answerWithFound(found);
+                    return;
+                }
+                if (look == SentPostLook::CouldNotLook)
+                {
+                    // A reader is there, and its read failed too: nothing is known, so nothing is sent now. The look counts as
+                    // an attempt, and is made again after the back-off.
+                    ++item.attempts;
+                    if (item.attempts < kMaxSendAttempts)
+                    {
+                        const int64_t until = TeamsNowMs() + RetryBackoffMs(item.attempts);
+                        _requeue(std::move(item), until);
+                        return;
+                    }
+                    _log(L"[teams] " + item.what + L" given up after " + std::to_wstring(item.attempts) + L" attempts (the channel could not be read to see whether the post is there)");
+                    if (item.done)
+                    {
+                        GraphResult lost;
+                        lost.transportFailed = true;
+                        lost.description = L"no answer, and the channel could not be read to see whether the post is there";
+                        item.done(lost);
+                    }
+                    return;
+                }
+                item.lookBeforeRetry = false; // it is not there: this try is the post's send
+            }
             const SourceTokens tokens = _sourceTokens(*http, useCli);
             const std::optional<size_t> source = PickTokenFor(item.op, tokens.views, _refusedNow(TeamsNowMs()));
             if (!source && !item.lane.empty())
@@ -1879,6 +1946,12 @@ namespace Agentmaster::Teams
                 return;
             }
             const AccessToken& token = *source == kAppSource ? *tokens.app : *tokens.cli;
+            if (item.op == GraphOp::Post && item.sendBeganMs == 0)
+            {
+                // §15.10: a message that Graph wrote before this moment cannot be this post (FindSentPost). Graph's clock,
+                // since the message's own time is Graph's.
+                item.sendBeganMs = _graphNowMs();
+            }
             const GraphResult r = http->Call(item.method, item.path, token.token, item.body.type == json::Value::Type::Null ? nullptr : &item.body, item.what);
             _noteServerClock(r); // §15.5: every answer of Graph's tells its clock
             {
@@ -1891,17 +1964,23 @@ namespace Agentmaster::Teams
             }
             if (r.Ok())
             {
-                // A write went out: a "nothing can …" problem of a missing token is over.
-                std::lock_guard lk{ _mtx };
-                if (_problem.rfind(L"nothing can", 0) == 0)
                 {
-                    _problem.clear();
+                    // A write went out: a "nothing can …" problem of a missing token is over.
+                    std::lock_guard lk{ _mtx };
+                    if (_problem.rfind(L"nothing can", 0) == 0)
+                    {
+                        _problem.clear();
+                    }
+                    if (!item.rootId.empty())
+                    {
+                        // §15.8: the delta lists this thread at the next poll BECAUSE of this write. A read that then shows
+                        // nothing new is explained, and is not made a second time.
+                        _threadWriteEndedMs[item.rootId] = TeamsNowMs();
+                    }
                 }
-                if (!item.rootId.empty())
+                if (item.op == GraphOp::Post)
                 {
-                    // §15.8: the delta lists this thread at the next poll BECAUSE of this write. A read that then shows
-                    // nothing new is explained, and is not made a second time.
-                    _threadWriteEndedMs[item.rootId] = TeamsNowMs();
+                    _noteAnsweredPost(r.body.StrAt(L"id")); // §15.10: this message is THIS post's, whatever another post says
                 }
             }
             if (r.httpStatus == 401 && !item.renewedToken)
@@ -1952,12 +2031,28 @@ namespace Agentmaster::Teams
             }
             else if (r.Retryable())
             {
+                // No answer at all, or a 5xx (a 429 went the other way above): for a message POST that says nothing about
+                // whether Graph stored it — a timeout, a sleep of the PC and a gateway's error can all follow a stored
+                // post. So the next try looks first (§15.10). An edit and an emoji are simply sent again: a second one
+                // changes nothing.
                 ++item.attempts;
+                item.lookBeforeRetry = item.op == GraphOp::Post;
                 if (item.attempts < kMaxSendAttempts)
                 {
                     const int64_t until = TeamsNowMs() + RetryBackoffMs(item.attempts);
                     _requeue(std::move(item), until);
                     return;
+                }
+                if (item.lookBeforeRetry)
+                {
+                    // The last try may have stored the post too: one more look before the write is given up, so that a
+                    // caller that would post again (a thread's root, the legend) does not make a second one.
+                    GraphResult found;
+                    if (_lookForSentPost(*http, item, found) == SentPostLook::Found)
+                    {
+                        answerWithFound(found);
+                        return;
+                    }
                 }
                 _log(L"[teams] " + item.what + L" given up after " + std::to_wstring(item.attempts) + L" attempts (" + Describe(r) + L")");
             }
@@ -1972,6 +2067,105 @@ namespace Agentmaster::Teams
             // schedule: the legend's flags are reset by the next start, and the threads' content is read again from the
             // committed cursor at the next start).
             LogSwallowedException(L"TeamsService::_sendOne");
+        }
+    }
+
+    TeamsService::SentPostLook TeamsService::_lookForSentPost(GraphClient& http, const OutboxItem& item, GraphResult& found)
+    {
+        const uint64_t fingerprint = PostFingerprintOfBody(item.body);
+        if (fingerprint == 0)
+        {
+            return SentPostLook::NotThere; // no letter or digit to know the post by: it is sent again, as before §15.10
+        }
+        TeamsConfig config;
+        std::wstring ownerId;
+        {
+            std::lock_guard lk{ _mtx };
+            config = _config;
+            ownerId = _owner.id;
+        }
+        // A reply is looked for among its thread's newest replies; a root (a thread's card, the legend, the Search root)
+        // among the channel's newest roots — Graph lists the channel's messages by the last change of each thread, so a
+        // root posted moments ago is on the first page.
+        const bool wantRoot = item.rootId.empty();
+        const std::wstring place = wantRoot ? ChannelMessagesPath(config.teamId, config.channelId) : RepliesPath(config.teamId, config.channelId, item.rootId);
+        std::wstring link = place + L"?$top=" + std::to_wstring(kRepliesPerRead);
+        const std::wstring what = L"look for " + item.what;
+        const int pages = wantRoot ? kSentRootLookPages : 1;
+        for (int pageNumber = 1; pageNumber <= pages; ++pageNumber)
+        {
+            GraphResult r;
+            if (!_readGet(http, link, what, r))
+            {
+                // No source can read (an install that only posts: a mirror, §15.3). Nothing can tell, so the post is sent again.
+                return SentPostLook::NotThere;
+            }
+            if (!r.Ok())
+            {
+                // A 404 is the thread that is gone (the send answers the same, and its own handler deals with it); a 401 or
+                // a 403 is a reader that may not read now. In both nothing can be learned by asking again, so the post is
+                // sent. Anything else — no answer, a 429, a 5xx, the stop — is "not now": the look is made again.
+                const bool cannotTell = r.httpStatus == 404 || r.httpStatus == 401 || r.httpStatus == 403;
+                return cannotTell ? SentPostLook::NotThere : SentPostLook::CouldNotLook;
+            }
+            {
+                std::lock_guard lk{ _mtx };
+                if (const json::Value* message = FindSentPost(r.body, ownerId, fingerprint, item.sendBeganMs, _answeredPostMs, wantRoot))
+                {
+                    found = GraphResult{};
+                    found.httpStatus = 201; // what the POST itself would have answered
+                    found.serverDateMs = r.serverDateMs;
+                    found.body = *message;
+                    return SentPostLook::Found;
+                }
+            }
+            link = r.body.StrAt(L"@odata.nextLink");
+            if (link.empty())
+            {
+                break; // the last page: the post is not in the channel
+            }
+        }
+        return SentPostLook::NotThere;
+    }
+
+    void TeamsService::_noteAnsweredPost(const std::wstring& messageId) noexcept
+    {
+        if (messageId.empty())
+        {
+            return;
+        }
+        try
+        {
+            const int64_t now = TeamsNowMs();
+            std::lock_guard lk{ _mtx };
+            if (_answeredPostMs.size() >= kAnsweredPostsMax)
+            {
+                // Old entries leave when the list is full: a look only ever asks about the last minutes.
+                for (auto it = _answeredPostMs.begin(); it != _answeredPostMs.end();)
+                {
+                    if (now - it->second > kAnsweredPostKeepMs)
+                    {
+                        it = _answeredPostMs.erase(it);
+                    }
+                    else
+                    {
+                        ++it;
+                    }
+                }
+                if (_answeredPostMs.size() >= kAnsweredPostsMax)
+                {
+                    // Not possible at the send gap (fewer than the bound fit into the keep time); a belt, so the list is
+                    // bounded whatever the pacing becomes. A look then has less to rule out for a few minutes.
+                    _answeredPostMs.clear();
+                }
+            }
+            _answeredPostMs[messageId] = now;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: this id is not in the list, so a later look for another post with the same words could
+            // take this message for it — and that post would then not be sent.
+            LogSwallowedException(L"TeamsService::_noteAnsweredPost");
         }
     }
 
@@ -2053,7 +2247,14 @@ namespace Agentmaster::Teams
                     if (hasThread)
                     {
                         ThreadRuntime& rt = _runtime[s.id];
-                        rt.closedShown = false; // open again: a later close is shown again
+                        // §15.10: seen open in this run — when it leaves the open set from now on, the owner closed it (a
+                        // session that was not seen open yet may only wait for its window to re-home its tab).
+                        rt.seenOpen = true;
+                        if (Thread& thread = _state.threads[s.id]; thread.closedShownMs != 0)
+                        {
+                            thread.closedShownMs = 0; // open again: its thread is followed again, and a later close is finished again
+                            _stateDirty = true;
+                        }
                         _wantThread.erase(s.id);
                         // D-C14: a session's state change makes one poll soon. A turn that ended, a question, an approval:
                         // the owner may answer in Teams within seconds, or acted there already. A session's first pass is
@@ -2085,41 +2286,82 @@ namespace Agentmaster::Teams
                 LogSwallowedException(L"TeamsService::_threadsStep (session)");
             }
         }
-        // Threads whose session left the live set (closed, archived): the transcript is finished (the session rests, so a held
-        // text is its final reply), and the card is brought up to date once ("closed").
-        std::vector<std::wstring> gone;
+        // Threads whose session is not in the open set. A CLOSED one (§15.10, ThreadSessionIsClosed) is finished: its
+        // transcript is mirrored to its end (the session rests, so a held text is its final reply) and its card is brought up
+        // to date once ("closed"). After that its row says so (Thread::closedShownMs) and it is not visited again.
+        std::vector<std::pair<std::wstring, bool>> notOpen; // (session, it was seen open in this run)
+        int64_t sinceStartMs = 0;
         {
             std::lock_guard lk{ _mtx };
             if (stateChanged)
             {
                 _pollSoon = true; // the poll's wait ends kPollHotMs after the poll before it at the latest (_pollLoop)
             }
+            sinceStartMs = nowMs - _startedMs;
             for (const auto& entry : _state.threads)
             {
-                if (live.count(entry.first) == 0 && !_runtime[entry.first].closedShown)
+                if (live.count(entry.first) > 0 || entry.second.closedShownMs != 0)
                 {
-                    gone.push_back(entry.first);
+                    continue; // open; or closed and finished, which costs nothing from then on
                 }
+                const auto rt = _runtime.find(entry.first);
+                notOpen.emplace_back(entry.first, rt != _runtime.end() && rt->second.seenOpen);
             }
         }
         if (stateChanged)
         {
             _cv.notify_all(); // the poll thread looks at its wait again
         }
-        for (const std::wstring& sid : gone)
+        size_t windowsRestoring = 0;
+        if (!notOpen.empty() && _hooks.windowsRestoring && sinceStartMs < kStartupCloseHoldCapMs)
         {
             try
             {
-                bool shown = true;
+                windowsRestoring = _hooks.windowsRestoring();
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: no window counts as restoring, so the hold is its least time alone.
+                LogSwallowedException(L"TeamsService::_threadsStep (windowsRestoring)");
+            }
+        }
+        for (const auto& [sid, seenOpen] : notOpen)
+        {
+            try
+            {
+                // At an app start every session reads "not open" until its window has re-homed its tabs: a thread whose
+                // session was not seen open in this run is left alone inside the start-up hold. Without it the first pass of
+                // every start would edit every card to "closed", and the next minute edit it back.
+                ClosedThreadFacts facts;
+                facts.seenOpenThisRun = seenOpen;
+                facts.sinceStartMs = sinceStartMs;
+                facts.windowsRestoring = windowsRestoring;
+                if (!ThreadSessionIsClosed(facts))
+                {
+                    continue;
+                }
+                // PERSISTENCE.md §16: a session whose tab could not be made at this start is held by its window, not closed.
+                // Asked only for a session that would count as closed otherwise.
+                if (_hooks.sessionHeld && _hooks.sessionHeld(sid))
+                {
+                    continue;
+                }
+                bool finished = true; // a session the registry no longer knows: its card stays as it is
                 if (const auto record = _registry->Get(sid))
                 {
-                    _mirrorStep(*record, nowMs);
-                    shown = _cardStep(*record, colorOf(*record), nowMs, canEdit);
+                    const bool mirrorAtRest = _mirrorStep(*record, nowMs);
+                    const bool cardDone = _cardStep(*record, colorOf(*record), nowMs, canEdit);
+                    finished = mirrorAtRest && cardDone;
                 }
-                if (shown)
+                if (finished)
                 {
                     std::lock_guard lk{ _mtx };
-                    _runtime[sid].closedShown = true;
+                    if (const auto it = _state.threads.find(sid); it != _state.threads.end())
+                    {
+                        it->second.closedShownMs = nowMs;
+                        _stateDirty = true;
+                    }
+                    _runtime.erase(sid); // nothing of it is in flight any more; a session opened again gets a fresh one
                 }
             }
             catch (...)
@@ -2147,26 +2389,32 @@ namespace Agentmaster::Teams
             config = _config;
             owner = _owner;
         }
-        const CardFacts facts = CardFactsFromSession(s, colorHex, nowMs);
-        const std::wstring subject = CardSubject(s.state, colorHex, facts.title);
+        CardFacts facts = CardFactsFromSession(s, colorHex, nowMs);
+        // §15.10: the card's face — what the thread's row records once Graph took the post. A new thread's card has
+        // nothing remembered, so its place facts are the session's own.
+        CardFace face;
+        face.place = Msg::CardPlaceFactsOf(s);
+        ApplyCardPlace(facts, face.place);
+        face.subject = CardSubject(s.state, colorHex, facts.title);
         const std::wstring html = BuildCardHtml(facts);
-        const uint64_t hash = CardHash(subject, html);
+        face.hash = CardHash(face.subject, html);
+        face.factsHash = CardFactsHash(facts);
         OutboxItem item;
         item.priority = OutboxPriority::Card;
         item.op = GraphOp::Post;
         item.method = L"POST";
         item.path = ChannelMessagesPath(config.teamId, config.channelId);
-        item.body = BuildPostJson(html, subject, AlertKind::None, owner);
+        item.body = BuildPostJson(html, face.subject, AlertKind::None, owner);
         item.what = L"thread for " + s.id.substr(0, 8);
         // In the session's lane: nothing of the thread can go before its root anyway (its replies need the root's id).
         item.lane = s.id;
         _rememberOwnPost(L"", html); // never read as the owner's new post, even before its answer journals it
         const std::wstring sid = s.id;
-        item.done = [this, sid, hash](const GraphResult& r) { _onRootPosted(r, sid, hash); };
+        item.done = [this, sid, face](const GraphResult& r) { _onRootPosted(r, sid, face); };
         _enqueue(std::move(item));
     }
 
-    void TeamsService::_onRootPosted(const GraphResult& r, const std::wstring& sessionId, uint64_t cardHash) noexcept
+    void TeamsService::_onRootPosted(const GraphResult& r, const std::wstring& sessionId, const CardFace& face) noexcept
     {
         try
         {
@@ -2194,7 +2442,7 @@ namespace Agentmaster::Teams
                     t.sessionId = sessionId;
                     t.rootId = id;
                     t.webUrl = url;
-                    t.cardHash = cardHash;
+                    RecordCardFace(t, face); // Graph took the root: this is what the thread shows (§15.10)
                     t.createdMs = now;
                     t.lastCardEditMs = now;
                     // §15.8: the thread's floor is its own start — no reply under a root is older than the root.
@@ -2229,10 +2477,13 @@ namespace Agentmaster::Teams
     {
         std::wstring rootId;
         std::wstring firstPrompt;
-        uint64_t lastHash = 0;
-        int64_t lastEdit = 0;
-        bool queued = false;
-        std::wstring lastStateLine;
+        std::wstring shownStateLine; // the state line the thread shows (Graph took it)
+        std::wstring queuedStateLine; // the state line this run queued as a reply (no source can edit)
+        uint64_t shownHash = 0;
+        uint64_t shownFactsHash = 0;
+        int64_t sinceStartMs = 0;
+        CardStepFacts step;
+        CardFace face;
         TeamsConfig config;
         Owner owner;
         {
@@ -2242,61 +2493,126 @@ namespace Agentmaster::Teams
             {
                 return true;
             }
-            rootId = it->second.rootId;
-            firstPrompt = it->second.firstPrompt; // §9.1: the owner's words of a post that became the card stay on it
-            lastHash = it->second.cardHash;
-            lastEdit = it->second.lastCardEditMs;
-            const ThreadRuntime& rt = _runtime[s.id];
-            queued = rt.cardEditQueued;
-            lastStateLine = rt.lastStateLine;
+            const Thread& t = it->second;
+            rootId = t.rootId;
+            firstPrompt = t.firstPrompt; // §9.1: the owner's words of a post that became the card stay on it
+            shownHash = t.cardHash;
+            shownFactsHash = t.cardFactsHash;
+            shownStateLine = t.stateLine;
+            // §15.10: what a restart lost (the model of the newest reply, the effort, the context size) is taken from the card
+            // itself, so the first render after a start says what the card in the channel says.
+            face.place = CardPlaceFactsForThread(s, t);
+            ThreadRuntime& rt = _runtime[s.id];
+            if (rt.contextSinceMs == 0 || rt.contextK != face.place.contextK)
+            {
+                rt.contextK = face.place.contextK;
+                rt.contextSinceMs = nowMs; // the number moved, or this run sees it for the first time
+            }
+            queuedStateLine = rt.lastStateLine;
+            step.editQueued = rt.cardEditQueued;
+            step.closed = !s.live;
+            step.contextK = face.place.contextK;
+            step.shownContextK = t.cardContextK;
+            step.contextSettled = !Msg::SessionTurnInFlight(s) && nowMs - rt.contextSinceMs >= Msg::kCardContextSettleMs;
+            step.sinceLastEditMs = nowMs - t.lastCardEditMs;
+            sinceStartMs = nowMs - _startedMs;
             config = _config;
             owner = _owner;
         }
-        const CardFacts facts = CardFactsFromSession(s, colorHex, nowMs, firstPrompt);
-        const std::wstring subject = CardSubject(s.state, colorHex, facts.title);
+        CardFacts facts = CardFactsFromSession(s, colorHex, nowMs, firstPrompt);
+        ApplyCardPlace(facts, face.place);
+        face.subject = CardSubject(s.state, colorHex, facts.title);
         const std::wstring html = BuildCardHtml(facts);
-        const uint64_t hash = CardHash(subject, html);
-        if (hash == lastHash)
+        face.hash = CardHash(face.subject, html);
+        if (face.hash == shownHash)
         {
-            return true;
+            return true; // the card in the channel says exactly this: no call
         }
         if (!canEdit)
         {
-            // §4.2: no source can edit — the root stays as it was posted, and a changed state line is told as a short reply.
-            if (subject != lastStateLine)
+            // §4.2: no source can edit — the root stays as it was posted, and a state line the thread does not show yet is
+            // told as a short reply. "Shows" is the row's (Thread::stateLine: what Graph took), so a start tells no line a
+            // second time; the line this run queued is not queued again while its answer is on its way.
+            if (face.subject != shownStateLine && face.subject != queuedStateLine)
             {
                 {
                     std::lock_guard lk{ _mtx };
-                    _runtime[s.id].lastStateLine = subject;
+                    _runtime[s.id].lastStateLine = face.subject;
                 }
-                _postReply(s.id, L"<i>" + Msg::TgEscapeHtml(subject) + L"</i>", AlertKind::None, OutboxPriority::Mirror, 0);
+                const std::wstring sid = s.id;
+                const std::wstring line = face.subject;
+                _postReply(s.id, L"<i>" + Msg::TgEscapeHtml(line) + L"</i>", AlertKind::None, OutboxPriority::Mirror, 0, [this, sid, line](const GraphResult& r) {
+                    try
+                    {
+                        std::lock_guard lk{ _mtx };
+                        if (r.Ok())
+                        {
+                            if (const auto it = _state.threads.find(sid); it != _state.threads.end())
+                            {
+                                it->second.stateLine = line; // Graph took the reply: the thread shows this line now
+                                _stateDirty = true;
+                            }
+                        }
+                        else if (const auto rt = _runtime.find(sid); rt != _runtime.end() && rt->second.lastStateLine == line)
+                        {
+                            rt->second.lastStateLine.clear(); // not told: a later pass that still wants this line posts it again
+                        }
+                    }
+                    catch (...)
+                    {
+                        // Rule #18. Recovery: the row keeps the older line, so this one is told once more at a later start.
+                        LogSwallowedException(L"TeamsService::_cardStep (state line answer)");
+                    }
+                });
             }
             return true;
         }
-        if (queued || nowMs - lastEdit < kCardEditGapMs)
+        // §15.10: the text differs — is the difference worth a call? A changed FACT is (once per card per 10 s); a context
+        // size that only ticks, or the same facts drawn differently, is not, or goes one card at a time.
+        face.factsHash = CardFactsHash(facts);
+        step.factsChanged = face.factsHash != shownFactsHash;
+        const CardStepVerdict verdict = DecideCardStep(step);
+        if (verdict == CardStepVerdict::Leave)
         {
-            return false; // the changes wait for the next edit (at most one per card per 10 s; they merge)
+            return true; // the card's next real change brings this difference along
         }
+        if (verdict == CardStepVerdict::Wait)
+        {
+            return false; // an edit is on its way, or the card's gap has not passed: the changes merge into the next edit
+        }
+        const bool drawingOnly = verdict == CardStepVerdict::Slow;
         OutboxItem item;
-        item.priority = OutboxPriority::Card;
+        item.priority = drawingOnly ? OutboxPriority::Drawing : OutboxPriority::Card;
         item.op = GraphOp::Edit;
         item.method = L"PATCH";
         item.path = MessagePath(config.teamId, config.channelId, rootId);
         item.rootId = rootId;
         // ⚠ The subject goes with the body: a PATCH without it clears the root's subject (TEAMS.md §15.4).
-        item.body = BuildPostJson(html, subject, AlertKind::None, owner);
+        item.body = BuildPostJson(html, face.subject, AlertKind::None, owner);
         item.what = L"card edit " + s.id.substr(0, 8);
         const std::wstring sid = s.id;
-        item.done = [this, sid, hash, rootId](const GraphResult& r) { _onCardEdited(r, sid, hash, rootId); };
+        item.done = [this, sid, face, rootId](const GraphResult& r) { _onCardEdited(r, sid, face, rootId); };
         {
             std::lock_guard lk{ _mtx };
+            if (drawingOnly)
+            {
+                // One card at a time across the channel, and not in a run's first minutes (SlowCardEditDue): a change that
+                // comes to every card at once — a new day, a start after which every tab is parked — never fills the outbox.
+                const bool slowEditWaits = std::any_of(_outbox.begin(), _outbox.end(), [](const OutboxItem& queued) { return queued.priority == OutboxPriority::Drawing; });
+                const int64_t sinceLastSlowEditMs = _lastSlowCardEditMs > 0 ? nowMs - _lastSlowCardEditMs : INT64_MAX;
+                if (!SlowCardEditDue(sinceStartMs, sinceLastSlowEditMs, slowEditWaits, step.sinceLastEditMs))
+                {
+                    return true; // not this card's turn: nothing more to do for it in this pass
+                }
+                _lastSlowCardEditMs = nowMs;
+            }
             _runtime[s.id].cardEditQueued = true;
         }
         _enqueue(std::move(item));
         return false;
     }
 
-    void TeamsService::_onCardEdited(const GraphResult& r, const std::wstring& sessionId, uint64_t cardHash, const std::wstring& rootId) noexcept
+    void TeamsService::_onCardEdited(const GraphResult& r, const std::wstring& sessionId, const CardFace& face, const std::wstring& rootId) noexcept
     {
         try
         {
@@ -2310,7 +2626,9 @@ namespace Agentmaster::Teams
                     it->second.lastCardEditMs = TeamsNowMs();
                     if (r.Ok())
                     {
-                        it->second.cardHash = cardHash;
+                        // Graph took the edit: only now does the row say what the card shows (§15.10) — its text, its facts,
+                        // its state line, and the place facts a later start takes from it.
+                        RecordCardFace(it->second, face);
                         _stateDirty = true;
                     }
                     else if (r.httpStatus == 404)
@@ -2361,7 +2679,7 @@ namespace Agentmaster::Teams
         }
     }
 
-    void TeamsService::_mirrorStep(const SessionInfo& s, int64_t nowMs)
+    bool TeamsService::_mirrorStep(const SessionInfo& s, int64_t nowMs)
     {
         std::wstring path;
         bool historyDone = false;
@@ -2371,7 +2689,7 @@ namespace Agentmaster::Teams
             const auto it = _state.threads.find(s.id);
             if (it == _state.threads.end())
             {
-                return;
+                return true; // no thread: nothing to mirror
             }
             path = it->second.transcriptPath;
             historyDone = it->second.historyDone;
@@ -2386,13 +2704,13 @@ namespace Agentmaster::Teams
         {
             if (!look)
             {
-                return;
+                return false; // not looked for in this pass (it is looked for every 10 s): not known yet
             }
             // A glob over the projects folders (ClaudeSpawn.h): at most every 10 s for a session that has no transcript yet.
             path = ResolveClaudeTranscriptPath(s.id);
             if (path.empty())
             {
-                return; // not prompted yet: nothing to mirror
+                return true; // not prompted yet: nothing to mirror
             }
             std::lock_guard lk{ _mtx };
             if (const auto it = _state.threads.find(s.id); it != _state.threads.end())
@@ -2404,11 +2722,9 @@ namespace Agentmaster::Teams
         if (!historyDone)
         {
             _historyStep(s.id, path);
+            return false; // the replay goes on (or has just ended: the live step of a later pass says when all is read)
         }
-        else
-        {
-            _liveStep(s, path, nowMs);
-        }
+        return _liveStep(s, path, nowMs);
     }
 
     void TeamsService::_historyStep(const std::wstring& sessionId, const std::wstring& path)
@@ -2542,7 +2858,7 @@ namespace Agentmaster::Teams
         }
     }
 
-    void TeamsService::_liveStep(const SessionInfo& s, const std::wstring& path, int64_t nowMs)
+    bool TeamsService::_liveStep(const SessionInfo& s, const std::wstring& path, int64_t nowMs)
     {
         int64_t from = 0;
         MirrorState st;
@@ -2552,7 +2868,7 @@ namespace Agentmaster::Teams
             const auto it = _state.threads.find(s.id);
             if (it == _state.threads.end())
             {
-                return;
+                return true; // no thread: nothing to mirror
             }
             const ThreadRuntime& rt = _runtime[s.id];
             from = rt.readOffset >= 0 ? rt.readOffset : it->second.transcriptOffset;
@@ -2562,7 +2878,7 @@ namespace Agentmaster::Teams
         const int64_t size = FileSizeOf(path);
         if (size < 0)
         {
-            return;
+            return true; // the transcript is not there (deleted, or its drive is gone): nothing of it can be mirrored
         }
         if (size < from)
         {
@@ -2579,7 +2895,7 @@ namespace Agentmaster::Teams
                 rt.mirror = MirrorState{};
             }
             _log(L"[teams] the transcript of " + s.id.substr(0, 8) + L" shrank: its mirror goes on from the new end");
-            return;
+            return false; // the next pass reads from the new end
         }
         std::vector<MirrorLine> lines;
         int64_t readTo = from;
@@ -2592,7 +2908,7 @@ namespace Agentmaster::Teams
             {
                 std::lock_guard lk{ _mtx };
                 _runtime[s.id].readOffset = skipTo; // one giant line: skipped (the committed cursor stays before it)
-                return;
+                return false; // the next pass reads what follows the line
             }
             size_t p = 0;
             while (p < bytes.size())
@@ -2634,24 +2950,37 @@ namespace Agentmaster::Teams
             posts = MirrorLines(st, lines, readTo, turnAtRest, verbose, nowMs - kAlertFreshMs, nowMs, {}, postedInTeams);
         }
         bool needsYou = false;
+        int64_t commitWanted = 0; // the furthest commit this pass's posts ask for
         for (const MirrorPost& p : posts)
         {
             needsYou = needsYou || p.alert == AlertKind::NeedsYou;
+            commitWanted = (std::max)(commitWanted, p.commitTo);
         }
+        bool atRest = false;
         {
             std::lock_guard lk{ _mtx };
             ThreadRuntime& rt = _runtime[s.id];
             rt.readOffset = readTo;
+            // Read before the move below: a held text or a narrative still waits for the turn's end.
+            const bool holdsSomething = st.holding || !st.narrative.empty();
             rt.mirror = std::move(st);
             if (needsYou)
             {
                 rt.lastNeedsYouMs = nowMs; // the approval notice of the same moment stays quiet
             }
+            rt.commitWanted = (std::max)(rt.commitWanted, commitWanted);
+            // §15.10: at REST = every complete line was read, nothing was queued in this pass, nothing is held, and every
+            // post the mirror queued in this run was answered (the committed cursor reached each one's commit). Only then
+            // may a closed session's thread be finished: a post that still waits in the outbox would be lost with it.
+            const auto it = _state.threads.find(s.id);
+            const int64_t committed = it != _state.threads.end() ? it->second.transcriptOffset : 0;
+            atRest = reachedEnd && posts.empty() && !holdsSomething && committed >= rt.commitWanted;
         }
         for (const MirrorPost& p : posts)
         {
             _postReply(s.id, p.html, p.alert, p.alert == AlertKind::None ? OutboxPriority::Mirror : OutboxPriority::Alert, p.commitTo);
         }
+        return atRest;
     }
 
     void TeamsService::_postReply(const std::wstring& sessionId, const std::wstring& html, AlertKind alert, OutboxPriority priority, int64_t commitTo,
@@ -3388,7 +3717,13 @@ namespace Agentmaster::Teams
         {
             std::lock_guard lk{ _mtx };
             useCli = _config.useAzureCli;
-            waitMs = _lastReadMs + _readGapMs - TeamsNowMs();
+            // This read's slot: a gap after the read before it. The slot is TAKEN here, under the lock, so a read that
+            // another thread asks for at the same moment (the send thread's look for a post whose answer was lost, §15.10,
+            // beside the poll's reads) goes one gap later and the two never read inside one gap.
+            const int64_t now = TeamsNowMs();
+            const int64_t at = (std::max)(now, _lastReadMs + _readGapMs);
+            waitMs = at - now;
+            _lastReadMs = at;
         }
         if (waitMs > 0)
         {
@@ -3414,7 +3749,9 @@ namespace Agentmaster::Teams
         _noteServerClock(result); // §15.5: every answer of Graph's tells its clock
         {
             std::lock_guard lk{ _mtx };
-            _lastReadMs = TeamsNowMs();
+            // The gap counts from this read's END too (a slow read must not be followed at once) — never back before a slot
+            // that another thread took meanwhile.
+            _lastReadMs = (std::max)(_lastReadMs, TeamsNowMs());
             if (result.httpStatus == 403)
             {
                 _refused.emplace_back(RefusedPair{ *source, GraphOp::Read }, TeamsNowMs() + kRefusedForMs);
@@ -4343,13 +4680,15 @@ namespace Agentmaster::Teams
         if (!replyId.empty())
         {
             // The status emoji go on the owner's reply. Never on the root (§9.1): the card's 👌 would stay there for good (§8).
+            // §15.10: none yet — 👀 comes only when the prompt has waited (the follows' step), so one that goes at once costs
+            // three calls for its whole follow.
             PromptTrack track;
             track.sessionId = sessionId;
             track.rootId = rootId;
             track.replyId = replyId;
             track.promptId = p.id;
             track.sinceMs = now;
-            _trackPrompt(std::move(track), kEmojiSeen);
+            _trackPrompt(std::move(track));
         }
         LogNav(L"remote teams queue " + ShortId(sessionId) + L" chars=" + std::to_wstring(text.size()));
         _log(L"[teams] " + ShortId(sessionId) + L" queued from Teams (" + std::to_wstring(text.size()) + L" chars" +
@@ -4423,7 +4762,7 @@ namespace Agentmaster::Teams
         track.replyId = replyId;
         track.promptId = p.id;
         track.sinceMs = now;
-        _trackPrompt(std::move(track), kEmojiSeen);
+        _trackPrompt(std::move(track)); // §15.10: no emoji yet (words that go now show 👨‍💻 first, words that wait show 👀 after 5 s)
         if (sendNow)
         {
             PromptSubmission submission;
@@ -4735,16 +5074,11 @@ namespace Agentmaster::Teams
         _enqueue(std::move(item));
     }
 
-    void TeamsService::_trackPrompt(PromptTrack track, std::wstring_view emoji)
+    void TeamsService::_trackPrompt(PromptTrack track)
     {
-        track.shown = std::wstring{ emoji };
-        const std::wstring rootId = track.rootId;
-        const std::wstring replyId = track.replyId;
-        {
-            std::lock_guard lk{ _mtx };
-            _tracks.push_back(std::move(track));
-        }
-        _react(rootId, replyId, emoji, true);
+        track.shown.clear(); // nothing is on the reply yet: the follows' step puts the first emoji (PromptStatusToShow)
+        std::lock_guard lk{ _mtx };
+        _tracks.push_back(std::move(track));
     }
 
     void TeamsService::_trackStep(int64_t nowMs) noexcept
@@ -4783,15 +5117,17 @@ namespace Agentmaster::Teams
                     ended.push_back(t.promptId); // the queue no longer holds it (cleared, or the session is gone)
                     continue;
                 }
-                if (!SameEmoji(want, t.shown))
+                // §15.10: 👀 only for a prompt that has waited longer than kPromptSeenAfterMs; every other status at once.
+                const std::wstring show = PromptStatusToShow(want, t.shown, nowMs - t.sinceMs);
+                if (!show.empty() && !SameEmoji(show, t.shown))
                 {
                     // One status at a time on the owner's reply: the old one goes, the new one comes.
                     if (!t.shown.empty())
                     {
                         _react(t.rootId, t.replyId, t.shown, false);
                     }
-                    _react(t.rootId, t.replyId, want, true);
-                    shown.emplace_back(t.promptId, want);
+                    _react(t.rootId, t.replyId, show, true);
+                    shown.emplace_back(t.promptId, show);
                 }
                 if (IsFinalPromptReaction(want))
                 {

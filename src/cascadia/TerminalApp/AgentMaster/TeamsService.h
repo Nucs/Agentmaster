@@ -12,8 +12,9 @@
 //   * the SEND thread: the outbox — every Graph write in priority order, one call per 1.2 s for the channel (§6.5), a 429's
 //     Retry-After, retries with back-off, a 401 that renews the token once, a 403 that moves the call to the other token, and
 //     LANES: one session's posts go out strictly in order;
-//   * the POLL thread (§7): the channel's delta at 5 s / 30 s / 90 s, each changed session thread's newest replies, the owner's
-//     new replies as prompts and commands (§7.5), the backlog offer (§7.4), a new post's folder step and its pick (§9.1);
+//   * the POLL thread (§7): the channel's delta at the owner's pace (§15.7: 5 s / 20 s / 60 s after the last trigger), then
+//     at most eight changed threads' newest replies, the owner's new replies as prompts and commands (§7.5), the backlog
+//     offer (§7.4), a new post's folder step and its pick (§9.1);
 //   * a window's thread, briefly: a new session's launch answer is only queued under a leaf lock (_launchMtx) for the tick,
 //     which binds the post to the session (§9.1).
 // Milestones M2–M6 (§13) are this file's scope (M5: the emoji on a card, a confirm, a backlog offer, a queued prompt; M6 so
@@ -80,7 +81,12 @@ namespace Agentmaster::Teams
         /// <summary>The history replay of a new thread.</summary>
         History = 4,
         /// <summary>The legend's fleet board.</summary>
-        Legend = 5
+        Legend = 5,
+        /// <summary>
+        /// A card edit that only DRAWS the same facts differently (TEAMS_CHANNEL.md §15.10: a new day's date, a place fact
+        /// that came back, the legend line of a parked tab): behind every other write, one at a time (SlowCardEditDue).
+        /// </summary>
+        Drawing = 6
     };
 
     /// <summary>One Graph write waiting in the outbox (§6.5). Kept in memory only (§6.5: the durable journal is a later step).</summary>
@@ -114,6 +120,17 @@ namespace Agentmaster::Teams
         std::wstring rootId;
         /// <summary>How many attempts failed so far with a retryable answer.</summary>
         int attempts{ 0 };
+        /// <summary>
+        /// A message POST only: Graph's time when its FIRST try began (Unix ms; 0 = not tried yet). A message written
+        /// before it cannot be this post (TEAMS_CHANNEL.md §15.10, FindSentPost).
+        /// </summary>
+        int64_t sendBeganMs{ 0 };
+        /// <summary>
+        /// A message POST only: its last try got NO ANSWER that says whether Graph stored it (a timeout, a sleep of the PC,
+        /// a 5xx). Before the next try the place it goes to is read, and a post that is there already is not sent a second
+        /// time (§15.10, TeamsService::_lookForSentPost). Never set for an edit or an emoji: those may be sent twice.
+        /// </summary>
+        bool lookBeforeRetry{ false };
         /// <summary>Not before this time (Unix ms): a retry's back-off or a 429's wait.</summary>
         int64_t notBeforeMs{ 0 };
         /// <summary>A 403 already moved it to the other token once.</summary>
@@ -307,9 +324,26 @@ namespace Agentmaster::Teams
             SessionState pollState{ SessionState::Idle };
             /// <summary>`pollState` holds a pass's value (a session's first pass is no change).</summary>
             bool pollStateSeen{ false };
-            /// <summary>The card of a session that left the live set was brought up to date ("closed").</summary>
-            bool closedShown{ false };
-            /// <summary>No source can edit (§4.2): the last state line posted as a reply instead of a card edit.</summary>
+            /// <summary>
+            /// The session was seen OPEN in this run (TEAMS_CHANNEL.md §15.10): when it then leaves the open set, the owner
+            /// closed it. A session that was not seen open yet may only wait for its window to re-home its tab at a start,
+            /// and is not taken for closed inside the start-up hold (ThreadSessionIsClosed).
+            /// </summary>
+            bool seenOpen{ false };
+            /// <summary>The context size the last pass saw, in thousands of tokens (0 = none yet).</summary>
+            int64_t contextK{ 0 };
+            /// <summary>Since when `contextK` has stood still in this run (Unix ms; 0 = not seen yet): a session at rest whose
+            /// number stood still for Msg::kCardContextSettleMs gets its card's exact number (§15.10).</summary>
+            int64_t contextSinceMs{ 0 };
+            /// <summary>
+            /// The furthest transcript offset a post of the live mirror asked to commit in this run (0 = none): the mirror
+            /// is at REST only once the thread's committed cursor has reached it — every post it queued was answered. A
+            /// closed session's thread is finished only then (Thread::closedShownMs), so no post of its last turn can be
+            /// lost with the outbox.
+            /// </summary>
+            int64_t commitWanted{ 0 };
+            /// <summary>No source can edit (§4.2): the state line queued as a reply in this run (the row's Thread::stateLine
+            /// has it once Graph took the reply).</summary>
             std::wstring lastStateLine;
         };
 
@@ -546,9 +580,16 @@ namespace Agentmaster::Teams
         void _onLegendEdited(const GraphResult& r, uint64_t boardHash, const std::wstring& legendId) noexcept;
         /// <summary>
         /// The threads' step (§5, §6; at most every 2 s): a thread for each session that qualifies, then for each thread its
-        /// card, its approval notice, its history replay or its live mirror; a thread whose session left the live set gets its
-        /// card brought up to date once and its transcript finished.
+        /// card, its approval notice, its history replay or its live mirror; a thread whose session is CLOSED gets its
+        /// card brought up to date once and its transcript finished, and is not visited again (§15.10,
+        /// Thread::closedShownMs).
         /// </summary>
+        /// <remarks>
+        /// "Closed" is not "not in the open set": at an app start every session reads not open until its window has
+        /// re-homed its tabs, and a session whose tab could not be made is held by its window. ThreadSessionIsClosed
+        /// decides (the start-up hold and the window hold, the Telegram bot's two); a thread that is neither open nor
+        /// closed is left alone in this pass.
+        /// </remarks>
         /// <param name="nowMs">The clock (Unix ms).</param>
         /// <exception cref="std::bad_alloc">If a snapshot or a post cannot be built.</exception>
         void _threadsStep(int64_t nowMs);
@@ -561,26 +602,32 @@ namespace Agentmaster::Teams
         /// <summary>The root post's answer (on the send thread): the thread's record is made and journaled, or a retry is scheduled.</summary>
         /// <param name="r">The answer.</param>
         /// <param name="sessionId">The session.</param>
-        /// <param name="cardHash">The card the root carries.</param>
-        void _onRootPosted(const GraphResult& r, const std::wstring& sessionId, uint64_t cardHash) noexcept;
+        /// <param name="face">The card the root carries (the row records it: Graph took it).</param>
+        void _onRootPosted(const GraphResult& r, const std::wstring& sessionId, const CardFace& face) noexcept;
         /// <summary>
-        /// The card's step (§5): an edit (subject and body) when the card changed, at most every 10 s; with no source that can
-        /// edit (§4.2), a changed state line is posted as a short reply instead.
+        /// The card's step (§5, §15.10): the card as the session wants it now (what a restart lost taken from the card
+        /// itself, CardPlaceFactsForThread) against the card Graph last took. Equal texts cost nothing. A difference is
+        /// judged by DecideCardStep: a changed FACT is edited (subject and body), at most once per card per 10 s; a context
+        /// size that only ticks, or the same facts drawn differently, is left, or goes one card at a time
+        /// (OutboxPriority::Drawing). With no source that can edit (§4.2), a state line the thread does not show yet is
+        /// posted as a short reply instead.
         /// </summary>
         /// <param name="s">The session (a record whose queue holds its open prompts).</param>
         /// <param name="colorHex">Its tab color.</param>
         /// <param name="nowMs">The clock (Unix ms).</param>
         /// <param name="canEdit">A source can edit.</param>
-        /// <returns>True when the card shows the session as it is now (nothing to edit).</returns>
+        /// <returns>True when nothing more is to be done for the card now: it shows the session as it is, or what differs
+        /// is not worth a call (CardStepVerdict::Leave, and Slow for a card whose turn has not come). False while an edit
+        /// is due or on its way. A closed session's thread is finished only on a true.</returns>
         /// <exception cref="std::bad_alloc">If the card cannot be built.</exception>
         bool _cardStep(const SessionInfo& s, const std::wstring& colorHex, int64_t nowMs, bool canEdit);
-        /// <summary>A card edit's answer (on the send thread): a 404 means the owner deleted the thread, so its record goes and
-        /// the next pass makes a new one.</summary>
+        /// <summary>A card edit's answer (on the send thread): on a success the row records what the card shows now; a 404
+        /// means the owner deleted the thread, so its record goes and the next pass makes a new one.</summary>
         /// <param name="r">The answer.</param>
         /// <param name="sessionId">The session.</param>
-        /// <param name="cardHash">The card the edit carried.</param>
+        /// <param name="face">The card the edit carried.</param>
         /// <param name="rootId">The root that was edited.</param>
-        void _onCardEdited(const GraphResult& r, const std::wstring& sessionId, uint64_t cardHash, const std::wstring& rootId) noexcept;
+        void _onCardEdited(const GraphResult& r, const std::wstring& sessionId, const CardFace& face, const std::wstring& rootId) noexcept;
         /// <summary>
         /// The approval notice (§6.4): on ENTERING NeedsApproval (a recent change, not a state restored at a start), one
         /// NeedsYou post — unless a question or a plan alerted moments before.
@@ -593,8 +640,12 @@ namespace Agentmaster::Teams
         /// done, the live mirror after it.</summary>
         /// <param name="s">The session.</param>
         /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <returns>True when the mirror is at REST for this thread: there is no thread or no transcript to mirror, or the
+        /// history is replayed, every complete line is read, nothing is held, and every post the mirror queued in this run
+        /// was answered (_liveStep). False while anything is still to be read, posted or answered — and for a session
+        /// whose transcript was not looked for in this pass (it is looked for every 10 s).</returns>
         /// <exception cref="std::bad_alloc">If the posts cannot be built.</exception>
-        void _mirrorStep(const SessionInfo& s, int64_t nowMs);
+        bool _mirrorStep(const SessionInfo& s, int64_t nowMs);
         /// <summary>
         /// The history replay's step (§6.3): the next window of the transcript (complete lines only, growing for a giant line),
         /// split by turns, rendered as Telegram's history (non-verbose unless teamsVerbose), packed into posts; the replay's
@@ -611,8 +662,11 @@ namespace Agentmaster::Teams
         /// <param name="s">The session (its state says whether a held text is the final reply).</param>
         /// <param name="path">Its transcript.</param>
         /// <param name="nowMs">The clock (Unix ms).</param>
+        /// <returns>True when the mirror is at REST after this pass: the read reached the file's end, this pass queued no
+        /// post, no text and no narrative is held, and the thread's committed cursor has reached every commit the mirror
+        /// asked for in this run (ThreadRuntime::commitWanted) — so nothing of the transcript waits in the outbox.</returns>
         /// <exception cref="std::bad_alloc">If the posts cannot be built.</exception>
-        void _liveStep(const SessionInfo& s, const std::wstring& path, int64_t nowMs);
+        bool _liveStep(const SessionInfo& s, const std::wstring& path, int64_t nowMs);
         /// <summary>
         /// Queues a reply in a session's thread, in its lane: split under the size limit (the alert and the commit on the last
         /// part); its answer journals the post (§7.2: Agentmaster's own posts are never read as the owner's), moves the thread's
@@ -724,7 +778,9 @@ namespace Agentmaster::Teams
         void _readSessionThread(const std::wstring& sessionId, const InboundMessage& root, const PendingRead* read);
         /// <summary>
         /// A GET with the token that can read (the router), never sooner than kMinReadGapMs after the last read (Graph allows
-        /// one read a second per channel).
+        /// one read a second per channel). Any thread: the poll thread reads the channel, and the send thread looks for a
+        /// post whose send got no answer (_lookForSentPost); each call takes its own slot under the lock, so two threads
+        /// never read inside one gap.
         /// </summary>
         /// <param name="http">The client.</param>
         /// <param name="pathOrUrl">The path or a link Graph handed back.</param>
@@ -795,8 +851,9 @@ namespace Agentmaster::Teams
         void _handleOwnerReply(const std::wstring& sessionId, const std::wstring& rootId, const InboundMessage& m);
         /// <summary>
         /// Queues the owner's words as a remote prompt (§7.5; Telegram's own fields): next in line before the runner's planned
-        /// prompts, source "teams:&lt;reply id&gt;", the question guard's pass; a dormant tab is started; 👀 on the reply and its
-        /// status followed. A bare /add-dir is answered with its usage instead (its path input could not be filled from here).
+        /// prompts, source "teams:&lt;reply id&gt;", the question guard's pass; a dormant tab is started; its status is followed
+        /// on the reply (§15.10: 👀 only once it has waited, _trackPrompt). A bare /add-dir is answered with its usage instead
+        /// (its path input could not be filled from here).
         /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="rootId">Its thread's root.</param>
@@ -862,12 +919,18 @@ namespace Agentmaster::Teams
         /// <param name="set">True to set, false to remove.</param>
         /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
         void _react(const std::wstring& rootId, const std::wstring& replyId, std::wstring_view emoji, bool set);
-        /// <summary>Starts a prompt's status follow and shows its first emoji.</summary>
-        /// <param name="track">The prompt (its `shown` is set here).</param>
-        /// <param name="emoji">The first emoji.</param>
+        /// <summary>
+        /// Starts a prompt's status follow with NO emoji on the owner's reply yet (§15.10): the follows' step shows 👀 once
+        /// the prompt has waited longer than kPromptSeenAfterMs, or 👨‍💻 as soon as its turn runs — so a prompt that goes at
+        /// once costs 3 calls, not 5.
+        /// </summary>
+        /// <param name="track">The prompt (its `shown` stays empty).</param>
         /// <exception cref="std::bad_alloc">If the follow cannot be stored.</exception>
-        void _trackPrompt(PromptTrack track, std::wstring_view emoji);
-        /// <summary>The status follows' step (every threads' step): each prompt's emoji brought up to its queue status.</summary>
+        void _trackPrompt(PromptTrack track);
+        /// <summary>
+        /// The status follows' step (every threads' step): each prompt's emoji brought up to its queue status
+        /// (PromptReactionFor), by PromptStatusToShow's rule for the first one.
+        /// </summary>
         /// <param name="nowMs">The clock (Unix ms).</param>
         void _trackStep(int64_t nowMs) noexcept;
         /// <summary>
@@ -1211,9 +1274,45 @@ namespace Agentmaster::Teams
         /// (INT64_MAX = none): when to look again.</param>
         /// <returns>The write's place in the outbox; `_outbox.end()` when none is due.</returns>
         std::vector<OutboxItem>::iterator _pickNextWrite(int64_t nowMs, int64_t& nextDueMs) noexcept;
-        /// <summary>Sends one write: routes it to a token, makes the call, and handles 401, 403, 429 and retryable failures.</summary>
+        /// <summary>
+        /// Sends one write: routes it to a token, makes the call, and handles 401, 403, 429 and retryable failures. A
+        /// message POST whose last try got no answer is first LOOKED FOR in the channel (§15.10, _lookForSentPost): one that
+        /// is there already is answered with the message found, and is not sent a second time.
+        /// </summary>
         /// <param name="item">The write.</param>
         void _sendOne(OutboxItem item) noexcept;
+        /// <summary>How a look for a post whose send got no answer went (_lookForSentPost).</summary>
+        enum class SentPostLook
+        {
+            /// <summary>The post is in the channel: `found` holds the answer the send would have got.</summary>
+            Found,
+            /// <summary>The place was read and the post is not there (or nothing can tell: no fingerprint, no reader, a
+            /// thread that is gone): the post is sent again.</summary>
+            NotThere,
+            /// <summary>A source can read, but the read failed (no answer, a 429, a 5xx): nothing is known, so nothing is
+            /// sent now — the look is made again after a wait.</summary>
+            CouldNotLook
+        };
+        /// <summary>
+        /// Looks in the channel for a message POST whose send got no answer (§15.10), on the send thread: one read of the
+        /// thread's newest replies (a reply), or of the channel's newest roots (a root: the threads that changed last
+        /// first, and a second page when the first does not hold the post), and FindSentPost over each page.
+        /// </summary>
+        /// <remarks>Paced like every read (_readGet): the send thread may wait one read gap here, once per look.</remarks>
+        /// <param name="http">The client.</param>
+        /// <param name="item">The write (a message POST with its sendBeganMs set).</param>
+        /// <param name="found">Receives, for Found, a success whose body is the message as Graph lists it: its id, its
+        /// link and its time are what the POST's own answer would have carried.</param>
+        /// <returns>How the look went.</returns>
+        /// <exception cref="std::bad_alloc">If the page cannot be read into memory.</exception>
+        SentPostLook _lookForSentPost(GraphClient& http, const OutboxItem& item, GraphResult& found);
+        /// <summary>
+        /// Records a message as a post whose OWN answer came in this run (§15.10): a later look for another post with the
+        /// same words never takes it for that one (FindSentPost). Called for every answered message POST, and for a post
+        /// that a look found. Never throws.
+        /// </summary>
+        /// <param name="messageId">The message ("" = nothing is recorded).</param>
+        void _noteAnsweredPost(const std::wstring& messageId) noexcept;
         /// <summary>The (source, kind of call) pairs a 403 keeps out of the router now; expired ones are dropped.</summary>
         /// <param name="nowMs">The clock (Unix ms).</param>
         /// <returns>The pairs.</returns>
@@ -1298,6 +1397,12 @@ namespace Agentmaster::Teams
         int64_t _nextSendMs{ 0 };
         /// <summary>The pairs a 403 refused, each with the time it may be tried again (Unix ms).</summary>
         std::vector<std::pair<RefusedPair, int64_t>> _refused;
+        /// <summary>
+        /// The message POSTs whose own answers came in this run, by message id, with when (Unix ms): what a look for a post
+        /// whose answer was lost rules out (§15.10, FindSentPost) — two posts with the same words are two messages. In
+        /// memory only, as the outbox is; kAnsweredPostsMax at most. Under _mtx.
+        /// </summary>
+        std::map<std::wstring, int64_t> _answeredPostMs;
 
         /// <summary>The owner (the app's token's user, else the CLI's).</summary>
         Owner _owner;
@@ -1335,6 +1440,11 @@ namespace Agentmaster::Teams
         std::map<std::wstring, ThreadRuntime> _runtime;
         /// <summary>When the threads' step last ran (Unix ms).</summary>
         int64_t _lastThreadsStepMs{ 0 };
+        /// <summary>
+        /// When a drawing-only card edit was last queued (Unix ms; 0 = none in this run): such edits keep
+        /// kCardSlowEditGapMs apart across the channel (§15.10, SlowCardEditDue). Under _mtx.
+        /// </summary>
+        int64_t _lastSlowCardEditMs{ 0 };
         /// <summary>The idle grace a session gets a thread within (AppSettings::messagingIdleGraceMinutes, shared with Telegram).</summary>
         int64_t _idleGraceMs{ 10LL * 60 * 1000 };
         /// <summary>The level a bare /allscreen or 📜 draws (AppSettings::messagingAllScreenLevel, shared with Telegram). Under _mtx.</summary>

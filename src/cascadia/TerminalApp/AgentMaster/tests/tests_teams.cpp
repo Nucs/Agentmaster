@@ -10,7 +10,8 @@
 //      escaping, the change hash;
 //   5. the post JSON: silent posts, the owner's @mention of an alert, high importance for "needs you";
 //   6. Telegram HTML -> Teams HTML, and the split under the size limit (never inside a tag or an entity; joined = input);
-//   7. the poll's cadence (5 s / 30 s / 90 s);
+//   7. the poll's pace (5 s / 20 s / 60 s after the last trigger), when the next poll comes, the order of a poll's thread
+//      reads, and when a thread is read a second time;
 //   8. reactions: read from a message, compared between reads, the owner's to act on (the journal and the status emoji);
 //   9. tokens: a JWT's claims (a test token built by Python, a non-ASCII name included), the scope ranks, the router;
 //  10. inbound messages: parsing, "the owner wrote it", the new-post rule with other tools' markers;
@@ -37,9 +38,17 @@
 //  23. a fork from Teams: what each answer launches in each situation (Telegram's tokens), the situations' words, the
 //      question's payload (a round trip, what it refuses), its words in each situation; the fork question's emoji (in 3);
 //  24. the Search thread: a reply classified (/clear, /reset, /help, a number, a keycap, words), the answer's lines (the
-//      model's sentence, an open session's mark, the folder, the age, the prompts, the why, the cap's count), the root.
-// The service's half (Graph calls, threads, polling) needs Graph and a window: its check is the owner's live run at home
-// (TEAMS_CHANNEL.md §13).
+//      model's sentence, an open session's mark, the folder, the age, the prompts, the why, the cap's count), the root;
+//  25. v2 (TEAMS_CHANNEL.md §15): the three signs and whose a message is, the age rule, a thread's paged read and its
+//      memory, one install per channel (the identity, the lease, the channel's kind, the holds, `teamsInbound`, a lost
+//      reader or editor);
+//  26. the card's rules (§15.10): the facts hash (what is a fact of a card and what is only how it is drawn), the place
+//      facts a restart loses, which difference is worth an edit, the slow lane of drawing-only edits, and when a
+//      thread's session is closed (the start-up hold, the window hold); a closed card's date;
+//  27. a post whose send got no answer, found on a page of the channel (§15.10): the owner's signed message of the same
+//      kind, written after the send began, with the post's fingerprint, that is no post whose own answer came.
+// The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
+// checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
 #include "m5_tests.h"
 
@@ -622,6 +631,13 @@ namespace
         t.rootId = L"200";
         t.webUrl = L"https://teams.example/l/200";
         t.cardHash = 0xFEDCBA9876543210ull; // above 2^53: a JSON number would lose it
+        // §15.10: what the card Graph last took shows, and when a closed session's thread was finished.
+        t.cardFactsHash = 0x0123456789ABCDEFull;
+        t.stateLine = L"the state line";
+        t.cardModel = L"opus-5-5";
+        t.cardEffort = L"max";
+        t.cardContextK = 182;
+        t.closedShownMs = 1'795'000'003'000LL;
         t.createdMs = 1'795'000'000'000LL;
         t.lastCardEditMs = 1'795'000'001'000LL;
         t.transcriptPath = L"C:\\Users\\x\\.claude\\projects\\p\\sid-1.jsonl";
@@ -667,6 +683,9 @@ namespace
             {
                 const T::Thread& u = r->threads.at(L"sid-1");
                 CHECK(u.rootId == t.rootId && u.webUrl == t.webUrl && u.cardHash == t.cardHash, "teams: the root and the 64-bit hash");
+                CHECK(u.cardFactsHash == t.cardFactsHash && u.stateLine == t.stateLine && u.cardModel == t.cardModel && u.cardEffort == t.cardEffort &&
+                          u.cardContextK == t.cardContextK && u.closedShownMs == t.closedShownMs,
+                      "teams: what the card shows (its facts, its state line, its place facts) and the closed mark round-trip");
                 CHECK(u.createdMs == t.createdMs && u.lastCardEditMs == t.lastCardEditMs && u.floorMs == t.floorMs, "teams: the thread's times and its floor");
                 CHECK(u.seen.size() == 2 && u.seen[0].id == L"210" && u.seen[0].ms == 1'795'000'001'500LL && u.seen[0].kind == T::InboundKind::Tool &&
                           u.seen[1].id == L"211" && u.seen[1].kind == T::InboundKind::Owner,
@@ -703,6 +722,9 @@ namespace
             {
                 const T::Thread& legacy = oldState->threads.at(L"sid-9");
                 CHECK(legacy.floorMs == 1'795'000'002'001LL && legacy.seen.empty(), "teams: a v1 time mark becomes the floor one millisecond above it");
+                CHECK(legacy.cardFactsHash == 0 && legacy.stateLine.empty() && legacy.cardModel.empty() && legacy.cardEffort.empty() && legacy.cardContextK == 0 &&
+                          legacy.closedShownMs == 0,
+                      "teams: a row written before the card's memory reads it as not known, and its thread as not finished");
             }
             // A row with neither has no floor: its first read takes every reply under the root.
             const auto bare = json::Parse(L"{\"version\":1,\"threads\":[{\"sessionId\":\"sid-8\",\"rootId\":\"800\"}]}");
@@ -1386,6 +1408,13 @@ namespace
         CHECK(T::PromptReactionFor(s, L"c") == T::kEmojiDone, "teams: echoed and the turn is over: done");
         CHECK(T::IsFinalPromptReaction(T::kEmojiDone) && T::IsFinalPromptReaction(T::kEmojiWarn) && !T::IsFinalPromptReaction(T::kEmojiSeen),
               "teams: done and the warning end a prompt's follow");
+        // §15.10: the eyes only for a prompt that has WAITED; every other status at once.
+        CHECK(T::PromptStatusToShow(T::kEmojiSeen, L"", T::kPromptSeenAfterMs).empty(), "teams: a prompt that waits in its first 5 s shows no emoji yet");
+        CHECK(T::PromptStatusToShow(T::kEmojiSeen, L"", T::kPromptSeenAfterMs + 1) == T::kEmojiSeen, "teams: one that has waited longer shows the eyes");
+        CHECK(T::PromptStatusToShow(T::kEmojiWorking, L"", 0) == T::kEmojiWorking, "teams: a prompt whose turn runs shows that at once, with no eyes before");
+        CHECK(T::PromptStatusToShow(T::kEmojiDone, T::kEmojiWorking, 0) == T::kEmojiDone && T::PromptStatusToShow(T::kEmojiWarn, L"", 0) == T::kEmojiWarn,
+              "teams: the end of a follow is shown at once");
+        CHECK(T::PromptStatusToShow(T::kEmojiSeen, T::kEmojiWorking, 0) == T::kEmojiSeen, "teams: a status that is shown follows the queue back to waiting too");
 
         const std::wstring offer = T::BacklogOfferHtml(L"fix it\nand more", L"2 h");
         CHECK(offer.find(L"2 h ago") != std::wstring::npos && offer.find(L"fix it") != std::wstring::npos && offer.find(L"and more") == std::wstring::npos,
@@ -2055,6 +2084,256 @@ namespace
               "teams: the lost reader's notice is Agentmaster's, and says what to do");
         CHECK(T::EditLostNoticeHtml().find(L"az login") != std::wstring::npos && T::ReadBackNoticeHtml() != T::EditBackNoticeHtml(), "teams: the lost editor's notice names the fix; each end has its words");
     }
+
+    /// <summary>
+    /// Pins the card's rules of TEAMS_CHANNEL.md §15.10: the facts hash, the place facts a restart loses, which difference
+    /// is worth an edit, the slow lane of drawing-only edits, when a thread's session is closed, and a closed card's date.
+    /// </summary>
+    void TestTeamsCardRules()
+    {
+        // 1. The facts hash: what a card shows as FACTS, and nothing else.
+        T::CardFacts f;
+        f.state = SessionState::WaitingForInput;
+        f.sinceWord = L"since 14:02";
+        f.sinceMinute = 29'916'842;
+        f.title = L"drag crash fix";
+        f.colorHex = L"#4FC1FF";
+        f.folder = L"src/app";
+        f.branch = L"main";
+        f.model = L"opus-5-5";
+        f.effort = L"max";
+        f.contextWord = L"182K";
+        f.runnerAuto = true;
+        f.queued = 2;
+        f.firstPrompt = L"fix it";
+        const uint64_t base = T::CardFactsHash(f);
+        CHECK(base != 0 && base == T::CardFactsHash(f), "teams card: the same facts hash the same, and never to 0");
+        T::CardFacts drawn = f;
+        drawn.sinceWord = L"since 22 Dec 14:02";
+        drawn.model = L"sonnet-5-5";
+        drawn.effort.clear();
+        drawn.contextWord = L"207K";
+        drawn.buttons.reactivatable = true;
+        drawn.colorHex = L"#3366FF"; // another blue: the same square on the card
+        CHECK(T::CardFactsHash(drawn) == base, "teams card: the model, the effort, the context size, how 'since' is written, the legend line and a color of the same square are no facts");
+        const auto differs = [&f, base](const std::function<void(T::CardFacts&)>& change) {
+            T::CardFacts c = f;
+            change(c);
+            return T::CardFactsHash(c) != base;
+        };
+        CHECK(differs([](T::CardFacts& c) { c.state = SessionState::Running; }) && differs([](T::CardFacts& c) { c.live = false; }) &&
+                  differs([](T::CardFacts& c) { c.sinceMinute += 1; }) && differs([](T::CardFacts& c) { c.title = L"another title"; }),
+              "teams card: the state, open or closed, the moment 'since' names and the title are facts");
+        CHECK(differs([](T::CardFacts& c) { c.colorHex = L"#FF0000"; }) && differs([](T::CardFacts& c) { c.folder = L"src/other"; }) &&
+                  differs([](T::CardFacts& c) { c.branch = L"dev"; }) && differs([](T::CardFacts& c) { c.runnerAuto = false; }) &&
+                  differs([](T::CardFacts& c) { c.queued = 3; }) && differs([](T::CardFacts& c) { c.firstPrompt = L"fix it now"; }),
+              "teams card: the color square, the folder, the branch, the runner, its waiting prompts and the first prompt are facts");
+
+        // 2. The place facts: the session's own; what this run does not know yet is taken from the card's row.
+        SessionInfo s;
+        s.id = L"12345678-aaaa";
+        s.currentModel = L"claude-opus-5-5";
+        s.effort = L"max";
+        s.contextTokens = 182'400;
+        T::Thread row;
+        row.cardModel = L"sonnet-5-5";
+        row.cardEffort = L"high";
+        row.cardContextK = 90;
+        const Msg::CardPlaceFacts own = T::CardPlaceFactsForThread(s, row);
+        CHECK(own.model == L"opus-5-5" && own.effort == L"max" && own.contextK == 182, "teams card: a session that knows its model, effort and size shows its own");
+        SessionInfo restarted;
+        restarted.id = s.id;
+        restarted.model = L"claude-haiku-5-5"; // right after a start only the launch model is known
+        const Msg::CardPlaceFacts kept = T::CardPlaceFactsForThread(restarted, row);
+        CHECK(kept.model == L"sonnet-5-5" && kept.effort == L"high" && kept.contextK == 90,
+              "teams card: after a start the card's own model, effort and size are shown (the model it showed goes before the launch model)");
+        CHECK(T::CardPlaceFactsForThread(restarted, T::Thread{}).model == L"haiku-5-5", "teams card: with nothing remembered, the launch model");
+        T::CardFacts placed = f;
+        T::ApplyCardPlace(placed, kept);
+        CHECK(placed.model == L"sonnet-5-5" && placed.effort == L"high" && placed.contextWord == L"90K", "teams card: the place facts go onto the card");
+        T::ApplyCardPlace(placed, Msg::CardPlaceFacts{});
+        CHECK(placed.model.empty() && placed.effort.empty() && placed.contextWord.empty(), "teams card: an unknown place fact is left out of the card");
+        T::CardFace face;
+        face.hash = 7;
+        face.factsHash = 9;
+        face.subject = L"the subject";
+        face.place = kept;
+        T::Thread recorded;
+        T::RecordCardFace(recorded, face);
+        CHECK(recorded.cardHash == 7 && recorded.cardFactsHash == 9 && recorded.stateLine == L"the subject" && recorded.cardModel == L"sonnet-5-5" &&
+                  recorded.cardEffort == L"high" && recorded.cardContextK == 90,
+              "teams card: the row records the whole face of the card Graph took");
+
+        // 3. Which difference is worth an edit (the card's text differs in every case here).
+        const int64_t gap = T::kCardEditGapMs;
+        using V = T::CardStepVerdict;
+        T::CardStepFacts step;
+        step.sinceLastEditMs = gap;
+        step.factsChanged = true;
+        CHECK(T::DecideCardStep(step) == V::Edit, "teams card: a changed fact is edited");
+        step.sinceLastEditMs = gap - 1;
+        CHECK(T::DecideCardStep(step) == V::Wait, "teams card: not inside the card's 10-s gap");
+        step.sinceLastEditMs = gap;
+        step.editQueued = true;
+        CHECK(T::DecideCardStep(step) == V::Wait, "teams card: an edit that is on its way is waited for");
+        step = T::CardStepFacts{};
+        step.sinceLastEditMs = gap;
+        step.contextK = 190;
+        step.shownContextK = 182;
+        CHECK(T::DecideCardStep(step) == V::Leave, "teams card: a context size that ticks while the session works costs no call");
+        step.contextK = 182 + Msg::kCardContextStepK;
+        CHECK(T::DecideCardStep(step) == V::Edit, "teams card: 25K further it does");
+        step.contextK = 150;
+        CHECK(T::DecideCardStep(step) == V::Edit, "teams card: a compaction's drop is a step too");
+        step.contextK = 190;
+        step.contextSettled = true;
+        CHECK(T::DecideCardStep(step) == V::Edit, "teams card: a session at rest shows the exact size");
+        step.sinceLastEditMs = gap - 1;
+        CHECK(T::DecideCardStep(step) == V::Wait, "teams card: inside the card's gap that waits too");
+        step = T::CardStepFacts{};
+        step.sinceLastEditMs = gap;
+        step.contextK = 182;
+        step.shownContextK = 182;
+        CHECK(T::DecideCardStep(step) == V::Slow, "teams card: the same facts drawn differently go one card at a time");
+        step.shownContextK = 0;
+        CHECK(T::DecideCardStep(step) == V::Slow, "teams card: a card's first context size goes that way too");
+        step.closed = true;
+        CHECK(T::DecideCardStep(step) == V::Leave, "teams card: a closed session's card is not written for a drawing");
+        step.contextK = 400;
+        step.shownContextK = 182;
+        step.contextSettled = true;
+        CHECK(T::DecideCardStep(step) == V::Leave, "teams card: nor for a number");
+        step.factsChanged = true;
+        CHECK(T::DecideCardStep(step) == V::Edit, "teams card: only for a fact: it says closed then");
+
+        // 4. The slow lane of drawing-only edits.
+        const int64_t laneOpens = Msg::kCardSlowEditsOpenMs;
+        const int64_t slowGap = T::kCardSlowEditGapMs;
+        CHECK(T::SlowCardEditDue(laneOpens, slowGap, false, gap), "teams card: a drawing-only edit goes when the lane is open and free and both gaps passed");
+        CHECK(!T::SlowCardEditDue(laneOpens - 1, slowGap, false, gap), "teams card: not in a run's first minutes");
+        CHECK(!T::SlowCardEditDue(laneOpens, slowGap - 1, false, gap), "teams card: not sooner than 10 s after the one before");
+        CHECK(!T::SlowCardEditDue(laneOpens, slowGap, true, gap), "teams card: not while one still waits in the outbox");
+        CHECK(!T::SlowCardEditDue(laneOpens, slowGap, false, gap - 1), "teams card: not inside the card's own gap");
+
+        // 5. Closed, or only not re-homed yet?
+        T::ClosedThreadFacts c;
+        c.sinceStartMs = 1000;
+        CHECK(!T::ThreadSessionIsClosed(c), "teams card: right after a start a session that is not open is not closed");
+        c.seenOpenThisRun = true;
+        CHECK(T::ThreadSessionIsClosed(c), "teams card: one that was open in this run and left is");
+        c.heldByAWindow = true;
+        CHECK(!T::ThreadSessionIsClosed(c), "teams card: a session its window still holds is never closed");
+        c = T::ClosedThreadFacts{};
+        c.sinceStartMs = T::kStartupCloseHoldMinMs - 1;
+        CHECK(!T::ThreadSessionIsClosed(c), "teams card: the hold lasts two minutes");
+        c.sinceStartMs = T::kStartupCloseHoldMinMs;
+        CHECK(T::ThreadSessionIsClosed(c), "teams card: after it a session that never came back is closed");
+        c.windowsRestoring = 1;
+        CHECK(!T::ThreadSessionIsClosed(c), "teams card: not while a window still restores its tabs");
+        c.sinceStartMs = T::kStartupCloseHoldCapMs;
+        CHECK(T::ThreadSessionIsClosed(c), "teams card: a window that never finishes holds nothing past the cap");
+
+        // 6. The card's facts from a session: the minute behind "since", and a closed card's date. The clock is the moment
+        //    itself, which is the same local day in every time zone.
+        SessionInfo openSession;
+        openSession.live = true;
+        openSession.state = SessionState::WaitingForInput;
+        openSession.turnEndUnixMs = 1'795'000'000'000LL;
+        const T::CardFacts openCard = T::CardFactsFromSession(openSession, L"", openSession.turnEndUnixMs);
+        SessionInfo closedSession = openSession;
+        closedSession.live = false;
+        const T::CardFacts closedCard = T::CardFactsFromSession(closedSession, L"", openSession.turnEndUnixMs);
+        CHECK(openCard.sinceMinute == openSession.turnEndUnixMs / 60'000 && closedCard.sinceMinute == openCard.sinceMinute, "teams card: the minute behind 'since'");
+        CHECK(openCard.sinceWord.size() == 11 && closedCard.sinceWord.size() > 11, "teams card: an open card of today shows the clock time; a closed card names the day too");
+        CHECK(T::CardFactsHash(openCard) != T::CardFactsHash(closedCard), "teams card: open and closed are different facts");
+        CHECK(T::CardFactsFromSession(openSession, L"", 0).sinceMinute == 0, "teams card: a card with no 'since' has no minute");
+    }
+
+    /// <summary>
+    /// Pins the look for a post whose send got no answer (TEAMS_CHANNEL.md §15.10, FindSentPost): which message on a page
+    /// of the channel is that post, and which is not.
+    /// </summary>
+    void TestTeamsSentPost()
+    {
+        T::Owner owner;
+        owner.id = L"owner";
+        owner.name = L"Test Owner";
+        const std::wstring html = L"<b>\U0001F916 Claude</b><br>All 48 tests pass.";
+        const json::Value post = T::BuildPostJson(html, L"", T::AlertKind::None, owner, T::kSignClaude);
+        const uint64_t print = T::PostFingerprintOfBody(post);
+        CHECK(print != 0 && print == T::PostFingerprint(T::PlainTextFromTeamsHtml(T::SignedPostHtml(html, T::kSignClaude))),
+              "teams sent post: a queued post's fingerprint is that of its body as it is sent");
+        CHECK(T::PostFingerprintOfBody(json::Value::MkObj()) == 0 && T::PostFingerprintOfBody(json::Value::MkArr()) == 0, "teams sent post: a JSON that is no post has none");
+        const json::Value alerting = T::BuildPostJson(html, L"", T::AlertKind::TurnEnd, owner, T::kSignClaude);
+        CHECK(T::PostFingerprintOfBody(alerting) != print, "teams sent post: an alert's @mention is part of what is sent, and of its fingerprint");
+
+        const std::wstring sent = post.Find(L"body") ? post.Find(L"body")->StrAt(L"content") : std::wstring{};
+        // A chatMessage as Graph lists it, with the members the reader takes.
+        const auto message = [](const wchar_t* id, const wchar_t* replyTo, const wchar_t* user, const std::wstring& content, const wchar_t* createdIso, bool deleted = false) {
+            json::Value m = json::Value::MkObj();
+            m.Set(L"id", json::Value::MkStr(id));
+            if (replyTo[0] != L'\0')
+            {
+                m.Set(L"replyToId", json::Value::MkStr(replyTo));
+            }
+            m.Set(L"messageType", json::Value::MkStr(L"message"));
+            m.Set(L"createdDateTime", json::Value::MkStr(createdIso));
+            if (deleted)
+            {
+                m.Set(L"deletedDateTime", json::Value::MkStr(createdIso));
+            }
+            json::Value who = json::Value::MkObj();
+            who.Set(L"id", json::Value::MkStr(user));
+            json::Value from = json::Value::MkObj();
+            from.Set(L"user", std::move(who));
+            m.Set(L"from", std::move(from));
+            json::Value body = json::Value::MkObj();
+            body.Set(L"contentType", json::Value::MkStr(L"html"));
+            body.Set(L"content", json::Value::MkStr(content));
+            m.Set(L"body", std::move(body));
+            return m;
+        };
+        const auto page = [](std::vector<json::Value> messages) {
+            json::Value value = json::Value::MkArr();
+            for (json::Value& m : messages)
+            {
+                value.Push(std::move(m));
+            }
+            json::Value p = json::Value::MkObj();
+            p.Set(L"value", std::move(value));
+            return p;
+        };
+        const int64_t began = T::ParseGraphTimeMs(L"2026-12-23T10:00:00.000Z");
+        const std::map<std::wstring, int64_t> none;
+        const auto idOf = [](const json::Value* m) { return m ? m->StrAt(L"id") : std::wstring{ L"<none>" }; };
+        const wchar_t* after = L"2026-12-23T10:00:02.000Z";
+
+        const json::Value there = page({ message(L"501", L"100", L"owner", sent, after) });
+        CHECK(idOf(T::FindSentPost(there, L"owner", print, began, none, false)) == L"501", "teams sent post: the owner's signed reply with the post's words, written after the send began, is the post");
+        CHECK(T::FindSentPost(there, L"owner", print, began, none, true) == nullptr, "teams sent post: a reply is never a root's post");
+        CHECK(T::FindSentPost(there, L"owner", 0, began, none, false) == nullptr && T::FindSentPost(there, L"", print, began, none, false) == nullptr,
+              "teams sent post: with no fingerprint or no owner nothing is found");
+        CHECK(T::FindSentPost(json::Value::MkObj(), L"owner", print, began, none, false) == nullptr, "teams sent post: a body that is no page holds nothing");
+        CHECK(T::FindSentPost(page({ message(L"502", L"100", L"someone-else", sent, after) }), L"owner", print, began, none, false) == nullptr,
+              "teams sent post: another user's message is not it");
+        CHECK(T::FindSentPost(page({ message(L"503", L"100", L"owner", sent, after, true) }), L"owner", print, began, none, false) == nullptr,
+              "teams sent post: a deleted message is not it");
+        CHECK(T::FindSentPost(page({ message(L"504", L"100", L"owner", L"<p>Claude All 48 tests pass.</p>", after) }), L"owner", print, began, none, false) == nullptr,
+              "teams sent post: the owner's own words with the same letters carry no sign: not it");
+        CHECK(T::FindSentPost(page({ message(L"505", L"100", L"owner", L"\U0001F916 <b>Claude</b><br>All 49 tests pass.", after) }), L"owner", print, began, none, false) == nullptr,
+              "teams sent post: other words, not it");
+        CHECK(T::FindSentPost(page({ message(L"506", L"100", L"owner", sent, L"2026-12-23T09:59:50.000Z") }), L"owner", print, began, none, false) == nullptr,
+              "teams sent post: a message written before the send began is not it");
+        CHECK(idOf(T::FindSentPost(page({ message(L"507", L"100", L"owner", sent, L"2026-12-23T09:59:56.000Z") }), L"owner", print, began, none, false)) == L"507",
+              "teams sent post: Graph's clock is known to a few seconds: 4 s before the send's start still counts");
+        const std::map<std::wstring, int64_t> answered{ { L"501", 1 } };
+        CHECK(T::FindSentPost(there, L"owner", print, began, answered, false) == nullptr, "teams sent post: a post whose own answer came is another post, however alike");
+        const json::Value two = page({ message(L"509", L"100", L"owner", sent, L"2026-12-23T10:00:05.000Z"), message(L"508", L"100", L"owner", sent, after) });
+        CHECK(idOf(T::FindSentPost(two, L"owner", print, began, none, false)) == L"508", "teams sent post: of two that fit, the older one is the post");
+        const json::Value root = page({ message(L"600", L"", L"owner", sent, after) });
+        CHECK(idOf(T::FindSentPost(root, L"owner", print, began, none, true)) == L"600" && T::FindSentPost(root, L"owner", print, began, none, false) == nullptr,
+              "teams sent post: a root is looked for among roots only");
+    }
 }
 
 void TestTeams()
@@ -2087,4 +2366,6 @@ void TestTeams()
     TestTeamsAge();
     TestTeamsThreadRead();
     TestTeamsInstalls();
+    TestTeamsCardRules();
+    TestTeamsSentPost();
 }
