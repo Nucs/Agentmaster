@@ -67,6 +67,12 @@
 //      among the channel's roots — found, it is not sent a second time and its commit happens; not found, it is sent
 //      again; another post with the same words is never taken for it; a failed look is made again; an edit is simply
 //      sent again; an install that cannot read sends again, as before.
+//
+// What milestone M11 pins here (its third part: the tick — §15.11):
+//  27. a card that was found settled is not built again while its inputs are the same (the session's shared record, its
+//      color, the day, whether a source can edit): a write that changes nothing on the card costs no call, an editor
+//      that comes is noticed although the session did not change, and a change of the session is still one edit; a
+//      queued edit whose card is no longer wanted is taken out of the outbox again (in 24).
 
 #include "m5_tests.h"
 
@@ -1347,6 +1353,21 @@ namespace
             CHECK(!Peer::CardStep(*rig.service, s, moved + Msg::kCardContextSettleMs) && Peer::Drain(*rig.service) == 1 && edits() == 8 && row().cardContextK == 219,
                   "teams card: after 30 s of standing still a session at rest gets its exact size");
         }
+        // A queued edit whose card is no longer wanted is taken out of the outbox again: no call (§15.11).
+        {
+            Rig rig;
+            SessionInfo s = CardSession(kSession);
+            Peer::CardStep(*rig.service, s, later(0));
+            CHECK(Peer::Drain(*rig.service) == 1, "teams card: the card shows the session at rest");
+            s.state = SessionState::Running;
+            CHECK(!Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Queued(*rig.service) == 1, "teams card: a state change queues an edit");
+            s.state = SessionState::WaitingForInput; // back before the edit went out
+            CHECK(Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Queued(*rig.service) == 0 && rig.channel->Calls(L"PATCH", L"") == 1,
+                  "teams card: the session is back at what the card shows: the queued edit is taken back, and no call is made");
+            s.state = SessionState::Running;
+            CHECK(!Peer::CardStep(*rig.service, s, later(20'000)) && Peer::Drain(*rig.service) == 1 && rig.channel->Calls(L"PATCH", L"") == 2,
+                  "teams card: a later change is edited as usual");
+        }
         // The same facts drawn differently go one card at a time across the channel, and not in a run's first minutes.
         {
             FleetRig fleet{ 2 };
@@ -1456,6 +1477,39 @@ namespace
         CHECK(step() == 0 && edits() == 3, "teams closed: a session whose window holds its tab is not closed");
         held = false;
         CHECK(step() == 1 && edits() == 4 && saysClosed(), "teams closed: after the hold a session that did not come back is closed");
+    }
+
+    /// <summary>27. The tick builds a card again only when one of the card's inputs changed (TEAMS_CHANNEL.md §15.11).</summary>
+    void TestSettledCard()
+    {
+        Rig rig;
+        // As in the closed thread's test: fixed turn stamps, and a transcript path that does not exist.
+        const int64_t base = T::TeamsNowMs();
+        rig.registry->Update(kSession, [base](SessionInfo& s) {
+            s.turnStartUnixMs = base - 120'000;
+            s.turnEndUnixMs = base - 60'000;
+        });
+        Peer::EditState(*rig.service, [](T::ChannelState& st) { st.threads[kSession].transcriptPath = L"C:\\am-teams-harness-profile\\no-such-transcript.jsonl"; });
+        int64_t tick = base;
+        const auto step = [&rig, &tick] {
+            tick += 11'000;
+            Peer::ThreadsStep(*rig.service, tick);
+            return Peer::Drain(*rig.service);
+        };
+        // No source can edit: the state line is told once, and then the card rests pass after pass.
+        Peer::SetRouting(*rig.service, L"the app", L"", L"the app", L"the app");
+        CHECK(step() == 1 && rig.channel->Replies(rig.root).size() == 1, "teams tick: with no editor the state line is told");
+        CHECK(step() == 0 && step() == 0, "teams tick: and the card rests while nothing changes");
+        // A write that changes nothing the card shows: the record is a new object, the card is built again, and says the same.
+        rig.registry->Update(kSession, [](SessionInfo& s) { s.lastActivityUnixMs += 1; });
+        CHECK(step() == 0 && rig.channel->Replies(rig.root).size() == 1, "teams tick: a write that changes nothing on the card costs no call");
+        // An editor comes: the session did not change, and the card is written all the same.
+        Peer::SetRouting(*rig.service, L"the app", L"the app", L"the app", L"the app");
+        CHECK(step() == 1 && rig.channel->Calls(L"PATCH", L"") == 1, "teams tick: an editor that comes is noticed although the session did not change");
+        CHECK(step() == 0 && rig.channel->Calls(L"PATCH", L"") == 1, "teams tick: and then the card rests again");
+        // A change of the session is still seen at once.
+        rig.registry->Update(kSession, [](SessionInfo& s) { s.title = L"another title"; });
+        CHECK(step() == 1 && rig.channel->Calls(L"PATCH", L"") == 2, "teams tick: a change of the session is one edit");
     }
 
     /// <summary>26. A post whose answer was lost is looked for before it is sent again (TEAMS_CHANNEL.md §15.10).</summary>
@@ -1574,4 +1628,5 @@ void TestTeamsService()
     TestCardRules();
     TestClosedThreads();
     TestReadBeforeRetry();
+    TestSettledCard();
 }

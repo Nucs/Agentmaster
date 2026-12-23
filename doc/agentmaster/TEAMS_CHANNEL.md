@@ -803,7 +803,24 @@ moment where that is too much. The last gates are the functions that hand words 
   (`SharedLiveForScan`, no copy); a card's text is built only for a session whose record changed since the last pass (a
   registry observer marks it); a thread's transcript is asked for only when the transcript watcher saw the file move
   (`ProcessTranscriptStamp`); a session with no transcript yet is looked up in the watcher's index
-  (`LookupClaudeTranscriptPath`).
+  (`LookupClaudeTranscriptPath`). As built (M11):
+  - **No observer is needed for "the record changed".** The registry keeps ONE shared lean record per open session
+    and makes a new one only after a write. The same object at a later pass therefore means that nobody wrote the
+    session. A card that was found settled (it says exactly what the session says) is remembered with its inputs —
+    that record, the tab color, the local day, whether a source can edit — and is not built again while all four are
+    the same. A quiet write (the scanner's context size) makes a new record too, which an observer would not be told.
+  - **A card that is not settled is looked at in every pass**: an edit that is due or on its way, a context size that
+    waits to stand still, a drawing whose turn in the slow lane has not come. Every answer of a card edit makes the
+    next pass look again.
+  - **A queued edit whose card is no longer wanted** (the session went somewhere and came back to what the channel
+    shows) is taken out of the outbox again: no call.
+  - **The live mirror** leaves a transcript alone — no stat, no read — while the watch is healthy and counted no change
+    since a read that reached the file's end, nothing is held, and the file was asked for less than 30 s ago
+    (`MirrorReadCanBeSkipped`). A held text keeps the pass running: the session's state can make it the final reply
+    with no new line in the file.
+  - **The lookup of a transcript that is not known yet** asks the watch's index, except for a closed session: its
+    "no transcript" finishes the thread for good, so the folder walk confirms it (`ResolveClaudeTranscriptPath`).
+  - **The legend's fleet board** reads `SharedLiveForCards`.
 - **One set of rules with the Telegram bot:** the queue's insert point (`FreshRemoteInsertIndex`), the fresh and
   left-over rule (`IsFreshRemotePrompt`), what a waiting prompt shows (`RemotePromptWait`) are called, not copied.
 
@@ -849,7 +866,7 @@ moment where that is too much. The last gates are the functions that hand words 
 |---|---|---|---|
 | M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8, without its last two rules: M11); the age rule and the emoji rule (§15.9) | yes (§15.15; not compiled: D-C11) | the m5 harness (at home); O9, O15 |
 | M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10, without the PC's notification: M16) | yes (§15.15; not compiled: D-C11) | the harness; two installs, live |
-| M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | part 1, the poll (§15.7, §15.8, the queue's insert rule): yes. Part 2, the read before a retry, the card rules, the status emoji (§15.10): yes (§15.15; not compiled: D-C11). The rest (the tick's shared records, §15.11): no | the harness; O10, O12; a count of requests in the log |
+| M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | yes, in three parts (§15.15; not compiled: D-C11): the poll; the read before a retry, the card rules, the status emoji; the tick | the harness; O10, O12; a count of requests in the log |
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | no | the harness |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
@@ -1038,3 +1055,26 @@ moment where that is too much. The last gates are the functions that hand words 
 - **What the owner sees differently:** the eyes on a reply only when the prompt waits; no card changes at a start; a
   card's context size in steps of 25K while Claude works, exact when it rests; a closed session's card with its day;
   after a start with parked tabs, each card's own legend line catches up one card per 10 s.
+
+**M11, part 3: the tick (2026-12-23; not compiled, D-C11).**
+
+- **Shared records (§15.11).** `_threadsStep` reads `SessionRegistry::SharedLiveForScan`, and the legend's board
+  (`_fleetLines`) `SharedLiveForCards`: no record is copied for a pass.
+- **A settled card is not built again.** `_cardStep` returns `CardStepResult` (Settled, Left, Pending).
+  `ThreadRuntime::cardSettledRecord` / `cardSettledColor` / `cardSettledDayKey` / `cardSettledCanEdit` remember the
+  inputs of a card that was found settled; `_threadsStep` skips the card's step while all four are the same.
+  `_onCardEdited` (any answer), a failed state-line reply and a new thread clear the mark.
+- **A queued edit is taken back** when the card is back at what the channel shows (`_cardStep`, by the edit's path).
+- **The transcript.** `_liveStep` takes `ProcessTranscriptStamp` before its read and asks `MirrorReadCanBeSkipped`
+  (pure; `MirrorFollowFacts`, `kMirrorResyncMs`); `ThreadRuntime::followCaughtUp` and its four companions keep what the
+  last read saw. `_mirrorStep` looks a missing transcript up with `LookupClaudeTranscriptPath` (an open session) or
+  `ResolveClaudeTranscriptPath` (a closed one).
+- **The shared rules** (`FreshRemoteInsertIndex`, `RemotePromptWait`, `SteerInsertIndex`, the place facts, the card's
+  verdict) are the Telegram bot's own functions, called. `IsFreshRemotePrompt` is the scheduler's question about a
+  prompt with a remote source; the connector asks it nowhere (the pre-send check that would is M15's).
+- **The harness.** `tests_teams.cpp`: `TestTeamsTick`. `tests_teams_service.cpp`: scenario 27 (a card rests while its
+  inputs are the same; a write that changes nothing on it costs no call; an editor that comes is noticed; a change of
+  the session is one edit) and, in 24, the edit that is taken back.
+- **What it saves:** with a fleet at rest and a healthy transcript watch, a pass of the threads' step builds no card
+  and asks the file system nothing about a thread (the folder colors are read every 30 s); before, each pass copied
+  every open session's record, built every card and made one stat per thread.

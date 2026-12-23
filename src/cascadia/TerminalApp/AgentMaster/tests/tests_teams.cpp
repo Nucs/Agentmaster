@@ -46,7 +46,9 @@
 //      facts a restart loses, which difference is worth an edit, the slow lane of drawing-only edits, and when a
 //      thread's session is closed (the start-up hold, the window hold); a closed card's date;
 //  27. a post whose send got no answer, found on a page of the channel (§15.10): the owner's signed message of the same
-//      kind, written after the send began, with the post's fingerprint, that is no post whose own answer came.
+//      kind, written after the send began, with the post's fingerprint, that is no post whose own answer came;
+//  28. the tick (§15.11): when a pass of the live mirror may leave a transcript alone (the watch's stamp, a read that
+//      reached the end, nothing held, 30 s at most).
 // The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
 // checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
@@ -2250,6 +2252,35 @@ namespace
     }
 
     /// <summary>
+    /// Pins the tick's rule of TEAMS_CHANNEL.md §15.11 (MirrorReadCanBeSkipped): when a pass of the live mirror may leave a
+    /// thread's transcript alone.
+    /// </summary>
+    void TestTeamsTick()
+    {
+        T::MirrorFollowFacts f;
+        f.watchHealthy = true;
+        f.caughtUp = true;
+        f.samePath = true;
+        f.sameEpoch = true;
+        f.sameTranscriptSeq = true;
+        f.sinceLastLookMs = T::kMirrorResyncMs - 1;
+        CHECK(T::MirrorReadCanBeSkipped(f), "teams tick: nothing was written since a read that reached the end: the transcript is left alone");
+        const auto without = [&f](const std::function<void(T::MirrorFollowFacts&)>& change) {
+            T::MirrorFollowFacts c = f;
+            change(c);
+            return !T::MirrorReadCanBeSkipped(c);
+        };
+        CHECK(without([](T::MirrorFollowFacts& c) { c.watchHealthy = false; }), "teams tick: without a healthy watch every pass asks the file");
+        CHECK(without([](T::MirrorFollowFacts& c) { c.caughtUp = false; }), "teams tick: a read that did not reach the end is made again");
+        CHECK(without([](T::MirrorFollowFacts& c) { c.holdsSomething = true; }), "teams tick: a held text may become the final reply with no new line: the pass runs");
+        CHECK(without([](T::MirrorFollowFacts& c) { c.samePath = false; }), "teams tick: another transcript is read at once");
+        CHECK(without([](T::MirrorFollowFacts& c) { c.sameEpoch = false; }), "teams tick: a watch that indexed everything again says nothing about before");
+        CHECK(without([](T::MirrorFollowFacts& c) { c.sameTranscriptSeq = false; }), "teams tick: a change the watch counted is read");
+        CHECK(without([](T::MirrorFollowFacts& c) { c.sinceLastLookMs = T::kMirrorResyncMs; }), "teams tick: after 30 s the file is asked for whatever the watch says");
+        CHECK(!T::MirrorReadCanBeSkipped(T::MirrorFollowFacts{}), "teams tick: with nothing known the transcript is read");
+    }
+
+    /// <summary>
     /// Pins the look for a post whose send got no answer (TEAMS_CHANNEL.md §15.10, FindSentPost): which message on a page
     /// of the channel is that post, and which is not.
     /// </summary>
@@ -2367,5 +2398,6 @@ void TestTeams()
     TestTeamsThreadRead();
     TestTeamsInstalls();
     TestTeamsCardRules();
+    TestTeamsTick();
     TestTeamsSentPost();
 }

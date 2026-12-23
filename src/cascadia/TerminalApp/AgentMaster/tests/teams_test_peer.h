@@ -1495,11 +1495,12 @@ namespace Agentmaster::Teams
         /// <param name="session">The session as the registry would give it (its thread must exist for anything to happen).</param>
         /// <param name="nowMs">The tick's clock (Unix ms).</param>
         /// <param name="canEdit">A source can edit.</param>
-        /// <returns>True when nothing more is to be done for the card now (TeamsService::_cardStep).</returns>
+        /// <returns>True when nothing more is to be done for the card in this pass: it is settled, or what differs is not
+        /// worth a call now (CardStepResult::Settled or Left). False while an edit is due or on its way (Pending).</returns>
         /// <exception cref="std::bad_alloc">If the card cannot be built.</exception>
         static bool CardStep(TeamsService& s, const SessionInfo& session, int64_t nowMs, bool canEdit = true)
         {
-            return s._cardStep(session, L"", nowMs, canEdit);
+            return s._cardStep(session, L"", nowMs, canEdit) != TeamsService::CardStepResult::Pending;
         }
 
         /// <summary>One pass of the prompts' status follows, as the threads' step ends with.</summary>

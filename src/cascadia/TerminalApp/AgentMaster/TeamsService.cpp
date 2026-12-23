@@ -21,7 +21,7 @@
 
 #include "ApiErrorRewind.h" // AssessForkContinuation: whether a fork from Teams asks "interrupted or uninterrupted?" (§8 🔀)
 #include "ClaudeInvisibleChars.h" // NormalizePromptTextForCompare: a prompt from Teams known again in its transcript echo
-#include "ClaudeSpawn.h" // AppendStateLog, LogSwallowedException, ResolveClaudeTranscriptPath, ResolveClaudeDisplayTranscript, NewSessionId
+#include "ClaudeSpawn.h" // AppendStateLog, LogSwallowedException, ResolveClaudeTranscriptPath, LookupClaudeTranscriptPath, ResolveClaudeDisplayTranscript, NewSessionId
 #include "ClaudeStatus.h" // SharedClaudeStatusProbe, ReadClaudeTranscriptStatusFile: 📊 and /status
 #include "ConversationImage.h" // RenderConversationImages: 📜 and /allscreen, the whole conversation as pictures
 #include "FolderProbe.h" // SharedFolderProber: a new session's folders, checked with a bounded wait (§9.1, Telegram's §21.17.4)
@@ -30,8 +30,9 @@
 #include "ScreenImage.h" // RenderScreenSnapshotPng: 🖼️'s picture
 #include "ScreenSnapshot.h" // ParseScreenSnapshot: the window's styled screen read
 #include "TranscriptStore.h" // ReadSessionPresenceForPid: the status report's heartbeat; CollectMachineTempRoots: a new session's step leaves them out
+#include "TranscriptWatcher.h" // ProcessTranscriptStamp: the live mirror asks a transcript only when the watch saw it change (§15.11)
 #include "Persistence.h" // WriteStateDocument, LoadDirColorIndex, ResolveSessionColorHex
-#include "SessionRegistry.h" // SnapshotLiveForCards: the board's sessions
+#include "SessionRegistry.h" // SharedLiveForScan, SharedLiveForCards: the threads' and the board's sessions, shared lean records (§15.11)
 #include "StateFileGuard.h" // ReadStateFileUtf8, MarkStateFileSafeToReplace / MarkStateFileKeepBeforeReplace
 
 namespace Agentmaster::Teams
@@ -1348,8 +1349,11 @@ namespace Agentmaster::Teams
         std::vector<std::pair<int64_t, FleetLine>> keyed;
         if (_registry)
         {
-            for (const SessionInfo& s : _registry->SnapshotLiveForCards())
+            // §15.11: the SHARED lean records (SharedLiveForCards) — a record nobody wrote since the board before is not copied
+            // again. The card shape leaves out the queue and the transcript texts, which a board line never reads.
+            for (const std::shared_ptr<const SessionInfo>& shared : _registry->SharedLiveForCards())
             {
+                const SessionInfo& s = *shared;
                 // D-C4: every Claude tab — an open session with a tab this run; Codex is not mirrored.
                 if (!s.live || s.tabToken.empty() || s.kind != AgentKind::Claude)
                 {
@@ -2220,10 +2224,15 @@ namespace Agentmaster::Teams
         };
         std::set<std::wstring> live;
         bool stateChanged = false;
-        // The lean live records keep their OPEN prompts (the card counts the pending ones) and leave out the texts nothing here
-        // reads (SessionRegistry.h SnapshotLiveForScan's contract).
-        for (const SessionInfo& s : _registry->SnapshotLiveForScan())
+        const int64_t dayKey = Msg::TgDayKey(nowMs); // the local day: at midnight a card's "since" gains its date
+        // §15.11: the registry's SHARED lean records (SharedLiveForScan) — one object per open session, made again only after
+        // a write. No record is copied for this pass, and a record that is the same OBJECT as at the pass before was not
+        // written since: its card, once found settled, is not built again (ThreadRuntime::cardSettledRecord). The lean
+        // records keep their OPEN prompts (the card counts the pending ones) and leave out the texts nothing here reads
+        // (SessionRegistry.h SnapshotLiveForScan's contract).
+        for (const std::shared_ptr<const SessionInfo>& shared : _registry->SharedLiveForScan())
         {
+            const SessionInfo& s = *shared;
             if (s.kind != AgentKind::Claude)
             {
                 continue; // D-C4: Claude Code tabs (a Codex rollout is not a transcript the mirror reads)
@@ -2235,6 +2244,7 @@ namespace Agentmaster::Teams
                 bool hasThread = false;
                 bool launching = false;
                 bool wanted = false;
+                bool cardSettled = false;
                 {
                     std::lock_guard lk{ _mtx };
                     hasThread = _state.threads.count(s.id) > 0;
@@ -2265,6 +2275,9 @@ namespace Agentmaster::Teams
                         }
                         rt.pollState = s.state;
                         rt.pollStateSeen = true;
+                        // §15.11: every input of the card is what it was when the card was found settled.
+                        cardSettled = rt.cardSettledRecord == shared && rt.cardSettledColor == color && rt.cardSettledDayKey == dayKey &&
+                                      rt.cardSettledCanEdit == canEdit;
                     }
                 }
                 if (!hasThread)
@@ -2275,7 +2288,20 @@ namespace Agentmaster::Teams
                     }
                     continue;
                 }
-                _cardStep(s, color, nowMs, canEdit);
+                if (!cardSettled && _cardStep(s, color, nowMs, canEdit) == CardStepResult::Settled)
+                {
+                    // Remembered with what it was built from. Not while an edit of the card is still on its way (an edit that
+                    // was queued before the editor was lost): its answer makes the step look again.
+                    std::lock_guard lk{ _mtx };
+                    ThreadRuntime& rt = _runtime[s.id];
+                    if (!rt.cardEditQueued)
+                    {
+                        rt.cardSettledRecord = shared;
+                        rt.cardSettledColor = color;
+                        rt.cardSettledDayKey = dayKey;
+                        rt.cardSettledCanEdit = canEdit;
+                    }
+                }
                 // The transcript before the approval notice: a question posted in this pass is the moment's one alert.
                 _mirrorStep(s, nowMs);
                 _approvalStep(s, nowMs);
@@ -2350,7 +2376,9 @@ namespace Agentmaster::Teams
                 if (const auto record = _registry->Get(sid))
                 {
                     const bool mirrorAtRest = _mirrorStep(*record, nowMs);
-                    const bool cardDone = _cardStep(*record, colorOf(*record), nowMs, canEdit);
+                    // The card is done when no edit is due or on its way: it says "closed", or what still differs is not
+                    // worth a call for a closed session (DecideCardStep).
+                    const bool cardDone = _cardStep(*record, colorOf(*record), nowMs, canEdit) != CardStepResult::Pending;
                     finished = mirrorAtRest && cardDone;
                 }
                 if (finished)
@@ -2389,7 +2417,8 @@ namespace Agentmaster::Teams
             config = _config;
             owner = _owner;
         }
-        CardFacts facts = CardFactsFromSession(s, colorHex, nowMs);
+        // As in the card's step: a clock that is never behind the session's own stamps, so the card says since when.
+        CardFacts facts = CardFactsFromSession(s, colorHex, (std::max)(nowMs, Msg::CardStateSinceMs(s)));
         // §15.10: the card's face — what the thread's row records once Graph took the post. A new thread's card has
         // nothing remembered, so its place facts are the session's own.
         CardFace face;
@@ -2456,6 +2485,8 @@ namespace Agentmaster::Teams
                     rt.mirror = MirrorState{};
                     rt.historyInFlight = false;
                     rt.historyDayKey = 0;
+                    rt.cardSettledRecord.reset(); // a new thread's card is looked at by the next pass (§15.11)
+                    rt.followCaughtUp = false; // and its transcript is read from the thread's own cursor
                 }
             }
             if (!id.empty())
@@ -2473,7 +2504,7 @@ namespace Agentmaster::Teams
         }
     }
 
-    bool TeamsService::_cardStep(const SessionInfo& s, const std::wstring& colorHex, int64_t nowMs, bool canEdit)
+    TeamsService::CardStepResult TeamsService::_cardStep(const SessionInfo& s, const std::wstring& colorHex, int64_t nowMs, bool canEdit)
     {
         std::wstring rootId;
         std::wstring firstPrompt;
@@ -2491,7 +2522,7 @@ namespace Agentmaster::Teams
             const auto it = _state.threads.find(s.id);
             if (it == _state.threads.end())
             {
-                return true;
+                return CardStepResult::Settled; // no thread: no card
             }
             const Thread& t = it->second;
             rootId = t.rootId;
@@ -2519,14 +2550,38 @@ namespace Agentmaster::Teams
             config = _config;
             owner = _owner;
         }
-        CardFacts facts = CardFactsFromSession(s, colorHex, nowMs, firstPrompt);
+        // The tick's clock was taken before this pass read the registry: a record written in between carries stamps a moment
+        // AFTER it, and a "since" that lies ahead of the clock is left off the card (CardFactsFromSession). So the card is
+        // built with a clock that is never behind its own session: it always says since when, and a card that settles
+        // without its "since" — which no later pass would look at again (§15.11) — cannot happen.
+        const int64_t cardNowMs = (std::max)(nowMs, Msg::CardStateSinceMs(s));
+        CardFacts facts = CardFactsFromSession(s, colorHex, cardNowMs, firstPrompt);
         ApplyCardPlace(facts, face.place);
         face.subject = CardSubject(s.state, colorHex, facts.title);
         const std::wstring html = BuildCardHtml(facts);
         face.hash = CardHash(face.subject, html);
+        const std::wstring cardPath = MessagePath(config.teamId, config.channelId, rootId);
         if (face.hash == shownHash)
         {
-            return true; // the card in the channel says exactly this: no call
+            if (!step.editQueued)
+            {
+                return CardStepResult::Settled; // the card in the channel says exactly this: no call
+            }
+            // An edit waits for a card that is no longer wanted: the session went somewhere and came back to what the
+            // channel shows. While it is still in the outbox it is taken out again — no call (its answer, which would
+            // clear the mark, never comes: the mark is cleared here). One that the send thread took already is waited
+            // for: its answer makes the step look again.
+            std::lock_guard lk{ _mtx };
+            const auto queuedEdit = std::find_if(_outbox.begin(), _outbox.end(), [&cardPath](const OutboxItem& queued) {
+                return queued.op == GraphOp::Edit && queued.path == cardPath;
+            });
+            if (queuedEdit == _outbox.end())
+            {
+                return CardStepResult::Left;
+            }
+            _outbox.erase(queuedEdit);
+            _runtime[s.id].cardEditQueued = false;
+            return CardStepResult::Settled;
         }
         if (!canEdit)
         {
@@ -2556,6 +2611,7 @@ namespace Agentmaster::Teams
                         else if (const auto rt = _runtime.find(sid); rt != _runtime.end() && rt->second.lastStateLine == line)
                         {
                             rt->second.lastStateLine.clear(); // not told: a later pass that still wants this line posts it again
+                            rt->second.cardSettledRecord.reset(); // and the card's step runs again although the session did not change
                         }
                     }
                     catch (...)
@@ -2565,7 +2621,8 @@ namespace Agentmaster::Teams
                     }
                 });
             }
-            return true;
+            // Nothing more can be done for this card while no source edits: settled until the session, or the editor, changes.
+            return CardStepResult::Settled;
         }
         // §15.10: the text differs — is the difference worth a call? A changed FACT is (once per card per 10 s); a context
         // size that only ticks, or the same facts drawn differently, is not, or goes one card at a time.
@@ -2574,18 +2631,18 @@ namespace Agentmaster::Teams
         const CardStepVerdict verdict = DecideCardStep(step);
         if (verdict == CardStepVerdict::Leave)
         {
-            return true; // the card's next real change brings this difference along
+            return CardStepResult::Left; // the card's next real change brings this difference along
         }
         if (verdict == CardStepVerdict::Wait)
         {
-            return false; // an edit is on its way, or the card's gap has not passed: the changes merge into the next edit
+            return CardStepResult::Pending; // an edit is on its way, or the card's gap has not passed: the changes merge into the next edit
         }
         const bool drawingOnly = verdict == CardStepVerdict::Slow;
         OutboxItem item;
         item.priority = drawingOnly ? OutboxPriority::Drawing : OutboxPriority::Card;
         item.op = GraphOp::Edit;
         item.method = L"PATCH";
-        item.path = MessagePath(config.teamId, config.channelId, rootId);
+        item.path = cardPath;
         item.rootId = rootId;
         // ⚠ The subject goes with the body: a PATCH without it clears the root's subject (TEAMS.md §15.4).
         item.body = BuildPostJson(html, face.subject, AlertKind::None, owner);
@@ -2602,14 +2659,14 @@ namespace Agentmaster::Teams
                 const int64_t sinceLastSlowEditMs = _lastSlowCardEditMs > 0 ? nowMs - _lastSlowCardEditMs : INT64_MAX;
                 if (!SlowCardEditDue(sinceStartMs, sinceLastSlowEditMs, slowEditWaits, step.sinceLastEditMs))
                 {
-                    return true; // not this card's turn: nothing more to do for it in this pass
+                    return CardStepResult::Left; // not this card's turn: nothing more to do for it in this pass
                 }
                 _lastSlowCardEditMs = nowMs;
             }
             _runtime[s.id].cardEditQueued = true;
         }
         _enqueue(std::move(item));
-        return false;
+        return CardStepResult::Pending;
     }
 
     void TeamsService::_onCardEdited(const GraphResult& r, const std::wstring& sessionId, const CardFace& face, const std::wstring& rootId) noexcept
@@ -2619,7 +2676,11 @@ namespace Agentmaster::Teams
             bool gone = false;
             {
                 std::lock_guard lk{ _mtx };
-                _runtime[sessionId].cardEditQueued = false;
+                ThreadRuntime& rt = _runtime[sessionId];
+                rt.cardEditQueued = false;
+                // §15.11: whatever the answer says, the card is looked at again at the next pass — it may show another
+                // card than the session wants by now, or the edit failed and must be made again.
+                rt.cardSettledRecord.reset();
                 const auto it = _state.threads.find(sessionId);
                 if (it != _state.threads.end() && it->second.rootId == rootId)
                 {
@@ -2706,8 +2767,14 @@ namespace Agentmaster::Teams
             {
                 return false; // not looked for in this pass (it is looked for every 10 s): not known yet
             }
-            // A glob over the projects folders (ClaudeSpawn.h): at most every 10 s for a session that has no transcript yet.
-            path = ResolveClaudeTranscriptPath(s.id);
+            // §15.11: the FAST lookup (ClaudeSpawn.h LookupClaudeTranscriptPath) — the transcript watch's index answers from
+            // memory, both ways, so a session that has no transcript yet costs no walk over every project folder (311 folders
+            // on the fleet of 2026-12-04). Its "none" can be a few milliseconds behind a transcript that was just created:
+            // nothing lasting is decided from it here — the next look, 10 s later at most, finds the file, and the mirror
+            // reads it from its start. With no index (a start, an outage) it walks the folders, as before.
+            // A CLOSED session is the exception: "no transcript" finishes its thread for good (_threadsStep), and that is a
+            // lasting decision — so its "none" is the folder walk's own verdict (ResolveClaudeTranscriptPath), asked once.
+            path = s.live ? LookupClaudeTranscriptPath(s.id) : ResolveClaudeTranscriptPath(s.id);
             if (path.empty())
             {
                 return true; // not prompted yet: nothing to mirror
@@ -2860,6 +2927,10 @@ namespace Agentmaster::Teams
 
     bool TeamsService::_liveStep(const SessionInfo& s, const std::wstring& path, int64_t nowMs)
     {
+        // §15.11: what the transcript watch counted for this session's transcript, taken BEFORE the read below: a change
+        // that lands during the read moves the sequence again, so the next pass reads. With no watch (it starts, an
+        // outage, a host without one) the stamp reads "not healthy", and every pass asks the file as before.
+        const TranscriptWatchStamp watch = ProcessTranscriptStamp(s.id);
         int64_t from = 0;
         MirrorState st;
         bool verbose = false;
@@ -2870,7 +2941,26 @@ namespace Agentmaster::Teams
             {
                 return true; // no thread: nothing to mirror
             }
-            const ThreadRuntime& rt = _runtime[s.id];
+            ThreadRuntime& rt = _runtime[s.id];
+            MirrorFollowFacts follow;
+            follow.watchHealthy = watch.healthy;
+            follow.caughtUp = rt.followCaughtUp;
+            follow.holdsSomething = rt.mirror.holding || !rt.mirror.narrative.empty();
+            follow.samePath = rt.followPath == path;
+            follow.sameEpoch = rt.followSeenEpoch == watch.epoch;
+            follow.sameTranscriptSeq = rt.followSeenTranscriptSeq == watch.transcriptSeq;
+            follow.sinceLastLookMs = nowMs - rt.followLastStatMs;
+            if (MirrorReadCanBeSkipped(follow))
+            {
+                // Nothing was written since the read that reached the file's end, and nothing is held: no stat, no read.
+                // The mirror is at rest once every post it queued was answered.
+                return it->second.transcriptOffset >= rt.commitWanted;
+            }
+            rt.followPath = path;
+            rt.followSeenEpoch = watch.epoch;
+            rt.followSeenTranscriptSeq = watch.transcriptSeq;
+            rt.followLastStatMs = nowMs;
+            rt.followCaughtUp = false; // until this pass's read reaches the end (every early way out below leaves it false)
             from = rt.readOffset >= 0 ? rt.readOffset : it->second.transcriptOffset;
             st = rt.mirror; // a copy: the send thread's answers touch the same runtime under the lock
             verbose = _config.verbose;
@@ -2969,6 +3059,9 @@ namespace Agentmaster::Teams
                 rt.lastNeedsYouMs = nowMs; // the approval notice of the same moment stays quiet
             }
             rt.commitWanted = (std::max)(rt.commitWanted, commitWanted);
+            // §15.11: caught up = every complete line was read and the file ends there (a torn last line, a capped read
+            // and a file that grew meanwhile keep the next pass reading).
+            rt.followCaughtUp = reachedEnd && readTo == size;
             // §15.10: at REST = every complete line was read, nothing was queued in this pass, nothing is held, and every
             // post the mirror queued in this run was answered (the committed cursor reached each one's commit). Only then
             // may a closed session's thread be finished: a post that still waits in the outbox would be lost with it.
