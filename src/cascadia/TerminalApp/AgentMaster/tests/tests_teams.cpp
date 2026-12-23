@@ -15,13 +15,13 @@
 //   8. reactions: read from a message, compared between reads, the owner's to act on (the journal and the status emoji);
 //   9. tokens: a JWT's claims (a test token built by Python, a non-ASCII name included), the scope ranks, the router;
 //  10. inbound messages: parsing, "the owner wrote it", the new-post rule with other tools' markers;
-//  11. the state file: a full round trip (a hash above 2^53 included), a newer format refused, the pruning;
+//  11. the state's document: a full round trip (a hash above 2^53 included), a newer format refused, the head's pruning;
 //  12. Graph addresses: the guard that keeps a bearer token on graph.microsoft.com, the paths, the form encoding, the
 //      tenant and client id checks, both error forms;
 //  13. the sign-in's answers: the device code (numbers sent as digits too), every token-endpoint outcome, the Azure CLI's
 //      output with and without its expiry;
 //  14. the refresh token's parts in Credential Manager and the first part's user word;
-//  15. the retry and 429 waits, the state file's name per channel, the cog's status line in each state;
+//  15. the retry and 429 waits, the state store's name per channel, the cog's status line in each state;
 //  16. the connector's settings (AppSettings' teams* members): their defaults and their JSON round trip (Persistence.cpp);
 //  17. who gets a thread, the card's facts from a session, the live mirror (held texts, the final reply by stop reason, by
 //      the next prompt and at rest, alerts and their freshness, commits that never pass a held text, the verbose
@@ -48,16 +48,29 @@
 //  27. a post whose send got no answer, found on a page of the channel (§15.10): the owner's signed message of the same
 //      kind, written after the send began, with the post's fingerprint, that is no post whose own answer came;
 //  28. the tick (§15.11): when a pass of the live mirror may leave a transcript alone (the watch's stamp, a read that
-//      reached the end, nothing held, 30 s at most).
+//      reached the end, nothing held, 30 s at most);
+//  29. the row store (§15.11): the document cut into one row per thread and a head (a moved cursor, a post into a thread,
+//      a poll's link and a row that left, each as the rows it writes), the list's older name and the head's old journal,
+//      a closed session's 30 days, a thread's own posts (their bound, the read that takes them out, the reader's fourth
+//      test), the card's footer and its reader (what a title or a first prompt says above it, no-break spaces, a card
+//      that says closed, the first prompt it keeps), whose card a root is, the candidates (the youngest card of a
+//      session), the sessions by their first 8 characters, when a card becomes a thread, the adopted row and its card's
+//      step, a read for the cards that starts over, and where a mirror takes a transcript up at its end.
 // The service's half runs against a stand-in for the channel in tests_teams_service.cpp; what needs Graph and a window is
 // checked by the owner's live run at home (TEAMS_CHANNEL.md §13).
 
 #include "m5_tests.h"
 
+#include <algorithm>
+#include <map>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "../MessagingStateDb.h" // SplitStateDocument, PlanStateDbWrite: how the row store cuts the state's document (§15.11)
 #include "../Persistence.h" // AppSettingsFromJson / ToJson: the connector's settings (§10)
+#include "../StateCompat.h" // LookedKeys, ExtractResidue: what a save carries on of a stored document (§15.11)
 #include "../TeamsModels.h"
 
 using namespace Agentmaster;
@@ -640,6 +653,12 @@ namespace
         t.cardEffort = L"max";
         t.cardContextK = 182;
         t.closedShownMs = 1'795'000'003'000LL;
+        // §15.11: when the session was found closed, what is known of a card that was adopted, and the thread's own posts.
+        t.closedAtMs = 1'795'000'002'500LL;
+        t.adopted = true;
+        t.adoptedClosed = true;
+        t.mirrorFromEnd = true;
+        t.ownPosts[L"212"] = 1'795'000'002'100LL;
         t.createdMs = 1'795'000'000'000LL;
         t.lastCardEditMs = 1'795'000'001'000LL;
         t.transcriptPath = L"C:\\Users\\x\\.claude\\projects\\p\\sid-1.jsonl";
@@ -662,7 +681,7 @@ namespace
         w.expiresMs = 1'795'000'100'000LL;
         w.reactions = { R(T::KeycapEmoji(2), L"owner", 9) };
         s.watched.push_back(w);
-        s.ownPosts[L"200"] = 1'795'000'000'000LL;
+        s.adopting = true; // §15.11: the channel is being read for this install's cards
         s.ownReactions.push_back({ L"200", T::NormalizeEmoji(T::kEmojiDone), 1'795'000'000'500LL });
         s.legendReactions = { R(T::kEmojiNew, L"owner", 11) };
         s.doneRoots[L"400"] = 1'795'000'000'700LL; // §15.9: a new post that had its step or its offer
@@ -696,11 +715,15 @@ namespace
                       "teams: the mirror's cursor");
                 CHECK(u.rootReactions.size() == 1 && u.rootReactions[0].emoji == t.rootReactions[0].emoji && u.rootReactions[0].atMs == 7,
                       "teams: the root's reactions");
+                CHECK(u.closedAtMs == t.closedAtMs && u.adopted && u.adoptedClosed && u.mirrorFromEnd,
+                      "teams: when the session was found closed, and what is known of an adopted card, round-trip");
+                CHECK(u.ownPosts.size() == 1 && u.ownPosts.count(L"212") == 1 && u.ownPosts.at(L"212") == 1'795'000'002'100LL,
+                      "teams: the thread's own posts are in the thread's row");
             }
             CHECK(r->watched.size() == 1 && r->watched[0].kind == T::MessageKind::Question && r->watched[0].payload == L"q-1" &&
                       r->watched[0].expiresMs == w.expiresMs && r->watched[0].reactions.size() == 1,
                   "teams: a watched question round-trips");
-            CHECK(r->ownPosts.size() == 1 && r->ownPosts.at(L"200") == 1'795'000'000'000LL, "teams: the posts journal");
+            CHECK(r->adopting, "teams: the read for this install's cards round-trips");
             CHECK(r->ownReactions.size() == 1 && r->ownReactions[0].messageId == L"200", "teams: the reactions journal");
             CHECK(r->legendReactions.size() == 1, "teams: the legend's reactions");
             CHECK(r->doneRoots.size() == 1 && r->doneRoots.count(L"400") == 1 && r->doneRoots.at(L"400") == 1'795'000'000'700LL, "teams: the handled new posts round-trip");
@@ -711,6 +734,18 @@ namespace
         {
             CHECK(empty->legendCreatedMs == 0 && !empty->couldRead && !empty->couldEdit && !empty->toldReadLost && !empty->toldEditLost,
                   "teams: a state written before these members reads them as not known and not told");
+            CHECK(!empty->adopting, "teams: a state with no word about it reads no card read under way");
+        }
+        // §15.11: the document's thread list is "topics" — the name the row store cuts a document by — and the head holds no
+        // list of post ids any more.
+        {
+            const json::Value doc = T::ChannelStateToJson(s);
+            const json::Value* topics = doc.Find(L"topics");
+            CHECK(topics && topics->type == json::Value::Type::Arr && topics->arr.size() == 2 && doc.Find(L"threads") == nullptr,
+                  "teams: the document's thread list is named topics");
+            CHECK(doc.Find(L"ownPosts") == nullptr, "teams: the head holds no journal of post ids");
+            CHECK(topics && !topics->arr.empty() && topics->arr[0].StrAt(L"sessionId") == L"sid-1" && topics->arr[0].Find(L"ownPosts") != nullptr,
+                  "teams: every thread element carries its session id, and its own posts");
         }
 
         // A row written before the thread's memory existed (v1): its one time mark becomes the floor, one millisecond later,
@@ -760,21 +795,23 @@ namespace
         }
         CHECK(T::MessageKindFromWord(L"nonsense") == T::MessageKind::Other, "teams: an unknown kind reads Other");
 
-        // Past the keep time for BOTH journal entries above (the newer one, 1'795'000'000'500, is the one that decides).
+        // Past the keep time of the reactions journal's entry above (1'795'000'000'500): one day (§15.11: the journal is in the
+        // store's head row, which a poll writes again, so it is kept short).
+        CHECK(T::kJournalKeepMs == 24LL * 3'600'000, "teams: Agentmaster's own reactions are remembered for a day");
         const int64_t now = 1'795'000'001'000LL + T::kJournalKeepMs + 1;
         T::ChannelState p = s;
-        p.ownPosts[L"new"] = now;
         p.ownReactions.push_back({ L"new", T::NormalizeEmoji(T::kEmojiSeen), now });
         T::Watched open;
         open.messageId = L"keep";
         p.watched.push_back(open); // never expires on its own
+        p.doneRoots[L"old"] = now - T::kDoneRootKeepMs - 1; // older than the keep time: it leaves
         p.doneRoots[L"fresh"] = now - T::kDoneRootKeepMs; // exactly at the keep time: it stays (only an older one leaves)
+        p.doneRoots.erase(L"400");
         CHECK(T::PruneChannelState(p, now), "teams: pruning drops something");
         CHECK(p.doneRoots.size() == 1 && p.doneRoots.count(L"fresh") == 1, "teams: a handled post leaves the state after two days, a younger one stays");
-        CHECK(p.ownPosts.size() == 1 && p.ownPosts.count(L"new") == 1, "teams: old posts leave the journal, new stay");
         CHECK(p.ownReactions.size() == 1 && p.ownReactions[0].messageId == L"new", "teams: old reactions leave the journal");
         CHECK(p.watched.size() == 1 && p.watched[0].messageId == L"keep", "teams: an expired watch leaves, an open one stays");
-        CHECK(p.threads.size() == s.threads.size(), "teams: threads are never pruned");
+        CHECK(p.threads.size() == s.threads.size(), "teams: the head's prune drops no thread (a closed session's row leaves by its own rule)");
         CHECK(!T::PruneChannelState(p, now), "teams: a second prune changes nothing");
     }
 
@@ -946,10 +983,10 @@ namespace
         CHECK(T::ThrottleWaitMs(0) == 5000 && T::ThrottleWaitMs(3) == 3000 && T::ThrottleWaitMs(100'000) == 600'000,
               "teams: a 429 waits its Retry-After, 5 s without one, 10 minutes at most");
 
-        const std::wstring leaf = T::ChannelStateFileLeaf(L"team", L"19:c@thread.tacv2");
-        CHECK(leaf.size() == 19 && leaf.substr(0, 6) == L"state-" && leaf.substr(14) == L".json", "teams: state-<8 hex>.json");
-        CHECK(leaf == T::ChannelStateFileLeaf(L"team", L"19:c@thread.tacv2"), "teams: the same channel, the same file");
-        CHECK(leaf != T::ChannelStateFileLeaf(L"team", L"19:d@thread.tacv2"), "teams: another channel, another file");
+        const std::wstring leaf = T::ChannelStateDbLeaf(L"team", L"19:c@thread.tacv2");
+        CHECK(leaf.size() == 17 && leaf.substr(0, 6) == L"state-" && leaf.substr(14) == L".db", "teams: the state store is state-<8 hex>.db");
+        CHECK(leaf == T::ChannelStateDbLeaf(L"team", L"19:c@thread.tacv2"), "teams: the same channel, the same store");
+        CHECK(leaf != T::ChannelStateDbLeaf(L"team", L"19:d@thread.tacv2"), "teams: another channel, another store");
 
         T::StatusFacts f;
         CHECK(T::BuildStatusLine(f) == L"Teams: off", "teams: off");
@@ -2365,6 +2402,339 @@ namespace
         CHECK(idOf(T::FindSentPost(root, L"owner", print, began, none, true)) == L"600" && T::FindSentPost(root, L"owner", print, began, none, false) == nullptr,
               "teams sent post: a root is looked for among roots only");
     }
+
+    /// <summary>
+    /// Pins the row store's document, the rows that leave it, each thread's own posts, the card's footer and a lost store's
+    /// threads found again (TEAMS_CHANNEL.md §15.11). The store's file itself (Msg::StateDb) is the Telegram bot's, with tests
+    /// of its own (tests_messaging_statedb.cpp); what the service does with it runs in tests_teams_service.cpp.
+    /// </summary>
+    void TestTeamsRowStore()
+    {
+        const int64_t day = 24LL * 3'600'000;
+
+        // 1. The document cut into rows: one per thread, keyed by its session; a change touches the rows it belongs to.
+        {
+            T::ChannelState s;
+            s.teamId = L"team";
+            s.channelId = L"c";
+            s.legendId = L"100";
+            s.deltaLink = L"link-1";
+            for (const wchar_t* sessionId : { L"sid-a", L"sid-b", L"sid-c" })
+            {
+                T::Thread t;
+                t.sessionId = sessionId;
+                t.rootId = std::wstring{ L"root-" } + sessionId;
+                s.threads[t.sessionId] = t;
+            }
+            const Msg::StateDbRows rows = Msg::SplitStateDocument(T::ChannelStateToJson(s));
+            CHECK(rows.topics.size() == 3 && rows.topics[0].key == L"sid-a" && rows.topics[1].key == L"sid-b" && rows.topics[2].key == L"sid-c",
+                  "teams store: the document is cut into one row per thread, keyed by its session");
+            CHECK(rows.head.find(L"root-sid-a") == std::wstring::npos && rows.head.find(L"link-1") != std::wstring::npos,
+                  "teams store: the head row holds the delta link, and no thread");
+            std::unordered_map<std::wstring, Msg::StateDbRowStamp> stored;
+            for (const Msg::StateDbRow& row : rows.topics)
+            {
+                stored[row.key] = Msg::StampStateDbText(row.text);
+            }
+            const Msg::StateDbRowStamp storedHead = Msg::StampStateDbText(rows.head);
+            const auto planOf = [&stored, &storedHead](const T::ChannelState& changed) {
+                return Msg::PlanStateDbWrite(Msg::SplitStateDocument(T::ChannelStateToJson(changed)), true, storedHead, stored);
+            };
+            CHECK(planOf(s).Empty(), "teams store: a save of an unchanged state writes nothing");
+            T::ChannelState moved = s;
+            moved.threads[L"sid-b"].transcriptOffset = 4096;
+            CHECK(!planOf(moved).writeHead && planOf(moved).upserts == std::vector<size_t>{ 1 } && planOf(moved).deletes.empty(),
+                  "teams store: a thread's cursor that moved is one row (v1 wrote the whole file)");
+            T::ChannelState posted = s;
+            T::NoteOwnPost(posted.threads[L"sid-b"].ownPosts, L"9001", 5);
+            CHECK(!planOf(posted).writeHead && planOf(posted).upserts == std::vector<size_t>{ 1 },
+                  "teams store: a post into a thread is noted in that thread's row, and the head stays as it is (v1: the head's journal of every post)");
+            T::ChannelState polled = s;
+            polled.deltaLink = L"link-2";
+            CHECK(planOf(polled).writeHead && planOf(polled).upserts.empty(), "teams store: a poll's new link is the head row alone");
+            T::ChannelState gone = s;
+            gone.threads.erase(L"sid-c");
+            CHECK(!planOf(gone).writeHead && planOf(gone).upserts.empty() && planOf(gone).deletes == std::vector<std::wstring>{ L"sid-c" },
+                  "teams store: a row that left the state is deleted from the store");
+        }
+
+        // 2. The list's name before the row store is still read, a finished row with no close time takes its finish as the
+        //    close, and the head's old journal is a member this build knows: no save carries it on.
+        {
+            const auto old = json::Parse(L"{\"version\":1,\"teamId\":\"team\",\"channelId\":\"c\",\"ownPosts\":[{\"id\":\"1\",\"t\":2}],"
+                                         L"\"threads\":[{\"sessionId\":\"sid-9\",\"rootId\":\"900\",\"closedShownMs\":77}]}");
+            const auto oldState = old ? T::ChannelStateFromJson(*old) : std::nullopt;
+            CHECK(oldState && oldState->threads.count(L"sid-9") == 1 && oldState->threads.at(L"sid-9").closedAtMs == 77,
+                  "teams store: a list named threads is read, and a finished row with no close time counts its 30 days from the finish");
+            if (old && oldState)
+            {
+                StateCompat::LookedKeys looked;
+                json::Value roundTrip;
+                {
+                    StateCompat::ObserveLookups observe{ looked };
+                    if (const auto again = T::ChannelStateFromJson(*old))
+                    {
+                        roundTrip = T::ChannelStateToJson(*again);
+                    }
+                }
+                CHECK(StateCompat::ExtractResidue(*old, roundTrip, true, &looked).empty(),
+                      "teams store: the head's old journal and the list's old name are members this build knows: no save carries them on");
+            }
+        }
+
+        // 3. A closed session's row leaves 30 days after the session was found closed; an open one's never.
+        {
+            const int64_t now = 1'795'000'000'000LL;
+            T::ChannelState c;
+            const auto add = [&c](const wchar_t* sessionId, int64_t closedAtMs) {
+                T::Thread t;
+                t.sessionId = sessionId;
+                t.rootId = std::wstring{ L"root-" } + sessionId;
+                t.closedAtMs = closedAtMs;
+                c.threads[t.sessionId] = t;
+                T::Watched w;
+                w.messageId = std::wstring{ L"watch-" } + sessionId;
+                w.sessionId = sessionId;
+                c.watched.push_back(w);
+            };
+            add(L"open", 0);
+            add(L"closed-today", now - day);
+            add(L"closed-at-the-keep", now - T::kClosedThreadKeepMs);
+            add(L"closed-long-ago", now - T::kClosedThreadKeepMs - 1);
+            T::Watched legendWatch;
+            legendWatch.messageId = L"watch-legend"; // names no session: it stays
+            c.watched.push_back(legendWatch);
+            CHECK(T::kClosedThreadKeepMs == 30 * day, "teams store: a closed session's row is kept 30 days");
+            const std::vector<std::wstring> left = T::DropExpiredClosedThreads(c, now);
+            CHECK(left == std::vector<std::wstring>{ L"closed-long-ago" } && c.threads.size() == 3 && c.threads.count(L"closed-long-ago") == 0,
+                  "teams store: the row of a session closed more than 30 days ago leaves; one closed exactly 30 days ago, one closed today and an open one stay");
+            CHECK(c.watched.size() == 4 && std::none_of(c.watched.begin(), c.watched.end(), [](const T::Watched& w) { return w.sessionId == L"closed-long-ago"; }),
+                  "teams store: the watches of a row that left go with it, and no other watch");
+            CHECK(T::DropExpiredClosedThreads(c, now).empty(), "teams store: a second pass drops nothing");
+        }
+
+        // 4. A thread's own posts: noted, bounded, taken out by the read that met them, and the reader's fourth test.
+        {
+            std::map<std::wstring, int64_t> own;
+            T::NoteOwnPost(own, L"", 5);
+            CHECK(own.empty(), "teams store: a post with no id is not noted");
+            T::NoteOwnPost(own, L"a", 10, 2);
+            T::NoteOwnPost(own, L"b", 20, 2);
+            T::NoteOwnPost(own, L"c", 30, 2);
+            CHECK(own.size() == 2 && own.count(L"a") == 0 && own.count(L"b") == 1 && own.count(L"c") == 1, "teams store: at its bound the list drops its OLDEST post");
+            const std::vector<T::SeenReply> seen{ T::SeenReply{ L"b", 20, T::InboundKind::Tool } };
+            CHECK(T::ForgetReadOwnPosts(own, seen, 0) && own.size() == 1 && own.count(L"c") == 1, "teams store: a post that a read met leaves the list (the thread's memory has it)");
+            T::NoteOwnPost(own, L"d", 0); // Graph did not say when
+            CHECK(T::ForgetReadOwnPosts(own, {}, 31) && own.count(L"c") == 0 && own.count(L"d") == 1,
+                  "teams store: a post under the thread's floor leaves the list; one with no time stays until a read meets it");
+            CHECK(!T::ForgetReadOwnPosts(own, {}, 31), "teams store: nothing more to take out");
+            T::InboundMessage m;
+            m.id = L"d";
+            m.fromUserId = L"owner";
+            m.messageType = L"message";
+            m.text = L"a reply that starts with no sign";
+            CHECK(T::ClassifyInbound(m, L"owner", own, L"") == T::InboundKind::Own && T::ClassifyInbound(m, L"owner", {}, L"") == T::InboundKind::Owner,
+                  "teams store: a reply whose id is in its thread's list is Agentmaster's, whatever its text starts with");
+        }
+
+        // 5. The card's footer: written last, read back from the last line whatever stands above it.
+        const T::InstallIdentity install = T::InstallIdentityOf(L"WORK-PC", L"C:\\Users\\me\\.agentmaster");
+        const std::wstring sessionId = L"9f8e7d6c-1111-2222-3333-444444444444";
+        const std::wstring footer = T::CardFooterText(install, sessionId);
+        CHECK(footer == install.label + L" · " + install.id + L" · session 9f8e7d6c", "teams footer: the install's label and id, and the session's first 8 characters");
+        T::CardFacts f;
+        f.state = SessionState::Idle;
+        f.title = L"a title · session with words";
+        f.firstPrompt = L"fix it\nand say · session 00000000";
+        f.footer = footer;
+        const std::wstring plain = T::PlainTextFromTeamsHtml(T::SignedPostHtml(T::BuildCardHtml(f)));
+        const std::optional<T::CardFooter> parsed = T::ParseCardFooter(plain);
+        CHECK(parsed && parsed->installId == install.id && parsed->label == install.label && parsed->sessionPrefix == L"9f8e7d6c",
+              "teams footer: read back from the card's LAST line, whatever a title or a first prompt says above it");
+        CHECK(!T::ParseCardFooter(L"\u2699\uFE0F a card with no footer\nits legend line"), "teams footer: a card with no footer has none");
+        CHECK(!T::ParseCardFooter(L"label · 1a2b3c4d · session "), "teams footer: a footer with no session is none");
+        CHECK(!T::ParseCardFooter(L"label · 1A2B3C4D · session 9f8e7d6c") && !T::ParseCardFooter(L"label · 1a2b3c · session 9f8e7d6c"),
+              "teams footer: the install's id is 8 lower-case hex digits");
+        CHECK(!T::ParseCardFooter(L" · 1a2b3c4d · session 9f8e7d6c") && !T::ParseCardFooter(L"1a2b3c4d · session 9f8e7d6c"), "teams footer: a footer with no label is none");
+        CHECK(!T::ParseCardFooter(L"label · 1a2b3c4d · session 9f8e7d6c1"), "teams footer: more than 8 session characters is no footer of ours");
+        {
+            std::wstring stored = L"PC · profile · 1a2b3c4d · session 9f8e7d6c";
+            std::replace(stored.begin(), stored.end(), L' ', L'\x00A0'); // Teams may store a space as a no-break space
+            const auto fromStored = T::ParseCardFooter(stored);
+            CHECK(fromStored && fromStored->installId == L"1a2b3c4d" && fromStored->sessionPrefix == L"9f8e7d6c" && fromStored->label == L"PC · profile",
+                  "teams footer: no-break spaces read like spaces");
+            const auto shortId = T::ParseCardFooter(L"PC · profile · 1a2b3c4d · session sid-9");
+            CHECK(shortId && shortId->sessionPrefix == L"sid-9" && T::CardFooterText(install, L"sid-9").find(L"session sid-9") != std::wstring::npos,
+                  "teams footer: a session id shorter than 8 characters is written and read whole");
+        }
+        CHECK(!T::CardSaysClosed(plain), "teams footer: an open session's card does not say closed");
+        CHECK(T::CardFirstPromptOf(plain) == L"fix it\nand say · session 00000000", "teams footer: the first prompt is what stands between its lead and the card's last two lines");
+        {
+            T::CardFacts closedCard = f;
+            closedCard.live = false;
+            closedCard.firstPrompt = std::wstring(T::kCardFirstPromptMaxChars + 10, L'x');
+            const std::wstring closedPlain = T::PlainTextFromTeamsHtml(T::SignedPostHtml(T::BuildCardHtml(closedCard)));
+            CHECK(T::CardSaysClosed(closedPlain), "teams footer: a closed session's card says closed on its first line");
+            CHECK(T::CardFirstPromptOf(closedPlain) == std::wstring(T::kCardFirstPromptMaxChars, L'x'), "teams footer: the card's own notice of a cut prompt is not the owner's words");
+            T::CardFacts plainCard = f;
+            plainCard.firstPrompt.clear();
+            CHECK(T::CardFirstPromptOf(T::PlainTextFromTeamsHtml(T::SignedPostHtml(T::BuildCardHtml(plainCard)))).empty(), "teams footer: a card with no first prompt gives none");
+            CHECK(T::CardFirstPromptOf(std::wstring{ L"\u2699\uFE0F state\n" } + std::wstring{ T::kCardFirstPromptLead } + L"words\nnot the legend line\nfooter").empty(),
+                  "teams footer: a card whose lines are not where they are expected gives no first prompt (never a wrong one)");
+        }
+
+        // 6. Whose card a root is.
+        T::InboundMessage root;
+        root.id = L"700";
+        root.fromUserId = L"owner";
+        root.messageType = L"message";
+        root.text = plain;
+        root.subject = L"the card's subject";
+        root.webUrl = L"https://teams.example/l/700";
+        root.createdMs = 1000;
+        root.modifiedMs = 2000;
+        root.reactions = { R(T::kEmojiEsc, L"owner", 7) };
+        CHECK(T::OwnCardFooter(root, L"owner", install.id).has_value(), "teams adopt: the owner's signed root with this install's footer is one of its cards");
+        CHECK(!T::OwnCardFooter(root, L"owner", L"ffffffff"), "teams adopt: another install's card is not");
+        CHECK(!T::OwnCardFooter(root, L"someone-else", install.id) && !T::OwnCardFooter(root, L"", install.id), "teams adopt: another user's root, or an owner nobody knows, is not");
+        {
+            T::InboundMessage reply = root;
+            reply.replyToId = L"1";
+            T::InboundMessage deleted = root;
+            deleted.deleted = true;
+            T::InboundMessage systemMessage = root;
+            systemMessage.messageType = L"systemEventMessage";
+            T::InboundMessage unsignedRoot = root;
+            unsignedRoot.text = T::PlainTextFromTeamsHtml(T::BuildCardHtml(f)); // the same lines with no sign: the owner's own post that quotes a card
+            CHECK(!T::OwnCardFooter(reply, L"owner", install.id) && !T::OwnCardFooter(deleted, L"owner", install.id) && !T::OwnCardFooter(systemMessage, L"owner", install.id) &&
+                      !T::OwnCardFooter(unsignedRoot, L"owner", install.id),
+                  "teams adopt: a reply, a deleted root, a system message and a root with no sign are no cards");
+            T::InboundMessage search;
+            search.fromUserId = L"owner";
+            search.messageType = L"message";
+            search.subject = std::wstring{ T::kSearchSubject };
+            search.text = L"\u2699\uFE0F Ask here";
+            T::InboundMessage searchOfAnother = search;
+            searchOfAnother.fromUserId = L"someone-else";
+            CHECK(T::IsSearchRoot(search, L"owner") && !T::IsSearchRoot(root, L"owner") && !T::IsSearchRoot(searchOfAnother, L"owner") && !T::IsSearchRoot(search, L""),
+                  "teams adopt: a Search root is the owner's signed root with the Search subject");
+        }
+
+        // 7. Candidates: the youngest card of a session is its thread; the same card listed again replaces itself.
+        std::map<std::wstring, T::AdoptCandidate> candidates;
+        if (parsed)
+        {
+            T::NoteAdoptCandidate(candidates, *parsed, root);
+            T::InboundMessage younger = root;
+            younger.id = L"701";
+            younger.createdMs = 5000;
+            T::NoteAdoptCandidate(candidates, *parsed, younger);
+            T::InboundMessage older = root;
+            older.id = L"699";
+            older.createdMs = 500;
+            T::NoteAdoptCandidate(candidates, *parsed, older);
+            CHECK(candidates.size() == 1 && candidates.count(L"9f8e7d6c") == 1 && candidates.at(L"9f8e7d6c").rootId == L"701", "teams adopt: of several cards of one session the youngest is kept");
+            T::InboundMessage edited = younger;
+            edited.subject = L"another subject";
+            T::NoteAdoptCandidate(candidates, *parsed, edited);
+            const T::AdoptCandidate& kept = candidates.at(L"9f8e7d6c");
+            CHECK(kept.rootId == L"701" && kept.subject == L"another subject" && kept.createdMs == 5000 && kept.changedMs == 2000 && !kept.saysClosed &&
+                      kept.firstPrompt == L"fix it\nand say · session 00000000" && kept.reactions.size() == 1 && kept.webUrl == L"https://teams.example/l/700",
+                  "teams adopt: the same card listed again replaces itself, and a candidate keeps what the card shows");
+        }
+
+        // 8. Whose session: the registry's ids by their first 8 characters.
+        {
+            const auto index = T::SessionPrefixIndex({ sessionId, L"9f8e7d6c-ffff", L"abcdef01-1", L"", L"short" });
+            CHECK(index.size() == 3 && index.at(L"9f8e7d6c").count == 2 && index.at(L"abcdef01").count == 1 && index.at(L"abcdef01").id == L"abcdef01-1" &&
+                      index.at(L"short").count == 1 && index.count(L"") == 0,
+                  "teams adopt: sessions are looked up by their first 8 characters; an id shorter than that by all of it");
+        }
+
+        // 9. Whether a card becomes its session's thread now.
+        {
+            T::AdoptFacts a;
+            a.graphNowMs = 100 * day;
+            CHECK(T::DecideAdoption(a) == T::AdoptVerdict::Wait, "teams adopt: a card whose session the registry does not know waits (the fleet loads after the connector starts)");
+            a.sessionsWithPrefix = 2;
+            CHECK(T::DecideAdoption(a) == T::AdoptVerdict::Drop, "teams adopt: a card whose characters two sessions share belongs to nobody");
+            a.sessionsWithPrefix = 1;
+            a.sessionHasThread = true;
+            CHECK(T::DecideAdoption(a) == T::AdoptVerdict::Drop, "teams adopt: a session that has a thread takes no card");
+            a.sessionHasThread = false;
+            a.sessionOpen = true;
+            a.cardChangedMs = 1;
+            CHECK(T::DecideAdoption(a) == T::AdoptVerdict::Adopt, "teams adopt: an open session takes its card back whatever the card's age");
+            a.sessionOpen = false;
+            a.cardChangedMs = a.graphNowMs - T::kClosedThreadKeepMs;
+            CHECK(T::DecideAdoption(a) == T::AdoptVerdict::Adopt, "teams adopt: a closed session takes back a card that is not older than a closed row is kept");
+            a.cardChangedMs = a.graphNowMs - T::kClosedThreadKeepMs - 1;
+            CHECK(T::DecideAdoption(a) == T::AdoptVerdict::Wait, "teams adopt: a closed session's older card waits (its row would have left the store)");
+            a.cardChangedMs = 0;
+            CHECK(T::DecideAdoption(a) == T::AdoptVerdict::Adopt, "teams adopt: a card whose time is not known counts as young");
+        }
+
+        // 10. The row of an adopted thread, and the card's step for it.
+        if (candidates.count(L"9f8e7d6c") == 1)
+        {
+            const T::Thread row = T::AdoptedThread(sessionId, candidates.at(L"9f8e7d6c"), 9'000);
+            CHECK(row.sessionId == sessionId && row.rootId == L"701" && row.webUrl == L"https://teams.example/l/700" && row.createdMs == 5000,
+                  "teams adopt: the row is the session's, with the card as its root");
+            CHECK(row.adopted && !row.adoptedClosed && row.cardHash == 0 && row.cardFactsHash == 0 && row.stateLine == L"another subject",
+                  "teams adopt: what the card shows is not known, but for its state line and whether it said closed");
+            CHECK(row.historyDone && row.mirrorFromEnd && row.transcriptOffset == 0 && row.transcriptPath.empty(),
+                  "teams adopt: the history counts as replayed, and the mirror takes the transcript up at its end");
+            CHECK(row.floorMs == 9'000 && row.seen.empty() && row.rootReactions.size() == 1, "teams adopt: nothing written before now is read, and an emoji that is on the card already is no action");
+            CHECK(row.firstPrompt == L"fix it\nand say · session 00000000", "teams adopt: the first prompt the card shows stays on it");
+            T::Thread recorded = row;
+            T::CardFace face;
+            face.hash = 5;
+            face.factsHash = 6;
+            face.subject = L"s";
+            T::RecordCardFace(recorded, face);
+            CHECK(!recorded.adopted && !recorded.adoptedClosed && recorded.cardHash == 5 && recorded.cardFactsHash == 6 && recorded.stateLine == L"s",
+                  "teams adopt: the first card Graph takes makes the row a row like any other");
+        }
+        {
+            const int64_t longAgo = 3'600'000;
+            using V = T::CardStepVerdict;
+            CHECK(T::AdoptedCardVerdict(true, false, false, false, longAgo) == V::Wait, "teams adopt: an edit on its way is waited for");
+            CHECK(T::AdoptedCardVerdict(false, false, true, false, longAgo) == V::Edit, "teams adopt: a wrong state line is edited now");
+            CHECK(T::AdoptedCardVerdict(false, true, false, true, longAgo) == V::Edit, "teams adopt: a closed session whose card does not say so is edited now");
+            CHECK(T::AdoptedCardVerdict(false, true, false, false, longAgo) == V::Edit, "teams adopt: an open session whose card says closed is edited now");
+            CHECK(T::AdoptedCardVerdict(false, false, true, false, 0) == V::Wait, "teams adopt: inside the card's gap the edit waits");
+            CHECK(T::AdoptedCardVerdict(false, true, true, false, longAgo) == V::Slow, "teams adopt: an open session's card that is right is redrawn one card at a time");
+            CHECK(T::AdoptedCardVerdict(false, true, true, true, longAgo) == V::Leave, "teams adopt: a closed session's card that is right is final");
+        }
+
+        // 11. A run that ended in the middle of the read for its cards starts that read over.
+        {
+            T::ChannelState r;
+            r.deltaLink = L"a link";
+            CHECK(!T::ResetForAdoption(r) && r.deltaLink == L"a link", "teams adopt: a state that reads no cards keeps its link");
+            r.adopting = true;
+            CHECK(T::ResetForAdoption(r) && r.deltaLink.empty() && r.adopting, "teams adopt: a read for the cards that a run left unfinished starts over");
+            CHECK(!T::ResetForAdoption(r), "teams adopt: a link that is empty already is no change");
+        }
+
+        // 12. Where a mirror that takes a transcript up at its end starts: after the last COMPLETE line.
+        CHECK(T::OffsetAfterLastLineBreak("ab\ncd\nef", 100) == 106 && T::OffsetAfterLastLineBreak("ab\n", 0) == 3, "teams adopt: the byte after the tail's last line break");
+        CHECK(T::OffsetAfterLastLineBreak("abc", 7) == -1 && T::OffsetAfterLastLineBreak("", 7) == -1, "teams adopt: a tail with no line break has no such byte");
+
+        // 13. The footer is part of the card's text and no fact of the card.
+        {
+            T::CardFacts g;
+            g.title = L"t";
+            const uint64_t factsBefore = T::CardFactsHash(g);
+            const std::wstring bodyBefore = T::BuildCardHtml(g);
+            g.footer = footer;
+            const std::wstring bodyAfter = T::BuildCardHtml(g);
+            const std::wstring lastWords = L"session 9f8e7d6c</span>";
+            CHECK(T::CardFactsHash(g) == factsBefore && bodyAfter != bodyBefore && bodyAfter.size() > lastWords.size() &&
+                      bodyAfter.compare(bodyAfter.size() - lastWords.size(), lastWords.size(), lastWords) == 0,
+                  "teams footer: the footer ends the card's body, and is no fact of the card");
+        }
+    }
 }
 
 void TestTeams()
@@ -2400,4 +2770,5 @@ void TestTeams()
     TestTeamsCardRules();
     TestTeamsTick();
     TestTeamsSentPost();
+    TestTeamsRowStore();
 }

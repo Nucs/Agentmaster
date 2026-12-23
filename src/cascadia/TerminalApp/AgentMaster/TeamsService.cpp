@@ -31,9 +31,9 @@
 #include "ScreenSnapshot.h" // ParseScreenSnapshot: the window's styled screen read
 #include "TranscriptStore.h" // ReadSessionPresenceForPid: the status report's heartbeat; CollectMachineTempRoots: a new session's step leaves them out
 #include "TranscriptWatcher.h" // ProcessTranscriptStamp: the live mirror asks a transcript only when the watch saw it change (§15.11)
-#include "Persistence.h" // WriteStateDocument, LoadDirColorIndex, ResolveSessionColorHex
-#include "SessionRegistry.h" // SharedLiveForScan, SharedLiveForCards: the threads' and the board's sessions, shared lean records (§15.11)
-#include "StateFileGuard.h" // ReadStateFileUtf8, MarkStateFileSafeToReplace / MarkStateFileKeepBeforeReplace
+#include "Persistence.h" // LoadDirColorIndex, ResolveSessionColorHex
+#include "SessionRegistry.h" // SharedLiveForScan, SharedLiveForCards: the threads' and the board's sessions, shared lean records (§15.11); Ids, HeadlinesOf: a lost store's cards looked up
+#include "StateBackups.h" // StateBackups::CurrentWriter: this build's writer stamp on the stored document (PERSISTENCE.md §17)
 
 namespace Agentmaster::Teams
 {
@@ -41,10 +41,15 @@ namespace Agentmaster::Teams
     {
         /// <summary>The state is saved at most this often (a burst of changes is one write).</summary>
         constexpr int64_t kStateSaveGapMs = 2000;
-        /// <summary>The previous copy (".prev") is refreshed at most this often.</summary>
-        constexpr int64_t kStatePrevCopyGapMs = 60'000;
-        /// <summary>The journal is pruned this often.</summary>
+        /// <summary>The head's lists and the closed sessions' rows are pruned this often.</summary>
         constexpr int64_t kPruneGapMs = 3'600'000;
+        /// <summary>A state store that cannot be used now is tried again this often (TEAMS_CHANNEL.md §15.11); nothing of the channel is done meanwhile.</summary>
+        constexpr int64_t kStoreRetryMs = 60'000;
+        /// <summary>
+        /// The most posts this run remembers as Agentmaster's own outside the session threads (TeamsService::_runOwnPosts):
+        /// the roots it posted and its replies under the legend, in the Search thread and under the owner's new posts.
+        /// </summary>
+        constexpr size_t kRunOwnPostsMax = 1024;
         /// <summary>A failed legend post is tried again after this long.</summary>
         constexpr int64_t kLegendRetryMs = 60'000;
         /// <summary>The fleet board is built at most this often (it reads the registry and the folder colors).</summary>
@@ -291,11 +296,11 @@ namespace Agentmaster::Teams
         }
 
         /// <summary>
-        /// The state file's round trip (Persistence.h StateRoundTrip): what this build makes of a parsed file, so what it does
-        /// not understand (a newer build's members) is kept by the save (PERSISTENCE.md §17).
+        /// The state document's round trip: what this build makes of a stored document, so what it does not understand (a
+        /// newer build's members) is kept by the save (PERSISTENCE.md §17).
         /// </summary>
-        /// <param name="disk">The parsed file.</param>
-        /// <returns>This build's document for it (an empty object for a file it cannot read).</returns>
+        /// <param name="disk">The stored document.</param>
+        /// <returns>This build's document for it (an empty object for a document it cannot read).</returns>
         /// <exception cref="std::bad_alloc">If the document cannot be allocated.</exception>
         json::Value TeamsStateRoundTrip(const json::Value& disk)
         {
@@ -304,6 +309,96 @@ namespace Agentmaster::Teams
                 return ChannelStateToJson(*s);
             }
             return json::Value::MkObj();
+        }
+
+        /// <summary>
+        /// The residue of a stored state document (PERSISTENCE.md §17): what it holds that this build's loader does not read
+        /// — found by running the round trip over THIS document with its lookups observed, as the Telegram bot's store does
+        /// (Messaging.cpp StateDocumentResidue). Every save puts it back into the document it writes, so a newer build's
+        /// members outlive an older build's saves.
+        /// </summary>
+        /// <param name="stored">The document as the store holds it.</param>
+        /// <returns>The residue; null when this build represents the whole document.</returns>
+        /// <exception cref="std::bad_alloc">If the residue cannot be allocated.</exception>
+        std::shared_ptr<const StateCompat::ResidueNode> TeamsStateResidue(const json::Value& stored)
+        {
+            StateCompat::LookedKeys looked;
+            json::Value roundTrip;
+            {
+                // Only the loader's run over `stored` is observed: a member it asked for is one this build understands.
+                StateCompat::ObserveLookups observe{ looked };
+                roundTrip = TeamsStateRoundTrip(stored);
+            }
+            // Evidence that is not complete (an allocation failed while it was recorded) keeps every unwritten member.
+            StateCompat::ResidueNode residue = StateCompat::ExtractResidue(stored, roundTrip, true, looked.Complete() ? &looked : nullptr);
+            if (residue.empty())
+            {
+                return nullptr;
+            }
+            return std::make_shared<const StateCompat::ResidueNode>(std::move(residue));
+        }
+
+        /// <summary>
+        /// This build's writer stamp (StateCompat::WriterStamp): the first member of every state document it stores, as on
+        /// every other state document of the profile. Built once per process.
+        /// </summary>
+        /// <returns>The stamp.</returns>
+        /// <exception cref="std::bad_alloc">If the stamp cannot be allocated (at the first call).</exception>
+        const json::Value& TeamsWriterStamp()
+        {
+            static const json::Value stamp = [] {
+                const auto writer = StateBackups::CurrentWriter();
+                return StateCompat::WriterStamp(writer.version.empty() ? std::wstring{ L"0.0.0.0" } : writer.version,
+                                                writer.install.empty() ? std::wstring{ L"unknown" } : writer.install);
+            }();
+            return stamp;
+        }
+
+        /// <summary>
+        /// Renames a state store that cannot be used aside, with its write-ahead log and shared-memory files:
+        /// "&lt;store&gt;.could-not-read-&lt;yyyymmdd-hhmmss&gt;" (the state-file guard's naming, and the Telegram bot's for its
+        /// store). Its bytes are kept for a look later and never written over (Rule #16).
+        /// </summary>
+        /// <param name="dbPath">The store's file.</param>
+        /// <returns>The new name of the database file; "" when it could not be moved (the caller then leaves the store
+        /// where it is and does not make one over it).</returns>
+        std::wstring SetStoreAside(const std::wstring& dbPath) noexcept
+        {
+            try
+            {
+                SYSTEMTIME st{};
+                ::GetLocalTime(&st);
+                wchar_t stamp[32]{};
+                ::swprintf_s(stamp, L"%04u%02u%02u-%02u%02u%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                // A second set-aside within the same second (or a name left from an earlier one) takes the next free number.
+                std::wstring aside = dbPath + L".could-not-read-" + stamp;
+                bool moved = ::MoveFileExW(dbPath.c_str(), aside.c_str(), 0) != FALSE;
+                for (int n = 2; !moved && n < 100 && ::GetLastError() == ERROR_ALREADY_EXISTS; ++n)
+                {
+                    aside = dbPath + L".could-not-read-" + stamp + L"-" + std::to_wstring(n);
+                    moved = ::MoveFileExW(dbPath.c_str(), aside.c_str(), 0) != FALSE;
+                }
+                if (!moved)
+                {
+                    return {};
+                }
+                // The log holds commits the database file has not taken in: it goes with it (a look later opens the pair).
+                for (const wchar_t* suffix : { L"-wal", L"-shm" })
+                {
+                    const std::wstring from = dbPath + suffix;
+                    if (::GetFileAttributesW(from.c_str()) != INVALID_FILE_ATTRIBUTES)
+                    {
+                        ::MoveFileExW(from.c_str(), (aside + suffix).c_str(), 0);
+                    }
+                }
+                return aside;
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: "" — the store stays where it is, untouched, and the connector waits for it.
+                LogSwallowedException(L"TeamsService SetStoreAside");
+                return {};
+            }
         }
 
         /// <summary>A clock word the owner reads ("14:09", local time).</summary>
@@ -549,7 +644,8 @@ namespace Agentmaster::Teams
             std::filesystem::create_directories(dir, ec);
             if (ec)
             {
-                // The state cannot be saved; the connector still runs (the next save tries the folder again through the writer).
+                // The state store cannot be made without its folder: the tick's load says so in the status line and tries
+                // again every minute (§15.11); nothing is posted meanwhile.
                 _log(L"[teams] could not create " + dir + L" (error " + std::to_wstring(ec.value()) + L")");
             }
             TeamsConfig config;
@@ -559,16 +655,22 @@ namespace Agentmaster::Teams
                 _stopping = false;
                 _tickWake = false;
                 _http = std::make_shared<GraphClient>();
-                _stateFile = dir + L"\\" + ChannelStateFileLeaf(_config.teamId, _config.channelId);
-                // An empty state for this channel until the tick loads its file: nothing of a channel this service ran on
+                _stateFile = dir + L"\\" + ChannelStateDbLeaf(_config.teamId, _config.channelId);
+                // An empty state for this channel until the tick loads its store: nothing of a channel this service ran on
                 // before (its legend id, its threads) may be shown or acted on meanwhile.
                 _state = ChannelState{};
                 _state.teamId = _config.teamId;
                 _state.channelId = _config.channelId;
                 _stateDirty = false;
-                _stateFileReadable = false;
-                _lastPrevCopyMs = 0;
                 _lastPruneMs = 0;
+                // §15.11: what this run knows as its own posts outside the session threads, and the cards a read of the
+                // channel found, are this run's (a new run reads the channel again when it must).
+                _runOwnPosts.clear();
+                _adoptCandidates.clear();
+                _searchCandidateId.clear();
+                _searchCandidateMs = 0;
+                _adoptDue = false;
+                _adoptSeenCount = 0;
                 _owner = Owner{};
                 // What a stopped run had in flight (a history window, a root post) is not waited for: its answers never came.
                 _runtime.clear();
@@ -712,6 +814,25 @@ namespace Agentmaster::Teams
                 // Rule #18; recovery: the state keeps its last save (the next start mirrors from there).
                 LogSwallowedException(L"TeamsService::_stop (save)");
             }
+            try
+            {
+                // §15.11: the store is closed with the run — its log folded into the database file, its lock released. A
+                // start in this process (another channel, a changed setting) opens its own; one left open here would keep
+                // the lock, and the next start would find its store read-only.
+                std::lock_guard saveLk{ _saveMtx };
+                if (_stateDb)
+                {
+                    _stateDb->Checkpoint(true);
+                    _stateDb.reset();
+                }
+                _stateDbResidue.reset();
+                _stateWriteFailing = false;
+            }
+            catch (...)
+            {
+                // Rule #18; recovery: the store stays open until the service goes (its destructor closes it).
+                LogSwallowedException(L"TeamsService::_stop (store)");
+            }
             size_t dropped = 0;
             std::shared_ptr<Msg::SearchBridge> search;
             {
@@ -812,6 +933,14 @@ namespace Agentmaster::Teams
         try
         {
             _saveState(true);
+            // §15.11: the store's log is folded into the database file, so the file alone is the whole state (a copy of it
+            // made after the app closed is complete). The store stays open: the process ends in a moment, and a save that
+            // another thread makes until then still goes in.
+            std::lock_guard saveLk{ _saveMtx };
+            if (_stateDb)
+            {
+                _stateDb->Checkpoint(true);
+            }
         }
         catch (...)
         {
@@ -881,29 +1010,11 @@ namespace Agentmaster::Teams
 
     void TeamsService::_tickLoop() noexcept
     {
-        try
-        {
-            _loadState();
-        }
-        catch (...)
-        {
-            // Rule #18; recovery: the run starts with an empty state for the channel (the file is not replaced unread: the
-            // guard keeps a copy of a file it could not use).
-            LogSwallowedException(L"TeamsService::_loadState");
-        }
-        try
-        {
-            // The poll waits for this: it reads the delta link and the threads of the state just loaded (or of an empty one).
-            {
-                std::lock_guard lk{ _mtx };
-                _stateLoaded = true;
-            }
-            _cv.notify_all();
-        }
-        catch (...)
-        {
-            LogSwallowedException(L"TeamsService::_tickLoop (state loaded)");
-        }
+        // §15.11: the state is loaded from its store before anything of the channel is done — and when the store cannot be
+        // used now, nothing IS done until a later try opens it. A connector that works with no memory of what it posted
+        // makes every thread a second time; one that waits costs the owner a minute and a line in the status.
+        bool loaded = false;
+        int64_t loadRetryAtMs = 0;
         for (;;)
         {
             try
@@ -915,7 +1026,41 @@ namespace Agentmaster::Teams
                         break;
                     }
                 }
-                _tickOnce(TeamsNowMs());
+                if (!loaded && TeamsNowMs() >= loadRetryAtMs)
+                {
+                    try
+                    {
+                        loaded = _loadState();
+                    }
+                    catch (...)
+                    {
+                        // Rule #18; recovery: the store counts as not usable now, and is tried again in a minute. Nothing
+                        // of it was replaced: a store is only ever written through its own connection.
+                        LogSwallowedException(L"TeamsService::_loadState");
+                        loaded = false;
+                    }
+                    if (loaded)
+                    {
+                        // The poll waits for this: it reads the delta link and the threads of the state just loaded.
+                        {
+                            std::lock_guard lk{ _mtx };
+                            _stateLoaded = true;
+                            if (_problem.rfind(L"the state store", 0) == 0)
+                            {
+                                _problem.clear(); // an earlier try's problem: the store opened
+                            }
+                        }
+                        _cv.notify_all();
+                    }
+                    else
+                    {
+                        loadRetryAtMs = TeamsNowMs() + kStoreRetryMs;
+                    }
+                }
+                if (loaded)
+                {
+                    _tickOnce(TeamsNowMs());
+                }
             }
             catch (...)
             {
@@ -1121,6 +1266,13 @@ namespace Agentmaster::Teams
                 // so it cannot act on another install's posts. When a reader comes later, the poll asks for the lease then.
                 _hold = Hold::Working;
                 opened = true;
+                if (_state.adopting)
+                {
+                    // §15.11: an install that cannot read cannot look through the channel for its cards either. A read
+                    // that an earlier run began (it had a reader) is given up, so this run's new threads do not wait for it.
+                    _state.adopting = false;
+                    _stateDirty = true;
+                }
             }
             if (_takeOverWanted && _kindDecided)
             {
@@ -1494,7 +1646,7 @@ namespace Agentmaster::Teams
                 {
                     _state.legendId = id;
                     _state.legendCreatedMs = writtenMs; // §15.3: of two legends posted at one moment, the older is the legend
-                    _state.ownPosts[id] = now; // the journal: Agentmaster's own post, never read as the owner's (§7.2)
+                    _noteOwnPostLocked(id, L"", writtenMs); // the journal: Agentmaster's own post, never read as the owner's (§7.2)
                     _stateDirty = true;
                     _legendBoardHash = boardHash;
                     _lastLegendEditMs = now;
@@ -1588,6 +1740,7 @@ namespace Agentmaster::Teams
     {
         try
         {
+            std::vector<std::wstring> left; // the sessions whose rows leave the store in this pass
             {
                 std::lock_guard lk{ _mtx };
                 if (nowMs - _lastPruneMs >= kPruneGapMs)
@@ -1597,7 +1750,22 @@ namespace Agentmaster::Teams
                     {
                         _stateDirty = true;
                     }
+                    // §15.11: a closed session's row leaves 30 days after the session was found closed. Its thread stays
+                    // in Teams; nothing of it is in flight (a closed thread is finished, or nothing could finish it).
+                    left = DropExpiredClosedThreads(_state, nowMs);
+                    for (const std::wstring& sessionId : left)
+                    {
+                        _runtime.erase(sessionId);
+                    }
+                    if (!left.empty())
+                    {
+                        _stateDirty = true;
+                    }
                 }
+            }
+            if (!left.empty())
+            {
+                _log(L"[teams] " + std::to_wstring(left.size()) + L" thread row(s) of sessions closed more than 30 days ago left the store (the threads stay in Teams)");
             }
             _saveState(false);
         }
@@ -1608,7 +1776,7 @@ namespace Agentmaster::Teams
         }
     }
 
-    void TeamsService::_loadState()
+    bool TeamsService::_loadState()
     {
         TeamsConfig config;
         std::wstring file;
@@ -1617,80 +1785,148 @@ namespace Agentmaster::Teams
             config = _config;
             file = _stateFile;
         }
-        // Reads one candidate file into a state for THIS channel; nothing for a file that is not one.
-        const auto readState = [&config](const StateFileRead& read) -> std::optional<ChannelState> {
-            if (read.status != StateFileStatus::Read)
-            {
-                return std::nullopt;
-            }
-            const auto doc = json::Parse(read.text);
-            if (!doc)
-            {
-                return std::nullopt;
-            }
-            auto s = ChannelStateFromJson(*doc);
-            if (!s || s->teamId != config.teamId || s->channelId != config.channelId)
-            {
-                return std::nullopt;
-            }
-            return s;
-        };
+        // The store's own guard: no save runs while the store is opened, and a store that an earlier try (or an earlier run
+        // of this service, in a test) left open is closed first — its lock would make the open below read-only.
+        std::lock_guard saveLk{ _saveMtx };
+        _stateDb.reset();
+        _stateDbResidue.reset();
+        _stateWriteFailing = false;
         ChannelState state;
         state.teamId = config.teamId;
         state.channelId = config.channelId;
-        bool readable = false;
-        std::wstring note;
-        const StateFileRead read = ReadStateFileUtf8(file, kStartupStateReadRetryBudgetMs);
-        if (read.status == StateFileStatus::Missing)
+        std::vector<std::wstring> notes; // what the log says about the load, in order
+        std::wstring unusable; // why the store cannot be used NOW ("" = it can)
+        std::unique_ptr<Msg::StateDb> db;
+        std::shared_ptr<const StateCompat::ResidueNode> residue;
+        // Two rounds at most: the first may find a store that is damaged and set it aside; the second then makes a new one.
+        for (int round = 0; round < 2 && !db && unusable.empty(); ++round)
         {
-            readable = true; // the first start in this channel: nothing saved is the truth
-        }
-        else if (auto s = readState(read))
-        {
-            state = std::move(*s);
-            readable = true;
-            MarkStateFileSafeToReplace(file); // loaded: its first replace needs no second read
-        }
-        else
-        {
-            // The file is there but this start cannot use it (locked, torn, another format): the first save keeps a copy of it
-            // aside (PERSISTENCE.md §16), and the previous copy is the state to run with — without it every session would get a
-            // second thread.
-            if (read.status == StateFileStatus::Read)
+            std::wstring problem;
+            bool damagedOnOpen = false;
+            std::unique_ptr<Msg::StateDb> opened = Msg::StateDb::Open(file, true, problem, &damagedOnOpen);
+            std::wstring why; // why THIS store is set aside (it is damaged); "" = it is not
+            if (!opened)
             {
-                MarkStateFileKeepBeforeReplace(file); // an Unreadable read was marked by the reader itself
+                if (!damagedOnOpen)
+                {
+                    // Only unavailable now (locked, unreadable, no folder): left exactly as it is, and tried again later.
+                    unusable = L"it could not be opened (" + problem + L")";
+                    break;
+                }
+                why = problem;
             }
-            if (auto prev = readState(ReadStateFileUtf8(file + L".prev", kStartupStateReadRetryBudgetMs)))
+            else if (opened->ReadOnly())
             {
-                state = std::move(*prev);
-                note = L"[teams] the state file could not be used: its previous copy (.prev) was, and the file is kept aside before it is next written";
+                // Another process holds its lock, or its format is a newer build's: read by nobody here, written by nobody.
+                unusable = L"it is read-only (" + opened->ReadOnlyReason() + L")";
+                break;
             }
             else
             {
-                note = L"[teams] the state file could not be used and has no usable previous copy: starting without threads; the file is kept aside before it is next written";
+                std::wstring checkProblem;
+                std::wstring readProblem;
+                const bool sound = opened->QuickCheck(checkProblem);
+                std::optional<json::Value> doc = sound ? opened->Read(readProblem) : std::nullopt;
+                if (!sound)
+                {
+                    why = L"its check failed: " + checkProblem;
+                }
+                else if (!doc && !readProblem.empty())
+                {
+                    why = readProblem;
+                }
+                else if (!doc)
+                {
+                    db = std::move(opened); // a store that was made and never filled (a first start): an empty state for this channel
+                }
+                else if (StateCompat::FormatIsNewer(*doc, ChannelStateToJson(ChannelState{})))
+                {
+                    // PERSISTENCE.md §17's format guard on the document itself: a newer build's state is never saved over,
+                    // and a build that cannot save does not work in the channel.
+                    unusable = L"it holds a state of a newer format (version " + std::to_wstring(static_cast<long long>(doc->NumAt(StateCompat::kVersionKey))) +
+                               L"): use the newer build";
+                    break;
+                }
+                else
+                {
+                    std::optional<ChannelState> loaded = ChannelStateFromJson(*doc);
+                    if (!loaded)
+                    {
+                        why = L"it holds no state document this build reads";
+                    }
+                    else if (loaded->teamId != config.teamId || loaded->channelId != config.channelId)
+                    {
+                        why = L"it holds another channel's state"; // two channels on one file name (8 hex characters of a hash)
+                    }
+                    else
+                    {
+                        state = std::move(*loaded);
+                        residue = TeamsStateResidue(*doc);
+                        db = std::move(opened);
+                    }
+                }
+            }
+            if (!db && unusable.empty())
+            {
+                // Damaged — found at the open, the check, the read or the parse. Its bytes are kept under another name
+                // (Rule #16), and the next round makes a new store. The connection goes first: an open file cannot be renamed.
+                if (opened)
+                {
+                    opened->Close();
+                    opened.reset();
+                }
+                const std::wstring aside = SetStoreAside(file);
+                if (aside.empty())
+                {
+                    unusable = L"it cannot be used (" + why + L") and could not be moved aside";
+                    break;
+                }
+                notes.push_back(L"[teams] the state store could not be used (" + why + L"): it is kept aside as " + aside +
+                                L", and a new one is made — this install's threads are looked for in the channel");
             }
         }
+        if (!db && unusable.empty())
         {
-            std::lock_guard lk{ _mtx };
-            _state = std::move(state);
-            _stateDirty = false;
-            _stateFileReadable = readable;
+            unusable = L"a new one could not be made after the old one was set aside";
         }
-        if (!note.empty())
+        for (const std::wstring& note : notes)
         {
             _log(note);
         }
+        if (!unusable.empty())
+        {
+            // _noteProblem logs the line once (it logs a problem when its text changes), and the status line shows it.
+            _noteProblem(L"the state store cannot be used: " + unusable + L". Nothing is posted or read until it can be (tried again every minute)");
+            return false;
+        }
+        // §15.11: a run that ended while the channel was being read for this install's cards starts that read over.
+        const bool readStartsOver = ResetForAdoption(state);
+        const size_t rows = state.threads.size();
+        _stateDb = std::move(db);
+        _stateDbResidue = std::move(residue);
+        {
+            std::lock_guard lk{ _mtx };
+            _state = std::move(state);
+            _stateDirty = readStartsOver;
+        }
+        _log(L"[teams] the state store is open (" + file + L"): " + std::to_wstring(rows) + L" thread row(s)" +
+             (readStartsOver ? std::wstring{ L"; the read of the channel for this install's cards starts over" } : std::wstring{}));
+        return true;
     }
 
     void TeamsService::_saveState(bool force)
     {
         std::lock_guard saveLk{ _saveMtx };
+        if (!_stateDb)
+        {
+            // No store is open: a service that was never started (the tests' own), a run before its load, or a store that
+            // cannot be used now. Nothing is saved, and the state stays marked as changed.
+            return;
+        }
         json::Value doc;
-        std::wstring file;
-        bool copyPrev = false;
         {
             std::lock_guard lk{ _mtx };
-            if (!_stateDirty || _stateFile.empty())
+            if (!_stateDirty)
             {
                 return;
             }
@@ -1700,32 +1936,45 @@ namespace Agentmaster::Teams
                 return;
             }
             doc = ChannelStateToJson(_state);
-            file = _stateFile;
             _stateDirty = false;
             _lastSaveMs = now;
-            // The previous copy is refreshed only from a file this run could read: copying a file it could not use over the
-            // last good copy would destroy the one readable version left.
-            copyPrev = _stateFileReadable && now - _lastPrevCopyMs >= kStatePrevCopyGapMs;
-            if (copyPrev)
+        }
+        // PERSISTENCE.md §17: what the stored document holds that this build does not understand goes back into the document
+        // (a member the fresh one lacks, a value it wrote differently and did not change since), and the writer stamp leads it.
+        std::shared_ptr<const StateCompat::ResidueNode> carried;
+        if (_stateDbResidue)
+        {
+            StateCompat::ResidueNode stillCarried = StateCompat::ApplyResidue(doc, *_stateDbResidue);
+            if (!stillCarried.empty())
             {
-                _lastPrevCopyMs = now;
+                carried = std::make_shared<const StateCompat::ResidueNode>(std::move(stillCarried));
             }
         }
-        if (copyPrev)
+        StateCompat::SetWriterStamp(doc, TeamsWriterStamp());
+        // §15.11: only the rows whose text differs from what the store holds are written — the head, and the threads that
+        // changed. DURABLE, always: a commit lost in a power cut would make the next run post a thread's lines, or run the
+        // owner's reply, a second time; and a save comes at most every kStateSaveGapMs.
+        const Msg::StateDbWriteResult written = _stateDb->Write(doc, true);
+        if (!written.ok)
         {
-            std::error_code ec; // the first save has no file to copy yet: that fails quietly (the result is not needed)
-            (void)std::filesystem::copy_file(file, file + L".prev", std::filesystem::copy_options::overwrite_existing, ec);
+            {
+                std::lock_guard lk{ _mtx };
+                _stateDirty = true; // the rows on disk are the last committed ones: the next pass saves again
+            }
+            _stateWriteFailing = true;
+            // Logged when the text changes (_noteProblem), not at every pass of a store that stays unwritable.
+            _noteProblem(L"the state store could not be written (" + written.error + L"): the change is saved again at the next pass");
+            return;
         }
-        // PERSISTENCE.md §17: what the file holds that this build does not understand is kept; a newer format is not written.
-        const bool written = WriteStateDocument(file, std::move(doc), &TeamsStateRoundTrip);
-        std::lock_guard lk{ _mtx };
-        if (written)
+        _stateDbResidue = std::move(carried); // what this write carried is what the store holds that this build does not understand
+        if (_stateWriteFailing)
         {
-            _stateFileReadable = true;
-        }
-        else
-        {
-            _stateDirty = true; // the next pass tries again (the writer logged why)
+            _stateWriteFailing = false;
+            std::lock_guard lk{ _mtx };
+            if (_problem.rfind(L"the state store", 0) == 0)
+            {
+                _problem.clear(); // the store is written again
+            }
         }
     }
 
@@ -2173,12 +2422,205 @@ namespace Agentmaster::Teams
         }
     }
 
+    // ===== a lost store's threads found again (§15.11) ========================================================================
+
+    bool TeamsService::_noteCard(const InboundMessage& root)
+    {
+        std::lock_guard lk{ _mtx };
+        if (IsSearchRoot(root, _owner.id))
+        {
+            // The state's own Search root never comes here (_onChangedRoot handles it first): this is another one. While the
+            // channel is read for what this install posted, the YOUNGEST one is kept, to be the Search thread of a state
+            // that knows none.
+            if (_state.adopting && _state.searchId.empty() && (_searchCandidateId.empty() || root.createdMs >= _searchCandidateMs))
+            {
+                _searchCandidateId = root.id;
+                _searchCandidateMs = root.createdMs;
+            }
+            return true;
+        }
+        const std::optional<CardFooter> footer = OwnCardFooter(root, _owner.id, _install.id);
+        if (!footer)
+        {
+            return false; // not a card of this install's: the caller goes on (the owner's new post, another tool's root)
+        }
+        if (_state.adopting)
+        {
+            NoteAdoptCandidate(_adoptCandidates, *footer, root);
+        }
+        return true;
+    }
+
+    void TeamsService::_adoptStep()
+    {
+        if (!_registry)
+        {
+            return;
+        }
+        // Asked with no lock of the service's held (the registry has its own).
+        const size_t knownSessions = _registry->Count();
+        std::map<std::wstring, AdoptCandidate> candidates;
+        {
+            std::lock_guard lk{ _mtx };
+            if (_adoptCandidates.empty() || _state.adopting)
+            {
+                return; // nothing was found, or the channel is still being read: a younger card of a session may still come
+            }
+            // A look costs a list of every session id. It is made when the read has just ended, when a session with no
+            // thread asked for its card, and when the registry's size changed (the fleet loads after the connector starts,
+            // so a card can be found before its session is known).
+            if (!_adoptDue && knownSessions == _adoptSeenCount)
+            {
+                return;
+            }
+            _adoptDue = false;
+            _adoptSeenCount = knownSessions;
+            candidates = _adoptCandidates; // a copy: the registry is asked below with no lock held
+        }
+        const std::map<std::wstring, PrefixMatch> index = SessionPrefixIndex(_registry->Ids());
+        // Which of the sessions the cards name have an open tab now.
+        std::vector<std::wstring> named;
+        for (const auto& candidate : candidates)
+        {
+            const auto match = index.find(candidate.first);
+            if (match != index.end() && match->second.count == 1)
+            {
+                named.push_back(match->second.id);
+            }
+        }
+        std::set<std::wstring> openSessions;
+        for (const SessionHeadline& headline : _registry->HeadlinesOf(named))
+        {
+            if (headline.live)
+            {
+                openSessions.insert(headline.id);
+            }
+        }
+        const int64_t graphNow = _graphNowMs();
+        std::vector<std::wstring> adopted; // the sessions that took a card back
+        size_t dropped = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            for (const auto& candidate : candidates)
+            {
+                const std::wstring& prefix = candidate.first;
+                const AdoptCandidate& card = candidate.second;
+                const auto still = _adoptCandidates.find(prefix);
+                if (still == _adoptCandidates.end() || still->second.rootId != card.rootId)
+                {
+                    continue; // the poll thread replaced it meanwhile (a younger card): the next look takes that one
+                }
+                const auto match = index.find(prefix);
+                AdoptFacts facts;
+                facts.sessionsWithPrefix = match == index.end() ? 0 : match->second.count;
+                const std::wstring sessionId = facts.sessionsWithPrefix == 1 ? match->second.id : std::wstring{};
+                // "Has a thread" also while a root of its own is on its way: that post's answer makes the session's row,
+                // and a card taken back now would be replaced by it.
+                const auto runtime = sessionId.empty() ? _runtime.end() : _runtime.find(sessionId);
+                facts.sessionHasThread = !sessionId.empty() && (_state.threads.count(sessionId) > 0 || (runtime != _runtime.end() && runtime->second.rootPosting));
+                facts.sessionOpen = !sessionId.empty() && openSessions.count(sessionId) > 0;
+                facts.cardChangedMs = card.changedMs > 0 ? card.changedMs : card.createdMs;
+                facts.graphNowMs = graphNow;
+                const AdoptVerdict verdict = DecideAdoption(facts);
+                if (verdict == AdoptVerdict::Wait)
+                {
+                    continue; // its session is not known yet, or is closed and the card is old: looked at again later in this run
+                }
+                // A root that is some thread's root already is never given to a second session.
+                const bool rootTaken = std::any_of(_state.threads.begin(), _state.threads.end(), [&card](const auto& entry) { return entry.second.rootId == card.rootId; });
+                if (verdict == AdoptVerdict::Adopt && !rootTaken)
+                {
+                    _state.threads[sessionId] = AdoptedThread(sessionId, card, graphNow);
+                    _stateDirty = true;
+                    _runtime.erase(sessionId); // a fresh runtime: nothing of this thread is in flight
+                    adopted.push_back(sessionId);
+                }
+                else
+                {
+                    ++dropped;
+                }
+                _adoptCandidates.erase(still);
+            }
+        }
+        if (!adopted.empty() || dropped > 0)
+        {
+            std::wstring line = L"[teams] " + std::to_wstring(adopted.size()) + L" card(s) found in the channel are their sessions' threads again";
+            for (size_t k = 0; k < adopted.size() && k < 8; ++k)
+            {
+                line += (k == 0 ? L": " : L", ") + ShortId(adopted[k]);
+            }
+            if (adopted.size() > 8)
+            {
+                line += L", …";
+            }
+            if (dropped > 0)
+            {
+                line += L"; " + std::to_wstring(dropped) + L" left alone (the session has a thread, or two sessions share the card's characters)";
+            }
+            _log(line);
+        }
+    }
+
+    bool TeamsService::_mirrorFromEnd(const std::wstring& sessionId, const std::wstring& path)
+    {
+        const int64_t size = FileSizeOf(path);
+        if (size < 0)
+        {
+            return false; // the transcript is not there now: the mark stays, and the next look asks again
+        }
+        // The end of the last COMPLETE line: a tail is read, and a longer one when it holds no line break (one line can be
+        // megabytes long). With no line break in the largest window, the cursor is the file's end: the rest of that one
+        // line, when claude has written it, reads as a line that cannot be parsed, and is skipped.
+        int64_t cursor = size;
+        for (int64_t window = 64 * 1024;; window *= 4)
+        {
+            const int64_t from = (std::max)(int64_t{ 0 }, size - window);
+            const std::string tail = ReadFileRange(path, from, size);
+            if (tail.size() < static_cast<size_t>(size - from))
+            {
+                return false; // the file shrank or cannot be read now: the next look asks again
+            }
+            const int64_t after = OffsetAfterLastLineBreak(tail, from);
+            if (after >= 0)
+            {
+                cursor = after;
+                break;
+            }
+            if (from == 0)
+            {
+                cursor = 0; // the whole file is one line that is still being written: it is read when it is complete
+                break;
+            }
+            if (window >= kWindowMaxBytes)
+            {
+                break; // cursor = the file's end (above)
+            }
+        }
+        std::lock_guard lk{ _mtx };
+        const auto it = _state.threads.find(sessionId);
+        if (it == _state.threads.end())
+        {
+            return false; // the thread went meanwhile
+        }
+        if (it->second.mirrorFromEnd)
+        {
+            it->second.transcriptOffset = cursor;
+            it->second.mirrorFromEnd = false;
+            _stateDirty = true;
+            ThreadRuntime& rt = _runtime[sessionId];
+            rt.readOffset = -1; // the live mirror reads from the row's cursor
+            rt.followCaughtUp = false;
+        }
+        return true;
+    }
+
     // ===== the threads (§5, §6) ==============================================================================================
 
     void TeamsService::_threadsStep(int64_t nowMs)
     {
         bool canPost = false;
         bool canEdit = false;
+        bool adoptHold = false;
         TabColorMode mode = TabColorMode::WorkingDirectory;
         int64_t grace = 0;
         {
@@ -2192,11 +2634,17 @@ namespace Agentmaster::Teams
             canEdit = !_editsBy.empty();
             mode = _colorMode;
             grace = _idleGraceMs;
+            // §15.11: while the channel is read for this install's cards, no NEW thread is posted — a session whose card
+            // the read has not listed yet would get a second thread. Bounded: a read that cannot finish (the reader is
+            // gone) must not keep new sessions without a thread for good.
+            adoptHold = _state.adopting && nowMs - _startedMs < kAdoptHoldMaxMs;
         }
         if (!canPost || !_registry)
         {
             return; // nothing can be posted yet: the threads wait for a token (the transcript cursors keep their place)
         }
+        // §15.11: the cards that read found become their sessions' threads — before the loop below asks which session has none.
+        _adoptStep();
         if (nowMs - _dirColorsAtMs >= kDirColorsGapMs)
         {
             _dirColorsAtMs = nowMs;
@@ -2245,9 +2693,18 @@ namespace Agentmaster::Teams
                 bool launching = false;
                 bool wanted = false;
                 bool cardSettled = false;
+                bool cardWaits = false;
                 {
                     std::lock_guard lk{ _mtx };
                     hasThread = _state.threads.count(s.id) > 0;
+                    // §15.11: a card of this session's was found in the channel and is not its thread yet (the registry
+                    // learned of the session after the last look): the next pass's look takes it back, so no root is
+                    // posted for the session in this one.
+                    cardWaits = !hasThread && _adoptCandidates.count(s.id.substr(0, 8)) > 0;
+                    if (cardWaits)
+                    {
+                        _adoptDue = true;
+                    }
                     // §9.1: a session the owner's new post asked for, whose answer the tick has not settled yet: that post
                     // becomes its thread (set before the ask, and swapped for the thread under this same lock).
                     launching = !hasThread && _launching.count(s.id) > 0;
@@ -2260,9 +2717,12 @@ namespace Agentmaster::Teams
                         // §15.10: seen open in this run — when it leaves the open set from now on, the owner closed it (a
                         // session that was not seen open yet may only wait for its window to re-home its tab).
                         rt.seenOpen = true;
-                        if (Thread& thread = _state.threads[s.id]; thread.closedShownMs != 0)
+                        if (Thread& thread = _state.threads[s.id]; thread.closedShownMs != 0 || thread.closedAtMs != 0)
                         {
-                            thread.closedShownMs = 0; // open again: its thread is followed again, and a later close is finished again
+                            // Open again: its thread is followed again, a later close is finished again, and the row's 30
+                            // days (§15.11) count from that close.
+                            thread.closedShownMs = 0;
+                            thread.closedAtMs = 0;
                             _stateDirty = true;
                         }
                         _wantThread.erase(s.id);
@@ -2282,7 +2742,9 @@ namespace Agentmaster::Teams
                 }
                 if (!hasThread)
                 {
-                    if (!launching && (QualifiesForThread(s, nowMs, grace) || (wanted && s.live)))
+                    // Not while the channel is read for this install's cards, and not for a session whose card waits to be
+                    // taken back (§15.11): either would make a second thread.
+                    if (!adoptHold && !cardWaits && !launching && (QualifiesForThread(s, nowMs, grace) || (wanted && s.live)))
                     {
                         _postRoot(s, color, nowMs);
                     }
@@ -2372,6 +2834,16 @@ namespace Agentmaster::Teams
                 {
                     continue;
                 }
+                {
+                    // §15.11: found closed — the row's 30 days in the store count from here (an open session clears the
+                    // time again). Set before the finish below, which a card that cannot be edited may never reach.
+                    std::lock_guard lk{ _mtx };
+                    if (const auto it = _state.threads.find(sid); it != _state.threads.end() && it->second.closedAtMs == 0)
+                    {
+                        it->second.closedAtMs = nowMs;
+                        _stateDirty = true;
+                    }
+                }
                 bool finished = true; // a session the registry no longer knows: its card stays as it is
                 if (const auto record = _registry->Get(sid))
                 {
@@ -2419,6 +2891,8 @@ namespace Agentmaster::Teams
         }
         // As in the card's step: a clock that is never behind the session's own stamps, so the card says since when.
         CardFacts facts = CardFactsFromSession(s, colorHex, (std::max)(nowMs, Msg::CardStateSinceMs(s)));
+        // §15.11: the card's last line names this install and the session — by it a store that was lost finds this thread again.
+        facts.footer = CardFooterText(_install, s.id);
         // §15.10: the card's face — what the thread's row records once Graph took the post. A new thread's card has
         // nothing remembered, so its place facts are the session's own.
         CardFace face;
@@ -2478,7 +2952,7 @@ namespace Agentmaster::Teams
                     t.floorMs = rootWrittenMs;
                     _state.threads[sessionId] = std::move(t);
                     // The journal: the root is Agentmaster's own post — the poll never reads it as the owner's new session (§7.2).
-                    _state.ownPosts[id] = now;
+                    _noteOwnPostLocked(id, L"", rootWrittenMs);
                     _stateDirty = true;
                     _threadWriteEndedMs[id] = now; // §15.8: the delta lists the new root because of this post
                     rt.readOffset = -1;
@@ -2513,6 +2987,8 @@ namespace Agentmaster::Teams
         uint64_t shownHash = 0;
         uint64_t shownFactsHash = 0;
         int64_t sinceStartMs = 0;
+        bool adopted = false; // §15.11: the row was taken back from a card found in the channel — its hashes are not known
+        bool adoptedClosed = false; // that card said "closed"
         CardStepFacts step;
         CardFace face;
         TeamsConfig config;
@@ -2530,6 +3006,8 @@ namespace Agentmaster::Teams
             shownHash = t.cardHash;
             shownFactsHash = t.cardFactsHash;
             shownStateLine = t.stateLine;
+            adopted = t.adopted;
+            adoptedClosed = t.adoptedClosed;
             // §15.10: what a restart lost (the model of the newest reply, the effort, the context size) is taken from the card
             // itself, so the first render after a start says what the card in the channel says.
             face.place = CardPlaceFactsForThread(s, t);
@@ -2557,6 +3035,7 @@ namespace Agentmaster::Teams
         const int64_t cardNowMs = (std::max)(nowMs, Msg::CardStateSinceMs(s));
         CardFacts facts = CardFactsFromSession(s, colorHex, cardNowMs, firstPrompt);
         ApplyCardPlace(facts, face.place);
+        facts.footer = CardFooterText(_install, s.id); // §15.11: the card's last line — the install and the session
         face.subject = CardSubject(s.state, colorHex, facts.title);
         const std::wstring html = BuildCardHtml(facts);
         face.hash = CardHash(face.subject, html);
@@ -2628,7 +3107,12 @@ namespace Agentmaster::Teams
         // size that only ticks, or the same facts drawn differently, is not, or goes one card at a time.
         face.factsHash = CardFactsHash(facts);
         step.factsChanged = face.factsHash != shownFactsHash;
-        const CardStepVerdict verdict = DecideCardStep(step);
+        // §15.11: of a card that was taken back from the channel only two things are known — its state line and whether it
+        // said "closed". Wrong in either: an edit now. Right in both: an open session's card is redrawn in the drawing lane
+        // (after a lost store every card is such a card), a closed session's is final.
+        const CardStepVerdict verdict = adopted ? AdoptedCardVerdict(step.editQueued, face.subject == shownStateLine, step.closed == adoptedClosed, step.closed,
+                                                                     step.sinceLastEditMs) :
+                                                  DecideCardStep(step);
         if (verdict == CardStepVerdict::Leave)
         {
             return CardStepResult::Left; // the card's next real change brings this difference along
@@ -2745,6 +3229,7 @@ namespace Agentmaster::Teams
         std::wstring path;
         bool historyDone = false;
         bool look = false;
+        bool fromEnd = false; // §15.11: an adopted thread — its mirror takes the transcript up at its end
         {
             std::lock_guard lk{ _mtx };
             const auto it = _state.threads.find(s.id);
@@ -2754,6 +3239,7 @@ namespace Agentmaster::Teams
             }
             path = it->second.transcriptPath;
             historyDone = it->second.historyDone;
+            fromEnd = it->second.mirrorFromEnd;
             ThreadRuntime& rt = _runtime[s.id];
             if (path.empty() && nowMs - rt.lastResolveMs >= kResolveGapMs)
             {
@@ -2773,10 +3259,28 @@ namespace Agentmaster::Teams
             // nothing lasting is decided from it here — the next look, 10 s later at most, finds the file, and the mirror
             // reads it from its start. With no index (a start, an outage) it walks the folders, as before.
             // A CLOSED session is the exception: "no transcript" finishes its thread for good (_threadsStep), and that is a
-            // lasting decision — so its "none" is the folder walk's own verdict (ResolveClaudeTranscriptPath), asked once.
-            path = s.live ? LookupClaudeTranscriptPath(s.id) : ResolveClaudeTranscriptPath(s.id);
+            // lasting decision — so its "none" is the folder walk's own verdict (ResolveClaudeTranscriptPath). The index is
+            // asked first all the same: it knows the transcript of nearly every closed session, and the walk — hundreds of
+            // file probes — is then made only for the few it does not know (§15.11: after a lost store every closed
+            // session's thread comes back with no path in its row, and one pass looks them all up).
+            path = LookupClaudeTranscriptPath(s.id);
+            if (path.empty() && !s.live)
+            {
+                path = ResolveClaudeTranscriptPath(s.id);
+            }
             if (path.empty())
             {
+                if (fromEnd)
+                {
+                    // §15.11: no transcript exists, so there is no end to take it up at: whatever is written later is new,
+                    // and is mirrored from its start.
+                    std::lock_guard lk{ _mtx };
+                    if (const auto it = _state.threads.find(s.id); it != _state.threads.end() && it->second.mirrorFromEnd)
+                    {
+                        it->second.mirrorFromEnd = false;
+                        _stateDirty = true;
+                    }
+                }
                 return true; // not prompted yet: nothing to mirror
             }
             std::lock_guard lk{ _mtx };
@@ -2784,6 +3288,19 @@ namespace Agentmaster::Teams
             {
                 it->second.transcriptPath = path;
                 _stateDirty = true;
+            }
+        }
+        if (fromEnd)
+        {
+            // §15.11: the thread was taken back from a card in the channel, and holds its history already. The cursor goes to
+            // the transcript's end before anything is read — a read from the row's cursor (0) would post it all again.
+            if (FileSizeOf(path) < 0)
+            {
+                return true; // the transcript is not there: nothing can be mirrored (the mark stays: a file that comes back is taken up at its end)
+            }
+            if (!_mirrorFromEnd(s.id, path))
+            {
+                return false; // the file changed under the read: the next pass sets the cursor
             }
         }
         if (!historyDone)
@@ -3131,8 +3648,8 @@ namespace Agentmaster::Teams
             std::function<void(const GraphResult&)> after = last ? onDone : std::function<void(const GraphResult&)>{};
             // Known as Agentmaster's before its answer journals it: the poll may read the reply first (§7.2).
             _rememberOwnPost(rootId, parts[k], sign);
-            item.done = [this, sessionId, commit, after](const GraphResult& r) {
-                _journalPost(r);
+            item.done = [this, sessionId, rootId, commit, after](const GraphResult& r) {
+                _journalPost(r, rootId);
                 // A final answer moves the cursor — a write given up too, which would only fail again after a restart; a refusal
                 // of the client's own (not a Graph address) does not.
                 if (commit > 0 && !r.refused)
@@ -3166,7 +3683,7 @@ namespace Agentmaster::Teams
         }
     }
 
-    void TeamsService::_journalPost(const GraphResult& r) noexcept
+    void TeamsService::_journalPost(const GraphResult& r, const std::wstring& rootId) noexcept
     {
         try
         {
@@ -3179,14 +3696,49 @@ namespace Agentmaster::Teams
             {
                 return;
             }
+            const int64_t writtenMs = ParseGraphTimeMs(r.body.StrAt(L"createdDateTime")); // Graph's own time of the post (0 = not said)
             std::lock_guard lk{ _mtx };
-            _state.ownPosts[id] = TeamsNowMs();
-            _stateDirty = true;
+            _noteOwnPostLocked(id, rootId, writtenMs);
         }
         catch (...)
         {
+            // Rule #18. Recovery: this post is known as Agentmaster's by its sign alone (§15.2: the sign is the rule, the
+            // id is the belt under it).
             LogSwallowedException(L"TeamsService::_journalPost");
         }
+    }
+
+    void TeamsService::_noteOwnPostLocked(const std::wstring& messageId, const std::wstring& rootId, int64_t writtenMs)
+    {
+        if (messageId.empty())
+        {
+            return;
+        }
+        if (!rootId.empty())
+        {
+            for (auto& entry : _state.threads)
+            {
+                Thread& thread = entry.second;
+                if (thread.rootId != rootId)
+                {
+                    continue;
+                }
+                // A session's thread: the id goes into the thread's own row (§15.11) — unless a read met the reply already
+                // (it is in the thread's memory then, and no read handles it again), or it lies under the thread's floor,
+                // which no read reaches.
+                const bool met = std::any_of(thread.seen.begin(), thread.seen.end(), [&messageId](const SeenReply& reply) { return reply.id == messageId; });
+                const bool underFloor = writtenMs > 0 && writtenMs < thread.floorMs;
+                if (!met && !underFloor)
+                {
+                    NoteOwnPost(thread.ownPosts, messageId, writtenMs);
+                    _stateDirty = true;
+                }
+                return;
+            }
+        }
+        // A root, or a reply in a thread that is no session's (the legend's, the Search thread, the owner's new post): this
+        // run's list. Those places are read against a time mark of this run, so the list need not outlive it.
+        NoteOwnPost(_runOwnPosts, messageId, writtenMs > 0 ? writtenMs : _graphNowMs(), kRunOwnPostsMax);
     }
 
     void TeamsService::_rememberOwnPost(const std::wstring& rootId, const std::wstring& html, std::wstring_view sign) noexcept
@@ -3232,8 +3784,7 @@ namespace Agentmaster::Teams
                 if (entry.first == fingerprint)
                 {
                     // Agentmaster's own post, read before its answer journaled it: journaled now, never read as the owner's.
-                    _state.ownPosts[m.id] = TeamsNowMs();
-                    _stateDirty = true;
+                    _noteOwnPostLocked(m.id, rootId, m.createdMs);
                     return true;
                 }
             }
@@ -3928,6 +4479,14 @@ namespace Agentmaster::Teams
             if (link.empty())
             {
                 _fullSync = true; // the channel is read from its start: what it lists reports no change (§15.8)
+                if (_state.threads.empty() && !_state.adopting)
+                {
+                    // §15.11: the whole channel is about to be read, and the store knows no thread — a first start, or a
+                    // store that was lost. Every card of this install's that the read lists is a thread to take back
+                    // (_noteCard), and no new thread is posted until the read is done (_threadsStep, kAdoptHoldMaxMs).
+                    _state.adopting = true;
+                    _stateDirty = true;
+                }
             }
             // §15.8: a write of Agentmaster's own that ended after the poll BEFORE this one explains why this one lists its
             // thread. The two times are kept here, where the delta is about to be read.
@@ -4042,8 +4601,13 @@ namespace Agentmaster::Teams
                 std::lock_guard lk{ _mtx };
                 if (_hold == Hold::Working)
                 {
-                    _state.deltaLink = next;
-                    _stateDirty = true;
+                    // §15.11: the link is in the store's head row. A link that is the same text leaves the state as it
+                    // is, so a poll that changed nothing writes nothing.
+                    if (_state.deltaLink != next)
+                    {
+                        _state.deltaLink = next;
+                        _stateDirty = true;
+                    }
                     _checkingLink.clear();
                 }
                 else if (_hold == Hold::Checking)
@@ -4075,9 +4639,31 @@ namespace Agentmaster::Teams
                 // channel was looked through by now — a legend that was there (the oldest one) is adopted, so no second one
                 // is posted, and its leases are read at once; with none found, the tick may post one.
                 std::wstring adopted;
+                std::wstring searchAdopted;
+                size_t cardsFound = 0;
+                bool cardReadDone = false;
                 {
                     std::lock_guard lk{ _mtx };
                     _fullSync = false; // from here on the delta lists CHANGES (§15.8)
+                    if (_state.adopting && _hold == Hold::Working && _heldRoots.empty())
+                    {
+                        // §15.11: the read for this install's cards is done — the whole channel was listed, and every root
+                        // of it went through _onChangedRoot (the ones kept while the start's checks ran were handled before
+                        // this read went on). The tick takes the cards back as threads at its next pass (_adoptStep), and
+                        // new threads are posted again.
+                        _state.adopting = false;
+                        _stateDirty = true;
+                        _adoptDue = true;
+                        cardReadDone = true;
+                        cardsFound = _adoptCandidates.size();
+                        if (_state.searchId.empty() && !_searchCandidateId.empty())
+                        {
+                            _state.searchId = _searchCandidateId; // the youngest Search root in the channel: no second one is posted
+                            searchAdopted = _searchCandidateId;
+                        }
+                        _searchCandidateId.clear();
+                        _searchCandidateMs = 0;
+                    }
                     if (!_channelSearched)
                     {
                         _channelSearched = true;
@@ -4096,6 +4682,12 @@ namespace Agentmaster::Teams
                 if (!adopted.empty())
                 {
                     _log(L"[teams] a legend is in the channel already (message " + adopted + L"): it is adopted, and no second one is posted");
+                }
+                if (cardReadDone)
+                {
+                    _log(L"[teams] the channel was read for this install's cards: " + std::to_wstring(cardsFound) + L" found that belong to no thread yet" +
+                         (searchAdopted.empty() ? std::wstring{} : L"; the Search thread is message " + searchAdopted));
+                    _wake(); // the tick takes the cards back now, and posts the threads that waited for this read
                 }
                 return changed ? PollOutcome::Changed : PollOutcome::Unchanged;
             }
@@ -4373,6 +4965,13 @@ namespace Agentmaster::Teams
         {
             return; // Agentmaster's own root (a card, the legend), read before its answer journaled it (a belt: its sign says so too)
         }
+        if (_noteCard(root))
+        {
+            // §15.11: one of this install's session cards, or a Search root, that belongs to no thread. While the channel is
+            // read for them it was kept as a thread to take back; at any other time it is the card of a session whose row
+            // left the store, and nothing is done with it.
+            return;
+        }
         bool wizard = false;
         bool offered = false;
         bool offerEnded = false;
@@ -4396,7 +4995,7 @@ namespace Agentmaster::Teams
             }
             if (!wizard && !offered && !offerEnded)
             {
-                verdict = ClassifyNewRoot(root, ownerId, _state.ownPosts, markers);
+                verdict = ClassifyNewRoot(root, ownerId, _runOwnPosts, markers); // the roots this run posted (a root of an earlier run: its sign)
                 // Handled once (ChannelState::doneRoots): it had its step or its offer, in this run or in an earlier one.
                 done = _state.doneRoots.count(root.id) > 0;
             }
@@ -4534,7 +5133,9 @@ namespace Agentmaster::Teams
                 SeenReply r;
                 r.id = m.id;
                 r.ms = m.createdMs;
-                r.kind = ClassifyInbound(m, _owner.id, _state.ownPosts, _config.foreignMarkers);
+                // §15.2's fourth test reads the THREAD's own list (§15.11): the ids of the posts Agentmaster made here whose
+                // answers came and that no read has met yet.
+                r.kind = ClassifyInbound(m, _owner.id, it->second.ownPosts, _config.foreignMarkers);
                 if (r.kind == InboundKind::Owner)
                 {
                     owners.push_back(m);
@@ -4546,6 +5147,9 @@ namespace Agentmaster::Teams
                 it->second.floorMs = unseen.front().createdMs; // nothing older than the oldest reply read is read later
             }
             RememberSeen(it->second.seen, it->second.floorMs, read);
+            // What this read met is in the thread's memory now, and what lies under its floor is never read: neither needs
+            // its entry in the list of own posts any more, so the row stays small.
+            ForgetReadOwnPosts(it->second.ownPosts, it->second.seen, it->second.floorMs);
             _stateDirty = true;
         }
         if (cut)
@@ -5838,7 +6442,7 @@ namespace Agentmaster::Teams
         item.body = BuildImagePostJson(captionHtml, png);
         item.what = L"picture in " + sessionId.substr(0, 8);
         item.lane = sessionId;
-        item.done = [this](const GraphResult& r) { _journalPost(r); };
+        item.done = [this, rootId](const GraphResult& r) { _journalPost(r, rootId); };
         _enqueue(std::move(item));
     }
 
@@ -6368,6 +6972,12 @@ namespace Agentmaster::Teams
             {
                 return;
             }
+            if (_state.adopting && nowMs - _startedMs < kAdoptHoldMaxMs)
+            {
+                // §15.11: the channel is being read for what this install posted before (a store that was lost). A Search
+                // root that the read lists becomes the Search thread; a new one is posted only when the read found none.
+                return;
+            }
             _searchPosting = true;
             config = _config;
             owner = _owner;
@@ -6384,7 +6994,7 @@ namespace Agentmaster::Teams
         item.done = [this](const GraphResult& r) {
             try
             {
-                _journalPost(r);
+                _journalPost(r, L""); // a root: this run's list
                 const std::wstring id = r.Ok() ? r.body.StrAt(L"id") : std::wstring{};
                 std::lock_guard lk{ _mtx };
                 _searchPosting = false;
@@ -6436,7 +7046,7 @@ namespace Agentmaster::Teams
         std::vector<InboundMessage> fresh;
         {
             std::lock_guard lk{ _mtx };
-            fresh = NewOwnerReplies(replies.body, _owner.id, _state.ownPosts, readTo, _config.foreignMarkers);
+            fresh = NewOwnerReplies(replies.body, _owner.id, _runOwnPosts, readTo, _config.foreignMarkers);
         }
         for (const InboundMessage& m : fresh)
         {
@@ -6735,8 +7345,8 @@ namespace Agentmaster::Teams
         item.rootId = rootId;
         item.what = L"reply under post " + rootId;
         item.lane = L"post:" + rootId; // no session's lane (the post is no thread yet): its replies keep their order
-        item.done = [this, onDone](const GraphResult& r) {
-            _journalPost(r);
+        item.done = [this, onDone, rootId](const GraphResult& r) {
+            _journalPost(r, rootId); // a session's thread: its row; any other post's thread: this run's list
             if (onDone)
             {
                 onDone(r);
@@ -6976,7 +7586,7 @@ namespace Agentmaster::Teams
         std::vector<InboundMessage> fresh;
         {
             std::lock_guard lk{ _mtx };
-            fresh = NewOwnerReplies(replies.body, _owner.id, _state.ownPosts, readTo, _config.foreignMarkers);
+            fresh = NewOwnerReplies(replies.body, _owner.id, _runOwnPosts, readTo, _config.foreignMarkers);
         }
         for (const InboundMessage& m : fresh)
         {
