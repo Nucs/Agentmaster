@@ -1,0 +1,1037 @@
+// SPDX-FileCopyrightText: 2026 Eli Belash <elibelash@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Agentmaster M5 — the harness's way INTO the real TeamsService (TEAMS_CHANNEL.md §15.13, M9), in two parts:
+//
+//   * FakeChannel: a stand-in for ONE Teams channel behind GraphClient. It answers the Graph calls the connector makes —
+//     the channel's delta, a root, a thread's replies by pages (newest first, 50 at most, `@odata.nextLink`), one message,
+//     a post, a reply, an edit, setReaction / unsetReaction — from a list of messages in memory, with a clock of its own
+//     (Graph's: the Date header and every createdDateTime). The "Teams client" side (UserPosts, UserReplies, UserReacts)
+//     writes into the same list, as the owner or as anyone else. It encodes what was MEASURED in the owner's channel
+//     (TEAMS.md §15.1 #14b): a new reply, a reaction on a reply and a reaction on a root each bring the thread's root into
+//     the next delta read; replies are listed newest first.
+//   * TeamsServiceTestPeer: the friend TeamsService.h names. It arms a service that was never started (the stand-in as its
+//     client, a token no sign-in made, no wait between reads), then runs ONE poll or sends the queued writes the way the
+//     service's own threads do — with no thread, no clock to wait for and no network.
+//
+// A header of its own (as messaging_test_peer.h): one program may define a class only once, and the service's tests may
+// be split over files later.
+//
+// ⚠ Only for a service that was never started (no Apply with teamsEnabled): nothing here waits for a thread, and the
+// service's threads would run beside the test.
+
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <ctime>
+#include <cwchar>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "../GraphClient.h"
+#include "../TeamsAuth.h"
+#include "../TeamsModels.h"
+#include "../TeamsService.h"
+
+namespace Agentmaster::Teams
+{
+    /// <summary>A Unix time in ms as Graph writes times ("2026-11-18T11:42:29.199Z"): what the stand-in puts on messages.</summary>
+    /// <param name="unixMs">The time (Unix ms, not negative).</param>
+    /// <returns>The ISO text ("" when the time cannot be converted).</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring FakeGraphTime(int64_t unixMs)
+    {
+        const std::time_t secs = static_cast<std::time_t>(unixMs / 1000);
+        std::tm utc{};
+        if (gmtime_s(&utc, &secs) != 0)
+        {
+            return {};
+        }
+        wchar_t buf[40] = {};
+        swprintf_s(buf, L"%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec,
+                   static_cast<int>(unixMs % 1000));
+        return buf;
+    }
+
+    /// <summary>
+    /// A stand-in for one Teams channel behind GraphClient (see the file header). Thread-safe by one lock, though the
+    /// harness drives it from one thread.
+    /// </summary>
+    class FakeChannel final : public GraphClient
+    {
+    public:
+        /// <summary>One message of the stand-in channel: a root, or a reply under one.</summary>
+        struct Post
+        {
+            /// <summary>Its id (a number as text, as Teams' ids are).</summary>
+            std::wstring id;
+            /// <summary>The root it replies to ("" = it is a root).</summary>
+            std::wstring rootId;
+            /// <summary>Who wrote it (a user's object id).</summary>
+            std::wstring userId;
+            /// <summary>Its body's HTML, exactly as it was sent.</summary>
+            std::wstring html;
+            /// <summary>A root's subject.</summary>
+            std::wstring subject;
+            /// <summary>When it was written (the channel's clock, Unix ms).</summary>
+            int64_t createdMs{ 0 };
+            /// <summary>When it last changed (the channel's clock, Unix ms).</summary>
+            int64_t modifiedMs{ 0 };
+            /// <summary>It was deleted.</summary>
+            bool deleted{ false };
+            /// <summary>Its reactions, in the order they were set.</summary>
+            std::vector<Reaction> reactions;
+            /// <summary>The channel's change counter when this message — or, for a root, anything under it — last changed.</summary>
+            uint64_t changed{ 0 };
+        };
+
+        /// <summary>One call the connector made, for the tests that count requests.</summary>
+        struct CallRecord
+        {
+            /// <summary>The HTTP method.</summary>
+            std::wstring method;
+            /// <summary>The path and query asked for (a link Graph handed back is kept as its path).</summary>
+            std::wstring path;
+        };
+
+        /// <summary>Makes an empty channel whose clock is the PC's now.</summary>
+        /// <param name="teamId">The team's id (no character a URL escapes: the stand-in compares paths as text).</param>
+        /// <param name="channelId">The channel's id (the same rule).</param>
+        /// <param name="ownerId">The owner: every write THROUGH the connector is this user's, as in the real channel.</param>
+        /// <exception cref="std::bad_alloc">If the strings cannot be allocated.</exception>
+        FakeChannel(const std::wstring& teamId, const std::wstring& channelId, std::wstring ownerId) :
+            _base(ChannelMessagesPath(teamId, channelId)),
+            _ownerId(std::move(ownerId)),
+            _clockMs(TeamsNowMs())
+        {
+        }
+
+        // ----- the channel's clock (Graph's) -----
+
+        /// <summary>Sets the channel's clock: what the Date header and every later createdDateTime say.</summary>
+        /// <param name="unixMs">The time (Unix ms).</param>
+        void SetClock(int64_t unixMs)
+        {
+            std::lock_guard lk{ _lock };
+            _clockMs = unixMs;
+        }
+
+        /// <summary>The channel's clock now.</summary>
+        /// <returns>Unix ms.</returns>
+        int64_t Clock() const
+        {
+            std::lock_guard lk{ _lock };
+            return _clockMs;
+        }
+
+        // ----- the Teams client's side: a person writes in the channel -----
+
+        /// <summary>A user writes a new post (a root).</summary>
+        /// <param name="userId">Who writes.</param>
+        /// <param name="html">The body's HTML.</param>
+        /// <param name="createdMs">When (0 = the channel's clock now).</param>
+        /// <returns>The post's id.</returns>
+        /// <exception cref="std::bad_alloc">If the message cannot be stored.</exception>
+        std::wstring UserPosts(const std::wstring& userId, const std::wstring& html, int64_t createdMs = 0)
+        {
+            std::lock_guard lk{ _lock };
+            return _add(L"", userId, html, L"", createdMs);
+        }
+
+        /// <summary>A user writes a reply under a root.</summary>
+        /// <param name="rootId">The root.</param>
+        /// <param name="userId">Who writes.</param>
+        /// <param name="html">The body's HTML.</param>
+        /// <param name="createdMs">When (0 = the channel's clock now).</param>
+        /// <returns>The reply's id ("" when the root does not exist).</returns>
+        /// <exception cref="std::bad_alloc">If the message cannot be stored.</exception>
+        std::wstring UserReplies(const std::wstring& rootId, const std::wstring& userId, const std::wstring& html, int64_t createdMs = 0)
+        {
+            std::lock_guard lk{ _lock };
+            if (!_find(rootId))
+            {
+                return {};
+            }
+            return _add(rootId, userId, html, L"", createdMs);
+        }
+
+        /// <summary>A user puts an emoji on a message (a root or a reply).</summary>
+        /// <param name="messageId">The message.</param>
+        /// <param name="userId">Who reacts.</param>
+        /// <param name="emoji">The emoji.</param>
+        /// <param name="atMs">When (0 = the channel's clock now).</param>
+        /// <returns>True when the message exists.</returns>
+        /// <exception cref="std::bad_alloc">If the reaction cannot be stored.</exception>
+        bool UserReacts(const std::wstring& messageId, const std::wstring& userId, std::wstring_view emoji, int64_t atMs = 0)
+        {
+            std::lock_guard lk{ _lock };
+            return _react(messageId, userId, emoji, true, atMs);
+        }
+
+        /// <summary>A user deletes a message: it stays listed, marked deleted (as Graph lists a deleted message).</summary>
+        /// <param name="messageId">The message.</param>
+        /// <returns>True when the message exists.</returns>
+        bool UserDeletes(const std::wstring& messageId)
+        {
+            std::lock_guard lk{ _lock };
+            Post* p = _find(messageId);
+            if (!p)
+            {
+                return false;
+            }
+            p->deleted = true;
+            p->modifiedMs = _clockMs;
+            _touch(*p);
+            return true;
+        }
+
+        /// <summary>
+        /// Leaves a reply out of the replies LISTING until Reveal (the message itself can still be read by its id): Graph can
+        /// list a reply after it lists a newer one (TEAMS.md §15.2, O10). Neither call changes the delta.
+        /// </summary>
+        /// <param name="replyId">The reply.</param>
+        /// <exception cref="std::bad_alloc">If the id cannot be stored.</exception>
+        void HideFromListing(const std::wstring& replyId)
+        {
+            std::lock_guard lk{ _lock };
+            _hidden.insert(replyId);
+        }
+
+        /// <summary>Lists a reply again that HideFromListing left out.</summary>
+        /// <param name="replyId">The reply.</param>
+        void Reveal(const std::wstring& replyId)
+        {
+            std::lock_guard lk{ _lock };
+            _hidden.erase(replyId);
+        }
+
+        // ----- failures -----
+
+        /// <summary>Makes the next calls fail, whatever they ask.</summary>
+        /// <param name="count">How many calls.</param>
+        /// <param name="httpStatus">The status they answer (0 = no answer at all: a transport failure).</param>
+        void FailNext(int count, int httpStatus)
+        {
+            FailAfter(0, count, httpStatus);
+        }
+
+        /// <summary>Answers some calls as usual, then makes the calls after them fail (the second page of a read, say).</summary>
+        /// <param name="answered">How many calls are answered first.</param>
+        /// <param name="count">How many calls fail after them.</param>
+        /// <param name="httpStatus">The status they answer (0 = no answer at all: a transport failure).</param>
+        void FailAfter(int answered, int count, int httpStatus)
+        {
+            std::lock_guard lk{ _lock };
+            _failSkip = answered;
+            _failNext = count;
+            _failStatus = httpStatus;
+        }
+
+        // ----- what the tests look at -----
+
+        /// <summary>One message by its id.</summary>
+        /// <param name="id">The id.</param>
+        /// <returns>A copy; nothing when no message has the id.</returns>
+        /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+        std::optional<Post> Get(const std::wstring& id) const
+        {
+            std::lock_guard lk{ _lock };
+            for (const Post& p : _posts)
+            {
+                if (p.id == id)
+                {
+                    return p;
+                }
+            }
+            return std::nullopt;
+        }
+
+        /// <summary>The replies under a root, oldest first (hidden ones too).</summary>
+        /// <param name="rootId">The root.</param>
+        /// <returns>Copies.</returns>
+        /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+        std::vector<Post> Replies(const std::wstring& rootId) const
+        {
+            std::lock_guard lk{ _lock };
+            std::vector<Post> out;
+            for (const Post& p : _posts)
+            {
+                if (p.rootId == rootId)
+                {
+                    out.push_back(p);
+                }
+            }
+            std::stable_sort(out.begin(), out.end(), [](const Post& a, const Post& b) { return a.createdMs < b.createdMs; });
+            return out;
+        }
+
+        /// <summary>How many replies under a root hold a text in their plain text (PlainTextFromTeamsHtml).</summary>
+        /// <param name="rootId">The root.</param>
+        /// <param name="needle">The text looked for.</param>
+        /// <returns>The count.</returns>
+        /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+        size_t RepliesHolding(const std::wstring& rootId, std::wstring_view needle) const
+        {
+            size_t n = 0;
+            for (const Post& p : Replies(rootId))
+            {
+                if (PlainTextFromTeamsHtml(p.html).find(needle) != std::wstring::npos)
+                {
+                    ++n;
+                }
+            }
+            return n;
+        }
+
+        /// <summary>How many calls of a method asked for a path that holds a text ("GET", "/replies").</summary>
+        /// <param name="method">The method.</param>
+        /// <param name="pathPart">A part of the path (and query).</param>
+        /// <returns>The count since the channel was made.</returns>
+        size_t Calls(std::wstring_view method, std::wstring_view pathPart) const
+        {
+            std::lock_guard lk{ _lock };
+            size_t n = 0;
+            for (const CallRecord& c : _calls)
+            {
+                if (c.method == method && c.path.find(pathPart) != std::wstring::npos)
+                {
+                    ++n;
+                }
+            }
+            return n;
+        }
+
+        // ----- GraphClient -----
+
+        /// <summary>Answers one Graph call from the messages in memory (see the file header for the calls it knows).</summary>
+        /// <param name="method">"GET", "POST" or "PATCH".</param>
+        /// <param name="pathOrUrl">A Graph path, or a link this stand-in handed back; anything else is refused, as the real
+        /// client refuses it (GraphRequestPath).</param>
+        /// <param name="accessToken">The bearer token (an empty one is refused, as the real client refuses it).</param>
+        /// <param name="body">The JSON body (a post, an edit, a reaction), or null.</param>
+        /// <param name="what">The call's purpose (not used).</param>
+        /// <param name="timeoutMs">The receive timeout (not used).</param>
+        /// <returns>The answer, with the channel's clock as the server's Date; never throws (a failure inside the stand-in is
+        /// a transport failure).</returns>
+        GraphResult Call(std::wstring_view method, std::wstring_view pathOrUrl, std::wstring_view accessToken, const json::Value* body, std::wstring_view what,
+                         uint32_t timeoutMs = 30000) noexcept override
+        {
+            (void)what;
+            (void)timeoutMs;
+            GraphResult r;
+            try
+            {
+                std::lock_guard lk{ _lock };
+                const std::optional<std::wstring> requestPath = GraphRequestPath(pathOrUrl);
+                if (!requestPath || accessToken.empty())
+                {
+                    r.transportFailed = true;
+                    r.refused = true;
+                    r.description = L"refused by the stand-in (no Graph address, or no token)";
+                    return r;
+                }
+                _calls.push_back(CallRecord{ std::wstring{ method }, *requestPath });
+                if (_failSkip > 0)
+                {
+                    --_failSkip; // one of the calls answered before the failures start (FailAfter)
+                }
+                else if (_failNext > 0)
+                {
+                    --_failNext;
+                    if (_failStatus == 0)
+                    {
+                        r.transportFailed = true;
+                        r.description = L"no answer (the stand-in)";
+                    }
+                    else
+                    {
+                        r.httpStatus = _failStatus;
+                        r.errorCode = L"StandIn";
+                        r.description = L"a failure the test asked for";
+                        r.serverDateMs = _clockMs;
+                    }
+                    return r;
+                }
+                r.serverDateMs = _clockMs;
+                _route(std::wstring{ method }, *requestPath, body, r);
+            }
+            catch (...)
+            {
+                r = GraphResult{};
+                r.transportFailed = true;
+                r.description = L"the stand-in threw";
+            }
+            return r;
+        }
+
+        /// <summary>No test uploads a file: answered as a refusal, so nothing ever reaches the real network.</summary>
+        /// <param name="method">Not used.</param>
+        /// <param name="pathOrUrl">Not used.</param>
+        /// <param name="accessToken">Not used.</param>
+        /// <param name="contentType">Not used.</param>
+        /// <param name="bytes">Not used.</param>
+        /// <param name="what">Not used.</param>
+        /// <param name="timeoutMs">Not used.</param>
+        /// <returns>A refusal.</returns>
+        GraphResult Upload(std::wstring_view method, std::wstring_view pathOrUrl, std::wstring_view accessToken, std::wstring_view contentType, const std::string& bytes,
+                           std::wstring_view what, uint32_t timeoutMs = 120000) noexcept override
+        {
+            (void)method;
+            (void)pathOrUrl;
+            (void)accessToken;
+            (void)contentType;
+            (void)bytes;
+            (void)what;
+            (void)timeoutMs;
+            return _refusal();
+        }
+
+        /// <summary>No test signs in: answered as a refusal, so nothing ever reaches the real network.</summary>
+        /// <param name="tenant">Not used.</param>
+        /// <param name="endpoint">Not used.</param>
+        /// <param name="form">Not used.</param>
+        /// <param name="what">Not used.</param>
+        /// <param name="timeoutMs">Not used.</param>
+        /// <returns>A refusal.</returns>
+        GraphResult PostForm(std::wstring_view tenant, std::wstring_view endpoint, const std::string& form, std::wstring_view what, uint32_t timeoutMs = 30000) noexcept override
+        {
+            (void)tenant;
+            (void)endpoint;
+            (void)form;
+            (void)what;
+            (void)timeoutMs;
+            return _refusal();
+        }
+
+        /// <summary>Nothing is ever in flight here.</summary>
+        void Abort() noexcept override
+        {
+        }
+
+        /// <summary>Nothing is ever in flight here; later calls are still answered (a test stops no service).</summary>
+        void Shutdown() noexcept override
+        {
+        }
+
+    private:
+        /// <summary>The answer of the calls this stand-in does not make.</summary>
+        /// <returns>A refusal (a transport failure that no retry helps).</returns>
+        static GraphResult _refusal() noexcept
+        {
+            GraphResult r;
+            r.transportFailed = true;
+            r.refused = true;
+            return r;
+        }
+
+        /// <summary>A message by its id (`_lock` held).</summary>
+        /// <param name="id">The id.</param>
+        /// <returns>The message; null when there is none.</returns>
+        Post* _find(const std::wstring& id) noexcept
+        {
+            for (Post& p : _posts)
+            {
+                if (p.id == id)
+                {
+                    return &p;
+                }
+            }
+            return nullptr;
+        }
+
+        /// <summary>
+        /// Marks a message changed (`_lock` held): the change counter moves, and a reply's change is its ROOT's change too —
+        /// the delta lists the root of a thread in which anything changed (TEAMS.md §15.1 #14b).
+        /// </summary>
+        /// <param name="p">The message.</param>
+        void _touch(Post& p) noexcept
+        {
+            ++_change;
+            p.changed = _change;
+            if (!p.rootId.empty())
+            {
+                if (Post* root = _find(p.rootId))
+                {
+                    root->changed = _change;
+                }
+            }
+        }
+
+        /// <summary>Stores a new message (`_lock` held) and moves the clock on, so the next message is later.</summary>
+        /// <param name="rootId">The root it replies to ("" = a root).</param>
+        /// <param name="userId">Who writes.</param>
+        /// <param name="html">The body's HTML.</param>
+        /// <param name="subject">A root's subject.</param>
+        /// <param name="createdMs">When (0 = the channel's clock now).</param>
+        /// <returns>The new message's id.</returns>
+        /// <exception cref="std::bad_alloc">If the message cannot be stored.</exception>
+        std::wstring _add(const std::wstring& rootId, const std::wstring& userId, const std::wstring& html, const std::wstring& subject, int64_t createdMs)
+        {
+            Post p;
+            p.id = std::to_wstring(++_nextId);
+            p.rootId = rootId;
+            p.userId = userId;
+            p.html = html;
+            p.subject = subject;
+            p.createdMs = createdMs > 0 ? createdMs : _clockMs;
+            p.modifiedMs = p.createdMs;
+            _posts.push_back(std::move(p));
+            _touch(_posts.back());
+            _clockMs += kTickMs;
+            return _posts.back().id;
+        }
+
+        /// <summary>Sets or removes a user's emoji on a message (`_lock` held). One user holds one emoji once.</summary>
+        /// <param name="messageId">The message.</param>
+        /// <param name="userId">Who reacts.</param>
+        /// <param name="emoji">The emoji (compared without its variation selectors).</param>
+        /// <param name="set">True to set, false to remove.</param>
+        /// <param name="atMs">When (0 = the channel's clock now).</param>
+        /// <returns>True when the message exists.</returns>
+        /// <exception cref="std::bad_alloc">If the reaction cannot be stored.</exception>
+        bool _react(const std::wstring& messageId, const std::wstring& userId, std::wstring_view emoji, bool set, int64_t atMs)
+        {
+            Post* p = _find(messageId);
+            if (!p)
+            {
+                return false;
+            }
+            const std::wstring wanted = NormalizeEmoji(emoji);
+            const auto same = [&](const Reaction& x) { return x.userId == userId && NormalizeEmoji(x.emoji) == wanted; };
+            const bool has = std::any_of(p->reactions.begin(), p->reactions.end(), same);
+            if (set && !has)
+            {
+                Reaction x;
+                x.emoji = std::wstring{ emoji };
+                x.userId = userId;
+                x.atMs = atMs > 0 ? atMs : _clockMs;
+                p->reactions.push_back(std::move(x));
+            }
+            else if (!set && has)
+            {
+                p->reactions.erase(std::remove_if(p->reactions.begin(), p->reactions.end(), same), p->reactions.end());
+            }
+            else
+            {
+                return true; // nothing changes: no new change for the delta
+            }
+            p->modifiedMs = _clockMs;
+            _touch(*p);
+            _clockMs += kTickMs;
+            return true;
+        }
+
+        /// <summary>A message as Graph's chatMessage JSON (the members ParseInboundMessage and ParseReactions read).</summary>
+        /// <param name="p">The message.</param>
+        /// <returns>The JSON.</returns>
+        /// <exception cref="std::bad_alloc">If the object cannot be allocated.</exception>
+        json::Value _json(const Post& p) const
+        {
+            json::Value m = json::Value::MkObj();
+            m.Set(L"id", json::Value::MkStr(p.id));
+            if (!p.rootId.empty())
+            {
+                m.Set(L"replyToId", json::Value::MkStr(p.rootId));
+            }
+            m.Set(L"messageType", json::Value::MkStr(L"message"));
+            if (!p.subject.empty())
+            {
+                m.Set(L"subject", json::Value::MkStr(p.subject));
+            }
+            m.Set(L"createdDateTime", json::Value::MkStr(FakeGraphTime(p.createdMs)));
+            m.Set(L"lastModifiedDateTime", json::Value::MkStr(FakeGraphTime(p.modifiedMs)));
+            if (p.deleted)
+            {
+                m.Set(L"deletedDateTime", json::Value::MkStr(FakeGraphTime(p.modifiedMs)));
+            }
+            json::Value user = json::Value::MkObj();
+            user.Set(L"id", json::Value::MkStr(p.userId));
+            json::Value from = json::Value::MkObj();
+            from.Set(L"user", std::move(user));
+            m.Set(L"from", std::move(from));
+            json::Value body = json::Value::MkObj();
+            body.Set(L"contentType", json::Value::MkStr(L"html"));
+            body.Set(L"content", json::Value::MkStr(p.deleted ? std::wstring{} : p.html));
+            m.Set(L"body", std::move(body));
+            m.Set(L"webUrl", json::Value::MkStr(L"https://teams.example/l/" + p.id));
+            json::Value reactions = json::Value::MkArr();
+            for (const Reaction& x : p.reactions)
+            {
+                json::Value who = json::Value::MkObj();
+                who.Set(L"id", json::Value::MkStr(x.userId));
+                json::Value by = json::Value::MkObj();
+                by.Set(L"user", std::move(who));
+                json::Value one = json::Value::MkObj();
+                one.Set(L"reactionType", json::Value::MkStr(x.emoji));
+                one.Set(L"createdDateTime", json::Value::MkStr(FakeGraphTime(x.atMs)));
+                one.Set(L"user", std::move(by));
+                reactions.Push(std::move(one));
+            }
+            m.Set(L"reactions", std::move(reactions));
+            return m;
+        }
+
+        /// <summary>A number in a query string ("$top=50&amp;$skiptoken=100").</summary>
+        /// <param name="query">The query, without its '?'.</param>
+        /// <param name="name">The parameter's name with its '=' ("$top=").</param>
+        /// <param name="fallback">The value when the parameter is missing or no number.</param>
+        /// <returns>The number.</returns>
+        static uint64_t _queryNumber(std::wstring_view query, std::wstring_view name, uint64_t fallback) noexcept
+        {
+            size_t at = 0;
+            while (at <= query.size())
+            {
+                const size_t amp = query.find(L'&', at);
+                const std::wstring_view part = query.substr(at, amp == std::wstring_view::npos ? std::wstring_view::npos : amp - at);
+                if (part.substr(0, name.size()) == name && part.size() > name.size())
+                {
+                    uint64_t v = 0;
+                    for (const wchar_t c : part.substr(name.size()))
+                    {
+                        if (c < L'0' || c > L'9')
+                        {
+                            return fallback;
+                        }
+                        v = v * 10 + static_cast<uint64_t>(c - L'0');
+                    }
+                    return v;
+                }
+                if (amp == std::wstring_view::npos)
+                {
+                    break;
+                }
+                at = amp + 1;
+            }
+            return fallback;
+        }
+
+        /// <summary>A 404, as Graph answers a message that does not exist.</summary>
+        /// <param name="r">The answer to fill.</param>
+        static void _notFound(GraphResult& r)
+        {
+            r.httpStatus = 404;
+            r.errorCode = L"NotFound";
+            r.description = L"no such message in the stand-in";
+        }
+
+        /// <summary>Answers one call (`_lock` held): finds what the path names and does what the method asks.</summary>
+        /// <param name="method">The method.</param>
+        /// <param name="requestPath">The path and query (GraphRequestPath's form).</param>
+        /// <param name="body">The JSON body, or null.</param>
+        /// <param name="r">The answer to fill (its Date is set by the caller).</param>
+        /// <exception cref="std::bad_alloc">If an answer cannot be built.</exception>
+        void _route(const std::wstring& method, const std::wstring& requestPath, const json::Value* body, GraphResult& r)
+        {
+            std::wstring path = requestPath;
+            std::wstring query;
+            if (const size_t q = path.find(L'?'); q != std::wstring::npos)
+            {
+                query = path.substr(q + 1);
+                path.resize(q);
+            }
+            if (path.rfind(_base, 0) != 0)
+            {
+                _notFound(r);
+                return;
+            }
+            // The segments after "…/messages": none (the channel's messages), "delta", "{root}", "{root}/replies",
+            // "{root}/replies/{reply}", and "setReaction" / "unsetReaction" after a message.
+            std::vector<std::wstring> segs;
+            {
+                const std::wstring rest = path.substr(_base.size());
+                size_t at = 0;
+                while (at < rest.size())
+                {
+                    if (rest[at] == L'/')
+                    {
+                        ++at;
+                        continue;
+                    }
+                    const size_t slash = rest.find(L'/', at);
+                    segs.push_back(rest.substr(at, slash == std::wstring::npos ? std::wstring::npos : slash - at));
+                    if (slash == std::wstring::npos)
+                    {
+                        break;
+                    }
+                    at = slash + 1;
+                }
+            }
+            const std::wstring content = body && body->Find(L"body") ? body->Find(L"body")->StrAt(L"content") : std::wstring{};
+            const bool reaction = !segs.empty() && (segs.back() == L"setReaction" || segs.back() == L"unsetReaction");
+            if (reaction && method == L"POST" && (segs.size() == 2 || (segs.size() == 4 && segs[1] == L"replies")))
+            {
+                // A reaction through the connector is the OWNER's, like every write it makes.
+                const std::wstring target = segs.size() == 2 ? segs[0] : segs[2];
+                if (!_react(target, _ownerId, body ? body->StrAt(L"reactionType") : std::wstring{}, segs.back() == L"setReaction", 0))
+                {
+                    _notFound(r);
+                    return;
+                }
+                r.httpStatus = 204;
+                return;
+            }
+            if (segs.empty() && method == L"POST")
+            {
+                const std::wstring id = _add(L"", _ownerId, content, body ? body->StrAt(L"subject") : std::wstring{}, 0);
+                r.httpStatus = 201;
+                r.body = _json(*_find(id));
+                return;
+            }
+            if (segs.size() == 1 && segs[0] == L"delta" && method == L"GET")
+            {
+                // Every root that changed since the token's counter (a first sync: every root), oldest change first.
+                const uint64_t since = _queryNumber(query, L"$deltatoken=", 0);
+                std::vector<const Post*> roots;
+                for (const Post& p : _posts)
+                {
+                    if (p.rootId.empty() && p.changed > since)
+                    {
+                        roots.push_back(&p);
+                    }
+                }
+                std::stable_sort(roots.begin(), roots.end(), [](const Post* a, const Post* b) { return a->changed < b->changed; });
+                json::Value value = json::Value::MkArr();
+                for (const Post* p : roots)
+                {
+                    value.Push(_json(*p));
+                }
+                json::Value page = json::Value::MkObj();
+                page.Set(L"value", std::move(value));
+                page.Set(L"@odata.deltaLink", json::Value::MkStr(L"https://graph.microsoft.com" + _base + L"/delta?$deltatoken=" + std::to_wstring(_change)));
+                r.httpStatus = 200;
+                r.body = std::move(page);
+                return;
+            }
+            if (segs.size() == 1)
+            {
+                Post* root = _find(segs[0]);
+                if (!root || !root->rootId.empty())
+                {
+                    _notFound(r);
+                    return;
+                }
+                if (method == L"PATCH")
+                {
+                    // An edit of a root: the body, and the subject as it was sent (a PATCH without one clears it, TEAMS.md §15.4).
+                    root->html = content;
+                    root->subject = body ? body->StrAt(L"subject") : std::wstring{};
+                    root->modifiedMs = _clockMs;
+                    _touch(*root);
+                    _clockMs += kTickMs;
+                    r.httpStatus = 204;
+                    return;
+                }
+                if (method == L"GET")
+                {
+                    r.httpStatus = 200;
+                    r.body = _json(*root);
+                    return;
+                }
+            }
+            if (segs.size() == 2 && segs[1] == L"replies")
+            {
+                if (!_find(segs[0]))
+                {
+                    _notFound(r);
+                    return;
+                }
+                if (method == L"POST")
+                {
+                    const std::wstring id = _add(segs[0], _ownerId, content, L"", 0);
+                    r.httpStatus = 201;
+                    r.body = _json(*_find(id));
+                    return;
+                }
+                if (method == L"GET")
+                {
+                    // Newest first, `$top` of them at most (Graph gives 50 at most), from `$skiptoken` on; a link to the older
+                    // page while replies are left.
+                    std::vector<const Post*> listed;
+                    for (const Post& p : _posts)
+                    {
+                        if (p.rootId == segs[0] && _hidden.count(p.id) == 0)
+                        {
+                            listed.push_back(&p);
+                        }
+                    }
+                    std::stable_sort(listed.begin(), listed.end(), [](const Post* a, const Post* b) { return a->createdMs > b->createdMs; });
+                    const size_t top = static_cast<size_t>((std::min)(uint64_t{ 50 }, (std::max)(uint64_t{ 1 }, _queryNumber(query, L"$top=", 20))));
+                    const size_t skip = static_cast<size_t>(_queryNumber(query, L"$skiptoken=", 0));
+                    json::Value value = json::Value::MkArr();
+                    for (size_t k = skip; k < listed.size() && k < skip + top; ++k)
+                    {
+                        value.Push(_json(*listed[k]));
+                    }
+                    json::Value page = json::Value::MkObj();
+                    page.Set(L"value", std::move(value));
+                    if (skip + top < listed.size())
+                    {
+                        page.Set(L"@odata.nextLink", json::Value::MkStr(L"https://graph.microsoft.com" + _base + L"/" + segs[0] + L"/replies?$top=" + std::to_wstring(top) +
+                                                                        L"&$skiptoken=" + std::to_wstring(skip + top)));
+                    }
+                    r.httpStatus = 200;
+                    r.body = std::move(page);
+                    return;
+                }
+            }
+            if (segs.size() == 3 && segs[1] == L"replies")
+            {
+                Post* reply = _find(segs[2]);
+                if (!reply || reply->rootId != segs[0])
+                {
+                    _notFound(r);
+                    return;
+                }
+                if (method == L"PATCH")
+                {
+                    reply->html = content;
+                    reply->modifiedMs = _clockMs;
+                    _touch(*reply);
+                    _clockMs += kTickMs;
+                    r.httpStatus = 204;
+                    return;
+                }
+                if (method == L"GET")
+                {
+                    r.httpStatus = 200;
+                    r.body = _json(*reply);
+                    return;
+                }
+            }
+            r.httpStatus = 400;
+            r.errorCode = L"BadRequest";
+            r.description = L"a call the stand-in does not know";
+        }
+
+        /// <summary>How far the channel's clock moves at every write (ms), so messages get times of their own, in order.</summary>
+        static constexpr int64_t kTickMs = 1000;
+
+        /// <summary>"/v1.0/teams/{team}/channels/{channel}/messages": the start of every path this channel answers.</summary>
+        const std::wstring _base;
+        /// <summary>The owner: the user of every write that comes through the connector.</summary>
+        const std::wstring _ownerId;
+        /// <summary>Guards every member below.</summary>
+        mutable std::mutex _lock;
+        /// <summary>The channel's clock (Unix ms).</summary>
+        int64_t _clockMs;
+        /// <summary>The messages, in the order they were made.</summary>
+        std::vector<Post> _posts;
+        /// <summary>The replies left out of the listing (HideFromListing).</summary>
+        std::set<std::wstring> _hidden;
+        /// <summary>The calls made, in order.</summary>
+        std::vector<CallRecord> _calls;
+        /// <summary>The change counter: it moves at every change, and the delta's token is its value.</summary>
+        uint64_t _change{ 0 };
+        /// <summary>The last id given out (ids count up from 1001).</summary>
+        int _nextId{ 1000 };
+        /// <summary>How many calls are still answered before the failures start (FailAfter).</summary>
+        int _failSkip{ 0 };
+        /// <summary>How many of the calls after them fail (FailNext, FailAfter).</summary>
+        int _failNext{ 0 };
+        /// <summary>The status they answer (0 = no answer).</summary>
+        int _failStatus{ 0 };
+    };
+
+    /// <summary>
+    /// The suite's way into the service (TeamsService.h names it a friend): it sets what the service's start and its tick would
+    /// set, and runs one poll or the queued writes the way the poll and the send threads do. ⚠ Only for a service that was
+    /// never started: nothing here waits for a thread.
+    /// </summary>
+    struct TeamsServiceTestPeer
+    {
+        /// <summary>
+        /// Arms a never-started service on a stand-in channel: the client, a token that can make every kind of call (no
+        /// sign-in, no Azure CLI), the owner, an empty state for the channel marked as loaded, and no wait between reads.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="channel">The stand-in (FakeChannel).</param>
+        /// <param name="teamId">The team's id (the same one the stand-in was made with).</param>
+        /// <param name="channelId">The channel's id.</param>
+        /// <param name="owner">The owner (its id is the token's user).</param>
+        /// <exception cref="std::bad_alloc">If the state cannot be allocated.</exception>
+        static void Arm(TeamsService& s, std::shared_ptr<GraphClient> channel, const std::wstring& teamId, const std::wstring& channelId, const Owner& owner)
+        {
+            AccessToken token;
+            token.token = L"harness-token";
+            token.claims.scopes = { L"ChannelMessage.Send", L"ChannelMessage.Read.All", L"ChannelMessage.ReadWrite" };
+            token.claims.oid = owner.id;
+            token.claims.name = owner.name;
+            token.expiresMs = TeamsNowMs() + 3'600'000;
+            std::lock_guard lk{ s._mtx };
+            s._testAppToken = std::move(token);
+            s._readGapMs = 0;
+            s._http = std::move(channel);
+            s._config = TeamsConfig{};
+            s._config.enabled = true;
+            s._config.teamId = teamId;
+            s._config.channelId = channelId;
+            s._config.useAzureCli = false; // never run `az` from a test
+            s._owner = owner;
+            s._state = ChannelState{};
+            s._state.teamId = teamId;
+            s._state.channelId = channelId;
+            s._stateLoaded = true;
+            s._startedMs = TeamsNowMs();
+            s._postsBy = L"the app";
+            s._editsBy = L"the app";
+            s._readsBy = L"the app";
+            s._reactsBy = L"the app";
+        }
+
+        /// <summary>Sets the markers of other tools (teamsForeignMarkers), as an Apply would.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="markers">The markers, separated by spaces.</param>
+        static void SetForeignMarkers(TeamsService& s, const std::wstring& markers)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._config.foreignMarkers = markers;
+        }
+
+        /// <summary>Gives a session a thread whose root is a message of the channel, its history marked as replayed.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="rootId">The thread's root.</param>
+        /// <exception cref="std::bad_alloc">If the thread cannot be stored.</exception>
+        static void AddThread(TeamsService& s, const std::wstring& sessionId, const std::wstring& rootId)
+        {
+            Thread t;
+            t.sessionId = sessionId;
+            t.rootId = rootId;
+            t.historyDone = true;
+            std::lock_guard lk{ s._mtx };
+            s._state.threads[sessionId] = std::move(t);
+        }
+
+        /// <summary>The service's state as it would be saved.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>A copy.</returns>
+        /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+        static ChannelState State(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._state;
+        }
+
+        /// <summary>Changes the state as another part of the service would, or as a state file read at a start would set it.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="change">The change.</param>
+        static void EditState(TeamsService& s, const std::function<void(ChannelState&)>& change)
+        {
+            std::lock_guard lk{ s._mtx };
+            change(s._state);
+        }
+
+        /// <summary>
+        /// Forgets what only this run knows — what a restart loses: the fingerprints of the posts it queued, the new posts it
+        /// started a step for, the prompts it follows, each thread's runtime.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        static void ForgetRun(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._ownFingerprints.clear();
+            s._wizardRoots.clear();
+            s._wizardRepliesMs.clear();
+            s._tracks.clear();
+            s._teamsPrompts.clear();
+            s._runtime.clear();
+            s._startedMs = TeamsNowMs();
+        }
+
+        /// <summary>Runs one poll, as the poll thread does: the channel's delta, and every changed root handled.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>True when the channel was read (changed or not); false when it could not be.</returns>
+        /// <exception cref="std::bad_alloc">If a page cannot be read into memory.</exception>
+        static bool Poll(TeamsService& s)
+        {
+            int retryAfterSec = 0;
+            const TeamsService::PollOutcome outcome = s._pollOnce(retryAfterSec);
+            return outcome == TeamsService::PollOutcome::Changed || outcome == TeamsService::PollOutcome::Unchanged;
+        }
+
+        /// <summary>Reads one session thread's replies, as a poll does for a thread the delta listed.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session (its thread must exist).</param>
+        /// <exception cref="std::bad_alloc">If the replies cannot be read into memory.</exception>
+        static void ReadThread(TeamsService& s, const std::wstring& sessionId)
+        {
+            std::wstring rootId;
+            {
+                std::lock_guard lk{ s._mtx };
+                const auto it = s._state.threads.find(sessionId);
+                if (it == s._state.threads.end())
+                {
+                    return;
+                }
+                rootId = it->second.rootId;
+            }
+            s._readThreadReplies(sessionId, rootId);
+        }
+
+        /// <summary>
+        /// Sends every queued write, as the send thread does: the write the send loop would take next (the lowest priority
+        /// value, then the oldest; a lane's posts in their order), one after the other, each with its answer's callback —
+        /// without the gap between two writes and without a back-off's wait. Writes that the answers queue are sent too.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="most">The most writes sent (a write that keeps failing is put back, and must not loop for ever).</param>
+        /// <returns>How many calls were made.</returns>
+        static size_t Drain(TeamsService& s, size_t most = 1000)
+        {
+            size_t sent = 0;
+            while (sent < most)
+            {
+                OutboxItem item;
+                {
+                    std::lock_guard lk{ s._mtx };
+                    int64_t nextDue = 0;
+                    const auto best = s._pickNextWrite(INT64_MAX, nextDue); // every write is due: a back-off is not waited for
+                    if (best == s._outbox.end())
+                    {
+                        break;
+                    }
+                    item = std::move(*best);
+                    s._outbox.erase(best);
+                }
+                s._sendOne(std::move(item));
+                ++sent;
+            }
+            return sent;
+        }
+
+        /// <summary>How many writes wait in the outbox.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t Queued(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._outbox.size();
+        }
+
+        /// <summary>Queues a reply in a session's thread, as the live mirror and the answers do.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session (its thread must exist).</param>
+        /// <param name="html">The reply's Teams HTML.</param>
+        /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
+        static void PostReply(TeamsService& s, const std::wstring& sessionId, const std::wstring& html)
+        {
+            s._postReply(sessionId, html, AlertKind::None, OutboxPriority::Mirror, 0);
+        }
+
+        /// <summary>Graph's time as the service counts it (the PC's clock corrected by the last answer's Date).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>Unix ms.</returns>
+        static int64_t GraphNow(TeamsService& s)
+        {
+            return s._graphNowMs();
+        }
+    };
+}

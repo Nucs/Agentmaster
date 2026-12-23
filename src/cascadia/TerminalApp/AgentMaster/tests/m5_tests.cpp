@@ -289,6 +289,7 @@ int wmain(int argc, wchar_t** argv)
     TestBackgroundRegistry(); // OBSERVER.md §21 - detached jobs, the kept tab title, spares, the end of a tab-less record, /branch (tests_background.cpp)
     TestNotifyCard(); // NOTIFICATIONS.md §11 - the card notifications' engine half: style, route, payload, stack, clock, summary, icon picture (tests_notify_card.cpp)
     TestTeams(); // TEAMS_CHANNEL.md — the bot-less Teams connector's pure core (tests_teams.cpp)
+    TestTeamsService(); // TEAMS_CHANNEL.md §15 — the real TeamsService against a stand-in for its channel (tests_teams_service.cpp)
 
     BenchPromptAnchor();
     BenchPromptAnchorRealSession(); // SUMMARY_JUMP.md §4: full batch resolve on a real heavy session (AM_BENCH_SESSION)

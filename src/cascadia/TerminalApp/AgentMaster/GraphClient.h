@@ -15,7 +15,9 @@
 // post"), the status and Graph's error code and message.
 //
 // Plain C++ + Win32 (no WinRT, no PCH); links winhttp through its #pragma in the .cpp. The m5 harness compiles it (a LINK
-// dependency of TeamsService.cpp, which Engine.cpp creates) but never calls the network.
+// dependency of TeamsService.cpp, which Engine.cpp creates) but never calls the network: the calls are VIRTUAL, and the
+// harness puts a stand-in for one channel behind them (tests\teams_test_peer.h FakeChannel), so the real service runs
+// against it with no network. The app makes only this class.
 
 #pragma once
 
@@ -45,6 +47,12 @@ namespace Agentmaster::Teams
         bool refused{ false };
         /// <summary>The answer's Retry-After header in seconds (a 429 or a 503; 0 = none, or a date this client does not read).</summary>
         int retryAfterSec{ 0 };
+        /// <summary>
+        /// The server's clock when it answered: the Date header as Unix ms (0 = no answer, or no readable header). Graph's
+        /// times on messages are judged against this clock, never against the PC's (TEAMS_CHANNEL.md §15.5): a PC clock that
+        /// is wrong by minutes must not make an old post look new, or a new one old.
+        /// </summary>
+        int64_t serverDateMs{ 0 };
         /// <summary>The refusal's code: Graph's `error.code`, or the sign-in's `error` ("" for a success or a transport failure).</summary>
         std::wstring errorCode;
         /// <summary>The refusal's message, or the transport failure's note; one line.</summary>
@@ -81,8 +89,9 @@ namespace Agentmaster::Teams
     public:
         /// <summary>Creates a client. Opens nothing until the first call.</summary>
         GraphClient() = default;
-        /// <summary>Aborts every request in flight (their callers return "aborted"). Never throws.</summary>
-        ~GraphClient();
+        /// <summary>Aborts every request in flight (their callers return "aborted"). Never throws. Virtual: the service holds a
+        /// client through this type, and the test harness puts a stand-in for Graph behind it (TEAMS_CHANNEL.md section 15.13, M9).</summary>
+        virtual ~GraphClient();
         GraphClient(const GraphClient&) = delete;
         GraphClient& operator=(const GraphClient&) = delete;
 
@@ -103,8 +112,8 @@ namespace Agentmaster::Teams
         /// A refusal (a non-2xx answer) is logged to hooks.log as `[teams] <what> HTTP <status> <code>: <message>`, a transport
         /// failure as `[teams] <what> transport failure <error>`; an abort is not logged (the stop logs once).
         /// </remarks>
-        GraphResult Call(std::wstring_view method, std::wstring_view pathOrUrl, std::wstring_view accessToken, const json::Value* body,
-                         std::wstring_view what, uint32_t timeoutMs = 30000) noexcept;
+        virtual GraphResult Call(std::wstring_view method, std::wstring_view pathOrUrl, std::wstring_view accessToken, const json::Value* body,
+                                 std::wstring_view what, uint32_t timeoutMs = 30000) noexcept;
 
         /// <summary>
         /// Makes one Graph call with a BINARY body (a file's bytes for OneDrive, TEAMS_CHANNEL.md §8's pictures and files).
@@ -118,8 +127,8 @@ namespace Agentmaster::Teams
         /// <param name="what">As Call.</param>
         /// <param name="timeoutMs">The receive timeout.</param>
         /// <returns>The answer; never throws.</returns>
-        GraphResult Upload(std::wstring_view method, std::wstring_view pathOrUrl, std::wstring_view accessToken, std::wstring_view contentType,
-                           const std::string& bytes, std::wstring_view what, uint32_t timeoutMs = 120000) noexcept;
+        virtual GraphResult Upload(std::wstring_view method, std::wstring_view pathOrUrl, std::wstring_view accessToken, std::wstring_view contentType,
+                                   const std::string& bytes, std::wstring_view what, uint32_t timeoutMs = 120000) noexcept;
 
         /// <summary>
         /// POSTs a form to the Microsoft identity platform (login.microsoftonline.com): the device-code request, a device-code
@@ -133,20 +142,21 @@ namespace Agentmaster::Teams
         /// <param name="timeoutMs">The receive timeout.</param>
         /// <returns>The answer; never throws. A refusal's errorCode is the sign-in's `error` ("authorization_pending" is the normal
         /// answer while the owner has not signed in yet, and is not logged).</returns>
-        GraphResult PostForm(std::wstring_view tenant, std::wstring_view endpoint, const std::string& form, std::wstring_view what, uint32_t timeoutMs = 30000) noexcept;
+        virtual GraphResult PostForm(std::wstring_view tenant, std::wstring_view endpoint, const std::string& form, std::wstring_view what,
+                                     uint32_t timeoutMs = 30000) noexcept;
 
         /// <summary>
         /// Ends EVERY request in flight, from another thread: each blocked call returns a transport failure marked `aborted`.
         /// Safe with nothing in flight; later calls are not refused (see Shutdown). Never throws.
         /// </summary>
-        void Abort() noexcept;
+        virtual void Abort() noexcept;
 
         /// <summary>
         /// Abort, and refuse every call that starts afterwards at once ("the client is shut down"), so a thread that is finishing a
         /// pass cannot start a new call after the service's stop. There is no way back: the service makes a new client at its next
         /// start. Never throws.
         /// </summary>
-        void Shutdown() noexcept;
+        virtual void Shutdown() noexcept;
 
     private:
         /// <summary>

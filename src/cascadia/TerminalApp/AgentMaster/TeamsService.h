@@ -19,9 +19,16 @@
 // Milestones M2–M6 (§13) are this file's scope (M5: the emoji on a card, a confirm, a backlog offer, a queued prompt; M6 so
 // far: the screen's picture, the status report, a new session from a new post). A thread's transcript cursor is COMMITTED only when the posts that cover it
 // are answered (and never past a text still held), so a restart reads again what was not posted: at least once, never lost.
-// Both Agentmaster and the owner write AS THE OWNER: every post is journaled by id once answered and fingerprinted when
-// queued, so the poll never takes Agentmaster's own post for the owner's. The emoji actions (M5) and new sessions (M6) are
-// built on it.
+// Both Agentmaster and the owner write AS THE OWNER. Since M9 (TEAMS_CHANNEL.md §15.2) every post of Agentmaster's starts
+// with a SIGN (TeamsModels.h SignedPostHtml), and a message that starts with a sign is never read as the owner's
+// (ClassifyInbound): that needs no memory, so a lost answer, a sleep or a restart cannot turn Claude's reply into a prompt.
+// The journal of post ids and the 10-minute fingerprint of a queued post stay as belts under it. The emoji actions (M5)
+// and new sessions (M6) are built on it.
+//
+// Also since M9: a time Graph wrote is judged by GRAPH's clock (_graphNowMs: the PC's clock corrected by the Date header
+// of Graph's answers, §15.5), never by the PC's alone; a session thread is read by PAGES against the thread's memory of
+// seen replies (_readThreadReplies, §15.8); and what an old message or an emoji does is decided by its age and by the
+// legend (§15.9), not by "written before this run".
 //
 // Every entry point is no-throw (a failure is logged and the status line says it); every catch logs (Rule #18). The state
 // file (<profile>\messaging\teams\state-<channel>.json) is written only through WriteStateDocument (Rule #16). Nothing runs
@@ -230,6 +237,13 @@ namespace Agentmaster::Teams
         void SignOut() noexcept;
 
     private:
+        /// <summary>
+        /// The m5 harness's way into the service (tests\teams_test_peer.h, as Messaging.h's MessagingServiceTestPeer): it puts
+        /// a stand-in for the channel behind the client, and runs one poll or one send with no thread, no clock to wait for
+        /// and no network. Nothing in the app defines it.
+        /// </summary>
+        friend struct TeamsServiceTestPeer;
+
         /// <summary>The router's index of the app's token (PickTokenFor's tie goes to the lower index).</summary>
         static constexpr size_t kAppSource = 0;
         /// <summary>The router's index of the Azure CLI's token.</summary>
@@ -449,16 +463,33 @@ namespace Agentmaster::Teams
         void _journalPost(const GraphResult& r) noexcept;
         /// <summary>
         /// Remembers a post's fingerprint (PostFingerprint) for its thread, so the poll knows it as Agentmaster's even before the
-        /// send's answer journals its id. Never throws.
+        /// send's answer journals its id. The fingerprint is made of the body AS IT IS SENT (signed: SignedPostHtml), since that
+        /// is what a read gives back. A belt under the sign rule (§15.2), which decides first. Never throws.
         /// </summary>
         /// <param name="rootId">The thread's root ("" = a root post: the channel's own list).</param>
-        /// <param name="html">The post's Teams HTML.</param>
-        void _rememberOwnPost(const std::wstring& rootId, const std::wstring& html) noexcept;
+        /// <param name="html">The post's Teams HTML, signed or not.</param>
+        /// <param name="sign">The sign the sender gives a body without one (as BuildPostJson's).</param>
+        void _rememberOwnPost(const std::wstring& rootId, const std::wstring& html, std::wstring_view sign = kSignAgentmaster) noexcept;
         /// <summary>Is a message read from the channel one of Agentmaster's recent posts (its fingerprint)? Journals it when it is.</summary>
         /// <param name="rootId">The thread's root ("" = a root).</param>
         /// <param name="m">The message read.</param>
         /// <returns>True when it is Agentmaster's own.</returns>
         bool _isRecentOwnPost(const std::wstring& rootId, const InboundMessage& m) noexcept;
+        /// <summary>
+        /// Takes Graph's clock from an answer (§15.5): the difference between the answer's Date header and the PC's clock is
+        /// kept (_graphClockOffsetMs). An answer without a readable Date (no answer at all, a stand-in) changes nothing. Any
+        /// thread; never throws.
+        /// </summary>
+        /// <param name="r">The answer of a Graph call.</param>
+        void _noteServerClock(const GraphResult& r) noexcept;
+        /// <summary>
+        /// Graph's time now (Unix ms): the PC's clock plus the difference the last answer showed (§15.5). Every time Graph
+        /// wrote (a message's createdDateTime, a reaction's) is compared with THIS, never with the PC's clock alone, so a PC
+        /// clock that is wrong by minutes cannot make an old message act or a new one wait. Before the first answer it is the
+        /// PC's clock. Any thread; never throws.
+        /// </summary>
+        /// <returns>The time.</returns>
+        int64_t _graphNowMs() const noexcept;
 
         /// <summary>The poll thread's body (§7.1, §7.3): a read of the channel's delta at NextPollDelayMs' cadence. Never throws.</summary>
         void _pollLoop() noexcept;
@@ -483,23 +514,39 @@ namespace Agentmaster::Teams
         bool _readGet(GraphClient& http, const std::wstring& pathOrUrl, std::wstring_view what, GraphResult& result);
         /// <summary>
         /// A root the delta says changed (§7.2): a session's thread reads its new replies; a post whose new session is under way
-        /// goes to its step; another root is classified, and the owner's post opens a new session only when it was written in
-        /// this run.
+        /// goes to its step, one whose offer waits to the offer's emoji; another root is classified (ClassifyNewRoot: the sign
+        /// rule), and the owner's new post is handled ONCE by its age (§15.9, Graph's clock): younger than 10 minutes, its
+        /// folder step starts; up to a day old, a session is offered for it (_offerNewPost); older, it is history.
         /// </summary>
         /// <param name="root">The root as the delta gave it.</param>
         /// <exception cref="std::bad_alloc">If the root cannot be handled.</exception>
         /// <remarks>
-        /// A post written before this run started is history at EVERY poll, not only at the first sync: the delta also returns
-        /// an old post when a reply or a reaction is added to it, and that does not make it a new post (§7.1, §9.1).
+        /// The delta returns a post again whenever a reply or a reaction is added to it, and a first sync (or the re-sync after
+        /// a lost link) returns them all. So "new" cannot mean "the delta listed it": a post that got its step or its offer is
+        /// kept in the state (ChannelState::doneRoots) and never gets a second one, in this run or after a restart; a post
+        /// older than a day gets nothing, whatever the state knows.
         /// </remarks>
         void _onChangedRoot(const InboundMessage& root);
-        /// <summary>Reads a session thread's newest replies and handles the owner's new ones, oldest first (§7.2, §7.5).</summary>
+        /// <summary>
+        /// Reads a session thread's replies by pages against the thread's memory (§15.8, ReadThreadPage): `replies?$top=50`,
+        /// newest first, each page followed to the next until one holds a reply the thread has seen (or one under its floor),
+        /// kMaxReplyPagesPerRead pages at most. Every reply read is classified (ClassifyInbound), ALL of them are remembered
+        /// (RememberSeen), and the owner's own ones are handled, oldest first (§7.5).
+        /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="rootId">Its thread's root.</param>
         /// <exception cref="std::bad_alloc">If the replies cannot be read into memory.</exception>
+        /// <remarks>
+        /// A read is all or nothing: when a page cannot be read, nothing of the read is remembered or handled, because a
+        /// remembered newer page would end the next read before it reaches the older replies that were not read.
+        /// The owner's replies are remembered, and the state is SAVED, before the first one is handled: a reply runs at most
+        /// once, also when the app ends between the two (it then never runs; the owner sees no status emoji on it).
+        /// A read that ends at the page limit moves the thread's floor above what it did not read, and says so in the thread.
+        /// </remarks>
         void _readThreadReplies(const std::wstring& sessionId, const std::wstring& rootId);
         /// <summary>
-        /// One reply of the owner in a session's thread (§7.5): written while Agentmaster was closed = offered (§7.4); a plain
+        /// One reply of the owner in a session's thread (§7.5), first by its age when it is read (§15.9, Graph's clock): 10
+        /// minutes old or more = offered, never run (§7.4); older than a day = history, nothing is posted. A young one: a plain
         /// text or a Claude Code command = a queued prompt; /steer, /enter, /interrupt, /deactivate = their actions; a refused
         /// command = why not.
         /// </summary>
@@ -542,13 +589,26 @@ namespace Agentmaster::Teams
         /// <param name="cutOffTurn">The owner confirmed: a turn in flight may be cut off.</param>
         /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
         void _parkTeams(const std::wstring& sessionId, bool cutOffTurn);
-        /// <summary>Offers a reply written while Agentmaster was closed (§7.4): quoted, with ✅ / ❌, and watched (M5 acts on it).</summary>
+        /// <summary>
+        /// Offers a reply that was old when it was first read (§7.4, §15.9): quoted with its age by Graph's clock, with ✅ / ❌,
+        /// and watched (M5 acts on it).
+        /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="rootId">Its thread's root.</param>
         /// <param name="m">The reply.</param>
         /// <param name="text">Its words.</param>
         /// <exception cref="std::bad_alloc">If the offer cannot be built.</exception>
         void _offerBacklog(const std::wstring& sessionId, const std::wstring& rootId, const InboundMessage& m, const std::wstring& text);
+        /// <summary>
+        /// Offers a session for a NEW POST of the owner's that was old when it was first read (§15.9: 10 minutes to a day):
+        /// NewPostOfferHtml under the post, watched for kBacklogOfferMs (MessageKind::Backlog with no session; the post's words
+        /// and link ride the watch as a WizardData, so the ✅ needs no second read of the post). The post is marked handled
+        /// first (ChannelState::doneRoots): it is offered once. Poll thread.
+        /// </summary>
+        /// <param name="root">The owner's post.</param>
+        /// <exception cref="std::bad_alloc">If the offer cannot be built.</exception>
+        /// <remarks>An offer whose post could not be sent takes the mark back: the post's next change offers again.</remarks>
+        void _offerNewPost(const InboundMessage& root);
         /// <summary>A short answer in a session's thread (an Answer post in its lane).</summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="html">The answer's Teams HTML.</param>
@@ -574,7 +634,10 @@ namespace Agentmaster::Teams
         void _trackStep(int64_t nowMs) noexcept;
         /// <summary>
         /// A session card's reactions (§8): compared with the last set read; each emoji the owner ADDED since (not Agentmaster's,
-        /// not a status emoji) is consumed and acted on. One added while Agentmaster was closed is removed and not acted on.
+        /// not a status emoji) that the LEGEND gives a meaning on a card (§15.9, ActionForReaction) is consumed and acted on.
+        /// Any other emoji of the owner's stays where they put it. A legend emoji that is 10 minutes old or more by Graph's
+        /// clock when it is first read (the PC slept, Agentmaster was closed) is removed and not acted on: an action of an old
+        /// moment is not run.
         /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="root">Its root as the delta gave it (with its reactions).</param>
@@ -585,20 +648,24 @@ namespace Agentmaster::Teams
         /// <exception cref="std::bad_alloc">If the reactions cannot be compared.</exception>
         void _legendReactions(const InboundMessage& root);
         /// <summary>
-        /// The watched replies of a changed thread (§7.2: a confirm, a backlog offer, a queued prompt): each one read, its owner's new
-        /// emoji acted on by its kind — once: the first meaningful emoji ends the watch.
+        /// The watched replies under a changed root (§7.2: a confirm, a backlog offer, a queued prompt in a session's thread; the
+        /// offer under an old new post, §15.9): each one read, its owner's new emoji acted on by its kind — once: the first
+        /// meaningful emoji ends the watch. An emoji the watch's kind gives no meaning stays on the reply.
         /// </summary>
-        /// <param name="sessionId">The session.</param>
-        /// <param name="rootId">Its thread's root.</param>
+        /// <param name="rootId">The root the watched replies are under (a watch names its root, so no session is needed).</param>
         /// <exception cref="std::bad_alloc">If a reply cannot be read into memory.</exception>
-        void _watchedStep(const std::wstring& sessionId, const std::wstring& rootId);
+        void _watchedStep(const std::wstring& rootId);
         /// <summary>What a watched reply's emoji does (the watch ends first, the owner's emoji is consumed).</summary>
-        /// <param name="w">The watch.</param>
+        /// <param name="w">The watch (one with no session is the offer under an old new post: its ✅ starts the post's folder
+        /// step from the words the watch carries, its ❌ leaves the post).</param>
         /// <param name="a">The action its emoji means on its kind (ActionForReaction).</param>
         /// <param name="emoji">The owner's emoji.</param>
         /// <exception cref="std::bad_alloc">If the answer cannot be built.</exception>
         void _watchedAction(const Watched& w, Action a, const std::wstring& emoji);
-        /// <summary>One emoji the owner put on a session's card (§8): consumed, then its action (a confirm first where one is due).</summary>
+        /// <summary>
+        /// One emoji the owner put on a session's card (§8): when the legend gives it a meaning on a card, it is consumed and
+        /// its action runs (a confirm first where one is due); any other emoji is left where it is (§15.9).
+        /// </summary>
         /// <param name="sessionId">The session.</param>
         /// <param name="rootId">Its card (the thread's root).</param>
         /// <param name="emoji">The owner's emoji.</param>
@@ -658,10 +725,12 @@ namespace Agentmaster::Teams
         void _postImage(const std::wstring& sessionId, const std::wstring& captionHtml, const std::string& png);
         /// <summary>
         /// A new post of the owner (§9.1, D-C9): its folder step is posted as a reply (the folders sessions worked in, numbered)
-        /// and watched (MessageKind::Step, the WizardData in its payload, for an hour). Once per post in a run (_wizardRoots).
-        /// Poll thread.
+        /// and watched (MessageKind::Step, the WizardData in its payload, for an hour). Once per post: in this run by
+        /// _wizardRoots, and across runs by the state's list of handled posts (ChannelState::doneRoots, §15.9), which a step
+        /// that could not be posted takes back. Poll thread.
         /// </summary>
-        /// <param name="root">The owner's new post.</param>
+        /// <param name="root">The owner's new post (only its id, its text and its link are read: an offer's ✅ passes the
+        /// words its watch kept, §15.9).</param>
         /// <exception cref="std::bad_alloc">If the step cannot be built.</exception>
         void _startWizard(const InboundMessage& root);
         /// <summary>
@@ -809,8 +878,9 @@ namespace Agentmaster::Teams
         void _searchRootStep(int64_t nowMs);
         /// <summary>
         /// A changed Search thread (poll thread): the owner's new replies under it, each read once (_searchReadToMs, from the
-        /// run's start: a request written while Agentmaster was closed is not run), oldest first — a request goes to the agent,
-        /// a number picks from the last answer, /clear starts the conversation over, /help shows the root's text again.
+        /// run's start in Graph's clock: a request written before this run is not run — the mark is in memory only, so a run
+        /// cannot know which older requests an earlier run answered), oldest first — a request goes to the agent, a number
+        /// picks from the last answer, /clear starts the conversation over, /help shows the root's text again.
         /// </summary>
         /// <param name="root">The Search root as the delta gave it.</param>
         /// <exception cref="std::bad_alloc">If the replies cannot be read into memory.</exception>
@@ -883,6 +953,16 @@ namespace Agentmaster::Teams
         /// <param name="notBeforeMs">Not before this time (Unix ms; 0 = at once).</param>
         /// <exception cref="std::bad_alloc">If the queue cannot grow.</exception>
         void _requeue(OutboxItem item, int64_t notBeforeMs);
+        /// <summary>
+        /// The write the send loop sends next (§6.5), with `_mtx` HELD by the caller: among the writes whose wait is over, the
+        /// lowest priority value, then the earliest arrival — but only a lane's FIRST write may go, so a thread's posts never
+        /// overtake each other (a retry in back-off holds its lane).
+        /// </summary>
+        /// <param name="nowMs">The clock (Unix ms): a write whose notBeforeMs is later is not due.</param>
+        /// <param name="nextDueMs">Receives the earliest notBeforeMs among the lane-first writes that are not due yet
+        /// (INT64_MAX = none): when to look again.</param>
+        /// <returns>The write's place in the outbox; `_outbox.end()` when none is due.</returns>
+        std::vector<OutboxItem>::iterator _pickNextWrite(int64_t nowMs, int64_t& nextDueMs) noexcept;
         /// <summary>Sends one write: routes it to a token, makes the call, and handles 401, 403, 429 and retryable failures.</summary>
         /// <param name="item">The write.</param>
         void _sendOne(OutboxItem item) noexcept;
@@ -1023,10 +1103,27 @@ namespace Agentmaster::Teams
         /// <summary>The poll thread.</summary>
         std::thread _poll;
         /// <summary>
-        /// When this run started (Unix ms): a reply older than it was written while Agentmaster was closed (§7.4), a post older
-        /// than it is history (§9.1), and a launch answer is known as this run's by it (LaunchAsk::runMs).
+        /// When this run started (the PC's clock, Unix ms): a launch answer is known as this run's by it (LaunchAsk::runMs),
+        /// and the Search thread reads only requests written after it (in Graph's clock: plus _graphClockOffsetMs). Since M9
+        /// it no longer judges a reply or a post as old: their age does (§15.9).
         /// </summary>
         int64_t _startedMs{ 0 };
+        /// <summary>
+        /// Graph's clock minus the PC's (ms), from the Date header of the last Graph answer that had one (§15.5,
+        /// _noteServerClock); 0 until the first answer. Atomic: the send and the poll threads both set it, and _graphNowMs
+        /// reads it with or without `_mtx` held.
+        /// </summary>
+        std::atomic<int64_t> _graphClockOffsetMs{ 0 };
+        /// <summary>
+        /// The least time between two reads (ms): kMinReadGapMs. A member only so that the harness can read a stand-in for
+        /// the channel without waiting (teams_test_peer.h sets 0); nothing in the app changes it.
+        /// </summary>
+        int64_t _readGapMs{ kMinReadGapMs };
+        /// <summary>
+        /// The harness's token (TEAMS_CHANNEL.md §15.13, M9): when set, it is "the app's token" for every call, and no sign-in
+        /// or Azure CLI is asked. ⚠ Never set in the app: only teams_test_peer.h sets it, on a service that was never started.
+        /// </summary>
+        std::optional<AccessToken> _testAppToken;
         /// <summary>When the owner last acted in Teams (a reply, a reaction; Unix ms): the poll runs every 5 s for 2 minutes.</summary>
         int64_t _lastOwnerActionMs{ 0 };
         /// <summary>When the channel last changed (Unix ms): an hour without a change slows the poll to 90 s.</summary>
@@ -1049,7 +1146,8 @@ namespace Agentmaster::Teams
         /// The owner's posts this run started a new session for (§9.1): the post changes again with every reply under it (the
         /// step, "Opening…", a refusal) and must never start a second one. Kept for the run — a refused launch or an expired step
         /// ends that post's chance (the owner writes a new post) — except a step whose post failed, which the post's next change
-        /// asks again. A restart knows a waiting step by its watch.
+        /// asks again. A restart knows a waiting step by its watch, and a post that was handled by the state's own list
+        /// (ChannelState::doneRoots, §15.9): this set only routes a changed post to its step within the run.
         /// </summary>
         std::set<std::wstring> _wizardRoots;
         /// <summary>The newest owner reply each waiting step read (by post; Unix ms, the server's clock): a reply is read once.</summary>

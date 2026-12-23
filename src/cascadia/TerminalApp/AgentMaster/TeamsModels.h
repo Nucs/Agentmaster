@@ -7,7 +7,8 @@
 // and polling for the owner's replies and reactions. Everything here decides or formats; TeamsService does the calls.
 //
 //   1. Text helpers: UTF-8 <-> UTF-16, Base64url, Graph's ISO times, the plain text of a Teams HTML body.
-//   2. Emoji: the legend's emoji in the exact forms Graph accepts, the keycaps, the comparison without U+FE0F.
+//   2. Emoji: the legend's emoji in the exact forms Graph accepts, the keycaps, the comparison without U+FE0F; the three
+//      SIGNS every post of Agentmaster's starts with, and the signing of a post body (TEAMS_CHANNEL.md section 15.2).
 //   3. Actions: which emoji on which kind of message is which action (TEAMS_CHANNEL.md §8), and which need a confirm.
 //   4. The legend post and the session card (subject, body, the card's own legend line, the change hash).
 //   5. Post bodies: the Graph JSON of a post, with the owner's @mention and the importance of an alert (§6.4).
@@ -15,7 +16,8 @@
 //   7. The poll's cadence (§7.3).
 //   8. Reactions: read from a message, compared with the last read, and the journal of Agentmaster's own.
 //   9. Tokens: the JWT claims a token carries, and which token may make which Graph call (§4.2).
-//  10. Inbound messages: parsed, and the rule for "the owner wrote a new post" (§7.2, §9.1).
+//  10. Inbound messages: parsed; whose message one is (ClassifyInbound: the sign rule, section 15.2); what its age lets it
+//      do (ClassifyAge, section 15.9); and the rule for "the owner wrote a new post" (§7.2, §9.1).
 //  11. The channel state (state-<channel>.json): threads, watched messages, the journal, the delta link.
 //  12. Graph addresses (a token only ever goes to Graph), the paths of a channel's messages, the sign-in forms, errors.
 //  13. The sign-in's answers: the device code, the token endpoint, where a sign-in stands, the Azure CLI's output.
@@ -25,8 +27,9 @@
 //  17. Threads, the card and the mirror: who gets a thread, the card's facts from a session, the posts' Teams forms, the
 //      live mirror's decisions (held texts, the final reply, alerts, the commit that never passes a held text), the
 //      history's packing and where it hands over to the live mirror.
-//  18. Inbound: a delta page, the owner's new replies in a thread, a prompt's status emoji, the backlog offer, the
-//      answers to refused commands and the commands' help.
+//  18. Inbound: a delta page, a session thread's paged read against its memory (section 15.8), the owner's new replies
+//      in a thread with one time mark, a prompt's status emoji, the backlog offer, the answers to refused commands and the
+//      commands' help.
 //  19. Emoji actions: the confirm of a restart or a park mid-turn, the screen's text as a post, what is not here yet.
 //  20. Pictures in a post: Base64, and a reply that shows a PNG as its own hosted content.
 //  21. A new session from a new post: the folder step's text and the payload its watch keeps.
@@ -492,6 +495,87 @@ namespace Agentmaster::Teams
             }
             return out;
         }
+
+        /// <summary>
+        /// The value of one attribute of an HTML tag, as written (entities not decoded): `alt` of
+        /// `&lt;emoji id="1f916_robot" alt="🤖" title="Robot"&gt;`. The attributes are read one after the other, so a name that
+        /// only appears INSIDE another attribute's value (`title="alt=x"`) is never taken for the attribute. The name is
+        /// compared without case (ASCII); a value may be in double quotes, in single quotes, or bare.
+        /// </summary>
+        /// <param name="tag">The whole tag, from '&lt;' to '&gt;'.</param>
+        /// <param name="name">The attribute's name, in lower case ("alt").</param>
+        /// <returns>The value; "" when the tag has no such attribute, or the attribute has no value.</returns>
+        /// <exception cref="std::bad_alloc">If the value cannot be allocated.</exception>
+        inline std::wstring TagAttribute(std::wstring_view tag, std::wstring_view name)
+        {
+            const auto isBlank = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+            size_t i = 1;
+            // The tag's own name is not an attribute: skipped up to the first blank.
+            while (i < tag.size() && !isBlank(tag[i]) && tag[i] != L'>')
+            {
+                ++i;
+            }
+            while (i < tag.size())
+            {
+                while (i < tag.size() && (isBlank(tag[i]) || tag[i] == L'/'))
+                {
+                    ++i;
+                }
+                if (i >= tag.size() || tag[i] == L'>')
+                {
+                    break;
+                }
+                std::wstring attr;
+                while (i < tag.size() && !isBlank(tag[i]) && tag[i] != L'=' && tag[i] != L'>' && tag[i] != L'/')
+                {
+                    const wchar_t c = tag[i];
+                    attr.push_back((c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c);
+                    ++i;
+                }
+                while (i < tag.size() && isBlank(tag[i]))
+                {
+                    ++i;
+                }
+                std::wstring value;
+                if (i < tag.size() && tag[i] == L'=')
+                {
+                    ++i;
+                    while (i < tag.size() && isBlank(tag[i]))
+                    {
+                        ++i;
+                    }
+                    if (i < tag.size() && (tag[i] == L'"' || tag[i] == L'\''))
+                    {
+                        const wchar_t quote = tag[i];
+                        const size_t end = tag.find(quote, i + 1);
+                        if (end == std::wstring_view::npos)
+                        {
+                            return {}; // an unclosed value: nothing can be told about the rest of the tag
+                        }
+                        value = std::wstring{ tag.substr(i + 1, end - i - 1) };
+                        i = end + 1;
+                    }
+                    else
+                    {
+                        while (i < tag.size() && !isBlank(tag[i]) && tag[i] != L'>')
+                        {
+                            value.push_back(tag[i]);
+                            ++i;
+                        }
+                    }
+                }
+                if (attr.empty())
+                {
+                    ++i; // a stray character (a lone '='): stepped over, so the loop always moves on
+                    continue;
+                }
+                if (attr == name)
+                {
+                    return value;
+                }
+            }
+            return {};
+        }
     }
 
     /// <summary>
@@ -500,8 +584,13 @@ namespace Agentmaster::Teams
     /// references are decoded; the result is trimmed. A plain-text body (contentType "text") passes through unchanged but
     /// trimmed, as it has no tags.
     /// </summary>
-    /// <remarks>Not an HTML parser: Teams writes simple, well-formed bodies (&lt;p&gt;, &lt;br&gt;, &lt;div&gt;, inline
-    /// styles), and an unclosed '&lt;' ends the reading rather than guessing.</remarks>
+    /// <remarks>
+    /// Not an HTML parser: Teams writes simple, well-formed bodies (&lt;p&gt;, &lt;br&gt;, &lt;div&gt;, inline styles), and an
+    /// unclosed '&lt;' ends the reading rather than guessing.
+    /// An EMOJI is kept (TEAMS_CHANNEL.md §15.2): the Teams client stores one as an element, `&lt;emoji alt="🤖" …&gt;` or an
+    /// `&lt;img&gt;` whose `itemtype` names an emoji, and the element's `alt` text is the character. Without it an emoji the
+    /// owner typed would be missing from their prompt, and a sign or a marker emoji at a post's start would not be seen.
+    /// </remarks>
     /// <param name="html">The body.</param>
     /// <returns>The text.</returns>
     /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
@@ -520,11 +609,22 @@ namespace Agentmaster::Teams
                 {
                     break;
                 }
-                const std::wstring name = detail::TagNameLower(html.substr(i, close - i + 1));
+                const std::wstring_view tag = html.substr(i, close - i + 1);
+                const std::wstring name = detail::TagNameLower(tag);
                 if (name == L"br" || name == L"/p" || name == L"/div" || name == L"/li" || name == L"/tr" || name == L"/h1" ||
                     name == L"/h2" || name == L"/h3" || name == L"/blockquote" || name == L"/pre")
                 {
                     out.push_back(L'\n');
+                }
+                else if (name == L"emoji" || (name == L"img" && detail::TagAttribute(tag, L"itemtype").find(L"Emoji") != std::wstring::npos))
+                {
+                    // The element's alt text is the emoji itself. It holds no tag, so reading it as a body only decodes an
+                    // entity (a numeric reference) when Teams wrote one; a picture that is no emoji keeps no alt text.
+                    const std::wstring alt = detail::TagAttribute(tag, L"alt");
+                    if (!alt.empty() && alt.find(L'<') == std::wstring::npos)
+                    {
+                        out += PlainTextFromTeamsHtml(alt);
+                    }
                 }
                 i = close + 1;
                 continue;
@@ -735,6 +835,78 @@ namespace Agentmaster::Teams
             }
         }
         return false;
+    }
+
+    // ----- The three SIGNS (TEAMS_CHANNEL.md §15.2) -----
+    //
+    // Agentmaster and the owner write under ONE name, and a reply in a session's thread runs on the PC with the owner's
+    // rights. So every post Agentmaster makes starts with one of three signs, and a message that starts with a sign is
+    // never the owner's words. The rule needs no memory: a lost answer, a sleep of the PC, a restart or a lost state file
+    // cannot turn Claude's own reply into the owner's prompt.
+
+    /// <summary>🤖 Claude's words: a turn's final reply, a remark, a question, a plan, an API error.</summary>
+    inline constexpr std::wstring_view kSignClaude = L"\U0001F916";
+    /// <summary>👤 The owner's words that were written somewhere else (at the PC, in Telegram): the mirror's "You" lines.</summary>
+    inline constexpr std::wstring_view kSignOwner = L"\U0001F464";
+    /// <summary>⚙️ Agentmaster itself: an answer, a step, a notice, a card's body, the legend's body.</summary>
+    inline constexpr std::wstring_view kSignAgentmaster = L"\u2699\uFE0F";
+
+    /// <summary>
+    /// The sign a text starts with (§15.2), white space before it skipped and variation selectors ignored (Teams may store
+    /// ⚙️ with or without U+FE0F).
+    /// </summary>
+    /// <param name="plainText">A post's plain text (PlainTextFromTeamsHtml).</param>
+    /// <returns>kSignClaude, kSignOwner or kSignAgentmaster; an empty view when the text starts with none of them.</returns>
+    /// <exception cref="std::bad_alloc">If a normalized form cannot be allocated.</exception>
+    inline std::wstring_view SignOf(std::wstring_view plainText)
+    {
+        size_t at = 0;
+        while (at < plainText.size() && detail::IsSpace(plainText[at]))
+        {
+            ++at;
+        }
+        // Only the text's first characters can be the sign: 8 units cover the longest sign with a selector.
+        const std::wstring head = NormalizeEmoji(plainText.substr(at, 8));
+        for (const std::wstring_view sign : { kSignClaude, kSignOwner, kSignAgentmaster })
+        {
+            const std::wstring s = NormalizeEmoji(sign);
+            if (head.compare(0, s.size(), s) == 0)
+            {
+                return sign;
+            }
+        }
+        return {};
+    }
+
+    /// <summary>Does a text start with one of Agentmaster's signs (SignOf)? Such a message is never the owner's words.</summary>
+    /// <param name="plainText">A post's plain text.</param>
+    /// <returns>True when it starts with a sign.</returns>
+    /// <exception cref="std::bad_alloc">If a normalized form cannot be allocated.</exception>
+    inline bool StartsWithSign(std::wstring_view plainText)
+    {
+        return !SignOf(plainText).empty();
+    }
+
+    /// <summary>
+    /// A post body that carries a sign (§15.2): the body as it is when its text starts with one already (the mirror's own
+    /// "🤖 Claude" and "👤 You" lines do), else the sign, a space and the body. EVERY body Agentmaster sends goes through this
+    /// (BuildPostJson, BuildImagePostJson), so no post can leave without a sign, whatever its builder forgot.
+    /// </summary>
+    /// <param name="html">The body's Teams HTML.</param>
+    /// <param name="sign">The sign a body without one gets (a later part of a split post takes its first part's).</param>
+    /// <returns>The signed body.</returns>
+    /// <exception cref="std::bad_alloc">If the body cannot be allocated.</exception>
+    inline std::wstring SignedPostHtml(std::wstring_view html, std::wstring_view sign = kSignAgentmaster)
+    {
+        // The body's first 512 units decide: a sign is at the very start, and a tag cut by the limit only ends the reading.
+        if (StartsWithSign(PlainTextFromTeamsHtml(html.substr(0, 512))))
+        {
+            return std::wstring{ html };
+        }
+        std::wstring out{ sign.empty() ? kSignAgentmaster : sign };
+        out += L" ";
+        out += html;
+        return out;
     }
 
     // ===== 3. Actions =======================================================================================================
@@ -1052,7 +1224,13 @@ namespace Agentmaster::Teams
             h += Msg::TgEscapeHtml(row.action);
             h += L"</td></tr>";
         }
-        h += L"</table><b>Fleet</b>";
+        h += L"</table>";
+        // §15.2: the three signs, and their price — said where the owner looks for the rules. A message of the owner's that
+        // starts with a sign is taken for a tool's post, so it gets no status emoji: this line says why.
+        h += L"<i>My posts start with " + std::wstring{ kSignClaude } + L" (Claude's words), " + std::wstring{ kSignOwner } +
+             L" (your words, written somewhere else) or " + std::wstring{ kSignAgentmaster } +
+             L" (Agentmaster). Do not start a message of yours with one of them: I take it for a post of mine and do nothing with it.</i><br>";
+        h += L"<b>Fleet</b>";
         if (!updatedWord.empty())
         {
             h += L" <span style=\"color:#888\">(updated ";
@@ -1336,21 +1514,29 @@ namespace Agentmaster::Teams
     /// must name the same text) and, for NeedsYou, `importance: high`. A post that @mentions the owner notifies them; nothing
     /// else does (TEAMS.md §15.1 #11).
     /// </summary>
-    /// <remarks>⚠ An edit of a ROOT must carry its subject: a PATCH without it clears the subject (TEAMS.md §15.4).</remarks>
+    /// <remarks>
+    /// ⚠ An edit of a ROOT must carry its subject: a PATCH without it clears the subject (TEAMS.md §15.4).
+    /// ⚠ The body is SIGNED here (SignedPostHtml, TEAMS_CHANNEL.md §15.2): a body whose text starts with none of the three
+    /// signs gets `sign` in front. This function and BuildImagePostJson make every body Agentmaster sends, so no post leaves
+    /// without a sign; a hash of the card (CardHash) is made of the unsigned body on both sides and is not touched by it.
+    /// </remarks>
     /// <param name="html">The body's HTML (Teams HTML).</param>
     /// <param name="subject">The subject ("" = none: a reply, or a root without one).</param>
     /// <param name="alert">Why the post alerts the owner (None = silent).</param>
     /// <param name="owner">The owner (an alert without an owner id stays silent).</param>
+    /// <param name="sign">The sign a body without one gets (Agentmaster's own by default; a later part of a split post
+    /// takes the sign of its first part).</param>
     /// <returns>The body.</returns>
     /// <exception cref="std::bad_alloc">If the body cannot be allocated.</exception>
-    inline json::Value BuildPostJson(std::wstring_view html, std::wstring_view subject, AlertKind alert, const Owner& owner)
+    inline json::Value BuildPostJson(std::wstring_view html, std::wstring_view subject, AlertKind alert, const Owner& owner,
+                                     std::wstring_view sign = kSignAgentmaster)
     {
         json::Value post = json::Value::MkObj();
         if (!subject.empty())
         {
             post.Set(L"subject", json::Value::MkStr(std::wstring{ subject }));
         }
-        std::wstring content{ html };
+        std::wstring content = SignedPostHtml(html, sign);
         if (alert != AlertKind::None && !owner.id.empty())
         {
             if (alert == AlertKind::NeedsYou)
@@ -1708,11 +1894,17 @@ namespace Agentmaster::Teams
         std::wstring messageId;
         /// <summary>The emoji, normalized.</summary>
         std::wstring emoji;
-        /// <summary>When Agentmaster set it (its own clock, Unix ms).</summary>
+        /// <summary>
+        /// When Agentmaster queued it (Unix ms, in Graph's clock since M9: the PC's clock corrected by the Date header of
+        /// Graph's answers, TEAMS_CHANNEL.md §15.5).
+        /// </summary>
         int64_t atMs{ 0 };
     };
 
-    /// <summary>How far apart Agentmaster's clock and Graph's time of the same reaction may be and still match.</summary>
+    /// <summary>
+    /// How far apart the time Agentmaster queued a reaction and Graph's time of the same reaction may be and still match:
+    /// the reaction waits in the outbox behind other writes before Graph sets it.
+    /// </summary>
     inline constexpr int64_t kOwnReactionClockSlackMs = 120'000;
 
     /// <summary>
@@ -2102,18 +2294,139 @@ namespace Agentmaster::Teams
         return false;
     }
 
+    /// <summary>Whose message one read from the channel is (TEAMS_CHANNEL.md §15.2).</summary>
+    enum class InboundKind
+    {
+        /// <summary>Another user wrote it, or no user at all (an app): ignored. Only the owner commands.</summary>
+        Other,
+        /// <summary>A system message, or a deleted one: ignored.</summary>
+        System,
+        /// <summary>It starts with one of the three signs, or with a marker of another tool: a tool's post, never the owner's words.</summary>
+        Tool,
+        /// <summary>Its id is in the list of Agentmaster's own posts: the belt for a post whose sign was not seen.</summary>
+        Own,
+        /// <summary>The owner's own words: a prompt, a command, an answer.</summary>
+        Owner
+    };
+
+    /// <summary>An inbound kind's word in the state file (a thread's memory keeps it with each reply, Thread::seen).</summary>
+    /// <param name="k">The kind.</param>
+    /// <returns>The word (a static string).</returns>
+    inline const wchar_t* InboundKindWord(InboundKind k) noexcept
+    {
+        switch (k)
+        {
+        case InboundKind::System:
+            return L"system";
+        case InboundKind::Tool:
+            return L"tool";
+        case InboundKind::Own:
+            return L"own";
+        case InboundKind::Owner:
+            return L"owner";
+        case InboundKind::Other:
+        default:
+            return L"other";
+        }
+    }
+
+    /// <summary>An inbound kind from its word (InboundKindWord's inverse; an unknown word = Other).</summary>
+    /// <param name="w">The word.</param>
+    /// <returns>The kind.</returns>
+    inline InboundKind InboundKindFromWord(std::wstring_view w) noexcept
+    {
+        for (const InboundKind k : { InboundKind::System, InboundKind::Tool, InboundKind::Own, InboundKind::Owner })
+        {
+            if (w == InboundKindWord(k))
+            {
+                return k;
+            }
+        }
+        return InboundKind::Other;
+    }
+
     /// <summary>
-    /// Did the owner write this message (§7.2)? Both the owner and Agentmaster write as the owner, so it is the owner's when
-    /// its user is the owner AND Agentmaster's journal does not hold its id; a deleted message and a system message are
-    /// nobody's.
+    /// The reader's tests for one message, in their order (TEAMS_CHANNEL.md §15.2): another user's → Other; a deleted
+    /// message, or one whose type is not "message" (a system message, an object with no type) → System; a text that starts
+    /// with a sign (SignOf) or with a marker of another tool → Tool; an id in Agentmaster's own list → Own; anything else →
+    /// Owner. Both Agentmaster and the owner write as the owner, so the USER of a message cannot tell them apart: the sign
+    /// does, and it needs no memory.
+    /// </summary>
+    /// <param name="m">The message (its `text` is the plain text, emoji kept: PlainTextFromTeamsHtml).</param>
+    /// <param name="ownerId">The owner's object id ("" = not known: nothing is the owner's).</param>
+    /// <param name="ownPostIds">The ids of the posts Agentmaster made (the belt).</param>
+    /// <param name="foreignMarkers">Other tools' markers (`teamsForeignMarkers`, space-separated; "" = none).</param>
+    /// <returns>Whose message it is.</returns>
+    /// <exception cref="std::bad_alloc">If a normalized form cannot be allocated.</exception>
+    inline InboundKind ClassifyInbound(const InboundMessage& m, std::wstring_view ownerId, const std::map<std::wstring, int64_t>& ownPostIds,
+                                       std::wstring_view foreignMarkers)
+    {
+        if (ownerId.empty() || m.fromUserId != ownerId)
+        {
+            return InboundKind::Other;
+        }
+        // Only a plain message can be anybody's words. A message with no type at all (an object that is not a whole
+        // chatMessage) is not taken for one: nothing that is not clearly the owner's may run on the PC.
+        if (m.deleted || m.messageType != L"message")
+        {
+            return InboundKind::System;
+        }
+        if (StartsWithSign(m.text) || StartsWithAnyMarker(m.text, foreignMarkers))
+        {
+            return InboundKind::Tool;
+        }
+        if (ownPostIds.find(m.id) != ownPostIds.end())
+        {
+            return InboundKind::Own;
+        }
+        return InboundKind::Owner;
+    }
+
+    /// <summary>
+    /// Did the owner write this message (§7.2, §15.2)? ClassifyInbound's Owner verdict with no marker of another tool: the
+    /// owner is its user, it is a plain message that is not deleted, its text starts with none of Agentmaster's signs, and
+    /// its id is not in Agentmaster's own list.
     /// </summary>
     /// <param name="m">The message.</param>
     /// <param name="ownerId">The owner's object id.</param>
     /// <param name="ownPostIds">The ids of the posts Agentmaster made.</param>
     /// <returns>True for the owner's own message.</returns>
+    /// <exception cref="std::bad_alloc">If a normalized form cannot be allocated.</exception>
     inline bool IsOwnerMessage(const InboundMessage& m, std::wstring_view ownerId, const std::map<std::wstring, int64_t>& ownPostIds)
     {
-        return !m.deleted && m.messageType == L"message" && !ownerId.empty() && m.fromUserId == ownerId && ownPostIds.find(m.id) == ownPostIds.end();
+        return ClassifyInbound(m, ownerId, ownPostIds, {}) == InboundKind::Owner;
+    }
+
+    /// <summary>A reply or a new post older than this when it is first read is history: nothing is offered for it (§15.9).</summary>
+    inline constexpr int64_t kBacklogOfferMaxAgeMs = 24LL * 3'600'000;
+
+    /// <summary>What the age of the owner's message, when it is first read, lets it do (TEAMS_CHANNEL.md §15.9).</summary>
+    enum class AgeVerdict
+    {
+        /// <summary>Younger than 10 minutes (the Telegram bot's kBacklogAgeMs): it acts.</summary>
+        Act,
+        /// <summary>Older, up to 24 hours: it is offered (✅ sends it or opens its session, ❌ drops it).</summary>
+        Offer,
+        /// <summary>Older than 24 hours: history. Nothing is posted for it.</summary>
+        History
+    };
+
+    /// <summary>
+    /// The age rule (§15.9), the Telegram bot's own (Msg::IsBacklogUpdate): a message the owner wrote long ago must not run
+    /// as if it were written now, so one that is 10 minutes old or more when it is first read is offered instead of run; one
+    /// older than a day is history, so the first read of an old channel offers nothing. Both times are Graph's
+    /// (TEAMS_CHANNEL.md §15.5): the PC's clock takes no part.
+    /// </summary>
+    /// <param name="createdMs">When the message was written (Graph's createdDateTime, Unix ms; 0 = not known: it acts).</param>
+    /// <param name="graphNowMs">Graph's time now (the PC's clock corrected by Graph's Date header).</param>
+    /// <returns>The verdict.</returns>
+    inline AgeVerdict ClassifyAge(int64_t createdMs, int64_t graphNowMs) noexcept
+    {
+        if (!Msg::IsBacklogUpdate(createdMs, graphNowMs))
+        {
+            return AgeVerdict::Act;
+        }
+        return graphNowMs - createdMs < kBacklogOfferMaxAgeMs ? AgeVerdict::Offer : AgeVerdict::History;
     }
 
     /// <summary>What a new root in the channel is (§7.2, §9.1).</summary>
@@ -2135,7 +2448,9 @@ namespace Agentmaster::Teams
     inline NewRootVerdict ClassifyNewRoot(const InboundMessage& m, std::wstring_view ownerId, const std::map<std::wstring, int64_t>& ownPostIds,
                                           std::wstring_view foreignMarkers)
     {
-        if (!m.replyToId.empty() || !IsOwnerMessage(m, ownerId, ownPostIds) || m.text.empty() || StartsWithAnyMarker(m.text, foreignMarkers))
+        // §15.2: a root that starts with a sign is a tool's (a card, the legend, the Search root — Agentmaster's own or
+        // another install's), whatever any list of ids says; only the owner's own words open a session.
+        if (!m.replyToId.empty() || m.text.empty() || ClassifyInbound(m, ownerId, ownPostIds, foreignMarkers) != InboundKind::Owner)
         {
             return NewRootVerdict::Ignore;
         }
@@ -2148,6 +2463,24 @@ namespace Agentmaster::Teams
     inline constexpr int kChannelStateVersion = 1;
     /// <summary>How long the journal keeps Agentmaster's own posts and reactions (§5).</summary>
     inline constexpr int64_t kJournalKeepMs = 14LL * 24 * 3'600'000;
+
+    /// <summary>How long a root that was handled as a new post stays in the state (ChannelState::doneRoots).</summary>
+    /// <remarks>Twice kBacklogOfferMaxAgeMs: a post older than a day is history by its age alone, so its entry is not needed.</remarks>
+    inline constexpr int64_t kDoneRootKeepMs = 2 * kBacklogOfferMaxAgeMs;
+
+    /// <summary>One reply a thread's read has seen (§15.8): its id, when it was written, and whose it was.</summary>
+    struct SeenReply
+    {
+        /// <summary>The reply's id.</summary>
+        std::wstring id;
+        /// <summary>When it was written (Graph's createdDateTime, Unix ms).</summary>
+        int64_t ms{ 0 };
+        /// <summary>
+        /// Whose the read found it to be (ClassifyInbound). Kept for the person who reads the state file: a seen reply is
+        /// never handled again whatever its kind, so no decision reads this.
+        /// </summary>
+        InboundKind kind{ InboundKind::Other };
+    };
 
     /// <summary>A session's thread (§5).</summary>
     struct Thread
@@ -2170,8 +2503,18 @@ namespace Agentmaster::Teams
         int64_t transcriptOffset{ 0 };
         /// <summary>The history replay is finished.</summary>
         bool historyDone{ false };
-        /// <summary>The newest reply the poll has read (its creation time, Unix ms).</summary>
-        int64_t lastReplyMs{ 0 };
+        /// <summary>
+        /// The thread's memory (§15.8): its newest replies that a read has classified — the owner's, Agentmaster's and any
+        /// tool's alike —, oldest first, kThreadSeenMax at most. A reply whose id is here is never handled again, and a read
+        /// stops paging when it meets one. A reply that Graph lists late (after a newer one was read) is not here yet, so it
+        /// is still taken: this is what one time mark (v1's lastReplyMs) could not do.
+        /// </summary>
+        std::vector<SeenReply> seen;
+        /// <summary>
+        /// The creation time under which nothing in the thread is read (Unix ms, Graph's clock): the thread's start, the last
+        /// reply a new post's steps read (§9.1), or the oldest id still in `seen` once older ones were dropped from it.
+        /// </summary>
+        int64_t floorMs{ 0 };
         /// <summary>The root's reactions at the last read.</summary>
         std::vector<Reaction> rootReactions;
         /// <summary>
@@ -2225,6 +2568,12 @@ namespace Agentmaster::Teams
         std::vector<OwnReaction> ownReactions;
         /// <summary>The legend's reactions at the last read.</summary>
         std::vector<Reaction> legendReactions;
+        /// <summary>
+        /// The owner's new posts that were handled once (TEAMS_CHANNEL.md §15.9): root id → when (the PC's clock, Unix ms). A
+        /// post gets its folder step, or its offer, ONE time; the delta returns the post again at every reply under it, and
+        /// after a restart nothing in memory says that it was handled. Entries leave after kDoneRootKeepMs.
+        /// </summary>
+        std::map<std::wstring, int64_t> doneRoots;
     };
 
     /// <summary>A message kind's word in the state file.</summary>
@@ -2390,7 +2739,19 @@ namespace Agentmaster::Teams
             o.Set(L"transcriptPath", json::Value::MkStr(t.transcriptPath));
             o.Set(L"transcriptOffset", json::Value::MkNum(static_cast<double>(t.transcriptOffset)));
             o.Set(L"historyDone", json::Value::MkBool(t.historyDone));
-            o.Set(L"lastReplyMs", json::Value::MkNum(static_cast<double>(t.lastReplyMs)));
+            // §15.8: the thread's memory — the replies a read has classified (id and time), and the floor under which
+            // nothing is read. "t" is the time, as in the journal's entries.
+            json::Value seen = json::Value::MkArr();
+            for (const SeenReply& r : t.seen)
+            {
+                json::Value e = json::Value::MkObj();
+                e.Set(L"id", json::Value::MkStr(r.id));
+                e.Set(L"t", json::Value::MkNum(static_cast<double>(r.ms)));
+                e.Set(L"k", json::Value::MkStr(InboundKindWord(r.kind)));
+                seen.Push(std::move(e));
+            }
+            o.Set(L"seen", std::move(seen));
+            o.Set(L"floorMs", json::Value::MkNum(static_cast<double>(t.floorMs)));
             o.Set(L"rootReactions", detail::ReactionsToJson(t.rootReactions));
             o.Set(L"firstPrompt", json::Value::MkStr(t.firstPrompt));
             threads.Push(std::move(o));
@@ -2430,6 +2791,16 @@ namespace Agentmaster::Teams
         }
         root.Set(L"ownReactions", std::move(reactions));
         root.Set(L"legendReactions", detail::ReactionsToJson(s.legendReactions));
+        // §15.9: the owner's new posts handled once, as the journal's entries are written ("t" = when).
+        json::Value done = json::Value::MkArr();
+        for (const auto& [id, ms] : s.doneRoots)
+        {
+            json::Value o = json::Value::MkObj();
+            o.Set(L"id", json::Value::MkStr(id));
+            o.Set(L"t", json::Value::MkNum(static_cast<double>(ms)));
+            done.Push(std::move(o));
+        }
+        root.Set(L"doneRoots", std::move(done));
         return root;
     }
 
@@ -2476,7 +2847,24 @@ namespace Agentmaster::Teams
                 t.transcriptPath = o.StrAt(L"transcriptPath");
                 t.transcriptOffset = o.I64At(L"transcriptOffset");
                 t.historyDone = o.BoolAt(L"historyDone");
-                t.lastReplyMs = o.I64At(L"lastReplyMs");
+                if (const json::Value* seen = o.Find(L"seen"); seen && seen->type == json::Value::Type::Arr)
+                {
+                    for (const json::Value& e : seen->arr)
+                    {
+                        SeenReply r;
+                        r.id = e.StrAt(L"id");
+                        r.ms = e.I64At(L"t");
+                        r.kind = InboundKindFromWord(e.StrAt(L"k"));
+                        if (!r.id.empty())
+                        {
+                            t.seen.push_back(std::move(r));
+                        }
+                    }
+                }
+                // A row written before the thread's memory existed carried one time mark, the newest reply read: nothing at
+                // or under it is read again, which is what a floor one millisecond above it says.
+                const int64_t legacyMark = o.I64At(L"lastReplyMs");
+                t.floorMs = o.Find(L"floorMs") ? o.I64At(L"floorMs") : (legacyMark > 0 ? legacyMark + 1 : 0);
                 t.rootReactions = detail::ReactionsFromJson(o.Find(L"rootReactions"));
                 t.firstPrompt = o.StrAt(L"firstPrompt");
                 // The key is copied first: the map's slot must be found before `t` is moved into it.
@@ -2529,12 +2917,24 @@ namespace Agentmaster::Teams
             }
         }
         s.legendReactions = detail::ReactionsFromJson(v.Find(L"legendReactions"));
+        if (const json::Value* done = v.Find(L"doneRoots"); done && done->type == json::Value::Type::Arr)
+        {
+            for (const json::Value& o : done->arr)
+            {
+                const std::wstring id = o.StrAt(L"id");
+                if (!id.empty())
+                {
+                    s.doneRoots[id] = o.I64At(L"t");
+                }
+            }
+        }
         return s;
     }
 
     /// <summary>
-    /// Drops what the state no longer needs (§5): journal entries older than kJournalKeepMs, and watched messages past their
-    /// expiry. A thread is never dropped (a session's thread lives for good).
+    /// Drops what the state no longer needs (§5): journal entries older than kJournalKeepMs, watched messages past their
+    /// expiry, and handled new posts older than kDoneRootKeepMs. A thread is never dropped (a session's thread lives for
+    /// good).
     /// </summary>
     /// <param name="s">The state.</param>
     /// <param name="nowMs">The clock (Unix ms).</param>
@@ -2542,6 +2942,18 @@ namespace Agentmaster::Teams
     inline bool PruneChannelState(ChannelState& s, int64_t nowMs)
     {
         bool changed = false;
+        for (auto it = s.doneRoots.begin(); it != s.doneRoots.end();)
+        {
+            if (nowMs - it->second > kDoneRootKeepMs)
+            {
+                it = s.doneRoots.erase(it);
+                changed = true;
+            }
+            else
+            {
+                ++it;
+            }
+        }
         for (auto it = s.ownPosts.begin(); it != s.ownPosts.end();)
         {
             if (nowMs - it->second > kJournalKeepMs)
@@ -3575,15 +3987,15 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
-    /// A question (AskUserQuestion) as a post (§6.1, §8): "❓ the question" and its options numbered, as Telegram's history
-    /// shows it; M5's emoji answer it (1️⃣ … 🔟).
+    /// A question (AskUserQuestion) as a post (§6.1, §8): "🤖 ❓ the question" and its options numbered, as Telegram's history
+    /// shows it; M5's emoji answer it (1️⃣ … 🔟). Claude asks, so the post carries Claude's sign (§15.2).
     /// </summary>
     /// <param name="it">The question item.</param>
     /// <returns>Teams HTML.</returns>
     /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
     inline std::wstring QuestionPostHtml(const Msg::TopicItem& it)
     {
-        std::wstring h = L"❓ <b>" + Msg::TgEscapeHtml(it.text) + L"</b>";
+        std::wstring h = std::wstring{ kSignClaude } + L" ❓ <b>" + Msg::TgEscapeHtml(it.text) + L"</b>";
         for (size_t o = 0; o < it.options.size(); ++o)
         {
             h += L"<br>" + std::to_wstring(o + 1) + L". " + Msg::TgEscapeHtml(it.options[o]);
@@ -3591,24 +4003,30 @@ namespace Agentmaster::Teams
         return h;
     }
 
-    /// <summary>A plan waiting for approval (ExitPlanMode) as a post: "📋 Plan" and the plan's Markdown (cut at 20,000 characters).</summary>
+    /// <summary>
+    /// A plan waiting for approval (ExitPlanMode) as a post: "🤖 📋 Plan" and the plan's Markdown (cut at 20,000 characters).
+    /// The plan is Claude's, so the post carries Claude's sign (§15.2).
+    /// </summary>
     /// <param name="it">The plan item.</param>
     /// <returns>Teams HTML.</returns>
     /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
     inline std::wstring PlanPostHtml(const Msg::TopicItem& it)
     {
         const std::wstring text = it.text.size() > 20000 ? it.text.substr(0, 20000) + L"…" : it.text;
-        return L"\U0001F4CB <b>Plan</b><br>" + TeamsHtmlFromTelegramHtml(Msg::TgMarkdownToHtml(text));
+        return std::wstring{ kSignClaude } + L" \U0001F4CB <b>Plan</b><br>" + TeamsHtmlFromTelegramHtml(Msg::TgMarkdownToHtml(text));
     }
 
-    /// <summary>An API error that ended a turn, as a post: "⚠ API error" and the message (cut at 2,000 characters).</summary>
+    /// <summary>
+    /// An API error that ended a turn, as a post: "🤖 ⚠ API error" and the message (cut at 2,000 characters). It stands
+    /// where Claude's reply would stand, so the post carries Claude's sign (§15.2).
+    /// </summary>
     /// <param name="it">The error item.</param>
     /// <returns>Teams HTML.</returns>
     /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
     inline std::wstring ApiErrorPostHtml(const Msg::TopicItem& it)
     {
         const std::wstring text = it.text.size() > 2000 ? it.text.substr(0, 2000) : it.text;
-        return L"⚠ <b>API error</b><br>" + TeamsHtmlFromTelegramHtml(Msg::TgEscapeHtml(text));
+        return std::wstring{ kSignClaude } + L" ⚠ <b>API error</b><br>" + TeamsHtmlFromTelegramHtml(Msg::TgEscapeHtml(text));
     }
 
     /// <summary>
@@ -3707,7 +4125,8 @@ namespace Agentmaster::Teams
         const auto flushNarrative = [&]() {
             if (!st.narrative.empty())
             {
-                post(std::move(st.narrative), AlertKind::None, st.narrativeTo);
+                // §15.2: the narrative is what Claude said and did while it worked, so the post carries Claude's sign.
+                post(std::wstring{ kSignClaude } + L" " + st.narrative, AlertKind::None, st.narrativeTo);
                 st.narrative.clear();
             }
         };
@@ -3920,8 +4339,16 @@ namespace Agentmaster::Teams
 
     // ===== 18. Inbound: the poll's pages, the owner's replies, prompts from Teams ===========================================
 
-    /// <summary>The newest replies a changed thread's read asks for (`replies?$top=`, newest first, §7.2).</summary>
-    inline constexpr int kRepliesPerRead = 20;
+    /// <summary>
+    /// The replies one page of a thread's read asks for (`replies?$top=`, newest first, §7.2): 50, the most Graph gives
+    /// (TEAMS_CHANNEL.md §15.14). v1 asked for 20 and read one page, so a reply of the owner's under more than 20 newer
+    /// replies was never seen (§15.1 #3).
+    /// </summary>
+    inline constexpr int kRepliesPerRead = 50;
+    /// <summary>The most pages one read of a thread follows (§15.8): past 500 unseen replies the thread's floor moves up.</summary>
+    inline constexpr int kMaxReplyPagesPerRead = 10;
+    /// <summary>How many of a thread's newest replies its memory keeps by id (Thread::seen, §15.8).</summary>
+    inline constexpr size_t kThreadSeenMax = 100;
     /// <summary>A prompt's status reactions are followed this long at most (a turn that never ends does not keep it forever).</summary>
     inline constexpr int64_t kPromptTrackMaxMs = 6LL * 3'600'000;
     /// <summary>A backlog offer waits this long for the owner's ✅ or ❌ (§7.4).</summary>
@@ -3965,19 +4392,122 @@ namespace Agentmaster::Teams
         return page;
     }
 
+    /// <summary>One page of a session thread's replies, as the paged read takes it (TEAMS_CHANNEL.md §15.8).</summary>
+    struct ThreadPage
+    {
+        /// <summary>
+        /// The page's replies that the thread has not seen and that are not under its floor, in the page's own order (newest
+        /// first). Every kind is here — the owner's, Agentmaster's, a tool's, a deleted one: the caller classifies each and
+        /// remembers all of them.
+        /// </summary>
+        std::vector<InboundMessage> unseen;
+        /// <summary>
+        /// The page met known ground: a reply the thread has seen, or one under its floor. No older page is needed. The rest
+        /// of THIS page is still read, because Graph can list a reply after a newer one.
+        /// </summary>
+        bool reachedKnown{ false };
+        /// <summary>The next, older page ("" = this is the last one).</summary>
+        std::wstring nextLink;
+    };
+
     /// <summary>
-    /// The owner's NEW replies in a thread, oldest first (§7.2): from a `replies?$top=N` answer (newest first), the replies
-    /// the owner wrote (IsOwnerMessage: the owner's id and not in Agentmaster's journal — both write as the owner) that are
-    /// plain messages, not deleted, and newer than the last one read.
+    /// Reads one page of `GET …/replies?$top=50` (newest first) against a thread's memory (§15.8): which replies are new to
+    /// the thread, and whether the read must go on to an older page.
+    /// </summary>
+    /// <param name="body">The answer's body (`value`: the replies; `@odata.nextLink`: the older page).</param>
+    /// <param name="seen">The thread's memory (Thread::seen).</param>
+    /// <param name="floorMs">The thread's floor (Thread::floorMs): a reply written before it is never read.</param>
+    /// <returns>The page (empty, with reachedKnown, for a body that is no page: the read must not go on from nothing).</returns>
+    /// <exception cref="std::bad_alloc">If the page cannot be allocated.</exception>
+    inline ThreadPage ReadThreadPage(const json::Value& body, const std::vector<SeenReply>& seen, int64_t floorMs)
+    {
+        ThreadPage page;
+        const json::Value* value = body.type == json::Value::Type::Obj ? body.Find(L"value") : nullptr;
+        if (!value || value->type != json::Value::Type::Arr)
+        {
+            page.reachedKnown = true;
+            return page;
+        }
+        for (const json::Value& r : value->arr)
+        {
+            InboundMessage m = ParseInboundMessage(r);
+            if (m.id.empty())
+            {
+                continue;
+            }
+            if (m.createdMs > 0 && m.createdMs < floorMs)
+            {
+                page.reachedKnown = true; // under the floor: this reply and every older page are behind the thread
+                continue;
+            }
+            const bool known = std::any_of(seen.begin(), seen.end(), [&m](const SeenReply& s) { return s.id == m.id; });
+            if (known)
+            {
+                page.reachedKnown = true;
+                continue;
+            }
+            page.unseen.push_back(std::move(m));
+        }
+        page.nextLink = body.StrAt(L"@odata.nextLink");
+        return page;
+    }
+
+    /// <summary>
+    /// Adds the replies of one read to a thread's memory (§15.8) and keeps the memory at kThreadSeenMax: the oldest entries
+    /// go, and the floor rises to the oldest entry kept — so a reply that fell out of the memory is under the floor and can
+    /// never read as new again.
+    /// </summary>
+    /// <param name="seen">The thread's memory (Thread::seen), oldest first; changed in place.</param>
+    /// <param name="floorMs">The thread's floor (Thread::floorMs); raised when entries were dropped, never lowered.</param>
+    /// <param name="read">The replies a read classified (any order; one whose id is in the memory already is skipped).</param>
+    /// <exception cref="std::bad_alloc">If the memory cannot grow.</exception>
+    inline void RememberSeen(std::vector<SeenReply>& seen, int64_t& floorMs, const std::vector<SeenReply>& read)
+    {
+        for (const SeenReply& r : read)
+        {
+            if (r.id.empty() || std::any_of(seen.begin(), seen.end(), [&r](const SeenReply& s) { return s.id == r.id; }))
+            {
+                continue;
+            }
+            seen.push_back(r);
+        }
+        // Oldest first by the time each was written; equal times keep the order they came in.
+        std::stable_sort(seen.begin(), seen.end(), [](const SeenReply& a, const SeenReply& b) { return a.ms < b.ms; });
+        if (seen.size() > kThreadSeenMax)
+        {
+            // The first entry kept. Replies written in the same millisecond stay together (the memory may then hold a few
+            // more than kThreadSeenMax): the floor below is that millisecond, and a reply AT the floor is not behind it —
+            // one of them dropped from the memory would read as new again. At most kThreadSeenMax more are kept this way,
+            // so replies that all carry one time (none at all: 0) cannot make the memory grow without end.
+            size_t keepFrom = seen.size() - kThreadSeenMax;
+            const size_t leastKeepFrom = keepFrom > kThreadSeenMax ? keepFrom - kThreadSeenMax : 0;
+            while (keepFrom > leastKeepFrom && seen[keepFrom - 1].ms == seen[keepFrom].ms)
+            {
+                --keepFrom;
+            }
+            seen.erase(seen.begin(), seen.begin() + static_cast<std::ptrdiff_t>(keepFrom));
+            if (!seen.empty() && seen.front().ms > floorMs)
+            {
+                floorMs = seen.front().ms;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The owner's NEW replies in a thread that keeps ONE time mark, oldest first (§7.2): from a `replies?$top=N` answer
+    /// (newest first), the replies that are the owner's own words (ClassifyInbound: the owner's user, a plain message, no
+    /// sign, no marker of another tool, not in Agentmaster's own list) and newer than the last one read. The Search thread
+    /// and a new post's steps read this way; a session's thread reads by pages against its memory (ReadThreadPage).
     /// </summary>
     /// <param name="body">The answer's body (`value`: the replies).</param>
     /// <param name="ownerId">The owner.</param>
-    /// <param name="ownPosts">Agentmaster's journal of its own posts.</param>
-    /// <param name="lastReplyMs">The newest reply already read (Thread::lastReplyMs).</param>
+    /// <param name="ownPosts">Agentmaster's list of its own posts (the belt).</param>
+    /// <param name="lastReplyMs">The newest reply already read (a time mark, Unix ms).</param>
+    /// <param name="foreignMarkers">Other tools' markers (`teamsForeignMarkers`; "" = none).</param>
     /// <returns>The new replies, oldest first.</returns>
     /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
     inline std::vector<InboundMessage> NewOwnerReplies(const json::Value& body, std::wstring_view ownerId, const std::map<std::wstring, int64_t>& ownPosts,
-                                                       int64_t lastReplyMs)
+                                                       int64_t lastReplyMs, std::wstring_view foreignMarkers = {})
     {
         std::vector<InboundMessage> out;
         const json::Value* value = body.type == json::Value::Type::Obj ? body.Find(L"value") : nullptr;
@@ -3988,11 +4518,11 @@ namespace Agentmaster::Teams
         for (const json::Value& r : value->arr)
         {
             InboundMessage m = ParseInboundMessage(r);
-            if (m.id.empty() || m.deleted || m.createdMs <= lastReplyMs || (!m.messageType.empty() && m.messageType != L"message"))
+            if (m.id.empty() || m.createdMs <= lastReplyMs)
             {
                 continue;
             }
-            if (!IsOwnerMessage(m, ownerId, ownPosts))
+            if (ClassifyInbound(m, ownerId, ownPosts, foreignMarkers) != InboundKind::Owner)
             {
                 continue;
             }
@@ -4048,8 +4578,10 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
-    /// The answer to a reply the owner wrote while Agentmaster was closed (§7.4, Telegram's backlog rule): it is not run; it is
-    /// offered, quoted, to send now (✅) or drop (❌). The service watches the answer (MessageKind::Backlog).
+    /// The answer to a reply of the owner's that was old when it was first read (§7.4, §15.9, Telegram's backlog rule:
+    /// AgeVerdict::Offer): it is not run; it is offered, quoted, to send now (✅) or drop (❌). The service watches the answer
+    /// (MessageKind::Backlog). Why it is old is not said, because the connector cannot know it: Agentmaster was closed, the
+    /// PC slept, or the sign-in that reads the channel was lost.
     /// </summary>
     /// <param name="text">The reply's text.</param>
     /// <param name="ageWord">How old it is ("2 h"), as the owner reads it.</param>
@@ -4057,8 +4589,34 @@ namespace Agentmaster::Teams
     /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
     inline std::wstring BacklogOfferHtml(std::wstring_view text, std::wstring_view ageWord)
     {
-        return L"\U0001F4E5 <b>Written while Agentmaster was closed</b> (" + Msg::TgEscapeHtml(ageWord) + L" ago): “" + Msg::TgEscapeHtml(Msg::TgFirstLine(text, 160)) +
+        return L"\U0001F4E5 <b>Written " + Msg::TgEscapeHtml(ageWord) + L" ago</b>, so it was not sent by itself: “" + Msg::TgEscapeHtml(Msg::TgFirstLine(text, 160)) +
                L"” — react " + std::wstring{ kEmojiYes } + L" to send it now, " + std::wstring{ kEmojiNo } + L" to drop it.";
+    }
+
+    /// <summary>
+    /// The answer to a NEW POST of the owner's that was old when it was first read (§15.9, AgeVerdict::Offer): no session
+    /// is opened for it by itself; ✅ on this answer opens one (the folder step follows), ❌ leaves the post as it is. The
+    /// service watches the answer (MessageKind::Backlog with no session).
+    /// </summary>
+    /// <param name="ageWord">How old the post is ("2 h"), as the owner reads it.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring NewPostOfferHtml(std::wstring_view ageWord)
+    {
+        return L"\U0001F4E5 <b>This post was written " + Msg::TgEscapeHtml(ageWord) + L" ago</b>, so no session was opened for it by itself — react " +
+               std::wstring{ kEmojiYes } + L" to open one now, " + std::wstring{ kEmojiNo } + L" to leave it.";
+    }
+
+    /// <summary>
+    /// The notice of a thread's read that met more new replies than it follows (§15.8: kMaxReplyPagesPerRead pages of
+    /// kRepliesPerRead): the older ones were not read, and are never read later (the thread's floor moved above them).
+    /// </summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the notice cannot be allocated.</exception>
+    inline std::wstring ThreadReadCutNoticeHtml()
+    {
+        return L"<i>More than " + std::to_wstring(kRepliesPerRead * kMaxReplyPagesPerRead) +
+               L" replies were new in this thread. The older ones were not read: write again what you still want done.</i>";
     }
 
     /// <summary>The answer to a Claude Code command that cannot be sent from Teams (Msg::ParseRemoteCommand's refusals, §7.5).</summary>
@@ -4295,11 +4853,10 @@ namespace Agentmaster::Teams
     /// <exception cref="std::bad_alloc">If the body cannot be allocated.</exception>
     inline json::Value BuildImagePostJson(std::wstring_view captionHtml, std::string_view png)
     {
-        std::wstring content{ captionHtml };
-        if (!content.empty())
-        {
-            content += L"<br>";
-        }
+        // The body is signed like every post (TEAMS_CHANNEL.md §15.2): a caption without a sign gets Agentmaster's, and a
+        // picture with no caption is the sign alone above the picture — it is never read back as the owner's reply.
+        std::wstring content = captionHtml.empty() ? std::wstring{ kSignAgentmaster } : SignedPostHtml(captionHtml);
+        content += L"<br>";
         content += L"<img src=\"../hostedContents/1/$value\">";
         json::Value body = json::Value::MkObj();
         body.Set(L"contentType", json::Value::MkStr(L"html"));

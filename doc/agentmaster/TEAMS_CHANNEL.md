@@ -44,7 +44,7 @@
 | D-C12 | Where the code lives | The main checkout, branch `feature/teams`. Before the first push, the Teams work is squashed onto a fresh branch, so no tenant-specific text stays in the history. |
 | D-C13 | Several installs on one channel (2026-12-23) | **One install per channel.** The first install takes the channel and says so in the legend's thread; any other install stays silent until the owner presses Take over. §15.3. |
 | D-C14 | Poll cadence (2026-12-23; replaces D-C7) | The owner's words: "5s for 10m, 20s for 60m, 60s for the rest and the session's state change also triggers a poll." A trigger is an alert or the owner's own action in Teams. §15.7. |
-| D-C15 | Claude's questions from Teams (2026-12-23) | Emoji picks; typed words for the owner's own answer; "with legend above the question". §15.11. |
+| D-C15 | Claude's questions from Teams (2026-12-23) | Emoji picks; typed words for the owner's own answer; "with legend above the question". §15.12. |
 | D-C16 | A new session's steps (2026-12-23) | Three steps (folder, model, window), "with ability to set default for a period of days, 1d, 7d, 14d, 1m, 3m". §15.12. |
 | D-C17 | The v2 design (2026-12-23) | §15, shown to the owner as a design review of six pages and approved with "write the documents and build it". |
 
@@ -569,7 +569,8 @@ rights. So every read first asks whose message it is, and the answer must not de
   5. Anything else → the owner's: a prompt, a command, an answer.
 - **No memory is needed.** A lost answer, a sleep, a restart or a lost state file cannot turn Claude's reply into the
   owner's. `PostFingerprint` is no longer a test of the reader (it stays for the read before a retry, §15.10), and the
-  14-day journal `ownPosts` leaves the state (§15.11).
+  14-day journal `ownPosts` leaves the state (§15.11). Until M11 and M12 build those two, both stay in the code as
+  belts under the sign (§15.15).
 - **The price:** a message of the owner's must not start with 🤖, 👤 or ⚙️. The legend says so. Such a message gets no
   status emoji, which is how the owner sees that it was not taken.
 - **The text reader keeps emoji.** `PlainTextFromTeamsHtml` writes the `alt` text of an `<emoji>` element and of an
@@ -659,10 +660,14 @@ moment where that is too much.
   Agentmaster's, a tool's, or the owner's handled one; and `floorMs`, the creation time under which nothing is read. A
   reply that Graph lists late (after a newer one was read) is still unseen, so it is taken; `lastReplyMs` (one time mark)
   leaves the design.
+- **A read is all or nothing.** When a page cannot be read, nothing of the read is remembered or handled: a remembered
+  newer page would end the next read before it reaches the older replies. The owner's replies are remembered, and the
+  state is saved, before the first one is handled, so a reply runs at most once.
 - A reply's emoji come with the replies page, so a watched reply inside the newest 50 needs no request of its own; an
-  older watched message is read by itself, as before.
+  older watched message is read by itself, as before. (M11.)
 - **A thread that changed but shows nothing new** (and no write of Agentmaster's into it ended since the last poll) is
-  read once more 5 s later: Graph can list a reply after it reports the change (open check O10).
+  read once more 5 s later: Graph can list a reply after it reports the change (open check O10). (M11: it uses that
+  milestone's list of pending reads.)
 
 ### 15.9 What the owner's messages and emoji do
 
@@ -768,9 +773,9 @@ moment where that is too much.
 
 | # | Milestone | Built | Verified by |
 |---|---|---|---|
-| M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8); the age rule and the emoji rule (§15.9) | no | the m5 harness (at home); O9 |
+| M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8, without its last two rules: M11); the age rule and the emoji rule (§15.9) | yes (§15.15; not compiled: D-C11) | the m5 harness (at home); O9, O15 |
 | M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10) | no | the harness; two installs, live |
-| M11 | The pace and the poll at a state change, the budget (§15.7); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | no | the harness; O10, O12; a count of requests in the log |
+| M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | no | the harness; O10, O12; a count of requests in the log |
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | no | the harness |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
@@ -793,4 +798,47 @@ moment where that is too much.
 - **The history replay's size** on one PC's transcripts (sessions changed in 7 days, the conversation without tool
   lines): 118 sessions, 1 turn in the median, 61 at most; 430 MB of transcripts make 1.79 MB of mirrored text: 130 posts
   of 60 KB for the whole history, 126 for the newest 20 turns.
-- The open checks O9 to O14 that only a live run can answer are in [`TEAMS.md`](TEAMS.md) §15.2.
+- The open checks O9 to O15 that only a live run can answer are in [`TEAMS.md`](TEAMS.md) §15.2.
+
+### 15.15 What each v2 milestone built
+
+**M9 (2026-12-23; not compiled, D-C11).**
+
+- **The sign rule (§15.2).** `kSignClaude` 🤖, `kSignOwner` 👤, `kSignAgentmaster` ⚙️, `SignOf` and `SignedPostHtml`
+  (`TeamsModels.h`). `BuildPostJson` and `BuildImagePostJson` sign every body, so no post leaves without a sign. The
+  builders of Claude's words write 🤖 themselves (the final reply, a question, a plan, an API error, the verbose
+  narrative); the "You" lines carry 👤 (the Telegram builders write it); every other body gets ⚙️ from the sender. A
+  reply that is split keeps one sign on all its parts (`_postReply`). `ClassifyInbound` is the reader's list of tests;
+  `IsOwnerMessage`, `ClassifyNewRoot` and `NewOwnerReplies` are built on it, and `teamsForeignMarkers` applies to
+  replies too. A message that is not of type `message` (a system message, an object with no type) is nobody's words.
+  The legend post names the three signs and says that a message of the owner's must not start with one.
+- **Two belts stay under it:** the journal of post ids (`ChannelState::ownPosts`: test 4 of §15.2, until M12 moves that
+  list into the thread's row) and the 10-minute fingerprint of a queued post (`_isRecentOwnPost`, until M11 moves the
+  fingerprint to the read before a retry).
+- **The text reader's emoji.** `PlainTextFromTeamsHtml` writes the `alt` text of an `<emoji>` element and of an `<img>`
+  whose `itemtype` names an emoji (`detail::TagAttribute`).
+- **Graph's clock (§15.5).** `GraphResult::serverDateMs` (the `Date` header), `_noteServerClock` after every call,
+  `_graphNowMs()`. It judges: the age of a reply, of a new post and of an emoji on a card; the age word in an offer; the
+  journal of Agentmaster's own reactions; and the Search thread's "written in this run".
+- **The paged read and the memory (§15.8).** `ReadThreadPage`, `RememberSeen`, `Thread::seen` (id, time, whose) and
+  `Thread::floorMs`; 50 replies a page, 10 pages, 100 ids. `_readThreadReplies` is all or nothing (a page that cannot
+  be read takes nothing of the read), remembers every reply before it handles the owner's, and saves the state before
+  the first one runs. A v1 row's `lastReplyMs` becomes the floor. The Search thread and a new post's steps still read
+  one page against a time mark (`NewOwnerReplies`): few replies land there. **Not in M9:** a watched reply's emoji from
+  the page, and the second read 5 s later; both need M11's list of pending reads.
+- **The age rule (§15.9).** `ClassifyAge` (the Telegram bot's `IsBacklogUpdate`, then a day). A reply acts, is offered
+  (`BacklogOfferHtml`) or is history. A new post gets its step, an offer (`_offerNewPost`, `NewPostOfferHtml`: ✅ starts
+  the step from the words the watch carries) or nothing, and each post gets it once (`ChannelState::doneRoots`, kept
+  two days). A legend emoji on a card that is 10 minutes old when it is read is removed and not run.
+- **The emoji rule (§15.9).** `_rootReactions` and `_cardAction` ask `ActionForReaction` first; an emoji with no meaning
+  on a card stays where the owner put it.
+- **The harness.** `tests/teams_test_peer.h`: `FakeChannel` (it derives from `GraphClient`, whose calls are virtual for
+  it) and `TeamsServiceTestPeer` (the service's friend). `tests/tests_teams_service.cpp`: nine scenarios on the real
+  service. `tests/tests_teams.cpp`: `TestTeamsSigns`, `TestTeamsAge`, `TestTeamsThreadRead`. In the service for it:
+  `_testAppToken`, `_readGapMs`, and `_pickNextWrite` (the send loop's choice of the next write, taken out of the loop
+  so the harness sends in the same order).
+- **Found on the way.** `_watchedStep` had a parameter that it never used; the app's build stops on that (C4100 is an
+  error there). It takes the root alone now.
+- **What the owner sees differently from v1:** every post starts with a sign; a reply written while Agentmaster was
+  closed runs when it is younger than 10 minutes; an offer says the age, not "while Agentmaster was closed"; a new post
+  that is hours old gets an offer where v1 said nothing; a thumb on a card is left alone.

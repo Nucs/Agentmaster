@@ -196,6 +196,9 @@ namespace
         CHECK(empty.find(L"No sessions yet.") != std::wstring::npos, "teams: an empty fleet says so");
         CHECK(empty.find(L"<table>") != std::wstring::npos && empty.find(L"(updated") == std::wstring::npos,
               "teams: the legend table, and no update time when none is given");
+        CHECK(empty.find(T::kSignClaude) != std::wstring::npos && empty.find(T::kSignOwner) != std::wstring::npos && empty.find(T::kSignAgentmaster) != std::wstring::npos &&
+                  empty.find(L"Do not start a message of yours with one of them") != std::wstring::npos,
+              "teams: the legend names the three signs and what a message of the owner's must not start with");
         T::FleetLine line;
         line.title = L"drag <crash> fix";
         line.state = SessionState::WaitingForInput;
@@ -276,7 +279,8 @@ namespace
         CHECK(silent.Find(L"mentions") == nullptr && silent.Find(L"importance") == nullptr && silent.Find(L"subject") == nullptr,
               "teams: a silent reply has no mention, importance or subject");
         const json::Value* body = silent.Find(L"body");
-        CHECK(body && body->StrAt(L"contentType") == L"html" && body->StrAt(L"content") == L"<p>x</p>", "teams: the body is the HTML");
+        // §15.2: every body leaves signed — one without a sign gets Agentmaster's in front (the sign's own tests: TestTeamsSigns).
+        CHECK(body && body->StrAt(L"contentType") == L"html" && body->StrAt(L"content") == L"⚙\uFE0F <p>x</p>", "teams: the body is the HTML, signed");
 
         const json::Value turnEnd = T::BuildPostJson(L"<p>done</p>", L"", T::AlertKind::TurnEnd, owner);
         const json::Value* mentions = turnEnd.Find(L"mentions");
@@ -559,7 +563,9 @@ namespace
         t.transcriptPath = L"C:\\Users\\x\\.claude\\projects\\p\\sid-1.jsonl";
         t.transcriptOffset = 123456;
         t.historyDone = true;
-        t.lastReplyMs = 1'795'000'002'000LL;
+        // §15.8: the thread's memory (two replies a read classified) and its floor.
+        t.seen = { T::SeenReply{ L"210", 1'795'000'001'500LL, T::InboundKind::Tool }, T::SeenReply{ L"211", 1'795'000'002'000LL, T::InboundKind::Owner } };
+        t.floorMs = 1'795'000'001'000LL;
         t.rootReactions = { R(T::kEmojiScreen, L"owner", 7) };
         s.threads[t.sessionId] = t;
         T::Thread broken;
@@ -577,6 +583,7 @@ namespace
         s.ownPosts[L"200"] = 1'795'000'000'000LL;
         s.ownReactions.push_back({ L"200", T::NormalizeEmoji(T::kEmojiDone), 1'795'000'000'500LL });
         s.legendReactions = { R(T::kEmojiNew, L"owner", 11) };
+        s.doneRoots[L"400"] = 1'795'000'000'700LL; // §15.9: a new post that had its step or its offer
 
         const auto back = json::Parse(json::Dump(T::ChannelStateToJson(s)));
         CHECK(back.has_value(), "teams: the state's JSON parses");
@@ -592,8 +599,10 @@ namespace
             {
                 const T::Thread& u = r->threads.at(L"sid-1");
                 CHECK(u.rootId == t.rootId && u.webUrl == t.webUrl && u.cardHash == t.cardHash, "teams: the root and the 64-bit hash");
-                CHECK(u.createdMs == t.createdMs && u.lastCardEditMs == t.lastCardEditMs && u.lastReplyMs == t.lastReplyMs,
-                      "teams: the thread's times");
+                CHECK(u.createdMs == t.createdMs && u.lastCardEditMs == t.lastCardEditMs && u.floorMs == t.floorMs, "teams: the thread's times and its floor");
+                CHECK(u.seen.size() == 2 && u.seen[0].id == L"210" && u.seen[0].ms == 1'795'000'001'500LL && u.seen[0].kind == T::InboundKind::Tool &&
+                          u.seen[1].id == L"211" && u.seen[1].kind == T::InboundKind::Owner,
+                      "teams: the thread's memory round-trips (id, time, whose)");
                 CHECK(u.transcriptPath == t.transcriptPath && u.transcriptOffset == t.transcriptOffset && u.historyDone,
                       "teams: the mirror's cursor");
                 CHECK(u.rootReactions.size() == 1 && u.rootReactions[0].emoji == t.rootReactions[0].emoji && u.rootReactions[0].atMs == 7,
@@ -605,7 +614,32 @@ namespace
             CHECK(r->ownPosts.size() == 1 && r->ownPosts.at(L"200") == 1'795'000'000'000LL, "teams: the posts journal");
             CHECK(r->ownReactions.size() == 1 && r->ownReactions[0].messageId == L"200", "teams: the reactions journal");
             CHECK(r->legendReactions.size() == 1, "teams: the legend's reactions");
+            CHECK(r->doneRoots.size() == 1 && r->doneRoots.count(L"400") == 1 && r->doneRoots.at(L"400") == 1'795'000'000'700LL, "teams: the handled new posts round-trip");
         }
+
+        // A row written before the thread's memory existed (v1): its one time mark becomes the floor, one millisecond later,
+        // so nothing at or under the mark is read again; it has no memory yet.
+        {
+            const auto old = json::Parse(L"{\"version\":1,\"teamId\":\"team\",\"channelId\":\"c\",\"threads\":[{\"sessionId\":\"sid-9\",\"rootId\":\"900\","
+                                         L"\"lastReplyMs\":1795000002000}]}");
+            const auto oldState = old ? T::ChannelStateFromJson(*old) : std::nullopt;
+            CHECK(oldState && oldState->threads.count(L"sid-9") == 1, "teams: a v1 thread row reads");
+            if (oldState && oldState->threads.count(L"sid-9") == 1)
+            {
+                const T::Thread& legacy = oldState->threads.at(L"sid-9");
+                CHECK(legacy.floorMs == 1'795'000'002'001LL && legacy.seen.empty(), "teams: a v1 time mark becomes the floor one millisecond above it");
+            }
+            // A row with neither has no floor: its first read takes every reply under the root.
+            const auto bare = json::Parse(L"{\"version\":1,\"threads\":[{\"sessionId\":\"sid-8\",\"rootId\":\"800\"}]}");
+            const auto bareState = bare ? T::ChannelStateFromJson(*bare) : std::nullopt;
+            CHECK(bareState && bareState->threads.count(L"sid-8") == 1 && bareState->threads.at(L"sid-8").floorMs == 0, "teams: a row without a mark has no floor");
+        }
+
+        for (const T::InboundKind k : { T::InboundKind::Other, T::InboundKind::System, T::InboundKind::Tool, T::InboundKind::Own, T::InboundKind::Owner })
+        {
+            CHECK(T::InboundKindFromWord(T::InboundKindWord(k)) == k, "teams: every inbound kind round-trips by word");
+        }
+        CHECK(T::InboundKindFromWord(L"nonsense") == T::InboundKind::Other, "teams: an unknown inbound kind reads Other");
 
         json::Value newer = T::ChannelStateToJson(s);
         for (auto& [k, v] : newer.members)
@@ -635,7 +669,9 @@ namespace
         T::Watched open;
         open.messageId = L"keep";
         p.watched.push_back(open); // never expires on its own
+        p.doneRoots[L"fresh"] = now - T::kDoneRootKeepMs; // exactly at the keep time: it stays (only an older one leaves)
         CHECK(T::PruneChannelState(p, now), "teams: pruning drops something");
+        CHECK(p.doneRoots.size() == 1 && p.doneRoots.count(L"fresh") == 1, "teams: a handled post leaves the state after two days, a younger one stays");
         CHECK(p.ownPosts.size() == 1 && p.ownPosts.count(L"new") == 1, "teams: old posts leave the journal, new stay");
         CHECK(p.ownReactions.size() == 1 && p.ownReactions[0].messageId == L"new", "teams: old reactions leave the journal");
         CHECK(p.watched.size() == 1 && p.watched[0].messageId == L"keep", "teams: an expired watch leaves, an open one stays");
@@ -1013,6 +1049,9 @@ namespace
                 CHECK(posts[1].alert == T::AlertKind::TurnEnd && posts[1].commitTo == 200 && posts[1].html.find(L"Claude") != std::wstring::npos &&
                           posts[1].html.find(L"done") != std::wstring::npos,
                       "teams: the final reply alerts and commits its line");
+                // §15.2: each post carries the sign of whose words it holds, at its very start.
+                CHECK(T::SignOf(T::PlainTextFromTeamsHtml(posts[0].html)) == T::kSignOwner, "teams: a prompt typed at the PC carries the owner's sign");
+                CHECK(T::SignOf(T::PlainTextFromTeamsHtml(posts[1].html)) == T::kSignClaude, "teams: Claude's final reply carries Claude's sign");
             }
             CHECK(!st.holding, "teams: nothing is held after the turn ended");
         }
@@ -1073,6 +1112,14 @@ namespace
                 CHECK(posts[1].alert == T::AlertKind::NeedsYou, "teams: a plan alerts");
                 CHECK(posts[2].alert == T::AlertKind::Error, "teams: an API error alerts as an error");
                 CHECK(posts[3].alert == T::AlertKind::None && posts[3].html.find(L"interrupted") != std::wstring::npos, "teams: an interrupt is silent");
+                // §15.2: a question, a plan and an API error stand for Claude's words; the interrupt notice has no sign of
+                // its own (the sender gives it Agentmaster's).
+                CHECK(T::SignOf(T::PlainTextFromTeamsHtml(posts[0].html)) == T::kSignClaude && T::SignOf(T::PlainTextFromTeamsHtml(posts[1].html)) == T::kSignClaude &&
+                          T::SignOf(T::PlainTextFromTeamsHtml(posts[2].html)) == T::kSignClaude,
+                      "teams: a question, a plan and an API error carry Claude's sign");
+                CHECK(T::SignOf(T::PlainTextFromTeamsHtml(posts[3].html)).empty() &&
+                          T::SignOf(T::PlainTextFromTeamsHtml(T::SignedPostHtml(posts[3].html))) == T::kSignAgentmaster,
+                      "teams: the interrupt notice is signed by the sender, as Agentmaster's");
             }
         }
         // Verbose: the remark and the tool line are one narrative post, committed up to the held reply, then the reply.
@@ -1089,6 +1136,7 @@ namespace
             {
                 CHECK(posts[1].html.find(L"checking") != std::wstring::npos && posts[1].html.find(L"npm test") != std::wstring::npos && posts[1].commitTo == 300,
                       "teams: the narrative holds the remark and the tool line, committed up to the reply's line");
+                CHECK(T::SignOf(T::PlainTextFromTeamsHtml(posts[1].html)) == T::kSignClaude, "teams: the narrative carries Claude's sign");
                 CHECK(posts[2].alert == T::AlertKind::TurnEnd && posts[2].commitTo == 400, "teams: the reply follows");
             }
         }
@@ -1258,7 +1306,8 @@ namespace
         CHECK(T::Base64Encode(std::string("\xFF\xFE", 2)) == "//4=", "teams: bytes above 0x7F");
         const json::Value post = T::BuildImagePostJson(L"<b>Screen</b>", std::string("\x89PNG", 4));
         const json::Value* body = post.Find(L"body");
-        CHECK(body && body->StrAt(L"content") == L"<b>Screen</b><br><img src=\"../hostedContents/1/$value\">", "teams: the caption and the picture's reference");
+        CHECK(body && body->StrAt(L"content") == L"⚙\uFE0F <b>Screen</b><br><img src=\"../hostedContents/1/$value\">",
+              "teams: the signed caption and the picture's reference");
         const json::Value* hosted = post.Find(L"hostedContents");
         CHECK(hosted && hosted->type == json::Value::Type::Arr && hosted->arr.size() == 1, "teams: one hosted content");
         if (hosted && hosted->arr.size() == 1)
@@ -1267,7 +1316,10 @@ namespace
             CHECK(h.StrAt(L"@microsoft.graph.temporaryId") == L"1" && h.StrAt(L"contentType") == L"image/png" && h.StrAt(L"contentBytes") == L"iVBORw==",
                   "teams: the picture's id, type and Base64 bytes");
         }
-        CHECK(T::BuildImagePostJson(L"", std::string("x", 1)).Find(L"body")->StrAt(L"content") == L"<img src=\"../hostedContents/1/$value\">", "teams: no caption, the picture alone");
+        CHECK(T::BuildImagePostJson(L"", std::string("x", 1)).Find(L"body")->StrAt(L"content") == L"⚙\uFE0F<br><img src=\"../hostedContents/1/$value\">",
+              "teams: no caption, the sign alone above the picture");
+        CHECK(T::BuildImagePostJson(L"\U0001F916 <b>Claude's screen</b>", std::string("x", 1)).Find(L"body")->StrAt(L"content").rfind(L"\U0001F916 <b>", 0) == 0,
+              "teams: a caption that carries a sign keeps it");
     }
 
     /// <summary>Pins section 21: the new-session step's payload and its text; and the thread record's kept first prompt.</summary>
@@ -1435,6 +1487,289 @@ namespace
         CHECK(T::SearchAnswerHtml(L"x", many, now).find(L"and 3 more") != npos, "teams: past the cap, a count");
         CHECK(T::SearchRootHtml().find(L"/clear") != npos && !T::kSearchSubject.empty(), "teams: the Search root's text and subject");
     }
+
+    /// <summary>A message of the channel for the reader's tests: a plain message by `user` with this text.</summary>
+    /// <param name="id">Its id.</param>
+    /// <param name="user">Who wrote it.</param>
+    /// <param name="text">Its plain text.</param>
+    /// <returns>The message.</returns>
+    /// <exception cref="std::bad_alloc">If the strings cannot be allocated.</exception>
+    T::InboundMessage Said(const std::wstring& id, const std::wstring& user, const std::wstring& text)
+    {
+        T::InboundMessage m;
+        m.id = id;
+        m.fromUserId = user;
+        m.messageType = L"message";
+        m.text = text;
+        return m;
+    }
+
+    /// <summary>
+    /// Pins the sign rule (TEAMS_CHANNEL.md §15.2): the text reader keeps an emoji element's character; the three signs and
+    /// how a text's sign is read; the signing of a body (once, never twice); and whose message one is, test by test.
+    /// </summary>
+    void TestTeamsSigns()
+    {
+        // 1. The text reader keeps emoji in both forms Teams stores them in: an <emoji> element, an <img> marked as an emoji.
+        CHECK(T::PlainTextFromTeamsHtml(L"<p><emoji id=\"1f916_robot\" alt=\"\U0001F916\" title=\"Robot\"></emoji> hi</p>") == L"\U0001F916 hi",
+              "teams: an <emoji> element reads as its alt character");
+        CHECK(T::PlainTextFromTeamsHtml(L"go <img alt=\"\U0001F44D\" itemtype=\"http://schema.skype.com/Emoji\" src=\"https://x/y.png\"> now") == L"go \U0001F44D now",
+              "teams: an <img> marked as an emoji reads as its alt character");
+        CHECK(T::PlainTextFromTeamsHtml(L"a<img alt=\"a photo\" src=\"https://x/y.png\">b") == L"ab", "teams: a picture that is no emoji keeps no alt text");
+        CHECK(T::PlainTextFromTeamsHtml(L"<emoji title=\"alt=x\" alt=\"A\">") == L"A", "teams: a name inside another attribute's value is not the attribute");
+        CHECK(T::PlainTextFromTeamsHtml(L"<emoji alt='B'><EMOJI ALT=C>") == L"BC", "teams: single quotes, a bare value, any case of the names");
+        CHECK(T::PlainTextFromTeamsHtml(L"<emoji alt=\"&#x1F916;\">") == L"\U0001F916", "teams: a numeric reference in the alt text is decoded");
+        CHECK(T::PlainTextFromTeamsHtml(L"x<emoji id=\"1\">y").empty() == false && T::PlainTextFromTeamsHtml(L"x<emoji id=\"1\">y") == L"xy",
+              "teams: an emoji element without an alt text adds nothing");
+        CHECK(T::detail::TagAttribute(L"<a href=\"u\" title=one>", L"title") == L"one" && T::detail::TagAttribute(L"<a href=\"u\">", L"title").empty(),
+              "teams: an attribute's value, and none for an attribute the tag lacks");
+        CHECK(T::detail::TagAttribute(L"<a title=\"open", L"href").empty(), "teams: an unclosed value ends the reading");
+
+        // 2. The three signs, and the sign a text starts with (white space before it skipped, selectors aside).
+        CHECK(T::SignOf(L"\U0001F916 Claude · 14:05") == T::kSignClaude, "teams: Claude's sign");
+        CHECK(T::SignOf(L"\U0001F464 You · 14:02") == T::kSignOwner, "teams: the owner's sign (words written elsewhere)");
+        CHECK(T::SignOf(L"⚙\uFE0F Opening a session") == T::kSignAgentmaster, "teams: Agentmaster's sign, with its selector");
+        CHECK(T::SignOf(L" \n⚙ Opening a session") == T::kSignAgentmaster, "teams: Agentmaster's sign without the selector, after white space");
+        CHECK(T::SignOf(L"fix the build").empty() && T::SignOf(L"").empty() && T::SignOf(L"   ").empty(), "teams: words, nothing and blanks have no sign");
+        CHECK(T::SignOf(L"hello \U0001F916").empty(), "teams: a sign that is not at the start is no sign");
+        CHECK(T::SignOf(L"\U0001F465 the team").empty(), "teams: a neighbouring emoji (two people) is not the owner's sign");
+        CHECK(T::StartsWithSign(L"\U0001F916 x") && !T::StartsWithSign(L"x \U0001F916"), "teams: StartsWithSign follows SignOf");
+
+        // 3. Signing a body: a body with no sign gets one, a signed body is left as it is, whichever form its sign has.
+        CHECK(T::SignedPostHtml(L"<p>x</p>") == L"⚙\uFE0F <p>x</p>", "teams: a body with no sign gets Agentmaster's");
+        CHECK(T::SignedPostHtml(L"<p>x</p>", T::kSignClaude) == L"\U0001F916 <p>x</p>", "teams: or the sign the caller names (a later part of a split reply)");
+        CHECK(T::SignedPostHtml(L"<p>x</p>", L"") == L"⚙\uFE0F <p>x</p>", "teams: no sign named = Agentmaster's");
+        CHECK(T::SignedPostHtml(L"<b>\U0001F916 Claude</b><br>done") == L"<b>\U0001F916 Claude</b><br>done", "teams: a signed body is not signed twice");
+        CHECK(T::SignedPostHtml(L"<p><emoji alt=\"\U0001F464\"></emoji> You</p>", T::kSignClaude) == L"<p><emoji alt=\"\U0001F464\"></emoji> You</p>",
+              "teams: a sign stored as an emoji element counts");
+        CHECK(T::SignedPostHtml(T::SignedPostHtml(L"notice")) == T::SignedPostHtml(L"notice"), "teams: signing twice changes nothing");
+        T::Owner nobody;
+        const json::Value later = T::BuildPostJson(L"the second half", L"", T::AlertKind::None, nobody, T::kSignClaude);
+        CHECK(later.Find(L"body") && later.Find(L"body")->StrAt(L"content") == L"\U0001F916 the second half", "teams: a post's JSON carries the named sign");
+
+        // 4. Whose message is it: the reader's tests, in their order.
+        const std::map<std::wstring, int64_t> none;
+        const std::map<std::wstring, int64_t> ours{ { L"7", 1 } };
+        CHECK(T::ClassifyInbound(Said(L"1", L"owner", L"fix it"), L"owner", none, L"") == T::InboundKind::Owner, "teams: the owner's own words");
+        CHECK(T::ClassifyInbound(Said(L"1", L"someone", L"fix it"), L"owner", none, L"") == T::InboundKind::Other, "teams: another user's message");
+        CHECK(T::ClassifyInbound(Said(L"1", L"", L"fix it"), L"owner", none, L"") == T::InboundKind::Other, "teams: an app's message (no user)");
+        CHECK(T::ClassifyInbound(Said(L"1", L"owner", L"fix it"), L"", none, L"") == T::InboundKind::Other, "teams: with no known owner nothing is the owner's");
+        T::InboundMessage deleted = Said(L"1", L"owner", L"fix it");
+        deleted.deleted = true;
+        CHECK(T::ClassifyInbound(deleted, L"owner", none, L"") == T::InboundKind::System, "teams: a deleted message");
+        T::InboundMessage systemEvent = Said(L"1", L"owner", L"joined");
+        systemEvent.messageType = L"systemEventMessage";
+        CHECK(T::ClassifyInbound(systemEvent, L"owner", none, L"") == T::InboundKind::System, "teams: a system message");
+        T::InboundMessage untyped = Said(L"1", L"owner", L"fix it");
+        untyped.messageType.clear();
+        CHECK(T::ClassifyInbound(untyped, L"owner", none, L"") == T::InboundKind::System, "teams: a message with no type is nobody's words");
+        CHECK(T::ClassifyInbound(Said(L"1", L"owner", L"\U0001F916 Claude · done"), L"owner", none, L"") == T::InboundKind::Tool,
+              "teams: a message that starts with Claude's sign is a tool's, with no list and no marker");
+        CHECK(T::ClassifyInbound(Said(L"1", L"owner", L"⚙ Opening a session"), L"owner", none, L"") == T::InboundKind::Tool, "teams: Agentmaster's sign, the same");
+        CHECK(T::ClassifyInbound(Said(L"1", L"owner", L"\U0001F464 You · typed at the PC"), L"owner", none, L"") == T::InboundKind::Tool,
+              "teams: the owner's words written elsewhere are a tool's post, not a prompt");
+        CHECK(T::ClassifyInbound(Said(L"1", L"owner", L"[bot] build 42 failed"), L"owner", none, L"[bot] \U0001F4E3") == T::InboundKind::Tool,
+              "teams: a marker of another tool makes a tool's message, in a reply too");
+        CHECK(T::ClassifyInbound(Said(L"7", L"owner", L"words whose sign was lost"), L"owner", ours, L"") == T::InboundKind::Own,
+              "teams: an id in Agentmaster's own list is the belt under the sign");
+        CHECK(T::ClassifyInbound(Said(L"7", L"owner", L"\U0001F916 Claude"), L"owner", ours, L"") == T::InboundKind::Tool, "teams: the sign is tested before the list");
+        CHECK(T::ClassifyInbound(Said(L"7", L"someone", L"\U0001F916 Claude"), L"owner", ours, L"") == T::InboundKind::Other, "teams: the user is tested first of all");
+
+        // A reply as Graph gives it back when the Teams client stored the sign as an element: still a tool's.
+        const auto stored = json::Parse(LR"({"id":"9","messageType":"message","from":{"user":{"id":"owner"}},"body":{"contentType":"html","content":"<p><emoji id=\"1f916_robot\" alt=\"🤖\" title=\"Robot\"></emoji>&nbsp;Claude: done</p>"}})");
+        CHECK(stored.has_value(), "teams: the stored-emoji sample parses");
+        if (stored)
+        {
+            const T::InboundMessage m = T::ParseInboundMessage(*stored);
+            CHECK(m.text == L"\U0001F916 Claude: done", "teams: the stored element reads as the character");
+            CHECK(T::ClassifyInbound(m, L"owner", none, L"") == T::InboundKind::Tool, "teams: a sign stored as an element is seen");
+        }
+
+        // The rules built on it.
+        CHECK(!T::IsOwnerMessage(Said(L"1", L"owner", L"\U0001F916 Claude"), L"owner", none), "teams: a signed message is not the owner's");
+        CHECK(T::ClassifyNewRoot(Said(L"1", L"owner", L"⚙\uFE0F \U0001F7E2 card"), L"owner", none, L"") == T::NewRootVerdict::Ignore,
+              "teams: a signed root (a card of any install) opens no session");
+        CHECK(T::ClassifyNewRoot(Said(L"1", L"owner", L"build the thing"), L"owner", none, L"") == T::NewRootVerdict::NewSession, "teams: the owner's words do");
+    }
+
+    /// <summary>
+    /// Pins the age rule (TEAMS_CHANNEL.md §15.9) and the offers' texts: under 10 minutes a message acts, up to a day it is
+    /// offered, older it is history — by the two times alone.
+    /// </summary>
+    void TestTeamsAge()
+    {
+        const int64_t now = 1'795'000'000'000LL;
+        CHECK(T::ClassifyAge(now - 1, now) == T::AgeVerdict::Act && T::ClassifyAge(now, now) == T::AgeVerdict::Act, "teams: written now: it acts");
+        CHECK(T::ClassifyAge(now - (10 * 60'000 - 1), now) == T::AgeVerdict::Act, "teams: one millisecond under 10 minutes: it acts");
+        CHECK(T::ClassifyAge(now - 10 * 60'000, now) == T::AgeVerdict::Offer, "teams: 10 minutes old: it is offered");
+        CHECK(T::ClassifyAge(now - (T::kBacklogOfferMaxAgeMs - 1), now) == T::AgeVerdict::Offer, "teams: one millisecond under a day: still offered");
+        CHECK(T::ClassifyAge(now - T::kBacklogOfferMaxAgeMs, now) == T::AgeVerdict::History, "teams: a day old: history");
+        CHECK(T::ClassifyAge(now - 30LL * 86'400'000, now) == T::AgeVerdict::History, "teams: a month old: history");
+        CHECK(T::ClassifyAge(0, now) == T::AgeVerdict::Act, "teams: a message with no time acts (it cannot be called old)");
+        CHECK(T::ClassifyAge(now + 5'000, now) == T::AgeVerdict::Act, "teams: a time a few seconds ahead of the clock acts");
+        CHECK(T::kBacklogOfferMaxAgeMs == 24LL * 3'600'000 && T::kDoneRootKeepMs == 2 * T::kBacklogOfferMaxAgeMs, "teams: the offer's day, and two days for a handled post");
+
+        const std::wstring offer = T::NewPostOfferHtml(L"2 h");
+        CHECK(offer.find(L"written 2 h ago") != std::wstring::npos && offer.find(T::kEmojiYes) != std::wstring::npos && offer.find(T::kEmojiNo) != std::wstring::npos,
+              "teams: a new post's offer says its age and names the yes and no emoji");
+        CHECK(T::BacklogOfferHtml(L"x", L"12 min").find(L"Written 12 min ago") != std::wstring::npos, "teams: a reply's offer says its age, not why it is old");
+        CHECK(T::ThreadReadCutNoticeHtml().find(L"500") != std::wstring::npos, "teams: the cut notice names how many replies a read follows");
+    }
+
+    /// <summary>One reply of a thread page for the read's tests, as Graph lists it.</summary>
+    /// <param name="id">Its id.</param>
+    /// <param name="createdIso">Its createdDateTime.</param>
+    /// <param name="user">Who wrote it.</param>
+    /// <param name="content">Its body's HTML.</param>
+    /// <returns>The chatMessage JSON.</returns>
+    /// <exception cref="std::bad_alloc">If the object cannot be allocated.</exception>
+    json::Value ReplyJson(const std::wstring& id, const std::wstring& createdIso, const std::wstring& user, const std::wstring& content)
+    {
+        json::Value who = json::Value::MkObj();
+        who.Set(L"id", json::Value::MkStr(user));
+        json::Value from = json::Value::MkObj();
+        from.Set(L"user", std::move(who));
+        json::Value body = json::Value::MkObj();
+        body.Set(L"contentType", json::Value::MkStr(L"html"));
+        body.Set(L"content", json::Value::MkStr(content));
+        json::Value m = json::Value::MkObj();
+        m.Set(L"id", json::Value::MkStr(id));
+        m.Set(L"messageType", json::Value::MkStr(L"message"));
+        m.Set(L"createdDateTime", json::Value::MkStr(createdIso));
+        m.Set(L"from", std::move(from));
+        m.Set(L"body", std::move(body));
+        return m;
+    }
+
+    /// <summary>A page of replies (`value`, newest first) with an optional link to the older page.</summary>
+    /// <param name="replies">The replies, newest first.</param>
+    /// <param name="nextLink">The older page's link ("" = the last page).</param>
+    /// <returns>The page's JSON.</returns>
+    /// <exception cref="std::bad_alloc">If the object cannot be allocated.</exception>
+    json::Value PageJson(std::vector<json::Value> replies, const std::wstring& nextLink)
+    {
+        json::Value value = json::Value::MkArr();
+        for (json::Value& r : replies)
+        {
+            value.Push(std::move(r));
+        }
+        json::Value page = json::Value::MkObj();
+        page.Set(L"value", std::move(value));
+        if (!nextLink.empty())
+        {
+            page.Set(L"@odata.nextLink", json::Value::MkStr(nextLink));
+        }
+        return page;
+    }
+
+    /// <summary>
+    /// Pins the paged thread read and the thread's memory (TEAMS_CHANNEL.md §15.8): which replies of a page are new, when
+    /// the read must go on, a reply that Graph lists late, the floor, and the memory's size.
+    /// </summary>
+    void TestTeamsThreadRead()
+    {
+        const std::wstring t10 = L"2026-11-18T10:00:10Z";
+        const std::wstring t20 = L"2026-11-18T10:00:20Z";
+        const std::wstring t30 = L"2026-11-18T10:00:30Z";
+        const std::wstring t40 = L"2026-11-18T10:00:40Z";
+        const int64_t ms10 = T::ParseGraphTimeMs(t10);
+        const int64_t ms20 = T::ParseGraphTimeMs(t20);
+        const int64_t ms30 = T::ParseGraphTimeMs(t30);
+        const int64_t ms40 = T::ParseGraphTimeMs(t40);
+        CHECK(ms10 > 0 && ms20 == ms10 + 10'000 && ms40 == ms10 + 30'000, "teams: the samples' times");
+
+        // A thread that has seen nothing: everything is new, and the read goes on while there is an older page.
+        {
+            const json::Value page = PageJson({ ReplyJson(L"40", t40, L"owner", L"d"), ReplyJson(L"30", t30, L"owner", L"c") }, L"https://graph.microsoft.com/v1.0/next");
+            const T::ThreadPage p = T::ReadThreadPage(page, {}, 0);
+            CHECK(p.unseen.size() == 2 && p.unseen[0].id == L"40" && p.unseen[1].id == L"30", "teams: with no memory every reply is new, in the page's order");
+            CHECK(!p.reachedKnown && p.nextLink == L"https://graph.microsoft.com/v1.0/next", "teams: nothing known was met, so the older page is read");
+        }
+        // A reply the thread has seen ends the paging, but the rest of the page is still read.
+        {
+            const std::vector<T::SeenReply> seen{ T::SeenReply{ L"30", ms30, T::InboundKind::Tool } };
+            const json::Value page = PageJson({ ReplyJson(L"40", t40, L"owner", L"d"), ReplyJson(L"30", t30, L"owner", L"c"), ReplyJson(L"20", t20, L"owner", L"late") },
+                                              L"https://graph.microsoft.com/v1.0/next");
+            const T::ThreadPage p = T::ReadThreadPage(page, seen, 0);
+            CHECK(p.reachedKnown, "teams: a seen reply is known ground");
+            CHECK(p.unseen.size() == 2 && p.unseen[0].id == L"40" && p.unseen[1].id == L"20",
+                  "teams: a reply listed AFTER a seen one is still new (Graph listed it late): one time mark would have lost it");
+        }
+        // The floor: a reply written before it is behind the thread, whatever the memory holds.
+        {
+            const json::Value page = PageJson({ ReplyJson(L"40", t40, L"owner", L"d"), ReplyJson(L"20", t20, L"owner", L"b"), ReplyJson(L"10", t10, L"owner", L"a") }, L"");
+            const T::ThreadPage p = T::ReadThreadPage(page, {}, ms20);
+            CHECK(p.unseen.size() == 2 && p.unseen[1].id == L"20", "teams: a reply AT the floor is not behind it");
+            CHECK(p.reachedKnown && p.nextLink.empty(), "teams: a reply under the floor is known ground");
+        }
+        // A body that is no page: the read must not go on from nothing.
+        {
+            const T::ThreadPage p = T::ReadThreadPage(json::Value::MkArr(), {}, 0);
+            CHECK(p.unseen.empty() && p.reachedKnown, "teams: no page, nothing new, and no older page asked for");
+        }
+        // A reply without an id is skipped; one without a time is never under the floor.
+        {
+            const json::Value page = PageJson({ ReplyJson(L"", t40, L"owner", L"x"), ReplyJson(L"77", L"", L"owner", L"no time") }, L"");
+            const T::ThreadPage p = T::ReadThreadPage(page, {}, ms40);
+            CHECK(p.unseen.size() == 1 && p.unseen[0].id == L"77" && !p.reachedKnown, "teams: no id = skipped; no time = read");
+        }
+
+        // The memory: new ids are added once, kept oldest first.
+        std::vector<T::SeenReply> seen;
+        int64_t floorMs = 0;
+        T::RememberSeen(seen, floorMs, { T::SeenReply{ L"30", ms30, T::InboundKind::Owner }, T::SeenReply{ L"10", ms10, T::InboundKind::Tool }, T::SeenReply{ L"", ms40 } });
+        CHECK(seen.size() == 2 && seen[0].id == L"10" && seen[1].id == L"30" && floorMs == 0, "teams: the memory is oldest first; an empty id is not kept; no floor yet");
+        T::RememberSeen(seen, floorMs, { T::SeenReply{ L"30", ms30 }, T::SeenReply{ L"20", ms20, T::InboundKind::Owner } });
+        CHECK(seen.size() == 3 && seen[1].id == L"20" && seen[2].kind == T::InboundKind::Owner, "teams: an id already there is not added again, and keeps what it was");
+
+        // Past its size the oldest entries go, and the floor rises to the oldest one kept.
+        std::vector<T::SeenReply> many;
+        int64_t manyFloor = 5;
+        std::vector<T::SeenReply> batch;
+        for (size_t k = 0; k < T::kThreadSeenMax + 20; ++k)
+        {
+            batch.push_back(T::SeenReply{ L"r" + std::to_wstring(k), 1000 + static_cast<int64_t>(k) * 10, T::InboundKind::Tool });
+        }
+        T::RememberSeen(many, manyFloor, batch);
+        CHECK(many.size() == T::kThreadSeenMax && many.front().id == L"r20" && many.back().id == L"r" + std::to_wstring(T::kThreadSeenMax + 19),
+              "teams: the memory keeps the newest replies");
+        CHECK(manyFloor == 1000 + 20 * 10, "teams: the floor rises to the oldest reply kept");
+        // What fell out of the memory is under the floor: it can never read as new again.
+        {
+            const json::Value page = PageJson({ ReplyJson(L"r5", L"1970-01-01T00:00:01.050Z", L"owner", L"old") }, L"");
+            const T::ThreadPage p = T::ReadThreadPage(page, many, manyFloor);
+            CHECK(p.unseen.empty() && p.reachedKnown, "teams: a reply that fell out of the memory is behind the floor");
+        }
+        // Replies written in the same millisecond stay together at the cut: one AT the floor is not behind it.
+        std::vector<T::SeenReply> ties;
+        int64_t tiesFloor = 0;
+        std::vector<T::SeenReply> tieBatch;
+        tieBatch.push_back(T::SeenReply{ L"a", 500, T::InboundKind::Tool });
+        tieBatch.push_back(T::SeenReply{ L"b", 600, T::InboundKind::Tool });
+        tieBatch.push_back(T::SeenReply{ L"c", 600, T::InboundKind::Tool });
+        for (size_t k = 0; k + 1 < T::kThreadSeenMax; ++k)
+        {
+            tieBatch.push_back(T::SeenReply{ L"n" + std::to_wstring(k), 700 + static_cast<int64_t>(k), T::InboundKind::Tool });
+        }
+        T::RememberSeen(ties, tiesFloor, tieBatch);
+        CHECK(ties.size() == T::kThreadSeenMax + 1 && ties[0].id == L"b" && ties[1].id == L"c" && tiesFloor == 600,
+              "teams: two replies of one millisecond are kept together, and the floor is their time");
+        // A floor never goes down.
+        int64_t highFloor = 9'000;
+        std::vector<T::SeenReply> few;
+        T::RememberSeen(few, highFloor, { T::SeenReply{ L"z", 100, T::InboundKind::Tool } });
+        CHECK(highFloor == 9'000, "teams: remembering never lowers a floor");
+
+        // NewOwnerReplies (the Search thread's and a new post's steps' reader) knows the sign and the markers too.
+        const json::Value page = PageJson({ ReplyJson(L"40", t40, L"owner", L"<p>\U0001F916 Claude: answer</p>"), ReplyJson(L"30", t30, L"owner", L"<p>[bot] noise</p>"),
+                                            ReplyJson(L"20", t20, L"owner", L"<p>find the drag fix</p>") },
+                                          L"");
+        const std::map<std::wstring, int64_t> none;
+        const auto fresh = T::NewOwnerReplies(page, L"owner", none, ms10, L"[bot]");
+        CHECK(fresh.size() == 1 && fresh[0].id == L"20", "teams: a signed reply and a marked reply are not the owner's words in a step either");
+        CHECK(T::NewOwnerReplies(page, L"owner", none, ms10).size() == 2, "teams: without the marker list only the sign is known");
+        CHECK(T::kRepliesPerRead == 50 && T::kMaxReplyPagesPerRead == 10 && T::kThreadSeenMax == 100, "teams: a page of 50, 10 pages, a memory of 100");
+    }
 }
 
 void TestTeams()
@@ -1463,4 +1798,7 @@ void TestTeams()
     TestTeamsAllScreen();
     TestTeamsFork();
     TestTeamsSearch();
+    TestTeamsSigns();
+    TestTeamsAge();
+    TestTeamsThreadRead();
 }
