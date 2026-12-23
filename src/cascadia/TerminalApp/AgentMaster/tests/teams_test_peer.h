@@ -14,6 +14,10 @@
 //     client, a token no sign-in made, no wait between reads), then runs ONE poll or sends the queued writes the way the
 //     service's own threads do — with no thread, no clock to wait for and no network.
 //
+// M10 (§15.3, §15.4) added: the channel's own facts (its kind, `membershipType`, with a status the test picks), a message
+// removed for good (a 404, as a deleted legend answers), SEVERAL services on one stand-in (each an install of its own:
+// ArmAtStart, SetInstall), and the tick's start checks run by hand (Tick).
+//
 // A header of its own (as messaging_test_peer.h): one program may define a class only once, and the service's tests may
 // be split over files later.
 //
@@ -109,9 +113,29 @@ namespace Agentmaster::Teams
         /// <exception cref="std::bad_alloc">If the strings cannot be allocated.</exception>
         FakeChannel(const std::wstring& teamId, const std::wstring& channelId, std::wstring ownerId) :
             _base(ChannelMessagesPath(teamId, channelId)),
+            _factsPath(_withoutQuery(ChannelFactsPath(teamId, channelId))),
             _ownerId(std::move(ownerId)),
             _clockMs(TeamsNowMs())
         {
+        }
+
+        // ----- the channel's own facts (TEAMS_CHANNEL.md §15.4) -----
+
+        /// <summary>Sets the channel's kind: what `membershipType` says ("private" until a test says otherwise).</summary>
+        /// <param name="membershipType">"private", "standard", "shared", or any other word.</param>
+        /// <exception cref="std::bad_alloc">If the word cannot be stored.</exception>
+        void SetKind(const std::wstring& membershipType)
+        {
+            std::lock_guard lk{ _lock };
+            _kind = membershipType;
+        }
+
+        /// <summary>Sets how the read of the channel's facts answers: 200 with the kind, or a refusal (403: the token's scope did not do).</summary>
+        /// <param name="httpStatus">The status (200 = the kind is told).</param>
+        void SetKindStatus(int httpStatus)
+        {
+            std::lock_guard lk{ _lock };
+            _kindStatus = httpStatus;
         }
 
         // ----- the channel's clock (Graph's) -----
@@ -194,6 +218,20 @@ namespace Agentmaster::Teams
         }
 
         /// <summary>
+        /// Removes a message for good, and for a root everything under it: every later call that names it answers 404, as
+        /// Graph answers for a post that is gone. (UserDeletes keeps the message listed, marked deleted.)
+        /// </summary>
+        /// <param name="messageId">The message.</param>
+        /// <returns>True when a message was removed.</returns>
+        bool Purge(const std::wstring& messageId)
+        {
+            std::lock_guard lk{ _lock };
+            const size_t before = _posts.size();
+            _posts.erase(std::remove_if(_posts.begin(), _posts.end(), [&messageId](const Post& p) { return p.id == messageId || p.rootId == messageId; }), _posts.end());
+            return _posts.size() != before;
+        }
+
+        /// <summary>
         /// Leaves a reply out of the replies LISTING until Reveal (the message itself can still be read by its id): Graph can
         /// list a reply after it lists a newer one (TEAMS.md §15.2, O10). Neither call changes the delta.
         /// </summary>
@@ -265,6 +303,25 @@ namespace Agentmaster::Teams
             for (const Post& p : _posts)
             {
                 if (p.rootId == rootId)
+                {
+                    out.push_back(p);
+                }
+            }
+            std::stable_sort(out.begin(), out.end(), [](const Post& a, const Post& b) { return a.createdMs < b.createdMs; });
+            return out;
+        }
+
+        /// <summary>The channel's roots that carry a subject, oldest first (the legend posts of a test with two installs).</summary>
+        /// <param name="subject">The subject.</param>
+        /// <returns>Copies.</returns>
+        /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
+        std::vector<Post> RootsWithSubject(std::wstring_view subject) const
+        {
+            std::lock_guard lk{ _lock };
+            std::vector<Post> out;
+            for (const Post& p : _posts)
+            {
+                if (p.rootId.empty() && p.subject == subject)
                 {
                     out.push_back(p);
                 }
@@ -430,6 +487,15 @@ namespace Agentmaster::Teams
             r.transportFailed = true;
             r.refused = true;
             return r;
+        }
+
+        /// <summary>A path without its query ("/v1.0/teams/t/channels/c?$select=x" → "/v1.0/teams/t/channels/c").</summary>
+        /// <param name="pathAndQuery">The path, with or without a query.</param>
+        /// <returns>The path alone.</returns>
+        /// <exception cref="std::bad_alloc">If the path cannot be allocated.</exception>
+        static std::wstring _withoutQuery(const std::wstring& pathAndQuery)
+        {
+            return pathAndQuery.substr(0, pathAndQuery.find(L'?'));
         }
 
         /// <summary>A message by its id (`_lock` held).</summary>
@@ -637,6 +703,22 @@ namespace Agentmaster::Teams
                 query = path.substr(q + 1);
                 path.resize(q);
             }
+            if (path == _factsPath && method == L"GET")
+            {
+                // The channel's own facts (TEAMS_CHANNEL.md §15.4): its kind, or the refusal the test asked for.
+                if (_kindStatus != 200)
+                {
+                    r.httpStatus = _kindStatus;
+                    r.errorCode = L"Forbidden";
+                    r.description = L"the stand-in refuses the read of the channel's facts";
+                    return;
+                }
+                json::Value facts = json::Value::MkObj();
+                facts.Set(L"membershipType", json::Value::MkStr(_kind));
+                r.httpStatus = 200;
+                r.body = std::move(facts);
+                return;
+            }
             if (path.rfind(_base, 0) != 0)
             {
                 _notFound(r);
@@ -814,14 +896,20 @@ namespace Agentmaster::Teams
         /// <summary>How far the channel's clock moves at every write (ms), so messages get times of their own, in order.</summary>
         static constexpr int64_t kTickMs = 1000;
 
-        /// <summary>"/v1.0/teams/{team}/channels/{channel}/messages": the start of every path this channel answers.</summary>
+        /// <summary>"/v1.0/teams/{team}/channels/{channel}/messages": the start of every message path this channel answers.</summary>
         const std::wstring _base;
+        /// <summary>"/v1.0/teams/{team}/channels/{channel}": the channel's own facts (its kind).</summary>
+        const std::wstring _factsPath;
         /// <summary>The owner: the user of every write that comes through the connector.</summary>
         const std::wstring _ownerId;
         /// <summary>Guards every member below.</summary>
         mutable std::mutex _lock;
         /// <summary>The channel's clock (Unix ms).</summary>
         int64_t _clockMs;
+        /// <summary>The channel's kind: what `membershipType` says.</summary>
+        std::wstring _kind{ L"private" };
+        /// <summary>How the read of the channel's facts answers (200 = with the kind).</summary>
+        int _kindStatus{ 200 };
         /// <summary>The messages, in the order they were made.</summary>
         std::vector<Post> _posts;
         /// <summary>The replies left out of the listing (HideFromListing).</summary>
@@ -850,6 +938,8 @@ namespace Agentmaster::Teams
         /// <summary>
         /// Arms a never-started service on a stand-in channel: the client, a token that can make every kind of call (no
         /// sign-in, no Azure CLI), the owner, an empty state for the channel marked as loaded, and no wait between reads.
+        /// The start's checks count as DONE: the channel is private, and this install holds it (§15.3, §15.4) — so a test
+        /// of what a working install does needs no legend and no lease. ArmAtStart leaves the checks to run.
         /// </summary>
         /// <param name="s">The service.</param>
         /// <param name="channel">The stand-in (FakeChannel).</param>
@@ -861,7 +951,7 @@ namespace Agentmaster::Teams
         {
             AccessToken token;
             token.token = L"harness-token";
-            token.claims.scopes = { L"ChannelMessage.Send", L"ChannelMessage.Read.All", L"ChannelMessage.ReadWrite" };
+            token.claims.scopes = { L"ChannelMessage.Send", L"ChannelMessage.Read.All", L"ChannelMessage.ReadWrite", L"Channel.ReadBasic.All" };
             token.claims.oid = owner.id;
             token.claims.name = owner.name;
             token.expiresMs = TeamsNowMs() + 3'600'000;
@@ -874,6 +964,7 @@ namespace Agentmaster::Teams
             s._config.teamId = teamId;
             s._config.channelId = channelId;
             s._config.useAzureCli = false; // never run `az` from a test
+            s._config.soleMemberConfirmed = true;
             s._owner = owner;
             s._state = ChannelState{};
             s._state.teamId = teamId;
@@ -884,6 +975,193 @@ namespace Agentmaster::Teams
             s._editsBy = L"the app";
             s._readsBy = L"the app";
             s._reactsBy = L"the app";
+            // The start's checks, as a run that passed them leaves them.
+            s._hold = Hold::Working;
+            s._channelKind = ChannelKind::Private;
+            s._kindDecided = true;
+            s._kindAskedWith = kSourceBitApp;
+            s._leaseDecided = true;
+            s._channelSearched = true;
+        }
+
+        /// <summary>
+        /// Arms a never-started service as Arm does, and leaves the start's checks OPEN, as a real start does (§15.3, §15.4):
+        /// the channel's kind is not asked yet, no legend is looked for, no lease is read. The test then runs Tick and Poll
+        /// as the tick and the poll threads would. Several services armed on ONE stand-in are several installs in one
+        /// channel: each gets an identity of its own.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="channel">The stand-in (FakeChannel).</param>
+        /// <param name="teamId">The team's id (the same one the stand-in was made with).</param>
+        /// <param name="channelId">The channel's id.</param>
+        /// <param name="owner">The owner (its id is the token's user).</param>
+        /// <param name="install">This install's identity in the channel (InstallIdentityOf of a made-up PC and profile).</param>
+        /// <exception cref="std::bad_alloc">If the state cannot be allocated.</exception>
+        static void ArmAtStart(TeamsService& s, std::shared_ptr<GraphClient> channel, const std::wstring& teamId, const std::wstring& channelId, const Owner& owner,
+                               const InstallIdentity& install)
+        {
+            Arm(s, std::move(channel), teamId, channelId, owner);
+            std::lock_guard lk{ s._mtx };
+            s._install = install;
+            s._hold = Hold::Checking;
+            s._channelKind = ChannelKind::Unknown;
+            s._kindDecided = false;
+            s._kindAskedWith = 0;
+            s._leaseDecided = false;
+            s._channelSearched = false;
+        }
+
+        /// <summary>
+        /// One pass of the tick's part that M10 added, as TeamsService::_tickOnce runs it: the start's checks, and — for an
+        /// install that works — the notices of a lost reader or editor and the legend's step. The threads' step (it follows
+        /// the fleet's sessions and their transcripts) and the Search root are left out: they are other tests' subject.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms; the legend is built at most every 5 s of it).</param>
+        /// <returns>True when the install works in the channel after this pass's checks.</returns>
+        /// <exception cref="std::bad_alloc">If a request or a post cannot be built.</exception>
+        static bool Tick(TeamsService& s, int64_t nowMs)
+        {
+            const bool works = s._startChecksStep(nowMs);
+            if (works)
+            {
+                s._capabilityStep(nowMs);
+                s._legendStep(nowMs);
+            }
+            return works;
+        }
+
+        /// <summary>Where the start's checks stand.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The hold.</returns>
+        static Hold HoldOf(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._hold;
+        }
+
+        /// <summary>The install that holds the channel, as a silent install read it.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The newest lease (empty members while this install is not silent).</returns>
+        /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+        static LeaseInfo HolderOf(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._holder;
+        }
+
+        /// <summary>The channel's kind as the service decided it.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The kind (Unknown while it is not decided, too: KindDecided tells them apart).</returns>
+        static ChannelKind KindOf(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._channelKind;
+        }
+
+        /// <summary>Was the channel's kind decided in this run?</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>True when it was.</returns>
+        static bool KindDecided(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._kindDecided;
+        }
+
+        /// <summary>Sets the three M10 settings, as an Apply would (teamsAllowSharedChannel, teamsInbound).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="allowShared">teamsAllowSharedChannel.</param>
+        /// <param name="inbound">teamsInbound.</param>
+        static void SetChannelRules(TeamsService& s, bool allowShared, InboundMode inbound)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._config.allowSharedChannel = allowShared;
+            s._config.inbound = inbound;
+        }
+
+        /// <summary>
+        /// Sets what the router found, as its step would: which source posts, edits, reads and reacts ("" = none can). The
+        /// token itself is not changed (SetTokenScopes does that): this is what the tick's decisions read.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="posts">The source that posts.</param>
+        /// <param name="edits">The source that edits.</param>
+        /// <param name="reads">The source that reads.</param>
+        /// <param name="reacts">The source that reacts.</param>
+        /// <exception cref="std::bad_alloc">If the words cannot be stored.</exception>
+        static void SetRouting(TeamsService& s, const std::wstring& posts, const std::wstring& edits, const std::wstring& reads, const std::wstring& reacts)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._postsBy = posts;
+            s._editsBy = edits;
+            s._readsBy = reads;
+            s._reactsBy = reacts;
+        }
+
+        /// <summary>Changes the scopes of the stand-in token: what the connector's calls are routed by.</summary>
+        /// <param name="s">The service (armed).</param>
+        /// <param name="scopes">The scopes.</param>
+        /// <exception cref="std::bad_alloc">If the scopes cannot be stored.</exception>
+        static void SetTokenScopes(TeamsService& s, const std::vector<std::wstring>& scopes)
+        {
+            std::lock_guard lk{ s._mtx };
+            if (s._testAppToken)
+            {
+                s._testAppToken->claims.scopes = scopes;
+            }
+        }
+
+        /// <summary>Makes a silent install's next poll read the newest lease again, as when kSilentRecheckMs have passed.</summary>
+        /// <param name="s">The service.</param>
+        static void MakeSilentRecheckDue(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._silentCheckedMs = 0;
+        }
+
+        /// <summary>
+        /// Says that an app is configured (teamsClientId), as an Apply would: only such an install is expected to read, so
+        /// only it tells a lost reader (§15.10). No sign-in starts: the stand-in token stays the app's token.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="clientId">The app's id (any text).</param>
+        /// <exception cref="std::bad_alloc">If the id cannot be stored.</exception>
+        static void SetClientId(TeamsService& s, const std::wstring& clientId)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._config.clientId = clientId;
+        }
+
+        /// <summary>
+        /// Runs the step that tells a lost reader or editor (§15.10) with the Azure CLI switch as the test names it — for
+        /// this ONE step only. The lost editor's notice is for an install with the switch on; the switch itself must stay
+        /// off in a test, or the next send would ask the real `az` for a token.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        /// <param name="azureCliOn">teamsUseAzureCli, for this step.</param>
+        /// <exception cref="std::bad_alloc">If a notice cannot be built.</exception>
+        static void CapabilityStep(TeamsService& s, int64_t nowMs, bool azureCliOn)
+        {
+            bool was = false;
+            {
+                std::lock_guard lk{ s._mtx };
+                was = s._config.useAzureCli;
+                s._config.useAzureCli = azureCliOn;
+            }
+            try
+            {
+                s._capabilityStep(nowMs);
+            }
+            catch (...)
+            {
+                // The switch goes back before anything else runs: a send with it on would start `az`.
+                std::lock_guard lk{ s._mtx };
+                s._config.useAzureCli = was;
+                throw;
+            }
+            std::lock_guard lk{ s._mtx };
+            s._config.useAzureCli = was;
         }
 
         /// <summary>Sets the markers of other tools (teamsForeignMarkers), as an Apply would.</summary>

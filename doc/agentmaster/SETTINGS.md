@@ -301,9 +301,16 @@ shows there; it is read again 2.5 s and 8 s after Sign in).
 - `teamsVerbose` (false): remarks and tool lines are mirrored too, in one narrative post per stop.
 - `teamsForeignMarkers` (the robot emoji): space-separated prefixes of OTHER tools' posts in the same channel; a new post
   that starts with one never opens a session.
+- `teamsSoleMemberConfirmed` (false): the owner's word that they are the channel's only member. Without it the connector
+  does not start, and the status line says so. Set it in `settings.json` (the cog has no control for it).
+- `teamsAllowSharedChannel` (false): lets the connector work in a channel that is not private (a standard or a shared
+  one). Without it such a channel is refused before anything is read or posted.
+- `teamsInbound` (`all`): how much the owner's Teams account may do on the PC. `actions` = emoji actions only: no words
+  written in Teams reach the PC (a reply and a request in the Search thread are answered with one line, a new post opens
+  no session). `none` = a mirror with alerts: the channel is not read. An unknown word reads as `all`.
 - A session gets a thread by Telegram's rule, with Telegram's `messagingIdleGraceMinutes` (one setting for both).
-- Another channel, app, tenant or Azure CLI switch restarts the service; `teamsVerbose` and `teamsForeignMarkers` apply
-  while it runs.
+- Another channel, app, tenant or Azure CLI switch, the shared-channel switch, and `teamsInbound` to or from `none`
+  restart the service; `teamsVerbose`, `teamsForeignMarkers` and a change between `all` and `actions` apply while it runs.
 
 ## Tabs & Overlay
 

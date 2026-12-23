@@ -452,11 +452,15 @@ The private channel (posts layout; the chat layout works the same)
 | `teamsUseAzureCli` | true | Use the Azure CLI's token for edits. |
 | `teamsVerbose` | false | Post tool lines too. |
 | `teamsForeignMarkers` | "🤖" | Prefixes of other tools' posts: such a new post never opens a session. Agentmaster's own posts are known by id. |
+| `teamsSoleMemberConfirmed` | false | The owner's word that they are the channel's only member (§15.4). Without it the connector does not start. |
+| `teamsAllowSharedChannel` | false | A channel that is not private is accepted (§15.4). |
+| `teamsInbound` | "all" | `all`, `actions` or `none`: how much the owner's Teams account may do (§15.6). |
 
 - The ids are trimmed (a pasted id often carries a space or a line break), and a channel id copied from a channel's link
   is decoded (`19%3a…%40thread.tacv2` → `19:…@thread.tacv2`, `detail::PercentDecodeAscii` in `TeamsConfigFrom`: the Graph
-  paths encode it again). Another channel, app, tenant or Azure CLI switch restarts the service; verbose and the markers
-  apply while it runs (`RestartNeeded`, pure).
+  paths encode it again). Another channel, app, tenant or Azure CLI switch, the shared-channel switch, and `teamsInbound`
+  to or from `none` restart the service; verbose, the markers and a change between `all` and `actions` apply while it
+  runs (`RestartNeeded`, pure).
 - **The cog's Messaging tab, TEAMS CHANNEL (NO BOT)** (M7, `AgentManagerContent.Settings.cpp`), under the Telegram bot's
   sections: the setup steps (where the two ids are in a channel's link; `az login`; an allowed app's id), the switch, the
   team and channel ids, the app id and the tenant (empty = `organizations`, its placeholder), the Azure CLI switch,
@@ -590,16 +594,25 @@ rights. So every read first asks whose message it is, and the answer must not de
 - **At a start**, with a token that can read, the install reads the legend's thread (`_leaseStep`):
   - no lease, or the newest lease is its own → it is the holder (it posts a lease when there is none) and runs;
   - the newest lease names another install → it is **silent**: it posts nothing, reads no reply, and its tick does no
-    thread work. The cog's status line names the holder and says when the legend was last changed, and **Take over** is
-    offered.
+    thread work. The status line names the holder and the time its lease says, and **Take over** is offered.
 - **Take over** (`RequestTakeOver`, the cog's button) posts a new lease. The install then runs. The old holder sees the
   legend's thread change at its next poll (60 s at most), reads the newer lease and goes silent.
+- **A silent install looks at the newest lease again every 5 minutes** (one read). So it works again by itself when the
+  lease that silenced it is gone: a lease reply that the owner deletes in Teams does not count, and the lease before it
+  holds again. An install that READ that another one holds the channel never posts a lease by itself.
 - **The first start in a channel:** before it posts a legend, the first sync looks for a root with the legend's subject
-  that the state does not know; one found is adopted as the legend. Two installs that start at the same moment can post
-  two legends: the older one is the legend, and the install whose legend is the younger one edits it down to "·" and
-  takes the older one.
-- **An install that cannot read** (no app token: a mirror only) cannot see a lease. It runs as today. It takes nothing of
-  the owner's as input, so it cannot do what finding 2 describes.
+  and Agentmaster's sign that the state does not know (`IsLegendRoot`); the oldest one found is adopted as the legend.
+  Two installs that start at the same moment can post two legends: the older one is the legend, and the install whose
+  legend is the younger one edits it down to "·" and takes the older one (`_legendRival`).
+- **While the start's checks run nothing of the channel is acted on:** the roots the first sync lists wait in memory,
+  and are handled when the install works (dropped when it is silent). The delta link is saved only by an install that
+  works, so a run that ends in between reads them again.
+- **A legend that is gone** (the owner deleted the post): the holder posts a new one, and its lease under it. A silent
+  install that finds the holder's legend gone makes the start's search again, and posts a legend only when the channel
+  holds none.
+- **An install that cannot read** (no app token, or `teamsInbound` is `none`: a mirror only) cannot see a lease. It runs
+  as today. It takes nothing of the owner's as input, so it cannot do what finding 2 describes. When a reader comes, its
+  next poll asks for the lease first.
 - The sign rule of §15.2 holds here too: whatever a second install posts, no install reads it as the owner's words.
 
 ### 15.4 The channel must be private
@@ -609,6 +622,11 @@ rights. So every read first asks whose message it is, and the answer must not de
 - `private` → it runs. `standard` or `shared` → it does not start; the status line says why; the setting
   `teamsAllowSharedChannel` (default off) lifts the refusal. A kind nobody could read (no token for it) → it runs, and
   the status line says that the kind is not known.
+- **The check cannot be skipped by which token comes first.** The Azure CLI's token comes from a background run, some
+  seconds after the app's. When the tokens that are there cannot read the kind, the start waits up to 30 s for a source
+  that the settings name and that is not there yet (`ShouldWaitForKindSource`); only then is the kind "not known". A
+  kind that is not known is asked again when a source comes later (`ShouldAskChannelKind`); a channel that then proves
+  not private stops the run. Nothing is read or posted before the kind is decided.
 - The member list cannot be read with these tokens (`/members` and `/allMembers` answered 403 for the Azure CLI's token
   on 2026-12-23). So the cog asks once, as a check box the connector needs before it starts
   (`teamsSoleMemberConfirmed`): "I am the only member of this channel."
@@ -627,11 +645,12 @@ rights. So every read first asks whose message it is, and the answer must not de
 | Value | Meaning |
 |---|---|
 | `all` (default) | Prompts, commands and emoji actions, as before. |
-| `actions` | Emoji actions only (the screen, the status, Esc, Enter, park, wake). A reply is answered with one line that says prompts from Teams are switched off. |
+| `actions` | Emoji actions only (the screen, the status, Esc, Enter, park, wake, a fork). No WORDS written in Teams reach the PC: a reply — a command too — is answered with one line that says prompts from Teams are switched off; a new post is answered and opens no session (its words would be the first prompt); a request in the Search thread is not run. Nothing is offered either: an offer's yes would send the words. |
 | `none` | A mirror with alerts. Nothing the owner does in Teams acts; the poll does not run. |
 
 Whoever holds the owner's Teams sign-in can type a reply, and a reply runs on the PC. The switch is for a tenant or a
-moment where that is too much.
+moment where that is too much. The last gates are the functions that hand words to a session or to a window
+(`_queueTeamsPrompt`, `_steerTeams`, `_launchFromWizard`), so a path that reaches them another way is held too.
 
 ### 15.7 The poll's pace (D-C14)
 
@@ -705,7 +724,9 @@ moment where that is too much.
 - **A failure is told where the owner is.** The app's sign-in is lost (a refused refresh): one post under the legend
   with an @mention, through the token that still posts — "⚙️ ⚠️ Agentmaster cannot read your replies. Sign in again at
   the PC." —, a notification on the PC, and the status line. The Azure CLI's token is lost: one notice that cards are
-  not edited any more. Each is told once per loss, and its end is told once.
+  not edited any more. Each is told once per loss, and its end is told once. A loss is one only for a capability that
+  WORKED in this channel before (a first start that waits for its sign-in lost nothing), and only after 2 minutes (a
+  token's renewal looks the same for a moment): `DecideCapabilityNotice`.
 - The log line of a sign-in shows the USER code (the short code the owner types). The device code and the tokens are
   never logged (§4.1 says "a device code" for both; this is the exact rule).
 - One pacer for every write stays (1.2 s). Whether replies, edits and reactions have separate budgets is open check O12.
@@ -774,13 +795,13 @@ moment where that is too much.
 | # | Milestone | Built | Verified by |
 |---|---|---|---|
 | M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8, without its last two rules: M11); the age rule and the emoji rule (§15.9) | yes (§15.15; not compiled: D-C11) | the m5 harness (at home); O9, O15 |
-| M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10) | no | the harness; two installs, live |
+| M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10, without the PC's notification: M16) | yes (§15.15; not compiled: D-C11) | the harness; two installs, live |
 | M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | no | the harness; O10, O12; a count of requests in the log |
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | no | the harness |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
 | M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | no | the harness |
-| M16 | The cog: the channel list, the holder and Take over, the new settings; this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
+| M16 | The cog: the channel list, the holder and Take over, the new settings (the check box of `teamsSoleMemberConfirmed` among them); the PC's notification of a lost reader (§15.10); this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
 
 ### 15.14 Measured on 2026-12-23
 
@@ -842,3 +863,49 @@ moment where that is too much.
 - **What the owner sees differently from v1:** every post starts with a sign; a reply written while Agentmaster was
   closed runs when it is younger than 10 minutes; an offer says the age, not "while Agentmaster was closed"; a new post
   that is hours old gets an offer where v1 said nothing; a thumb on a card is left alone.
+
+**M10 (2026-12-23; not compiled, D-C11).**
+
+- **The start's checks.** A run begins in `Hold::Checking` and does the channel's work only in `Hold::Working`
+  (`_startChecksStep`, the gate of `_tickOnce`; `_pollOnce` has the same gate). The order: the channel's kind
+  (`_kindStep`, the tick), then the search for a legend and the lease (`_pollOnce`, `_leaseStep`). `_enqueue` and
+  `_requeue` drop every write of an install that is silent or was refused, except the two that settle the hold
+  (`OutboxItem::evenSilent`: the owner's Take over, and the fold of a second legend).
+- **One install per channel (§15.3).** `InstallIdentityOf` (the computer's DNS host name and the profile folder; the
+  service makes it once), `LeaseHtml` / `ParseLease` / `LeasesInPage` / `DecideLease`, `IsLegendRoot`, all pure.
+  `_leaseStep` reads the legend's replies by pages until a lease is found. `_postLease` posts one: by itself for a
+  free channel or a legend this install made, and by the owner's word (`RequestTakeOver`, `_holdStep`). Its answer
+  makes the install the holder only when the post it hangs under is still the legend. `_goSilent` drops the queue and
+  what the run had in flight. `_notWorkingRoot` keeps the first sync's roots (`_heldRoots`) and finds the oldest legend
+  (`_legendCandidateId`); `_checkingLink` keeps the delta link in memory until the install works. `_legendRival` folds
+  the younger of two legends. `ChannelState::legendCreatedMs` is the legend's own time (a state from before it takes
+  it from the delta).
+- **The channel's kind (§15.4).** `GraphOp::ReadMeta` with the scopes of "Get channel" (`ScopesFor`),
+  `ChannelFactsPath`, `ChannelKind`, `ChannelKindAllowed`, `ShouldAskChannelKind`, `ShouldWaitForKindSource`. A source
+  that is refused is left out and the next one is asked; a call with no answer decides nothing and is made again 15 s
+  later. `teamsSoleMemberConfirmed` is part of `WantsToRun`: without it the service does not start.
+- **`teamsInbound` (§15.6).** `InboundMode`, read at each use (a change between `all` and `actions` needs no restart).
+  The gates: `_handleOwnerReply`, `_startWizard`, `_offerNewPost`, `_searchStep`, and the last ones before words leave
+  the connector (`_queueTeamsPrompt`, `_steerTeams`, `_launchFromWizard`). With `none` the poll reads nothing and the
+  install is a mirror.
+- **A lost reader or editor (§15.10).** `_capabilityStep` (the tick, for an install that works), `DecideCapabilityNotice`,
+  `ChannelState::couldRead` / `couldEdit` / `toldReadLost` / `toldEditLost`. The reader's notice carries an @mention
+  (`_postToRoot` takes an alert now); the editor's does not. The reader's notices are for an install with an app, the
+  editor's for one with the Azure CLI switched on. **Not in M10:** the PC's own notification (no seam for it yet: M16).
+- **The status line.** `StatusFacts::soleMemberConfirmed`, `held` (`HeldLine`: checking, not private, silent with the
+  holder's name) and `notes` (`StatusNotes`: a kind that is not known, a channel that was allowed, what `teamsInbound`
+  switched off).
+- **The harness.** The stand-in answers the channel's facts (its kind, or a refusal) and removes a message for good;
+  `ArmAtStart` leaves the checks open; several services on one stand-in are several installs. Nine scenarios
+  (`tests_teams_service.cpp`, 9 to 16 in its header) and `TestTeamsInstalls` (`tests_teams.cpp`).
+- **Found on the way, in the first draft of this milestone, by reading it against the scenarios:** a silent install
+  dropped the edit that folds its second legend (the whole queue was cleared); a lease posted under a legend that was
+  folded meanwhile made the install work again; a lease that the queue refused left its "on its way" mark set for
+  ever, so a later Take over never posted; the kind was decided by whichever token came first; the status line hid
+  the sign-in hint while the checks waited for a first token; a delta link saved while roots waited in memory lost
+  them when the run ended first.
+- **What the owner must do after this milestone:** set `"teamsSoleMemberConfirmed": true` in the profile's
+  `settings.json` (the cog's check box is M16). Until then the status line says "not started. Confirm …".
+- **What the owner sees differently:** the legend's thread holds one lease reply per install that took the channel;
+  a second PC in the same channel stays silent and says so in its status line; in a channel that is not private
+  nothing is posted.

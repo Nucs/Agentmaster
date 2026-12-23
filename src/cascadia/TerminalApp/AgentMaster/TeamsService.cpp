@@ -75,6 +75,31 @@ namespace Agentmaster::Teams
         /// drawn (a 95 MB one peaked at ~315 MB of commit, MESSAGING.md §21.39). The Telegram bot keeps its own one.
         /// </summary>
         constexpr int kAllScreenMaxRenders = 1;
+        /// <summary>The channel's kind is asked again after this long when a call got no answer (TEAMS_CHANNEL.md §15.4).</summary>
+        constexpr int64_t kKindRetryMs = 15'000;
+        /// <summary>While a start waits for a source that may read the channel's kind (kKindWaitForSourceMs), the sources are looked at again this often.</summary>
+        constexpr int64_t kKindSourceRecheckMs = 2'000;
+        /// <summary>
+        /// A silent install reads the legend's newest lease again this often (§15.3): one read, so that it works again by
+        /// itself when the lease that silenced it is gone.
+        /// </summary>
+        constexpr int64_t kSilentRecheckMs = 5 * 60'000;
+        /// <summary>The poll looks again this soon while the start's checks have not said whether this install may read.</summary>
+        constexpr int64_t kPollNotReadyMs = 2'000;
+
+        /// <summary>The computer's DNS host name: half of an install's identity in the channel (TEAMS_CHANNEL.md §15.3).</summary>
+        /// <returns>The name; "" when Windows cannot say (the install's label then says "this PC").</returns>
+        /// <exception cref="std::bad_alloc">If the name cannot be allocated.</exception>
+        std::wstring ComputerNameOrEmpty()
+        {
+            wchar_t name[256] = {};
+            DWORD length = 256; // in: the buffer's size in characters; out: the name's length without its terminator
+            if (!::GetComputerNameExW(ComputerNameDnsHostname, name, &length))
+            {
+                return {};
+            }
+            return std::wstring{ name, length };
+        }
 
         /// <summary>
         /// A window action's ONE answer (Telegram's SessionActionAnswer): every window that hosts nothing drops its copy of the
@@ -274,6 +299,23 @@ namespace Agentmaster::Teams
             return buf;
         }
 
+        /// <summary>A day and a clock word the owner reads ("2026-12-23 14:09", local time): since when a lease holds the channel.</summary>
+        /// <param name="unixMs">The time (Unix ms).</param>
+        /// <returns>The words ("" when the time cannot be converted).</returns>
+        /// <exception cref="std::bad_alloc">If the words cannot be allocated.</exception>
+        std::wstring DateClockWord(int64_t unixMs)
+        {
+            const std::time_t t = static_cast<std::time_t>(unixMs / 1000);
+            std::tm local{};
+            if (localtime_s(&local, &t) != 0)
+            {
+                return {};
+            }
+            wchar_t buf[24] = {};
+            swprintf_s(buf, L"%04d-%02d-%02d %02d:%02d", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
+            return buf;
+        }
+
         /// <summary>An answer in a few words for the status line and the log ("HTTP 403 Forbidden: …", "aborted").</summary>
         /// <param name="r">The answer.</param>
         /// <returns>The words.</returns>
@@ -321,6 +363,9 @@ namespace Agentmaster::Teams
         _app(_profileDir),
         _cli(std::make_shared<AzureCliSource>())
     {
+        // §15.3: who this install is in a channel — from the computer's name and the profile's folder, which a lost state
+        // file does not change.
+        _install = InstallIdentityOf(ComputerNameOrEmpty(), _profileDir);
     }
 
     TeamsService::~TeamsService()
@@ -427,9 +472,14 @@ namespace Agentmaster::Teams
             {
                 _start();
             }
-            else if (!wants && (current.enabled != next.enabled || current.channelId != next.channelId))
+            else if (!wants && (current.enabled != next.enabled || current.channelId != next.channelId || current.soleMemberConfirmed != next.soleMemberConfirmed))
             {
-                _log(next.enabled ? L"[teams] not started: set the team and the channel (teamsTeamId, teamsChannelId)" : L"[teams] off");
+                // Why it does not run, once per change: off; no channel; or no word from the owner that the channel is theirs
+                // alone (§15.4: every post reads as the owner's own words).
+                const bool channelSet = !next.teamId.empty() && !next.channelId.empty();
+                _log(!next.enabled ? L"[teams] off" :
+                     !channelSet   ? L"[teams] not started: set the team and the channel (teamsTeamId, teamsChannelId)" :
+                                     L"[teams] not started: confirm that you are the channel's only member (teamsSoleMemberConfirmed)");
             }
             _wake();
         }
@@ -517,6 +567,26 @@ namespace Agentmaster::Teams
                 _wizardRepliesMs.clear();
                 _launching.clear();
                 _wantThread.clear(); // a fork asked by a stopped run gets a thread by Telegram's rule only
+                // §15.3 / §15.4: every run makes the start's checks again — the channel's kind, then who holds the channel.
+                // Until they are done nothing is posted and nothing of the channel is acted on.
+                _hold = Hold::Checking;
+                _channelKind = ChannelKind::Unknown;
+                _kindDecided = false;
+                _kindRetryAtMs = 0;
+                _kindAskedWith = 0;
+                _silentCheckedMs = 0;
+                _channelSearched = false;
+                _legendCandidateId.clear();
+                _legendCandidateMs = 0;
+                _leaseDecided = false;
+                _leasePosting = false;
+                _holder = LeaseInfo{};
+                _takeOverWanted = false;
+                _heldRoots.clear();
+                _checkingLink.clear();
+                _pollNow = false;
+                _readLostSinceMs = 0;
+                _editLostSinceMs = 0;
                 // §9.3: a request written in the Search thread before this run is not run (_searchStep bounds its reads by the
                 // run's start in Graph's clock; this mark only moves past the replies this run read); the last answer's rows
                 // are forgotten (a number after a restart asks to search again).
@@ -651,6 +721,21 @@ namespace Agentmaster::Teams
             appConfigured = !_config.clientId.empty();
             useCli = _config.useAzureCli;
             cliProblem = _cliProblem;
+            // §15.3 / §15.4 / §15.6: the owner's confirmation; why a running connector does no work; what is switched off.
+            f.soleMemberConfirmed = _config.soleMemberConfirmed;
+            if (_running)
+            {
+                // While the start's checks wait for a FIRST token there is nothing to check with: the line then says what
+                // is missing (the sign-in), not that a check runs.
+                if (_hold != Hold::Checking || !_postsBy.empty() || !_readsBy.empty())
+                {
+                    f.held = HeldLine(_hold, _channelKind, _holder);
+                }
+                if (_hold == Hold::Working && _kindDecided)
+                {
+                    f.notes = StatusNotes(_channelKind, _config.inbound);
+                }
+            }
         }
         if (const auto pending = _app.Pending())
         {
@@ -737,6 +822,24 @@ namespace Agentmaster::Teams
         _wake();
     }
 
+    void TeamsService::RequestTakeOver() noexcept
+    {
+        try
+        {
+            {
+                std::lock_guard lk{ _mtx };
+                _takeOverWanted = true;
+            }
+            LogNav(L"remote teams take over -> asked at the PC");
+            _wake(); // the tick posts the lease (_holdStep)
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: nothing was asked; the owner presses the button again.
+            LogSwallowedException(L"TeamsService::RequestTakeOver");
+        }
+    }
+
     // ===== the tick ==========================================================================================================
 
     void TeamsService::_tickLoop() noexcept
@@ -804,10 +907,215 @@ namespace Agentmaster::Teams
         _settleLaunchAnswers(nowMs);
         _routeStep(nowMs);
         _signInStep(nowMs);
-        _threadsStep(nowMs);
-        _legendStep(nowMs);
-        _searchRootStep(nowMs);
+        // §15.4, §15.3: only an install that WORKS does the channel's work. A silent one, one the channel's kind refused and
+        // one whose start checks still run post nothing and follow no session.
+        if (_startChecksStep(nowMs))
+        {
+            _capabilityStep(nowMs);
+            _threadsStep(nowMs);
+            _legendStep(nowMs);
+            _searchRootStep(nowMs);
+        }
         _housekeeping(nowMs);
+    }
+
+    bool TeamsService::_startChecksStep(int64_t nowMs)
+    {
+        // The channel's kind first, then (on the poll thread) who holds the channel.
+        _kindStep(nowMs);
+        _holdStep();
+        Hold hold = Hold::Checking;
+        bool mayPostLegend = false;
+        {
+            std::lock_guard lk{ _mtx };
+            hold = _hold;
+            // A legend is posted while the checks run only when no legend can be found: the channel was read whole and
+            // holds none (nothing here can read it at all = a mirror, which _holdStep set to work already).
+            mayPostLegend = _kindDecided && _state.legendId.empty() && _channelSearched;
+        }
+        if (hold == Hold::Checking && mayPostLegend)
+        {
+            // What the checks themselves need: a legend in a channel that has none (the lease hangs under it). Its answer
+            // makes this install the channel's holder (_onLegendPosted).
+            _legendStep(nowMs, true);
+        }
+        return hold == Hold::Working;
+    }
+
+    void TeamsService::_kindStep(int64_t nowMs)
+    {
+        std::shared_ptr<GraphClient> http;
+        TeamsConfig config;
+        bool decided = false;
+        ChannelKind known = ChannelKind::Unknown;
+        unsigned askedWith = 0;
+        int64_t startedMs = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            if (nowMs < _kindRetryAtMs)
+            {
+                return;
+            }
+            decided = _kindDecided;
+            known = _channelKind;
+            askedWith = _kindAskedWith;
+            startedMs = _startedMs;
+            http = _http;
+            config = _config;
+        }
+        if (!http || (decided && known != ChannelKind::Unknown))
+        {
+            return; // a kind that Graph named stands for the whole run
+        }
+        const SourceTokens tokens = _sourceTokens(*http, config.useAzureCli);
+        // Which sources are here now. A kind that nobody could read is asked again only when a source came that was not
+        // asked: the owner signed in, or the Azure CLI's token arrived.
+        const unsigned have = (tokens.app ? kSourceBitApp : 0u) | (tokens.cli ? kSourceBitCli : 0u);
+        if (!ShouldAskChannelKind(decided, known, have, askedWith))
+        {
+            return; // nothing is signed in yet (nothing works anyway), or nobody new to ask
+        }
+        // Each source that holds a scope for it is asked, the router's first choice first. A source that is refused (a 403:
+        // its scope did not do, a 404: it does not see the channel) is left out and the next one is asked.
+        ChannelKind kind = ChannelKind::Unknown;
+        std::vector<RefusedPair> asked;
+        for (;;)
+        {
+            const std::optional<size_t> source = PickTokenFor(GraphOp::ReadMeta, tokens.views, asked);
+            if (!source)
+            {
+                break; // no source is left: the kind stays unknown
+            }
+            const AccessToken& token = *source == kAppSource ? *tokens.app : *tokens.cli;
+            const GraphResult r = http->Call(L"GET", ChannelFactsPath(config.teamId, config.channelId), token.token, nullptr, L"channel kind");
+            _noteServerClock(r);
+            if (r.aborted)
+            {
+                return; // the stop
+            }
+            if (r.Ok())
+            {
+                kind = ChannelKindFromWord(r.body.StrAt(L"membershipType"));
+                break;
+            }
+            if (r.httpStatus == 401 || r.Retryable())
+            {
+                // No answer, a throttle, a server error, or a token that must be renewed: this says nothing about the channel.
+                // Asked again later; until then the checks stay open and nothing is posted.
+                if (r.httpStatus == 401)
+                {
+                    if (*source == kAppSource)
+                    {
+                        _app.Forget();
+                    }
+                    else
+                    {
+                        _cli->Forget();
+                    }
+                }
+                std::lock_guard lk{ _mtx };
+                _kindRetryAtMs = nowMs + kKindRetryMs;
+                return;
+            }
+            asked.emplace_back(*source, GraphOp::ReadMeta);
+        }
+        if (kind == ChannelKind::Unknown && !decided)
+        {
+            // Nobody here could read the kind. A source that the settings name and that is not here yet may be the one that
+            // can (the Azure CLI's token is the one that was measured to): the start waits for it a short time before it
+            // runs with a kind that is not known. Without the wait, whichever token came first would decide, and a channel
+            // that is not private would pass unchecked.
+            if (ShouldWaitForKindSource(config.useAzureCli, !config.clientId.empty(), have, nowMs - startedMs))
+            {
+                std::lock_guard lk{ _mtx };
+                _kindRetryAtMs = nowMs + kKindSourceRecheckMs;
+                return;
+            }
+        }
+        const bool allowed = ChannelKindAllowed(kind, config.allowSharedChannel);
+        size_t dropped = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            _channelKind = kind;
+            _kindDecided = true;
+            _kindAskedWith = have;
+            if (!allowed)
+            {
+                // Refused. At a start nothing was posted yet. When the kind was not known at the start and a later source
+                // read it (this run worked meanwhile), the work stops here: the queued writes are dropped, and what the run
+                // had in flight is forgotten, as a start forgets it.
+                _hold = Hold::NotPrivate;
+                dropped = _outbox.size();
+                _outbox.clear();
+                _heldRoots.clear();
+                _checkingLink.clear();
+                _runtime.clear();
+                _tracks.clear();
+                _legendPosting = false;
+                _legendEditQueued = false;
+                _searchPosting = false;
+                _leasePosting = false;
+            }
+            _pollNow = true; // the poll waited for this answer
+        }
+        _cv.notify_all();
+        if (decided && kind == ChannelKind::Unknown)
+        {
+            return; // asked again with the source that came, and still nobody could read it: it was said at the start
+        }
+        _log(std::wstring{ L"[teams] the channel is " } + ChannelKindWord(kind) +
+             (allowed ? (kind == ChannelKind::Private ? L"" : (kind == ChannelKind::Unknown ? L" (no token could read its kind): it runs" : L": allowed by teamsAllowSharedChannel")) :
+                        L": NOT started (use a private channel, or set teamsAllowSharedChannel)") +
+             (dropped > 0 ? L"; " + std::to_wstring(dropped) + L" queued calls dropped" : std::wstring{}));
+    }
+
+    void TeamsService::_holdStep()
+    {
+        bool takeOver = false;
+        bool nothingToTake = false;
+        bool opened = false;
+        {
+            std::lock_guard lk{ _mtx };
+            const bool canRead = !_readsBy.empty() && _config.inbound != InboundMode::None;
+            if (_hold == Hold::Checking && _kindDecided && !canRead && !_postsBy.empty())
+            {
+                // §15.3: an install that cannot read cannot see a lease. It mirrors and takes nothing of the owner's as input,
+                // so it cannot act on another install's posts. When a reader comes later, the poll asks for the lease then.
+                _hold = Hold::Working;
+                opened = true;
+            }
+            if (_takeOverWanted && _kindDecided)
+            {
+                if (_hold == Hold::NotPrivate || _state.legendId.empty())
+                {
+                    // Nothing to take: the channel's kind refused the connector, or no legend is known (a lease hangs under
+                    // a legend, and the install that makes the legend takes the channel by that).
+                    _takeOverWanted = false;
+                    nothingToTake = true;
+                }
+                else if (!_leasePosting && !_postsBy.empty())
+                {
+                    // Also for an install that holds the channel already: its lease is posted once more (that changes
+                    // nothing in who holds it, and it puts a lease back whose first post failed).
+                    _takeOverWanted = false;
+                    takeOver = true;
+                }
+                // Else it waits: a lease is on its way, or nothing can post yet. The next tick looks again.
+            }
+        }
+        if (opened)
+        {
+            _log(L"[teams] nothing here can read the channel: it works as a mirror (no lease is asked for)");
+        }
+        if (nothingToTake)
+        {
+            _log(L"[teams] take over: nothing to take (no legend is known, or the channel's kind refused the connector)");
+        }
+        if (takeOver)
+        {
+            _log(L"[teams] take over: this install posts its lease");
+            _postLease(true);
+        }
     }
 
     TeamsService::SourceTokens TeamsService::_sourceTokens(GraphClient& http, bool useCli)
@@ -1045,7 +1353,7 @@ namespace Agentmaster::Teams
         return lines;
     }
 
-    void TeamsService::_legendStep(int64_t nowMs)
+    void TeamsService::_legendStep(int64_t nowMs, bool onlyPost)
     {
         TeamsConfig config;
         std::wstring legendId;
@@ -1074,6 +1382,10 @@ namespace Agentmaster::Teams
             canPost = !_postsBy.empty();
             canEdit = !_editsBy.empty();
             owner = _owner;
+        }
+        if (onlyPost && !legendId.empty())
+        {
+            return; // §15.3: while the start's checks run, a legend that is there is not touched (it may be another install's)
         }
         if (legendId.empty() ? (!canPost || posting || nowMs < retryAt) : (!canEdit || editQueued || nowMs - lastEdit < kLegendEditGapMs))
         {
@@ -1126,25 +1438,48 @@ namespace Agentmaster::Teams
         {
             const int64_t now = TeamsNowMs();
             std::wstring id;
+            int64_t writtenMs = 0;
             if (r.Ok())
             {
                 id = r.body.StrAt(L"id");
+                writtenMs = ParseGraphTimeMs(r.body.StrAt(L"createdDateTime")); // Graph's own time of the post (0 = not said)
             }
+            bool postLease = false;
             {
                 std::lock_guard lk{ _mtx };
                 _legendPosting = false;
                 if (!id.empty())
                 {
                     _state.legendId = id;
+                    _state.legendCreatedMs = writtenMs; // §15.3: of two legends posted at one moment, the older is the legend
                     _state.ownPosts[id] = now; // the journal: Agentmaster's own post, never read as the owner's (§7.2)
                     _stateDirty = true;
                     _legendBoardHash = boardHash;
                     _lastLegendEditMs = now;
+                    if (_hold == Hold::Checking && !_leaseDecided)
+                    {
+                        // §15.3: the channel had no legend and this install made it, so no lease is under it: this install
+                        // takes the channel. Another install that did the same at the same moment is settled by the two
+                        // legends' ages (_legendRival) and then by the newest lease.
+                        _leaseDecided = true;
+                        _hold = Hold::Working;
+                        _pollNow = true;
+                        postLease = true;
+                    }
+                    else if (_hold == Hold::Working && _leaseDecided)
+                    {
+                        postLease = true; // a new legend after the owner deleted the old one: the lease hangs under the legend
+                    }
                 }
                 else
                 {
                     _legendRetryAtMs = now + kLegendRetryMs;
                 }
+            }
+            if (postLease)
+            {
+                _postLease();
+                _cv.notify_all(); // the poll's wait ends: it may read now
             }
             if (!id.empty())
             {
@@ -1169,16 +1504,23 @@ namespace Agentmaster::Teams
             bool gone = false;
             {
                 std::lock_guard lk{ _mtx };
+                if (_state.legendId != legendId)
+                {
+                    // The edit was of a post that is no longer the legend (§15.3: a second legend was folded while this edit
+                    // was on its way). It says nothing about the legend that was adopted: that one's board is still to write.
+                    return;
+                }
                 _legendEditQueued = false;
                 _lastLegendEditMs = TeamsNowMs();
                 if (r.Ok())
                 {
                     _legendBoardHash = boardHash;
                 }
-                else if (r.httpStatus == 404 && _state.legendId == legendId)
+                else if (r.httpStatus == 404)
                 {
                     // The owner deleted the legend post: the next pass posts a new one.
                     _state.legendId.clear();
+                    _state.legendCreatedMs = 0;
                     _stateDirty = true;
                     gone = true;
                 }
@@ -1351,6 +1693,13 @@ namespace Agentmaster::Teams
     {
         {
             std::lock_guard lk{ _mtx };
+            // §15.3 / §15.4: an install that is silent, or that the channel's kind refused, writes nothing — a step that began
+            // before the hold changed may still come here. Only the write that ends or settles the hold passes. A dropped
+            // write's answer never comes (as at a stop): the hold's change cleared what waited for it.
+            if ((_hold == Hold::Silent || _hold == Hold::NotPrivate) && !item.evenSilent)
+            {
+                return;
+            }
             item.seq = ++_seq;
             _outbox.push_back(std::move(item));
         }
@@ -1364,6 +1713,10 @@ namespace Agentmaster::Teams
             if (_stopping)
             {
                 return; // the stop drops the outbox anyway
+            }
+            if ((_hold == Hold::Silent || _hold == Hold::NotPrivate) && !item.evenSilent)
+            {
+                return; // as _enqueue: a silent install's retry is dropped too
             }
             item.notBeforeMs = notBeforeMs;
             _outbox.push_back(std::move(item)); // its seq is kept: it goes before the writes that came after it
@@ -2442,6 +2795,448 @@ namespace Agentmaster::Teams
         return TeamsNowMs() + _graphClockOffsetMs.load();
     }
 
+    // ===== one install per channel (§15.3) ===================================================================================
+
+    bool TeamsService::_leaseStep()
+    {
+        std::shared_ptr<GraphClient> http;
+        TeamsConfig config;
+        std::wstring legendId;
+        std::wstring ownerId;
+        {
+            std::lock_guard lk{ _mtx };
+            http = _http;
+            config = _config;
+            legendId = _state.legendId;
+            ownerId = _owner.id;
+        }
+        if (!http || legendId.empty())
+        {
+            return false;
+        }
+        // The legend's replies, newest first, until a lease is found: the NEWEST lease names the install that holds the channel.
+        std::optional<LeaseInfo> newest;
+        std::wstring link = RepliesPath(config.teamId, config.channelId, legendId) + L"?$top=" + std::to_wstring(kRepliesPerRead);
+        for (int pageNumber = 1; pageNumber <= kMaxReplyPagesPerRead; ++pageNumber)
+        {
+            GraphResult r;
+            if (!_readGet(*http, link, L"legend replies", r))
+            {
+                return false; // no source can read now: asked again at the next poll
+            }
+            if (!r.Ok())
+            {
+                if (r.httpStatus == 404)
+                {
+                    // The legend is gone (the owner deleted it), and its leases with it. The state forgets it.
+                    std::lock_guard lk{ _mtx };
+                    if (_state.legendId == legendId)
+                    {
+                        _state.legendId.clear();
+                        _state.legendCreatedMs = 0;
+                        _state.legendReactions.clear();
+                        _stateDirty = true;
+                        _legendEditQueued = false; // an edit of the gone post that is on its way answers for no legend (_onLegendEdited)
+                        if (_hold == Hold::Silent)
+                        {
+                            // It was the HOLDER's legend. The holder posts a new one in its place; this install looks for it
+                            // in what the channel changed since (the start's search again) before it would post one itself.
+                            _hold = Hold::Checking;
+                            _leaseDecided = false;
+                            _holder = LeaseInfo{};
+                            _channelSearched = false;
+                            _legendCandidateId.clear();
+                            _legendCandidateMs = 0;
+                            _pollNow = true;
+                        }
+                        else
+                        {
+                            // This install's own: the tick posts a new one, and its lease under it (_onLegendPosted).
+                            _channelSearched = true;
+                        }
+                    }
+                }
+                return false;
+            }
+            std::vector<LeaseInfo> leases = LeasesInPage(r.body, ownerId);
+            if (!leases.empty())
+            {
+                newest = std::move(leases.front());
+                break;
+            }
+            link = r.body.StrAt(L"@odata.nextLink");
+            if (link.empty())
+            {
+                break;
+            }
+        }
+        const LeaseVerdict verdict = DecideLease(newest, _install.id);
+        if (verdict == LeaseVerdict::Other)
+        {
+            _goSilent(*newest);
+            return false;
+        }
+        bool began = false;
+        {
+            std::lock_guard lk{ _mtx };
+            began = !_leaseDecided || _hold != Hold::Working;
+            _leaseDecided = true;
+            _holder = LeaseInfo{};
+            if (_hold == Hold::Silent)
+            {
+                // The lease that silenced this install is gone (a silent install looks every few minutes, _pollOnce). What a
+                // straggling step left marked as in flight while it was silent is forgotten, as a start forgets it.
+                _runtime.clear();
+                _legendPosting = false;
+                _legendEditQueued = false;
+                _searchPosting = false;
+            }
+            if (_hold == Hold::Checking || _hold == Hold::Silent)
+            {
+                _hold = Hold::Working;
+            }
+        }
+        if (verdict == LeaseVerdict::Free)
+        {
+            // Nobody holds the channel: this install takes it. Two installs that both find it free both post a lease; each
+            // then reads the legend's thread again (the other's lease changed it), and the newest lease decides for both.
+            // After the hold changed: a silent install's own writes are dropped when they are queued (_enqueue).
+            _postLease();
+        }
+        if (began)
+        {
+            _log(L"[teams] this install holds the channel (" + _install.label + L", " + _install.id + L")");
+        }
+        return true;
+    }
+
+    void TeamsService::_postLease(bool ownersWord)
+    {
+        std::wstring legendId;
+        {
+            std::lock_guard lk{ _mtx };
+            if (_leasePosting || _state.legendId.empty())
+            {
+                return; // one lease post at a time; and a lease hangs under a legend
+            }
+            if (!ownersWord && (_hold == Hold::Silent || _hold == Hold::NotPrivate))
+            {
+                // The hold changed since the caller looked: an install that is silent takes the channel only by the owner's
+                // word. Checked under the lock that sets the mark below, so a write the queue would drop never leaves the
+                // mark set (its answer, which clears the mark, would never come).
+                return;
+            }
+            _leasePosting = true;
+            legendId = _state.legendId;
+        }
+        _postToRoot(
+            legendId,
+            LeaseHtml(_install, DateClockWord(TeamsNowMs())),
+            [this, legendId](const GraphResult& r) {
+                try
+                {
+                    bool took = false;
+                    bool stale = false;
+                    {
+                        std::lock_guard lk{ _mtx };
+                        _leasePosting = false;
+                        if (r.Ok())
+                        {
+                            if (_state.legendId != legendId)
+                            {
+                                // It hangs under a post that is no longer the legend (a second legend was folded while this
+                                // lease was on its way): it names nobody. The legend's own leases decide.
+                                stale = true;
+                            }
+                            else
+                            {
+                                // The lease is in the channel, and it is the newest one: this install holds the channel. A
+                                // Take over ends the silence here; what a straggling step left marked as in flight while the
+                                // install was silent is forgotten, as a start forgets it.
+                                took = _hold == Hold::Silent || _hold == Hold::Checking;
+                                _leaseDecided = true;
+                                _holder = LeaseInfo{};
+                                if (took)
+                                {
+                                    _hold = Hold::Working;
+                                    _runtime.clear();
+                                    _legendPosting = false;
+                                    _legendEditQueued = false;
+                                    _searchPosting = false;
+                                }
+                                _pollNow = true;
+                            }
+                        }
+                    }
+                    _cv.notify_all();
+                    if (!r.Ok() && !r.aborted)
+                    {
+                        _noteProblem(L"the lease could not be posted (" + Describe(r) + L")");
+                    }
+                    else if (stale)
+                    {
+                        _log(L"[teams] a lease was posted under a post that is no longer the legend (message " + legendId + L"): it decides nothing");
+                    }
+                    else if (took)
+                    {
+                        _log(L"[teams] this install took the channel (" + _install.label + L", " + _install.id + L")");
+                    }
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the lease may be posted while this install still counts itself silent; the next
+                    // look at the legend's thread (a silent install looks every few minutes) reads the lease, and it works.
+                    LogSwallowedException(L"TeamsService::_postLease (answer)");
+                }
+            },
+            AlertKind::None,
+            ownersWord);
+    }
+
+    void TeamsService::_goSilent(const LeaseInfo& holder) noexcept
+    {
+        try
+        {
+            size_t dropped = 0;
+            bool wasSilent = false;
+            {
+                std::lock_guard lk{ _mtx };
+                wasSilent = _hold == Hold::Silent;
+                _hold = Hold::Silent;
+                _holder = holder;
+                _leaseDecided = true;
+                _silentCheckedMs = TeamsNowMs(); // the lease was read just now: looked at again in a few minutes (_pollOnce)
+                // Nothing more goes out: the queued writes are dropped (their answers never come), and what the run had in
+                // flight is forgotten, as a start forgets it. The writes that settle the hold stay (OutboxItem::evenSilent):
+                // the owner's own Take over, and the edit that folds this install's second legend.
+                const size_t before = _outbox.size();
+                _outbox.erase(std::remove_if(_outbox.begin(), _outbox.end(), [](const OutboxItem& item) { return !item.evenSilent; }), _outbox.end());
+                dropped = before - _outbox.size();
+                _heldRoots.clear();
+                _checkingLink.clear(); // with the roots it was past: an install that works here again reads from the state's link
+                _runtime.clear();
+                _tracks.clear();
+                _legendPosting = false;
+                _legendEditQueued = false;
+                _searchPosting = false;
+                // A lease this install queued by itself went with the queue; the owner's one (a Take over) is still in it,
+                // and a second click then posts one more of the same install's, which changes nothing.
+                _leasePosting = false;
+            }
+            if (!wasSilent)
+            {
+                _log(L"[teams] silent: " + (holder.label.empty() ? std::wstring{ L"another install" } : holder.label) + L" (" + holder.id + L") holds this channel" +
+                     (dropped > 0 ? L"; " + std::to_wstring(dropped) + L" queued calls dropped" : std::wstring{}) + L". Take over in Settings moves the channel here");
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the hold may not have changed; the next read of the legend's thread decides again.
+            LogSwallowedException(L"TeamsService::_goSilent");
+        }
+    }
+
+    void TeamsService::_notWorkingRoot(const InboundMessage& root)
+    {
+        std::lock_guard lk{ _mtx };
+        if (_hold != Hold::Checking)
+        {
+            return; // silent, or refused by the channel's kind: nothing of the channel is kept
+        }
+        if (_state.legendId.empty() && IsLegendRoot(root, _owner.id))
+        {
+            // A legend that is in the channel already — another install's, or this install's own from before its state was
+            // lost. The OLDEST one is the legend: it is adopted when the whole channel was read (_pollOnce).
+            if (_legendCandidateId.empty() || (root.createdMs > 0 && root.createdMs < _legendCandidateMs))
+            {
+                _legendCandidateId = root.id;
+                _legendCandidateMs = root.createdMs;
+            }
+            return;
+        }
+        if (root.id == _state.legendId)
+        {
+            // The legend itself: its leases are read by _leaseStep. Its own time is kept when the state has none (a state
+            // from before the leases): of two legends the older one is the legend (_legendRival).
+            if (_state.legendCreatedMs == 0 && root.createdMs > 0)
+            {
+                _state.legendCreatedMs = root.createdMs;
+                _stateDirty = true;
+            }
+            return;
+        }
+        // Kept until the lease says whether this install may act on it. A root the delta lists twice is kept once, as it
+        // was last given.
+        for (InboundMessage& kept : _heldRoots)
+        {
+            if (kept.id == root.id)
+            {
+                kept = root;
+                return;
+            }
+        }
+        _heldRoots.push_back(root);
+    }
+
+    void TeamsService::_legendRival(const InboundMessage& root)
+    {
+        std::wstring mine;
+        int64_t mineMs = 0;
+        bool posting = false;
+        TeamsConfig config;
+        Owner owner;
+        {
+            std::lock_guard lk{ _mtx };
+            mine = _state.legendId;
+            mineMs = _state.legendCreatedMs;
+            posting = _legendPosting;
+            config = _config;
+            owner = _owner;
+        }
+        if (root.id == mine)
+        {
+            return;
+        }
+        if (mine.empty())
+        {
+            // This install works with no legend of its own yet (a mirror that began to read before it posted one): the
+            // legend that is in the channel is the legend. Not while its own post is on its way: that one then becomes a
+            // second legend, and the older one's next change (its board is edited whenever the fleet moves) comes here again.
+            if (posting)
+            {
+                return;
+            }
+            {
+                std::lock_guard lk{ _mtx };
+                if (!_state.legendId.empty())
+                {
+                    return; // one came meanwhile
+                }
+                _state.legendId = root.id;
+                _state.legendCreatedMs = root.createdMs;
+                _state.legendReactions = root.reactions;
+                _stateDirty = true;
+                _leaseDecided = false;
+                _legendEditQueued = false;
+                _legendBoardHash = 0; // the adopted legend's board is not this install's: its first edit writes it
+            }
+            _log(L"[teams] a legend is in the channel already (message " + root.id + L"): it is adopted, and no second one is posted");
+            _leaseStep();
+            return;
+        }
+        // Of two legends the OLDER one is the legend; two posts of one millisecond are told apart by their ids, so both
+        // installs name the same one.
+        const bool otherIsOlder = root.createdMs < mineMs || (root.createdMs == mineMs && root.id < mine);
+        if (root.createdMs <= 0 || mineMs <= 0 || !otherIsOlder)
+        {
+            return; // the other legend is the younger one (or an age is not known): its install folds it, this one does nothing
+        }
+        // The other legend is the legend. This install's own is edited down to a dot (subject and body: a PATCH without a
+        // subject clears it), and the older legend's leases decide who works.
+        OutboxItem item;
+        item.priority = OutboxPriority::Legend;
+        item.op = GraphOp::Edit;
+        item.method = L"PATCH";
+        item.path = MessagePath(config.teamId, config.channelId, mine);
+        item.body = BuildPostJson(L"\x00B7", L"\x00B7", AlertKind::None, owner);
+        item.what = L"second legend folded";
+        item.evenSilent = true; // it must go out also when the older legend's lease makes this install silent
+        {
+            // A board edit of the folded post that still waits would write the legend's subject back after the fold, and
+            // the post would be a second legend again: it leaves the queue before the fold goes in.
+            std::lock_guard lk{ _mtx };
+            const std::wstring& foldedPath = item.path;
+            _outbox.erase(std::remove_if(_outbox.begin(), _outbox.end(), [&foldedPath](const OutboxItem& queued) { return queued.op == GraphOp::Edit && queued.path == foldedPath; }),
+                          _outbox.end());
+        }
+        _enqueue(std::move(item));
+        {
+            std::lock_guard lk{ _mtx };
+            _state.legendId = root.id;
+            _state.legendCreatedMs = root.createdMs;
+            _state.legendReactions = root.reactions;
+            _stateDirty = true;
+            _leaseDecided = false;
+            _leasePosting = false; // a lease on its way hangs under the folded post: it decides nothing (_postLease's answer)
+            _legendEditQueued = false; // so does an edit of the folded post's board
+            _legendBoardHash = 0; // the adopted legend's board is not this install's: its first edit writes it
+        }
+        _log(L"[teams] two legends in the channel: the older one (message " + root.id + L") is the legend; this install's own (message " + mine + L") is folded");
+        _leaseStep();
+    }
+
+    void TeamsService::_capabilityStep(int64_t nowMs)
+    {
+        CapabilityNotice readNotice = CapabilityNotice::None;
+        CapabilityNotice editNotice = CapabilityNotice::None;
+        std::wstring legendId;
+        {
+            std::lock_guard lk{ _mtx };
+            const bool canRead = !_readsBy.empty();
+            const bool canEdit = !_editsBy.empty();
+            // That it worked in this channel at some time is kept: only then is "it cannot" a LOSS (a first start that waits
+            // for its sign-in lost nothing, and the cog shows its code).
+            if (canRead && !_state.couldRead)
+            {
+                _state.couldRead = true;
+                _stateDirty = true;
+            }
+            if (canEdit && !_state.couldEdit)
+            {
+                _state.couldEdit = true;
+                _stateDirty = true;
+            }
+            _readLostSinceMs = canRead ? 0 : (_readLostSinceMs > 0 ? _readLostSinceMs : nowMs);
+            _editLostSinceMs = canEdit ? 0 : (_editLostSinceMs > 0 ? _editLostSinceMs : nowMs);
+            legendId = _state.legendId;
+            if (legendId.empty() || _postsBy.empty())
+            {
+                return; // nowhere to say it, or nothing can post: the status line says it
+            }
+            // Reading is expected only with an app and with inbound switched on; editing only with the Azure CLI switched on.
+            if (!_config.clientId.empty() && _config.inbound != InboundMode::None)
+            {
+                readNotice = DecideCapabilityNotice(canRead, _state.couldRead, _state.toldReadLost, _readLostSinceMs, nowMs);
+            }
+            if (_config.useAzureCli)
+            {
+                editNotice = DecideCapabilityNotice(canEdit, _state.couldEdit, _state.toldEditLost, _editLostSinceMs, nowMs);
+            }
+            // Marked when the notice is queued: each loss is told once, and each end once.
+            if (readNotice != CapabilityNotice::None)
+            {
+                _state.toldReadLost = readNotice == CapabilityNotice::Lost;
+                _stateDirty = true;
+            }
+            if (editNotice != CapabilityNotice::None)
+            {
+                _state.toldEditLost = editNotice == CapabilityNotice::Lost;
+                _stateDirty = true;
+            }
+        }
+        if (readNotice == CapabilityNotice::Lost)
+        {
+            // With an @mention: the owner must hear that the channel went deaf (their replies do nothing now).
+            _postToRoot(legendId, ReadLostNoticeHtml(), {}, AlertKind::Error);
+            _log(L"[teams] nothing can read the channel any more: told under the legend");
+        }
+        else if (readNotice == CapabilityNotice::Back)
+        {
+            _postToRoot(legendId, ReadBackNoticeHtml(), {});
+            _log(L"[teams] the channel is read again: told under the legend");
+        }
+        if (editNotice == CapabilityNotice::Lost)
+        {
+            _postToRoot(legendId, EditLostNoticeHtml(), {});
+            _log(L"[teams] nothing can edit a post any more: told under the legend");
+        }
+        else if (editNotice == CapabilityNotice::Back)
+        {
+            _postToRoot(legendId, EditBackNoticeHtml(), {});
+            _log(L"[teams] posts are edited again: told under the legend");
+        }
+    }
+
     // ===== inbound: the poll (§7) ============================================================================================
 
     void TeamsService::_pollLoop() noexcept
@@ -2453,8 +3248,9 @@ namespace Agentmaster::Teams
             {
                 {
                     std::unique_lock lk{ _mtx };
-                    // Waits for the next poll's time, for the tick's state load at a start, or for the stop.
-                    while (!_stopping && (!_stateLoaded || TeamsNowMs() < nextAt))
+                    // Waits for the next poll's time, for the tick's state load at a start, or for the stop. A poll that is asked
+                    // for NOW (_pollNow: the start's checks are done, the channel was taken over) ends the wait at once.
+                    while (!_stopping && (!_stateLoaded || (TeamsNowMs() < nextAt && !_pollNow)))
                     {
                         const int64_t wait = _stateLoaded ? (std::min)(int64_t{ 1000 }, nextAt - TeamsNowMs()) : 200;
                         _cv.wait_for(lk, std::chrono::milliseconds(wait > 0 ? wait : 1));
@@ -2463,6 +3259,7 @@ namespace Agentmaster::Teams
                     {
                         return;
                     }
+                    _pollNow = false;
                 }
                 int retryAfterSec = 0;
                 const PollOutcome outcome = _pollOnce(retryAfterSec);
@@ -2475,9 +3272,13 @@ namespace Agentmaster::Teams
                     facts.lastChangeMs = _lastChangeMs;
                 }
                 int64_t delay = NextPollDelayMs(facts);
-                if (outcome == PollOutcome::NoReader)
+                if (outcome == PollOutcome::NotReady)
                 {
-                    delay = 30'000; // no token can read (a mirror only): looked at again in 30 s
+                    delay = kPollNotReadyMs; // the channel's kind is not decided yet (the tick asks): looked at again soon
+                }
+                else if (outcome == PollOutcome::NoReader)
+                {
+                    delay = 30'000; // nothing here reads (no token for it, a silent install, inbound off): looked at again in 30 s
                 }
                 else if (retryAfterSec > 0)
                 {
@@ -2558,21 +3359,78 @@ namespace Agentmaster::Teams
         std::shared_ptr<GraphClient> http;
         TeamsConfig config;
         std::wstring link;
+        bool leaseDue = false;
         {
             std::lock_guard lk{ _mtx };
             http = _http;
             config = _config;
-            link = _state.deltaLink;
+            if (!_kindDecided)
+            {
+                return PollOutcome::NotReady; // §15.4: the channel's kind is asked first (the tick); nothing is read before it
+            }
+            if (_hold == Hold::NotPrivate || _config.inbound == InboundMode::None)
+            {
+                return PollOutcome::NoReader; // §15.4, §15.6: this install reads nothing of the channel
+            }
+            if (_hold == Hold::Silent)
+            {
+                // §15.3: a silent install reads nothing of the channel but, every few minutes, who holds it. So it works again
+                // by itself when the lease that silenced it is gone (the owner deleted that reply in Teams: the lease before
+                // it holds again), and two installs that silenced each other in one moment do not both stay silent.
+                const int64_t now = TeamsNowMs();
+                if (_state.legendId.empty() || now - _silentCheckedMs < kSilentRecheckMs)
+                {
+                    return PollOutcome::NoReader;
+                }
+                _silentCheckedMs = now;
+                leaseDue = true;
+            }
+            else
+            {
+                leaseDue = !_leaseDecided && !_state.legendId.empty();
+            }
         }
         if (!http)
         {
             return PollOutcome::NoReader;
         }
+        if (leaseDue && !_leaseStep())
+        {
+            // §15.3: who holds the channel is asked before anything in it is acted on. Silent (still, or now), or the legend's
+            // thread could not be read: nothing more is read in this poll.
+            std::lock_guard lk{ _mtx };
+            return _hold == Hold::Silent ? PollOutcome::NoReader : PollOutcome::Failed;
+        }
+        // The roots that were kept while the start's checks ran (_notWorkingRoot): this install works now, so they are
+        // handled, in the order the channel gave them.
+        std::vector<InboundMessage> kept;
+        {
+            std::lock_guard lk{ _mtx };
+            if (_hold == Hold::Working)
+            {
+                kept.swap(_heldRoots);
+            }
+            // Read here: _leaseStep may have changed the state (a legend that is gone). While the start's checks ran, the
+            // read went on from a link that is kept in memory only (below): the state's link is still the older one.
+            link = _checkingLink.empty() ? _state.deltaLink : _checkingLink;
+        }
+        for (const InboundMessage& root : kept)
+        {
+            try
+            {
+                _onChangedRoot(root);
+            }
+            catch (...)
+            {
+                // Rule #18; recovery: this root is skipped; its thread is read again when it changes next.
+                LogSwallowedException(L"TeamsService::_pollOnce (a kept root)");
+            }
+        }
         if (link.empty())
         {
             link = ChannelMessagesPath(config.teamId, config.channelId) + L"/delta"; // the first sync, from the channel's start
         }
-        bool changed = false;
+        bool changed = !kept.empty();
         for (int page = 0; page < kMaxDeltaPagesPerPoll; ++page)
         {
             GraphResult r;
@@ -2598,6 +3456,7 @@ namespace Agentmaster::Teams
                     // the posts already handled (_onChangedRoot, §15.9).
                     {
                         std::lock_guard lk{ _mtx };
+                        _checkingLink.clear();
                         if (!_state.deltaLink.empty())
                         {
                             _state.deltaLink.clear();
@@ -2615,7 +3474,22 @@ namespace Agentmaster::Teams
                 changed = true;
                 try
                 {
-                    _onChangedRoot(root);
+                    // §15.3: only an install that WORKS acts on the channel. While the start's checks run, a root is looked
+                    // at for a legend and kept; a silent install takes nothing (a root handled earlier in this page may have
+                    // been the legend, whose newer lease made it silent).
+                    bool works = false;
+                    {
+                        std::lock_guard lk{ _mtx };
+                        works = _hold == Hold::Working;
+                    }
+                    if (works)
+                    {
+                        _onChangedRoot(root);
+                    }
+                    else
+                    {
+                        _notWorkingRoot(root);
+                    }
                 }
                 catch (...)
                 {
@@ -2630,10 +3504,29 @@ namespace Agentmaster::Teams
                 _noteProblem(L"the channel's answer had no link to go on");
                 return PollOutcome::Failed;
             }
+            bool wentSilent = false;
             {
                 std::lock_guard lk{ _mtx };
-                _state.deltaLink = next;
-                _stateDirty = true;
+                if (_hold == Hold::Working)
+                {
+                    _state.deltaLink = next;
+                    _stateDirty = true;
+                    _checkingLink.clear();
+                }
+                else if (_hold == Hold::Checking)
+                {
+                    // §15.3: while the start's checks run, the roots this page listed wait in memory (_heldRoots) and are
+                    // not handled yet. So the link past them is kept in memory too: a run that ends before they are handled
+                    // reads them again at its next start, from the link the state still holds.
+                    _checkingLink = next;
+                }
+                else
+                {
+                    // Silent since a root of this page (the legend, whose newest lease is another install's), or refused by
+                    // the channel's kind meanwhile: the rest of the page was not acted on, so no link moves past it. An
+                    // install that works here again reads from the last link it saved while it worked.
+                    wentSilent = true;
+                }
                 if (changed)
                 {
                     _lastChangeMs = TeamsNowMs();
@@ -2643,8 +3536,37 @@ namespace Agentmaster::Teams
                     _problem.clear(); // the channel reads again
                 }
             }
+            if (wentSilent)
+            {
+                return PollOutcome::NoReader; // nothing more of the channel is read
+            }
             if (p.nextLink.empty())
             {
+                // The read reached the channel's present. §15.3: when this run began with no legend in its state, the whole
+                // channel was looked through by now — a legend that was there (the oldest one) is adopted, so no second one
+                // is posted, and its leases are read at once; with none found, the tick may post one.
+                std::wstring adopted;
+                {
+                    std::lock_guard lk{ _mtx };
+                    if (!_channelSearched)
+                    {
+                        _channelSearched = true;
+                        if (_state.legendId.empty() && !_legendCandidateId.empty())
+                        {
+                            _state.legendId = _legendCandidateId;
+                            _state.legendCreatedMs = _legendCandidateMs;
+                            _stateDirty = true;
+                            _legendEditQueued = false;
+                            _legendBoardHash = 0; // the adopted legend's board is not this install's: its first edit writes it
+                            _pollNow = true; // the next poll reads its leases without waiting out the pace
+                            adopted = _legendCandidateId;
+                        }
+                    }
+                }
+                if (!adopted.empty())
+                {
+                    _log(L"[teams] a legend is in the channel already (message " + adopted + L"): it is adopted, and no second one is posted");
+                }
                 return changed ? PollOutcome::Changed : PollOutcome::Unchanged;
             }
             link = p.nextLink;
@@ -2677,11 +3599,35 @@ namespace Agentmaster::Teams
         if (legend)
         {
             _legendReactions(root);
+            // §15.3: a reply under the legend changed it, and that reply may be a newer lease (the owner pressed Take over
+            // at another install). An install that holds a lease reads the newest one again; a newer lease of another
+            // install makes it silent. A mirror that never read a lease has none to lose.
+            bool holdsLease = false;
+            {
+                std::lock_guard lk{ _mtx };
+                holdsLease = _leaseDecided && _hold == Hold::Working;
+                if (_state.legendCreatedMs == 0 && root.createdMs > 0 && root.id == _state.legendId)
+                {
+                    // The legend's own time, when the state has none (a state from before the leases): of two legends the
+                    // older one is the legend (_legendRival), and that needs both times.
+                    _state.legendCreatedMs = root.createdMs;
+                    _stateDirty = true;
+                }
+            }
+            if (holdsLease)
+            {
+                _leaseStep();
+            }
             return;
         }
         if (search)
         {
             _searchStep(root); // §9.3: the owner's requests, picks and /clear
+            return;
+        }
+        if (sessionId.empty() && IsLegendRoot(root, ownerId))
+        {
+            _legendRival(root); // §15.3: a second legend — the older of the two is the legend
             return;
         }
         if (!sessionId.empty())
@@ -2910,17 +3856,28 @@ namespace Agentmaster::Teams
         // §15.9: its age by Graph's clock, now that it is read for the first time (the thread's memory lets it come here
         // once). Why it is old does not matter — Agentmaster was closed, the PC slept, the reading sign-in was lost: words
         // written a while ago must not run as if they were written now.
-        switch (ClassifyAge(m.createdMs, _graphNowMs()))
+        const AgeVerdict age = ClassifyAge(m.createdMs, _graphNowMs());
+        if (age == AgeVerdict::History)
         {
-        case AgeVerdict::Offer:
-            _offerBacklog(sessionId, rootId, m, text); // §7.4: offered, never run
-            return;
-        case AgeVerdict::History:
             _log(L"[teams] " + ShortId(sessionId) + L" a reply older than a day is history: nothing is done with it");
             return;
-        case AgeVerdict::Act:
-        default:
-            break;
+        }
+        InboundMode inbound = InboundMode::All;
+        {
+            std::lock_guard lk{ _mtx };
+            inbound = _config.inbound;
+        }
+        if (inbound != InboundMode::All)
+        {
+            // §15.6: no words written in Teams reach Claude on this PC now (emoji actions only). Said under the reply, so
+            // the owner knows why nothing happens; nothing is offered either (an offer's yes would send the words).
+            _answer(sessionId, InboundOffReplyHtml());
+            return;
+        }
+        if (age == AgeVerdict::Offer)
+        {
+            _offerBacklog(sessionId, rootId, m, text); // §7.4: offered, never run
+            return;
         }
         const Msg::RemoteCommand cmd = Msg::ParseRemoteCommand(text);
         switch (cmd.kind)
@@ -2984,6 +3941,18 @@ namespace Agentmaster::Teams
 
     void TeamsService::_queueTeamsPrompt(const std::wstring& sessionId, const std::wstring& rootId, const std::wstring& replyId, const std::wstring& text)
     {
+        // §15.6: the last gate before words from Teams reach a session's queue. Every path that sends them comes here (a
+        // reply, an offer's yes, a new post's words), so a mode that allows no words holds whatever asked — and says so.
+        bool wordsAllowed = false;
+        {
+            std::lock_guard lk{ _mtx };
+            wordsAllowed = _config.inbound == InboundMode::All;
+        }
+        if (!wordsAllowed)
+        {
+            _answer(sessionId, InboundOffReplyHtml());
+            return;
+        }
         const auto s = _registry->Get(sessionId);
         if (!s || !s->live)
         {
@@ -3086,6 +4055,17 @@ namespace Agentmaster::Teams
 
     void TeamsService::_steerTeams(const std::wstring& sessionId, const std::wstring& rootId, const std::wstring& replyId, const std::wstring& words)
     {
+        // §15.6: as _queueTeamsPrompt — no words from Teams are typed into a session while the mode allows none.
+        bool wordsAllowed = false;
+        {
+            std::lock_guard lk{ _mtx };
+            wordsAllowed = _config.inbound == InboundMode::All;
+        }
+        if (!wordsAllowed)
+        {
+            _answer(sessionId, InboundOffReplyHtml());
+            return;
+        }
         const auto s = _registry->Get(sessionId);
         // A session the registry no longer knows reads as closed: the same answer as a closed one.
         const Msg::SteerAction action = s ? Msg::DecideSteer(words, s->live, s->started, s->external, s->state, s->pendingBoxState) :
@@ -3341,6 +4321,7 @@ namespace Agentmaster::Teams
         {
             return; // a post without words (a picture alone): no first prompt, so nothing to offer
         }
+        bool wordsAllowed = false;
         {
             // Marked first: the offer is made once. Its own reply changes the post, and the delta then lists the post again.
             std::lock_guard lk{ _mtx };
@@ -3349,6 +4330,15 @@ namespace Agentmaster::Teams
                 return;
             }
             _stateDirty = true;
+            wordsAllowed = _config.inbound == InboundMode::All;
+        }
+        if (!wordsAllowed)
+        {
+            // §15.6: no session is opened from words written in Teams now. Said once under the post (the mark above keeps
+            // it at once), and nothing is offered: an offer's yes would open the session.
+            _postToRoot(root.id, InboundOffPostHtml(), {});
+            LogNav(L"remote teams new post " + root.id + L" -> not offered: teamsInbound allows no words from Teams");
+            return;
         }
         // The post's words and link ride the watch (as a folder step's do), so the owner's ✅ starts the step with no second
         // read of the post, in this run or after a restart.
@@ -4668,6 +5658,13 @@ namespace Agentmaster::Teams
                 _searchReadToMs = (std::max)(_searchReadToMs, m.createdMs); // each reply is read once
                 _lastOwnerActionMs = TeamsNowMs();
             }
+            if (config.inbound != InboundMode::All)
+            {
+                // §15.6: a request, a pick or /clear in this thread is words written in Teams, and none act now. Said under
+                // each (it was read once, above).
+                _postToRoot(root.id, InboundOffSearchHtml(), {});
+                continue;
+            }
             const SearchReply reply = ClassifySearchReply(m.text);
             switch (reply.kind)
             {
@@ -4921,7 +5918,7 @@ namespace Agentmaster::Teams
 
     // ===== a new session from a new post (§9.1) ==============================================================================
 
-    void TeamsService::_postToRoot(const std::wstring& rootId, const std::wstring& html, std::function<void(const GraphResult&)> onDone)
+    void TeamsService::_postToRoot(const std::wstring& rootId, const std::wstring& html, std::function<void(const GraphResult&)> onDone, AlertKind alert, bool evenSilent)
     {
         TeamsConfig config;
         Owner owner;
@@ -4932,11 +5929,13 @@ namespace Agentmaster::Teams
         }
         _rememberOwnPost(rootId, html); // the poll knows it as Agentmaster's even before its answer journals it
         OutboxItem item;
-        item.priority = OutboxPriority::Answer;
+        // A reply that alerts (§15.10: the reader is lost) goes with the alerts; every other one is an answer.
+        item.priority = alert == AlertKind::None ? OutboxPriority::Answer : OutboxPriority::Alert;
         item.op = GraphOp::Post;
         item.method = L"POST";
         item.path = RepliesPath(config.teamId, config.channelId, rootId);
-        item.body = BuildPostJson(html, L"", AlertKind::None, owner);
+        item.body = BuildPostJson(html, L"", alert, owner);
+        item.evenSilent = evenSilent;
         item.what = L"reply under post " + rootId;
         item.lane = L"post:" + rootId; // no session's lane (the post is no thread yet): its replies keep their order
         item.done = [this, onDone](const GraphResult& r) {
@@ -5008,6 +6007,7 @@ namespace Agentmaster::Teams
         {
             return; // a post without words (a picture alone): no first prompt to start with
         }
+        bool wordsAllowed = false;
         {
             std::lock_guard lk{ _mtx };
             if (!_wizardRoots.insert(root.id).second)
@@ -5019,6 +6019,15 @@ namespace Agentmaster::Teams
             _state.doneRoots.emplace(root.id, TeamsNowMs());
             _stateDirty = true;
             _lastOwnerActionMs = TeamsNowMs(); // the owner just wrote: the poll looks every 5 s for the pick (§7.3)
+            wordsAllowed = _config.inbound == InboundMode::All;
+        }
+        if (!wordsAllowed)
+        {
+            // §15.6: the post's words would be a session's first prompt, and no words from Teams reach Claude now. Said once
+            // under the post (the marks above keep it at once); no step is asked.
+            _postToRoot(root.id, InboundOffPostHtml(), {});
+            LogNav(L"remote teams new post " + root.id + L" -> not opened: teamsInbound allows no words from Teams");
+            return;
         }
         if (!_hooks.launchAnswered)
         {
@@ -5213,6 +6222,28 @@ namespace Agentmaster::Teams
 
     void TeamsService::_launchFromWizard(const std::wstring& rootId, const std::wstring& stepId, const WizardData& data, const std::wstring& folder, int64_t readToMs)
     {
+        {
+            // §15.6: the last gate before a window is asked to open a session whose first prompt is words written in Teams.
+            // A step that was asked while the mode still allowed them ends here: its watch goes, and the post hears why.
+            bool wordsAllowed = false;
+            {
+                std::lock_guard lk{ _mtx };
+                wordsAllowed = _config.inbound == InboundMode::All;
+                if (!wordsAllowed)
+                {
+                    _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&stepId](const Watched& x) { return x.messageId == stepId; }),
+                                         _state.watched.end());
+                    _stateDirty = true;
+                    _wizardRepliesMs.erase(rootId);
+                }
+            }
+            if (!wordsAllowed)
+            {
+                _postToRoot(rootId, InboundOffPostHtml(), {});
+                LogNav(L"remote teams new post " + rootId + L" -> not opened: teamsInbound allows no words from Teams");
+                return;
+            }
+        }
         const bool canLaunch = static_cast<bool>(_hooks.launchAnswered);
         LaunchAsk launch;
         launch.rootId = rootId;
