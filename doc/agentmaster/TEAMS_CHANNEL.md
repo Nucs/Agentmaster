@@ -4,6 +4,10 @@
 > measurements and the bot shapes are in [`TEAMS.md`](TEAMS.md) (§15 measures this shape). This connector needs **no
 > administrator, no app registration and no bot**: it works in a locked-down tenant (TEAMS.md §3) through two delegated
 > tokens that a normal user already has.
+>
+> **v2 (2026-12-23):** an audit of this design and of its code found 16 gaps; §15 is the design that closes them, with
+> the owner's four decisions of that day (D-C13 to D-C16), approved by the owner in a design review. Until a v2 milestone
+> is built (§15.13 says which are), §2 to §12 describe the code as it is, and §15 says what changes.
 
 ## 0. Summary
 
@@ -38,6 +42,11 @@
 | D-C10 | Documentation | Generic: nothing specific to one company or tenant. |
 | D-C11 | Verification | No compile on the work PC. The owner compiles and runs the tests at home. |
 | D-C12 | Where the code lives | The main checkout, branch `feature/teams`. Before the first push, the Teams work is squashed onto a fresh branch, so no tenant-specific text stays in the history. |
+| D-C13 | Several installs on one channel (2026-12-23) | **One install per channel.** The first install takes the channel and says so in the legend's thread; any other install stays silent until the owner presses Take over. §15.3. |
+| D-C14 | Poll cadence (2026-12-23; replaces D-C7) | The owner's words: "5s for 10m, 20s for 60m, 60s for the rest and the session's state change also triggers a poll." A trigger is an alert or the owner's own action in Teams. §15.7. |
+| D-C15 | Claude's questions from Teams (2026-12-23) | Emoji picks; typed words for the owner's own answer; "with legend above the question". §15.11. |
+| D-C16 | A new session's steps (2026-12-23) | Three steps (folder, model, window), "with ability to set default for a period of days, 1d, 7d, 14d, 1m, 3m". §15.12. |
+| D-C17 | The v2 design (2026-12-23) | §15, shown to the owner as a design review of six pages and approved with "write the documents and build it". |
 
 ## 2. What the owner sees
 
@@ -510,3 +519,278 @@ The private channel (posts layout; the chat layout works the same)
 - **Every post is the owner's**: other people with access to the channel's team see them as the owner's words (the
   channel should stay private, with the owner its only member).
 - **Company data:** every mirrored message stays in the tenant under its retention, eDiscovery and DLP rules (D-C4).
+
+## 15. v2 (2026-12-23): the audit, and the design that closes it
+
+> **Status: DESIGN, approved by the owner on 2026-12-23 (D-C17); built milestone by milestone (§15.13).** The shape of §0
+> stays. This section says what changes. A rule here that its milestone has not built yet is NOT in the code: until then
+> the code is what §2 to §12 describe.
+
+### 15.1 What the audit found
+
+The design, [`TEAMS.md`](TEAMS.md)'s measurements and the connector's code were read again on the mainline of 2026-12-23
+(113 commits after the Teams work's base, v0.10.0 included).
+
+| # | In the code (v1) | What can go wrong | v2 | Milestone |
+|---|---|---|---|---|
+| 1 | A post is known as Agentmaster's by a list of ids in the state file, and for 10 minutes by a hash of its text (`PostFingerprint`). | After a lost answer, a sleep of the PC longer than 10 minutes, or a restart (which clears the hashes; a post whose call the stop aborted is in no list), Claude's own reply is read as the owner's reply: it is queued as a prompt, or offered as one. | The sign rule (§15.2). | M9 |
+| 2 | Nothing stops a second install on the same channel (the dev and the production install are two). | Each reads the other's cards and replies as the owner's: folder steps under cards, tool text sent to Claude. | One install per channel (D-C13, §15.3). | M10 |
+| 3 | A thread's read takes its newest 20 replies, once (`kRepliesPerRead`). | When more than 20 replies land between two reads (a busy turn, a history replay), an owner's reply among them is never seen. | The paged read (§15.8). | M9 |
+| 4 | "Written before this run" is judged with the PC's clock (`_startedMs`) against Graph's times. | A PC clock that is wrong by minutes runs old posts or takes new ones for old. | Graph's clock (§15.5). | M9 |
+| 5 | A reply written while Agentmaster was closed is always offered, even 20 seconds old; a new post written then opens nothing and says nothing. | A restart of seconds turns a reply into a question; a post seems ignored. | The Telegram bot's rule (§15.9). | M9 |
+| 6 | The poll runs every 5 s while ANY session waits for the owner. | With a fleet, some session always waits: 17,280 polls a day. | The owner's pace (D-C14, §15.7). | M11 |
+| 7 | A send with no answer is sent again, up to 8 times, without a look. | A post that did arrive shows twice or more. | The read before a retry (§15.10). | M11 |
+| 8 | Every emoji the owner puts on a card is removed (`_cardAction`), a 👍 too. | Agentmaster deletes the owner's own reactions. | Only the legend's emoji are taken (§15.9). | M9 |
+| 9 | `PlainTextFromTeamsHtml` drops every tag, Teams' `<emoji>` elements too. | An emoji the owner types in the Teams client is missing from the prompt; a marker emoji typed there is not seen. | The reader keeps an emoji's `alt` text (§15.2). | M9 |
+| 10 | Every 2 s the tick copies every live session (`SnapshotLiveForScan`) and builds every card's text. | A steady cost that grows with the tabs: the pattern the mainline removed from the Telegram bot's tick (`c01eee655`). | Shared records, change-driven cards, watcher-driven reads (§15.11). | M11 |
+| 11 | The state is one JSON file that holds every post id of 14 days, written whole at most every 2 s. | The Telegram bot's file cost about 10 GB of writes a day this way (MESSAGING.md §21.64). | The row store (§15.11). | M12 |
+| 12 | At every start each closed session's card is compared and may be edited (`closedShown` is in memory only). | A build that changes the card's text edits every old card of the channel. | A start edits no card; a closed card is final (§15.10). | M11 |
+| 13 | A lost sign-in shows only in the cog's status line. | The channel goes deaf and the owner does not know. | A failure is told in the channel (§15.10). | M10 |
+| 14 | A standard channel (open to its whole team) is accepted. | Every member of the team reads the owner's sessions as the owner's words. | The channel must be private (§15.4). | M10 |
+| 15 | Not in Teams: answers to Claude's questions, the raw Enter key, the conversation hold, the automatic restart's plan, `/retitle`, `/note`, `/btw`, the PowerShell 7 refusal, a model and a window for a new session. | The owner walks to the PC for what the Telegram bot does from the phone. | §15.12. | M13 to M15 |
+| 16 | `_queueTeamsPrompt` holds a private copy of the Telegram bot's rules for a prompt from the phone. | The copy already differs from the mainline (a fresh prompt is put after left-over ones, not before). | The public rules are called (§15.11). | M11 |
+
+### 15.2 Whose message is it: the sign rule
+
+Agentmaster and the owner write under one name, and a reply in a session's thread runs on the PC with the owner's
+rights. So every read first asks whose message it is, and the answer must not depend on anything that can be lost.
+
+- **The three signs.** Every post Agentmaster makes (a root or a reply) starts with one of: 🤖 Claude's words, 👤 the
+  owner's words that were written somewhere else (at the PC, in Telegram), ⚙️ Agentmaster itself (an answer, a step, a
+  notice, a card's body, the legend's body). One function signs every post body (`SignedPostHtml`); a body with no sign
+  gets ⚙️. A root's subject is as before (the state icon, the color square, the title).
+- **The reader's tests, in this order** (`ClassifyInbound`, pure):
+  1. Another user wrote it, or reacted → ignored. Only the owner commands.
+  2. A system message, or a deleted one → ignored.
+  3. Its text starts with one of the three signs, or with a marker of another tool (`teamsForeignMarkers`, which now
+     applies to replies too) → a tool's post, never the owner's words.
+  4. Its id is in the thread's own list of seen ids as Agentmaster's → Agentmaster's (the belt for a post whose sign
+     Teams changed in a way nobody measured).
+  5. Anything else → the owner's: a prompt, a command, an answer.
+- **No memory is needed.** A lost answer, a sleep, a restart or a lost state file cannot turn Claude's reply into the
+  owner's. `PostFingerprint` is no longer a test of the reader (it stays for the read before a retry, §15.10), and the
+  14-day journal `ownPosts` leaves the state (§15.11).
+- **The price:** a message of the owner's must not start with 🤖, 👤 or ⚙️. The legend says so. Such a message gets no
+  status emoji, which is how the owner sees that it was not taken.
+- **The text reader keeps emoji.** `PlainTextFromTeamsHtml` writes the `alt` text of an `<emoji>` element and of an
+  `<img>` whose `itemtype` names an emoji, so an emoji typed in the Teams client is in the prompt, and a sign or a marker
+  is seen in both stored forms (the raw character, the element). Which form Graph stores for a post made through Graph is
+  open check O9.
+
+### 15.3 One install per channel (D-C13)
+
+- **An install's identity** (`InstallIdentityOf`, pure): its label is the computer's name and the profile folder's last
+  segment (`WORK-PC · .agentmaster`); its id is the first 8 hex characters of the SHA-256 of the lowercased computer name,
+  `|` and the profile folder's normalized path. A lost state file does not change it. The engine allows one live
+  Agentmaster per profile on a machine, so two running installs never share an id.
+- **The lease** is a reply of Agentmaster's under the legend post: `⚙️ 🔑 <label> holds this channel since <time> · <id>`
+  (`LeaseHtml`, `ParseLease`). The NEWEST lease reply names the holder. There is no heartbeat: a lease costs one post, and
+  Take over is the owner's click.
+- **At a start**, with a token that can read, the install reads the legend's thread (`_leaseStep`):
+  - no lease, or the newest lease is its own → it is the holder (it posts a lease when there is none) and runs;
+  - the newest lease names another install → it is **silent**: it posts nothing, reads no reply, and its tick does no
+    thread work. The cog's status line names the holder and says when the legend was last changed, and **Take over** is
+    offered.
+- **Take over** (`RequestTakeOver`, the cog's button) posts a new lease. The install then runs. The old holder sees the
+  legend's thread change at its next poll (60 s at most), reads the newer lease and goes silent.
+- **The first start in a channel:** before it posts a legend, the first sync looks for a root with the legend's subject
+  that the state does not know; one found is adopted as the legend. Two installs that start at the same moment can post
+  two legends: the older one is the legend, and the install whose legend is the younger one edits it down to "·" and
+  takes the older one.
+- **An install that cannot read** (no app token: a mirror only) cannot see a lease. It runs as today. It takes nothing of
+  the owner's as input, so it cannot do what finding 2 describes.
+- The sign rule of §15.2 holds here too: whatever a second install posts, no install reads it as the owner's words.
+
+### 15.4 The channel must be private
+
+- At a start the connector reads the channel's kind: `GET /teams/{team}/channels/{channel}?$select=membershipType`
+  (`GraphOp::ReadMeta`, the Azure CLI's token first: measured 200 on 2026-12-23).
+- `private` → it runs. `standard` or `shared` → it does not start; the status line says why; the setting
+  `teamsAllowSharedChannel` (default off) lifts the refusal. A kind nobody could read (no token for it) → it runs, and
+  the status line says that the kind is not known.
+- The member list cannot be read with these tokens (`/members` and `/allMembers` answered 403 for the Azure CLI's token
+  on 2026-12-23). So the cog asks once, as a check box the connector needs before it starts
+  (`teamsSoleMemberConfirmed`): "I am the only member of this channel."
+- **The cog lists the owner's teams and channels** (`GET /me/joinedTeams`, `GET /teams/{id}/channels`: measured 200 with
+  the Azure CLI's token) with each channel's kind, so the two ids need no typing. A typed id still works.
+
+### 15.5 Graph's clock
+
+- `GraphClient` reads every answer's `Date` header into `GraphResult::serverDateMs`. The service keeps the difference
+  to the PC's clock (`_graphClockOffsetMs`, set by each answer) and asks `_graphNowMs()` wherever a time of the PC meets
+  a time Graph wrote: a message's age (§15.9), an emoji "added while Agentmaster was closed" (§8), the run's start.
+- Before the first answer the difference is 0 (the PC's clock), and the first read of the channel is an answer.
+
+### 15.6 How much Teams may do: `teamsInbound`
+
+| Value | Meaning |
+|---|---|
+| `all` (default) | Prompts, commands and emoji actions, as before. |
+| `actions` | Emoji actions only (the screen, the status, Esc, Enter, park, wake). A reply is answered with one line that says prompts from Teams are switched off. |
+| `none` | A mirror with alerts. Nothing the owner does in Teams acts; the poll does not run. |
+
+Whoever holds the owner's Teams sign-in can type a reply, and a reply runs on the PC. The switch is for a tenant or a
+moment where that is too much.
+
+### 15.7 The poll's pace (D-C14)
+
+- **A trigger** is an alert that Agentmaster posted (a turn's end, Claude needs the owner, an error: §6.4), the owner's
+  own action in Teams (a reply, a new post, an emoji that acts), or the connector's start.
+- `NextPollDelayMs` (pure), from the time since the last trigger: under 10 minutes → **5 s**; for the next 60 minutes
+  → **20 s**; after that → **60 s**. `ownerAwaited` leaves the rule: a session that waits for hours no longer keeps the
+  poll at 5 s.
+- **A session's state change makes one poll at once** (the tick's thread pass sees the change and wakes the poll thread),
+  never sooner than 5 s after the poll before it.
+- On the example day of the decision page (41 alerts, 25 actions, sessions waiting all day): 7,705 polls, 480 of them
+  from 00:00 to 08:00; v1 makes 17,280 and 5,760. The polls at state changes come on top.
+- **A poll's budget:** the delta (one request), then at most 8 thread reads. First the threads with an open watch (a
+  question, a confirm, a step, a backlog offer, a waiting prompt), then the threads alerted or acted in during the last
+  10 minutes, then the others in the delta's order. A thread that did not fit is read at the next poll, before that
+  poll's own changes (`_pendingThreadReads`).
+- Reads keep **1.25 s** apart (`kMinReadGapMs`; v1's 1.1 s is over the sustained limit, §15.14).
+
+### 15.8 Reading a thread
+
+- `GET replies?$top=50` (the most Graph gives), newest first. Each page is walked until a reply whose id the thread has
+  seen; a page of 50 unseen replies makes the read follow `@odata.nextLink`, 10 pages at most. Past 500 unseen replies
+  the read stops, the thread's floor moves to the oldest reply read, and a notice in the thread says that older replies
+  were not read.
+- **The thread's memory** (`Thread::seen`, in its state row): the ids of its newest 100 replies, each marked as
+  Agentmaster's, a tool's, or the owner's handled one; and `floorMs`, the creation time under which nothing is read. A
+  reply that Graph lists late (after a newer one was read) is still unseen, so it is taken; `lastReplyMs` (one time mark)
+  leaves the design.
+- A reply's emoji come with the replies page, so a watched reply inside the newest 50 needs no request of its own; an
+  older watched message is read by itself, as before.
+- **A thread that changed but shows nothing new** (and no write of Agentmaster's into it ended since the last poll) is
+  read once more 5 s later: Graph can list a reply after it reports the change (open check O10).
+
+### 15.9 What the owner's messages and emoji do
+
+- **Age, by Graph's clock** (`Msg::IsBacklogUpdate`, the Telegram bot's own rule): a reply or a new post younger than 10
+  minutes when it is first read acts. An older one, up to 24 hours, is offered ("📥 written 2 h ago: “…” · ✅ send · ❌
+  drop"; for a new post: ✅ opens its session). One older than 24 hours is history: marked seen, nothing posted. So a
+  restart of seconds changes nothing for the owner, and a first sync of an old channel posts no offer.
+- **Emoji:** only an emoji that the legend gives a meaning on that kind of message is read as an action and removed
+  (`ActionForReaction` first, then the removal). Any other emoji of the owner's stays where it is.
+- **A reply that waits in the queue** (M15): the owner edits it → the prompt takes the new words; the owner deletes it →
+  the prompt leaves the queue. Both are checked again right before the send, by one read of that reply: the scheduler
+  asks each connector about its own prompts (`Scheduler::SetRemotePreSendCheck` takes a check per source prefix,
+  `telegram:` and `teams:`). ❌ removes it, ⚡ sends it now (`/steer`'s path), ⏫ moves it first; `/queue` lists what
+  waits.
+- **A picture or a file in a reply:** the words go to Claude, and one line says that the picture or the file was not
+  passed on. Saving it on the PC and naming it in the prompt is later work.
+- **`↩️` is the raw Enter key** (M13): one Enter whatever the screen shows, as the Telegram card's ⏎ (MESSAGING.md
+  §21.61, the owner's pick of 2026-11-25); it takes the highlighted choice of a dialog, a permission prompt included. The
+  typed `/enter` keeps its check (only on a prompt in the box).
+
+### 15.10 Sending
+
+- **A send with no answer** (a timeout, a sleep): before the next try the thread's newest replies are read; a reply that
+  starts with a sign, was created after the send began (Graph's clock) and has the post's fingerprint (`PostFingerprint`
+  of its plain text) is the post: the send is done, its id goes into the thread's memory, and its cursor commit happens
+  as for an answered send. Only when it is not there is the post sent again. A root post is looked for among the
+  channel's newest roots the same way.
+- **A card edit must be worth its call** (the Telegram bot's rules, MESSAGING.md §21.67): a card is edited only when its
+  text differs from what Graph confirmed; a start edits no card; a closed session's card is written once (`closedShownMs`
+  is in the thread's row) and never again; one edit per card per 10 s; after alerts and replies in the queue.
+- **The status emoji on the owner's reply:** 👀 only when the prompt has waited longer than 5 s; then 👨‍💻 while its turn
+  runs; then 👌 or ⚠️. A prompt that goes at once costs 3 calls (v1: 5).
+- **The history replay** stays whole. Measured on 2026-12-23 on a PC's 118 sessions of 7 days: 130 posts in all (the
+  newest 20 turns alone: 126). With `teamsVerbose` the replay still carries no tool lines; they show for live turns only.
+- **A failure is told where the owner is.** The app's sign-in is lost (a refused refresh): one post under the legend
+  with an @mention, through the token that still posts — "⚙️ ⚠️ Agentmaster cannot read your replies. Sign in again at
+  the PC." —, a notification on the PC, and the status line. The Azure CLI's token is lost: one notice that cards are
+  not edited any more. Each is told once per loss, and its end is told once.
+- The log line of a sign-in shows the USER code (the short code the owner types). The device code and the tokens are
+  never logged (§4.1 says "a device code" for both; this is the exact rule).
+- One pacer for every write stays (1.2 s). Whether replies, edits and reactions have separate budgets is open check O12.
+
+### 15.11 State and cost
+
+- **The state is a row store**: `<profile>\messaging\teams\state-<8 hex>.db`, the Telegram bot's `Msg::StateDb`
+  (MESSAGING.md §21.64) used as it is. The document's thread list is named `topics` with a `sessionId` in each element,
+  which is how that store cuts a document into rows: one row per thread, one head row for the rest. A save writes the
+  rows that changed. The Teams state never ran anywhere, so nothing is migrated; a `state-<8 hex>.json` found beside it
+  is ignored.
+- **What a thread's row holds:** the root's id and link, the card's confirmed hash, the transcript's path and cursor,
+  `historyDone`, the seen ids and the floor (§15.8), the root's reactions at the last read, the first prompt, and
+  `closedAtMs` / `closedShownMs`.
+- **A closed session's row leaves the store 30 days after it closed.** Its thread stays in Teams. A session resumed
+  later gets a new thread.
+- **A card's footer** names the install's label and the session's first 8 characters. At a first sync with no thread
+  rows (a lost store), a root whose footer names this install and a session the registry knows is adopted as that
+  session's thread (its history marked done, its floor set to now), so a lost store makes no second threads.
+- **The tick** (`c01eee655`'s changes, made for the Telegram bot): it reads the registry's shared lean records
+  (`SharedLiveForScan`, no copy); a card's text is built only for a session whose record changed since the last pass (a
+  registry observer marks it); a thread's transcript is asked for only when the transcript watcher saw the file move
+  (`ProcessTranscriptStamp`); a session with no transcript yet is looked up in the watcher's index
+  (`LookupClaudeTranscriptPath`).
+- **One set of rules with the Telegram bot:** the queue's insert point (`FreshRemoteInsertIndex`), the fresh and
+  left-over rule (`IsFreshRemotePrompt`), what a waiting prompt shows (`RemotePromptWait`) are called, not copied.
+
+### 15.12 Features
+
+- **Claude's questions** (D-C15; M13). `AskRegistry` takes several connectors: each sets its own acceptor and listener
+  under a key; a request is taken when any acceptor takes it; the first answer wins, and the other connector shows who
+  answered. The question hook is written when `messagingEnabled` OR `teamsEnabled` is on. In the thread, each question
+  is one reply:
+  - line 1: `🤖 ❓ Claude asks (1 of 2)` with the alert;
+  - line 2, the legend (D-C15): `1️⃣–3️⃣ pick · reply “2: words” for your own answer · the PC's dialog works too`;
+  - then the question and its numbered options.
+  One question with one pick is answered at once by the owner's tap. Several questions, or a question that takes several
+  picks, end with a step that shows every answer: ✅ sends them, ❌ cancels. A typed reply `2: words` is the owner's own
+  answer to question 2; a reply with no number answers the first open question; a typed `1` or `1,3` is taken like taps.
+- **An approval alert carries the screen** (M13): the notice of §6.4 is posted with the terminal's screen as a picture
+  when the hosting window gives it within 6 s, and says that ↩️ and 🛑 on the card answer it.
+- **A new session** (D-C16; M14): three steps under the owner's post, each a numbered reply: the folder (as §9.1), the
+  model (the settings' model first, then the catalog and the presets: `MessagingNewThreadWizard.h`'s lists), the window
+  (the default — the folder's newest open tab, right after it —, then each window by name, then a new window:
+  `ServiceHooks::windowCensus`).
+  - **A default for a period:** the owner replies `1d`, `7d`, `14d`, `1m` or `3m` under a step before the tap; that tap's
+    pick is the default of that step until the period ends (24 hours, 7, 14, 30 and 90 days), and the step is skipped
+    meanwhile. The folder step can have one too: a new post then starts with no tap. The "Opening…" reply names each
+    default in use and its end.
+  - **`/defaults`** under the legend shows the running defaults; `/defaults stop model | window | folder | all` ends
+    them. The legend's thread is the place for what belongs to no session (`/defaults`, `/status`, `/help`).
+  - A start the PC refuses (no PowerShell 7: `ServiceHooks::startBlocked`; a folder that is gone) is answered under the
+    post with the reason.
+- **The 🔎 Search thread:** a pick by a number emoji on the answer, beside the typed number.
+- **The conversation hold** (MESSAGING.md §21.60; M15): one notice per hold in the thread, "⚙️ ⏸️ Waiting: this
+  conversation already runs in another claude (…)"; ▶️ on it starts the tab anyway.
+- **The automatic restart's plan** (MESSAGING.md §21.62; M15): the card's line "🔁 Restarts by itself at 07:00 · try 2 ·
+  until 12:54", and on the card 🔁 restarts now, ✋ stops the plan.
+- **`/retitle [wish]`, `/note`, `/btw`** (M15) call the engine's own entry points (`RequestAiRetitle`,
+  `SetSessionNote`, `AskSideQuestion`); the card shows the session's note under its title.
+- **Not in v2:** voice (a channel has no voice message), a merge of two queued prompts, files to the owner (📤) and
+  files or pictures from the owner.
+
+### 15.13 Milestones
+
+| # | Milestone | Built | Verified by |
+|---|---|---|---|
+| M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8); the age rule and the emoji rule (§15.9) | no | the m5 harness (at home); O9 |
+| M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10) | no | the harness; two installs, live |
+| M11 | The pace and the poll at a state change, the budget (§15.7); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | no | the harness; O10, O12; a count of requests in the log |
+| M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | no | the harness |
+| M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
+| M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
+| M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | no | the harness |
+| M16 | The cog: the channel list, the holder and Take over, the new settings; this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
+
+### 15.14 Measured on 2026-12-23
+
+- **Graph's limits** ([Microsoft Graph service-specific throttling limits](https://learn.microsoft.com/graph/throttling-limits#microsoft-teams-service-limits),
+  read that day): `POST …/messages` and `POST …/replies`: 1 request a second per channel and 1 per user;
+  `GET …/messages`: 1 a second per channel; every Teams request not listed (an edit, a reaction, the delta, the
+  replies): 1 a second per chat or channel and 1 per user. "A sustained limit of approximately 83 percent of the listed
+  value is also evaluated over a longer window." `replies?$top` takes 50 at most; the delta's `$top` 50.
+- **With the Azure CLI's token, read-only, in the owner's channel:** `GET /me/joinedTeams` 200; `GET
+  /teams/{id}/channels?$select=id,displayName,membershipType` 200; `GET /teams/{id}/channels/{id}` 200 with
+  `membershipType: private`; `GET …/members` and `GET …/allMembers` 403; `GET …/messages` 403 (as in November). The
+  token's scopes that day: `Application.ReadWrite.All AppRoleAssignment.ReadWrite.All AuditLog.Read.All
+  DelegatedPermissionGrant.ReadWrite.All Directory.AccessAsUser.All email Group.ReadWrite.All openid profile
+  SubjectNameRegistration.ReadWrite User.Read.All User.ReadWrite.All`.
+- **The history replay's size** on one PC's transcripts (sessions changed in 7 days, the conversation without tool
+  lines): 118 sessions, 1 turn in the median, 61 at most; 430 MB of transcripts make 1.79 MB of mirrored text: 130 posts
+  of 60 KB for the whole history, 126 for the newest 20 turns.
+- The open checks O9 to O14 that only a live run can answer are in [`TEAMS.md`](TEAMS.md) §15.2.
