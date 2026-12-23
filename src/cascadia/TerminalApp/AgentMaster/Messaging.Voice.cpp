@@ -47,6 +47,7 @@
 
 #include "ClaudeSpawn.h" // AppendStateLog, LogNav, ShortId, LogSwallowedException
 #include "MessagingVoice.h" // where a note goes (DecideVoiceNoteRoute), why one cannot be read, kVoiceMaxBytes, VoiceNoteMedia, OrderVoiceSearchTitles
+#include "MessagingVoiceText.h" // §21.66: WithoutMicrophone, for the answers under a voice2text note
 #include "SessionFolderFilter.h" // a Search note's fleet folders: CollectSessionFolders + SortFoldersByRecency (NormDirKey, Rule #8)
 #include "SessionRegistry.h"
 
@@ -508,7 +509,8 @@ namespace Agentmaster::Msg
         }
         if (!refusal.empty())
         {
-            _reply(threadId, refusal, false, json::Value{}, messageId);
+            // §21.66: the same words in the voice2text topic, without their 🎤 (the owner wants none there).
+            _reply(threadId, forText ? WithoutMicrophone(refusal) : refusal, false, json::Value{}, messageId);
             LogNav(L"remote telegram voice " + VoiceNavWho(forSearch, sessionId, forText) + L" -> refused");
             return true;
         }
@@ -948,7 +950,8 @@ namespace Agentmaster::Msg
             if (!r.ok)
             {
                 _react(messageId, L"");
-                _reply(threadId, VoiceNotTranscribedHtml(r.error), false, json::Value{}, messageId);
+                const std::wstring failed = VoiceNotTranscribedHtml(r.error);
+                _reply(threadId, item.forText ? WithoutMicrophone(failed) : failed, false, json::Value{}, messageId); // §21.66: no 🎤 in the voice2text topic
                 _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId, item.forText) + L" voice note not transcribed (message " + std::to_wstring(messageId) + L"): " + r.error);
                 LogNav(L"remote telegram voice " + VoiceNavWho(item.forSearch, item.sessionId, item.forText) + L" -> failed");
                 return;
@@ -961,8 +964,8 @@ namespace Agentmaster::Msg
             }
             if (item.forText)
             {
-                // §21.66: the 🎤 voice2text topic's note — its words ARE the answer: posted as the topic's text (the echo's look, with
-                // ⬆️ Merge when a transcript is above it) and read by nothing. The 👀 comes off as the text goes up.
+                // §21.66: the 🎤 voice2text topic's note — its words ARE the answer: posted as the topic's text (the words and nothing
+                // else, ready to copy; ⬆️ Merge when a transcript is above it) and read by nothing. The 👀 comes off as the text goes up.
                 _react(messageId, L"");
                 _voiceTextPost(threadId, messageId, text, r.correctionError);
                 _log(L"[msg] " + VoiceLogWho(item.forSearch, item.sessionId, true) + L" voice note transcribed (message " + std::to_wstring(messageId) + L", " +

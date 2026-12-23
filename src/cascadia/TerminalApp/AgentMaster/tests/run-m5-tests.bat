@@ -75,7 +75,7 @@ REM picker (MessagingNewThread.h, header-only) + SessionRegistry::PlaceSamples (
 REM tests_messaging_titlerows.cpp: MESSAGING.md 21.54 - every message in a topic names its session: the token's lift, the row's
 REM place (line 1, a marker's, line 2 under a header), the Markdown and caption forms, the card and the replay (header-only).
 REM tests_messaging_cardedits.cpp: MESSAGING.md 21.67 - which edits are worth a call to Telegram (MessagingCardEdits.h, header-only), and
-REM the real MessagingService from a card's change to Telegram's answer, without its threads (Messaging.h's test peer).
+REM the real MessagingService from a card's change to Telegram's answer, without its threads (messaging_test_peer.h).
 REM tests_messaging_card.cpp + ScreenImage.cpp: MESSAGING.md 21.24 - the card's two pages of buttons (MessagingModels.h), the
 REM styled screen snapshot's format (ScreenSnapshot.h, header-only) and the Screen Image renderer, which draws real PNGs with
 REM Direct2D + DirectWrite + WIC (d2d1 / dwrite / windowscodecs / ole32 come in through ScreenImage.cpp's pragmas) and the
@@ -136,9 +136,10 @@ REM as a LINK dependency of Messaging.cpp (the service's voice lanes and thread)
 REM (VoiceTranscriber.cpp, VoiceWorker.cpp, VoiceHttp.cpp, VoiceCorrect.cpp) is TerminalApp-only, like the Search agent's
 REM bridge: with no factory set, the harness's service answers a voice note "not available in this build".
 REM tests_voice_text.cpp: MESSAGING.md 21.66 - the voice2text topic's pure half (MessagingVoiceText.h, header-only: the name and
-REM icon, the records and their JSON, the merge plan and its one-new-line join, the toasts and texts), the voice route of its
-REM thread (MessagingVoice.h) and its state round trip (MessagingModels.h). Messaging.VoiceText.cpp joins as a LINK dependency
-REM of Messaging.cpp, Messaging.Inbound.cpp and Messaging.Voice.cpp (the topic's create, a transcript's post, the merge).
+REM icon, the records and their JSON, the merge plan and its one-new-line join, the look, the toasts and texts), the voice route
+REM of its thread (MessagingVoice.h), its state round trip (MessagingModels.h), and the real service from a note to the message
+REM Telegram gets (messaging_test_peer.h, shared with tests_messaging_cardedits.cpp). Messaging.VoiceText.cpp is also a LINK
+REM dependency of Messaging.cpp, Messaging.Inbound.cpp and Messaging.Voice.cpp (the topic's create, a transcript's post, the merge).
 set "AM_VCPKG=%AM_ROOT%\obj\x64\vcpkg\x64-windows-static"
 set "AM_MD_SRC=conversation_image_stub.cpp"
 set "AM_MD_FLAGS="

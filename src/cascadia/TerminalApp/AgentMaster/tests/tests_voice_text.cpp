@@ -11,25 +11,37 @@
 //      grows one message;
 //   4. the records: their state-file JSON (an unposted record is never written, busy is never saved, the newest
 //      kVoiceTextEntriesMax are kept), the cap of the live list (a busy record is never dropped), the lookups;
-//   5. the look: a transcript is the session echo's pages (BuildVoiceEchoPages: 🎤 and italics, never cut), the button row, the
-//      toasts and the texts, Telegram's "gone" refusals;
+//   5. the look (the owner, 2026-12-23: "no microphone emoji inside … This way we can just copy paste everything as easy as possible"):
+//      a transcript's message is its words and NOTHING else, never cut; which transcript of an earlier build is cleaned next; no text
+//      of the bot in this topic carries the 🎤; the button row, the toasts, Telegram's "gone" refusals;
 //   6. the voice ROUTE of the topic's thread (MessagingVoice.h: TranscribeForText, never a new session's thread) and the main
 //      view's answer naming the topic;
 //   7. the STATE round trip (MessagingModels.h): the thread and the records come back; records without a topic do not.
+// TestVoiceTextService: the REAL MessagingService (messaging_test_peer.h: no thread, no network) from a transcribed note, a tap, a
+//      refusal or a tick to the message Telegram gets — what a copy of the message gives is what this test reads.
 
 #include "m5_tests.h"
 
+#include <chrono>
 #include <iterator> // std::size
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../Json.h"
+#include "../Messaging.h"
 #include "../MessagingDirectory.h" // kDirectoryFrontCallbackPrefix: a prefix the merge data must not share
 #include "../MessagingModels.h" // MessagingState, StateToJson / StateFromJson, the Search topic's callback data
 #include "../MessagingNewThread.h" // kNewThreadCallbackPrefix
 #include "../MessagingQueueTickets.h" // kQueueCallbackPrefix
-#include "../MessagingVoice.h" // DecideVoiceNoteRoute, VoiceNoteRouteRefusalText, BuildVoiceEchoPages, kVoiceEchoPageMaxChars
+#include "../MessagingVoice.h" // DecideVoiceNoteRoute, VoiceNoteRouteRefusalText, VoiceNoteUnreadableText, BuildVoiceEchoPages
+#include "../MessagingVoiceSlot.h" // VoiceNotTranscribedHtml: a failed note's answer, worded once for every topic
 #include "../MessagingVoiceText.h"
+#include "../Scheduler.h"
+#include "../SessionRegistry.h"
+#include "messaging_test_peer.h" // MessagingServiceTestPeer: the way into the service (shared with tests_messaging_cardedits.cpp)
 
 namespace
 {
@@ -45,8 +57,28 @@ namespace
         e.text = text;
         e.mergeButton = true;
         e.whole = true;
+        e.plain = true;
         e.postedMs = 1'700'000'000'000 + messageId;
         return e;
+    }
+
+    /// <summary>The same record as a build before 2026-12-23 left it: its message shows the 🎤 and italics.</summary>
+    /// <param name="messageId">The bot's message.</param>
+    /// <param name="text">The words.</param>
+    /// <returns>The record.</returns>
+    Msg::VoiceTextEntry OldEntry(int64_t messageId, const std::wstring& text)
+    {
+        Msg::VoiceTextEntry e = Entry(messageId, text);
+        e.plain = false;
+        return e;
+    }
+
+    /// <summary>Whether a text of the bot holds a 🎤.</summary>
+    /// <param name="s">The text.</param>
+    /// <returns>True when it does.</returns>
+    bool HasMicrophone(std::wstring_view s) noexcept
+    {
+        return s.find(L"\U0001F3A4") != std::wstring_view::npos;
     }
 
     /// <summary>Whether `s` starts with `prefix`.</summary>
@@ -143,12 +175,15 @@ void TestVoiceTextTopic()
         CHECK(PlanVoiceTextMerge(pages, 30).verdict == VoiceTextMergeVerdict::TooLong && PlanVoiceTextMerge(pages, 20).verdict == VoiceTextMergeVerdict::TooLong,
               "a transcript of several messages takes no part in a merge, either way");
         auto big = entries;
-        big[1].text = std::wstring(Msg::kVoiceEchoPageMaxChars - 600, L'a');
+        big[1].text = std::wstring(Msg::kVoiceTextPageMaxChars - 600, L'a');
         big[2].text = std::wstring(900, L'b');
         CHECK(PlanVoiceTextMerge(big, 30).verdict == VoiceTextMergeVerdict::TooLong && PlanVoiceTextMerge(big, 30).merged.empty(),
               "two that would not fit ONE message refuse (the merged text is never cut)");
-        big[2].text = std::wstring(300, L'b');
-        CHECK(PlanVoiceTextMerge(big, 30).verdict == VoiceTextMergeVerdict::Merge, "two that still fit one message merge");
+        big[2].text = std::wstring(599, L'b'); // with the one line break: exactly Telegram's 4,096
+        CHECK(PlanVoiceTextMerge(big, 30).verdict == VoiceTextMergeVerdict::Merge && PlanVoiceTextMerge(big, 30).merged.size() == Msg::kTelegramMessageMaxChars,
+              "two that fill one message to its last character still merge (nothing else is in it)");
+        big[2].text += L'b';
+        CHECK(PlanVoiceTextMerge(big, 30).verdict == VoiceTextMergeVerdict::TooLong, "one character more does not fit");
     }
     {
         // A chain: gamma into beta, then (beta+gamma) into alpha - one message grows, the others leave.
@@ -178,6 +213,7 @@ void TestVoiceTextTopic()
         unposted.noteMessageId = 41;
         saved.push_back(unposted);
         saved[1].busy = true;
+        saved[2].plain = false; // one an earlier build posted, not cleaned yet
         const json::Value arr = Msg::VoiceTextEntriesToJson(saved);
         CHECK(arr.type == json::Value::Type::Arr && arr.arr.size() == 3, "a record whose post was never answered is not written");
         const auto back = Msg::VoiceTextEntriesFromJson(&arr);
@@ -185,7 +221,8 @@ void TestVoiceTextTopic()
         for (size_t i = 0; same && i < back.size(); ++i)
         {
             same = back[i].messageId == saved[i].messageId && back[i].noteMessageId == saved[i].noteMessageId && back[i].text == saved[i].text &&
-                   back[i].mergeButton == saved[i].mergeButton && back[i].whole == saved[i].whole && back[i].postedMs == saved[i].postedMs && !back[i].busy;
+                   back[i].mergeButton == saved[i].mergeButton && back[i].whole == saved[i].whole && back[i].plain == saved[i].plain &&
+                   back[i].postedMs == saved[i].postedMs && !back[i].busy;
         }
         CHECK(same, "the records come back field for field, none of them busy (a wait never outlives its run)");
         CHECK(Msg::VoiceTextEntriesFromJson(nullptr).empty(), "a file without records reads as none");
@@ -206,6 +243,7 @@ void TestVoiceTextTopic()
         const auto capped = Msg::VoiceTextEntriesFromJson(&many);
         CHECK(capped.size() == Msg::kVoiceTextEntriesMax && capped.front().messageId == 6 && capped.back().messageId == static_cast<int64_t>(Msg::kVoiceTextEntriesMax) + 5,
               "reading keeps the NEWEST kVoiceTextEntriesMax, in order");
+        CHECK(!capped.front().plain && capped.front().whole, "a record written before the key existed still shows the old look (it is cleaned once)");
     }
     {
         std::vector<VoiceTextEntry> list;
@@ -229,21 +267,72 @@ void TestVoiceTextTopic()
 
     // ---- 5. the look, the toasts, the texts ----
     {
-        const std::wstring words = L"a <tag> & \"quotes\"\nsecond line";
-        const auto pages = Msg::VoiceTextPages(words, L"");
-        CHECK(pages == Msg::BuildVoiceEchoPages(words, L""), "a transcript is exactly the session echo's messages (the owner's pick of the look)");
-        CHECK(pages.size() == 1 && pages[0].find(L"\U0001F3A4") == 0 && pages[0].find(L"<i>") != std::wstring::npos &&
-                  pages[0].find(L"&lt;tag&gt; &amp;") != std::wstring::npos,
-              "one message: the microphone, the words in italics, escaped for Telegram's HTML");
-        CHECK(Msg::VoiceTextPages(words, L"claude not found").front().find(L"not corrected: claude not found") != std::wstring::npos,
-              "a failed correction says so under the words, as in a session's echo");
+        CHECK(Msg::VoiceTextPages(L"Tell Dana the build is ready.") == std::vector<std::wstring>{ L"Tell Dana the build is ready." },
+              "a transcript's message is the words and nothing else: a copy of it is ready to paste (the owner's rule)");
+        const std::wstring words = L"a <tag> & \"quotes\"\nsecond line\n\na caption";
+        const auto pages = Msg::VoiceTextPages(words);
+        CHECK(pages.size() == 1 && pages[0] == L"a &lt;tag&gt; &amp; \"quotes\"\nsecond line\n\na caption",
+              "no microphone, no italics, no tag at all: the words escaped for Telegram's HTML (it shows and copies them unescaped), every line break kept");
+        CHECK(!HasMicrophone(pages[0]) && HasMicrophone(Msg::BuildVoiceEchoPages(words, L"").front()), "a session's echo keeps its microphone: only this topic drops it");
+
         std::wstring longWords; // about twice what one message holds, in words (a page break falls between two of them)
-        while (longWords.size() < Msg::kVoiceEchoPageMaxChars * 2)
+        while (longWords.size() < Msg::kVoiceTextPageMaxChars * 2)
         {
             longWords += L"spoken words ";
         }
-        CHECK(Msg::VoiceTextPages(longWords, L"").size() >= 2 && !Msg::VoiceTextFitsOneMessage(longWords) && Msg::VoiceTextFitsOneMessage(words),
-              "a long transcript goes over several messages (never cut) and is no one-message transcript");
+        const auto longPages = Msg::VoiceTextPages(longWords);
+        std::wstring together;
+        bool fits = true;
+        for (const auto& page : longPages)
+        {
+            together += page;
+            fits = fits && page.size() <= Msg::kTelegramMessageMaxChars;
+        }
+        while (!longWords.empty() && longWords.back() == L' ')
+        {
+            longWords.pop_back(); // blanks at the very end show nothing: they are not posted
+        }
+        CHECK(longPages.size() >= 2 && fits && together == longWords,
+              "a very long transcript goes over several messages that hold its words and nothing else: no 'continued' line, no word lost, none twice");
+        CHECK(!Msg::VoiceTextFitsOneMessage(longWords) && Msg::VoiceTextFitsOneMessage(words) && Msg::VoiceTextFitsOneMessage(std::wstring(Msg::kTelegramMessageMaxChars, L'a')) &&
+                  !Msg::VoiceTextFitsOneMessage(std::wstring(Msg::kTelegramMessageMaxChars + 1, L'a')),
+              "one message holds Telegram's whole 4,096 characters of words");
+    }
+    {
+        // The transcripts an earlier build posted: the oldest first, one at a time, never beside a merge.
+        std::vector<VoiceTextEntry> look{ Entry(10, L"new"), OldEntry(20, L"old"), OldEntry(30, L"old too") };
+        CHECK(Msg::NextVoiceTextToMakePlain(look) == 1, "the oldest transcript with the old look goes first");
+        look[1].plain = true;
+        CHECK(Msg::NextVoiceTextToMakePlain(look) == 2, "then the next one");
+        look[0].busy = true;
+        CHECK(Msg::NextVoiceTextToMakePlain(look) == std::wstring::npos, "nothing while an edit of any transcript is on its way (a merge, or the last of these)");
+        look[0].busy = false;
+        look[2].whole = false;
+        CHECK(Msg::NextVoiceTextToMakePlain(look) == std::wstring::npos, "one that went over several messages stays as it is (only its first message is known)");
+        look[2].whole = true;
+        look[2].messageId = 0;
+        CHECK(Msg::NextVoiceTextToMakePlain(look) == std::wstring::npos && Msg::NextVoiceTextToMakePlain({}) == std::wstring::npos,
+              "one with no message yet, or no transcript at all: nothing to edit");
+    }
+    {
+        // Nothing the bot says in this topic carries the microphone: its own texts, and the ones worded once for every topic.
+        CHECK(Msg::WithoutMicrophone(L"\U0001F3A4 one \U0001F3A4 two\U0001F3A4") == L"one two" && Msg::WithoutMicrophone(L"no glyph, as it is") == L"no glyph, as it is" &&
+                  Msg::WithoutMicrophone(L"").empty() && Msg::WithoutMicrophone(L"\U0001F3A4\U0001F3A4  x") == L" x",
+              "every microphone goes with the ONE space after it; the rest stays as it was");
+        bool clean = !HasMicrophone(Msg::VoiceTextIntroHtml()) && !HasMicrophone(Msg::VoiceTextHelpHtml()) && !HasMicrophone(Msg::VoiceTextNoWordsHtml()) &&
+                     !HasMicrophone(Msg::kVoiceTextMergedAwayHtml) && !HasMicrophone(Msg::kVoiceTextMergeLabel) && !HasMicrophone(Msg::VoiceTextNotCorrectedHtml(L"why"));
+        CHECK(clean, "the opening message, the help, 'no words', 'not corrected', the button and the merged mark carry no microphone");
+        const std::wstring refusals[] = { Msg::VoiceNoteUnreadableText(false, true, false, true, 0), Msg::VoiceNoteUnreadableText(true, false, false, true, 0),
+                                          Msg::VoiceNoteUnreadableText(true, true, true, true, 0), Msg::VoiceNoteUnreadableText(true, true, false, false, 0),
+                                          Msg::VoiceNoteUnreadableText(true, true, false, true, static_cast<int64_t>(Msg::kVoiceMaxBytes) + 1), Msg::VoiceNotTranscribedHtml(L"no <answer>") };
+        bool stripped = true;
+        for (const auto& r : refusals)
+        {
+            const std::wstring here = Msg::WithoutMicrophone(r);
+            stripped = stripped && StartsWith(r, L"\U0001F3A4 ") && !HasMicrophone(here) && here == r.substr(3); // the glyph is two units, then a space
+        }
+        CHECK(stripped, "every refusal and the failure of a voice note read the same here, without their microphone");
+        CHECK(Msg::VoiceTextNotCorrectedHtml(L"no <claude>").find(L"no &lt;claude&gt;") != std::wstring::npos, "why a correction failed is escaped in its own message");
     }
     {
         const VoiceTextMergeVerdict all[] = { VoiceTextMergeVerdict::Merge, VoiceTextMergeVerdict::Unknown, VoiceTextMergeVerdict::NothingAbove,
@@ -336,5 +425,335 @@ void TestVoiceTextTopic()
         const auto damaged = Msg::StateFromJson(negative);
         CHECK(damaged && damaged->voiceTextThreadId == 0, "a negative thread id (a damaged file) reads as no topic, so the tick makes one");
         CHECK(Msg::StateFromJson(json::Value::MkObj())->voiceTextThreadId == 0, "a state file written before 21.66 has no voice2text topic yet");
+    }
+}
+
+namespace
+{
+    using Peer = Msg::MessagingServiceTestPeer;
+
+    /// <summary>The voice2text topic's thread in the service test.</summary>
+    constexpr int64_t kTextThread = 62;
+    /// <summary>A session's topic, for the texts that keep their 🎤 there.</summary>
+    constexpr int64_t kSessionThread = 500;
+
+    /// <summary>Telegram's yes, naming the message it made or edited.</summary>
+    /// <param name="messageId">The message.</param>
+    /// <returns>The answer.</returns>
+    Msg::TgResult Taken(int64_t messageId)
+    {
+        Msg::TgResult r;
+        r.ok = true;
+        r.httpStatus = 200;
+        r.result = json::Value::MkObj();
+        r.result.Set(L"message_id", json::Value::MkNum(static_cast<double>(messageId)));
+        return r;
+    }
+
+    /// <summary>Telegram's no, or no answer at all.</summary>
+    /// <param name="status">The HTTP status (0 = no answer).</param>
+    /// <param name="why">Its words.</param>
+    /// <returns>The answer.</returns>
+    Msg::TgResult Refused(int status, const wchar_t* why)
+    {
+        Msg::TgResult r;
+        r.httpStatus = status;
+        r.transportFailed = status == 0;
+        r.description = why;
+        return r;
+    }
+
+    /// <summary>A voice note as Telegram's update carries it.</summary>
+    /// <param name="messageId">Its message.</param>
+    /// <returns>The message.</returns>
+    json::Value VoiceMessage(int64_t messageId)
+    {
+        auto voice = json::Value::MkObj();
+        voice.Set(L"file_id", json::Value::MkStr(L"file"));
+        voice.Set(L"duration", json::Value::MkNum(3));
+        voice.Set(L"file_size", json::Value::MkNum(9000));
+        auto msg = json::Value::MkObj();
+        msg.Set(L"message_id", json::Value::MkNum(static_cast<double>(messageId)));
+        msg.Set(L"date", json::Value::MkNum(static_cast<double>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count())));
+        msg.Set(L"voice", std::move(voice));
+        return msg;
+    }
+
+    /// <summary>A message typed by the owner.</summary>
+    /// <param name="messageId">Its message.</param>
+    /// <param name="text">Its words.</param>
+    /// <returns>The message.</returns>
+    json::Value TypedMessage(int64_t messageId, const wchar_t* text)
+    {
+        auto msg = json::Value::MkObj();
+        msg.Set(L"message_id", json::Value::MkNum(static_cast<double>(messageId)));
+        msg.Set(L"text", json::Value::MkStr(text));
+        return msg;
+    }
+
+    /// <summary>A transcript that came out well, or one whose correction failed.</summary>
+    /// <param name="words">The words.</param>
+    /// <param name="notCorrected">Why the correction failed ("" = it did not).</param>
+    /// <returns>The transcriber's result.</returns>
+    Voice::VoiceTranscript Heard(const std::wstring& words, const wchar_t* notCorrected = L"")
+    {
+        Voice::VoiceTranscript r;
+        r.ok = true;
+        r.text = words;
+        r.correctionError = notCorrected;
+        return r;
+    }
+
+    /// <summary>One bot that was never started: no thread, no network, a state of its own.</summary>
+    struct VoiceTextBot
+    {
+        std::shared_ptr<SessionRegistry> registry = std::make_shared<SessionRegistry>();
+        std::shared_ptr<Scheduler> scheduler = std::make_shared<Scheduler>(registry);
+        std::shared_ptr<Msg::MessagingService> bot = std::make_shared<Msg::MessagingService>(registry, scheduler, L"Q:\\does-not-exist\\am-test", Msg::ServiceHooks{});
+
+        /// <summary>The next call about a MESSAGE that the send loop would make (a reaction on a note is answered and passed over).</summary>
+        /// <returns>The item, or nullopt when no message call waits.</returns>
+        std::optional<Peer::Item> Next()
+        {
+            while (auto item = Peer::Take(*bot))
+            {
+                if (item->method != L"setMessageReaction")
+                {
+                    return item;
+                }
+                Peer::Finish(*bot, *item, Taken(0));
+            }
+            return std::nullopt;
+        }
+
+        /// <summary>The next message call, answered; its text is what the owner sees and copies.</summary>
+        /// <param name="r">Telegram's answer.</param>
+        /// <returns>The call's text ("" when none waits, or it carries none).</returns>
+        std::wstring NextText(const Msg::TgResult& r)
+        {
+            auto item = Next();
+            if (!item)
+            {
+                return {};
+            }
+            const std::wstring text = item->params.StrAt(L"text");
+            Peer::Finish(*bot, *item, r);
+            return text;
+        }
+    };
+
+    /// <summary>The callback data of a call's first button ("" = it has no keyboard).</summary>
+    /// <param name="item">The call.</param>
+    /// <returns>The data.</returns>
+    std::wstring ButtonOf(const Peer::Item& item)
+    {
+        const json::Value* markup = item.params.Find(L"reply_markup");
+        const json::Value* rows = markup ? markup->Find(L"inline_keyboard") : nullptr;
+        if (!rows || rows->arr.empty() || rows->arr[0].arr.empty())
+        {
+            return {};
+        }
+        return rows->arr[0].arr[0].StrAt(L"callback_data");
+    }
+
+    /// <summary>The message a post quotes (0 = none).</summary>
+    /// <param name="item">The call.</param>
+    /// <returns>The message id.</returns>
+    int64_t QuoteOf(const Peer::Item& item)
+    {
+        const json::Value* reply = item.params.Find(L"reply_parameters");
+        return reply ? reply->I64At(L"message_id", 0) : 0;
+    }
+}
+
+void TestVoiceTextService()
+{
+    std::wprintf(L"\n== TestVoiceTextService (MESSAGING.md 21.66: the real service from a voice note to the message Telegram gets - the words and nothing else) ==\n");
+    using Msg::VoiceTextEntry;
+    const std::wstring merge{ Msg::kVoiceTextMergeCallbackData };
+
+    // ---- 1. a note's words, and nothing else in their message ----
+    {
+        VoiceTextBot b;
+        Peer::SetVoiceText(*b.bot, kTextThread, {});
+        Peer::DeliverVoice(*b.bot, kTextThread, true, L"", VoiceMessage(100), Heard(L"Move the deploy to Thursday & tell Dana."));
+        auto first = b.Next();
+        CHECK(first && first->method == L"sendMessage" && first->params.StrAt(L"text") == L"Move the deploy to Thursday &amp; tell Dana.",
+              "the posted message is exactly the words (escaped for Telegram's HTML, which shows and copies them as they are)");
+        CHECK(first && first->params.I64At(L"message_thread_id", 0) == kTextThread && QuoteOf(*first) == 100 && first->params.BoolAt(L"disable_notification", false),
+              "it goes into the topic, silent, quoting its note (a quote is not part of a copy)");
+        CHECK(first && ButtonOf(*first).empty(), "the first transcript has no button: there is nothing above it");
+        if (first)
+        {
+            Peer::Finish(*b.bot, *first, Taken(101));
+        }
+        CHECK(!b.Next(), "one message for one note");
+
+        // The second note gets ⬆️ Merge; the tap makes one plain text of both.
+        Peer::DeliverVoice(*b.bot, kTextThread, true, L"", VoiceMessage(102), Heard(L"And book the room."));
+        auto second = b.Next();
+        CHECK(second && second->params.StrAt(L"text") == L"And book the room." && ButtonOf(*second) == merge, "the second transcript is its words alone too, with the Merge button under it");
+        if (second)
+        {
+            Peer::Finish(*b.bot, *second, Taken(103));
+        }
+        const std::wstring toast = Peer::TapVoiceTextMerge(*b.bot, kTextThread, 103);
+        auto edit = b.Next();
+        CHECK(edit && edit->method == L"editMessageText" && edit->params.I64At(L"message_id", 0) == 101 &&
+                  edit->params.StrAt(L"text") == L"Move the deploy to Thursday &amp; tell Dana.\nAnd book the room." && ButtonOf(*edit).empty() &&
+                  toast == Msg::VoiceTextMergeToast(Msg::VoiceTextMergeVerdict::Merge),
+              "the merge writes both texts into the first message with ONE line break, and nothing else");
+        if (edit)
+        {
+            Peer::Finish(*b.bot, *edit, Taken(101));
+        }
+        auto gone = b.Next();
+        CHECK(gone && gone->method == L"deleteMessage" && gone->params.I64At(L"message_id", 0) == 103, "then the merged-away transcript is deleted");
+        const auto entries = Peer::VoiceTexts(*b.bot);
+        CHECK(entries.size() == 1 && entries[0].text == L"Move the deploy to Thursday & tell Dana.\nAnd book the room." && entries[0].plain && !entries[0].busy,
+              "one record is left, holding both, with nothing to clean");
+    }
+
+    // ---- 2. whatever else there is to say is a message of its own ----
+    {
+        VoiceTextBot b;
+        Peer::SetVoiceText(*b.bot, kTextThread, {});
+        Peer::DeliverVoice(*b.bot, kTextThread, true, L"", VoiceMessage(110), Heard(L"con pity is slow", L"Claude Code was not found on this PC"));
+        auto words = b.Next();
+        CHECK(words && words->params.StrAt(L"text") == L"con pity is slow", "a transcript whose correction failed is still only its words");
+        if (words)
+        {
+            Peer::Finish(*b.bot, *words, Taken(111));
+        }
+        auto why = b.Next();
+        CHECK(why && why->params.StrAt(L"text") == Msg::VoiceTextNotCorrectedHtml(L"Claude Code was not found on this PC") && QuoteOf(*why) == 110,
+              "the reason comes after it in a message of its own, quoting the same note");
+        if (why)
+        {
+            Peer::Finish(*b.bot, *why, Taken(112));
+        }
+        CHECK(Peer::VoiceTexts(*b.bot).size() == 1, "that message is no transcript: a merge never takes it");
+
+        Peer::DeliverVoice(*b.bot, kTextThread, true, L"", VoiceMessage(113), Heard(L" \n "));
+        CHECK(b.NextText(Taken(114)) == Msg::VoiceTextNoWordsHtml() && Peer::VoiceTexts(*b.bot).size() == 1, "a note with no words says so, and leaves no transcript");
+
+        std::wstring longWords;
+        while (longWords.size() < Msg::kVoiceTextPageMaxChars + 500)
+        {
+            longWords += L"spoken words ";
+        }
+        longWords += L"end";
+        Peer::DeliverVoice(*b.bot, kTextThread, true, L"", VoiceMessage(115), Heard(longWords));
+        std::wstring together;
+        int messages = 0;
+        bool button = false;
+        while (auto page = b.Next())
+        {
+            together += page->params.StrAt(L"text");
+            button = button || !ButtonOf(*page).empty();
+            Peer::Finish(*b.bot, *page, Taken(116 + messages));
+            ++messages;
+        }
+        CHECK(messages == 2 && together == longWords && !button, "a note past one message goes on in the next with nothing added, and takes no part in a merge");
+    }
+
+    // ---- 3. the answers under a note that could not be read: no microphone here, as before in a session's topic ----
+    {
+        VoiceTextBot b;
+        Peer::SetVoiceText(*b.bot, kTextThread, {});
+        Voice::VoiceTranscript failed;
+        failed.error = L"the engine did not answer";
+        Peer::DeliverVoice(*b.bot, kTextThread, true, L"", VoiceMessage(120), failed);
+        const std::wstring here = b.NextText(Taken(121));
+        Peer::DeliverVoice(*b.bot, kSessionThread, false, L"s-1", VoiceMessage(122), failed);
+        const std::wstring session = b.NextText(Taken(123));
+        CHECK(!here.empty() && !HasMicrophone(here) && here == Msg::WithoutMicrophone(session), "a failed transcription says why here without the microphone");
+        CHECK(session == Msg::VoiceNotTranscribedHtml(L"the engine did not answer") && HasMicrophone(session), "a session's topic keeps its own look, microphone included");
+
+        CHECK(Peer::TakeVoice(*b.bot, kTextThread, L"", VoiceMessage(124), false), "a note there while voice notes are off is answered");
+        const std::wstring off = b.NextText(Taken(125));
+        CHECK(Peer::TakeVoice(*b.bot, kTextThread, L"", VoiceMessage(126), true), "a note there with no transcriber is answered");
+        const std::wstring noEngine = b.NextText(Taken(127));
+        Peer::TakeVoice(*b.bot, kSessionThread, L"s-1", VoiceMessage(128), false);
+        const std::wstring sessionOff = b.NextText(Taken(129));
+        CHECK(!off.empty() && !HasMicrophone(off) && !noEngine.empty() && !HasMicrophone(noEngine) && HasMicrophone(sessionOff) && off == Msg::WithoutMicrophone(sessionOff),
+              "a refused note gets the usual words without the microphone here, and with it in a session's topic");
+
+        Peer::TypeInVoiceText(*b.bot, kTextThread, TypedMessage(130, L"/help"));
+        const std::wstring help = b.NextText(Taken(131));
+        Peer::TypeInVoiceText(*b.bot, kTextThread, TypedMessage(132, L"a note of my own"));
+        CHECK(help == Msg::VoiceTextHelpHtml() && !HasMicrophone(help) && !b.Next(), "/help is answered without a microphone; words typed there are left alone");
+    }
+
+    // ---- 4. the transcripts an earlier build posted are cleaned once ----
+    {
+        VoiceTextBot b;
+        std::vector<VoiceTextEntry> old{ OldEntry(10, L"alpha <1>"), OldEntry(20, L"beta"), Entry(30, L"gamma") };
+        old[0].mergeButton = false; // the first transcript of the topic
+        Peer::SetVoiceText(*b.bot, kTextThread, old);
+        Peer::VoiceTextTick(*b.bot, false);
+        CHECK(!b.Next(), "nothing is edited before the start's check has found the topic");
+        Peer::VoiceTextTick(*b.bot, true);
+        Peer::VoiceTextTick(*b.bot, true);
+        auto first = b.Next();
+        CHECK(first && first->method == L"editMessageText" && first->params.I64At(L"message_id", 0) == 10 && first->params.StrAt(L"text") == L"alpha &lt;1&gt;" && ButtonOf(*first).empty(),
+              "the oldest one is edited to its words alone");
+        CHECK(first && first->prio == Msg::SendPriority::WorkLogEdit, "behind every post and answer: a start has more urgent things to say");
+        CHECK(!b.Next(), "one at a time: the next tick waits for this edit's answer");
+        CHECK(Peer::TapVoiceTextMerge(*b.bot, kTextThread, 20) == Msg::VoiceTextMergeToast(Msg::VoiceTextMergeVerdict::Busy) && !b.Next(),
+              "a merge into it meanwhile is refused for a moment: two edits of one message would lose the merged words");
+        if (first)
+        {
+            Peer::Finish(*b.bot, *first, Taken(10));
+        }
+        Peer::VoiceTextTick(*b.bot, true);
+        auto second = b.Next();
+        CHECK(second && second->params.I64At(L"message_id", 0) == 20 && second->params.StrAt(L"text") == L"beta" && ButtonOf(*second) == merge,
+              "then the next one, which keeps its Merge button");
+        if (second)
+        {
+            Peer::Finish(*b.bot, *second, Refused(400, L"Bad Request: message is not modified"));
+        }
+        Peer::VoiceTextTick(*b.bot, true);
+        CHECK(!b.Next(), "none is left: a transcript of this build has nothing to clean");
+        const json::Value saved = Peer::Saved(*b.bot);
+        const auto back = Msg::StateFromJson(saved);
+        bool allPlain = back && back->voiceTextEntries.size() == 3;
+        for (size_t i = 0; allPlain && i < 3; ++i)
+        {
+            allPlain = back->voiceTextEntries[i].plain;
+        }
+        CHECK(allPlain, "it is saved, so no later start edits them again");
+        CHECK(Peer::TapVoiceTextMerge(*b.bot, kTextThread, 20) == Msg::VoiceTextMergeToast(Msg::VoiceTextMergeVerdict::Merge), "and the merge works again");
+    }
+    {
+        // What Telegram may answer: the message is gone; no answer; a refusal that stays.
+        VoiceTextBot b;
+        Peer::SetVoiceText(*b.bot, kTextThread, { OldEntry(10, L"alpha"), OldEntry(20, L"beta"), OldEntry(30, L"gamma") });
+        Peer::VoiceTextTick(*b.bot, true);
+        CHECK(b.NextText(Refused(400, L"Bad Request: message to edit not found")) == L"alpha" && Peer::VoiceTexts(*b.bot).size() == 2,
+              "one the user deleted in Telegram leaves the records");
+        Peer::VoiceTextTick(*b.bot, true);
+        CHECK(b.NextText(Refused(0, L"no answer")) == L"beta" && !Peer::VoiceTexts(*b.bot)[0].plain && !Peer::VoiceTexts(*b.bot)[0].busy,
+              "an edit without an answer leaves the transcript to do, and free for a merge");
+        Peer::VoiceTextTick(*b.bot, true);
+        CHECK(!b.Next(), "it is not asked again at the next tick");
+        Peer::EndVoiceTextRest(*b.bot);
+        Peer::VoiceTextTick(*b.bot, true);
+        CHECK(b.NextText(Refused(400, L"Bad Request: message can't be edited")) == L"beta" && Peer::VoiceTexts(*b.bot)[0].plain,
+              "after the rest it is; a refusal that will never change ends it");
+        Peer::VoiceTextTick(*b.bot, true);
+        CHECK(b.NextText(Taken(30)) == L"gamma" && Peer::VoiceTexts(*b.bot)[1].plain, "and the next transcript follows");
+    }
+    {
+        // A merge into an old transcript cleans it by itself: its edit writes the words alone.
+        VoiceTextBot b;
+        Peer::SetVoiceText(*b.bot, kTextThread, { OldEntry(10, L"alpha"), OldEntry(20, L"beta") });
+        Peer::TapVoiceTextMerge(*b.bot, kTextThread, 20);
+        CHECK(b.NextText(Taken(10)) == L"alpha\nbeta" && Peer::VoiceTexts(*b.bot).size() == 1 && Peer::VoiceTexts(*b.bot)[0].plain,
+              "a merge of two old transcripts leaves one with the words alone");
+        b.Next(); // the merged-away message's delete
+        Peer::VoiceTextTick(*b.bot, true);
+        CHECK(!b.Next(), "nothing is left to clean after it");
     }
 }

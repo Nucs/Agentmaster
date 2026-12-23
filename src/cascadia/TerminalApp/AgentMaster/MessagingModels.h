@@ -2624,9 +2624,9 @@ namespace Agentmaster::Msg
         int64_t voiceTextThreadId{ 0 };
         /// <summary>
         /// §21.66: the transcripts the voice2text topic shows, oldest first (MessagingVoiceText.h VoiceTextEntry: the bot's message, the
-        /// note it quotes, the words, whether it carries ⬆️ Merge) — what a ⬆️ Merge tap needs to find "the transcript above" and its
-        /// words, after a restart too. At most kVoiceTextEntriesMax; cleared with the topic (made again, or another bot). Persisted as
-        /// `voiceTextEntries` (omitted while empty; a record whose post was never answered is not written).
+        /// note it quotes, the words, whether it carries ⬆️ Merge, whether it shows the words alone) — what a ⬆️ Merge tap needs to find
+        /// "the transcript above" and its words, after a restart too. At most kVoiceTextEntriesMax; cleared with the topic (made again,
+        /// or another bot). Persisted as `voiceTextEntries` (omitted while empty; a record whose post was never answered is not written).
         /// </summary>
         std::vector<VoiceTextEntry> voiceTextEntries;
         int64_t setupNoticeMs{ 0 }; // when the "turn Threaded Mode on" notice was last sent (0 = never)

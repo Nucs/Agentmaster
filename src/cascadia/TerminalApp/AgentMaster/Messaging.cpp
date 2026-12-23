@@ -1176,9 +1176,10 @@ namespace Agentmaster::Msg
             _searchIconRetryAtMs = 0; // §21.46: every start may give the Search topic its icon at once
             _searchIconRefused = false; // §21.46: and tries the 🔎 again after a refusal in the previous run
             // §21.66: every start checks the voice2text topic once more (a topic deleted while the app was closed is made again), and
-            // tries its 🎤 again after a refusal in the previous run.
+            // tries its 🎤 icon again after a refusal in the previous run — and at once an old transcript's edit that got no answer.
             _voiceTextCreateRetryAtMs = 0;
             _voiceTextCheckRetryAtMs = 0;
+            _voiceTextPlainRetryAtMs = 0; // no thread of this start runs yet, so no lock is needed for it here
             _voiceTextChecked = false;
             _voiceTextGoneAnswers = 0;
             _voiceTextIconRefused = false;
@@ -3526,8 +3527,9 @@ namespace Agentmaster::Msg
 
                 _ensureSearchTopic();
                 // §21.66: the 🎤 voice2text topic, made when it is missing (and checked once per start), right after the Search topic —
-                // the start note and the "/" menu go first.
+                // the start note and the "/" menu go first. Then the transcripts an earlier build put a 🎤 into: one per tick, once.
                 _ensureVoiceTextTopic();
+                _voiceTextMakePlain();
                 if (_probeWanted.load())
                 {
                     int64_t search = 0;

@@ -10,12 +10,14 @@
 // The flow:
 //   tick thread  _ensureVoiceTextTopic: the topic made when missing (with its 🎤 icon and its opening message), or — once per bot
 //                start — checked with its own name and icon, and forgotten after two "thread not found" answers (the next tick
-//                makes a new one); _voiceTextPost: a transcript posted (the echo's pages, ⬆️ Merge on it when one is above) and
-//                recorded in MessagingState::voiceTextEntries
+//                makes a new one); _voiceTextPost: a transcript posted (its words and nothing else, so a copy of it is ready to
+//                paste; ⬆️ Merge on it when one is above) and recorded in MessagingState::voiceTextEntries; _voiceTextMakePlain:
+//                a transcript an earlier build posted with the 🎤 and italics edited to its words alone, one at a time, once
 //   poll thread  _onVoiceTextTap → _voiceTextMerge: the tapped transcript's words joined to the one above it (one new line) by ONE
 //                editMessageText, both records busy meanwhile
 //   send thread  _onVoiceTextMergeEdited: the records follow Telegram's answer; the merged-away message is deleted (or, past 48 h,
-//                edited to a "merged" mark: _voiceTextRetire); a target the user deleted sends the merge one transcript up
+//                edited to a "merged" mark: _voiceTextRetire); a target the user deleted sends the merge one transcript up;
+//                _onVoiceTextMadePlain: the clean-up edit's answer
 // Every merge runs inside the tap's scope (§21.28), so the ⬆️ Merge button spins until the edit and the delete are in, and its
 // toast says what happened.
 
@@ -263,9 +265,9 @@ namespace Agentmaster::Msg
             _log(L"[msg] voice2text topic: voice note " + std::to_wstring(noteMessageId) + L" holds no words");
             return;
         }
-        // The session echo's pages (the owner's pick of the look), never cut: one message for a usual note, "continued" messages for a
-        // long one. Only a one-message transcript can take part in a merge.
-        const std::vector<std::wstring> pages = VoiceTextPages(text, correctionError);
+        // The words and nothing else (the owner's rule: a copy of the message must be ready to paste), never cut: one message for a usual
+        // note, more for a very long one. Only a one-message transcript can take part in a merge.
+        const std::vector<std::wstring> pages = VoiceTextPages(text);
         const bool whole = pages.size() == 1;
         bool recorded = false;
         bool button = false;
@@ -283,6 +285,7 @@ namespace Agentmaster::Msg
                 e.text = text;
                 e.mergeButton = button;
                 e.whole = whole;
+                e.plain = true; // posted as the words alone: nothing for _voiceTextMakePlain to do
                 e.postedMs = WallMs();
                 // In the list NOW, in delivery order — the order the posts go out in (one outbox, FIFO at one priority) — so "the one
                 // above" is right even before the answers come. Saved once its message id is known (the answer marks the state).
@@ -324,12 +327,149 @@ namespace Agentmaster::Msg
                     }
                 };
             }
-            // Silent, quoting the note — the echo's way — and only the last page carries the keyboard (one page when it has one).
+            // Silent, quoting the note — the echo's way — and only the last page carries the keyboard (one page when it has one). The
+            // quote says which note the words are of, and a copy of the message leaves it out.
             _sendText(threadId, pages[i], true, SendPriority::Final, L"", i + 1 == pages.size() ? markup : json::Value{}, std::move(onDone), noteMessageId);
         }
+        if (!correctionError.empty())
+        {
+            // The correction failed: its reason follows in a message of ITS OWN — under the words, where a session's echo puts it, a copy
+            // of the transcript would take it along. Silent, quoting the same note.
+            _reply(threadId, VoiceTextNotCorrectedHtml(correctionError), false, json::Value{}, noteMessageId);
+        }
         _log(L"[msg] voice2text topic: voice note " + std::to_wstring(noteMessageId) + L" posted as text (" + std::to_wstring(text.size()) + L" chars, " +
-             std::to_wstring(pages.size()) + L" message(s)" + (button ? L", with \x2B06\xFE0F Merge" : L"") + (recorded ? L"" : L", not recorded: its topic was made again") + L")");
+             std::to_wstring(pages.size()) + L" message(s)" + (button ? L", with \x2B06\xFE0F Merge" : L"") + (correctionError.empty() ? L"" : L", not corrected: said under it") +
+             (recorded ? L"" : L", not recorded: its topic was made again") + L")");
     }
+
+    // ===== the look of an earlier build's transcripts ================================================================
+
+    void MessagingService::_voiceTextMakePlain()
+    {
+        if (!_voiceTextChecked)
+        {
+            return; // voice notes are off, or the start's check has not found the topic yet: its messages may be gone with it
+        }
+        int64_t messageId = 0;
+        std::wstring html;
+        bool button = false;
+        {
+            std::lock_guard lk{ _mtx };
+            if (WallMs() < _voiceTextPlainRetryAtMs)
+            {
+                return;
+            }
+            const size_t at = NextVoiceTextToMakePlain(_state.voiceTextEntries);
+            if (at == std::wstring::npos)
+            {
+                return; // nearly every tick: every transcript shows its words alone, or an edit of one is still on its way
+            }
+            VoiceTextEntry& e = _state.voiceTextEntries[at];
+            // One page: the words fitted one message with the 🎤 and the italics around them (whole), so they fit without.
+            html = VoiceTextPages(e.text).front();
+            messageId = e.messageId;
+            button = e.mergeButton;
+            // Busy until Telegram answers: a merge planned meanwhile would edit the same message, and this edit — queued behind it, with
+            // the words of before — would take the merged ones away again. LAST in the lock: nothing after it here can throw and leave
+            // the flag set.
+            e.busy = true;
+        }
+        try
+        {
+            auto self = weak_from_this();
+            // Behind every post and answer (WorkLogEdit): it is only a look, and a start has more urgent things to say.
+            _editText(messageId,
+                      html,
+                      SendPriority::WorkLogEdit,
+                      L"",
+                      button ? _buttons(VoiceTextMergeButtonRows()) : json::Value{}, // an edit without a keyboard would remove ⬆️ Merge
+                      [self, messageId](const TgResult& r) {
+                          if (const auto me = self.lock())
+                          {
+                              me->_onVoiceTextMadePlain(messageId, r);
+                          }
+                      });
+        }
+        catch (...)
+        {
+            // Nothing was queued: the record is free again (a busy one would refuse every merge with it until the next start), and the
+            // tick loop's catch reports the failure (Rule #18: logged there, with its stack).
+            std::lock_guard lk{ _mtx };
+            if (const size_t at = FindVoiceTextEntry(_state.voiceTextEntries, messageId); at != std::wstring::npos)
+            {
+                _state.voiceTextEntries[at].busy = false;
+            }
+            throw;
+        }
+    }
+
+    void MessagingService::_onVoiceTextMadePlain(int64_t messageId, const TgResult& r) noexcept
+    {
+        try
+        {
+            // Deleted in Telegram meanwhile: its record goes, as after a merge's edit that finds the message gone.
+            const bool gone = VoiceTextEditTargetGone(r.httpStatus, r.description);
+            // Taken; or "not modified" (an earlier try went through and its answer was lost); or a 400 — Telegram's no to THIS edit, the
+            // same one next time. In each case nothing is left to do for the message's look.
+            const bool settled = r.ok || r.NotModified() || r.httpStatus == 400;
+            {
+                std::lock_guard lk{ _mtx };
+                auto& entries = _state.voiceTextEntries;
+                if (const size_t at = FindVoiceTextEntry(entries, messageId); at != std::wstring::npos)
+                {
+                    if (gone)
+                    {
+                        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
+                    }
+                    else
+                    {
+                        entries[at].busy = false;
+                        entries[at].plain = settled;
+                    }
+                    _stateDirty = _stateDirty || settled; // `gone` is a 400 too: saved, so the next start does not ask again
+                }
+                if (!settled)
+                {
+                    // No answer, or a refusal that passes (Telegram down, the bot blocked): the same message again, after a while.
+                    _voiceTextPlainRetryAtMs = WallMs() + kVoiceTextPlainRetryMs;
+                }
+            }
+            if (gone)
+            {
+                _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" is gone (deleted in Telegram); its transcript is forgotten");
+            }
+            else if (r.ok || r.NotModified())
+            {
+                _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" shows its words alone now (an earlier build had posted it with the \U0001F3A4 and italics)");
+            }
+            else
+            {
+                _log(L"[msg] voice2text: message " + std::to_wstring(messageId) + L" could not be edited to its words alone (" + WhyNot(r) + L"); " +
+                     (settled ? std::wstring{ L"it stays as it is" } : L"tried again in " + std::to_wstring(kVoiceTextPlainRetryMs / 60000) + L" min"));
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the record is freed (best effort) so a merge can use it; its look is tried again at the next tick or
+            // start — a repeated edit answers "not modified".
+            LogSwallowedException(L"MessagingService::_onVoiceTextMadePlain");
+            try
+            {
+                std::lock_guard lk{ _mtx };
+                if (const size_t at = FindVoiceTextEntry(_state.voiceTextEntries, messageId); at != std::wstring::npos)
+                {
+                    _state.voiceTextEntries[at].busy = false;
+                }
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: none left — the record stays busy until the next start drops every busy flag (never saved).
+                LogSwallowedException(L"MessagingService::_onVoiceTextMadePlain (free the record)");
+            }
+        }
+    }
+
+    // ===== typed messages ============================================================================================
 
     void MessagingService::_handleVoiceTextMessage(const json::Value& msg, int64_t threadId)
     {
@@ -395,7 +535,7 @@ namespace Agentmaster::Msg
         {
             // The target keeps its own ⬆️ Merge (an edit without a keyboard would remove it), so a merged message can itself be merged
             // up later. One page: PlanVoiceTextMerge checked that the words fit one message.
-            const std::wstring html = VoiceTextPages(plan.merged, L"").front();
+            const std::wstring html = VoiceTextPages(plan.merged).front();
             auto self = weak_from_this();
             _editText(targetMessageId,
                       html,
@@ -443,6 +583,7 @@ namespace Agentmaster::Msg
                     if (const size_t t = FindVoiceTextEntry(entries, targetMessageId); t != std::wstring::npos)
                     {
                         entries[t].text = merged;
+                        entries[t].plain = true; // the merge's edit wrote the words alone, whatever the message looked like before
                         entries[t].busy = false;
                     }
                     if (const size_t s = FindVoiceTextEntry(entries, sourceMessageId); s != std::wstring::npos)

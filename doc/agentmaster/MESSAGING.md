@@ -6964,9 +6964,9 @@ The design, the FluidVoice study, the POC and its measurements: [`VOICE.md`](VOI
   the tick thread, which is safe: `_search` is written only under `_mtx`, and `SearchBridge`'s methods may be called from any
   of the service's threads. The topic's `/help` says a voice note is a search too. Before: "The 🔎 Search topic reads typed
   searches only — type it, or send the voice note in a session's topic."
-* **In the 🎤 voice2text topic** (2026-12-21, §21.66; NOT BUILT): a note is transcribed with the fleet's vocabulary, like a Search
-  note (`VoiceNoteRoute::TranscribeForText`), and comes back as TEXT: the echo's messages, never read as a prompt or a search. Every
-  transcript after the first carries ⬆️ Merge, which appends it to the transcript above on ONE new line and deletes it.
+* **In the 🎤 voice2text topic** (2026-12-21, §21.66): a note is transcribed with the fleet's vocabulary, like a Search note
+  (`VoiceNoteRoute::TranscribeForText`), and comes back as TEXT: a message with its words and nothing else, never read as a prompt or a
+  search. Every transcript after the first carries ⬆️ Merge, which appends it to the transcript above on ONE new line and deletes it.
 * **Answered, never queued:** a note in the chat's main view (its answer names where a note IS read: a session's topic, the
   🔎 Search topic, the 🎤 voice2text topic, a new thread) or in a recreated topic's old thread, with voice notes off, with no transcriber (the m5
   harness), with no file, over 20 MB — all of these at the note's ARRIVAL, a held note too, so it never waits through a folder
@@ -9878,7 +9878,7 @@ All in hooks.log.
 7. Quit Agentmaster while a long note is transcribed, start it again: the ticket goes, the 👀 comes off, the reply asks to send it
    again.
 
-### 21.66 🎤 voice2text: a topic where a voice note comes back as text, and ⬆️ Merge grows one message (2026-12-21; NOT BUILT — the next build must purge: `MessagingModels.h`'s `MessagingState`, `Messaging.h`'s `MessagingService`, `VoiceJob` and `VoiceLaneItem`, `MessagingOutbox.h`'s `HeldThread` and `VoiceBridge.h`'s `VoiceNote` changed)
+### 21.66 🎤 voice2text: a topic where a voice note comes back as text, and ⬆️ Merge grows one message (2026-12-21, in production since 2026-12-22; its plain look of 2026-12-23 is NOT BUILT — the next build must purge: `MessagingVoiceText.h`'s `VoiceTextEntry` and `Messaging.h`'s `MessagingService` gained members)
 
 > The owner's request (2026-12-21): a new special topic, "similar to the search topic", named **voice2text** ("together without
 > spaces"), that the bot makes by itself — "on the next update or next time you launch it will auto create itself as it's
@@ -9886,15 +9886,22 @@ All in hooks.log.
 > as text. Then: "as soon as I send the second voice message, the second voice message gets a button … an up arrow and then the word
 > 'merge'. So when I click that, the second message appends itself onto the first message simply with a new line, nothing more than
 > that. So there's no empty line between the first and second, there's just a new line and not at the end of the row."
+>
+> The owner's change (2026-12-23), after a day of use: "make sure that there's no microphone emoji inside, or no, just inside the
+> voice2text channel or topic, sorry? This way we can just copy paste everything as easy as possible."
 
 #### 21.66.1 The decisions
 
-The owner's picks (2026-12-21, AskUserHtmlQuestion with rendered Telegram mocks):
-- **⬆️ Merge DELETES the merged-away transcript.** The first message becomes both texts; the second bot message is removed; the
-  owner's voice note stays. Rejected: "Kept, marked merged" (the words would show twice) and "Deleted with its recording" (the
-  recording would be gone from the chat).
-- **A transcript looks like a session's echo:** "🎤 " and the words in italics, quoting the note — exactly the echo's messages
-  (`BuildVoiceEchoPages`), so it is never cut (§21.30 "Your words in full"). A copy starts with the 🎤. Rejected: plain text.
+The owner's picks:
+- **⬆️ Merge DELETES the merged-away transcript** (2026-12-21, from rendered Telegram mocks). The first message becomes both texts;
+  the second bot message is removed; the owner's voice note stays. Rejected: "Kept, marked merged" (the words would show twice) and
+  "Deleted with its recording" (the recording would be gone from the chat).
+- **A transcript's message is its words and NOTHING else** (2026-12-23). No 🎤, no italics, no "continued" line and no "not corrected"
+  line, so a copy of the message is ready to paste. It still quotes its note: a copy leaves the quote out. This replaces the look of a
+  session's echo ("🎤 " and italics), the pick of 2026-12-21, whose copy started with the 🎤.
+- **No text of the bot in this topic carries the 🎤** (2026-12-23): the opening message, the help, "no words", a refusal, a failure. The
+  🎤 stays where a copy never takes it: the topic's icon, and its chip in the pinned directory. Sessions' topics and the 🔎 Search topic
+  keep their 🎤 echo ("just inside the voice2text … topic").
 
 Taken as the obvious defaults, without a question:
 - The vocabulary is the FLEET's, as for a 🔎 Search note (VOICE.md §5.6). The topic has no session.
@@ -9933,14 +9940,28 @@ Taken as the obvious defaults, without a question:
   (§21.65), and no session is marked read.
 - **Transcription** (`_voiceRun`): the fleet's vocabulary (`VoiceNote::forSearch`), and `VoiceNote::forText` names it
   `voice2text` in voice.log.
-- **The post** (`_voiceDeliver` → `_voiceTextPost`): the echo's messages, silent, quoting the note.
+- **The post** (`_voiceDeliver` → `_voiceTextPost`): the words alone (`VoiceTextPages`), silent, quoting the note.
+  - One message holds Telegram's whole 4,096 characters. The words are never cut (§21.30 "Your words in full"): a longer transcript
+    goes on in the next message, at a word boundary, with nothing added.
   - A caption under the recording follows the words after an empty line, as in a session's topic.
   - A transcript that fits ONE message carries ⬆️ Merge when the bot keeps a transcript above it.
   - Every transcript is recorded in `MessagingState::voiceTextEntries` (at most 40, `kVoiceTextEntriesMax`). A record is saved
     once Telegram's answer gives its message id; a refused post drops it.
   - It is posted whatever the 🎤 echo switch says: the transcript is the topic's whole point.
-  - Words that are white space only get "🎤 I heard no words in this voice note." A failure gets the usual "🎤 I could not
-    transcribe this voice note: …".
+  - Words that are white space only get "I heard no words in this voice note."
+  - A transcript whose correction failed is followed by a message of its own: "⚠️ Not corrected, so a word may be misheard: <why>"
+    (`VoiceTextNotCorrectedHtml`). Under the words, where a session's echo puts it, a copy would take it along.
+  - A failure and a refusal have the words they have in every topic, without their 🎤 (`WithoutMicrophone`): "I could not transcribe
+    this voice note: …". ⚠ That helper is for the bot's own sentences only: a 🎤 the owner typed in a caption stays.
+- **The transcripts an earlier build posted** (2026-12-21 to 23, with the 🎤 and italics) are edited to their words alone, once
+  (`_voiceTextMakePlain`, on the tick, after the start's check has found the topic). `VoiceTextEntry::plain` says which ones are done;
+  a record without the key is an old one.
+  - One at a time, behind every post and answer (`SendPriority::WorkLogEdit`). The record is busy meanwhile, so no merge plans with it:
+    a merge's edit that went first would lose the merged words to this one.
+  - Taken, "not modified" or refused with another 400: done. "message to edit not found": the record goes. No answer: again after 10
+    minutes (`kVoiceTextPlainRetryMs`).
+  - A transcript of several messages stays as it is: the bot knows only its first message.
+  - The opening message of a topic made before 2026-12-23 keeps its 🎤: its message id was never recorded. The owner can delete it.
 - **Typed messages:** plain words are left as they are. `/newsession` opens a new session's thread, as everywhere (§21.48). Any
   other command gets the topic's help (`VoiceTextHelpHtml`). `/search` and `/search_tab` work as in every topic.
 - **The main view** answers a voice note sent there with the places a note is read. That list now names the voice2text topic.
@@ -9951,9 +9972,9 @@ Taken as the obvious defaults, without a question:
   the button works after a restart too.
 - **The plan** (`PlanVoiceTextMerge`): the target is the record right ABOVE the tapped one. Merged-away transcripts and ones found
   deleted leave the list, so the target is the nearest transcript still there.
-  - Busy: a merge into or out of either one waits for Telegram.
-  - TooLong: either one spans several messages, or the two would not fit one message (the echo's page room, 3,500 characters of
-    HTML). The words are never cut.
+  - Busy: an edit of either one waits for Telegram (a merge into or out of it, or the clean-up of an old look).
+  - TooLong: either one spans several messages, or the two would not fit one message (4,096 characters of HTML; an `&`, `<` or `>`
+    counts as its escape). The words are never cut.
   - NothingAbove: the first transcript. Unknown: no record for the tapped message (merged already, or older than the 40 kept).
 - **The text** (`JoinVoiceText`): the owner's rule. White space at the seam is dropped (the end of the first, the start of the
   second), then ONE line break joins them. There is never an empty line between them, and the second always starts its own row.
@@ -9968,29 +9989,30 @@ Taken as the obvious defaults, without a question:
   - **Anything else:** both records are freed, and the toast says why.
 - **The tap:** the button spins until the edit and the delete are in (§21.28). The toast says what happened ("⬆️ Merged into the
   message above", or why not).
-- **Chains:** a merged message keeps its own ⬆️ Merge, so several notes grow one message, ready to copy. A merged message drops a
-  "⚠️ not corrected" line: its words are no longer one hearing.
+- **Chains:** a merged message keeps its own ⬆️ Merge, so several notes grow one message, ready to copy. A merge into a transcript with
+  the old look cleans it too: its edit writes the words alone.
 
 #### 21.66.5 The code
 
 - **Pure, harness-tested:** `AgentMaster/MessagingVoiceText.h`. It holds the name, the icon and the color; `VoiceTextEntry` with
-  its JSON; `AppendVoiceTextEntry` and the lookups; `JoinVoiceText`; `PlanVoiceTextMerge` and the toasts; `VoiceTextPages` (=
-  `BuildVoiceEchoPages`); the button rows; the "gone" refusals; and the texts. `MessagingVoice.h` gains `TranscribeForText`,
-  `DecideVoiceNoteRoute`'s `voiceTextThread` (default 0) and the main view's answer.
-- **Service:** `Messaging.VoiceText.cpp` (new) holds `_ensureVoiceTextTopic`, `_voiceTextPost`, `_handleVoiceTextMessage`,
-  `_onVoiceTextTap` / `_voiceTextMerge` / `_onVoiceTextMergeEdited`, `_voiceTextRetire` and `_toastScopeTaps`. The seams:
-  - `Messaging.Voice.cpp`: the route, `forText`, the vocabulary and the post.
+  its JSON; `AppendVoiceTextEntry` and the lookups; `JoinVoiceText`; `PlanVoiceTextMerge` and the toasts; `VoiceTextPages` (the words
+  alone) and `NextVoiceTextToMakePlain`; the button rows; the "gone" refusals; `WithoutMicrophone`; and the texts. `MessagingVoice.h`
+  gains `TranscribeForText`, `DecideVoiceNoteRoute`'s `voiceTextThread` (default 0) and the main view's answer.
+- **Service:** `Messaging.VoiceText.cpp` holds `_ensureVoiceTextTopic`, `_voiceTextPost`, `_voiceTextMakePlain` /
+  `_onVoiceTextMadePlain`, `_handleVoiceTextMessage`, `_onVoiceTextTap` / `_voiceTextMerge` / `_onVoiceTextMergeEdited`,
+  `_voiceTextRetire` and `_toastScopeTaps`. The seams:
+  - `Messaging.Voice.cpp`: the route, `forText`, the vocabulary, the post, and the refusals and the failure without their 🎤.
   - `Messaging.Inbound.cpp`: the routing and the tap.
-  - `Messaging.cpp`: the tick call, the per-start resets, the identity reset, the outbox's hold, probe and gone handling, and the
+  - `Messaging.cpp`: the tick calls, the per-start resets, the identity reset, the outbox's hold, probe and gone handling, and the
     directory chip.
   - `MessagingModels.h`: `voiceTextThreadId` and `voiceTextEntries`, saved in the state store's head row.
   - `MessagingOutbox.h` (`HeldThread::voiceTextTopic`) and `VoiceBridge.h` + `VoiceTranscriber.cpp` (`VoiceNote::forText`).
-- **Tests:** `tests_voice_text.cpp`, `TestVoiceTextTopic` (m5).
-  - The constants, and a callback data no other family's prefix takes.
-  - `JoinVoiceText`'s one line break.
-  - Every verdict of the plan, a chain of merges, and a deleted target going one up.
-  - The records' JSON and cap, and the look and the texts.
-  - The route, and the state round trip.
+- **Tests:** `tests_voice_text.cpp` (m5).
+  - `TestVoiceTextTopic`, the pure half: the constants, and a callback data no other family's prefix takes; `JoinVoiceText`'s one line
+    break; every verdict of the plan, a chain of merges, and a deleted target going one up; the records' JSON and cap; the look; no 🎤
+    in any text; the route, and the state round trip.
+  - `TestVoiceTextService`, the real service without threads or a network (`messaging_test_peer.h`, the peer §21.67's tests use too):
+    from a transcribed note, a tap, a refusal or a tick to the message Telegram gets.
 
 #### 21.66.6 Logs
 
@@ -10001,7 +10023,9 @@ hooks.log:
 - `[msg] the voice2text topic could not be created (…); tried again in 60 s`.
 - A note: `[msg] voice2text topic voice note queued for transcription (message N, voice, S s, posted back as text: the fleet's names
   are its vocabulary)`, then `[msg] voice2text topic voice note transcribed (message N, …): posted as text`, then `[msg] voice2text
-  topic: voice note N posted as text (C chars, P message(s)[, with ⬆️ Merge])`.
+  topic: voice note N posted as text (C chars, P message(s)[, with ⬆️ Merge][, not corrected: said under it])`.
+- An old look cleaned: `[msg] voice2text: message N shows its words alone now (an earlier build had posted it with the 🎤 and italics)`,
+  or `… could not be edited to its words alone (…); it stays as it is` / `tried again in 10 min`.
 - A merge: `[msg] voice2text: ⬆️ Merge of message N into message M queued (C chars)`, then `[msg] voice2text: message N merged into
   message M (C chars)`. Or `… not done: <toast>`; `… message M is gone (deleted in Telegram); the merge of message N goes on with the
   transcript above it`; `… Telegram refused the merge …`; `… the merged message N could not be deleted (…); it now says it was
@@ -10020,11 +10044,22 @@ voice.log: `[voice] voice2text <engine>: … (the fleet's: F folder(s), T title(
 - There is no undo of a merge. Merging goes only "into the one above".
 - Turning voice notes OFF keeps an existing topic. Notes there are answered "Voice notes are off".
 - An older build that runs in between knows nothing of the topic: a message there would start its new-thread wizard.
+- A note still being transcribed when Agentmaster stops is lost without a word: its 👀 stays, and the recording stays in the chat to
+  send again. (A session's note is answered at the next start, §21.65.) Offered to the owner on 2026-12-23, not built.
+- **Copying with one tap** (checked 2026-12-23; offered to the owner, not built). A copy takes two taps now (Android: the message, then
+  Copy).
+  - A 📋 Copy button (`CopyTextButton`) copies at most 256 characters (Bot API 10.5). The owner's third note was 469 characters long, and
+    a merged text is longer still.
+  - Typewriter text (a `code` entity) copies WHOLE at one tap, at any length: `URLSpanMono.copyToClipboard` in Telegram for Android,
+    `MonospaceClickHandler::onClick` in Telegram Desktop. The price is the typewriter font, and a tap meant for the message menu copies
+    too.
+- **The wait** (measured 2026-12-23): most notes wait for the engine to load, not for the transcription. VOICE.md §6.2.
 
 **Check after the build** (dev, the dev bot, a voice worker configured):
 1. The start: a topic `voice2text` with the 🎤 icon appears with its opening message (hooks.log `topic created: voice2text`). The
    pinned directory lists 🎤 voice2text under 🔎 Search.
-2. A voice note there: 👀, then the 🎤 italic transcript quoting it, with no button (the first one). Nothing is queued anywhere.
+2. A voice note there: 👀, then a message with its words in normal type, quoting the note, with no button (the first one). Copy it and
+   paste it elsewhere: the words and nothing else. Nothing is queued anywhere.
 3. A second note: its transcript carries ⬆️ Merge. Tap it: the button spins, then the first message reads both texts with one line
    break and no empty line. The second transcript is gone, the second voice note stays, and the toast reads "⬆️ Merged into the
    message above".
@@ -10033,6 +10068,8 @@ voice.log: `[voice] voice2text <engine>: … (the fleet's: F folder(s), T title(
    `is gone in Telegram (two checks); a new one is made`, then `topic created: voice2text`).
 6. A typed message there gets no answer; `/help` gets the topic's help; `/newsession` opens a new thread with its wizard.
 7. Rename the topic in Telegram, then restart: it is named `voice2text` again.
+8. The first start over a topic an older build made: its transcripts lose the 🎤 and the italics within a few seconds of the start's
+   check (hooks.log `shows its words alone now`), and the ⬆️ Merge under them stays. A second start edits none.
 
 ### 21.67 An edit must be worth its call: a start that edits nothing, cards compared with what Telegram confirmed, alerts first (2026-12-22; NOT BUILT — the next build must purge: `MessagingModels.h`'s `TopicRecord` and `CardExtras` and `Messaging.h`'s `CardState` and `MessagingService` gained members)
 

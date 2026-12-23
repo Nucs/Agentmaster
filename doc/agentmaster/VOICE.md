@@ -347,7 +347,7 @@ as `VoiceVocabulary.h`'s `SearchVocabulary`, pinned by the same goldens) builds 
 The folder and title rules are SHARED with `session_vocabulary` (two helpers in both languages), so a fleet's folder is judged
 exactly like a session's; the goldens prove the session vocabularies unchanged by the move.
 
-**The 🎤 voice2text topic** (MESSAGING.md §21.66, 2026-12-21; NOT BUILT) uses the same fleet vocabulary. Its note has no session
+**The 🎤 voice2text topic** (MESSAGING.md §21.66, 2026-12-21) uses the same fleet vocabulary. Its note has no session
 either, and what the owner dictates there is most often about the fleet's projects. The service sets `VoiceNote::forSearch` for it
 (the same folders, titles, caps, switch and cache as above) and `VoiceNote::forText`. The second only names it in the logs:
 voice.log says `voice2text`, and hooks.log says `[msg] voice2text topic voice note …`. Its transcript is posted back as the topic's
@@ -386,6 +386,17 @@ in its environment. A transcription's deadline is 60 s + 4 s per second of audio
 worker (the next note starts a fresh one). It ends after `voiceWorkerIdleMinutes` without a note. A cog Save that changes
 the engine KILLS the running worker from the UI thread without waiting (a note in flight then fails fast); its cleanup runs
 on the voice thread.
+
+**What the idle minutes cost** (measured 2026-12-23 on the owner's production, with the command below: 93 notes of 16 days in
+`voice.log`). At 10 minutes, 56 of the 93 notes found the worker ended and waited for it to load:
+
+| the note found the worker | notes | mean time to its text | of it the load |
+|---|---|---|---|
+| ended (cold) | 56 | 31.5 s | 17.3 s |
+| running (warm) | 37 | 14.6 s | 0 |
+
+Replayed over the same notes, 30 minutes would have kept the worker for 15 of the 56 cold ones, 60 minutes for 20, 120 for 28 and
+240 for 33. While it is loaded it holds 2.3 GB of GPU memory, about 2.1 GB of RAM and 5.6 GB of commit.
 
 `tools/voice-poc/voice_worker.py` is a worker for the POC's engines. The command measured best on the owner's recordings
 (§4.4) — Whisper large-v3-turbo on the GPU, with Parakeet v2 (beam + hotwords) on the CPU as the second hearing:

@@ -354,8 +354,9 @@ namespace Agentmaster::Msg
     class MessagingService : public std::enable_shared_from_this<MessagingService>, public TapReleaseSink
     {
         /// <summary>
-        /// §21.67: the m5 suite's way in (tests_messaging_cardedits.cpp defines it; no other program does): the card's path from a
-        /// change to the outbox and back from the answer runs there without threads, clocks or a network.
+        /// §21.67: the m5 suite's way in (tests/messaging_test_peer.h defines it; no other program does): the card's path from a
+        /// change to the outbox and back from the answer runs there without threads, clocks or a network, and so does the voice2text
+        /// topic's (§21.66) from a transcript, a tap or a refusal to the message Telegram gets.
         /// </summary>
         friend struct MessagingServiceTestPeer;
 
@@ -4628,9 +4629,10 @@ namespace Agentmaster::Msg
         void _voiceDeliverSlot(int64_t threadId, VoiceLaneItem& item) noexcept;
 
         // ----- §21.66: the 🎤 VOICE2TEXT topic (Messaging.VoiceText.cpp; its pure half: MessagingVoiceText.h) -----
-        // A dedicated topic like 🔎 Search: a voice note there comes back as TEXT (the session echo's look, never cut), and every
-        // transcript after the first carries ⬆️ Merge, which appends it to the transcript above on one new line and deletes it. Its
-        // thread and its transcripts live in MessagingState (voiceTextThreadId, voiceTextEntries), under `_mtx` like the rest.
+        // A dedicated topic like 🔎 Search: a voice note there comes back as TEXT (its words and nothing else, never cut: a copy of the
+        // message is ready to paste), and every transcript after the first carries ⬆️ Merge, which appends it to the transcript above on
+        // one new line and deletes it. No text the bot posts there carries the 🎤 (WithoutMicrophone; the owner's rule of 2026-12-23).
+        // Its thread and its transcripts live in MessagingState (voiceTextThreadId, voiceTextEntries), under `_mtx` like the rest.
 
         /// <summary>
         /// §21.66, every tick (right after _ensureSearchTopic): keeps the 🎤 voice2text topic in existence while voice notes are on
@@ -4652,19 +4654,41 @@ namespace Agentmaster::Msg
         /// (Rule #18), and the next tick tries again.</exception>
         void _ensureVoiceTextTopic();
         /// <summary>
-        /// §21.66: a done voice2text note's words POSTED as the topic's text: the session echo's pages (VoiceTextPages: 🎤 and
-        /// italics, never cut), silent, quoting the note — the one page with ⬆️ Merge when the words fit one message and the bot keeps
-        /// a transcript above it — and recorded at the end of MessagingState::voiceTextEntries (found by its note until the post's
-        /// answer gives its message id; a refused post drops the record). Words that are all white space get VoiceTextNoWordsHtml
-        /// instead. Posted whatever the 🎤 echo switch says: the transcript is the topic's whole point. Tick thread (_voiceDeliver).
+        /// §21.66: a done voice2text note's words POSTED as the topic's text: the words and nothing else (VoiceTextPages, never cut),
+        /// silent, quoting the note — the one page with ⬆️ Merge when the words fit one message and the bot keeps a transcript above
+        /// it — and recorded at the end of MessagingState::voiceTextEntries (found by its note until the post's answer gives its
+        /// message id; a refused post drops the record). Words that are all white space get VoiceTextNoWordsHtml instead. Posted
+        /// whatever the 🎤 echo switch says: the transcript is the topic's whole point. Tick thread (_voiceDeliver).
         /// </summary>
         /// <param name="threadId">The note's thread. When it is no longer the voice2text topic (one made again since), the words are
         /// posted there without a record: they belong to the old topic's list.</param>
         /// <param name="noteMessageId">The voice note's message (the transcript quotes it).</param>
         /// <param name="text">The words (the transcript, and the note's caption after it).</param>
-        /// <param name="correctionError">Why the correction failed ("" = it ran, or was not asked for): its line goes under the words.</param>
+        /// <param name="correctionError">Why the correction failed ("" = it ran, or was not asked for): it follows in a message of its own
+        /// (VoiceTextNotCorrectedHtml), so it is never copied with the words.</param>
         /// <exception cref="std::bad_alloc">If a page, the record or a log line cannot be allocated.</exception>
         void _voiceTextPost(int64_t threadId, int64_t noteMessageId, const std::wstring& text, const std::wstring& correctionError);
+        /// <summary>
+        /// §21.66, every tick (right after _ensureVoiceTextTopic): ONE transcript that a build before 2026-12-23 posted with the 🎤 and
+        /// italics (NextVoiceTextToMakePlain) is edited to its words alone, its ⬆️ Merge kept, so the ones already in the topic copy as
+        /// cleanly as the new ones. Its record is busy until Telegram answers (_onVoiceTextMadePlain), so no merge plans with it
+        /// meanwhile; the next one goes after that answer. Nothing to do — nearly every tick — is one look at the records.
+        /// </summary>
+        /// <remarks>
+        /// Only once this start's check found the topic (`_voiceTextChecked`), behind every post and answer in the outbox
+        /// (SendPriority::WorkLogEdit), and each message once in its life: VoiceTextEntry::plain is saved. Tick thread only.
+        /// </remarks>
+        /// <exception cref="std::bad_alloc">If the edit cannot be allocated; the record is freed first, and the tick loop's catch logs it
+        /// (Rule #18).</exception>
+        void _voiceTextMakePlain();
+        /// <summary>
+        /// §21.66: Telegram's answer to _voiceTextMakePlain's edit (send thread). Taken, "not modified", or refused with any other 400 →
+        /// the record counts as done (VoiceTextEntry::plain); "message to edit not found" → its record goes (the user deleted the
+        /// message); no answer or a passing refusal → the same edit again after kVoiceTextPlainRetryMs. Never throws (Rule #18 inside).
+        /// </summary>
+        /// <param name="messageId">The transcript's message.</param>
+        /// <param name="r">Telegram's answer to the edit.</param>
+        void _onVoiceTextMadePlain(int64_t messageId, const TgResult& r) noexcept;
         /// <summary>
         /// §21.66: a message TYPED in the voice2text topic: /newsession opens a new session's thread (§21.48: it works everywhere,
         /// _openNewSessionThread); any other command (/help, or one of a session's: /search and /search_tab were read before, as in
@@ -4726,6 +4750,11 @@ namespace Agentmaster::Msg
         int64_t _voiceTextCreateRetryAtMs{ 0 };
         /// <summary>§21.66, tick thread: the start's check of an existing voice2text topic is tried again only from this time on.</summary>
         int64_t _voiceTextCheckRetryAtMs{ 0 };
+        /// <summary>
+        /// §21.66, under `_mtx` (the send thread writes it, the tick reads it): _voiceTextMakePlain queues no edit before this time — set
+        /// when one got no answer or a passing refusal. Every start sets it back to 0.
+        /// </summary>
+        int64_t _voiceTextPlainRetryAtMs{ 0 };
         /// <summary>
         /// §21.66, tick thread: this bot start has checked the voice2text topic the state names (it is there), or made it — no more
         /// checks until the next start (_start clears it).
