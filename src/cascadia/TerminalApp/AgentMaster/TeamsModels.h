@@ -18,11 +18,12 @@
 //   9. Tokens: the JWT claims a token carries, and which token may make which Graph call (§4.2).
 //  10. Inbound messages: parsed; whose message one is (ClassifyInbound: the sign rule, section 15.2); what its age lets it
 //      do (ClassifyAge, section 15.9); and the rule for "the owner wrote a new post" (§7.2, §9.1).
-//  11. The channel state (state-<channel>.json): threads, watched messages, the journal, the delta link.
+//  11. The channel state and its document (the row store's rows, TEAMS_CHANNEL.md section 15.11): threads, watched
+//      messages, the journal of Agentmaster's own reactions, the delta link; what leaves the state, and when.
 //  12. Graph addresses (a token only ever goes to Graph), the paths of a channel's messages, the sign-in forms, errors.
 //  13. The sign-in's answers: the device code, the token endpoint, where a sign-in stands, the Azure CLI's output.
 //  14. The refresh token's parts in Credential Manager (one credential holds 2,560 bytes).
-//  15. Pacing (the send gap, retries, a 429, a 403's memory), the state file's name, the cog's status line.
+//  15. Pacing (the send gap, retries, a 429, a 403's memory), the state store's name, the cog's status line.
 //  16. The service's settings (TeamsConfig from AppSettings) and when a change restarts it.
 //  17. Threads, the card and the mirror: who gets a thread, the card's facts from a session, the posts' Teams forms, the
 //      live mirror's decisions (held texts, the final reply, alerts, the commit that never passes a held text), the
@@ -36,6 +37,8 @@
 //  22. The whole conversation as pictures (📜, /allscreen): the part height, the captions, the cut notice, the usage.
 //  23. A fork from Teams (🔀, /forksession): the situations, what each answer launches, the question, its payload.
 //  24. The 🔎 Search thread: its root, an answer's lines, a reply classified.
+//  25. One install per channel, the channel's kind, how much Teams may do, lost capabilities (sections 15.3 to 15.6, 15.10).
+//  26. The row store: a card's footer and its reader, and a lost store's threads found again (section 15.11).
 
 #pragma once
 
@@ -1325,7 +1328,26 @@ namespace Agentmaster::Teams
         std::wstring firstPrompt;
         /// <summary>The actions the session offers now (CardButtonFactsFor).</summary>
         Msg::CardButtonFacts buttons;
+        /// <summary>
+        /// The card's last line (CardFooterText): the install that keeps the thread, and the session's first characters.
+        /// A store that was lost finds its threads again by it (TEAMS_CHANNEL.md §15.11). It never changes for a thread, so
+        /// it is no fact of the card (CardFactsHash leaves it out). "" = no footer (a card built with no install in hand).
+        /// </summary>
+        std::wstring footer;
     };
+
+    /// <summary>
+    /// What the card's state line says after the state when its session has no open tab (BuildCardHtml writes it,
+    /// CardSaysClosed reads it back from a card found in the channel, TEAMS_CHANNEL.md §15.11).
+    /// </summary>
+    inline constexpr std::wstring_view kCardClosedMark = L" · closed";
+    /// <summary>
+    /// What stands before the owner's first prompt on a card (§9.1; BuildCardHtml writes it, CardFirstPromptOf finds the
+    /// prompt by it on a card found in the channel).
+    /// </summary>
+    inline constexpr std::wstring_view kCardFirstPromptLead = L"\U0001F4DD first prompt: ";
+    /// <summary>What the card says after a first prompt that it shows only the start of (BuildCardHtml; not the owner's words).</summary>
+    inline constexpr std::wstring_view kCardFirstPromptCut = L"… (cut here: the session has all of it)";
 
     /// <summary>
     /// The card's subject (the thread's name in the channel): the state glyph, the color square and the title, exactly as a
@@ -1394,8 +1416,10 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
-    /// The card's body (§2): the state line, the title line, the facts line, the runner line, the kept first prompt, and the
-    /// legend line. Every value is escaped; an empty fact is left out of its line.
+    /// The card's body (§2): the state line, the title line, the facts line, the runner line, the kept first prompt, the
+    /// legend line, and the footer (§15.11: the install and the session, on a line of its own at the very end — the reader
+    /// of a card found in the channel takes the LAST such line, ParseCardFooter). Every value is escaped; an empty fact is
+    /// left out of its line.
     /// </summary>
     /// <param name="f">What the card shows.</param>
     /// <returns>Teams HTML.</returns>
@@ -1407,7 +1431,7 @@ namespace Agentmaster::Teams
         h += Msg::StateLabel(f.state);
         if (!f.live)
         {
-            h += L" · closed";
+            h += kCardClosedMark; // read back from a card found in the channel (CardSaysClosed)
         }
         if (!f.sinceWord.empty())
         {
@@ -1451,17 +1475,27 @@ namespace Agentmaster::Teams
         {
             // At most kCardFirstPromptMaxChars of it, never cut inside a surrogate pair: every card edit carries it.
             const std::wstring_view shown = Msg::detail::TgPrefixUnits(f.firstPrompt, kCardFirstPromptMaxChars);
-            h += L"<br>\U0001F4DD first prompt: <i>";
+            h += L"<br>";
+            h += kCardFirstPromptLead;
+            h += L"<i>";
             h += Msg::TgEscapeHtml(shown);
             if (shown.size() < f.firstPrompt.size())
             {
-                h += L"\x2026 (cut here: the session has all of it)";
+                h += kCardFirstPromptCut;
             }
             h += L"</i>";
         }
         h += L"<br><span style=\"color:#888\">";
         h += Msg::TgEscapeHtml(CardLegendLine(f.buttons));
         h += L"</span>";
+        if (!f.footer.empty())
+        {
+            // §15.11: the LAST line, so that nothing the owner or a session wrote higher up (a title, a first prompt) can be
+            // read as the footer.
+            h += L"<br><span style=\"color:#888\">";
+            h += Msg::TgEscapeHtml(f.footer);
+            h += L"</span>";
+        }
         return h;
     }
 
@@ -2562,7 +2596,8 @@ namespace Agentmaster::Teams
     /// </summary>
     /// <param name="m">The message (its `text` is the plain text, emoji kept: PlainTextFromTeamsHtml).</param>
     /// <param name="ownerId">The owner's object id ("" = not known: nothing is the owner's).</param>
-    /// <param name="ownPostIds">The ids of the posts Agentmaster made (the belt).</param>
+    /// <param name="ownPostIds">The ids of the posts Agentmaster made (the belt): for a reply in a session's thread that
+    /// thread's own list (Thread::ownPosts), anywhere else the service's run-long list.</param>
     /// <param name="foreignMarkers">Other tools' markers (`teamsForeignMarkers`, space-separated; "" = none).</param>
     /// <returns>Whose message it is.</returns>
     /// <exception cref="std::bad_alloc">If a normalized form cannot be allocated.</exception>
@@ -2667,10 +2702,27 @@ namespace Agentmaster::Teams
 
     // ===== 11. The channel state ============================================================================================
 
-    /// <summary>The state file's format version (§5).</summary>
+    /// <summary>The state document's format version (§5).</summary>
     inline constexpr int kChannelStateVersion = 1;
-    /// <summary>How long the journal keeps Agentmaster's own posts and reactions (§5).</summary>
-    inline constexpr int64_t kJournalKeepMs = 14LL * 24 * 3'600'000;
+    /// <summary>
+    /// How long the journal keeps Agentmaster's own REACTIONS (ChannelState::ownReactions, §7.2): one day. An entry is
+    /// needed only until the next read of its message took the reaction in (the read's "reactions at the last read" holds
+    /// it from then on), and every reaction Agentmaster sets is a status emoji, which no rule reads as an action
+    /// (IsStatusEmoji). The list is in the store's HEAD row, which a poll writes again (the delta link changes), so it
+    /// must stay short (TEAMS_CHANNEL.md §15.11). v1 kept 14 days here, together with the ids of every post — those are
+    /// in each thread's own row now (Thread::ownPosts).
+    /// </summary>
+    inline constexpr int64_t kJournalKeepMs = 24LL * 3'600'000;
+    /// <summary>
+    /// How long the row of a CLOSED session's thread stays in the store after the session was found closed
+    /// (TEAMS_CHANNEL.md §15.11): 30 days. The thread itself stays in Teams; a session resumed later gets a new one.
+    /// </summary>
+    inline constexpr int64_t kClosedThreadKeepMs = 30LL * 24 * 3'600'000;
+    /// <summary>
+    /// The most of Agentmaster's own posts a thread's row keeps by id (Thread::ownPosts). A read of the thread takes them
+    /// out again, so the list is this long only when 200 posts went into one thread between two reads of it.
+    /// </summary>
+    inline constexpr size_t kThreadOwnPostsMax = 200;
 
     /// <summary>How long a root that was handled as a new post stays in the state (ChannelState::doneRoots).</summary>
     /// <remarks>Twice kBacklogOfferMaxAgeMs: a post older than a day is history by its age alone, so its entry is not needed.</remarks>
@@ -2729,7 +2781,28 @@ namespace Agentmaster::Teams
         /// session's card is written once and never again) — until the session is open again, which clears this.
         /// </summary>
         int64_t closedShownMs{ 0 };
-        /// <summary>When the thread was made (Unix ms).</summary>
+        /// <summary>
+        /// When the session was found CLOSED (Unix ms, the PC's clock; 0 = it is open, or was not found closed yet). The
+        /// row leaves the store kClosedThreadKeepMs after it (§15.11, DropExpiredClosedThreads). A session that is open
+        /// again clears it.
+        /// </summary>
+        int64_t closedAtMs{ 0 };
+        /// <summary>
+        /// The row was ADOPTED from a card found in the channel (§15.11: a store that was lost), and Graph took no card
+        /// from this row since: the card's hashes are not known (0), only its state line (the root's subject) and whether
+        /// it said "closed". The card's step treats such a card by those two (AdoptedCardVerdict); the first card Graph
+        /// takes clears this (RecordCardFace).
+        /// </summary>
+        bool adopted{ false };
+        /// <summary>The adopted card said "closed" when it was found (CardSaysClosed). Read only while `adopted` is set.</summary>
+        bool adoptedClosed{ false };
+        /// <summary>
+        /// The mirror takes this thread up at its transcript's END (§15.11: an adopted thread's history is in the thread
+        /// already, by its earlier life): when the mirror first knows the transcript, the cursor is set to the end of its
+        /// last complete line, and this is cleared. A transcript that does not exist then is read from its start.
+        /// </summary>
+        bool mirrorFromEnd{ false };
+        /// <summary>When the thread was made (Unix ms; an adopted thread: when Graph says its root was written).</summary>
         int64_t createdMs{ 0 };
         /// <summary>When the card was last edited (Unix ms).</summary>
         int64_t lastCardEditMs{ 0 };
@@ -2758,6 +2831,19 @@ namespace Agentmaster::Teams
         /// since Agentmaster edits that post into the card. "" = a root Agentmaster posted itself.
         /// </summary>
         std::wstring firstPrompt;
+        /// <summary>
+        /// The posts Agentmaster made in this thread whose answers came and that no read of the thread has met yet:
+        /// message id → when Graph wrote it (Unix ms; 0 = not said). §15.2's fourth test: a reply whose id is here is
+        /// Agentmaster's, whatever its text starts with — the belt for a post whose sign Teams stored in a form nobody
+        /// measured. kThreadOwnPostsMax at most; a read takes out the ones it met (ForgetReadOwnPosts). v1 kept every
+        /// post id of 14 days in one list for the whole channel; that list was written whole at every save.
+        /// </summary>
+        /// <remarks>
+        /// ⚠ Never put such an id into `seen` instead: an id that is there before a read met its reply ends a paged read
+        /// at that reply (ReadThreadPage's reachedKnown), and a burst of them raises the floor (RememberSeen) above a
+        /// reply of the owner's that no read has seen yet.
+        /// </remarks>
+        std::map<std::wstring, int64_t> ownPosts;
     };
 
     /// <summary>A message whose reactions the poll watches (§7.2): an open question, a confirm, a queued prompt, a backlog answer, a wizard step.</summary>
@@ -2779,7 +2865,13 @@ namespace Agentmaster::Teams
         std::vector<Reaction> reactions;
     };
 
-    /// <summary>The connector's persisted state (`messaging\teams\state-&lt;channel&gt;.json`, one file per channel: ChannelStateFileLeaf, §5).</summary>
+    /// <summary>
+    /// The connector's persisted state (§5, §15.11): one row store per channel, `messaging\teams\state-&lt;8 hex&gt;.db`
+    /// (ChannelStateDbLeaf; the Telegram bot's Msg::StateDb). The store keeps the state's document cut into rows: one row
+    /// per thread (the document's `topics` list, each element keyed by its `sessionId`) and one HEAD row for everything
+    /// else. A save writes only the rows whose text changed — so what changes often and belongs to one thread lives in
+    /// that thread's row, and the head stays small (a poll writes it again: the delta link).
+    /// </summary>
     struct ChannelState
     {
         /// <summary>The format version.</summary>
@@ -2798,9 +2890,7 @@ namespace Agentmaster::Teams
         std::map<std::wstring, Thread> threads;
         /// <summary>The watched messages.</summary>
         std::vector<Watched> watched;
-        /// <summary>The journal of Agentmaster's own posts: id → when (Unix ms).</summary>
-        std::map<std::wstring, int64_t> ownPosts;
-        /// <summary>The journal of Agentmaster's own reactions.</summary>
+        /// <summary>The journal of Agentmaster's own reactions (kept kJournalKeepMs).</summary>
         std::vector<OwnReaction> ownReactions;
         /// <summary>The legend's reactions at the last read.</summary>
         std::vector<Reaction> legendReactions;
@@ -2823,6 +2913,14 @@ namespace Agentmaster::Teams
         bool toldReadLost{ false };
         /// <summary>The owner was told that the connector cannot edit (as toldReadLost).</summary>
         bool toldEditLost{ false };
+        /// <summary>
+        /// The channel is being read from its start with NO thread row in the store (TEAMS_CHANNEL.md §15.11: a first
+        /// start, or a store that was lost). Until that read reaches the channel's present while this install works, a
+        /// card of this install's that the read lists is a candidate for adoption, and no new thread is posted (for
+        /// kAdoptHoldMaxMs of a run at most). Kept in the store: a run that ends in between starts the read over
+        /// (ResetForAdoption), since the cards it had found were only in memory.
+        /// </summary>
+        bool adopting{ false };
     };
 
     /// <summary>A message kind's word in the state file.</summary>
@@ -2962,7 +3060,12 @@ namespace Agentmaster::Teams
         }
     }
 
-    /// <summary>The state as the JSON of its file (§5).</summary>
+    /// <summary>
+    /// The state as its JSON document (§5, §15.11). The thread list is named `topics` and every element carries its
+    /// `sessionId`: by these two the row store (Msg::StateDb, SplitStateDocument) cuts the document into one row per
+    /// thread and one head row for the rest. ⚠ A member that changes often and belongs to one thread goes INTO that
+    /// thread's element — in the head it would make every save write the head row.
+    /// </summary>
     /// <param name="s">The state.</param>
     /// <returns>The document.</returns>
     /// <exception cref="std::bad_alloc">If the document cannot be allocated.</exception>
@@ -2991,6 +3094,12 @@ namespace Agentmaster::Teams
             o.Set(L"cardEffort", json::Value::MkStr(t.cardEffort));
             o.Set(L"cardContextK", json::Value::MkNum(static_cast<double>(t.cardContextK)));
             o.Set(L"closedShownMs", json::Value::MkNum(static_cast<double>(t.closedShownMs)));
+            // §15.11: when the session was found closed (the row's 30 days count from it), and what is known of a card
+            // that was adopted from the channel.
+            o.Set(L"closedAtMs", json::Value::MkNum(static_cast<double>(t.closedAtMs)));
+            o.Set(L"adopted", json::Value::MkBool(t.adopted));
+            o.Set(L"adoptedClosed", json::Value::MkBool(t.adoptedClosed));
+            o.Set(L"mirrorFromEnd", json::Value::MkBool(t.mirrorFromEnd));
             o.Set(L"createdMs", json::Value::MkNum(static_cast<double>(t.createdMs)));
             o.Set(L"lastCardEditMs", json::Value::MkNum(static_cast<double>(t.lastCardEditMs)));
             o.Set(L"transcriptPath", json::Value::MkStr(t.transcriptPath));
@@ -3011,9 +3120,21 @@ namespace Agentmaster::Teams
             o.Set(L"floorMs", json::Value::MkNum(static_cast<double>(t.floorMs)));
             o.Set(L"rootReactions", detail::ReactionsToJson(t.rootReactions));
             o.Set(L"firstPrompt", json::Value::MkStr(t.firstPrompt));
+            // §15.2's fourth test: this thread's own posts that no read has met yet ("t" = when, as in `seen`).
+            json::Value posted = json::Value::MkArr();
+            for (const auto& [id, ms] : t.ownPosts)
+            {
+                json::Value e = json::Value::MkObj();
+                e.Set(L"id", json::Value::MkStr(id));
+                e.Set(L"t", json::Value::MkNum(static_cast<double>(ms)));
+                posted.Push(std::move(e));
+            }
+            o.Set(L"ownPosts", std::move(posted));
             threads.Push(std::move(o));
         }
-        root.Set(L"threads", std::move(threads));
+        // ⚠ "topics", each element with its "sessionId": the row store cuts the document along exactly this list
+        // (Msg::SplitStateDocument). Another name would put every thread into the head row.
+        root.Set(L"topics", std::move(threads));
         json::Value watched = json::Value::MkArr();
         for (const Watched& w : s.watched)
         {
@@ -3028,15 +3149,6 @@ namespace Agentmaster::Teams
             watched.Push(std::move(o));
         }
         root.Set(L"watched", std::move(watched));
-        json::Value posts = json::Value::MkArr();
-        for (const auto& [id, ms] : s.ownPosts)
-        {
-            json::Value o = json::Value::MkObj();
-            o.Set(L"id", json::Value::MkStr(id));
-            o.Set(L"t", json::Value::MkNum(static_cast<double>(ms)));
-            posts.Push(std::move(o));
-        }
-        root.Set(L"ownPosts", std::move(posts));
         json::Value reactions = json::Value::MkArr();
         for (const OwnReaction& r : s.ownReactions)
         {
@@ -3064,12 +3176,15 @@ namespace Agentmaster::Teams
         root.Set(L"couldEdit", json::Value::MkBool(s.couldEdit));
         root.Set(L"toldReadLost", json::Value::MkBool(s.toldReadLost));
         root.Set(L"toldEditLost", json::Value::MkBool(s.toldEditLost));
+        // §15.11: the read of the whole channel for this install's cards is under way.
+        root.Set(L"adopting", json::Value::MkBool(s.adopting));
         return root;
     }
 
     /// <summary>
-    /// The state from its file (§5). A document of a NEWER format (a greater version) is refused, so an older build never
-    /// writes over what it does not understand (Rule #16); a missing member reads as empty.
+    /// The state from its document (§5). A document of a NEWER format (a greater version) is refused, so an older build
+    /// never writes over what it does not understand (Rule #16); a missing member reads as empty. The thread list is read
+    /// from `topics` (§15.11), or from `threads`, the list's name before the row store.
     /// </summary>
     /// <param name="v">The document.</param>
     /// <returns>The state, or nothing for a document that is not an object or is of a newer format.</returns>
@@ -3092,7 +3207,14 @@ namespace Agentmaster::Teams
         s.legendId = v.StrAt(L"legendId");
         s.searchId = v.StrAt(L"searchId");
         s.deltaLink = v.StrAt(L"deltaLink");
-        if (const json::Value* threads = v.Find(L"threads"); threads && threads->type == json::Value::Type::Arr)
+        // §15.11: the list is "topics" (the name the row store cuts the document by). "threads" was its name before the
+        // row store; a document that still has it is read the same way, and the next save writes "topics".
+        const json::Value* threads = v.Find(L"topics");
+        if (!threads || threads->type != json::Value::Type::Arr)
+        {
+            threads = v.Find(L"threads");
+        }
+        if (threads && threads->type == json::Value::Type::Arr)
         {
             for (const json::Value& o : threads->arr)
             {
@@ -3113,6 +3235,16 @@ namespace Agentmaster::Teams
                 t.cardEffort = o.StrAt(L"cardEffort");
                 t.cardContextK = o.I64At(L"cardContextK");
                 t.closedShownMs = o.I64At(L"closedShownMs");
+                // A row that was finished before `closedAtMs` existed: its session was closed by then at the latest, so
+                // its 30 days count from there (a row with no close time at all would never leave the store).
+                t.closedAtMs = o.I64At(L"closedAtMs");
+                if (t.closedAtMs == 0 && t.closedShownMs > 0)
+                {
+                    t.closedAtMs = t.closedShownMs;
+                }
+                t.adopted = o.BoolAt(L"adopted");
+                t.adoptedClosed = o.BoolAt(L"adoptedClosed");
+                t.mirrorFromEnd = o.BoolAt(L"mirrorFromEnd");
                 t.createdMs = o.I64At(L"createdMs");
                 t.lastCardEditMs = o.I64At(L"lastCardEditMs");
                 t.transcriptPath = o.StrAt(L"transcriptPath");
@@ -3138,6 +3270,17 @@ namespace Agentmaster::Teams
                 t.floorMs = o.Find(L"floorMs") ? o.I64At(L"floorMs") : (legacyMark > 0 ? legacyMark + 1 : 0);
                 t.rootReactions = detail::ReactionsFromJson(o.Find(L"rootReactions"));
                 t.firstPrompt = o.StrAt(L"firstPrompt");
+                if (const json::Value* posted = o.Find(L"ownPosts"); posted && posted->type == json::Value::Type::Arr)
+                {
+                    for (const json::Value& e : posted->arr)
+                    {
+                        const std::wstring postId = e.StrAt(L"id");
+                        if (!postId.empty())
+                        {
+                            t.ownPosts[postId] = e.I64At(L"t");
+                        }
+                    }
+                }
                 // The key is copied first: the map's slot must be found before `t` is moved into it.
                 const std::wstring key = t.sessionId;
                 s.threads[key] = std::move(t);
@@ -3162,17 +3305,11 @@ namespace Agentmaster::Teams
                 s.watched.push_back(std::move(w));
             }
         }
-        if (const json::Value* posts = v.Find(L"ownPosts"); posts && posts->type == json::Value::Type::Arr)
-        {
-            for (const json::Value& o : posts->arr)
-            {
-                const std::wstring id = o.StrAt(L"id");
-                if (!id.empty())
-                {
-                    s.ownPosts[id] = o.I64At(L"t");
-                }
-            }
-        }
+        // v1's journal of every post id (the head's "ownPosts") is gone (§15.11: a thread's own posts are in its row,
+        // Thread::ownPosts). The member is LOOKED AT here and not read: the save's residue rule (PERSISTENCE.md §17,
+        // StateCompat::LookedKeys) then knows it as a member this build understands and drops, and does not carry it on as
+        // "a newer build's" in a head row that every poll writes.
+        (void)v.Find(L"ownPosts");
         if (const json::Value* reactions = v.Find(L"ownReactions"); reactions && reactions->type == json::Value::Type::Arr)
         {
             for (const json::Value& o : reactions->arr)
@@ -3204,13 +3341,14 @@ namespace Agentmaster::Teams
         s.couldEdit = v.BoolAt(L"couldEdit");
         s.toldReadLost = v.BoolAt(L"toldReadLost");
         s.toldEditLost = v.BoolAt(L"toldEditLost");
+        s.adopting = v.BoolAt(L"adopting");
         return s;
     }
 
     /// <summary>
-    /// Drops what the state no longer needs (§5): journal entries older than kJournalKeepMs, watched messages past their
-    /// expiry, and handled new posts older than kDoneRootKeepMs. A thread is never dropped (a session's thread lives for
-    /// good).
+    /// Drops what the state's HEAD no longer needs (§5): own reactions older than kJournalKeepMs, watched messages past
+    /// their expiry, and handled new posts older than kDoneRootKeepMs. No thread row is dropped here: a closed session's
+    /// row leaves through DropExpiredClosedThreads (§15.11), and an open session's thread lives as long as the session.
     /// </summary>
     /// <param name="s">The state.</param>
     /// <param name="nowMs">The clock (Unix ms).</param>
@@ -3230,18 +3368,6 @@ namespace Agentmaster::Teams
                 ++it;
             }
         }
-        for (auto it = s.ownPosts.begin(); it != s.ownPosts.end();)
-        {
-            if (nowMs - it->second > kJournalKeepMs)
-            {
-                it = s.ownPosts.erase(it);
-                changed = true;
-            }
-            else
-            {
-                ++it;
-            }
-        }
         const size_t reactionsBefore = s.ownReactions.size();
         s.ownReactions.erase(std::remove_if(s.ownReactions.begin(), s.ownReactions.end(),
                                             [&](const OwnReaction& r) { return nowMs - r.atMs > kJournalKeepMs; }),
@@ -3251,6 +3377,42 @@ namespace Agentmaster::Teams
                                        [&](const Watched& w) { return w.expiresMs > 0 && w.expiresMs < nowMs; }),
                         s.watched.end());
         return changed || reactionsBefore != s.ownReactions.size() || watchedBefore != s.watched.size();
+    }
+
+    /// <summary>
+    /// Takes the rows of sessions that were closed longer than kClosedThreadKeepMs ago out of the state (TEAMS_CHANNEL.md
+    /// §15.11), with the watches that name those sessions (nothing reads their threads any more). The threads stay in
+    /// Teams; a session resumed later gets a new thread. An OPEN session's row never leaves this way: it has no close
+    /// time (Thread::closedAtMs is cleared when the session is seen open), and a row that was never found closed has none.
+    /// </summary>
+    /// <param name="s">The state (changed in place).</param>
+    /// <param name="nowMs">The clock (Unix ms, the PC's: the close times are the PC's too).</param>
+    /// <returns>The sessions whose rows left ("" never; empty = none left).</returns>
+    /// <exception cref="std::bad_alloc">If the list cannot be allocated (the state may then have lost some of the rows already).</exception>
+    inline std::vector<std::wstring> DropExpiredClosedThreads(ChannelState& s, int64_t nowMs)
+    {
+        std::vector<std::wstring> dropped;
+        for (auto it = s.threads.begin(); it != s.threads.end();)
+        {
+            if (it->second.closedAtMs > 0 && nowMs - it->second.closedAtMs > kClosedThreadKeepMs)
+            {
+                dropped.push_back(it->first);
+                it = s.threads.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        if (!dropped.empty())
+        {
+            s.watched.erase(std::remove_if(s.watched.begin(), s.watched.end(),
+                                           [&dropped](const Watched& w) {
+                                               return !w.sessionId.empty() && std::find(dropped.begin(), dropped.end(), w.sessionId) != dropped.end();
+                                           }),
+                            s.watched.end());
+        }
+        return dropped;
     }
 
     // ===== 12. Graph addresses and the sign-in forms ========================================================================
@@ -3905,19 +4067,21 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
-    /// The state file's name for a channel: "state-&lt;8 hex&gt;.json" from the team and the channel. One file per channel, so a
-    /// channel switched away from and back to finds its threads again; the ids are also inside the file, which settles a clash.
+    /// The name of a channel's state store (TEAMS_CHANNEL.md §15.11): "state-&lt;8 hex&gt;.db" from the team and the channel.
+    /// One store per channel, so a channel switched away from and back to finds its threads again; the ids are also inside
+    /// the store's head row, which settles a clash of two channels on one name. v1's design named a JSON file with the same
+    /// stem ("state-&lt;8 hex&gt;.json"): no build ever wrote one, and one found beside the store is not read.
     /// </summary>
     /// <param name="teamId">The team.</param>
     /// <param name="channelId">The channel.</param>
     /// <returns>The file name (no folder).</returns>
     /// <exception cref="std::bad_alloc">If the name cannot be allocated.</exception>
-    inline std::wstring ChannelStateFileLeaf(std::wstring_view teamId, std::wstring_view channelId)
+    inline std::wstring ChannelStateDbLeaf(std::wstring_view teamId, std::wstring_view channelId)
     {
         std::wstring key{ teamId };
         key += L'|';
         key += channelId;
-        return L"state-" + detail::HexU64(Fnv1a64(key)).substr(0, 8) + L".json";
+        return L"state-" + detail::HexU64(Fnv1a64(key)).substr(0, 8) + L".db";
     }
 
     /// <summary>What the cog's status line says (§10); the service fills it, BuildStatusLine words it.</summary>
@@ -4405,6 +4569,10 @@ namespace Agentmaster::Teams
         t.cardModel = face.place.model;
         t.cardEffort = face.place.effort;
         t.cardContextK = face.place.contextK;
+        // §15.11: Graph took a card from this row, so what the card shows is known from here on — a row that was adopted
+        // from the channel is a row like any other now.
+        t.adopted = false;
+        t.adoptedClosed = false;
     }
 
     /// <summary>What the card's step does about a card whose text differs from what Graph last took (DecideCardStep).</summary>
@@ -4484,6 +4652,38 @@ namespace Agentmaster::Teams
         default:
             return CardStepVerdict::Leave;
         }
+    }
+
+    /// <summary>
+    /// What the card's step does with a card that was ADOPTED from the channel (TEAMS_CHANNEL.md §15.11, Thread::adopted)
+    /// and differs from the card that is wanted. Its hashes are not known, so DecideCardStep's "did a fact change" cannot
+    /// be asked. Two things ARE known, exactly: the state line (the root's subject, which Graph returns as plain text) and
+    /// whether the card said "closed". They are what the owner scans in the channel's list of threads.
+    /// </summary>
+    /// <remarks>
+    /// A wrong state line, or a wrong open-or-closed, is edited now (inside the card's gap: a little later). A card with
+    /// both right is only redrawn: an open session's in the drawing lane (one card per 10 s across the channel,
+    /// SlowCardEditDue — after a lost store EVERY card is such a card, and they must not fill the outbox before the
+    /// mirror's posts), a closed session's not at all (it is final). The edit's answer records the card, and the row
+    /// is a row like any other from then on (RecordCardFace).
+    /// </remarks>
+    /// <param name="editQueued">An edit of this card is in the outbox.</param>
+    /// <param name="sameStateLine">The wanted card's subject is the adopted root's subject.</param>
+    /// <param name="sameClosed">The wanted card says "closed" exactly when the adopted card did.</param>
+    /// <param name="closed">The session is closed.</param>
+    /// <param name="sinceLastEditMs">How long ago this card was last edited by this row (a large value = never).</param>
+    /// <returns>The verdict.</returns>
+    inline CardStepVerdict AdoptedCardVerdict(bool editQueued, bool sameStateLine, bool sameClosed, bool closed, int64_t sinceLastEditMs) noexcept
+    {
+        if (editQueued)
+        {
+            return CardStepVerdict::Wait;
+        }
+        if (!sameStateLine || !sameClosed)
+        {
+            return sinceLastEditMs >= kCardEditGapMs ? CardStepVerdict::Edit : CardStepVerdict::Wait;
+        }
+        return closed ? CardStepVerdict::Leave : CardStepVerdict::Slow;
     }
 
     /// <summary>
@@ -5142,6 +5342,61 @@ namespace Agentmaster::Teams
     }
 
     /// <summary>
+    /// Notes a post of Agentmaster's own in a list of such posts (Thread::ownPosts for a session's thread; the service's
+    /// run-long list for every other place), and keeps the list at `most`: the oldest entries go. The list is §15.2's
+    /// fourth test — an id that is in it is Agentmaster's whatever its text starts with.
+    /// </summary>
+    /// <param name="ownPosts">The list (message id → when Graph wrote it, Unix ms); changed in place.</param>
+    /// <param name="messageId">The post ("" = nothing is noted).</param>
+    /// <param name="writtenMs">When Graph says it was written (Unix ms; 0 = not said).</param>
+    /// <param name="most">The list's bound.</param>
+    /// <exception cref="std::bad_alloc">If the list cannot grow.</exception>
+    inline void NoteOwnPost(std::map<std::wstring, int64_t>& ownPosts, const std::wstring& messageId, int64_t writtenMs, size_t most = kThreadOwnPostsMax)
+    {
+        if (messageId.empty())
+        {
+            return;
+        }
+        ownPosts[messageId] = writtenMs;
+        while (ownPosts.size() > most && !ownPosts.empty())
+        {
+            // The oldest by its time (the map is ordered by id, which says nothing): a list this long is rare, and short.
+            const auto oldest = std::min_element(ownPosts.begin(), ownPosts.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+            ownPosts.erase(oldest);
+        }
+    }
+
+    /// <summary>
+    /// After a read of a thread: takes out of the thread's own-posts list (Thread::ownPosts) every post the read has met
+    /// — it is in the thread's memory now (`seen`), which no read handles twice — and every post under the thread's floor,
+    /// which no read reaches. What stays are the posts no read has met yet.
+    /// </summary>
+    /// <param name="ownPosts">The list (changed in place).</param>
+    /// <param name="seen">The thread's memory after the read (Thread::seen).</param>
+    /// <param name="floorMs">The thread's floor after the read (Thread::floorMs).</param>
+    /// <returns>True when an entry was taken out.</returns>
+    inline bool ForgetReadOwnPosts(std::map<std::wstring, int64_t>& ownPosts, const std::vector<SeenReply>& seen, int64_t floorMs) noexcept
+    {
+        bool changed = false;
+        for (auto it = ownPosts.begin(); it != ownPosts.end();)
+        {
+            const std::wstring& id = it->first;
+            const bool met = std::any_of(seen.begin(), seen.end(), [&id](const SeenReply& r) { return r.id == id; });
+            // A post with no time (0) is never "under the floor": it stays until a read meets it, or the list's bound drops it.
+            if (met || (it->second > 0 && it->second < floorMs))
+            {
+                it = ownPosts.erase(it);
+                changed = true;
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>
     /// The owner's NEW replies in a thread that keeps ONE time mark, oldest first (§7.2): from a `replies?$top=N` answer
     /// (newest first), the replies that are the owner's own words (ClassifyInbound: the owner's user, a plain message, no
     /// sign, no marker of another tool, not in Agentmaster's own list) and newer than the last one read. The Search thread
@@ -5403,8 +5658,9 @@ namespace Agentmaster::Teams
     /// <param name="fingerprint">PostFingerprintOfBody of the queued post (0 = none: nothing is found).</param>
     /// <param name="sendBeganMs">Graph's time when the send's first try began (Unix ms).</param>
     /// <param name="answeredPostIds">The posts whose OWN answers came in this run, by message id (TeamsService::_answeredPostMs).
-    /// ⚠ Not the journal (ChannelState::ownPosts): a read of the channel can put this very post into the journal by its
-    /// fingerprint before the look runs, and the look must still find it.</param>
+    /// ⚠ Not a list of every post that is KNOWN as Agentmaster's (Thread::ownPosts, the service's run-long list): a read of
+    /// the channel can put this very post into such a list by its fingerprint before the look runs, and the look must still
+    /// find it.</param>
     /// <param name="wantRoot">The queued post is a root (true) or a reply (false).</param>
     /// <returns>The message's JSON inside `pageBody` — the answer the send would have got —, or null when the post is not
     /// on the page.</returns>
@@ -6702,5 +6958,409 @@ namespace Agentmaster::Teams
     {
         return m.replyToId.empty() && !m.deleted && m.messageType == L"message" && !ownerId.empty() && m.fromUserId == ownerId && m.subject == kLegendSubject &&
                SignOf(m.text) == kSignAgentmaster;
+    }
+
+    // ===== 26. The row store: a card's footer, and a lost store's threads found again =======================================
+    //
+    // TEAMS_CHANNEL.md §15.11. The store itself is the Telegram bot's Msg::StateDb (MessagingStateDb.h), which TeamsService
+    // opens, reads and writes; everything here decides or formats, and is tested without a file or a channel.
+    //
+    // Why threads are "found again": the store is the only record of which root is which session's thread. When it is lost
+    // (a new profile folder, a damaged file that was set aside), every open session would get a SECOND thread. So each card
+    // names, on its last line, the install that keeps it and its session; a run that starts with no thread row reads the
+    // whole channel anyway (the first sync), and takes each of its own cards back as that session's thread.
+
+    /// <summary>
+    /// The words between the install's id and the session's characters on a card's last line: the reader finds both by
+    /// them (ParseCardFooter). Never change them: a card posted with other words is not found again.
+    /// </summary>
+    inline constexpr std::wstring_view kCardFooterSession = L" · session ";
+    /// <summary>
+    /// How long, in one run, new threads wait for the read of the whole channel that looks for this install's cards
+    /// (ChannelState::adopting): 10 minutes. A channel of thousands of threads is read in a few (50 roots a request, one
+    /// request a second); a read that cannot finish (the reader is gone) must not keep new sessions without a thread for
+    /// good, so past this time a session gets a new thread whether or not an old card of it exists.
+    /// </summary>
+    inline constexpr int64_t kAdoptHoldMaxMs = 10LL * 60'000;
+
+    /// <summary>What a card's last line says (ParseCardFooter).</summary>
+    struct CardFooter
+    {
+        /// <summary>The id of the install that keeps the thread (InstallIdentity::id: 8 hex characters).</summary>
+        std::wstring installId;
+        /// <summary>That install's label ("WORK-PC · .agentmaster"): for the owner's eyes and the log; it decides nothing.</summary>
+        std::wstring label;
+        /// <summary>The session id's first 8 characters (all of a shorter id).</summary>
+        std::wstring sessionPrefix;
+    };
+
+    /// <summary>
+    /// A card's last line (§15.11): "&lt;label&gt; · &lt;install id&gt; · session &lt;the session's first 8 characters&gt;", for
+    /// example "WORK-PC · .agentmaster · 1a2b3c4d · session 9f8e7d6c". The owner reads which PC and profile host the
+    /// session; a run whose store was lost reads whose card it is.
+    /// </summary>
+    /// <param name="install">The install that posts the card.</param>
+    /// <param name="sessionId">The session.</param>
+    /// <returns>Plain text (the card's builder escapes it).</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    inline std::wstring CardFooterText(const InstallIdentity& install, std::wstring_view sessionId)
+    {
+        std::wstring line = install.label;
+        line += L" · ";
+        line += install.id;
+        line += kCardFooterSession;
+        line += sessionId.substr(0, 8);
+        return line;
+    }
+
+    /// <summary>
+    /// Reads a card's last line back from the card's plain text (CardFooterText's inverse). The LAST " · session " of the
+    /// text is taken — the footer is the card's last line, and a title or a first prompt that holds the same words stands
+    /// above it. What follows it on its line is the session's characters (1 to 8, none of them white space or a middle
+    /// dot); the 8 lower-case hex digits between the middle dot before it and it are the install's id.
+    /// </summary>
+    /// <param name="plainText">The root's plain text (PlainTextFromTeamsHtml).</param>
+    /// <returns>The footer; nothing for a text with no such line (the legend, the Search root, a card of v1).</returns>
+    /// <exception cref="std::bad_alloc">If the texts cannot be allocated.</exception>
+    inline std::optional<CardFooter> ParseCardFooter(std::wstring_view plainText)
+    {
+        // Teams may store a space beside an element as a no-break space: one spelling of a space for the searches below.
+        std::wstring t{ plainText };
+        std::replace(t.begin(), t.end(), L'\x00A0', L' ');
+        const size_t marker = t.rfind(kCardFooterSession);
+        if (marker == std::wstring::npos)
+        {
+            return std::nullopt;
+        }
+        const size_t after = marker + kCardFooterSession.size();
+        size_t lineEnd = t.find(L'\n', after);
+        if (lineEnd == std::wstring::npos)
+        {
+            lineEnd = t.size();
+        }
+        CardFooter footer;
+        footer.sessionPrefix = detail::Trim(std::wstring_view{ t }.substr(after, lineEnd - after));
+        const bool prefixOk = !footer.sessionPrefix.empty() && footer.sessionPrefix.size() <= 8 &&
+                              std::none_of(footer.sessionPrefix.begin(), footer.sessionPrefix.end(), [](wchar_t c) { return detail::IsSpace(c) || c == L'\x00B7'; });
+        if (!prefixOk)
+        {
+            return std::nullopt;
+        }
+        // The footer's own line, from its start to the marker: "<label> · <install id>".
+        const size_t lineBreak = marker == 0 ? std::wstring::npos : t.rfind(L'\n', marker - 1);
+        const size_t lineStart = lineBreak == std::wstring::npos ? 0 : lineBreak + 1;
+        const std::wstring_view head = std::wstring_view{ t }.substr(lineStart, marker - lineStart);
+        const size_t dot = head.rfind(L'\x00B7');
+        if (dot == std::wstring_view::npos)
+        {
+            return std::nullopt;
+        }
+        footer.installId = detail::Trim(head.substr(dot + 1));
+        footer.label = detail::Trim(head.substr(0, dot));
+        const bool hexId = footer.installId.size() == 8 &&
+                           std::all_of(footer.installId.begin(), footer.installId.end(), [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); });
+        if (!hexId || footer.label.empty())
+        {
+            return std::nullopt;
+        }
+        return footer;
+    }
+
+    /// <summary>
+    /// Does a card found in the channel say that its session is closed (§15.11)? The card's FIRST line is its state line,
+    /// and BuildCardHtml writes kCardClosedMark there for a session with no open tab.
+    /// </summary>
+    /// <param name="plainText">The root's plain text.</param>
+    /// <returns>True when the state line says "closed".</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be copied.</exception>
+    inline bool CardSaysClosed(std::wstring_view plainText)
+    {
+        std::wstring line{ plainText.substr(0, plainText.find(L'\n')) };
+        std::replace(line.begin(), line.end(), L'\x00A0', L' ');
+        return line.find(kCardClosedMark) != std::wstring::npos;
+    }
+
+    /// <summary>
+    /// The owner's first prompt as a card found in the channel shows it (§9.1, §15.11): a session that a post opened keeps
+    /// that post's words on its card, and the card is the only place in the thread that has them. They are what stands
+    /// between kCardFirstPromptLead and the card's last two lines (its legend and its footer), without the card's own
+    /// notice of a cut prompt.
+    /// </summary>
+    /// <remarks>
+    /// Taken only from a card whose shape is beyond doubt: its second-to-last line must be the legend line (it always
+    /// names 📊 status). A card that Teams stored with another line structure gives "" — its first prompt is then left
+    /// off the card at the next edit, which loses a line of the card and can never write a wrong line into it.
+    /// </remarks>
+    /// <param name="plainText">The root's plain text.</param>
+    /// <returns>The words; "" for a card with no first prompt, or one whose shape is not the expected one.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    inline std::wstring CardFirstPromptOf(std::wstring_view plainText)
+    {
+        std::wstring t{ plainText };
+        std::replace(t.begin(), t.end(), L'\x00A0', L' ');
+        const size_t lead = t.find(kCardFirstPromptLead);
+        if (lead == std::wstring::npos)
+        {
+            return {};
+        }
+        // The card's last two lines are its own: the footer (last) and the legend (before it).
+        const size_t footerBreak = t.rfind(L'\n');
+        if (footerBreak == std::wstring::npos || footerBreak == 0 || footerBreak <= lead)
+        {
+            return {};
+        }
+        const size_t legendBreak = t.rfind(L'\n', footerBreak - 1);
+        if (legendBreak == std::wstring::npos || legendBreak <= lead)
+        {
+            return {};
+        }
+        const std::wstring_view legendLine = std::wstring_view{ t }.substr(legendBreak + 1, footerBreak - legendBreak - 1);
+        if (NormalizeEmoji(legendLine).find(NormalizeEmoji(kEmojiStatus) + L" status") == std::wstring::npos)
+        {
+            return {}; // not the legend line: the card's lines are not where they are expected
+        }
+        const size_t from = lead + kCardFirstPromptLead.size();
+        std::wstring words = detail::Trim(std::wstring_view{ t }.substr(from, legendBreak - from));
+        if (words.size() >= kCardFirstPromptCut.size() && words.compare(words.size() - kCardFirstPromptCut.size(), kCardFirstPromptCut.size(), kCardFirstPromptCut) == 0)
+        {
+            words.resize(words.size() - kCardFirstPromptCut.size());
+        }
+        return words;
+    }
+
+    /// <summary>
+    /// Is a root one of THIS install's session cards (§15.11)? The owner's (an install posts as the owner), a plain
+    /// message that was not deleted, with Agentmaster's sign and a footer that names this install.
+    /// </summary>
+    /// <param name="root">The root as the delta gave it.</param>
+    /// <param name="ownerId">The owner's object id ("" = not known: no root counts).</param>
+    /// <param name="installId">This install's id (InstallIdentity::id).</param>
+    /// <returns>The card's footer; nothing for any other root.</returns>
+    /// <exception cref="std::bad_alloc">If the texts cannot be allocated.</exception>
+    inline std::optional<CardFooter> OwnCardFooter(const InboundMessage& root, std::wstring_view ownerId, std::wstring_view installId)
+    {
+        if (!root.replyToId.empty() || root.deleted || root.messageType != L"message" || ownerId.empty() || root.fromUserId != ownerId ||
+            SignOf(root.text) != kSignAgentmaster)
+        {
+            return std::nullopt;
+        }
+        std::optional<CardFooter> footer = ParseCardFooter(root.text);
+        if (!footer || footer->installId != installId)
+        {
+            return std::nullopt;
+        }
+        return footer;
+    }
+
+    /// <summary>
+    /// Is a root a 🔎 Search thread's root (§9.3, §15.11)? The owner's, a plain message, with the Search subject and
+    /// Agentmaster's sign. A run whose store was lost takes the youngest one as its Search thread, so no second one is
+    /// posted (one install works in a channel, §15.3: any Search root in it is this channel's).
+    /// </summary>
+    /// <param name="m">The root as the delta gave it.</param>
+    /// <param name="ownerId">The owner's object id.</param>
+    /// <returns>True for a Search root.</returns>
+    /// <exception cref="std::bad_alloc">If a normalized form cannot be allocated.</exception>
+    inline bool IsSearchRoot(const InboundMessage& m, std::wstring_view ownerId)
+    {
+        return m.replyToId.empty() && !m.deleted && m.messageType == L"message" && !ownerId.empty() && m.fromUserId == ownerId && m.subject == kSearchSubject &&
+               SignOf(m.text) == kSignAgentmaster;
+    }
+
+    /// <summary>A card of this install's that a read of the whole channel found: a thread that may be taken back (§15.11).</summary>
+    struct AdoptCandidate
+    {
+        /// <summary>The card: the thread's root.</summary>
+        std::wstring rootId;
+        /// <summary>The root's deep link.</summary>
+        std::wstring webUrl;
+        /// <summary>The root's subject: the card's state line as the channel shows it.</summary>
+        std::wstring subject;
+        /// <summary>When Graph says the root was written (Unix ms).</summary>
+        int64_t createdMs{ 0 };
+        /// <summary>When Graph says it last changed (Unix ms; 0 = not said).</summary>
+        int64_t changedMs{ 0 };
+        /// <summary>The card says "closed" (CardSaysClosed).</summary>
+        bool saysClosed{ false };
+        /// <summary>The first prompt the card shows (CardFirstPromptOf; "" = none).</summary>
+        std::wstring firstPrompt;
+        /// <summary>The root's reactions as the read listed them: nothing that is on the card already is an action later.</summary>
+        std::vector<Reaction> reactions;
+    };
+
+    /// <summary>
+    /// Keeps a card as a candidate, by its session's characters (§15.11). Of several cards that name one session (an old
+    /// thread whose row had left the store, and the thread made after it) the YOUNGEST is the session's thread; the same
+    /// card listed again replaces its own entry (its subject may have changed).
+    /// </summary>
+    /// <param name="candidates">The candidates, by the session's first characters (changed in place).</param>
+    /// <param name="footer">The card's footer (OwnCardFooter).</param>
+    /// <param name="root">The card.</param>
+    /// <exception cref="std::bad_alloc">If the candidate cannot be kept.</exception>
+    inline void NoteAdoptCandidate(std::map<std::wstring, AdoptCandidate>& candidates, const CardFooter& footer, const InboundMessage& root)
+    {
+        const auto it = candidates.find(footer.sessionPrefix);
+        if (it != candidates.end() && it->second.rootId != root.id && it->second.createdMs >= root.createdMs)
+        {
+            return; // a younger card of this session is kept already
+        }
+        AdoptCandidate c;
+        c.rootId = root.id;
+        c.webUrl = root.webUrl;
+        c.subject = root.subject;
+        c.createdMs = root.createdMs;
+        c.changedMs = root.modifiedMs;
+        c.saysClosed = CardSaysClosed(root.text);
+        c.firstPrompt = CardFirstPromptOf(root.text);
+        c.reactions = root.reactions;
+        candidates[footer.sessionPrefix] = std::move(c);
+    }
+
+    /// <summary>How many of the registry's sessions start with the same 8 characters, and the first of them.</summary>
+    struct PrefixMatch
+    {
+        /// <summary>How many sessions share the characters.</summary>
+        size_t count{ 0 };
+        /// <summary>The first session that has them (the only one when count is 1).</summary>
+        std::wstring id;
+    };
+
+    /// <summary>
+    /// The registry's session ids by their first 8 characters (§15.11): what a card's footer is looked up in. Built once
+    /// per look from SessionRegistry::Ids (ids only: no record is copied).
+    /// </summary>
+    /// <param name="ids">Every session id the registry knows, open or not.</param>
+    /// <returns>The index.</returns>
+    /// <exception cref="std::bad_alloc">If the index cannot be allocated.</exception>
+    inline std::map<std::wstring, PrefixMatch> SessionPrefixIndex(const std::vector<std::wstring>& ids)
+    {
+        std::map<std::wstring, PrefixMatch> index;
+        for (const std::wstring& id : ids)
+        {
+            if (id.empty())
+            {
+                continue;
+            }
+            PrefixMatch& match = index[id.substr(0, 8)];
+            if (match.count == 0)
+            {
+                match.id = id;
+            }
+            ++match.count;
+        }
+        return index;
+    }
+
+    /// <summary>What is done with a candidate card at one look (DecideAdoption).</summary>
+    enum class AdoptVerdict
+    {
+        /// <summary>Not now: the registry does not know such a session yet (the fleet loads after the connector starts), or
+        /// the session is closed and its card is older than a closed session's row is kept. The candidate stays.</summary>
+        Wait,
+        /// <summary>The card becomes the session's thread (AdoptedThread).</summary>
+        Adopt,
+        /// <summary>The candidate goes: two sessions share its characters, or the session has a thread already.</summary>
+        Drop
+    };
+
+    /// <summary>What decides DecideAdoption.</summary>
+    struct AdoptFacts
+    {
+        /// <summary>How many of the registry's sessions start with the footer's characters (PrefixMatch::count).</summary>
+        size_t sessionsWithPrefix{ 0 };
+        /// <summary>That session has a thread row already.</summary>
+        bool sessionHasThread{ false };
+        /// <summary>That session has an open tab now (SessionInfo::live).</summary>
+        bool sessionOpen{ false };
+        /// <summary>When the card last changed, else when it was written (Graph's times, Unix ms; 0 = not known).</summary>
+        int64_t cardChangedMs{ 0 };
+        /// <summary>Graph's time now.</summary>
+        int64_t graphNowMs{ 0 };
+    };
+
+    /// <summary>
+    /// Whether a card found in the channel becomes its session's thread now (§15.11). An OPEN session takes its card back
+    /// whatever the card's age. A session with no open tab takes it back while the card is younger than
+    /// kClosedThreadKeepMs — an older one's row would have left the store anyway — and waits otherwise: opened later in
+    /// this run, it still finds its card. A card whose characters two sessions share belongs to nobody (the wrong one of
+    /// the two would get the other's thread).
+    /// </summary>
+    /// <param name="f">The facts.</param>
+    /// <returns>The verdict.</returns>
+    inline AdoptVerdict DecideAdoption(const AdoptFacts& f) noexcept
+    {
+        if (f.sessionsWithPrefix == 0)
+        {
+            return AdoptVerdict::Wait;
+        }
+        if (f.sessionsWithPrefix > 1 || f.sessionHasThread)
+        {
+            return AdoptVerdict::Drop;
+        }
+        if (f.sessionOpen)
+        {
+            return AdoptVerdict::Adopt;
+        }
+        const bool olderThanARowIsKept = f.cardChangedMs > 0 && f.graphNowMs - f.cardChangedMs > kClosedThreadKeepMs;
+        return olderThanARowIsKept ? AdoptVerdict::Wait : AdoptVerdict::Adopt;
+    }
+
+    /// <summary>
+    /// The row of a thread that was taken back from a card found in the channel (§15.11): its history counts as replayed
+    /// (the thread holds it, from its earlier life), its mirror takes the transcript up at its end, and nothing that was
+    /// written under it before now is read (the floor) — neither a reply nor an emoji on the card acts after the fact.
+    /// What the card shows is not known (Thread::adopted), but for its state line and whether it said "closed".
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="c">The card.</param>
+    /// <param name="graphNowMs">Graph's time now: the thread's floor.</param>
+    /// <returns>The row.</returns>
+    /// <exception cref="std::bad_alloc">If the row cannot be allocated.</exception>
+    inline Thread AdoptedThread(const std::wstring& sessionId, const AdoptCandidate& c, int64_t graphNowMs)
+    {
+        Thread t;
+        t.sessionId = sessionId;
+        t.rootId = c.rootId;
+        t.webUrl = c.webUrl;
+        t.createdMs = c.createdMs;
+        t.stateLine = c.subject;
+        t.adopted = true;
+        t.adoptedClosed = c.saysClosed;
+        t.firstPrompt = c.firstPrompt;
+        t.historyDone = true;
+        t.mirrorFromEnd = true;
+        t.floorMs = graphNowMs;
+        t.rootReactions = c.reactions;
+        return t;
+    }
+
+    /// <summary>
+    /// A run that begins while the read for this install's cards was under way starts that read over (§15.11): the cards a
+    /// stopped run had found were only in its memory, and a read that goes on from a saved link would never list them
+    /// again. The delta link is cleared, so the first poll reads the channel from its start.
+    /// </summary>
+    /// <param name="s">The state as it was loaded (changed in place).</param>
+    /// <returns>True when the link was cleared (the state is then saved).</returns>
+    inline bool ResetForAdoption(ChannelState& s) noexcept
+    {
+        if (!s.adopting || s.deltaLink.empty())
+        {
+            return false;
+        }
+        s.deltaLink.clear();
+        return true;
+    }
+
+    /// <summary>
+    /// The byte after the last line break in the tail of a file (§15.11): where a mirror that takes a transcript up at
+    /// its END starts — the end of the last COMPLETE line, so a line that claude is still writing is read whole later.
+    /// </summary>
+    /// <param name="tail">The file's last bytes.</param>
+    /// <param name="tailStart">The offset of the tail's first byte in the file.</param>
+    /// <returns>The offset; -1 when the tail holds no line break (the caller reads a longer tail).</returns>
+    inline int64_t OffsetAfterLastLineBreak(std::string_view tail, int64_t tailStart) noexcept
+    {
+        const size_t lineBreak = tail.rfind('\n');
+        return lineBreak == std::string_view::npos ? -1 : tailStart + static_cast<int64_t>(lineBreak) + 1;
     }
 }

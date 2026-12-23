@@ -574,13 +574,16 @@ rights. So every read first asks whose message it is, and the answer must not de
   2. A system message, or a deleted one → ignored.
   3. Its text starts with one of the three signs, or with a marker of another tool (`teamsForeignMarkers`, which now
      applies to replies too) → a tool's post, never the owner's words.
-  4. Its id is in the thread's own list of seen ids as Agentmaster's → Agentmaster's (the belt for a post whose sign
-     Teams changed in a way nobody measured).
+  4. Its id is in the thread's own list of the posts Agentmaster made there (`Thread::ownPosts`) → Agentmaster's (the
+     belt for a post whose sign Teams changed in a way nobody measured).
   5. Anything else → the owner's: a prompt, a command, an answer.
 - **No memory is needed.** A lost answer, a sleep, a restart or a lost state file cannot turn Claude's reply into the
   owner's. `PostFingerprint` is no longer a test of the reader (it stays for the read before a retry, §15.10), and the
-  14-day journal `ownPosts` leaves the state (§15.11). Until M11 and M12 build those two, both stay in the code as
-  belts under the sign (§15.15).
+  14-day journal `ownPosts` of the whole channel left the state with M12 (§15.11).
+- **The list of test 4 is not the thread's read memory.** A post's id goes into its thread's row when its answer comes,
+  and a read that meets the reply takes it out again (the read memory, `Thread::seen`, has it from then on). The id is
+  never put into `seen` directly: an id that is there before a read met its reply ends a paged read at that reply, and a
+  burst of them raises the thread's floor above a reply of the owner's that no read has seen yet (§15.8).
 - **The price:** a message of the owner's must not start with 🤖, 👤 or ⚙️. The legend says so. Such a message gets no
   status emoji, which is how the owner sees that it was not taken.
 - **The text reader keeps emoji.** `PlainTextFromTeamsHtml` writes the `alt` text of an `<emoji>` element and of an
@@ -789,16 +792,62 @@ moment where that is too much. The last gates are the functions that hand words 
   (MESSAGING.md §21.64) used as it is. The document's thread list is named `topics` with a `sessionId` in each element,
   which is how that store cuts a document into rows: one row per thread, one head row for the rest. A save writes the
   rows that changed. The Teams state never ran anywhere, so nothing is migrated; a `state-<8 hex>.json` found beside it
-  is ignored.
+  is ignored. As built (M12):
+  - **Every save is durable** (`synchronous=FULL`), at most one every 2 s: a commit lost in a power cut would make the
+    next run post a thread's lines, or run the owner's reply, a second time.
+  - **The head row must stay small**, because a poll writes it again (the delta link changes). So the journal of post
+    ids left it (below), the journal of Agentmaster's own emoji keeps one day in place of 14 (every one of them is a
+    status emoji, which no rule reads as an action), and a link that is the same text marks nothing as changed.
+  - **A store that cannot be used is never written over and never worked around** (`TeamsService::_loadState`):
+
+    | The store | What the start does |
+    |---|---|
+    | is not there | makes it; the state is empty |
+    | is damaged (not a database, a failed check, a row that is no JSON, a document this build cannot read, another channel's state) | renames it aside with its bytes (`….could-not-read-<stamp>`, its log files with it), makes a new one, and looks for its threads in the channel (below) |
+    | cannot be opened now, is held by another writer, or holds a newer build's format | loads nothing and writes nothing; the status line says why; **the connector does no work** until a later try (every minute) opens it |
+
+    A connector that cannot remember what it posted would post every thread a second time, so it waits.
+  - What the stored document holds that this build does not understand is carried over by every save (PERSISTENCE.md
+    §17: the residue and the writer stamp), in the head and in each row.
 - **What a thread's row holds:** the root's id and link, the card's confirmed hash, the hash of its facts, its state
   line and its model, effort and context size (§15.10), the transcript's path and cursor, `historyDone`, the seen ids
-  and the floor (§15.8), the root's reactions at the last read, the first prompt, and `closedAtMs` / `closedShownMs`
-  (`closedShownMs` since M11; `closedAtMs` comes with the 30 days of M12).
+  and the floor (§15.8), the root's reactions at the last read, the first prompt, `closedAtMs` / `closedShownMs`, the
+  ids of Agentmaster's own posts in the thread that no read has met yet (`ownPosts`, 200 at most: §15.2's fourth
+  test), and for a row that was taken back from the channel `adopted`, `adoptedClosed` and `mirrorFromEnd`.
 - **A closed session's row leaves the store 30 days after it closed.** Its thread stays in Teams. A session resumed
-  later gets a new thread.
+  later gets a new thread. As built: `closedAtMs` is set when the threads' step first finds the session closed
+  (`ThreadSessionIsClosed`: never inside the start-up hold), cleared when the session is open again, and the hourly
+  housekeeping drops the row, with the watches that name its session (`DropExpiredClosedThreads`).
 - **A card's footer** names the install's label and the session's first 8 characters. At a first sync with no thread
   rows (a lost store), a root whose footer names this install and a session the registry knows is adopted as that
-  session's thread (its history marked done, its floor set to now), so a lost store makes no second threads.
+  session's thread (its history marked done, its floor set to now), so a lost store makes no second threads. As built:
+  - **The footer** is the card's last line: `<label> · <install id> · session <8 characters>`
+    (`WORK-PC · .agentmaster · 1a2b3c4d · session 9f8e7d6c`). The install's id decides (§15.3: it outlives a lost
+    store); the label is for the owner's eyes. The reader takes the LAST such line (`ParseCardFooter`), so a title or a
+    first prompt with the same words cannot be read as it.
+  - **The read:** a poll that reads the channel from its start while the store holds no thread row sets
+    `ChannelState::adopting`. Until that read reaches the channel's present while the install works, every root that
+    is one of this install's cards is kept as a CANDIDATE (`_noteCard`; of several cards of one session the youngest),
+    and the youngest 🔎 Search root as the Search thread. A run that ends in between starts the read over
+    (`ResetForAdoption`: the candidates were in memory).
+  - **No new thread is posted while that read runs**, for 10 minutes of a run at most (`kAdoptHoldMaxMs`: a read that
+    cannot finish must not keep new sessions without a thread). This also holds at a first start in a channel, where
+    the read finds no card.
+  - **The session takes its card when the registry knows it** (`_adoptStep`, the tick). The connector starts before
+    the first window loads the fleet, so a card can be found before its session is known: it waits, and is looked at
+    again when the registry's number of sessions changed or a session with no thread asks for its card. An open
+    session takes its card whatever the card's age; a closed one while the card is younger than 30 days; a card whose
+    8 characters two sessions share belongs to nobody.
+  - **The adopted row:** the history counts as replayed; the mirror takes the transcript up at the end of its last
+    complete line (`_mirrorFromEnd`); nothing written under the root before now is read (the floor), and an emoji
+    that is on the card already is no action; the first prompt the card shows stays on it (`CardFirstPromptOf`, taken
+    only from a card whose lines are where they are expected).
+  - **The adopted card costs no call by itself.** Its hashes are not known; its state line (the root's subject) and
+    whether it said "closed" are. Wrong in either: one edit now. Right in both: an open session's card is redrawn in
+    the drawing lane (one card per 10 s, not in a run's first minutes: after a lost store every card is such a card),
+    and a closed session's card is final (`AdoptedCardVerdict`).
+  - **What is not found again:** an install that cannot read the channel (a mirror, §15.3) cannot look for its cards,
+    and the cards of v1 have no footer.
 - **The tick** (`c01eee655`'s changes, made for the Telegram bot): it reads the registry's shared lean records
   (`SharedLiveForScan`, no copy); a card's text is built only for a session whose record changed since the last pass (a
   registry observer marks it); a thread's transcript is asked for only when the transcript watcher saw the file move
@@ -867,7 +916,7 @@ moment where that is too much. The last gates are the functions that hand words 
 | M9 | A fake channel for the harness (a seam under `GraphClient`); the sign rule and the text reader's emoji (§15.2); Graph's clock (§15.5); the paged thread read and the thread's memory (§15.8, without its last two rules: M11); the age rule and the emoji rule (§15.9) | yes (§15.15; not compiled: D-C11) | the m5 harness (at home); O9, O15 |
 | M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10, without the PC's notification: M16) | yes (§15.15; not compiled: D-C11) | the harness; two installs, live |
 | M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | yes, in three parts (§15.15; not compiled: D-C11): the poll; the read before a retry, the card rules, the status emoji; the tick | the harness; O10, O12; a count of requests in the log |
-| M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | no | the harness |
+| M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | yes (§15.15; not compiled: D-C11) | the harness; a lost profile, live |
 | M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
 | M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | no | the harness |
@@ -1078,3 +1127,47 @@ moment where that is too much. The last gates are the functions that hand words 
 - **What it saves:** with a fleet at rest and a healthy transcript watch, a pass of the threads' step builds no card
   and asks the file system nothing about a thread (the folder colors are read every 30 s); before, each pass copied
   every open session's record, built every card and made one stat per thread.
+
+**M12: the row store, a closed session's 30 days, a lost store's threads (2026-12-23; not compiled, D-C11).**
+
+- **The store (§15.11).** `TeamsService::_stateDb` is a `Msg::StateDb` on `state-<8 hex>.db` (`ChannelStateDbLeaf`).
+  `_loadState` opens it on the tick thread and returns whether the state can be saved; `_tickLoop` does nothing of the
+  channel until it can, and tries again every minute (`kStoreRetryMs`). `_saveState` writes the changed rows, durable,
+  with the residue of the stored document (`TeamsStateResidue`, `StateCompat::ApplyResidue`) and the writer stamp; the
+  stop closes the store (its lock would make the next start's open read-only), and the app's close folds its log into
+  the file. `SetStoreAside` keeps a damaged store's bytes. The document: `ChannelStateToJson` names the thread list
+  `topics`; `ChannelStateFromJson` reads `topics`, or `threads` (the name before M12).
+- **The journal of post ids left the head.** `ChannelState::ownPosts` is gone. `_journalPost(r, rootId)` notes a reply
+  in a session's thread in that thread's row (`Thread::ownPosts`, `NoteOwnPost`, 200 at most), and any other post in a
+  list of the run (`_runOwnPosts`). `_readThreadPages` classifies against the thread's list and then takes out what
+  the read met (`ForgetReadOwnPosts`). The design named "the thread's own list of seen ids" for this; put into that
+  read memory, the ids would end a paged read early and raise the floor (§15.2), so the row has a list of its own.
+- **The head row.** `kJournalKeepMs` is one day (own emoji); `_readDeltaPages` marks the state as changed only when the
+  link's text changed.
+- **A closed session's 30 days.** `Thread::closedAtMs`, set and cleared by `_threadsStep`; `DropExpiredClosedThreads`
+  in `_housekeeping`; `kClosedThreadKeepMs`.
+- **The footer and the adoption.** `CardFacts::footer`, `CardFooterText`, `ParseCardFooter`, `CardSaysClosed`,
+  `CardFirstPromptOf`, `OwnCardFooter`, `IsSearchRoot`, `AdoptCandidate`, `NoteAdoptCandidate`, `SessionPrefixIndex`,
+  `DecideAdoption`, `AdoptedThread`, `AdoptedCardVerdict`, `ResetForAdoption`, `OffsetAfterLastLineBreak` (all pure).
+  In the service: `ChannelState::adopting` set by `_pollOnce` and cleared by `_readDeltaPages`; `_noteCard` (from
+  `_onChangedRoot`); `_adoptStep` (first in `_threadsStep`); the hold on new threads and on the Search root; the
+  adopted card's verdict in `_cardStep`; `_mirrorFromEnd` in `_mirrorStep`.
+- **Found on the way, in the code this milestone read:**
+  - The connector starts before the first window loads the fleet. An adoption that asked the registry once, when the
+    read ended, would have found no session and posted second threads; so a card waits for its session.
+  - The start's checks keep the first sync's roots in memory and handle them in the poll that makes the install work.
+    The tick could post a session's new thread in the moment between "works" and that poll's look at the kept roots;
+    the hold on new threads while `adopting` is set closes it.
+  - A closed session with no transcript path in its row was looked up by a walk of every project folder. After a lost
+    store every closed session's row is such a row, so the index is asked first and the walk only confirms a "none".
+  - `_holdStep`'s mirror (an install that cannot read) would have waited 10 minutes at every start for a read that an
+    earlier run began; it gives that read up.
+- **The harness.** The peer opens, saves and closes a real store in a scratch folder (`OpenStore`, `Save`,
+  `CloseStore`, `StoreRows`), runs the housekeeping, the adoption and one thread's transcript step.
+  `tests_teams.cpp`: `TestTeamsRowStore`. `tests_teams_service.cpp`: scenarios 28 to 32 (the store in each state a
+  start can find it in; a thread's own posts and the reader's fourth test; the 30 days; a lost store; the mirror's
+  start at the transcript's end).
+- **What the owner sees differently:** every card ends with a line that names the PC, the profile and the session;
+  after a lost profile or a damaged store the old threads go on, with no second thread and no second Search thread; a
+  closed session's thread is forgotten 30 days later (a session resumed after that gets a new one); and a store that
+  cannot be used shows in the status line, with a connector that waits for it.

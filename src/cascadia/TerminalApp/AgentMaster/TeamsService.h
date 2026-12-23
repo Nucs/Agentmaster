@@ -8,7 +8,7 @@
 //   * the TICK thread: the two token sources (TeamsAuth.h) and which one makes which call (the router, TeamsModels.h
 //     PickTokenFor), the device-code sign-in, the session threads (a root post that is the card, edited as the session
 //     changes; the history replay; the live mirror with its alerts; the approval notice), the legend post and its fleet
-//     board, the state file;
+//     board, the state store (its load at a start, its saves, the rows that leave it);
 //   * the SEND thread: the outbox — every Graph write in priority order, one call per 1.2 s for the channel (§6.5), a 429's
 //     Retry-After, retries with back-off, a 401 that renews the token once, a 403 that moves the call to the other token, and
 //     LANES: one session's posts go out strictly in order;
@@ -23,16 +23,24 @@
 // Both Agentmaster and the owner write AS THE OWNER. Since M9 (TEAMS_CHANNEL.md §15.2) every post of Agentmaster's starts
 // with a SIGN (TeamsModels.h SignedPostHtml), and a message that starts with a sign is never read as the owner's
 // (ClassifyInbound): that needs no memory, so a lost answer, a sleep or a restart cannot turn Claude's reply into a prompt.
-// The journal of post ids and the 10-minute fingerprint of a queued post stay as belts under it. The emoji actions (M5)
-// and new sessions (M6) are built on it.
+// Two belts stay under it: the ids of Agentmaster's own posts — each thread's in that thread's row (Thread::ownPosts, since
+// M12; every other place's in a list of this run, _runOwnPosts) — and the 10-minute fingerprint of a queued post. The emoji
+// actions (M5) and new sessions (M6) are built on it.
 //
 // Also since M9: a time Graph wrote is judged by GRAPH's clock (_graphNowMs: the PC's clock corrected by the Date header
 // of Graph's answers, §15.5), never by the PC's alone; a session thread is read by PAGES against the thread's memory of
 // seen replies (_readThreadReplies, §15.8); and what an old message or an emoji does is decided by its age and by the
 // legend (§15.9), not by "written before this run".
 //
-// Every entry point is no-throw (a failure is logged and the status line says it); every catch logs (Rule #18). The state
-// file (<profile>\messaging\teams\state-<channel>.json) is written only through WriteStateDocument (Rule #16). Nothing runs
+// The STATE (M12, TEAMS_CHANNEL.md §15.11) is a row store, <profile>\messaging\teams\state-<8 hex>.db: the Telegram bot's
+// Msg::StateDb, one row per thread and one head row for the rest, so a save writes the rows that changed and nothing
+// else. A store that cannot be used is never written over and never worked around: a damaged one is set aside with its
+// bytes (Rule #16) and made again; one that is only unavailable, read-only, of a newer format or another channel's keeps
+// the connector from working until it opens (a connector that cannot remember what it posted would post it twice). A
+// store that was lost costs no second thread: every card names its install and its session on its last line, and a run
+// with no thread row takes its own cards back (_noteCard, _adoptStep).
+//
+// Every entry point is no-throw (a failure is logged and the status line says it); every catch logs (Rule #18). Nothing runs
 // on a UI thread: Apply and Stop join the threads, which never wait long (an HTTP call in flight is aborted, and the Azure
 // CLI's run is detached).
 
@@ -55,7 +63,9 @@
 
 #include "GraphClient.h"
 #include "Messaging.h" // Msg::ServiceHooks: the window-hosted seams, the same ones the Telegram connector uses
+#include "MessagingStateDb.h" // Msg::StateDb: the state's row store (TEAMS_CHANNEL.md §15.11; the Telegram bot's store, used as it is)
 #include "Persistence.h" // DirColorIndex: the folder colors the cards and the board read
+#include "StateCompat.h" // StateCompat::ResidueNode: what the stored document holds that this build does not understand (PERSISTENCE.md §17)
 #include "TeamsAuth.h"
 #include "TeamsModels.h"
 
@@ -246,8 +256,9 @@ namespace Agentmaster::Teams
         std::wstring StatusText() const;
 
         /// <summary>
-        /// The app is closing (its last window closed; TerminateProcess follows, so no Stop runs): the state file gets its last
-        /// save now. Runs under the engine's window mutex and takes only the service's short locks. Never throws.
+        /// The app is closing (its last window closed; TerminateProcess follows, so no Stop runs): the state store gets its
+        /// last save now, and its log is folded into the database file. Runs under the engine's window mutex and takes only
+        /// the service's short locks and the save's (a save in progress is waited for: milliseconds). Never throws.
         /// </summary>
         void NoteAppClosing() noexcept;
 
@@ -736,9 +747,24 @@ namespace Agentmaster::Teams
         /// <param name="sessionId">The session.</param>
         /// <param name="commitTo">The new cursor.</param>
         void _commit(const std::wstring& sessionId, int64_t commitTo) noexcept;
-        /// <summary>Journals a post Agentmaster made (§7.2), from its answer. Never throws.</summary>
+        /// <summary>
+        /// Journals a post Agentmaster made (§7.2, §15.2's fourth test), from its answer: its id is known as Agentmaster's
+        /// own from now on, whatever a read makes of its text. A reply in a SESSION's thread goes into that thread's row
+        /// (Thread::ownPosts, §15.11: a read takes it out again once it met the reply); any other post — a root, a reply
+        /// under the legend, in the Search thread or under the owner's new post — into this run's list (_runOwnPosts).
+        /// Never throws.
+        /// </summary>
         /// <param name="r">The answer (a failure journals nothing).</param>
-        void _journalPost(const GraphResult& r) noexcept;
+        /// <param name="rootId">The root of the thread the post went into ("" = the post is a root itself).</param>
+        void _journalPost(const GraphResult& r, const std::wstring& rootId) noexcept;
+        /// <summary>
+        /// Notes a message as Agentmaster's own by its id (the two lists of _journalPost). The caller holds `_mtx`.
+        /// </summary>
+        /// <param name="messageId">The message ("" = nothing is noted).</param>
+        /// <param name="rootId">The root of its thread ("" = it is a root).</param>
+        /// <param name="writtenMs">When Graph says it was written (Unix ms; 0 = not said).</param>
+        /// <exception cref="std::bad_alloc">If a list cannot grow.</exception>
+        void _noteOwnPostLocked(const std::wstring& messageId, const std::wstring& rootId, int64_t writtenMs);
         /// <summary>
         /// Remembers a post's fingerprint (PostFingerprint) for its thread, so the poll knows it as Agentmaster's even before the
         /// send's answer journals its id. The fingerprint is made of the body AS IT IS SENT (signed: SignedPostHtml), since that
@@ -1303,7 +1329,11 @@ namespace Agentmaster::Teams
         /// <returns>The lines.</returns>
         /// <exception cref="std::bad_alloc">If the lines cannot be allocated.</exception>
         std::vector<FleetLine> _fleetLines(size_t& more);
-        /// <summary>Prunes the journal hourly and saves the state when it changed.</summary>
+        /// <summary>
+        /// Hourly: prunes the head's lists (PruneChannelState) and takes the rows of sessions closed more than 30 days ago
+        /// out of the state (DropExpiredClosedThreads, §15.11; their threads stay in Teams). Every pass: saves the state
+        /// when it changed. Never throws.
+        /// </summary>
         /// <param name="nowMs">The clock (Unix ms).</param>
         void _housekeeping(int64_t nowMs) noexcept;
         /// <summary>Queues a Graph write (its `seq` is set here) and wakes the send thread.</summary>
@@ -1369,14 +1399,65 @@ namespace Agentmaster::Teams
         /// <returns>The pairs.</returns>
         /// <exception cref="std::bad_alloc">If the list cannot be allocated.</exception>
         std::vector<RefusedPair> _refusedNow(int64_t nowMs);
-        /// <summary>Loads the channel's state file (or its previous copy) at a start; a file it cannot use is kept aside before
-        /// the first save replaces it.</summary>
+        /// <summary>
+        /// Opens the channel's state store and loads the state from it (§15.11), on the tick thread at a start:
+        /// &lt;profile&gt;\messaging\teams\state-&lt;8 hex&gt;.db, made when it is not there.
+        /// </summary>
+        /// <remarks>
+        /// What it does with a store it cannot simply use:
+        /// - DAMAGED (not a database, a failed check, a row that is no JSON, a document this build cannot read, or one of
+        ///   another channel): the file is renamed aside with its bytes (".could-not-read-&lt;stamp&gt;", Rule #16) and a new,
+        ///   empty store is made. The run then starts with no thread row, and takes its cards back from the channel.
+        /// - NOT USABLE NOW (it cannot be opened, another process holds its lock, its format or its document's is a newer
+        ///   build's, or it could not be moved aside): nothing is written and nothing is loaded. The connector does no
+        ///   work until a later try opens it (kStoreRetryMs): a run that cannot save what it posts would post it twice.
+        /// A run that ended while the channel was being read for this install's cards starts that read over
+        /// (ResetForAdoption).
+        /// </remarks>
+        /// <returns>True when the state is loaded and can be saved; false when the store cannot be used now (the reason is
+        /// the status line's problem, and the log's).</returns>
         /// <exception cref="std::bad_alloc">If the state cannot be allocated.</exception>
-        void _loadState();
-        /// <summary>Saves the state when it changed, at most once per 2 s unless forced (one writer at a time).</summary>
-        /// <param name="force">Save now even within the gap (a stop, the app closing).</param>
+        bool _loadState();
+        /// <summary>
+        /// Saves the state when it changed, at most once per 2 s unless forced (one writer at a time): the rows of the
+        /// store that differ from what it holds, in one transaction that is durable when it returns (a power cut after it
+        /// loses nothing: a lost commit would make the next run post or run something a second time). What the stored
+        /// document holds that this build does not understand is carried over (PERSISTENCE.md §17). With no store open
+        /// nothing is saved, and the state stays as changed.
+        /// </summary>
+        /// <param name="force">Save now even within the gap (a stop, the app closing, before the owner's replies run).</param>
         /// <exception cref="std::bad_alloc">If the document cannot be built.</exception>
         void _saveState(bool force);
+        /// <summary>
+        /// A root that belongs to no thread, while the channel is read for this install's cards (§15.11,
+        /// ChannelState::adopting): one of this install's session cards is kept as a candidate (NoteAdoptCandidate: the
+        /// youngest card of a session wins), and a 🔎 Search root as the Search thread's candidate while the state knows
+        /// none. Outside such a read nothing is kept: a card with no row then belongs to a session whose row left after
+        /// its 30 days, and that session gets a new thread.
+        /// </summary>
+        /// <param name="root">The root as the delta gave it.</param>
+        /// <returns>True when the root is one of this install's cards or a Search root (nothing else is done with it).</returns>
+        /// <exception cref="std::bad_alloc">If the candidate cannot be kept.</exception>
+        bool _noteCard(const InboundMessage& root);
+        /// <summary>
+        /// The tick's half of the adoption (§15.11), at the top of the threads' step: once the read of the channel is
+        /// done, each candidate card whose session the registry knows becomes that session's thread (DecideAdoption,
+        /// AdoptedThread), and the Search thread's candidate becomes the Search thread. A card whose session is not known
+        /// yet waits (the fleet loads after the connector starts): it is looked at again whenever the registry's number
+        /// of sessions changed, or a session with no thread asked for its card.
+        /// </summary>
+        /// <exception cref="std::bad_alloc">If a row cannot be made.</exception>
+        void _adoptStep();
+        /// <summary>
+        /// Sets the cursor of a thread whose mirror takes its transcript up at the END (§15.11, Thread::mirrorFromEnd):
+        /// the byte after the file's last complete line, and the mark is cleared. A file that is not there, or that
+        /// changed under the read, leaves the mark set.
+        /// </summary>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="path">Its transcript.</param>
+        /// <returns>True when the thread's cursor is set (the mirror may read from it); false when it is not, this time.</returns>
+        /// <exception cref="std::bad_alloc">If the file's tail cannot be read into memory.</exception>
+        bool _mirrorFromEnd(const std::wstring& sessionId, const std::wstring& path);
         /// <summary>Records the newest problem for the status line, and logs it when it changed ("" clears it).</summary>
         /// <param name="problem">The problem, one line.</param>
         void _noteProblem(std::wstring problem) noexcept;
@@ -1401,8 +1482,27 @@ namespace Agentmaster::Teams
 
         /// <summary>Serializes Apply and Stop (taken before `_mtx`, never while holding it).</summary>
         std::mutex _applyMtx;
-        /// <summary>One writer of the state file at a time (taken before `_mtx`).</summary>
+        /// <summary>
+        /// One writer of the state store at a time (taken before `_mtx`). It also guards the store itself and what goes
+        /// with it: `_stateDb` and `_stateDbResidue` are touched only by the thread that holds it.
+        /// </summary>
         std::mutex _saveMtx;
+        /// <summary>
+        /// The channel's state store (TEAMS_CHANNEL.md §15.11): state-&lt;8 hex&gt;.db, opened by _loadState and closed by the
+        /// stop. Null = no store is open (before the load, after the stop, or the store cannot be used now): nothing is
+        /// saved then. Under `_saveMtx`.
+        /// </summary>
+        std::unique_ptr<Msg::StateDb> _stateDb;
+        /// <summary>
+        /// What the stored document holds that this build does not understand (a newer build's members; PERSISTENCE.md
+        /// §17): put back into every document that is saved. Null = nothing. Under `_saveMtx`.
+        /// </summary>
+        std::shared_ptr<const StateCompat::ResidueNode> _stateDbResidue;
+        /// <summary>
+        /// The last save's write failed: the status line says so (once: the problem's text), and the first write that
+        /// succeeds takes the problem away again. Under `_saveMtx`.
+        /// </summary>
+        bool _stateWriteFailing{ false };
         /// <summary>Guards every member below.</summary>
         mutable std::mutex _mtx;
         /// <summary>Wakes the tick and send loops (on `_mtx`).</summary>
@@ -1427,18 +1527,35 @@ namespace Agentmaster::Teams
 
         /// <summary>The channel's state.</summary>
         ChannelState _state;
-        /// <summary>Its file (&lt;profile&gt;\messaging\teams\state-&lt;8 hex&gt;.json).</summary>
+        /// <summary>Its store's file (&lt;profile&gt;\messaging\teams\state-&lt;8 hex&gt;.db; "" = the service was never started).</summary>
         std::wstring _stateFile;
         /// <summary>The state changed since the last save.</summary>
         bool _stateDirty{ false };
-        /// <summary>The file was read (or written) fine in this run: only then is it copied to ".prev" before a save.</summary>
-        bool _stateFileReadable{ false };
         /// <summary>When the state was last saved (Unix ms).</summary>
         int64_t _lastSaveMs{ 0 };
-        /// <summary>When ".prev" was last refreshed (Unix ms).</summary>
-        int64_t _lastPrevCopyMs{ 0 };
-        /// <summary>When the journal was last pruned (Unix ms).</summary>
+        /// <summary>When the head's lists and the closed rows were last pruned (Unix ms).</summary>
         int64_t _lastPruneMs{ 0 };
+        /// <summary>
+        /// Posts known as Agentmaster's own by their id that belong to NO session's thread: a root (a card, the legend, the
+        /// Search root), a reply under the legend, in the Search thread or under the owner's new post. Message id → when
+        /// (Unix ms). §15.2's fourth test for those places; a reply in a session's thread is in that thread's row
+        /// (Thread::ownPosts). This run's only: those places are read against a time mark of this run, and a root's id is in
+        /// the state by itself. kRunOwnPostsMax at most.
+        /// </summary>
+        std::map<std::wstring, int64_t> _runOwnPosts;
+        /// <summary>
+        /// The cards of this install's that the read of the whole channel found and that are no session's thread yet, by
+        /// the session's first 8 characters (§15.11, _noteCard). In memory only: a run that ends starts the read over.
+        /// </summary>
+        std::map<std::wstring, AdoptCandidate> _adoptCandidates;
+        /// <summary>The youngest 🔎 Search root that read found while the state knows none ("" = none).</summary>
+        std::wstring _searchCandidateId;
+        /// <summary>When Graph says that root was written (Unix ms).</summary>
+        int64_t _searchCandidateMs{ 0 };
+        /// <summary>The candidates are to be looked at by the tick's next pass (_adoptStep): the read is done, or a session asked for its card.</summary>
+        bool _adoptDue{ false };
+        /// <summary>How many sessions the registry knew at the last look (a change is a reason to look again: the fleet loaded).</summary>
+        size_t _adoptSeenCount{ 0 };
 
         /// <summary>The outbox (small: a linear scan picks the next).</summary>
         std::vector<OutboxItem> _outbox;

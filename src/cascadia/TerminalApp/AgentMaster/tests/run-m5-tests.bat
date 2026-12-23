@@ -262,7 +262,9 @@ REM tests_teams_service.cpp: TEAMS_CHANNEL.md 15 (v2) - the REAL TeamsService ag
 REM (teams_test_peer.h: FakeChannel derives from GraphClient and answers Graph's calls from memory; TeamsServiceTestPeer
 REM is the friend TeamsService.h names). It runs one poll or the queued writes with no thread, no wait and no network,
 REM on a service that is never started. No new LINK dependency: TeamsService.cpp, GraphClient.cpp and TeamsAuth.cpp
-REM are linked already.
+REM are linked already. Since M12 (TEAMS_CHANNEL.md 15.11) TeamsService.cpp keeps its state in the Telegram bot's state
+REM store, so MessagingStateDb.cpp (in AM_SQLITE_SRC above) is a LINK dependency of TeamsService.cpp too, and the suite
+REM opens real stores in a scratch folder under %%TEMP%% (am_teams_<pid>_*), which it removes again.
 set "AM_WV2=%AM_ROOT%\packages\Microsoft.Web.WebView2.1.0.1661.34\build\native"
 set "AM_WV2_FLAGS="
 set "AM_WV2_LIB="

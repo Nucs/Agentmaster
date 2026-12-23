@@ -1309,6 +1309,139 @@ namespace Agentmaster::Teams
             s._lastSlowCardEditMs = 0;
             s._answeredPostMs.clear();
             s._lastThreadsStepMs = 0;
+            // M12: the posts this run knew as its own outside the session threads, and the cards a read of the channel found.
+            s._runOwnPosts.clear();
+            s._adoptCandidates.clear();
+            s._searchCandidateId.clear();
+            s._searchCandidateMs = 0;
+            s._adoptDue = false;
+            s._adoptSeenCount = 0;
+        }
+
+        /// <summary>
+        /// Opens a state store for the service and loads the state from it, as the tick thread does at a start
+        /// (TeamsService::_loadState, TEAMS_CHANNEL.md §15.11): the file is made when it is not there. The service must be
+        /// armed first (the store is the armed channel's). ⚠ The folder must be the test's own: a store has one writer.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="dbPath">The store's file (a scratch folder's "state-….db").</param>
+        /// <returns>True when the state is loaded and can be saved; false when the store cannot be used now.</returns>
+        /// <exception cref="std::bad_alloc">If the state cannot be allocated.</exception>
+        static bool OpenStore(TeamsService& s, const std::wstring& dbPath)
+        {
+            {
+                std::lock_guard lk{ s._mtx };
+                s._stateFile = dbPath;
+            }
+            return s._loadState();
+        }
+
+        /// <summary>Saves the state now, as a forced save does (a stop, the save before the owner's replies run).</summary>
+        /// <param name="s">The service.</param>
+        /// <exception cref="std::bad_alloc">If the document cannot be built.</exception>
+        static void Save(TeamsService& s)
+        {
+            {
+                std::lock_guard lk{ s._mtx };
+                s._stateDirty = true; // a test changes the state through EditState, which marks nothing
+            }
+            s._saveState(true);
+        }
+
+        /// <summary>Closes the service's state store, as a stop does (its lock is released: another service may open the file).</summary>
+        /// <param name="s">The service.</param>
+        static void CloseStore(TeamsService& s)
+        {
+            std::lock_guard saveLk{ s._saveMtx };
+            if (s._stateDb)
+            {
+                s._stateDb->Checkpoint(true);
+                s._stateDb.reset();
+            }
+            s._stateDbResidue.reset();
+        }
+
+        /// <summary>How many thread rows the open store holds, as far as its connection knows.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count (0 with no store open).</returns>
+        static size_t StoreRows(TeamsService& s)
+        {
+            std::lock_guard saveLk{ s._saveMtx };
+            return s._stateDb ? s._stateDb->TopicRowCount() : 0;
+        }
+
+        /// <summary>The problem the status line shows ("" = none).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The text.</returns>
+        /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+        static std::wstring Problem(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._problem;
+        }
+
+        /// <summary>The tick's housekeeping with its hourly part due: the head's lists pruned, the closed sessions' old rows dropped, the state saved.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        static void Housekeeping(TeamsService& s, int64_t nowMs)
+        {
+            {
+                std::lock_guard lk{ s._mtx };
+                s._lastPruneMs = 0;
+            }
+            s._housekeeping(nowMs);
+        }
+
+        /// <summary>How many cards of this install's wait to be taken back as threads (§15.11).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t CardsWaiting(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._adoptCandidates.size();
+        }
+
+        /// <summary>
+        /// The tick's half of the adoption alone (§15.11), which the threads' step runs first: the cards a read of the
+        /// channel found become their sessions' threads. A test calls it by itself to look at the rows before any other
+        /// step has touched them.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <exception cref="std::bad_alloc">If a row cannot be made.</exception>
+        static void AdoptStep(TeamsService& s)
+        {
+            s._adoptStep();
+        }
+
+        /// <summary>Sets who this install is in the channel (a service built for a test has the PC's own name and the test's profile path).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="install">The identity.</param>
+        /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+        static void SetInstall(TeamsService& s, const InstallIdentity& install)
+        {
+            std::lock_guard lk{ s._mtx };
+            s._install = install;
+        }
+
+        /// <summary>Who this install is in the channel.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The identity.</returns>
+        /// <exception cref="std::bad_alloc">If the copy cannot be allocated.</exception>
+        static InstallIdentity InstallOf(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._install;
+        }
+
+        /// <summary>The transcript's step for one thread, as the threads' step runs it for each session.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="session">The session.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        /// <returns>True when the mirror is at rest for the thread.</returns>
+        /// <exception cref="std::bad_alloc">If a post cannot be built.</exception>
+        static bool MirrorStep(TeamsService& s, const SessionInfo& session, int64_t nowMs)
+        {
+            return s._mirrorStep(session, nowMs);
         }
 
         /// <summary>Runs one poll, as the poll thread does: the channel's delta, and every changed root handled.</summary>

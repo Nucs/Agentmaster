@@ -73,10 +73,33 @@
 //      color, the day, whether a source can edit): a write that changes nothing on the card costs no call, an editor
 //      that comes is noticed although the session did not change, and a change of the session is still one edit; a
 //      queued edit whose card is no longer wanted is taken out of the outbox again (in 24).
+//
+// What milestone M12 pins here (the row store, a closed session's 30 days, a lost store's threads — §15.11):
+//  28. the state is a row store in a scratch folder: a first start makes it; a save writes a thread as a row; a store
+//      that another writer holds is not used and the status line says why, and a later try opens it; the state comes
+//      back as it was saved; a newer build's members, in the head and in a row, outlive this build's saves; a store
+//      that holds another channel's state, and a file that is no store, are kept aside and a new one is made; a state
+//      of a newer format is left as it is and the connector does not work on it;
+//  29. a post's id is noted in its thread's row when its answer comes, and the read that meets the reply takes it out
+//      again; a reply of Agentmaster's whose sign is gone is still not the owner's, by that id (the reader's fourth
+//      test) — and with nothing remembered it reads as the owner's, which is what the list is for;
+//  30. the row of a closed session carries when it was found closed, keeps that time while the session stays closed,
+//      loses it when the session is open again, and leaves the store 30 days after it — the thread stays in Teams as
+//      it is, and a session resumed later gets a new thread;
+//  31. a store that was lost costs no second thread: a first start reads the channel for its cards before it posts a
+//      thread; after the loss every session takes its OLD thread back (the closed one too), the Search root in the
+//      channel is the Search thread, another PC's card is nobody's; no card is edited at once — one whose state line
+//      is no longer right is edited now, one that is right is redrawn later in the drawing lane, and a closed
+//      session's card that says closed is final;
+//  32. an adopted thread's mirror takes the transcript up at the end of its last complete line, and posts nothing of
+//      what the transcript held.
 
 #include "m5_tests.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -277,10 +300,10 @@ namespace
               "teams service: each post left with its sign (Claude's own, and Agentmaster's from the sender)");
         CHECK(posted.size() == 2 && posted[0].userId == kOwner && posted[1].userId == kOwner, "teams service: both are the OWNER's messages to Graph");
 
-        // The worst case: the service remembers NOTHING about them. No id in its list (the answers were lost), no
-        // fingerprint (a restart), no memory of the thread (a lost state).
+        // The worst case: the service remembers NOTHING about them. No id in the thread's list of its own posts (the answers
+        // were lost), no fingerprint (a restart), no memory of the thread (a lost state).
         Peer::EditState(*rig.service, [](T::ChannelState& st) {
-            st.ownPosts.clear();
+            st.threads[kSession].ownPosts.clear();
             st.threads[kSession].seen.clear();
             st.threads[kSession].floorMs = 0;
         });
@@ -536,7 +559,7 @@ namespace
         }
         CHECK(allSigned && rig.channel->Replies(rig.root).size() == parts, "teams service: every part carries Claude's sign");
         // Read back with nothing remembered: no part is the owner's words.
-        Peer::EditState(*rig.service, [](T::ChannelState& st) { st.ownPosts.clear(); });
+        Peer::EditState(*rig.service, [](T::ChannelState& st) { st.threads[kSession].ownPosts.clear(); });
         rig.Restart();
         rig.PollAndSend();
         CHECK(rig.PromptsFromTeams().empty(), "teams service: no part of a split reply comes back as a prompt");
@@ -1525,8 +1548,8 @@ namespace
             const auto replies = rig.channel->Replies(rig.root);
             CHECK(replies.size() == 1 && rig.channel->Calls(L"POST", L"/replies") == 1, "teams retry: a post whose answer was lost is not sent a second time");
             const T::ChannelState state = Peer::State(*rig.service);
-            CHECK(replies.size() == 1 && state.ownPosts.count(replies[0].id) == 1 && state.threads.at(kSession).transcriptOffset == 4242,
-                  "teams retry: it is journaled, and its commit happens as for an answered send");
+            CHECK(replies.size() == 1 && state.threads.at(kSession).ownPosts.count(replies[0].id) == 1 && state.threads.at(kSession).transcriptOffset == 4242,
+                  "teams retry: it is journaled in its thread's row, and its commit happens as for an answered send");
         }
         // A send that never reached Graph: the look finds nothing, and the post is sent again.
         {
@@ -1596,6 +1619,503 @@ namespace
             CHECK(!legends.empty() && channel->Replies(legends[0].id).size() == 1, "teams retry: and its lease hangs under it");
         }
     }
+
+    // ===== M12: the row store, a closed session's 30 days, a lost store's threads found again (TEAMS_CHANNEL.md §15.11) =====
+
+    /// <summary>A scratch folder of this test run, empty (a state store has one writer: each test takes its own).</summary>
+    /// <param name="name">The folder's last word.</param>
+    /// <returns>The folder's path (it exists).</returns>
+    /// <exception cref="std::bad_alloc">If the path cannot be allocated.</exception>
+    std::wstring ScratchFolder(const wchar_t* name)
+    {
+        wchar_t tmp[MAX_PATH]{};
+        ::GetTempPathW(MAX_PATH, tmp);
+        const std::wstring folder = std::wstring{ tmp } + L"am_teams_" + std::to_wstring(::GetCurrentProcessId()) + L"_" + name;
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path{ folder }, ec);
+        std::filesystem::create_directories(std::filesystem::path{ folder }, ec);
+        return folder;
+    }
+
+    /// <summary>Removes a scratch folder with what is in it (a failure is left to the temp folder's own cleaning).</summary>
+    /// <param name="folder">The folder.</param>
+    void RemoveScratchFolder(const std::wstring& folder)
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path{ folder }, ec);
+    }
+
+    /// <summary>Writes bytes to a file, replacing it.</summary>
+    /// <param name="path">The file (its folder must exist).</param>
+    /// <param name="bytes">The bytes.</param>
+    /// <returns>True when every byte was written.</returns>
+    bool WriteBytes(const std::wstring& path, const std::string& bytes)
+    {
+        std::ofstream file(std::filesystem::path{ path }, std::ios::binary | std::ios::trunc);
+        file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        return static_cast<bool>(file);
+    }
+
+    /// <summary>Is there a file in a folder whose name starts with some words (a store that was set aside)?</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="prefix">The start of the name.</param>
+    /// <returns>True when there is one.</returns>
+    /// <exception cref="std::bad_alloc">If a name cannot be allocated.</exception>
+    bool AnyFileStartsWith(const std::wstring& folder, const std::wstring& prefix)
+    {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator{ std::filesystem::path{ folder }, ec })
+        {
+            if (entry.path().filename().wstring().rfind(prefix, 0) == 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// One service on a stand-in channel with a REAL state store in a scratch folder (TEAMS_CHANNEL.md §15.11): armed as
+    /// a working install, then its store opened as the tick thread opens it at a start. No session, no thread: a test
+    /// puts into the state what it wants saved.
+    /// </summary>
+    struct StoreRig
+    {
+        /// <summary>The fleet (empty).</summary>
+        std::shared_ptr<SessionRegistry> registry{ std::make_shared<SessionRegistry>() };
+        /// <summary>The service (never started: the peer runs its steps).</summary>
+        std::shared_ptr<T::TeamsService> service;
+        /// <summary>The store opened, and the state was loaded from it.</summary>
+        bool opened{ false };
+
+        /// <summary>Arms a service and opens its store.</summary>
+        /// <param name="channel">The stand-in channel.</param>
+        /// <param name="dbPath">The store's file.</param>
+        /// <param name="channelId">The channel the service is set to (another id than the stored state's is another channel's store).</param>
+        /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
+        StoreRig(const std::shared_ptr<T::FakeChannel>& channel, const std::wstring& dbPath, const std::wstring& channelId = kChannel)
+        {
+            service = std::make_shared<T::TeamsService>(registry, nullptr, L"C:\\am-teams-harness-profile", Msg::ServiceHooks{});
+            T::Owner owner;
+            owner.id = kOwner;
+            owner.name = L"Test Owner";
+            Peer::Arm(*service, channel, kTeam, channelId, owner);
+            opened = Peer::OpenStore(*service, dbPath);
+        }
+    };
+
+    /// <summary>28. The state is a row store: what a start does with a store it can and cannot use (TEAMS_CHANNEL.md §15.11).</summary>
+    void TestStateStore()
+    {
+        const std::wstring folder = ScratchFolder(L"store");
+        const std::wstring leaf = T::ChannelStateDbLeaf(kTeam, kChannel);
+        const std::wstring dbPath = folder + L"\\" + leaf;
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        {
+            // A first start: the store is made, and the state is this channel's, empty.
+            StoreRig a{ channel, dbPath };
+            CHECK(a.opened && std::filesystem::exists(std::filesystem::path{ dbPath }) && Peer::Problem(*a.service).empty(), "teams store: a first start makes the store");
+            const T::ChannelState fresh = Peer::State(*a.service);
+            CHECK(fresh.threads.empty() && fresh.teamId == kTeam && fresh.channelId == kChannel, "teams store: and starts with this channel's empty state");
+            Peer::EditState(*a.service, [](T::ChannelState& st) {
+                T::Thread t;
+                t.sessionId = L"sid-a";
+                t.rootId = L"500";
+                t.transcriptOffset = 7;
+                st.threads[t.sessionId] = t;
+                st.legendId = L"400";
+                st.deltaLink = L"a link";
+            });
+            Peer::Save(*a.service);
+            CHECK(Peer::StoreRows(*a.service) == 1, "teams store: a save writes the thread as a row of its own");
+
+            // While this service holds the store, another one cannot use it — and does not work without it.
+            StoreRig b{ channel, dbPath };
+            CHECK(!b.opened && Peer::Problem(*b.service).find(L"read-only") != std::wstring::npos && Peer::State(*b.service).threads.empty(),
+                  "teams store: a store that another writer holds is not used, and the status line says why");
+            Peer::EditState(*b.service, [](T::ChannelState& st) { st.legendId = L"never saved"; });
+            Peer::Save(*b.service); // no store: nothing is written
+            Peer::CloseStore(*a.service);
+            CHECK(Peer::OpenStore(*b.service, dbPath), "teams store: when the holder closed it, a later try opens it");
+            const T::ChannelState loaded = Peer::State(*b.service);
+            CHECK(loaded.threads.size() == 1 && loaded.threads.count(L"sid-a") == 1 && loaded.threads.at(L"sid-a").rootId == L"500" &&
+                      loaded.threads.at(L"sid-a").transcriptOffset == 7 && loaded.legendId == L"400" && loaded.deltaLink == L"a link",
+                  "teams store: the state comes back as it was saved (a service with no store saved nothing over it)");
+            Peer::CloseStore(*b.service);
+        }
+        {
+            // A newer build's members — in the head and in a thread's row — outlive this build's saves (PERSISTENCE.md §17).
+            std::wstring problem;
+            auto direct = Msg::StateDb::Open(dbPath, false, problem);
+            std::wstring readProblem;
+            auto doc = direct ? direct->Read(readProblem) : std::nullopt;
+            CHECK(direct && doc, "teams store: the store can be opened and read directly");
+            if (direct && doc)
+            {
+                doc->Set(L"aNewerBuildsMember", json::Value::MkStr(L"kept"));
+                if (json::Value* topics = StateCompat::FindMutable(*doc, L"topics"); topics && !topics->arr.empty())
+                {
+                    topics->arr[0].Set(L"aNewerBuildsRowMember", json::Value::MkNum(5));
+                }
+                CHECK(direct->Write(*doc, true).ok, "teams store: a document with members this build does not know is stored");
+            }
+            direct.reset();
+            {
+                StoreRig c{ channel, dbPath };
+                CHECK(c.opened, "teams store: a store with members of a newer build opens");
+                Peer::EditState(*c.service, [](T::ChannelState& st) { st.threads[L"sid-a"].transcriptOffset = 99; });
+                Peer::Save(*c.service);
+                Peer::CloseStore(*c.service);
+            }
+            auto after = Msg::StateDb::Open(dbPath, false, problem);
+            const auto back = after ? after->Read(readProblem) : std::nullopt;
+            const json::Value* topics = back ? back->Find(L"topics") : nullptr;
+            CHECK(back && back->StrAt(L"aNewerBuildsMember") == L"kept" && topics && topics->arr.size() == 1 && topics->arr[0].NumAt(L"aNewerBuildsRowMember") == 5 &&
+                      topics->arr[0].I64At(L"transcriptOffset") == 99,
+                  "teams store: this build's save keeps a newer build's members, in the head and in a row, beside its own change");
+        }
+        {
+            // Another channel's state under this file's name: set aside with its bytes, and a new store is made.
+            StoreRig other{ channel, dbPath, L"another-channel" };
+            CHECK(other.opened && Peer::State(*other.service).threads.empty() && AnyFileStartsWith(folder, leaf + L".could-not-read-"),
+                  "teams store: a store that holds another channel's state is kept aside, and a new one is made");
+            Peer::EditState(*other.service, [](T::ChannelState& st) { st.legendId = L"401"; });
+            Peer::Save(*other.service);
+            Peer::CloseStore(*other.service);
+        }
+        {
+            // A state of a NEWER format: never written over, and a build that cannot save does not work.
+            std::wstring problem;
+            std::wstring readProblem;
+            auto direct = Msg::StateDb::Open(dbPath, false, problem);
+            auto doc = direct ? direct->Read(readProblem) : std::nullopt;
+            if (direct && doc)
+            {
+                for (auto& member : doc->members)
+                {
+                    if (member.first == L"version")
+                    {
+                        member.second = json::Value::MkNum(T::kChannelStateVersion + 1);
+                    }
+                }
+                direct->Write(*doc, true);
+            }
+            direct.reset();
+            StoreRig newer{ channel, dbPath, L"another-channel" };
+            CHECK(!newer.opened && Peer::Problem(*newer.service).find(L"newer format") != std::wstring::npos && std::filesystem::exists(std::filesystem::path{ dbPath }),
+                  "teams store: a state of a newer format is left as it is, and the connector does not work on it");
+        }
+        {
+            // A file that is no store at all: set aside, and a new store is made.
+            const std::wstring damagedLeaf = L"damaged.db";
+            const std::wstring damaged = folder + L"\\" + damagedLeaf;
+            CHECK(WriteBytes(damaged, "this is not a database, and it is long enough to be read as a header that is none"), "teams store: a file of other bytes is written");
+            StoreRig broken{ channel, damaged };
+            CHECK(broken.opened && Peer::State(*broken.service).threads.empty() && AnyFileStartsWith(folder, damagedLeaf + L".could-not-read-"),
+                  "teams store: a file that is no store is kept aside with its bytes, and a new store is made");
+            Peer::CloseStore(*broken.service);
+        }
+        RemoveScratchFolder(folder);
+    }
+
+    /// <summary>29. A thread's own posts are in the thread's row, and are the reader's fourth test (TEAMS_CHANNEL.md §15.2, §15.11).</summary>
+    void TestOwnPostsInTheirRow()
+    {
+        // The edit of a reply's body as Teams itself might store it: the same message, its sign gone.
+        const auto loseTheSign = [](Rig& rig, const std::wstring& replyId) {
+            json::Value content = json::Value::MkObj();
+            content.Set(L"contentType", json::Value::MkStr(L"html"));
+            content.Set(L"content", json::Value::MkStr(L"<p>the words of the post, and no sign before them</p>"));
+            json::Value edit = json::Value::MkObj();
+            edit.Set(L"body", std::move(content));
+            return rig.channel->Call(L"PATCH", T::MessagePath(kTeam, kChannel, rig.root, replyId), L"harness-token", &edit, L"a test's edit").Ok();
+        };
+        {
+            Rig rig;
+            Peer::PostReply(*rig.service, kSession, L"<i>Dropped.</i>");
+            CHECK(Peer::Drain(*rig.service) == 1, "teams own posts: the reply went out");
+            const auto posted = rig.channel->Replies(rig.root);
+            CHECK(posted.size() == 1 && Peer::State(*rig.service).threads.at(kSession).ownPosts.count(posted[0].id) == 1,
+                  "teams own posts: a post's id is noted in its thread's row when its answer comes");
+            // The next read of the thread meets the reply: it is in the thread's memory then, and leaves the list.
+            rig.PollAndSend();
+            const T::Thread row = Peer::State(*rig.service).threads.at(kSession);
+            CHECK(row.ownPosts.empty() && row.seen.size() == 1 && row.seen[0].kind == T::InboundKind::Tool,
+                  "teams own posts: the read that met the reply takes it out of the list (the thread's memory has it)");
+        }
+        {
+            // The belt: a reply of Agentmaster's whose sign is gone is still not the owner's, by its id.
+            Rig rig;
+            Peer::PostReply(*rig.service, kSession, L"<i>Dropped.</i>");
+            Peer::Drain(*rig.service);
+            const auto posted = rig.channel->Replies(rig.root);
+            CHECK(posted.size() == 1 && loseTheSign(rig, posted[0].id), "teams own posts: the reply's sign is gone in the channel");
+            rig.Restart(); // the fingerprint of the queued text is this run's: a restart forgets it
+            rig.PollAndSend();
+            const T::Thread row = Peer::State(*rig.service).threads.at(kSession);
+            CHECK(rig.PromptsFromTeams().empty() && row.seen.size() == 1 && row.seen[0].kind == T::InboundKind::Own,
+                  "teams own posts: a reply whose id is in its thread's row is Agentmaster's, whatever its text starts with");
+        }
+        {
+            // The same reply with nothing remembered is read as the owner's words: this is what the list is for.
+            Rig rig;
+            Peer::PostReply(*rig.service, kSession, L"<i>Dropped.</i>");
+            Peer::Drain(*rig.service);
+            const auto posted = rig.channel->Replies(rig.root);
+            CHECK(posted.size() == 1 && loseTheSign(rig, posted[0].id), "teams own posts: the second reply's sign is gone too");
+            Peer::EditState(*rig.service, [](T::ChannelState& st) { st.threads[kSession].ownPosts.clear(); });
+            rig.Restart();
+            rig.PollAndSend();
+            CHECK(rig.PromptsFromTeams().size() == 1, "teams own posts: with no sign and no id, a reply reads as the owner's (the sign is the rule, the id its belt)");
+        }
+    }
+
+    /// <summary>30. A closed session's row leaves the store 30 days after the session was found closed (TEAMS_CHANNEL.md §15.11).</summary>
+    void TestClosedRowsLeave()
+    {
+        Rig rig;
+        // Fixed turn stamps (the card's "since" does not move), a tab (a session with one gets a thread), and a transcript
+        // that does not exist: no step looks into the machine's Claude Code folders.
+        const int64_t base = T::TeamsNowMs();
+        rig.registry->Update(kSession, [base](SessionInfo& s) {
+            s.turnStartUnixMs = base - 120'000;
+            s.turnEndUnixMs = base - 60'000;
+            s.tabToken = L"tab-1";
+        });
+        Peer::EditState(*rig.service, [](T::ChannelState& st) { st.threads[kSession].transcriptPath = L"C:\\am-teams-harness-profile\\no-such-transcript.jsonl"; });
+        int64_t tick = base;
+        const auto step = [&rig, &tick] {
+            tick += 11'000;
+            Peer::ThreadsStep(*rig.service, tick);
+            return Peer::Drain(*rig.service);
+        };
+        // The row's close time; -1 when the session has no row.
+        const auto closedAt = [&rig] {
+            const T::ChannelState state = Peer::State(*rig.service);
+            const auto it = state.threads.find(kSession);
+            return it == state.threads.end() ? int64_t{ -1 } : it->second.closedAtMs;
+        };
+        const auto setOpen = [&rig](bool isOpen) { rig.registry->Update(kSession, [isOpen](SessionInfo& s) { s.live = isOpen; }); };
+
+        step();
+        CHECK(closedAt() == 0, "teams rows: an open session's row has no close time");
+        setOpen(false);
+        step();
+        const int64_t closed = closedAt();
+        CHECK(closed > 0, "teams rows: the row of a session that was found closed carries when");
+        step();
+        step();
+        CHECK(closedAt() == closed, "teams rows: the close time stays while the session stays closed");
+        Peer::Housekeeping(*rig.service, closed + T::kClosedThreadKeepMs);
+        CHECK(closedAt() == closed, "teams rows: for 30 days the row stays");
+
+        // Open again: the row has no close time, and no time later takes it.
+        setOpen(true);
+        step();
+        CHECK(closedAt() == 0, "teams rows: a session that is open again has no close time");
+        Peer::Housekeeping(*rig.service, closed + T::kClosedThreadKeepMs + 1);
+        CHECK(closedAt() == 0, "teams rows: an open session's row never leaves");
+
+        // Closed again, and more than 30 days pass.
+        setOpen(false);
+        step();
+        step();
+        const int64_t closedAgain = closedAt();
+        const size_t posts = PostsMade(*rig.channel);
+        const size_t edits = rig.channel->Calls(L"PATCH", L"");
+        Peer::Housekeeping(*rig.service, closedAgain + T::kClosedThreadKeepMs + 1);
+        CHECK(closedAgain > closed && closedAt() == -1, "teams rows: the row of a session closed more than 30 days ago leaves the store");
+        CHECK(rig.channel->Get(rig.root).has_value() && PostsMade(*rig.channel) == posts && rig.channel->Calls(L"PATCH", L"") == edits,
+              "teams rows: its thread stays in Teams as it is: nothing is posted, nothing is edited");
+
+        // A session resumed later gets a new thread.
+        rig.registry->Update(kSession, [](SessionInfo& s) {
+            s.live = true;
+            s.state = SessionState::WaitingForInput;
+        });
+        CHECK(step() == 1, "teams rows: a session resumed after its row left gets a root post");
+        const T::ChannelState state = Peer::State(*rig.service);
+        CHECK(state.threads.count(kSession) == 1 && state.threads.at(kSession).rootId != rig.root && !state.threads.at(kSession).rootId.empty(),
+              "teams rows: a session resumed later gets a new thread");
+    }
+
+    /// <summary>31. A store that was lost costs no second thread: every card is taken back (TEAMS_CHANNEL.md §15.11).</summary>
+    void TestLostStoreFindsItsThreads()
+    {
+        const std::wstring kOne = L"aaaaaaa1-1111-2222-3333-000000000001";
+        const std::wstring kTwo = L"bbbbbbb2-1111-2222-3333-000000000002";
+        const std::wstring kThree = L"ccccccc3-1111-2222-3333-000000000003";
+        const std::wstring noTranscript = L"C:\\am-teams-harness-profile\\no-such-transcript.jsonl";
+        const auto channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+        // The fleet of both lives: three Claude sessions with a tab, none of them idle.
+        const auto fill = [&](SessionRegistry& registry, bool threeIsOpen) {
+            for (const std::wstring& id : { kOne, kTwo, kThree })
+            {
+                SessionInfo s = MakeSession(id, SessionState::WaitingForInput);
+                s.title = L"session " + id.substr(0, 3);
+                s.live = id != kThree || threeIsOpen;
+                s.started = true;
+                s.tabToken = L"tab-" + id.substr(0, 8);
+                registry.Upsert(s);
+            }
+        };
+        // Every row gets a transcript that does not exist, and counts as replayed: no step looks into the machine's folders.
+        const auto quietMirror = [&noTranscript](T::TeamsService& service) {
+            Peer::EditState(service, [&noTranscript](T::ChannelState& st) {
+                for (auto& entry : st.threads)
+                {
+                    entry.second.transcriptPath = noTranscript;
+                    entry.second.historyDone = true;
+                }
+            });
+        };
+
+        // ----- the life before the loss -----
+        std::map<std::wstring, std::wstring> roots; // session -> its thread's root
+        std::wstring searchRoot;
+        {
+            Install a{ channel, L"PC-A" };
+            fill(*a.registry, true);
+            a.Tick();
+            a.Send();
+            a.Poll(); // the channel is read whole: empty
+            a.Tick();
+            a.Send(); // the legend and the lease
+            CHECK(a.Where() == T::Hold::Working && Peer::State(*a.service).adopting, "teams adopt: a first start reads the channel for its cards before it posts a thread");
+            a.tickMs += 11'000;
+            Peer::ThreadsStep(*a.service, a.tickMs);
+            CHECK(a.Send() == 0 && Peer::State(*a.service).threads.empty(), "teams adopt: while that read is not done, no thread is posted");
+            a.Poll(); // the read reaches the channel's present while the install works
+            CHECK(!Peer::State(*a.service).adopting && Peer::CardsWaiting(*a.service) == 0, "teams adopt: the read is done, and found no card");
+            a.tickMs += 11'000;
+            Peer::ThreadsStep(*a.service, a.tickMs);
+            CHECK(a.Send() == 3, "teams adopt: then every session gets its thread");
+            const T::ChannelState state = Peer::State(*a.service);
+            CHECK(state.threads.size() == 3, "teams adopt: three threads");
+            for (const auto& entry : state.threads)
+            {
+                roots[entry.first] = entry.second.rootId;
+                const auto root = channel->Get(entry.second.rootId);
+                const auto footer = root ? T::ParseCardFooter(T::PlainTextFromTeamsHtml(root->html)) : std::nullopt;
+                CHECK(footer && footer->installId == a.identity.id && footer->sessionPrefix == entry.first.substr(0, 8), "teams adopt: every card names its install and its session on its last line");
+            }
+            quietMirror(*a.service);
+            a.tickMs += 11'000;
+            Peer::ThreadsStep(*a.service, a.tickMs); // every session is seen open with its thread
+            CHECK(a.Send() == 0, "teams adopt: a card that was just posted is not edited");
+            // The third session is closed: its card says so.
+            a.registry->Update(kThree, [](SessionInfo& s) { s.live = false; });
+            a.tickMs += 11'000;
+            Peer::ThreadsStep(*a.service, a.tickMs);
+            CHECK(a.Send() == 1, "teams adopt: the closed session's card is edited once");
+            // A Search thread, as the service posts it (a signed root with the Search subject).
+            T::Owner owner;
+            owner.id = kOwner;
+            owner.name = L"Test Owner";
+            const json::Value search = T::BuildPostJson(T::SearchRootHtml(), std::wstring{ T::kSearchSubject }, T::AlertKind::None, owner);
+            const T::GraphResult posted = channel->Call(L"POST", T::ChannelMessagesPath(kTeam, kChannel), L"harness-token", &search, L"a test's Search root");
+            searchRoot = posted.body.StrAt(L"id");
+            CHECK(posted.Ok() && !searchRoot.empty(), "teams adopt: a Search root is in the channel");
+        }
+        // Another PC's card for a session this fleet knows (the same first characters): never taken.
+        T::CardFacts foreign;
+        foreign.title = L"another PC's card";
+        foreign.footer = T::CardFooterText(T::InstallIdentityOf(L"PC-B", L"C:\\Users\\me\\.agentmaster"), kOne);
+        const std::wstring foreignRoot = channel->UserPosts(kOwner, T::SignedPostHtml(T::BuildCardHtml(foreign)));
+        const size_t postsBefore = PostsMade(*channel);
+        const size_t editsBefore = channel->Calls(L"PATCH", L"");
+
+        // ----- the store is lost: the same install starts with an empty state -----
+        Install b{ channel, L"PC-A" };
+        fill(*b.registry, false);
+        b.Tick();
+        b.Send();
+        b.Poll(); // the channel is read whole while the start's checks run: the legend is found
+        b.Tick();
+        b.Send();
+        b.Poll(); // the lease is this install's own: it works, and the roots it kept are looked at
+        b.Send();
+        CHECK(b.Where() == T::Hold::Working && !Peer::State(*b.service).adopting, "teams adopt: the install works, and the read for its cards is done");
+        CHECK(Peer::CardsWaiting(*b.service) == 3 && Peer::State(*b.service).threads.empty(), "teams adopt: its three cards wait to be taken back; another PC's card is none of them");
+        CHECK(Peer::State(*b.service).searchId == searchRoot, "teams adopt: the Search root that is in the channel is the Search thread");
+        // The tick's half, which the threads' step runs first: each card becomes its session's thread.
+        Peer::AdoptStep(*b.service);
+        {
+            const T::ChannelState state = Peer::State(*b.service);
+            bool sameRoots = state.threads.size() == 3;
+            for (const auto& entry : roots)
+            {
+                const auto row = state.threads.find(entry.first);
+                sameRoots = sameRoots && row != state.threads.end() && row->second.rootId == entry.second && row->second.adopted && row->second.historyDone &&
+                            row->second.mirrorFromEnd && row->second.floorMs > 0;
+            }
+            CHECK(sameRoots && Peer::CardsWaiting(*b.service) == 0, "teams adopt: every session has its OLD thread again, its history counted as there and its mirror set to go on at the end");
+            CHECK(state.threads.count(kThree) == 1 && state.threads.at(kThree).adoptedClosed && state.threads.count(kOne) == 1 && !state.threads.at(kOne).adoptedClosed,
+                  "teams adopt: and the row knows which card said closed");
+            CHECK(std::none_of(state.threads.begin(), state.threads.end(), [&foreignRoot](const auto& row) { return row.second.rootId == foreignRoot; }),
+                  "teams adopt: another PC's card is nobody's thread here");
+        }
+        quietMirror(*b.service);
+        b.tickMs += 11'000;
+        Peer::ThreadsStep(*b.service, b.tickMs);
+        b.Send();
+        CHECK(PostsMade(*channel) == postsBefore && channel->Calls(L"PATCH", L"") == editsBefore && Peer::State(*b.service).threads.size() == 3,
+              "teams adopt: no second thread, no second Search thread, and no card is edited at once");
+
+        // A card whose state line is wrong is edited now; one that is right waits for its turn in the drawing lane.
+        b.registry->Update(kTwo, [](SessionInfo& s) { s.state = SessionState::Running; });
+        b.tickMs += 11'000;
+        Peer::ThreadsStep(*b.service, b.tickMs);
+        CHECK(b.Send() == 1 && channel->Calls(L"PATCH", L"") == editsBefore + 1 && !Peer::State(*b.service).threads.at(kTwo).adopted,
+              "teams adopt: a card whose state line is no longer right is edited at once, and its row is a row like any other then");
+        CHECK(Peer::State(*b.service).threads.at(kOne).adopted, "teams adopt: a card that is right is not edited in the run's first minutes");
+        b.tickMs += Msg::kCardSlowEditsOpenMs;
+        Peer::SetStartedMs(*b.service, b.tickMs - Msg::kCardSlowEditsOpenMs - T::kStartupCloseHoldMinMs);
+        Peer::ThreadsStep(*b.service, b.tickMs);
+        CHECK(b.Send() == 1 && channel->Calls(L"PATCH", L"") == editsBefore + 2 && !Peer::State(*b.service).threads.at(kOne).adopted,
+              "teams adopt: later it is redrawn in the drawing lane, one card at a time");
+        // The closed session's card says closed already: it is final, and its thread is finished with no call.
+        const T::Thread three = Peer::State(*b.service).threads.at(kThree);
+        CHECK(three.closedAtMs > 0 && three.closedShownMs > 0 && three.adopted, "teams adopt: a closed session's card that says closed is final: finished, never edited");
+        CHECK(PostsMade(*channel) == postsBefore, "teams adopt: and to the end no second thread was posted");
+    }
+
+    /// <summary>32. An adopted thread's mirror takes the transcript up at its end (TEAMS_CHANNEL.md §15.11).</summary>
+    void TestAdoptedMirrorStartsAtTheEnd()
+    {
+        const std::wstring folder = ScratchFolder(L"mirror");
+        const std::wstring transcript = folder + L"\\transcript.jsonl";
+        // Two complete lines, and a third that claude is still writing.
+        const std::string complete = "{\"type\":\"user\",\"n\":1}\n{\"type\":\"assistant\",\"n\":2}\n";
+        CHECK(WriteBytes(transcript, complete + "{\"type\":\"assist"), "teams adopt mirror: the transcript is written");
+        Rig rig;
+        const auto adoptedRow = [&rig](const std::wstring& path) {
+            Peer::EditState(*rig.service, [&path](T::ChannelState& st) {
+                T::Thread& t = st.threads[kSession];
+                t.transcriptPath = path;
+                t.transcriptOffset = 0;
+                t.historyDone = true;
+                t.mirrorFromEnd = true;
+            });
+        };
+        adoptedRow(transcript);
+        const auto session = rig.registry->Get(kSession);
+        CHECK(session.has_value(), "teams adopt mirror: the session is in the fleet");
+        if (session)
+        {
+            Peer::MirrorStep(*rig.service, *session, T::TeamsNowMs());
+            T::Thread row = Peer::State(*rig.service).threads.at(kSession);
+            CHECK(!row.mirrorFromEnd && row.transcriptOffset == static_cast<int64_t>(complete.size()),
+                  "teams adopt mirror: the cursor is set to the end of the transcript's last COMPLETE line");
+            CHECK(Peer::Queued(*rig.service) == 0, "teams adopt mirror: and nothing the transcript held is posted again");
+            // A transcript that is not there: nothing can be mirrored, and the mark stays for the day it is.
+            adoptedRow(folder + L"\\no-such-transcript.jsonl");
+            CHECK(Peer::MirrorStep(*rig.service, *session, T::TeamsNowMs()), "teams adopt mirror: with no transcript file the mirror is at rest");
+            row = Peer::State(*rig.service).threads.at(kSession);
+            CHECK(row.mirrorFromEnd && row.transcriptOffset == 0, "teams adopt mirror: and the thread still takes the transcript up at its end when it comes");
+        }
+        RemoveScratchFolder(folder);
+    }
 }
 
 void TestTeamsService()
@@ -1629,4 +2149,9 @@ void TestTeamsService()
     TestClosedThreads();
     TestReadBeforeRetry();
     TestSettledCard();
+    TestStateStore();
+    TestOwnPostsInTheirRow();
+    TestClosedRowsLeave();
+    TestLostStoreFindsItsThreads();
+    TestAdoptedMirrorStartsAtTheEnd();
 }
