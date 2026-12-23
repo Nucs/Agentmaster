@@ -39,6 +39,18 @@
 //      each is answered once; an emoji still acts; with "none" the channel is not read at all;
 //  16. a lost reader is told under the legend once, after its grace, with an @mention, and its end once; so is a lost
 //      editor, without the mention (§15.10).
+//
+// What milestone M11 pins here (its first part: the poll):
+//  17. a poll reads at most EIGHT threads after the delta; the others wait for the next poll, and none is lost (§15.7);
+//  18. a thread with an open watch, then a thread that was alerted in, are read before the quiet ones, although they
+//      changed last;
+//  19. a thread that changed and shows nothing new is read ONCE more, 5 s later (Graph can list a reply a moment after it
+//      reports the change) — not when a write of Agentmaster's own explains the listing, not after a read of the whole
+//      channel, and never a third time (§15.8);
+//  20. a thread whose read FAILED is read again at the next poll, five times in all (v1 and M9 waited for its next change);
+//  21. a watched reply among a thread's newest replies costs no request of its own: its emoji come with the page;
+//  22. the pace's triggers are an alert that Agentmaster posts and the owner's own action — not a silent post, not
+//      another user's reply, not an emoji that means nothing.
 
 #include "m5_tests.h"
 
@@ -952,6 +964,233 @@ namespace
         Peer::CapabilityStep(*a.service, t0 + 2 * T::kCapabilityLossGraceMs + 1'000, true);
         CHECK(a.Send() == 1 && channel->RepliesHolding(legend, L"edits its cards again") == 1, "teams notices: and its end once");
     }
+
+    /// <summary>
+    /// One working service on one stand-in channel with SEVERAL sessions, each with its thread (a signed card as its root):
+    /// what a fleet looks like to the poll. The first sync's reads are done when it is built.
+    /// </summary>
+    struct FleetRig
+    {
+        /// <summary>The fleet: `count` live, started sessions.</summary>
+        std::shared_ptr<SessionRegistry> registry{ std::make_shared<SessionRegistry>() };
+        /// <summary>The stand-in channel.</summary>
+        std::shared_ptr<T::FakeChannel> channel;
+        /// <summary>The service (never started: the peer runs its steps).</summary>
+        std::shared_ptr<T::TeamsService> service;
+        /// <summary>The sessions' ids, in the order their threads were made.</summary>
+        std::vector<std::wstring> sessions;
+        /// <summary>Each session's thread root, in the same order.</summary>
+        std::vector<std::wstring> roots;
+
+        /// <summary>Builds the rig.</summary>
+        /// <param name="count">How many sessions (at most 99: the ids take two digits).</param>
+        /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
+        explicit FleetRig(size_t count)
+        {
+            channel = std::make_shared<T::FakeChannel>(kTeam, kChannel, kOwner);
+            service = std::make_shared<T::TeamsService>(registry, nullptr, L"C:\\am-teams-harness-fleet", Msg::ServiceHooks{});
+            T::Owner owner;
+            owner.id = kOwner;
+            owner.name = L"Test Owner";
+            Peer::Arm(*service, channel, kTeam, kChannel, owner);
+            for (size_t k = 0; k < count; ++k)
+            {
+                const std::wstring id = L"22222222-aaaa-bbbb-cccc-0000000000" + std::wstring{ k < 10 ? L"0" : L"" } + std::to_wstring(k);
+                SessionInfo s = MakeSession(id, SessionState::WaitingForInput);
+                s.live = true;
+                s.started = true;
+                registry->Upsert(s);
+                const std::wstring root = channel->UserPosts(kOwner, L"\u2699\uFE0F <b>card " + std::to_wstring(k) + L"</b>");
+                Peer::AddThread(*service, id, root);
+                sessions.push_back(id);
+                roots.push_back(root);
+            }
+            // The first sync lists every root. A poll reads eight threads, so a fleet's first reads take several polls.
+            for (int poll = 0; poll < 20 && (poll == 0 || Peer::WaitingReads(*service) > 0); ++poll)
+            {
+                Peer::Poll(*service);
+            }
+        }
+
+        /// <summary>How many replies a session's thread has in its memory (0 = its thread was not read since they came).</summary>
+        /// <param name="k">The session's index.</param>
+        /// <returns>The count.</returns>
+        /// <exception cref="std::bad_alloc">If the state cannot be copied.</exception>
+        size_t Seen(size_t k) const
+        {
+            const T::ChannelState state = Peer::State(*service);
+            const auto it = state.threads.find(sessions[k]);
+            return it == state.threads.end() ? 0 : it->second.seen.size();
+        }
+    };
+
+    /// <summary>17. A poll reads at most eight threads; the others wait for the next poll (TEAMS_CHANNEL.md §15.7).</summary>
+    void TestPollBudget()
+    {
+        FleetRig fleet{ 10 };
+        CHECK(Peer::WaitingReads(*fleet.service) == 0, "teams poll: a fleet's first reads are done after a few polls");
+        // Every thread changes between two polls: a post of the mirror's in each.
+        for (const std::wstring& root : fleet.roots)
+        {
+            fleet.channel->UserReplies(root, kOwner, L"\U0001F916 <b>Claude</b><br>done");
+        }
+        const size_t before = fleet.channel->Calls(L"GET", L"/replies?");
+        Peer::Poll(*fleet.service);
+        CHECK(fleet.channel->Calls(L"GET", L"/replies?") - before == T::kThreadReadsPerPoll && Peer::WaitingReads(*fleet.service) == 2,
+              "teams poll: one poll reads eight of ten changed threads, and two wait");
+        CHECK(fleet.Seen(0) == 1 && fleet.Seen(7) == 1 && fleet.Seen(8) == 0 && fleet.Seen(9) == 0, "teams poll: in the order the changes came");
+        Peer::Poll(*fleet.service);
+        CHECK(fleet.channel->Calls(L"GET", L"/replies?") - before == 10 && Peer::WaitingReads(*fleet.service) == 0, "teams poll: the next poll reads the two that waited");
+        CHECK(fleet.Seen(8) == 1 && fleet.Seen(9) == 1, "teams poll: nothing of them was lost");
+    }
+
+    /// <summary>18. A thread with an open watch, then a thread that is active, are read before the quiet ones (TEAMS_CHANNEL.md §15.7).</summary>
+    void TestPollOrder()
+    {
+        FleetRig fleet{ 10 };
+        // Eight quiet threads change first.
+        for (size_t k = 0; k < 8; ++k)
+        {
+            fleet.channel->UserReplies(fleet.roots[k], kOwner, L"\U0001F916 <b>Claude</b><br>step");
+        }
+        // Then a thread that something is watched in (the owner's answer is expected there)...
+        const std::wstring watchedRoot = fleet.roots[8];
+        const std::wstring watchedSession = fleet.sessions[8];
+        const std::wstring confirm = fleet.channel->UserReplies(watchedRoot, kOwner, L"\u2699\uFE0F Park it? React to confirm.");
+        Peer::EditState(*fleet.service, [&](T::ChannelState& st) {
+            T::Watched w;
+            w.messageId = confirm;
+            w.rootId = watchedRoot;
+            w.kind = T::MessageKind::Confirm;
+            w.sessionId = watchedSession;
+            st.watched.push_back(w);
+        });
+        // ...and last a thread that just got an alert (the end of a turn): the owner is likely to answer there.
+        Peer::PostAlert(*fleet.service, fleet.sessions[9], L"<b>\U0001F916 Claude</b><br>All done. Shall I open the pull request?");
+        CHECK(Peer::Drain(*fleet.service) == 1 && Peer::LastAlertMs(*fleet.service) > 0, "teams poll: an alert is posted, and it is a trigger of the pace");
+
+        Peer::Poll(*fleet.service);
+        CHECK(fleet.Seen(8) == 1 && fleet.Seen(9) == 1, "teams poll: the watched thread and the alerted thread are read in the first poll, although they changed last");
+        CHECK(fleet.Seen(5) == 1 && fleet.Seen(6) == 0 && fleet.Seen(7) == 0 && Peer::WaitingReads(*fleet.service) == 2, "teams poll: two quiet threads wait for the next poll");
+        Peer::Poll(*fleet.service);
+        CHECK(fleet.Seen(6) == 1 && fleet.Seen(7) == 1 && Peer::WaitingReads(*fleet.service) == 0, "teams poll: and are read then");
+    }
+
+    /// <summary>19. A thread that changed and shows nothing new is read once more, 5 s later (TEAMS_CHANNEL.md §15.8).</summary>
+    void TestSecondRead()
+    {
+        // Graph reports a thread as changed a moment before it lists the reply.
+        {
+            Rig rig;
+            const std::wstring early = rig.OwnerReplies(L"listed a moment later");
+            rig.channel->HideFromListing(early);
+            rig.PollAndSend();
+            CHECK(rig.PromptsFromTeams().empty() && Peer::WaitingSecondReads(*rig.service) == 1, "teams second read: a thread that changed and shows nothing new is read once more");
+            rig.channel->Reveal(early);
+            const size_t reads = rig.channel->Calls(L"GET", L"/replies?");
+            rig.PollAndSend();
+            CHECK(rig.channel->Calls(L"GET", L"/replies?") == reads && rig.PromptsFromTeams().empty(), "teams second read: not before its time");
+            Peer::MakeReadsDue(*rig.service);
+            rig.PollAndSend();
+            const auto prompts = rig.PromptsFromTeams();
+            CHECK(prompts.size() == 1 && prompts[0] == L"listed a moment later", "teams second read: it takes the reply that was listed late");
+            CHECK(Peer::WaitingSecondReads(*rig.service) == 0, "teams second read: and plans no third");
+        }
+        // A second read that finds nothing plans no third.
+        {
+            Rig rig;
+            const std::wstring never = rig.OwnerReplies(L"never listed");
+            rig.channel->HideFromListing(never);
+            rig.PollAndSend();
+            Peer::MakeReadsDue(*rig.service);
+            rig.PollAndSend();
+            CHECK(Peer::WaitingReads(*rig.service) == 0 && rig.PromptsFromTeams().empty(), "teams second read: one more read per change, never a chain");
+        }
+        // A write of Agentmaster's own explains the change: no second read.
+        {
+            Rig rig;
+            Peer::PostReply(*rig.service, kSession, L"<b>\U0001F916 Claude</b><br>done");
+            CHECK(Peer::Drain(*rig.service) == 1, "teams second read: the mirror posts a reply");
+            const auto posted = rig.channel->Replies(rig.root);
+            rig.channel->HideFromListing(posted.empty() ? std::wstring{} : posted[0].id); // the read then shows nothing new
+            rig.PollAndSend();
+            CHECK(Peer::WaitingReads(*rig.service) == 0, "teams second read: a thread listed for Agentmaster's own write is not read a second time");
+            // The same listing with no write to explain it (that write ended before the poll before): a second read.
+            Peer::AgeThreadWrites(*rig.service, 60'000);
+            const std::wstring late = rig.OwnerReplies(L"hidden too");
+            rig.channel->HideFromListing(late);
+            rig.PollAndSend();
+            CHECK(Peer::WaitingSecondReads(*rig.service) == 1, "teams second read: an older write explains nothing");
+        }
+        // The first sync lists every thread, and reports no change: no second read.
+        {
+            Rig rig;
+            CHECK(Peer::WaitingReads(*rig.service) == 0, "teams second read: a read of the whole channel plans none");
+            rig.Restart();
+            rig.PollAndSend();
+            CHECK(Peer::WaitingReads(*rig.service) == 0, "teams second read: nor the read after a lost link");
+        }
+    }
+
+    /// <summary>20. A thread whose read failed is read again at the next poll (TEAMS_CHANNEL.md §15.8).</summary>
+    void TestFailedReadIsRetried()
+    {
+        Rig rig;
+        rig.OwnerReplies(L"read me after the failure");
+        rig.channel->FailAfter(1, 1, 503); // the delta is answered; the thread's read is not
+        rig.PollAndSend();
+        CHECK(rig.PromptsFromTeams().empty() && Peer::WaitingReads(*rig.service) == 1, "teams retry: a thread whose read failed waits for the next poll");
+        rig.PollAndSend();
+        const auto prompts = rig.PromptsFromTeams();
+        CHECK(prompts.size() == 1 && prompts[0] == L"read me after the failure", "teams retry: it is read then, with no new change of the thread");
+        // A thread that can never be read is given up after a few polls.
+        Rig stuck;
+        stuck.OwnerReplies(L"unreadable");
+        for (int poll = 0; poll < T::kThreadReadMaxFailures + 2; ++poll)
+        {
+            stuck.channel->FailAfter(1, 1, 503);
+            Peer::Poll(*stuck.service);
+        }
+        CHECK(Peer::WaitingReads(*stuck.service) == 0 && stuck.PromptsFromTeams().empty(), "teams retry: after five failed reads the thread waits for its next change");
+    }
+
+    /// <summary>21. A watched reply among a thread's newest replies costs no request of its own (TEAMS_CHANNEL.md §15.8).</summary>
+    void TestWatchedReplyFromThePage()
+    {
+        Rig rig;
+        rig.OwnerReplies(L"deploy it", 11 * 60'000); // old when it is read: offered, and the offer is watched
+        rig.PollAndSend();
+        const std::wstring offer = rig.ReplyHolding(rig.root, L"Written 11 min ago");
+        rig.PollAndSend();
+        rig.channel->UserReacts(offer, kOwner, T::kEmojiYes);
+        const size_t single = rig.channel->Calls(L"GET", L"/replies/"); // the reads of ONE reply by its id
+        rig.PollAndSend();
+        const auto prompts = rig.PromptsFromTeams();
+        CHECK(!offer.empty() && prompts.size() == 1 && prompts[0] == L"deploy it", "teams watched: the owner's yes on the offer sends it");
+        CHECK(rig.channel->Calls(L"GET", L"/replies/") == single && single == 0, "teams watched: the offer's emoji came with the thread's page: no request of its own");
+    }
+
+    /// <summary>22. The pace's triggers: an alert Agentmaster posts, and the owner's own action (TEAMS_CHANNEL.md §15.7).</summary>
+    void TestPaceTriggers()
+    {
+        Rig rig;
+        CHECK(Peer::LastAlertMs(*rig.service) == 0 && Peer::LastOwnerActionMs(*rig.service) == 0, "teams pace: a start has no alert and no action of the owner's yet");
+        // What is NOT a trigger: a post of the mirror's that alerts nobody, another user's reply, an emoji with no meaning.
+        Peer::PostReply(*rig.service, kSession, L"<b>\U0001F916 Claude</b><br>a remark");
+        Peer::Drain(*rig.service);
+        rig.channel->UserReplies(rig.root, L"someone-else", L"<p>hello</p>");
+        rig.channel->UserReacts(rig.root, kOwner, L"\U0001F44D");
+        rig.PollAndSend();
+        CHECK(Peer::LastAlertMs(*rig.service) == 0 && Peer::LastOwnerActionMs(*rig.service) == 0, "teams pace: a silent post, another user's reply and a thumb are no triggers");
+        // An alert is one.
+        Peer::PostAlert(*rig.service, kSession, L"<b>\U0001F916 Claude</b><br>Done. Shall I go on?");
+        CHECK(Peer::LastAlertMs(*rig.service) > 0, "teams pace: an alert is a trigger");
+        Peer::Drain(*rig.service);
+        // The owner's reply is one.
+        rig.OwnerReplies(L"yes, go on");
+        rig.PollAndSend();
+        CHECK(Peer::LastOwnerActionMs(*rig.service) > 0, "teams pace: the owner's reply is a trigger");
+    }
 }
 
 void TestTeamsService()
@@ -974,4 +1213,10 @@ void TestTeamsService()
     TestInboundActionsOnly();
     TestInboundNone();
     TestLostCapabilityIsTold();
+    TestPollBudget();
+    TestPollOrder();
+    TestSecondRead();
+    TestFailedReadIsRetried();
+    TestWatchedReplyFromThePage();
+    TestPaceTriggers();
 }

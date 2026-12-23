@@ -1222,6 +1222,15 @@ namespace Agentmaster::Teams
             s._teamsPrompts.clear();
             s._runtime.clear();
             s._startedMs = TeamsNowMs();
+            // M11: the reads that waited, which threads were active, which writes ended, the pace's triggers.
+            s._pendingReads.clear();
+            s._fullSync = false;
+            s._threadActiveMs.clear();
+            s._threadWriteEndedMs.clear();
+            s._lastAlertMs = 0;
+            s._lastOwnerActionMs = 0;
+            s._pollStartMs = 0;
+            s._prevPollStartMs = 0;
         }
 
         /// <summary>Runs one poll, as the poll thread does: the channel's delta, and every changed root handled.</summary>
@@ -1310,6 +1319,81 @@ namespace Agentmaster::Teams
         static int64_t GraphNow(TeamsService& s)
         {
             return s._graphNowMs();
+        }
+
+        // ----- M11: the poll's pace, its budget of reads, a thread's second read (TEAMS_CHANNEL.md §15.7, §15.8) -----
+
+        /// <summary>Queues a reply that ALERTS the owner in a session's thread, as a turn's final reply does.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session (its thread must exist).</param>
+        /// <param name="html">The reply's Teams HTML.</param>
+        /// <exception cref="std::bad_alloc">If the post cannot be built.</exception>
+        static void PostAlert(TeamsService& s, const std::wstring& sessionId, const std::wstring& html)
+        {
+            s._postReply(sessionId, html, AlertKind::TurnEnd, OutboxPriority::Alert, 0);
+        }
+
+        /// <summary>When Agentmaster last queued an alert in this run (a trigger of the poll's pace).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>Unix ms; 0 = none.</returns>
+        static int64_t LastAlertMs(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._lastAlertMs;
+        }
+
+        /// <summary>When the owner last acted in Teams in this run (the pace's other trigger).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>Unix ms; 0 = not in this run.</returns>
+        static int64_t LastOwnerActionMs(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._lastOwnerActionMs;
+        }
+
+        /// <summary>How many reads wait for their turn in a poll (the ones that did not fit, the second reads, the retries).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t WaitingReads(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._pendingReads.size();
+        }
+
+        /// <summary>How many of the waiting reads are a thread's SECOND read (its first one showed nothing new).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t WaitingSecondReads(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return static_cast<size_t>(std::count_if(s._pendingReads.begin(), s._pendingReads.end(), [](const TeamsService::PendingRead& r) { return r.secondRead; }));
+        }
+
+        /// <summary>Makes every waiting read due now, as when a second read's kThreadSecondReadMs have passed.</summary>
+        /// <param name="s">The service.</param>
+        static void MakeReadsDue(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            for (TeamsService::PendingRead& r : s._pendingReads)
+            {
+                r.notBeforeMs = 0;
+            }
+        }
+
+        /// <summary>
+        /// Makes every write of Agentmaster's own into a thread look this much OLDER: a write that ended before the poll
+        /// before explains nothing about a thread's listing now (§15.8). A test's steps run inside one millisecond, so
+        /// the clock alone cannot put a write before a poll.
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="byMs">How much older (ms).</param>
+        static void AgeThreadWrites(TeamsService& s, int64_t byMs)
+        {
+            std::lock_guard lk{ s._mtx };
+            for (auto& entry : s._threadWriteEndedMs)
+            {
+                entry.second -= byMs;
+            }
         }
     };
 }

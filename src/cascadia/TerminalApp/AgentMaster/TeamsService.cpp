@@ -86,6 +86,11 @@ namespace Agentmaster::Teams
         constexpr int64_t kSilentRecheckMs = 5 * 60'000;
         /// <summary>The poll looks again this soon while the start's checks have not said whether this install may read.</summary>
         constexpr int64_t kPollNotReadyMs = 2'000;
+        /// <summary>
+        /// How long the end of a write into a thread is remembered (TeamsService::_threadWriteEndedMs, §15.8). It only has
+        /// to outlast the slowest pace between two polls (a minute); an hour is past any doubt.
+        /// </summary>
+        constexpr int64_t kThreadWriteKeepMs = 3'600'000;
 
         /// <summary>The computer's DNS host name: half of an install's identity in the channel (TEAMS_CHANNEL.md §15.3).</summary>
         /// <returns>The name; "" when Windows cannot say (the install's label then says "this PC").</returns>
@@ -553,9 +558,18 @@ namespace Agentmaster::Teams
                 // requests; since M9 a reply's or a post's AGE by Graph's clock decides what it does (§15.9), not this.
                 _startedMs = TeamsNowMs();
                 _stateLoaded = false;
+                // §15.7: the pace's triggers (the start itself is one: _pollLoop counts from _startedMs), and the poll's reads.
                 _lastOwnerActionMs = 0;
-                _lastChangeMs = _startedMs;
-                _ownerAwaited = false;
+                _lastAlertMs = 0;
+                _pollSoon = false;
+                _lastPollEndMs = 0;
+                _pollStartMs = 0;
+                _prevPollStartMs = 0;
+                _pendingReads.clear();
+                _readArrival = 0;
+                _fullSync = false;
+                _threadActiveMs.clear();
+                _threadWriteEndedMs.clear();
                 _lastReadMs = 0;
                 _tracks.clear();
                 _teamsPrompts.clear();
@@ -1049,6 +1063,7 @@ namespace Agentmaster::Teams
                 _outbox.clear();
                 _heldRoots.clear();
                 _checkingLink.clear();
+                _pendingReads.clear();
                 _runtime.clear();
                 _tracks.clear();
                 _legendPosting = false;
@@ -1422,6 +1437,7 @@ namespace Agentmaster::Teams
             item.priority = OutboxPriority::Legend;
             item.method = L"PATCH";
             item.path = MessagePath(config.teamId, config.channelId, legendId);
+            item.rootId = legendId;
             item.what = L"legend edit";
             item.done = [this, hash, legendId](const GraphResult& r) { _onLegendEdited(r, hash, legendId); };
             {
@@ -1881,6 +1897,12 @@ namespace Agentmaster::Teams
                 {
                     _problem.clear();
                 }
+                if (!item.rootId.empty())
+                {
+                    // §15.8: the delta lists this thread at the next poll BECAUSE of this write. A read that then shows
+                    // nothing new is explained, and is not made a second time.
+                    _threadWriteEndedMs[item.rootId] = TeamsNowMs();
+                }
             }
             if (r.httpStatus == 401 && !item.renewedToken)
             {
@@ -2003,7 +2025,7 @@ namespace Agentmaster::Teams
             }
         };
         std::set<std::wstring> live;
-        bool awaited = false;
+        bool stateChanged = false;
         // The lean live records keep their OPEN prompts (the card counts the pending ones) and leave out the texts nothing here
         // reads (SessionRegistry.h SnapshotLiveForScan's contract).
         for (const SessionInfo& s : _registry->SnapshotLiveForScan())
@@ -2013,8 +2035,6 @@ namespace Agentmaster::Teams
                 continue; // D-C4: Claude Code tabs (a Codex rollout is not a transcript the mirror reads)
             }
             live.insert(s.id);
-            // §7.3: a session that waits for the owner keeps the poll at 5 s (an answer from Teams then lands quickly).
-            awaited = awaited || s.state == SessionState::WaitingForInput || s.state == SessionState::NeedsApproval;
             try
             {
                 const std::wstring color = colorOf(s);
@@ -2032,8 +2052,18 @@ namespace Agentmaster::Teams
                     wanted = !hasThread && _wantThread.count(s.id) > 0;
                     if (hasThread)
                     {
-                        _runtime[s.id].closedShown = false; // open again: a later close is shown again
+                        ThreadRuntime& rt = _runtime[s.id];
+                        rt.closedShown = false; // open again: a later close is shown again
                         _wantThread.erase(s.id);
+                        // D-C14: a session's state change makes one poll soon. A turn that ended, a question, an approval:
+                        // the owner may answer in Teams within seconds, or acted there already. A session's first pass is
+                        // no change (a start must not poll once per session).
+                        if (rt.pollStateSeen && rt.pollState != s.state)
+                        {
+                            stateChanged = true;
+                        }
+                        rt.pollState = s.state;
+                        rt.pollStateSeen = true;
                     }
                 }
                 if (!hasThread)
@@ -2060,7 +2090,10 @@ namespace Agentmaster::Teams
         std::vector<std::wstring> gone;
         {
             std::lock_guard lk{ _mtx };
-            _ownerAwaited = awaited;
+            if (stateChanged)
+            {
+                _pollSoon = true; // the poll's wait ends kPollHotMs after the poll before it at the latest (_pollLoop)
+            }
             for (const auto& entry : _state.threads)
             {
                 if (live.count(entry.first) == 0 && !_runtime[entry.first].closedShown)
@@ -2068,6 +2101,10 @@ namespace Agentmaster::Teams
                     gone.push_back(entry.first);
                 }
             }
+        }
+        if (stateChanged)
+        {
+            _cv.notify_all(); // the poll thread looks at its wait again
         }
         for (const std::wstring& sid : gone)
         {
@@ -2166,6 +2203,7 @@ namespace Agentmaster::Teams
                     // The journal: the root is Agentmaster's own post — the poll never reads it as the owner's new session (§7.2).
                     _state.ownPosts[id] = now;
                     _stateDirty = true;
+                    _threadWriteEndedMs[id] = now; // §15.8: the delta lists the new root because of this post
                     rt.readOffset = -1;
                     rt.mirror = MirrorState{};
                     rt.historyInFlight = false;
@@ -2244,6 +2282,7 @@ namespace Agentmaster::Teams
         item.op = GraphOp::Edit;
         item.method = L"PATCH";
         item.path = MessagePath(config.teamId, config.channelId, rootId);
+        item.rootId = rootId;
         // ⚠ The subject goes with the body: a PATCH without it clears the root's subject (TEAMS.md §15.4).
         item.body = BuildPostJson(html, subject, AlertKind::None, owner);
         item.what = L"card edit " + s.id.substr(0, 8);
@@ -2631,6 +2670,13 @@ namespace Agentmaster::Teams
             rootId = it->second.rootId;
             config = _config;
             owner = _owner;
+            if (alert != AlertKind::None)
+            {
+                // D-C14: an alert is a trigger of the poll's pace — the owner is likely to answer soon, and likely here.
+                const int64_t now = TeamsNowMs();
+                _lastAlertMs = now;
+                _threadActiveMs[rootId] = now;
+            }
         }
         std::vector<std::wstring> parts;
         if (Utf8Length(html) > kTeamsPostMaxBytes)
@@ -2658,6 +2704,7 @@ namespace Agentmaster::Teams
             item.body = BuildPostJson(parts[k], L"", last ? alert : AlertKind::None, owner, sign);
             item.what = L"reply in " + sessionId.substr(0, 8);
             item.lane = sessionId;
+            item.rootId = rootId;
             const int64_t commit = last ? commitTo : 0;
             std::function<void(const GraphResult&)> after = last ? onDone : std::function<void(const GraphResult&)>{};
             // Known as Agentmaster's before its answer journals it: the poll may read the reply first (§7.2).
@@ -3014,6 +3061,7 @@ namespace Agentmaster::Teams
                 dropped = before - _outbox.size();
                 _heldRoots.clear();
                 _checkingLink.clear(); // with the roots it was past: an install that works here again reads from the state's link
+                _pendingReads.clear(); // a silent install reads no thread
                 _runtime.clear();
                 _tracks.clear();
                 _legendPosting = false;
@@ -3138,6 +3186,7 @@ namespace Agentmaster::Teams
         item.op = GraphOp::Edit;
         item.method = L"PATCH";
         item.path = MessagePath(config.teamId, config.channelId, mine);
+        item.rootId = mine;
         item.body = BuildPostJson(L"\x00B7", L"\x00B7", AlertKind::None, owner);
         item.what = L"second legend folded";
         item.evenSilent = true; // it must go out also when the older legend's lease makes this install silent
@@ -3242,6 +3291,10 @@ namespace Agentmaster::Teams
     void TeamsService::_pollLoop() noexcept
     {
         int64_t nextAt = 0;
+        // The poll before this wait read the channel. Only then is the next poll pulled forward (a session's state change,
+        // reads that wait): when the channel could not be read (no reader, a failure, a throttle), reading sooner helps
+        // nothing, and the failure's own delay — a 429's Retry-After among them — stands.
+        bool lastPollRead = true;
         for (;;)
         {
             try
@@ -3249,27 +3302,55 @@ namespace Agentmaster::Teams
                 {
                     std::unique_lock lk{ _mtx };
                     // Waits for the next poll's time, for the tick's state load at a start, or for the stop. A poll that is asked
-                    // for NOW (_pollNow: the start's checks are done, the channel was taken over) ends the wait at once.
-                    while (!_stopping && (!_stateLoaded || (TeamsNowMs() < nextAt && !_pollNow)))
+                    // for NOW (_pollNow: the start's checks are done, the channel was taken over) ends the wait at once. The
+                    // pace's time (nextAt) is pulled forward — never pushed back — by a session's state change (_pollSoon), by
+                    // reads that did not fit into the poll before, and by a thread's second read that is due (§15.7, §15.8).
+                    for (;;)
                     {
-                        const int64_t wait = _stateLoaded ? (std::min)(int64_t{ 1000 }, nextAt - TeamsNowMs()) : 200;
+                        if (_stopping)
+                        {
+                            return;
+                        }
+                        if (!_stateLoaded)
+                        {
+                            _cv.wait_for(lk, std::chrono::milliseconds(200));
+                            continue;
+                        }
+                        const int64_t now = TeamsNowMs();
+                        bool readsWait = false; // a read that is due waits: it did not fit, or it failed and is tried again
+                        int64_t secondReadDueMs = 0; // the earliest read that is not due yet
+                        for (const PendingRead& read : _pendingReads)
+                        {
+                            if (read.notBeforeMs <= now)
+                            {
+                                readsWait = true;
+                            }
+                            else if (secondReadDueMs == 0 || read.notBeforeMs < secondReadDueMs)
+                            {
+                                secondReadDueMs = read.notBeforeMs;
+                            }
+                        }
+                        const int64_t at = NextPollAtMs(nextAt, (_pollSoon || readsWait) && lastPollRead, _lastPollEndMs, lastPollRead ? secondReadDueMs : 0);
+                        if (_pollNow || now >= at)
+                        {
+                            break;
+                        }
+                        const int64_t wait = (std::min)(int64_t{ 1000 }, at - now);
                         _cv.wait_for(lk, std::chrono::milliseconds(wait > 0 ? wait : 1));
                     }
-                    if (_stopping)
-                    {
-                        return;
-                    }
                     _pollNow = false;
+                    _pollSoon = false;
                 }
                 int retryAfterSec = 0;
                 const PollOutcome outcome = _pollOnce(retryAfterSec);
+                lastPollRead = outcome == PollOutcome::Changed || outcome == PollOutcome::Unchanged;
                 PollFacts facts;
                 {
                     std::lock_guard lk{ _mtx };
                     facts.nowMs = TeamsNowMs();
-                    facts.lastOwnerActionMs = _lastOwnerActionMs;
-                    facts.ownerAwaited = _ownerAwaited;
-                    facts.lastChangeMs = _lastChangeMs;
+                    // D-C14: the pace counts from the last trigger — the start, the owner's last action, the last alert.
+                    facts.lastTriggerMs = (std::max)({ _startedMs, _lastOwnerActionMs, _lastAlertMs });
+                    _lastPollEndMs = facts.nowMs;
                 }
                 int64_t delay = NextPollDelayMs(facts);
                 if (outcome == PollOutcome::NotReady)
@@ -3295,6 +3376,7 @@ namespace Agentmaster::Teams
                 // Rule #18; recovery: this poll is lost, the next one comes in 30 s.
                 LogSwallowedException(L"TeamsService::_pollLoop");
                 nextAt = TeamsNowMs() + 30'000;
+                lastPollRead = false;
             }
         }
     }
@@ -3413,12 +3495,20 @@ namespace Agentmaster::Teams
             // Read here: _leaseStep may have changed the state (a legend that is gone). While the start's checks ran, the
             // read went on from a link that is kept in memory only (below): the state's link is still the older one.
             link = _checkingLink.empty() ? _state.deltaLink : _checkingLink;
+            if (link.empty())
+            {
+                _fullSync = true; // the channel is read from its start: what it lists reports no change (§15.8)
+            }
+            // §15.8: a write of Agentmaster's own that ended after the poll BEFORE this one explains why this one lists its
+            // thread. The two times are kept here, where the delta is about to be read.
+            _prevPollStartMs = _pollStartMs;
+            _pollStartMs = TeamsNowMs();
         }
         for (const InboundMessage& root : kept)
         {
             try
             {
-                _onChangedRoot(root);
+                _noteChangedRoot(root, true); // kept from a first sync: a listing of the whole channel
             }
             catch (...)
             {
@@ -3430,11 +3520,22 @@ namespace Agentmaster::Teams
         {
             link = ChannelMessagesPath(config.teamId, config.channelId) + L"/delta"; // the first sync, from the channel's start
         }
-        bool changed = !kept.empty();
+        const PollOutcome outcome = _readDeltaPages(*http, std::move(link), !kept.empty(), retryAfterSec);
+        if (outcome == PollOutcome::Changed || outcome == PollOutcome::Unchanged)
+        {
+            // §15.7: the delta was one request; now at most kThreadReadsPerPoll of the reads that wait. Not after a delta
+            // that could not be read: the thread reads would fail the same way, and they keep their place.
+            _runThreadReads();
+        }
+        return outcome;
+    }
+
+    TeamsService::PollOutcome TeamsService::_readDeltaPages(GraphClient& http, std::wstring link, bool changed, int& retryAfterSec)
+    {
         for (int page = 0; page < kMaxDeltaPagesPerPoll; ++page)
         {
             GraphResult r;
-            if (!_readGet(*http, link, L"channel poll", r))
+            if (!_readGet(http, link, L"channel poll", r))
             {
                 return PollOutcome::NoReader;
             }
@@ -3478,13 +3579,15 @@ namespace Agentmaster::Teams
                     // at for a legend and kept; a silent install takes nothing (a root handled earlier in this page may have
                     // been the legend, whose newer lease made it silent).
                     bool works = false;
+                    bool fullSync = false;
                     {
                         std::lock_guard lk{ _mtx };
                         works = _hold == Hold::Working;
+                        fullSync = _fullSync;
                     }
                     if (works)
                     {
-                        _onChangedRoot(root);
+                        _noteChangedRoot(root, fullSync); // handled now, or a read that waits for its turn (§15.7)
                     }
                     else
                     {
@@ -3527,10 +3630,6 @@ namespace Agentmaster::Teams
                     // install that works here again reads from the last link it saved while it worked.
                     wentSilent = true;
                 }
-                if (changed)
-                {
-                    _lastChangeMs = TeamsNowMs();
-                }
                 if (_problem.rfind(L"the channel", 0) == 0)
                 {
                     _problem.clear(); // the channel reads again
@@ -3548,6 +3647,7 @@ namespace Agentmaster::Teams
                 std::wstring adopted;
                 {
                     std::lock_guard lk{ _mtx };
+                    _fullSync = false; // from here on the delta lists CHANGES (§15.8)
                     if (!_channelSearched)
                     {
                         _channelSearched = true;
@@ -3574,7 +3674,210 @@ namespace Agentmaster::Teams
         return changed ? PollOutcome::Changed : PollOutcome::Unchanged; // more pages: the next poll goes on from the saved link
     }
 
-    void TeamsService::_onChangedRoot(const InboundMessage& root)
+    void TeamsService::_noteChangedRoot(const InboundMessage& root, bool fullSync)
+    {
+        bool waits = false;
+        {
+            std::lock_guard lk{ _mtx };
+            const bool legend = !_state.legendId.empty() && root.id == _state.legendId;
+            if (!legend)
+            {
+                // The roots whose handling READS a thread (_onChangedRoot): the Search thread, a session's thread, a post whose
+                // new session is under way (its step), a post whose offer waits.
+                bool needsRead = !_state.searchId.empty() && root.id == _state.searchId;
+                needsRead = needsRead || _wizardRoots.count(root.id) > 0;
+                needsRead = needsRead || std::any_of(_state.threads.begin(), _state.threads.end(), [&root](const auto& entry) { return entry.second.rootId == root.id; });
+                needsRead = needsRead || std::any_of(_state.watched.begin(), _state.watched.end(), [&root](const Watched& w) { return w.rootId == root.id; });
+                if (needsRead)
+                {
+                    // One entry per root. A root that changed again while its read waits keeps its place (its arrival number
+                    // and the polls it waited) and takes the newer content; a real change takes the place of a second read
+                    // that waited for its time.
+                    const auto it = std::find_if(_pendingReads.begin(), _pendingReads.end(), [&root](const PendingRead& p) { return p.root.id == root.id; });
+                    if (it != _pendingReads.end())
+                    {
+                        it->root = root;
+                        it->notBeforeMs = 0;
+                        it->secondRead = false;
+                        it->fullSync = it->fullSync && fullSync;
+                    }
+                    else
+                    {
+                        PendingRead read;
+                        read.root = root;
+                        read.arrival = ++_readArrival;
+                        read.fullSync = fullSync;
+                        _pendingReads.push_back(std::move(read));
+                    }
+                    waits = true;
+                }
+            }
+        }
+        if (!waits)
+        {
+            // No thread is read for it, or its read cannot wait: the legend (its newest lease says first whether this install
+            // may act on anything, §15.3), a second legend, the owner's new post (its step or its offer is a post).
+            _onChangedRoot(root);
+        }
+    }
+
+    void TeamsService::_runThreadReads()
+    {
+        const int64_t now = TeamsNowMs();
+        std::vector<PendingRead> turn; // the reads of this poll, in their order
+        {
+            std::lock_guard lk{ _mtx };
+            if (_hold != Hold::Working)
+            {
+                _pendingReads.clear(); // an install that does not work reads no thread (§15.3)
+                return;
+            }
+            // What is too old to count leaves: an active thread after its window, a write's end after an hour.
+            for (auto it = _threadActiveMs.begin(); it != _threadActiveMs.end();)
+            {
+                if (now - it->second > kThreadActiveWindowMs)
+                {
+                    it = _threadActiveMs.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            for (auto it = _threadWriteEndedMs.begin(); it != _threadWriteEndedMs.end();)
+            {
+                if (now - it->second > kThreadWriteKeepMs)
+                {
+                    it = _threadWriteEndedMs.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            // The reads that are due (a second read waits for its time), each with what decides its place.
+            std::vector<size_t> due;
+            std::vector<ThreadReadFacts> facts;
+            for (size_t i = 0; i < _pendingReads.size(); ++i)
+            {
+                const PendingRead& read = _pendingReads[i];
+                if (read.notBeforeMs > now)
+                {
+                    continue;
+                }
+                const std::wstring& rootId = read.root.id;
+                ThreadReadFacts f;
+                f.openWatch = std::any_of(_state.watched.begin(), _state.watched.end(),
+                                          [&rootId, now](const Watched& w) { return w.rootId == rootId && (w.expiresMs == 0 || w.expiresMs >= now); }) ||
+                              std::any_of(_tracks.begin(), _tracks.end(), [&rootId](const PromptTrack& t) { return t.rootId == rootId; });
+                f.recentlyActive = _threadActiveMs.count(rootId) > 0;
+                f.arrival = read.arrival;
+                f.waitedPolls = read.waitedPolls;
+                due.push_back(i);
+                facts.push_back(f);
+            }
+            const std::vector<size_t> order = OrderThreadReads(facts);
+            std::vector<bool> taken(_pendingReads.size(), false);
+            for (size_t k = 0; k < order.size() && k < kThreadReadsPerPoll; ++k)
+            {
+                const size_t at = due[order[k]];
+                turn.push_back(_pendingReads[at]);
+                taken[at] = true;
+            }
+            std::vector<PendingRead> rest;
+            for (size_t i = 0; i < _pendingReads.size(); ++i)
+            {
+                if (taken[i])
+                {
+                    continue;
+                }
+                PendingRead keep = std::move(_pendingReads[i]);
+                if (keep.notBeforeMs <= now)
+                {
+                    ++keep.waitedPolls; // it was due and did not fit: after kThreadReadMaxWaitPolls it goes first
+                }
+                rest.push_back(std::move(keep));
+            }
+            _pendingReads = std::move(rest);
+        }
+        for (const PendingRead& read : turn)
+        {
+            try
+            {
+                _onChangedRoot(read.root, &read);
+            }
+            catch (...)
+            {
+                // Rule #18; recovery: this root's read is lost; its thread is read again when it changes next.
+                LogSwallowedException(L"TeamsService::_runThreadReads (a root)");
+            }
+        }
+    }
+
+    void TeamsService::_readSessionThread(const std::wstring& sessionId, const InboundMessage& root, const PendingRead* read)
+    {
+        // 1. The card's emoji: they came with the delta.
+        const bool cardChanged = _rootReactions(sessionId, root);
+        // 2. The thread's pages: read and remembered. Nothing of the owner's is handled yet.
+        const ThreadRead pages = _readThreadPages(sessionId, root.id);
+        // 3. The watched replies' emoji, from the first page where the reply is on it (§15.8). An emoji acts before a reply
+        //    written in the same moment, as before.
+        const bool watchedChanged = _watchedStep(root.id, pages.ok ? &pages.firstPage : nullptr);
+        // 4. The owner's new replies.
+        _handleOwnerReplies(sessionId, root.id, pages.owners);
+        const int64_t now = TeamsNowMs();
+        if (pages.failed)
+        {
+            // A page could not be read, so nothing of the read was taken. The read is made again at the next poll: the
+            // owner's reply in a quiet thread must not wait for that thread's next change.
+            const int failures = (read ? read->failedReads : 0) + 1;
+            if (failures >= kThreadReadMaxFailures)
+            {
+                _log(L"[teams] " + ShortId(sessionId) + L" the thread could not be read " + std::to_wstring(failures) + L" times: it is read again when it changes next");
+                return;
+            }
+            std::lock_guard lk{ _mtx };
+            const std::wstring& rootId = root.id;
+            if (std::none_of(_pendingReads.begin(), _pendingReads.end(), [&rootId](const PendingRead& p) { return p.root.id == rootId; }))
+            {
+                PendingRead again;
+                again.root = root;
+                again.arrival = ++_readArrival;
+                again.failedReads = failures;
+                again.fullSync = read && read->fullSync;
+                _pendingReads.push_back(std::move(again));
+            }
+            return;
+        }
+        if (!pages.ok)
+        {
+            return; // the thread is gone: nothing to read again
+        }
+        // §15.8: a thread that changed and shows nothing new. Graph can list a reply a moment after it reports the change, so
+        // the thread is read once more a little later — unless a write of Agentmaster's own explains the change, or the
+        // listing was no change report at all (a read of the whole channel), or this read is itself the second one.
+        std::lock_guard lk{ _mtx };
+        const auto wrote = _threadWriteEndedMs.find(root.id);
+        const bool ownWriteSince = wrote != _threadWriteEndedMs.end() && wrote->second >= _prevPollStartMs;
+        const bool noSecondRead = read && (read->secondRead || read->fullSync);
+        if (!ShouldReadThreadAgain(cardChanged || watchedChanged || pages.unseen > 0, ownWriteSince, noSecondRead))
+        {
+            return;
+        }
+        const std::wstring& rootId = root.id;
+        if (std::any_of(_pendingReads.begin(), _pendingReads.end(), [&rootId](const PendingRead& p) { return p.root.id == rootId; }))
+        {
+            return; // the root changed again meanwhile: that read is the second look
+        }
+        PendingRead again;
+        again.root = root;
+        again.arrival = ++_readArrival;
+        again.notBeforeMs = now + kThreadSecondReadMs;
+        again.secondRead = true;
+        _pendingReads.push_back(std::move(again));
+    }
+
+    void TeamsService::_onChangedRoot(const InboundMessage& root, const PendingRead* read)
     {
         std::wstring sessionId;
         bool legend = false;
@@ -3632,10 +3935,8 @@ namespace Agentmaster::Teams
         }
         if (!sessionId.empty())
         {
-            // A changed thread: the card's emoji, the watched replies' emoji, then the owner's new replies (§7.2).
-            _rootReactions(sessionId, root);
-            _watchedStep(root.id);
-            _readThreadReplies(sessionId, root.id);
+            // A changed thread: the card's emoji, the watched replies' emoji, then the owner's new replies (§7.2, §15.8).
+            _readSessionThread(sessionId, root, read);
             return;
         }
         if (_isRecentOwnPost(L"", root))
@@ -3708,6 +4009,14 @@ namespace Agentmaster::Teams
 
     void TeamsService::_readThreadReplies(const std::wstring& sessionId, const std::wstring& rootId)
     {
+        // The two halves in a row. The poll takes the watched replies' emoji between them (_readSessionThread).
+        const ThreadRead read = _readThreadPages(sessionId, rootId);
+        _handleOwnerReplies(sessionId, rootId, read.owners);
+    }
+
+    TeamsService::ThreadRead TeamsService::_readThreadPages(const std::wstring& sessionId, const std::wstring& rootId)
+    {
+        ThreadRead result;
         std::shared_ptr<GraphClient> http;
         TeamsConfig config;
         std::vector<SeenReply> seen;
@@ -3719,7 +4028,7 @@ namespace Agentmaster::Teams
             const auto it = _state.threads.find(sessionId);
             if (it == _state.threads.end())
             {
-                return;
+                return result;
             }
             // A copy: the pages are read with no lock held, and the memory changes only at the end of a whole read.
             seen = it->second.seen;
@@ -3727,7 +4036,7 @@ namespace Agentmaster::Teams
         }
         if (!http)
         {
-            return;
+            return result;
         }
         // 1. The pages (§15.8): newest first, until one holds a reply the thread has seen or one under its floor.
         std::vector<InboundMessage> unseen;
@@ -3740,12 +4049,17 @@ namespace Agentmaster::Teams
             if (!_readGet(*http, link, what, r) || !r.Ok())
             {
                 // All or nothing: a remembered newer page would end the next read before it reaches the older replies that
-                // this read did not get to. Nothing is remembered; the thread is read again when it changes next.
+                // this read did not get to. Nothing is remembered; the poll reads the thread again (_readSessionThread).
                 if (pageNumber > 1)
                 {
                     _log(L"[teams] " + ShortId(sessionId) + L" the thread's read stopped at page " + std::to_wstring(pageNumber) + L": nothing of it is taken");
                 }
-                return;
+                result.failed = true;
+                return result;
+            }
+            if (pageNumber == 1)
+            {
+                result.firstPage = MessagesOfPage(r.body); // the newest replies, with their emoji (the watched ones' are read from it)
             }
             ThreadPage page = ReadThreadPage(r.body, seen, floorMs);
             for (InboundMessage& m : page.unseen)
@@ -3763,9 +4077,11 @@ namespace Agentmaster::Teams
             }
             link = page.nextLink;
         }
+        result.ok = true;
+        result.unseen = unseen.size();
         if (unseen.empty())
         {
-            return; // the thread changed for another reason (an edit of the card, an emoji)
+            return result; // the thread changed for another reason (an edit of the card, an emoji)
         }
         // Oldest first: the order the owner wrote in. A page is newest first, and Graph may list a reply late, so the order
         // is made from the times themselves; equal times keep the order they were read in, reversed with the rest.
@@ -3778,7 +4094,8 @@ namespace Agentmaster::Teams
             const auto it = _state.threads.find(sessionId);
             if (it == _state.threads.end())
             {
-                return; // the thread went while its replies were read (the owner deleted it)
+                result.ok = false;
+                return result; // the thread went while its replies were read (the owner deleted it)
             }
             std::vector<SeenReply> read;
             read.reserve(unseen.size());
@@ -3808,7 +4125,7 @@ namespace Agentmaster::Teams
         }
         if (owners.empty())
         {
-            return; // only Agentmaster's own posts and other tools': remembered, nothing to do
+            return result; // only Agentmaster's own posts and other tools': remembered, nothing to do
         }
         // 3. Saved before the first one runs: a reply of the owner's runs at most once, also when the app ends right after it
         // was queued (the memory on disk then says it was read; without the save, the next run would queue it a second time).
@@ -3820,8 +4137,14 @@ namespace Agentmaster::Teams
         {
             // Rule #18. Recovery: the replies are handled anyway (the tick saves within seconds); only an app that ends in
             // those seconds could read them a second time.
-            LogSwallowedException(L"TeamsService::_readThreadReplies (save before handling)");
+            LogSwallowedException(L"TeamsService::_readThreadPages (save before handling)");
         }
+        result.owners = std::move(owners);
+        return result;
+    }
+
+    void TeamsService::_handleOwnerReplies(const std::wstring& sessionId, const std::wstring& rootId, const std::vector<InboundMessage>& owners)
+    {
         for (const InboundMessage& m : owners)
         {
             if (_isRecentOwnPost(rootId, m))
@@ -3829,8 +4152,11 @@ namespace Agentmaster::Teams
                 continue; // Agentmaster's own reply whose sign was not read (a belt under §15.2): never a prompt
             }
             {
+                // D-C14: the owner acts — a trigger of the poll's pace, and this thread is active (§15.7).
                 std::lock_guard lk{ _mtx };
-                _lastOwnerActionMs = TeamsNowMs(); // §7.3: the owner acts — the poll runs every 5 s for 2 minutes
+                const int64_t now = TeamsNowMs();
+                _lastOwnerActionMs = now;
+                _threadActiveMs[rootId] = now;
             }
             try
             {
@@ -3839,7 +4165,7 @@ namespace Agentmaster::Teams
             catch (...)
             {
                 // Rule #18; recovery: this reply is not acted on (it is marked read); the owner can write it again.
-                LogSwallowedException(L"TeamsService::_readThreadReplies (a reply)");
+                LogSwallowedException(L"TeamsService::_handleOwnerReplies (a reply)");
             }
         }
     }
@@ -3979,18 +4305,12 @@ namespace Agentmaster::Teams
         p.remoteSource = L"teams:" + (replyId.empty() ? rootId : replyId); // §9.1: a new post's words came from the root itself
         Msg::RemoteWait waits = Msg::RemoteWait::None;
         const bool inserted = _registry->Update(sessionId, [&](SessionInfo& ss) {
-            // D30: next in line — before the runner's own planned prompts, after earlier remote ones.
-            auto at = ss.queue.end();
-            for (auto it = ss.queue.begin(); it != ss.queue.end(); ++it)
-            {
-                if (it->status == PromptStatus::Pending && it->remoteSource.empty())
-                {
-                    at = it;
-                    break;
-                }
-            }
-            waits = Msg::RemotePromptWait(ss, static_cast<size_t>(std::distance(ss.queue.begin(), at)));
-            at = ss.queue.insert(at, p);
+            // D30: next in line — before the runner's own planned prompts and every LEFT-OVER remote one, after the fresh
+            // remote ones that wait. The Telegram bot's own rule, called, not copied (TEAMS_CHANNEL.md §15.11): a left-over
+            // prompt that a Paused runner holds must never block a new message, from either connector.
+            const size_t index = Msg::FreshRemoteInsertIndex(ss.queue);
+            waits = Msg::RemotePromptWait(ss, index);
+            const auto at = ss.queue.insert(ss.queue.begin() + static_cast<std::ptrdiff_t>(index), p);
             if (waits != Msg::RemoteWait::None)
             {
                 at->remoteQueuedBusyUnixMs = TeamsNowMs();
@@ -4411,6 +4731,7 @@ namespace Agentmaster::Teams
         body.Set(L"reactionType", json::Value::MkStr(std::wstring{ emoji }));
         item.body = std::move(body);
         item.what = set ? L"reaction" : L"reaction removal";
+        item.rootId = rootId;
         _enqueue(std::move(item));
     }
 
@@ -4548,19 +4869,22 @@ namespace Agentmaster::Teams
 
     // ===== emoji actions (§8) ================================================================================================
 
-    void TeamsService::_rootReactions(const std::wstring& sessionId, const InboundMessage& root)
+    bool TeamsService::_rootReactions(const std::wstring& sessionId, const InboundMessage& root)
     {
         std::vector<Reaction> added;
+        bool changed = false;
         {
             std::lock_guard lk{ _mtx };
             const auto it = _state.threads.find(sessionId);
             if (it == _state.threads.end())
             {
-                return;
+                return false;
             }
             // Only what the OWNER added since the last read, minus Agentmaster's own (the journal) and the status emoji.
             const ReactionDiff diff = DiffReactions(it->second.rootReactions, root.reactions);
             added = OwnerReactionsToAct(root.id, diff, _owner.id, _state.ownReactions);
+            // Any difference — anyone's emoji, set or removed — explains why the delta listed the thread (§15.8).
+            changed = !diff.added.empty() || !diff.removed.empty();
             it->second.rootReactions = root.reactions;
             _stateDirty = true;
         }
@@ -4575,8 +4899,11 @@ namespace Agentmaster::Teams
                     continue;
                 }
                 {
+                    // D-C14: the owner acts — a trigger of the poll's pace, and this thread is active (§15.7).
                     std::lock_guard lk{ _mtx };
-                    _lastOwnerActionMs = TeamsNowMs(); // §7.3: the owner acts — the poll runs every 5 s for 2 minutes
+                    const int64_t now = TeamsNowMs();
+                    _lastOwnerActionMs = now;
+                    _threadActiveMs[root.id] = now;
                 }
                 const int64_t graphNow = _graphNowMs();
                 if (r.atMs > 0 && ClassifyAge(r.atMs, graphNow) != AgeVerdict::Act)
@@ -4595,6 +4922,7 @@ namespace Agentmaster::Teams
                 LogSwallowedException(L"TeamsService::_rootReactions (an emoji)");
             }
         }
+        return changed;
     }
 
     void TeamsService::_legendReactions(const InboundMessage& root)
@@ -4719,7 +5047,7 @@ namespace Agentmaster::Teams
         });
     }
 
-    void TeamsService::_watchedStep(const std::wstring& rootId)
+    bool TeamsService::_watchedStep(const std::wstring& rootId, const std::vector<InboundMessage>* page)
     {
         std::shared_ptr<GraphClient> http;
         TeamsConfig config;
@@ -4740,28 +5068,56 @@ namespace Agentmaster::Teams
         }
         if (!http || watched.empty())
         {
-            return;
+            return false;
         }
+        bool changed = false;
         for (const Watched& w : watched)
         {
-            GraphResult r;
-            if (!_readGet(*http, MessagePath(config.teamId, config.channelId, rootId, w.messageId), L"watched reply", r))
+            // §15.8: a reply's emoji come with its page. A watched reply that is among the thread's newest replies (the page
+            // the caller just read) costs no request; any other one is read by itself.
+            InboundMessage m;
+            bool onPage = false;
+            if (page)
             {
-                return; // no source can read
-            }
-            if (!r.Ok())
-            {
-                if (r.httpStatus == 404)
+                const auto found = std::find_if(page->begin(), page->end(), [&w](const InboundMessage& x) { return x.id == w.messageId; });
+                if (found != page->end())
                 {
-                    // The reply is gone (deleted): its watch goes too.
-                    std::lock_guard lk{ _mtx };
-                    _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }),
-                                         _state.watched.end());
-                    _stateDirty = true;
+                    m = *found;
+                    onPage = true;
                 }
+            }
+            bool gone = onPage && m.deleted; // listed as deleted: the same as a 404 for a reply read by itself
+            if (!onPage)
+            {
+                GraphResult r;
+                if (!_readGet(*http, MessagePath(config.teamId, config.channelId, rootId, w.messageId), L"watched reply", r))
+                {
+                    return changed; // no source can read
+                }
+                if (!r.Ok())
+                {
+                    if (r.httpStatus != 404)
+                    {
+                        continue; // not read this time: the thread's next change reads it again
+                    }
+                    gone = true;
+                }
+                else
+                {
+                    m = ParseInboundMessage(r.body);
+                    gone = m.deleted;
+                }
+            }
+            if (gone)
+            {
+                // The reply is gone (deleted): its watch goes too.
+                std::lock_guard lk{ _mtx };
+                _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }),
+                                     _state.watched.end());
+                _stateDirty = true;
+                changed = true;
                 continue;
             }
-            const InboundMessage m = ParseInboundMessage(r.body);
             std::vector<Reaction> acts;
             {
                 std::lock_guard lk{ _mtx };
@@ -4772,11 +5128,15 @@ namespace Agentmaster::Teams
                 }
                 const ReactionDiff diff = DiffReactions(it->reactions, m.reactions);
                 acts = OwnerReactionsToAct(w.messageId, diff, _owner.id, _state.ownReactions);
+                changed = changed || !diff.added.empty() || !diff.removed.empty();
                 it->reactions = m.reactions;
                 _stateDirty = true;
                 if (!acts.empty())
                 {
-                    _lastOwnerActionMs = TeamsNowMs();
+                    // D-C14: the owner acts — a trigger of the poll's pace, and this thread is active (§15.7).
+                    const int64_t actedMs = TeamsNowMs();
+                    _lastOwnerActionMs = actedMs;
+                    _threadActiveMs[rootId] = actedMs;
                 }
             }
             for (const Reaction& react : acts)
@@ -4798,6 +5158,7 @@ namespace Agentmaster::Teams
                 break; // a watch acts once: its first meaningful emoji decides
             }
         }
+        return changed;
     }
 
     void TeamsService::_watchedAction(const Watched& w, Action a, const std::wstring& emoji)
@@ -5044,6 +5405,7 @@ namespace Agentmaster::Teams
         item.op = GraphOp::Post;
         item.method = L"POST";
         item.path = RepliesPath(config.teamId, config.channelId, rootId);
+        item.rootId = rootId;
         item.body = BuildImagePostJson(captionHtml, png);
         item.what = L"picture in " + sessionId.substr(0, 8);
         item.lane = sessionId;
@@ -5656,7 +6018,8 @@ namespace Agentmaster::Teams
             {
                 std::lock_guard lk{ _mtx };
                 _searchReadToMs = (std::max)(_searchReadToMs, m.createdMs); // each reply is read once
-                _lastOwnerActionMs = TeamsNowMs();
+                _lastOwnerActionMs = TeamsNowMs(); // D-C14: the owner acts — a trigger of the pace; the thread is active
+                _threadActiveMs[root.id] = _lastOwnerActionMs;
             }
             if (config.inbound != InboundMode::All)
             {
@@ -5926,6 +6289,10 @@ namespace Agentmaster::Teams
             std::lock_guard lk{ _mtx };
             config = _config;
             owner = _owner;
+            if (alert != AlertKind::None)
+            {
+                _lastAlertMs = TeamsNowMs(); // D-C14: an alert is a trigger of the poll's pace
+            }
         }
         _rememberOwnPost(rootId, html); // the poll knows it as Agentmaster's even before its answer journals it
         OutboxItem item;
@@ -5936,6 +6303,7 @@ namespace Agentmaster::Teams
         item.path = RepliesPath(config.teamId, config.channelId, rootId);
         item.body = BuildPostJson(html, L"", alert, owner);
         item.evenSilent = evenSilent;
+        item.rootId = rootId;
         item.what = L"reply under post " + rootId;
         item.lane = L"post:" + rootId; // no session's lane (the post is no thread yet): its replies keep their order
         item.done = [this, onDone](const GraphResult& r) {
@@ -6018,7 +6386,8 @@ namespace Agentmaster::Teams
             // by the offer already; the stamp then stays the offer's).
             _state.doneRoots.emplace(root.id, TeamsNowMs());
             _stateDirty = true;
-            _lastOwnerActionMs = TeamsNowMs(); // the owner just wrote: the poll looks every 5 s for the pick (§7.3)
+            _lastOwnerActionMs = TeamsNowMs(); // the owner just wrote: a trigger of the pace (D-C14), so the pick is read soon
+            _threadActiveMs[root.id] = _lastOwnerActionMs;
             wordsAllowed = _config.inbound == InboundMode::All;
         }
         if (!wordsAllowed)
@@ -6139,6 +6508,7 @@ namespace Agentmaster::Teams
                 if (!acts.empty())
                 {
                     _lastOwnerActionMs = TeamsNowMs();
+                    _threadActiveMs[root.id] = _lastOwnerActionMs;
                 }
             }
             for (const Reaction& react : acts)
@@ -6190,6 +6560,7 @@ namespace Agentmaster::Teams
                 int64_t& seen = _wizardRepliesMs[root.id];
                 seen = (std::max)(seen, m.createdMs); // read once: words that name no folder are not read again
                 _lastOwnerActionMs = TeamsNowMs();
+                _threadActiveMs[root.id] = _lastOwnerActionMs;
             }
             if (const auto folder = Msg::NewThreadTypedFolder(m.text))
             {
