@@ -315,6 +315,25 @@ namespace Agentmaster::Teams
                 {
                     r.retryAfterSec = static_cast<int>((std::min)(retryAfter, DWORD{ 3600 }));
                 }
+                // The server's own clock (TEAMS_CHANNEL.md §15.5): the Date header, read by WinHTTP as a SYSTEMTIME in UTC.
+                // The times Graph writes on messages are judged against this clock, never against the PC's. A header that
+                // is missing or cannot be read leaves 0, and the caller keeps the difference it knew.
+                SYSTEMTIME serverTime{};
+                DWORD dlen = sizeof(serverTime);
+                if (::WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_DATE | WINHTTP_QUERY_FLAG_SYSTEMTIME, WINHTTP_HEADER_NAME_BY_INDEX, &serverTime, &dlen, WINHTTP_NO_HEADER_INDEX))
+                {
+                    FILETIME fileTime{};
+                    if (::SystemTimeToFileTime(&serverTime, &fileTime))
+                    {
+                        // 100-ns ticks since 1601-01-01 (a FILETIME) to milliseconds since 1970-01-01 (Unix).
+                        const uint64_t ticks = (static_cast<uint64_t>(fileTime.dwHighDateTime) << 32) | fileTime.dwLowDateTime;
+                        constexpr uint64_t kUnixEpochTicks = 116444736000000000ull;
+                        if (ticks > kUnixEpochTicks)
+                        {
+                            r.serverDateMs = static_cast<int64_t>((ticks - kUnixEpochTicks) / 10000);
+                        }
+                    }
+                }
                 for (;;)
                 {
                     DWORD avail = 0;
