@@ -14,7 +14,9 @@
 //   5. "Chat about this" (the PC's rejection with its clarify request);
 //   6. the hooks settings' question entry and the question hook's script;
 //   7. the ask pipe end to end: AskRegistry + AskBridge on a scratch pipe — a refused request, an answered one, a released one,
-//      a helper that leaves, a malformed request, Stop.
+//      a helper that leaves, a malformed request, Stop;
+//   8. the registry with SEVERAL connectors (TEAMS_CHANNEL.md §15.12): who takes a request, who holds it, what Release,
+//      Withdraw and Forget each do, whose decision wins and what the other connector reads.
 // The service's half (a card in a topic, its watch, the taps, the typed answers) needs Telegram and a running claude: its live
 // check is MESSAGING.md §21.30 "Check after the build".
 
@@ -25,7 +27,9 @@
 #include <chrono>
 #include <iterator> // std::size: SpokenAnswer's word table
 #include <optional>
+#include <stdexcept> // std::runtime_error: an acceptor that throws
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -1419,7 +1423,7 @@ namespace
     {
         for (int i = 0; i < 500; ++i)
         {
-            for (const auto& e : reg.Snapshot())
+            for (const auto& e : reg.Snapshot(am::kAskConnectorTelegram))
             {
                 if (e.sessionId == session && e.state == state)
                 {
@@ -1436,8 +1440,8 @@ namespace
         const std::wstring pipe = L"\\\\.\\pipe\\agentmaster-m5-ask-" + std::to_wstring(::GetCurrentProcessId()) + L"-" + std::to_wstring(::GetTickCount64());
         auto reg = std::make_shared<am::AskRegistry>();
         std::atomic<int> changes{ 0 };
-        reg->SetListener([&changes]() { ++changes; });
-        reg->SetAcceptor([](const std::wstring& sid) { return sid.rfind(L"take", 0) == 0; });
+        reg->SetListener(am::kAskConnectorTelegram, [&changes]() { ++changes; });
+        reg->SetAcceptor(am::kAskConnectorTelegram, [](const std::wstring& sid) { return sid.rfind(L"take", 0) == 0; });
         am::AskBridge bridge{ pipe, reg };
         CHECK(bridge.Start(), "ask pipe: the bridge starts");
 
@@ -1445,13 +1449,13 @@ namespace
         {
             const auto r = AskClient(pipe, AskRequestUtf8("nope"), 3000);
             CHECK(r.connected && (r.reply == "{}" || r.reply.empty()), "ask pipe: a refused request hears {} at once");
-            CHECK(reg->Snapshot().empty(), "ask pipe: a refused request leaves no entry");
+            CHECK(reg->Snapshot(am::kAskConnectorTelegram).empty(), "ask pipe: a refused request leaves no entry");
         }
         // Malformed / another tool / a subagent: refused without asking the acceptor.
         {
             CHECK(AskClient(pipe, "not json at all", 3000).reply != "x", "ask pipe: garbage is answered (no hang)");
-            CHECK(AskClient(pipe, AskRequestUtf8("take-1", "Bash"), 3000).connected && reg->Snapshot().empty(), "ask pipe: another tool's request is refused");
-            CHECK(AskClient(pipe, AskRequestUtf8("take-2", "AskUserQuestion", "agent-7"), 3000).connected && reg->Snapshot().empty(), "ask pipe: a subagent's request is refused");
+            CHECK(AskClient(pipe, AskRequestUtf8("take-1", "Bash"), 3000).connected && reg->Snapshot(am::kAskConnectorTelegram).empty(), "ask pipe: another tool's request is refused");
+            CHECK(AskClient(pipe, AskRequestUtf8("take-2", "AskUserQuestion", "agent-7"), 3000).connected && reg->Snapshot(am::kAskConnectorTelegram).empty(), "ask pipe: a subagent's request is refused");
         }
         // Answered: the decision line reaches the helper; the entry reads Delivered.
         {
@@ -1459,14 +1463,14 @@ namespace
             std::thread client([&]() { r = AskClient(pipe, AskRequestUtf8("take-a"), 8000); });
             const auto e = WaitForEntry(*reg, L"take-a", am::AskEntryState::Open);
             CHECK(e.has_value() && e->requestLine.find(L"\"take-a\"") != std::wstring::npos, "ask pipe: an accepted request is OPEN in the registry, its line decoded");
-            const bool answered = e && reg->Answer(e->id, "{\"hookSpecificOutput\":{}}");
+            const bool answered = e && reg->Answer(e->id, am::kAskConnectorTelegram, "{\"hookSpecificOutput\":{}}");
             client.join();
             CHECK(answered && r.reply == "{\"hookSpecificOutput\":{}}", "ask pipe: the decision line reaches the helper");
             CHECK(e && WaitForEntry(*reg, L"take-a", am::AskEntryState::Delivered).has_value(), "ask pipe: the entry reads Delivered");
-            CHECK(e && !reg->Answer(e->id, "again") && !reg->Release(e->id, L"late"), "ask pipe: a delivered request takes no second decision or release");
+            CHECK(e && !reg->Answer(e->id, am::kAskConnectorTelegram, "again") && !reg->Release(e->id, L"late"), "ask pipe: a delivered request takes no second decision or release");
             if (e)
             {
-                reg->Forget(e->id);
+                reg->Forget(e->id, am::kAskConnectorTelegram);
             }
         }
         // Released: "{}" reaches the helper; the entry reads Released with its why.
@@ -1481,7 +1485,7 @@ namespace
             CHECK(done && done->why == L"answered at the PC", "ask pipe: the entry reads Released, with why");
             if (e)
             {
-                reg->Forget(e->id);
+                reg->Forget(e->id, am::kAskConnectorTelegram);
             }
         }
         // The helper leaves (Esc at the PC ends the hook; claude exits): the entry reads Gone, and a late answer is refused.
@@ -1490,10 +1494,10 @@ namespace
             CHECK(r.connected, "ask pipe: the leaving helper connected");
             const auto gone = WaitForEntry(*reg, L"take-g", am::AskEntryState::Gone);
             CHECK(gone.has_value(), "ask pipe: a helper that leaves makes its request Gone");
-            CHECK(gone && !reg->Answer(gone->id, "late"), "ask pipe: an answer to a gone request is refused (the card then says the PC was first)");
+            CHECK(gone && !reg->Answer(gone->id, am::kAskConnectorTelegram, "late"), "ask pipe: an answer to a gone request is refused (the card then says the PC was first)");
             if (gone)
             {
-                reg->Forget(gone->id);
+                reg->Forget(gone->id, am::kAskConnectorTelegram);
             }
         }
         // Forget keeps an open request; the listener heard every change.
@@ -1503,7 +1507,7 @@ namespace
             const auto e = WaitForEntry(*reg, L"take-f", am::AskEntryState::Open);
             if (e)
             {
-                reg->Forget(e->id);
+                reg->Forget(e->id, am::kAskConnectorTelegram);
             }
             CHECK(e && WaitForEntry(*reg, L"take-f", am::AskEntryState::Open).has_value(), "ask pipe: Forget leaves an OPEN request alone");
             CHECK(changes.load() >= 6, "ask pipe: the listener heard the changes (opened, answered, written, released, gone, ...)");
@@ -1518,6 +1522,146 @@ namespace
         {
             am::AskRegistry bare;
             CHECK(bare.Open(L"take-x", L"{}", nullptr) == 0, "ask pipe: no acceptor = refused");
+        }
+    }
+
+    /// <summary>
+    /// The registry with SEVERAL connectors (TEAMS_CHANNEL.md §15.12), with no pipe: the test plays the ask worker itself
+    /// (TakeReply, NoteWritten, NoteGone). Who takes a request, who holds it, what each way out of a hold does, whose
+    /// answer wins and who is told.
+    /// </summary>
+    void TestAskConnectors()
+    {
+        const std::wstring_view tg = am::kAskConnectorTelegram;
+        const std::wstring_view teams = am::kAskConnectorTeams;
+        // The worker's part for a queued reply: take it, and say it was written.
+        const auto write = [](am::AskRegistry& reg, uint64_t id) {
+            const std::optional<std::string> line = reg.TakeReply(id);
+            reg.NoteWritten(id, true);
+            return line.value_or(std::string{});
+        };
+        const auto stateOf = [](const am::AskRegistry& reg, std::wstring_view connector, uint64_t id) -> std::optional<am::AskEntryState> {
+            for (const auto& e : reg.Snapshot(connector))
+            {
+                if (e.id == id)
+                {
+                    return e.state;
+                }
+            }
+            return std::nullopt;
+        };
+
+        // 1. Who takes a request: every acceptor is asked; one "yes" is enough; the request names who took it.
+        {
+            am::AskRegistry reg;
+            int tgHeard = 0;
+            int teamsHeard = 0;
+            reg.SetListener(tg, [&tgHeard]() { ++tgHeard; });
+            reg.SetListener(teams, [&teamsHeard]() { ++teamsHeard; });
+            reg.SetAcceptor(tg, [](const std::wstring& sid) { return sid.find(L"tg") != std::wstring::npos; });
+            reg.SetAcceptor(teams, [](const std::wstring& sid) { return sid.find(L"teams") != std::wstring::npos; });
+            CHECK(reg.Open(L"nobody", L"{}", nullptr) == 0, "connectors: a request no acceptor takes is refused");
+            const uint64_t both = reg.Open(L"tg+teams", L"{}", nullptr);
+            const uint64_t onlyTeams = reg.Open(L"teams", L"{}", nullptr);
+            CHECK(both != 0 && onlyTeams != 0 && both != onlyTeams, "connectors: a request any acceptor takes is recorded");
+            CHECK(reg.Snapshot(tg).size() == 1 && reg.Snapshot(tg)[0].id == both, "connectors: a connector lists only the requests it took");
+            CHECK(reg.Snapshot(teams).size() == 2, "connectors: the other connector lists its own");
+            CHECK(reg.Snapshot(teams)[0].takenBy.size() == 2 && reg.Snapshot(teams)[1].takenBy == std::vector<std::wstring>{ std::wstring{ teams } },
+                  "connectors: a request names every connector that took it");
+            CHECK(tgHeard == 2 && teamsHeard == 2, "connectors: every listener hears every change, whoever holds the request");
+            CHECK(reg.Snapshot(L"nobody-else").empty(), "connectors: an unknown connector holds nothing");
+            // An acceptor that throws refuses for its own connector only.
+            reg.SetAcceptor(tg, [](const std::wstring&) -> bool { throw std::runtime_error("no"); });
+            const uint64_t afterThrow = reg.Open(L"tg+teams", L"{}", nullptr);
+            CHECK(afterThrow != 0 && stateOf(reg, teams, afterThrow).has_value() && !stateOf(reg, tg, afterThrow).has_value(),
+                  "connectors: an acceptor that throws refuses for its connector, and the other one still takes the request");
+            // A removed acceptor takes nothing more; what its connector holds stays its own.
+            reg.SetAcceptor(tg, {});
+            CHECK(reg.Open(L"tg", L"{}", nullptr) == 0 && stateOf(reg, tg, both).has_value(), "connectors: a removed acceptor takes nothing new and keeps what it holds");
+        }
+        // 2. The first decision wins, and the request says whose it was.
+        {
+            am::AskRegistry reg;
+            reg.SetAcceptor(tg, [](const std::wstring&) { return true; });
+            reg.SetAcceptor(teams, [](const std::wstring&) { return true; });
+            const uint64_t id = reg.Open(L"s", L"{}", nullptr);
+            CHECK(reg.AnsweredBy(id).empty(), "connectors: an open request was answered by nobody");
+            CHECK(reg.Answer(id, teams, "teams-line"), "connectors: the first decision is taken");
+            CHECK(!reg.Answer(id, tg, "telegram-line"), "connectors: the second decision is refused");
+            CHECK(reg.AnsweredBy(id) == teams, "connectors: the request says whose decision it took");
+            CHECK(write(reg, id) == "teams-line", "connectors: the helper hears the FIRST decision");
+            CHECK(stateOf(reg, tg, id) == am::AskEntryState::Delivered && stateOf(reg, teams, id) == am::AskEntryState::Delivered,
+                  "connectors: both connectors see the request delivered");
+            CHECK(reg.Snapshot(tg)[0].answeredBy == teams, "connectors: the other connector reads who answered");
+            CHECK(am::AskAnsweredWhere(reg.Snapshot(tg)[0].answeredBy, tg) == L"in Teams" && am::AskAnsweredWhere(teams, teams).empty() &&
+                      am::AskAnsweredWhere(tg, teams) == L"in Telegram" && am::AskAnsweredWhere(L"", tg).empty() && am::AskAnsweredWhere(L"other", tg) == L"in another app",
+                  "connectors: where a question was answered, in the other connector's words");
+            // Each connector is done with it in its own time; the entry goes with the last one.
+            reg.Forget(id, tg);
+            CHECK(!stateOf(reg, tg, id).has_value() && stateOf(reg, teams, id).has_value(), "connectors: one connector's Forget leaves the request to the other");
+            CHECK(reg.AnsweredBy(id) == teams, "connectors: the request is still there for the one that holds it");
+            reg.Forget(id, tg); // a second time, and by one that no longer holds it: nothing
+            reg.Forget(id, teams);
+            CHECK(reg.Snapshot(teams).empty() && reg.AnsweredBy(id).empty(), "connectors: the entry goes when every holder is done");
+        }
+        // 3. Withdraw: one connector lets go; the question stays open for the other; the last one's Withdraw releases it.
+        {
+            am::AskRegistry reg;
+            reg.SetAcceptor(tg, [](const std::wstring&) { return true; });
+            reg.SetAcceptor(teams, [](const std::wstring&) { return true; });
+            const uint64_t id = reg.Open(L"s", L"{}", nullptr);
+            CHECK(reg.Withdraw(id, tg, L"its session has no topic"), "connectors: a holder lets go");
+            CHECK(!stateOf(reg, tg, id).has_value() && stateOf(reg, teams, id) == am::AskEntryState::Open, "connectors: the question stays OPEN for the other connector");
+            CHECK(!reg.TakeReply(id).has_value(), "connectors: nothing is said to the helper while one connector holds the request");
+            CHECK(!reg.Withdraw(id, tg, L"again"), "connectors: a connector lets go once");
+            CHECK(reg.Answer(id, teams, "late-but-open"), "connectors: the other connector can still answer");
+            CHECK(write(reg, id) == "late-but-open", "connectors: and its decision reaches the helper");
+            reg.Forget(id, teams);
+            // The last holder's Withdraw of an OPEN request is a release, with its reason.
+            const uint64_t lone = reg.Open(L"s2", L"{}", nullptr);
+            CHECK(reg.Withdraw(lone, tg, L"the Telegram bot stopped") && stateOf(reg, teams, lone) == am::AskEntryState::Open, "connectors: the first of two lets go");
+            CHECK(reg.Withdraw(lone, teams, L"its thread is gone"), "connectors: the second lets go too");
+            CHECK(write(reg, lone) == "{}", "connectors: nobody holds an open request = its helper hears {}");
+            CHECK(reg.Snapshot(tg).empty() && reg.Snapshot(teams).empty() && reg.AnsweredBy(lone).empty(),
+                  "connectors: a released request nobody holds is dropped once its reply is written");
+        }
+        // 4. Release is a FACT about the dialog: it ends the question for every connector.
+        {
+            am::AskRegistry reg;
+            reg.SetAcceptor(tg, [](const std::wstring&) { return true; });
+            reg.SetAcceptor(teams, [](const std::wstring&) { return true; });
+            const uint64_t id = reg.Open(L"s", L"{}", nullptr);
+            CHECK(reg.Release(id, L"answered at the PC"), "connectors: a fact releases the request");
+            CHECK(!reg.Answer(id, teams, "too late") && !reg.Release(id, L"again"), "connectors: a released request takes nothing more");
+            CHECK(write(reg, id) == "{}", "connectors: the helper hears {}");
+            const auto forTeams = reg.Snapshot(teams);
+            CHECK(forTeams.size() == 1 && forTeams[0].state == am::AskEntryState::Released && forTeams[0].why == L"answered at the PC" && forTeams[0].answeredBy.empty(),
+                  "connectors: both connectors see it released, with why, and answered by nobody");
+            // Withdraw of a finished request is the same as Forget for that connector.
+            CHECK(reg.Withdraw(id, tg, L"done") && reg.Withdraw(id, teams, L"done") && reg.Snapshot(teams).empty(), "connectors: letting go of a finished request drops it");
+        }
+        // 5. Forget leaves an open request alone; a helper that goes away ends the request for both; an entry nobody holds goes then.
+        {
+            am::AskRegistry reg;
+            reg.SetAcceptor(tg, [](const std::wstring&) { return true; });
+            reg.SetAcceptor(teams, [](const std::wstring&) { return true; });
+            const uint64_t id = reg.Open(L"s", L"{}", nullptr);
+            reg.Forget(id, tg);
+            CHECK(stateOf(reg, tg, id) == am::AskEntryState::Open, "connectors: Forget leaves an OPEN request with its connector");
+            reg.NoteGone(id, L"its hook ended");
+            CHECK(stateOf(reg, tg, id) == am::AskEntryState::Gone && stateOf(reg, teams, id) == am::AskEntryState::Gone, "connectors: a helper that left is gone for both");
+            reg.Forget(id, tg);
+            reg.Forget(id, teams);
+            CHECK(reg.Snapshot(tg).empty() && reg.Snapshot(teams).empty(), "connectors: and forgotten by both");
+            // Both let go while the "{}" waits for the worker: the worker's note drops the entry.
+            const uint64_t waiting = reg.Open(L"s2", L"{}", nullptr);
+            CHECK(reg.Release(waiting, L"its session ended") && reg.Withdraw(waiting, tg, L"stop") && reg.Withdraw(waiting, teams, L"stop"),
+                  "connectors: both let go of a request whose reply is not written yet");
+            CHECK(reg.TakeReply(waiting) == std::optional<std::string>{ "{}" }, "connectors: the reply still waits for the worker");
+            reg.NoteWritten(waiting, true);
+            CHECK(reg.AnsweredBy(waiting).empty() && reg.Snapshot(teams).empty(), "connectors: the worker's note drops an entry nobody holds");
+            reg.NoteWritten(waiting, true); // an unknown id: nothing
+            reg.NoteGone(waiting, L"late");
         }
     }
 }
@@ -1540,4 +1684,5 @@ void TestAskQuestion()
     TestAskChatAboutThis();
     TestAskHookWiring();
     TestAskPipe();
+    TestAskConnectors();
 }

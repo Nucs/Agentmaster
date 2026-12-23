@@ -1316,6 +1316,12 @@ namespace Agentmaster::Teams
             s._searchCandidateMs = 0;
             s._adoptDue = false;
             s._adoptSeenCount = 0;
+            // M13: the question dialogs (their requests end with the process), the approval notices that waited for a
+            // picture, and when the raw Enter was last pressed.
+            s._dialogs.clear();
+            s._asksSeen.clear();
+            s._approvalAlerts.clear();
+            s._lastEnterKeyMs.clear();
         }
 
         /// <summary>
@@ -1442,6 +1448,109 @@ namespace Agentmaster::Teams
         static bool MirrorStep(TeamsService& s, const SessionInfo& session, int64_t nowMs)
         {
             return s._mirrorStep(session, nowMs);
+        }
+
+        /// <summary>
+        /// Gives a never-started service the question registry and makes it the registry's acceptor, as a start does
+        /// (TEAMS_CHANNEL.md §15.12): from now on a question of an open Claude session is taken at the registry's door while
+        /// the service works in its channel (Arm leaves it working).
+        /// </summary>
+        /// <param name="s">The service (owned by a shared_ptr: the acceptor holds a weak reference to it).</param>
+        /// <param name="registry">The registry (the test plays the ask worker on it: Open, TakeReply, NoteWritten).</param>
+        /// <exception cref="std::bad_alloc">If the acceptor cannot be stored.</exception>
+        static void ArmQuestions(TeamsService& s, std::shared_ptr<AskRegistry> registry)
+        {
+            s.SetAskRegistry(std::move(registry));
+            s._questionsStart();
+        }
+
+        /// <summary>One pass of the tick's questions step (§15.12).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        /// <param name="works">The install works in its channel (false = it lets go of every question it holds).</param>
+        static void QuestionsStep(TeamsService& s, int64_t nowMs, bool works = true)
+        {
+            s._questionsStep(nowMs, works);
+        }
+
+        /// <summary>The stop's half for the questions: no question is taken any more, and every held request is let go of.</summary>
+        /// <param name="s">The service.</param>
+        static void QuestionsStop(TeamsService& s)
+        {
+            s._questionsStop();
+        }
+
+        /// <summary>How many question dialogs the service shows that have not ended (open, or its decision on its way).</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t DialogsShown(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            size_t shown = 0;
+            for (const TeamsService::QuestionDialog& d : s._dialogs)
+            {
+                shown += d.phase != TeamsService::QuestionDialog::Phase::Ended ? 1 : 0;
+            }
+            return shown;
+        }
+
+        /// <summary>The approval notice's first half for one session, as the threads' step runs it (§15.12).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="session">The session as the registry has it now.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If the plan cannot be stored.</exception>
+        static void ApprovalStep(TeamsService& s, const SessionInfo& session, int64_t nowMs)
+        {
+            s._approvalStep(session, nowMs);
+        }
+
+        /// <summary>The approval notice's second half: the planned notices that are due are posted (§15.12).</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="nowMs">The tick's clock (Unix ms).</param>
+        /// <exception cref="std::bad_alloc">If a post cannot be built.</exception>
+        static void ApprovalAlertsStep(TeamsService& s, int64_t nowMs)
+        {
+            s._approvalAlertsStep(nowMs);
+        }
+
+        /// <summary>How many approval notices wait for the screen's picture.</summary>
+        /// <param name="s">The service.</param>
+        /// <returns>The count.</returns>
+        static size_t ApprovalsPlanned(TeamsService& s)
+        {
+            std::lock_guard lk{ s._mtx };
+            return s._approvalAlerts.size();
+        }
+
+        /// <summary>
+        /// Puts a picture into a session's planned approval notice, as the worker that drew the window's screen does
+        /// (TeamsService::_onApprovalScreen's last step; the harness has no window and draws nothing).
+        /// </summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session.</param>
+        /// <param name="png">The picture's bytes ("" = no picture came).</param>
+        /// <returns>True when a notice was planned for the session.</returns>
+        /// <exception cref="std::bad_alloc">If the bytes cannot be stored.</exception>
+        static bool GiveApprovalScreen(TeamsService& s, const std::wstring& sessionId, std::string png)
+        {
+            std::lock_guard lk{ s._mtx };
+            const auto it = s._approvalAlerts.find(sessionId);
+            if (it == s._approvalAlerts.end())
+            {
+                return false;
+            }
+            it->second.png = std::move(png);
+            it->second.ready = true;
+            return true;
+        }
+
+        /// <summary>The card's ↩️ for one session: the raw Enter key (§15.9), as the emoji on the card runs it.</summary>
+        /// <param name="s">The service.</param>
+        /// <param name="sessionId">The session.</param>
+        /// <exception cref="std::bad_alloc">If the request cannot be built.</exception>
+        static void EnterKey(TeamsService& s, const std::wstring& sessionId)
+        {
+            s._enterKeyTeams(sessionId);
         }
 
         /// <summary>Runs one poll, as the poll thread does: the channel's delta, and every changed root handled.</summary>

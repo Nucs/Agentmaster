@@ -17,14 +17,18 @@
 #include <ctime> // localtime_s: the clock words the owner reads
 #include <cwchar> // swprintf_s
 #include <filesystem>
+#include <iterator> // std::next: the questions pass keeps or erases as it walks a set
 #include <set>
 
 #include "ApiErrorRewind.h" // AssessForkContinuation: whether a fork from Teams asks "interrupted or uninterrupted?" (§8 🔀)
 #include "ClaudeInvisibleChars.h" // NormalizePromptTextForCompare: a prompt from Teams known again in its transcript echo
 #include "ClaudeSpawn.h" // AppendStateLog, LogSwallowedException, ResolveClaudeTranscriptPath, LookupClaudeTranscriptPath, ResolveClaudeDisplayTranscript, NewSessionId
 #include "ClaudeStatus.h" // SharedClaudeStatusProbe, ReadClaudeTranscriptStatusFile: 📊 and /status
+#include "ConversationHold.h" // the conversation hold's HELD file (OBSERVER.md §22): the raw Enter key is never written into a waiting gate (§15.9)
 #include "ConversationImage.h" // RenderConversationImages: 📜 and /allscreen, the whole conversation as pictures
 #include "FolderProbe.h" // SharedFolderProber: a new session's folders, checked with a bounded wait (§9.1, Telegram's §21.17.4)
+#include "HooksBridge.h" // AskRegistry, AskEntryInfo, kAskConnectorTeams: Claude's questions answered from Teams (§15.12)
+#include "ProcessInspect.h" // ProcessAlive: a HELD file whose gate process is gone waits for nothing
 #include "MessagingStatus.h" // BuildClaudeStatusReport: the status report's layout, Telegram's
 #include "Scheduler.h" // RequestAdvance, kAnswersQuestionOk: a prompt from Teams is sent like a Telegram topic's
 #include "ScreenImage.h" // RenderScreenSnapshotPng: 🖼️'s picture
@@ -401,6 +405,38 @@ namespace Agentmaster::Teams
             }
         }
 
+        /// <summary>
+        /// Does a session's tab wait at the conversation hold's gate (OBSERVER.md §22)? The gate keeps a HELD file while it
+        /// waits, and it READS KEYS: an Enter written into the tab then means "start a second claude on this conversation
+        /// anyway". The card's raw Enter asks this before anything is written (§15.9). The test is the Telegram bot's own
+        /// (MessagingService::_conversationHoldWaiting): the file parses, and its gate process lives — a gate that was killed
+        /// with its tab leaves the file behind, and a file that is being written this instant reads as "not waiting".
+        /// </summary>
+        /// <param name="profileDir">The active profile (the HELD files are under it).</param>
+        /// <param name="sessionId">The session (an id not in claude's own form names no HELD file, and is never put into a path).</param>
+        /// <returns>True when a live gate waits for this conversation.</returns>
+        /// <exception cref="std::bad_alloc">If the file's text cannot be allocated.</exception>
+        bool ConversationHoldWaits(const std::wstring& profileDir, const std::wstring& sessionId)
+        {
+            if (!IsConversationHoldId(sessionId))
+            {
+                return false;
+            }
+            const std::wstring path = ConversationHoldHeldPathIn(profileDir, sessionId);
+            const int64_t size = FileSizeOf(path);
+            if (size <= 0 || size > 64 * 1024)
+            {
+                return false; // not there, empty, or far too large for a HELD file (a few hundred bytes)
+            }
+            const std::string bytes = ReadFileRange(path, 0, size);
+            if (bytes.empty())
+            {
+                return false;
+            }
+            const auto file = ParseConversationHoldFile(Utf16FromUtf8(bytes));
+            return file && ProcessAlive(file->gatePid);
+        }
+
         /// <summary>A clock word the owner reads ("14:09", local time).</summary>
         /// <param name="unixMs">The time (Unix ms).</param>
         /// <returns>The word ("" when the time cannot be converted).</returns>
@@ -700,6 +736,12 @@ namespace Agentmaster::Teams
                 _teamsPrompts.clear();
                 _ownFingerprints.clear();
                 _lastEscMs.clear();
+                _lastEnterKeyMs.clear();
+                // §15.12: a stopped run's question dialogs are gone with it (their requests were let go of at its stop), and
+                // so are the approval notices that waited for a picture.
+                _dialogs.clear();
+                _asksSeen.clear();
+                _approvalAlerts.clear();
                 // §9.1: a new run's posts are new to it (a waiting step is known again by its watch); a launch a stopped run
                 // asked binds nothing in this one (LaunchAsk::runMs), so its session may get a thread of its own.
                 _wizardRoots.clear();
@@ -764,6 +806,18 @@ namespace Agentmaster::Teams
                 _noteProblem(L"could not start its threads");
                 return;
             }
+            try
+            {
+                // §15.12: this run takes Claude's questions at the registry's door from now on (the acceptor itself refuses
+                // until the install works in its channel and something reads and posts).
+                _questionsStart();
+            }
+            catch (...)
+            {
+                // Rule #18; recovery: no question is answered from Teams in this run — each stays with the PC (and with the
+                // Telegram bot, when it runs), and the mirror shows it.
+                LogSwallowedException(L"TeamsService::_start (questions)");
+            }
             _log(L"[teams] started: team " + config.teamId + L", channel " + config.channelId + (config.clientId.empty() ? L", no app" : L", app " + config.clientId) +
                  (config.useAzureCli ? L", the Azure CLI on" : L", the Azure CLI off"));
         }
@@ -788,6 +842,9 @@ namespace Agentmaster::Teams
                 http = _http;
             }
             _cv.notify_all();
+            // §15.12: no question is taken at the door any more, and every request this run holds is let go of — before the
+            // threads end, so a question hook never waits for a connector that is gone. Never throws.
+            _questionsStop();
             // A call in flight returns at once ("aborted"), and no new one starts: the joins below never wait for the network.
             if (http)
             {
@@ -1091,13 +1148,22 @@ namespace Agentmaster::Teams
         _signInStep(nowMs);
         // §15.4, §15.3: only an install that WORKS does the channel's work. A silent one, one the channel's kind refused and
         // one whose start checks still run post nothing and follow no session.
-        if (_startChecksStep(nowMs))
+        const bool works = _startChecksStep(nowMs);
+        if (works)
         {
             _capabilityStep(nowMs);
             _threadsStep(nowMs);
+            // §15.12: after the threads' pass (a session that just became busy has its thread by now). It runs at every
+            // tick, not at the threads' pace: a picture that was drawn wakes the tick, so the notice does not wait for
+            // the next pass.
+            _approvalAlertsStep(nowMs);
             _legendStep(nowMs);
             _searchRootStep(nowMs);
         }
+        // §15.12: Claude's questions, at every tick (the registry's listener wakes it when one comes). An install that
+        // does not work in its channel now — it went silent, or its channel's kind refused it — lets go of every question
+        // it took while it worked: a question hook must never wait for a connector that cannot show its question.
+        _questionsStep(nowMs, works);
         _housekeeping(nowMs);
     }
 
@@ -3203,7 +3269,7 @@ namespace Agentmaster::Teams
 
     void TeamsService::_approvalStep(const SessionInfo& s, int64_t nowMs)
     {
-        bool post = false;
+        bool planned = false;
         {
             std::lock_guard lk{ _mtx };
             ThreadRuntime& rt = _runtime[s.id];
@@ -3212,15 +3278,185 @@ namespace Agentmaster::Teams
             const bool fresh = s.stateChangedAtUnixMs > 0 && nowMs - s.stateChangedAtUnixMs < kAlertFreshMs;
             rt.lastState = s.state;
             rt.stateSeen = true;
-            if (entered && fresh && nowMs - rt.lastNeedsYouMs > kNeedsYouQuietMs)
+            if (s.state != SessionState::NeedsApproval)
             {
-                rt.lastNeedsYouMs = nowMs;
-                post = true;
+                _approvalAlerts.erase(s.id); // answered at the PC before its notice went: there is nothing left to tell
+            }
+            // §15.12: a question dialog of this session that is shown in its thread IS this moment's "needs you" (its first
+            // reply alerts): the notice would be a second alert for the same dialog.
+            const bool dialogShown = std::any_of(_dialogs.begin(), _dialogs.end(), [&s](const QuestionDialog& d) {
+                return d.sessionId == s.id && d.phase != QuestionDialog::Phase::Ended;
+            });
+            if (entered && fresh && !dialogShown && nowMs - rt.lastNeedsYouMs > kNeedsYouQuietMs && _approvalAlerts.count(s.id) == 0)
+            {
+                // The notice is planned, not posted: it goes with the screen's picture when the hosting window gives it
+                // within kApprovalScreenWaitMs (_approvalAlertsStep), and a question that comes meanwhile takes its place.
+                ApprovalAlert alert;
+                alert.sinceMs = nowMs;
+                _approvalAlerts[s.id] = std::move(alert);
+                planned = true;
             }
         }
-        if (post)
+        if (!planned)
         {
-            _postReply(s.id, ApprovalPostHtml(), AlertKind::NeedsYou, OutboxPriority::Alert, 0);
+            return;
+        }
+        const std::wstring sessionId = s.id;
+        const int64_t sinceMs = nowMs;
+        if (!_hooks.sessionAction)
+        {
+            _onApprovalScreen(sessionId, sinceMs, std::wstring{}); // a host without windows (the m5 harness): the notice goes alone
+            return;
+        }
+        const std::weak_ptr<TeamsService> self = weak_from_this();
+        // No window answered (none hosts the tab): the notice goes without a picture, at once.
+        const auto once = std::make_shared<AnswerOnce>([self, sessionId, sinceMs]() {
+            if (const auto me = self.lock())
+            {
+                me->_onApprovalScreen(sessionId, sinceMs, std::wstring{});
+            }
+        });
+        try
+        {
+            // The STYLED snapshot (🖼️'s own): the window answers on its UI thread, and the picture is drawn on a worker.
+            _hooks.sessionAction(sessionId, L"screen-snapshot", L"", [self, sessionId, sinceMs, once](std::wstring snapshot) {
+                if (!once->Claim())
+                {
+                    return;
+                }
+                if (const auto me = self.lock())
+                {
+                    me->_onApprovalScreen(sessionId, sinceMs, std::move(snapshot));
+                }
+            });
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the notice goes without a picture when its wait is over (_approvalAlertsStep).
+            LogSwallowedException(L"TeamsService::_approvalStep (screen)");
+        }
+    }
+
+    void TeamsService::_onApprovalScreen(const std::wstring& sessionId, int64_t sinceMs, std::wstring snapshot) noexcept
+    {
+        try
+        {
+            const std::weak_ptr<TeamsService> self = weak_from_this();
+            // Puts the picture (or "none") into the plan it was asked for, and wakes the tick, which posts the notice.
+            const auto finish = [self, sessionId, sinceMs](std::string png) {
+                const auto me = self.lock();
+                if (!me)
+                {
+                    return; // the service is gone (an app quit)
+                }
+                {
+                    std::lock_guard lk{ me->_mtx };
+                    const auto it = me->_approvalAlerts.find(sessionId);
+                    if (it == me->_approvalAlerts.end() || it->second.sinceMs != sinceMs)
+                    {
+                        return; // the notice went without it meanwhile, was dropped, or this is an older plan's picture
+                    }
+                    it->second.png = std::move(png);
+                    it->second.ready = true;
+                }
+                me->_wake();
+            };
+            if (snapshot.empty())
+            {
+                finish(std::string{});
+                return;
+            }
+            // Drawn on a worker: Direct2D and WIC take tens of milliseconds for a full screen, and this runs on a window's
+            // UI thread. The worker holds only a weak reference to the service.
+            std::thread([finish, text = std::move(snapshot)]() noexcept {
+                try
+                {
+                    std::string png;
+                    if (const auto parsed = ParseScreenSnapshot(text))
+                    {
+                        ScreenImage image = RenderScreenSnapshotPng(*parsed);
+                        png = std::move(image.png);
+                    }
+                    finish(std::move(png)); // "" = a snapshot this build cannot read, or a screen that could not be drawn
+                }
+                catch (...)
+                {
+                    // Rule #18: an exception escaping a std::thread would end the process. Recovery: no picture — the notice
+                    // goes alone when its wait is over.
+                    LogSwallowedException(L"TeamsService::_onApprovalScreen (worker)");
+                }
+            }).detach();
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery (the worker could not start, or the plan could not be reached): the notice goes alone when
+            // its wait is over.
+            LogSwallowedException(L"TeamsService::_onApprovalScreen");
+        }
+    }
+
+    void TeamsService::_approvalAlertsStep(int64_t nowMs)
+    {
+        // The plans whose picture is in, or whose wait is over, leave the list here; each is then judged with no lock held.
+        std::vector<std::pair<std::wstring, ApprovalAlert>> due;
+        {
+            std::lock_guard lk{ _mtx };
+            for (auto it = _approvalAlerts.begin(); it != _approvalAlerts.end();)
+            {
+                if (it->second.ready || nowMs - it->second.sinceMs >= kApprovalScreenWaitMs)
+                {
+                    due.emplace_back(it->first, std::move(it->second));
+                    it = _approvalAlerts.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        }
+        for (const std::pair<std::wstring, ApprovalAlert>& entry : due)
+        {
+            // Plain references, not a structured binding: the lambda below names the session.
+            const std::wstring& sessionId = entry.first;
+            const ApprovalAlert& alert = entry.second;
+            // Does the session still wait? The owner may have answered at the PC in the seconds the picture took: then
+            // there is nothing to alert for.
+            const auto s = _registry->GetWithoutQueue(sessionId);
+            if (!s || !s->live || s->state != SessionState::NeedsApproval)
+            {
+                continue;
+            }
+            bool post = false;
+            {
+                std::lock_guard lk{ _mtx };
+                ThreadRuntime& rt = _runtime[sessionId];
+                // One alert per "needs you" (§6.4): a question or a plan that alerted since the plan, or a question dialog
+                // that is shown now, is this moment's alert.
+                const bool alertedSince = rt.lastNeedsYouMs >= alert.sinceMs;
+                const bool dialogShown = std::any_of(_dialogs.begin(), _dialogs.end(), [&sessionId](const QuestionDialog& d) {
+                    return d.sessionId == sessionId && d.phase != QuestionDialog::Phase::Ended;
+                });
+                if (!alertedSince && !dialogShown && _state.threads.count(sessionId) > 0)
+                {
+                    rt.lastNeedsYouMs = nowMs;
+                    rt.lastApprovalAlertMs = nowMs;
+                    post = true;
+                }
+            }
+            if (!post)
+            {
+                continue;
+            }
+            if (!alert.png.empty() && alert.png.size() <= kImagePostMaxBytes)
+            {
+                _postImage(sessionId, ApprovalPostHtml(true), alert.png, AlertKind::NeedsYou, OutboxPriority::Alert);
+            }
+            else
+            {
+                // No picture came in time (no window, a screen that cannot be drawn, a picture too large for one post):
+                // the notice alone, which points to the card's screen emoji.
+                _postReply(sessionId, ApprovalPostHtml(false), AlertKind::NeedsYou, OutboxPriority::Alert, 0);
+            }
         }
     }
 
@@ -3451,6 +3687,7 @@ namespace Agentmaster::Teams
         int64_t from = 0;
         MirrorState st;
         bool verbose = false;
+        bool questionsAnswered = false; // §15.12: a question registry is set — a question may be shown as a dialog's replies
         {
             std::lock_guard lk{ _mtx };
             const auto it = _state.threads.find(s.id);
@@ -3458,11 +3695,14 @@ namespace Agentmaster::Teams
             {
                 return true; // no thread: nothing to mirror
             }
+            questionsAnswered = _asks != nullptr;
             ThreadRuntime& rt = _runtime[s.id];
             MirrorFollowFacts follow;
             follow.watchHealthy = watch.healthy;
             follow.caughtUp = rt.followCaughtUp;
-            follow.holdsSomething = rt.mirror.holding || !rt.mirror.narrative.empty();
+            // A question that waits for its dialog's request is held like a text: the pass that follows settles it (its
+            // time runs out, or a dialog takes it), with no change of the transcript to wake it.
+            follow.holdsSomething = rt.mirror.holding || !rt.mirror.narrative.empty() || rt.mirror.questionHeld;
             follow.samePath = rt.followPath == path;
             follow.sameEpoch = rt.followSeenEpoch == watch.epoch;
             follow.sameTranscriptSeq = rt.followSeenTranscriptSeq == watch.transcriptSeq;
@@ -3549,12 +3789,21 @@ namespace Agentmaster::Teams
         const bool resting = !s.live || (s.state != SessionState::Running && s.state != SessionState::NeedsApproval);
         const bool turnAtRest = resting && reachedEnd;
         std::vector<MirrorPost> posts;
-        if (!lines.empty() || (turnAtRest && st.holding))
+        if (!lines.empty() || (turnAtRest && st.holding) || st.questionHeld)
         {
             // §7.5: a prompt the owner wrote in the thread is there already (their own reply): the mirror posts no "👤 You" for it.
             const std::wstring sid = s.id;
             const std::function<bool(const std::wstring&)> postedInTeams = [this, sid](const std::wstring& text) { return _consumeTeamsPrompt(sid, text); };
-            posts = MirrorLines(st, lines, readTo, turnAtRest, verbose, nowMs - kAlertFreshMs, nowMs, {}, postedInTeams);
+            // §15.12: the transcript's questions and their results meet the dialogs this connector shows. Only with a question
+            // registry: without one nothing answers a question from Teams, and the mirror posts each as before M13.
+            std::function<QuestionShow(const Msg::TopicItem&)> questionShown;
+            std::function<std::wstring(const Msg::TopicItem&)> questionResult;
+            if (questionsAnswered)
+            {
+                questionShown = [this, sid](const Msg::TopicItem& item) { return _questionForMirror(sid, item); };
+                questionResult = [this, sid](const Msg::TopicItem& item) { return _questionResultForMirror(sid, item); };
+            }
+            posts = MirrorLines(st, lines, readTo, turnAtRest, verbose, nowMs - kAlertFreshMs, nowMs, {}, postedInTeams, questionShown, questionResult);
         }
         bool needsYou = false;
         int64_t commitWanted = 0; // the furthest commit this pass's posts ask for
@@ -3568,8 +3817,9 @@ namespace Agentmaster::Teams
             std::lock_guard lk{ _mtx };
             ThreadRuntime& rt = _runtime[s.id];
             rt.readOffset = readTo;
-            // Read before the move below: a held text or a narrative still waits for the turn's end.
-            const bool holdsSomething = st.holding || !st.narrative.empty();
+            // Read before the move below: a held text or a narrative still waits for the turn's end, and a held question
+            // for its dialog's request (§15.12).
+            const bool holdsSomething = st.holding || !st.narrative.empty() || st.questionHeld;
             rt.mirror = std::move(st);
             if (needsYou)
             {
@@ -5239,6 +5489,14 @@ namespace Agentmaster::Teams
             _offerBacklog(sessionId, rootId, m, text); // §7.4: offered, never run
             return;
         }
+        // §15.12: while a question dialog of the session is open in this thread, a reply that is no command is the owner's
+        // ANSWER — "2: words" for question 2, words alone for the first open question, numbers for options. (A fresh reply
+        // only: an old one was offered above. With `teamsInbound` "actions" no words are taken — refused above — and the
+        // number emoji still pick.)
+        if (text.front() != L'/' && _questionText(sessionId, rootId, m, text))
+        {
+            return;
+        }
         const Msg::RemoteCommand cmd = Msg::ParseRemoteCommand(text);
         switch (cmd.kind)
         {
@@ -5587,6 +5845,114 @@ namespace Agentmaster::Teams
             if (const auto me = self.lock())
             {
                 me->_answer(sessionId, TeamsHtmlFromTelegramHtml(Msg::RemoteEnterOutcomeHtml(Msg::ParseRemoteEnterReply(reply), stateAtAsk)));
+            }
+        });
+    }
+
+    void TeamsService::_enterKeyTeams(const std::wstring& sessionId)
+    {
+        const auto s = _registry->GetWithoutQueue(sessionId);
+        if (!s || !s->live)
+        {
+            _answer(sessionId, Msg::TgEscapeHtml(std::wstring{ Msg::kRemoteEnterClosedText }));
+            return;
+        }
+        // The record's own verdict first, with the box counted as free (only the hosting window can see it): a press that
+        // can reach no claude — a parked tab, an exited claude, a Codex session — is answered at once, with no window asked.
+        if (const Msg::RemoteEnterKeyResult early = Msg::DecideRemoteEnterKey(*s, /*boxHeld*/ false); early != Msg::RemoteEnterKeyResult::Pressed)
+        {
+            LogNav(L"remote teams enter-key " + ShortId(sessionId) + L" -> " + std::wstring{ Msg::RemoteEnterKeyResultWord(early) });
+            _answer(sessionId, EnterKeyOutcomeHtml(Msg::RemoteEnterKeyAnswer{ early, Msg::RemoteEnterKeyScreen::Unknown, {} }, s->state));
+            return;
+        }
+        if (!_hooks.sessionAction)
+        {
+            // A host without the window round trip (the m5 harness): the window is where the box's owner is judged, and a
+            // blind Enter past a delivery would submit its half-typed prompt.
+            _answer(sessionId, L"Not available here.");
+            return;
+        }
+        // The conversation hold's gate reads keys while it waits (OBSERVER.md §22): an Enter there starts a second claude on
+        // the conversation. Asked before the press is claimed, so this refusal costs no wait before the next one. A check
+        // that fails counts as "it waits": the raw key is never written blind.
+        bool gateWaits = true;
+        try
+        {
+            gateWaits = ConversationHoldWaits(_profileDir, sessionId);
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: no key is written; the owner presses again.
+            LogSwallowedException(L"TeamsService::_enterKeyTeams (the hold's gate)");
+        }
+        if (gateWaits)
+        {
+            LogNav(L"remote teams enter-key " + ShortId(sessionId) + L" -> held (its tab waits at the conversation hold's gate: nothing typed)");
+            _answer(sessionId, EnterKeyHeldHtml());
+            return;
+        }
+        // One Enter per kRemoteEnterKeyGapMs, on the MONOTONIC clock (a wall-clock step must neither block an Enter for
+        // minutes nor let two through): a double press stays one key, and never goes into whatever the first one opened.
+        const int64_t tick = static_cast<int64_t>(::GetTickCount64());
+        bool tooSoon = false;
+        {
+            std::lock_guard lk{ _mtx };
+            int64_t& last = _lastEnterKeyMs[sessionId];
+            tooSoon = Msg::RemoteEnterKeyTooSoon(last, tick);
+            if (!tooSoon)
+            {
+                last = tick;
+            }
+        }
+        if (tooSoon)
+        {
+            LogNav(L"remote teams enter-key " + ShortId(sessionId) + L" -> repeated (within " + std::to_wstring(Msg::kRemoteEnterKeyGapMs / 1000) + L" s of the last Enter)");
+            _answer(sessionId, EnterKeyRepeatedHtml());
+            return;
+        }
+        const SessionState stateAtAsk = s->state;
+        const std::weak_ptr<TeamsService> self = weak_from_this();
+        // Takes the claimed press back (nothing was written): a retry may go at once. Never throws.
+        const auto release = [](TeamsService& me, const std::wstring& sid) noexcept {
+            try
+            {
+                std::lock_guard lk{ me._mtx };
+                me._lastEnterKeyMs.erase(sid);
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the stamp stays and expires by itself after kRemoteEnterKeyGapMs.
+                LogSwallowedException(L"TeamsService::_enterKeyTeams (release)");
+            }
+        };
+        // No window answered (none hosts the tab): nothing confirmed a press, so the stamp is taken back and the owner is told.
+        const auto once = std::make_shared<AnswerOnce>([self, sessionId, release]() {
+            if (const auto me = self.lock())
+            {
+                release(*me, sessionId);
+                me->_answer(sessionId, EnterKeyUnansweredHtml());
+                LogNav(L"remote teams enter-key " + ShortId(sessionId) + L" -> no-answer (no window hosts its tab)");
+            }
+        });
+        LogNav(L"remote teams enter-key " + ShortId(sessionId) + L" -> asked the hosting window");
+        // ⚠ kPressEnterKeyAction, never /enter's kPressEnterAction: the two words keep the raw key and the checked Enter apart.
+        _hooks.sessionAction(sessionId, std::wstring{ Msg::kPressEnterKeyAction }, std::wstring{}, [self, sessionId, stateAtAsk, once, release](std::wstring reply) {
+            // The hosting window's UI thread: the claim first, so the guard stays silent once a window answered.
+            if (!once->Claim())
+            {
+                return;
+            }
+            if (const auto me = self.lock())
+            {
+                const Msg::RemoteEnterKeyAnswer answer = Msg::ParseRemoteEnterKeyReply(reply);
+                if (answer.result != Msg::RemoteEnterKeyResult::Pressed)
+                {
+                    release(*me, sessionId); // nothing was written: the retry the answer invites (a busy box) may go at once
+                }
+                // What the key MET (the window's read right before it): the owner cannot see the PC's screen.
+                me->_answer(sessionId, EnterKeyOutcomeHtml(answer, stateAtAsk));
+                LogNav(L"remote teams enter-key " + ShortId(sessionId) + L" -> " + std::wstring{ Msg::RemoteEnterKeyResultWord(answer.result) } +
+                       (answer.result == Msg::RemoteEnterKeyResult::Pressed ? L" (it met: " + std::wstring{ Msg::RemoteEnterKeyScreenWord(answer.screen) } + L")" : std::wstring{}));
             }
         });
     }
@@ -5999,7 +6365,7 @@ namespace Agentmaster::Teams
             _escTeams(sessionId);
             break;
         case Action::Enter:
-            _enterTeams(sessionId, L"");
+            _enterKeyTeams(sessionId); // §15.9: the RAW key, whatever the screen shows (the typed /enter keeps its check)
             break;
         case Action::Wake:
             _wakeTeams(sessionId);
@@ -6092,8 +6458,7 @@ namespace Agentmaster::Teams
             const int64_t now = TeamsNowMs();
             for (const Watched& w : _state.watched)
             {
-                // Questions are not answered from Teams in this build (the ask registry has one acceptor: the Telegram bot).
-                if (w.rootId == rootId && w.kind != MessageKind::Question && (w.expiresMs == 0 || w.expiresMs >= now))
+                if (w.rootId == rootId && (w.expiresMs == 0 || w.expiresMs >= now))
                 {
                     watched.push_back(w);
                 }
@@ -6177,6 +6542,21 @@ namespace Agentmaster::Teams
                 const ReactionAction ra = ActionForReaction(w.kind, react.emoji);
                 if (ra.action == Action::None)
                 {
+                    continue;
+                }
+                if (w.kind == MessageKind::Question)
+                {
+                    // §15.12: a question's reply takes EVERY pick the owner set since the last read (a question of several
+                    // picks takes several), and its watch stays until its dialog ends.
+                    try
+                    {
+                        _questionReaction(w, ra, react.emoji);
+                    }
+                    catch (...)
+                    {
+                        // Rule #18; recovery: this pick is lost (its emoji may stay on the reply); the owner sets it again.
+                        LogSwallowedException(L"TeamsService::_watchedStep (a question's emoji)");
+                    }
                     continue;
                 }
                 try
@@ -6277,6 +6657,976 @@ namespace Agentmaster::Teams
         }
         default:
             break;
+        }
+    }
+
+    // ===== Claude's questions, answered from Teams (§15.12) ==================================================================
+    //
+    // ⚠ No call into the ask registry is made under `_mtx`: the registry calls every connector's listener after a change, and
+    // this connector's listener takes `_mtx` (_wake). Each function below copies `_asks` under the lock and calls it outside.
+
+    void TeamsService::SetAskRegistry(std::shared_ptr<AskRegistry> registry) noexcept
+    {
+        try
+        {
+            if (registry)
+            {
+                // Every change of the registry (a request opened, answered, written, released, let go of, gone) wakes the
+                // tick, so a question reaches the thread within a moment and not at the tick's next second. Called with no
+                // registry lock held.
+                const std::weak_ptr<TeamsService> weak = weak_from_this();
+                registry->SetListener(kAskConnectorTeams, [weak]() {
+                    if (const auto me = weak.lock())
+                    {
+                        me->_wake();
+                    }
+                });
+            }
+            std::shared_ptr<AskRegistry> previous;
+            bool running = false;
+            {
+                std::lock_guard lk{ _mtx };
+                previous = std::exchange(_asks, registry);
+                running = _running && !_stopping;
+            }
+            if (previous && previous != registry)
+            {
+                // A registry replaced (never in the app: it is set once) stops calling this service.
+                previous->SetListener(kAskConnectorTeams, {});
+                previous->SetAcceptor(kAskConnectorTeams, {});
+            }
+            if (registry && running)
+            {
+                _questionsStart(); // the connector runs already: it takes questions at the new registry's door from now on
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: without the listener and the acceptor this connector takes no question — each stays with
+            // the PC (and with the Telegram bot, when it runs).
+            LogSwallowedException(L"TeamsService::SetAskRegistry");
+        }
+    }
+
+    void TeamsService::_questionsStart()
+    {
+        std::shared_ptr<AskRegistry> asks;
+        {
+            std::lock_guard lk{ _mtx };
+            asks = _asks;
+            // A stopped run's dialogs are gone with it: their requests were let go of at its stop (_questionsStop), and a
+            // watch it saved names a key this run does not have.
+            _dialogs.clear();
+            _asksSeen.clear();
+        }
+        if (!asks)
+        {
+            return;
+        }
+        const std::weak_ptr<TeamsService> weak = weak_from_this();
+        asks->SetAcceptor(kAskConnectorTeams, [weak](const std::wstring& sessionId) {
+            const auto me = weak.lock();
+            return me && me->_acceptsAsk(sessionId);
+        });
+    }
+
+    void TeamsService::_questionsStop() noexcept
+    {
+        try
+        {
+            std::shared_ptr<AskRegistry> asks;
+            {
+                std::lock_guard lk{ _mtx };
+                asks = _asks;
+                _dialogs.clear();
+                _asksSeen.clear();
+                _approvalAlerts.clear();
+            }
+            if (!asks)
+            {
+                return;
+            }
+            asks->SetAcceptor(kAskConnectorTeams, {}); // from now on this connector takes no question at the door
+            size_t open = 0;
+            for (const AskEntryInfo& e : asks->Snapshot(kAskConnectorTeams))
+            {
+                // Withdraw, never Release: the connector's stop is no fact about the dialog. A question the Telegram bot
+                // also shows stays open there; one only this connector held goes back to the PC ("{}").
+                if (asks->Withdraw(e.id, kAskConnectorTeams, L"the Teams connector stopped") && e.state == AskEntryState::Open)
+                {
+                    ++open;
+                }
+            }
+            if (open > 0)
+            {
+                _log(L"[teams] stopped: " + std::to_wstring(open) + L" open question(s) let go of (each stays with the PC, or with the Telegram bot when it shows it)");
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: a request not let go of here ends when its hook ends (its claude exits, or a day passes);
+            // its dialog at the PC works all the same.
+            LogSwallowedException(L"TeamsService::_questionsStop");
+        }
+    }
+
+    bool TeamsService::_acceptsAsk(const std::wstring& sessionId) const noexcept
+    {
+        try
+        {
+            if (sessionId.empty() || !_registry)
+            {
+                return false;
+            }
+            {
+                std::lock_guard lk{ _mtx };
+                // It WORKS in its channel (§15.3: a silent install shows nothing; a run that stops takes nothing more),
+                // something posts and something reads (the owner's picks come as emoji that the poll reads), and Teams may
+                // act at all (§15.6: a mirror takes nothing the owner does). Whether the connector runs at all is the
+                // acceptor's own presence: the start sets it, the stop removes it.
+                if (_stopping || _hold != Hold::Working || _config.inbound == InboundMode::None || _postsBy.empty() || _readsBy.empty())
+                {
+                    return false;
+                }
+            }
+            // The lean read (no queue copy): an ask worker asks this for every question of every Claude session of the
+            // machine that carries the hook.
+            const auto s = _registry->GetWithoutQueue(sessionId);
+            return s && s->live && s->kind == AgentKind::Claude;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: refused — the helper hears "{}" (unless the Telegram bot takes it) and the PC answers.
+            LogSwallowedException(L"TeamsService::_acceptsAsk");
+            return false;
+        }
+    }
+
+    TeamsService::QuestionDialog* TeamsService::_findDialogLocked(std::wstring_view key) noexcept
+    {
+        for (QuestionDialog& d : _dialogs)
+        {
+            if (d.key == key)
+            {
+                return &d;
+            }
+        }
+        return nullptr;
+    }
+
+    void TeamsService::_closeQuestionDialogLocked(QuestionDialog& d, QuestionDialog::Phase to, int64_t nowMs)
+    {
+        if (d.phase == QuestionDialog::Phase::Ended)
+        {
+            return;
+        }
+        d.phase = to;
+        if (to == QuestionDialog::Phase::Ended)
+        {
+            d.endedMs = nowMs;
+        }
+        // Its replies take no emoji any more: their watches go, so an emoji set later costs no read and runs nothing. The
+        // payload of each is "<key>:…", and no other dialog's key starts with "<key>:" (a key holds no colon).
+        const std::wstring prefix = d.key + L":";
+        const size_t before = _state.watched.size();
+        _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(),
+                                            [&prefix](const Watched& w) {
+                                                return w.kind == MessageKind::Question && w.payload.compare(0, prefix.size(), prefix) == 0;
+                                            }),
+                             _state.watched.end());
+        if (_state.watched.size() != before)
+        {
+            _stateDirty = true;
+        }
+    }
+
+    void TeamsService::_questionsStep(int64_t nowMs, bool works) noexcept
+    {
+        try
+        {
+            std::shared_ptr<AskRegistry> asks;
+            {
+                std::lock_guard lk{ _mtx };
+                asks = _asks;
+            }
+            if (!asks)
+            {
+                return;
+            }
+            const std::vector<AskEntryInfo> entries = asks->Snapshot(kAskConnectorTeams);
+            if (!works)
+            {
+                // §15.3 / §15.4: an install that went silent, or whose channel refused it, shows nothing — so it holds no
+                // question. Each request goes back to the PC, or stays with the Telegram bot when it shows it.
+                for (const AskEntryInfo& e : entries)
+                {
+                    asks->Withdraw(e.id, kAskConnectorTeams, L"this install does not work in its channel now");
+                }
+                std::lock_guard lk{ _mtx };
+                for (QuestionDialog& d : _dialogs)
+                {
+                    d.registryDone = true;
+                    _closeQuestionDialogLocked(d, QuestionDialog::Phase::Ended, nowMs);
+                }
+                _asksSeen.clear();
+                _approvalAlerts.clear();
+                return;
+            }
+            // 1. Every request this run has not looked at becomes a dialog in its session's thread.
+            for (const AskEntryInfo& e : entries)
+            {
+                if (e.state != AskEntryState::Open)
+                {
+                    continue; // answered, released or gone before a dialog was made: nothing to show
+                }
+                bool seen = false;
+                std::wstring rootId;
+                {
+                    std::lock_guard lk{ _mtx };
+                    seen = _asksSeen.count(e.id) > 0;
+                    if (!seen)
+                    {
+                        if (const auto it = _state.threads.find(e.sessionId); it != _state.threads.end())
+                        {
+                            rootId = it->second.rootId;
+                        }
+                    }
+                }
+                if (seen)
+                {
+                    continue;
+                }
+                std::optional<Msg::AskRequest> request;
+                try
+                {
+                    request = Msg::ParseAskRequestLine(e.requestLine);
+                }
+                catch (...)
+                {
+                    // Rule #18. Recovery: the request reads as unreadable below, and its dialog stays with the PC.
+                    LogSwallowedException(L"TeamsService::_questionsStep (parse a request)");
+                    request.reset();
+                }
+                if (!request || request->questions.empty())
+                {
+                    // A FACT about the request (the Telegram bot reads it with the same parser): released for everyone.
+                    asks->Release(e.id, L"its questions could not be read");
+                    {
+                        std::lock_guard lk{ _mtx };
+                        _asksSeen.insert(e.id);
+                    }
+                    _log(L"[teams] " + ShortId(e.sessionId) + L" question " + std::to_wstring(e.id) + L": its questions could not be read; the dialog stays with the PC");
+                    continue;
+                }
+                if (rootId.empty())
+                {
+                    if (nowMs - e.openedMs >= kQuestionNoThreadMs)
+                    {
+                        // Only THIS connector cannot show it (no thread): let go of, never released for the other one.
+                        asks->Withdraw(e.id, kAskConnectorTeams, L"its session has no thread");
+                        {
+                            std::lock_guard lk{ _mtx };
+                            _asksSeen.insert(e.id);
+                        }
+                        _log(L"[teams] " + ShortId(e.sessionId) + L" question " + std::to_wstring(e.id) + L": its session has no thread after " +
+                             std::to_wstring(kQuestionNoThreadMs / 1000) + L" s; this connector lets go of it");
+                    }
+                    continue; // its thread may be in the making (a session that just became busy gets one at the threads' pass)
+                }
+                {
+                    std::lock_guard lk{ _mtx };
+                    _asksSeen.insert(e.id);
+                }
+                _openQuestionDialog(e, std::move(*request), rootId, nowMs);
+            }
+            // 2. Every dialog follows its request, its session and its thread. The sessions are read with no lock held.
+            std::vector<std::wstring> waiting;
+            {
+                std::lock_guard lk{ _mtx };
+                for (const QuestionDialog& d : _dialogs)
+                {
+                    if (d.phase != QuestionDialog::Phase::Ended)
+                    {
+                        waiting.push_back(d.sessionId);
+                    }
+                }
+            }
+            std::set<std::wstring> sessionsEnded;
+            for (const std::wstring& sessionId : waiting)
+            {
+                const auto s = _registry->GetWithoutQueue(sessionId);
+                if (!s || !s->live)
+                {
+                    sessionsEnded.insert(sessionId); // the tab closed, or its claude exited: nothing can answer its dialog
+                }
+            }
+            // What is owed to the registry, to the owner and to the log, carried out after the lock.
+            std::vector<std::pair<uint64_t, std::wstring>> release; // a fact about the dialog: for every connector
+            std::vector<std::pair<uint64_t, std::wstring>> withdraw; // this connector's own reason
+            std::vector<uint64_t> forget;
+            std::vector<std::pair<std::wstring, std::wstring>> say; // (session, Teams HTML)
+            std::vector<std::wstring> logs;
+            {
+                std::lock_guard lk{ _mtx };
+                for (QuestionDialog& d : _dialogs)
+                {
+                    if (d.phase == QuestionDialog::Phase::Ended)
+                    {
+                        continue;
+                    }
+                    const auto entry = std::find_if(entries.begin(), entries.end(), [&d](const AskEntryInfo& e) { return e.id == d.askId; });
+                    const std::wstring name = L"[teams] " + ShortId(d.sessionId) + L" question " + std::to_wstring(d.askId) + L": ";
+                    if (entry == entries.end())
+                    {
+                        // No longer this connector's (it was let go of): nothing more is owed to the registry.
+                        d.registryDone = true;
+                        _closeQuestionDialogLocked(d, QuestionDialog::Phase::Ended, nowMs);
+                        logs.push_back(name + L"ended (its request is no longer held here)");
+                        continue;
+                    }
+                    switch (entry->state)
+                    {
+                    case AskEntryState::Open:
+                    {
+                        const auto thread = _state.threads.find(d.sessionId);
+                        const bool threadGone = thread == _state.threads.end() || thread->second.rootId != d.rootId;
+                        if (sessionsEnded.count(d.sessionId) > 0)
+                        {
+                            release.emplace_back(d.askId, L"its session ended");
+                            d.registryDone = true;
+                            _closeQuestionDialogLocked(d, QuestionDialog::Phase::Ended, nowMs);
+                            logs.push_back(name + L"ended (its session ended)");
+                        }
+                        else if (threadGone)
+                        {
+                            withdraw.emplace_back(d.askId, L"its thread is gone");
+                            d.registryDone = true;
+                            _closeQuestionDialogLocked(d, QuestionDialog::Phase::Ended, nowMs);
+                            logs.push_back(name + L"ended (its thread is gone; this connector lets go of it)");
+                        }
+                        break;
+                    }
+                    case AskEntryState::Answered:
+                        break; // a reply waits for the hook's worker: the request's next state says what came of it
+                    case AskEntryState::Delivered:
+                        // A decision went to Claude Code: this connector's own, or the other one's — which the mirror's
+                        // answer line then names (§15.12: "the other connector shows who answered").
+                        d.byTeams = entry->answeredBy == kAskConnectorTeams;
+                        d.elsewhere = AskAnsweredWhere(entry->answeredBy, kAskConnectorTeams);
+                        d.decisionMs = d.byTeams && d.sentMs > 0 ? d.sentMs : entry->changedMs;
+                        _closeQuestionDialogLocked(d, QuestionDialog::Phase::Ended, nowMs);
+                        logs.push_back(name + (d.byTeams ? std::wstring{ d.cancelled ? L"cancelled from Teams" : L"answered from Teams" } :
+                                                           L"answered " + (d.elsewhere.empty() ? std::wstring{ L"elsewhere" } : d.elsewhere)));
+                        break;
+                    case AskEntryState::Released:
+                        _closeQuestionDialogLocked(d, QuestionDialog::Phase::Ended, nowMs);
+                        logs.push_back(name + L"ended (" + (entry->why.empty() ? std::wstring{ L"released" } : entry->why) + L")");
+                        break;
+                    case AskEntryState::Gone:
+                    default:
+                        if (d.phase == QuestionDialog::Phase::Sent && !d.cancelled)
+                        {
+                            // The decision could not be written: the hook had ended (the PC answered or closed the dialog
+                            // in that moment). The owner is told, so that an answer never goes missing without a word.
+                            say.emplace_back(d.sessionId, L"<i>Your answer did not reach Claude Code: the question was answered or closed at the PC meanwhile.</i>");
+                        }
+                        _closeQuestionDialogLocked(d, QuestionDialog::Phase::Ended, nowMs);
+                        logs.push_back(name + L"ended (" + (entry->why.empty() ? std::wstring{ L"its hook ended" } : entry->why) + L")");
+                        break;
+                    }
+                }
+                // 3. Ended dialogs past their keep time go; what the registry no longer lists leaves the "seen" set (an id
+                // is never used again); and the registry's finished requests that no open dialog needs are done with.
+                _dialogs.erase(std::remove_if(_dialogs.begin(), _dialogs.end(),
+                                              [nowMs](const QuestionDialog& d) { return d.phase == QuestionDialog::Phase::Ended && nowMs - d.endedMs >= kQuestionKeepMs; }),
+                               _dialogs.end());
+                for (auto it = _asksSeen.begin(); it != _asksSeen.end();)
+                {
+                    const uint64_t id = *it;
+                    const bool listed = std::any_of(entries.begin(), entries.end(), [id](const AskEntryInfo& e) { return e.id == id; });
+                    it = listed ? std::next(it) : _asksSeen.erase(it);
+                }
+                for (const AskEntryInfo& e : entries)
+                {
+                    const bool finished = e.state != AskEntryState::Open && e.state != AskEntryState::Answered;
+                    const bool needed = std::any_of(_dialogs.begin(), _dialogs.end(), [&e](const QuestionDialog& d) {
+                        return d.askId == e.id && d.phase != QuestionDialog::Phase::Ended;
+                    });
+                    if (finished && !needed)
+                    {
+                        forget.push_back(e.id);
+                    }
+                }
+            }
+            for (const auto& [id, why] : release)
+            {
+                asks->Release(id, why);
+            }
+            for (const auto& [id, why] : withdraw)
+            {
+                asks->Withdraw(id, kAskConnectorTeams, why);
+            }
+            for (const uint64_t id : forget)
+            {
+                asks->Forget(id, kAskConnectorTeams);
+            }
+            for (const auto& [sessionId, html] : say)
+            {
+                _answer(sessionId, html);
+            }
+            for (const std::wstring& line : logs)
+            {
+                _log(line);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the next tick runs the whole pass again (a dialog's state is kept; a request not looked
+            // at yet is looked at then).
+            LogSwallowedException(L"TeamsService::_questionsStep");
+        }
+    }
+
+    void TeamsService::_openQuestionDialog(const AskEntryInfo& entry, Msg::AskRequest request, const std::wstring& rootId, int64_t nowMs)
+    {
+        QuestionDialog d;
+        d.askId = entry.id;
+        d.sessionId = entry.sessionId;
+        d.rootId = rootId;
+        d.toolInput = std::move(request.toolInput);
+        d.answers.questions = std::move(request.questions);
+        d.answers.choices.resize(d.answers.questions.size());
+        d.signature = Msg::AskQuestionsSignature(d.answers.questions);
+        d.openedMs = entry.openedMs;
+        const std::wstring sessionId = d.sessionId;
+        const size_t count = d.answers.questions.size();
+        std::vector<std::wstring> replies;
+        replies.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            replies.push_back(AskQuestionPostHtml(d.answers.questions[i], i, count));
+        }
+        std::wstring key;
+        {
+            std::lock_guard lk{ _mtx };
+            d.key = MakeQuestionKey(_startedMs, d.askId);
+            key = d.key;
+            _dialogs.push_back(std::move(d));
+        }
+        // The transcript FIRST: what stands before the question in the transcript (the turn's prompt; with `teamsVerbose`
+        // the remarks and the tool lines) is in the thread before the question's replies, and the mirror's question item
+        // finds the dialog — made above — and posts nothing for it. The question's line is in the file by now: Claude Code
+        // starts the hook 0.10-0.25 s after it writes the line (INTERACTIVE_TOOLS.md §10.2).
+        try
+        {
+            if (const auto s = _registry->GetWithoutQueue(sessionId))
+            {
+                _mirrorStep(*s, nowMs);
+            }
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the question's replies are posted all the same; the mirror's next pass brings what it
+            // had to say (after them, at worst).
+            LogSwallowedException(L"TeamsService::_openQuestionDialog (the transcript)");
+        }
+        bool alert = true;
+        {
+            std::lock_guard lk{ _mtx };
+            ThreadRuntime& rt = _runtime[sessionId];
+            // One alert per "needs you" (§6.4): an approval notice that went moments ago was about this very dialog (its
+            // picture shows it), so the questions follow it without a second alert.
+            alert = rt.lastApprovalAlertMs == 0 || nowMs - rt.lastApprovalAlertMs > kNeedsYouQuietMs;
+            rt.lastNeedsYouMs = nowMs; // the approval notice of this moment stays quiet (_approvalStep)
+            _approvalAlerts.erase(sessionId); // a notice that still waited for its picture: the dialog is the alert
+        }
+        for (size_t i = 0; i < count; ++i)
+        {
+            const std::wstring payload = QuestionWatchPayload(key, i);
+            _postReply(sessionId, replies[i], (i == 0 && alert) ? AlertKind::NeedsYou : AlertKind::None, OutboxPriority::Alert, 0,
+                       [this, sessionId, rootId, key, payload](const GraphResult& r) {
+                           // The reply is watched from its answer on (its id): the owner's number emoji on it pick.
+                           try
+                           {
+                               if (!r.Ok())
+                               {
+                                   return; // not posted: this question takes typed replies and the PC's dialog only
+                               }
+                               const std::wstring id = r.body.StrAt(L"id");
+                               if (id.empty())
+                               {
+                                   return;
+                               }
+                               std::lock_guard lk{ _mtx };
+                               const QuestionDialog* dialog = _findDialogLocked(key);
+                               if (!dialog || dialog->phase != QuestionDialog::Phase::Open)
+                               {
+                                   return; // answered or gone before its reply was posted: nothing to watch
+                               }
+                               Watched w;
+                               w.messageId = id;
+                               w.rootId = rootId;
+                               w.kind = MessageKind::Question;
+                               w.sessionId = sessionId;
+                               w.payload = payload;
+                               w.expiresMs = TeamsNowMs() + kQuestionWatchMs;
+                               _state.watched.push_back(std::move(w));
+                               _stateDirty = true;
+                           }
+                           catch (...)
+                           {
+                               // Rule #18. Recovery: the reply is posted but not watched: its emoji do nothing, and the
+                               // owner answers by a typed reply or at the PC.
+                               LogSwallowedException(L"TeamsService::_openQuestionDialog (watch)");
+                           }
+                       });
+        }
+        // The answers step, for several questions or a question of several picks (nothing for a dialog without one).
+        _showQuestionStep(key);
+        _log(L"[teams] " + ShortId(sessionId) + L" question " + std::to_wstring(entry.id) + L": shown in its thread (" + std::to_wstring(count) + L" question(s)" +
+             (alert ? L"" : L", no alert: the approval notice alerted moments ago") + L")");
+    }
+
+    void TeamsService::_showQuestionStep(const std::wstring& key)
+    {
+        TeamsConfig config;
+        Owner owner;
+        std::wstring sessionId;
+        std::wstring rootId;
+        std::wstring stepId;
+        std::wstring html;
+        bool edit = false;
+        {
+            std::lock_guard lk{ _mtx };
+            QuestionDialog* d = _findDialogLocked(key);
+            if (!d || d->phase != QuestionDialog::Phase::Open || !QuestionDialogHasStep(d->answers.questions))
+            {
+                return;
+            }
+            html = QuestionStepHtml(d->answers);
+            if (html == d->stepHtml)
+            {
+                return; // the step shows these answers already (or will, once its queued write is answered)
+            }
+            if (d->stepPosting)
+            {
+                d->stepStale = true; // its post is on its way: shown anew when its id is known (the post's answer)
+                return;
+            }
+            d->stepHtml = html;
+            sessionId = d->sessionId;
+            rootId = d->rootId;
+            stepId = d->stepId;
+            // An edit keeps ONE step in the thread; without a source that can edit (§4.2) the step is posted anew.
+            edit = !stepId.empty() && !_editsBy.empty();
+            if (!edit)
+            {
+                d->stepPosting = true;
+            }
+            config = _config;
+            owner = _owner;
+        }
+        if (edit)
+        {
+            OutboxItem item;
+            item.priority = OutboxPriority::Answer;
+            item.op = GraphOp::Edit;
+            item.method = L"PATCH";
+            item.path = MessagePath(config.teamId, config.channelId, rootId, stepId);
+            item.body = BuildPostJson(html, L"", AlertKind::None, owner); // a reply has no subject to keep
+            item.what = L"answers step in " + sessionId.substr(0, 8);
+            item.rootId = rootId;
+            {
+                // An edit of this step that still waits in the outbox is superseded: the newer body says everything it
+                // said. So several picks that one poll read (three emoji set in a row) cost ONE edit, not one each.
+                std::lock_guard lk{ _mtx };
+                const std::wstring& stepPath = item.path;
+                _outbox.erase(std::remove_if(_outbox.begin(), _outbox.end(), [&stepPath](const OutboxItem& queued) { return queued.op == GraphOp::Edit && queued.path == stepPath; }),
+                              _outbox.end());
+            }
+            _enqueue(std::move(item));
+            return;
+        }
+        _postReply(sessionId, html, AlertKind::None, OutboxPriority::Alert, 0, [this, sessionId, rootId, key](const GraphResult& r) {
+            try
+            {
+                bool again = false;
+                {
+                    std::lock_guard lk{ _mtx };
+                    QuestionDialog* d = _findDialogLocked(key);
+                    if (!d)
+                    {
+                        return;
+                    }
+                    d->stepPosting = false;
+                    const std::wstring id = r.Ok() ? r.body.StrAt(L"id") : std::wstring{};
+                    if (id.empty())
+                    {
+                        d->stepHtml.clear(); // not posted: the next change of the answers posts it again
+                    }
+                    else if (d->phase == QuestionDialog::Phase::Open)
+                    {
+                        // Every step reply of a dialog is watched (an older one stays in the thread when no source can
+                        // edit): its ✅ sends the answers as they are NOW, its ❌ cancels.
+                        d->stepId = id;
+                        Watched w;
+                        w.messageId = id;
+                        w.rootId = rootId;
+                        w.kind = MessageKind::Question;
+                        w.sessionId = sessionId;
+                        w.payload = QuestionStepPayload(key);
+                        w.expiresMs = TeamsNowMs() + kQuestionWatchMs;
+                        _state.watched.push_back(std::move(w));
+                        _stateDirty = true;
+                    }
+                    again = d->stepStale && d->phase == QuestionDialog::Phase::Open;
+                    d->stepStale = false;
+                }
+                if (again)
+                {
+                    _showQuestionStep(key); // the answers changed while the post was on its way
+                }
+            }
+            catch (...)
+            {
+                // Rule #18. Recovery: the step is posted but not watched (or not shown anew): the owner's next pick
+                // shows it again, and a typed reply and the PC's dialog still answer.
+                LogSwallowedException(L"TeamsService::_showQuestionStep (answer)");
+            }
+        });
+    }
+
+    void TeamsService::_questionReaction(const Watched& w, const ReactionAction& ra, const std::wstring& emoji)
+    {
+        // The owner's emoji is consumed first: the reply's reactions stay free for the next press — a number set again
+        // on a question of several picks takes that pick out.
+        _react(w.rootId, w.messageId, emoji, false);
+        const std::optional<QuestionWatchRef> ref = ParseQuestionWatchPayload(w.payload);
+        QuestionAct act;
+        bool known = false;
+        bool over = false;
+        bool send = false;
+        bool cancel = false;
+        std::wstring key;
+        std::wstring where;
+        {
+            std::lock_guard lk{ _mtx };
+            QuestionDialog* d = ref ? _findDialogLocked(ref->key) : nullptr;
+            if (!d)
+            {
+                // Not a dialog of this run (an earlier run's question, whose request ended with that run): its watch goes.
+                _state.watched.erase(std::remove_if(_state.watched.begin(), _state.watched.end(), [&w](const Watched& x) { return x.messageId == w.messageId; }),
+                                     _state.watched.end());
+                _stateDirty = true;
+            }
+            else
+            {
+                known = true;
+                key = d->key;
+                if (d->phase != QuestionDialog::Phase::Open)
+                {
+                    over = true; // its decision is on its way, or it ended a moment ago (this emoji was read with the same page)
+                    where = (d->phase == QuestionDialog::Phase::Sent || d->byTeams) ? std::wstring{ L"from Teams" } : d->elsewhere;
+                }
+                else if (ra.action == Action::Yes)
+                {
+                    send = true;
+                }
+                else if (ra.action == Action::No)
+                {
+                    cancel = true;
+                }
+                else if (ra.action == Action::Pick && !ref->step)
+                {
+                    act = ApplyQuestionPick(d->answers, ref->question, ra.pick);
+                }
+                // A number on the answers step means nothing (the step takes ✅ and ❌): the emoji is consumed, no more.
+            }
+        }
+        LogNav(L"remote teams question " + ShortId(w.sessionId) + L" -> " + ActionWord(ra.action) +
+               (!known ? L" (not a question of this run)" : over ? L" (too late)" : L""));
+        if (!known)
+        {
+            _answer(w.sessionId, QuestionNotOpenHtml());
+            return;
+        }
+        if (over)
+        {
+            _answer(w.sessionId, QuestionTooLateHtml(where));
+            return;
+        }
+        if (send || cancel)
+        {
+            _sendQuestionAnswers(key, cancel);
+            return;
+        }
+        _afterQuestionAct(key, w.sessionId, act);
+    }
+
+    bool TeamsService::_questionText(const std::wstring& sessionId, const std::wstring& rootId, const InboundMessage& m, const std::wstring& text)
+    {
+        QuestionAct act;
+        std::wstring key;
+        bool wordsAllowed = false;
+        {
+            std::lock_guard lk{ _mtx };
+            // The session's oldest open dialog in this thread (Claude Code shows one dialog at a time).
+            QuestionDialog* d = nullptr;
+            for (QuestionDialog& x : _dialogs)
+            {
+                if (x.sessionId == sessionId && x.rootId == rootId && x.phase == QuestionDialog::Phase::Open)
+                {
+                    d = &x;
+                    break;
+                }
+            }
+            if (!d)
+            {
+                return false; // no dialog is open: the reply is a prompt or a command, as always
+            }
+            key = d->key;
+            // §15.6: the last gate before words written in Teams reach Claude through a dialog — as _queueTeamsPrompt is
+            // for a prompt. The caller holds the same rule; this one holds whatever reaches the dialog another way.
+            wordsAllowed = _config.inbound == InboundMode::All;
+            if (wordsAllowed)
+            {
+                act = ApplyQuestionReply(d->answers, ParseQuestionReply(text, d->answers.questions.size()));
+            }
+        }
+        if (!wordsAllowed)
+        {
+            _answer(sessionId, InboundOffReplyHtml());
+            LogNav(L"remote teams question " + ShortId(sessionId) + L" -> typed reply not taken: teamsInbound allows no words from Teams");
+            return true;
+        }
+        // The owner's words stay out of the log: only what became of the reply.
+        LogNav(L"remote teams question " + ShortId(sessionId) + L" -> typed reply " + (act.changed ? L"taken" : L"not taken"));
+        if (act.changed)
+        {
+            _react(rootId, m.id, kEmojiDone, true); // on the owner's reply: its words, or its numbers, were taken
+        }
+        _afterQuestionAct(key, sessionId, act);
+        return true;
+    }
+
+    void TeamsService::_afterQuestionAct(const std::wstring& key, const std::wstring& sessionId, const QuestionAct& act)
+    {
+        if (!act.say.empty())
+        {
+            _answer(sessionId, act.say);
+        }
+        if (!act.changed)
+        {
+            return;
+        }
+        if (act.send)
+        {
+            _sendQuestionAnswers(key, false); // one question, one pick: answered at once, as Enter does in the PC's dialog
+            return;
+        }
+        _showQuestionStep(key);
+    }
+
+    void TeamsService::_sendQuestionAnswers(const std::wstring& key, bool cancel)
+    {
+        std::shared_ptr<AskRegistry> asks;
+        uint64_t askId = 0;
+        std::wstring sessionId;
+        QuestionDecision decision;
+        size_t answered = 0;
+        size_t count = 0;
+        {
+            std::lock_guard lk{ _mtx };
+            asks = _asks;
+            QuestionDialog* d = _findDialogLocked(key);
+            if (!d || d->phase != QuestionDialog::Phase::Open)
+            {
+                return; // sent or ended meanwhile (two emoji of one read): nothing more to send
+            }
+            askId = d->askId;
+            sessionId = d->sessionId;
+            count = d->answers.questions.size();
+            answered = AnsweredQuestionCount(d->answers);
+            if (cancel)
+            {
+                // The PC's Esc: Claude Code's own STOP rejection with `interrupt` — the turn ends and Claude waits.
+                decision.line = Msg::BuildAskDeclineLine();
+            }
+            else
+            {
+                decision = BuildQuestionDecision(d->toolInput, d->answers);
+            }
+        }
+        if (decision.line.empty())
+        {
+            _answer(sessionId, decision.refusal); // nothing answered yet, or an answer past Claude Code's bounds: the dialog stays open
+            return;
+        }
+        const int64_t sentMs = TeamsNowMs();
+        // The first decision wins (the PC's own answer, or the Telegram bot's, may have come a moment before).
+        const bool taken = asks && asks->Answer(askId, kAskConnectorTeams, decision.line);
+        const std::wstring firstWhere = (!taken && asks) ? AskAnsweredWhere(asks->AnsweredBy(askId), kAskConnectorTeams) : std::wstring{};
+        {
+            std::lock_guard lk{ _mtx };
+            if (QuestionDialog* d = _findDialogLocked(key))
+            {
+                if (taken)
+                {
+                    d->sentMs = sentMs;
+                    d->cancelled = cancel;
+                    _closeQuestionDialogLocked(*d, QuestionDialog::Phase::Sent, sentMs);
+                }
+                else
+                {
+                    d->elsewhere = firstWhere;
+                    _closeQuestionDialogLocked(*d, QuestionDialog::Phase::Ended, sentMs);
+                }
+            }
+        }
+        // Sizes and counts only: the answers are the owner's words and stay out of the log.
+        const std::wstring what = cancel ? std::wstring{ L"cancel" } :
+                                           std::to_wstring(answered) + L" of " + std::to_wstring(count) + L" question(s) answered, " + std::to_wstring(decision.line.size()) + L" bytes";
+        _log(L"[teams] " + ShortId(sessionId) + L" question " + std::to_wstring(askId) + L": " + (taken ? L"decision handed to the hook (" : L"TOO LATE (") + what + L")" +
+             (taken || firstWhere.empty() ? std::wstring{} : L": it was answered " + firstWhere + L" first"));
+        LogNav(L"remote teams question " + ShortId(sessionId) + L" -> " + (cancel ? L"cancelled" : L"answered") + (taken ? L"" : L" (too late)"));
+        if (!taken)
+        {
+            _answer(sessionId, QuestionTooLateHtml(firstWhere));
+        }
+        else if (cancel)
+        {
+            _answer(sessionId, QuestionCancelledHtml());
+        }
+        // An answer that was taken needs no line of its own: the mirror's answer line shows what Claude got, and where from.
+    }
+
+    QuestionShow TeamsService::_questionForMirror(const std::wstring& sessionId, const Msg::TopicItem& it) noexcept
+    {
+        try
+        {
+            {
+                std::lock_guard lk{ _mtx };
+                for (QuestionDialog& d : _dialogs)
+                {
+                    if (d.sessionId != sessionId || d.signature != it.text)
+                    {
+                        continue;
+                    }
+                    if (!d.toolUseId.empty())
+                    {
+                        if (d.toolUseId == it.toolUseId)
+                        {
+                            return QuestionShow::Taken; // the dialog knows its call already (the item was met twice)
+                        }
+                        continue; // a dialog of an earlier call with the same questions
+                    }
+                    // A dialog without its call yet takes the item when their times fit: Claude Code writes the question's
+                    // line, then starts the hook, whose request comes a moment later — never before the line, and not long
+                    // after it. (An ended dialog takes its item too: its replies are in the thread, and the mirror must not
+                    // post the question a second time.)
+                    const bool timesFit = it.tsMs <= 0 || (d.openedMs >= it.tsMs - 5'000 && d.openedMs - it.tsMs <= 120'000);
+                    if (!timesFit)
+                    {
+                        continue;
+                    }
+                    d.toolUseId = it.toolUseId;
+                    return QuestionShow::Taken;
+                }
+            }
+            // No dialog shows it (yet). While this connector can take a question of the session, its request may still
+            // come: the mirror waits for it. Else nothing here answers it: the mirror posts it, to be answered at the PC.
+            return _acceptsAsk(sessionId) ? QuestionShow::Wait : QuestionShow::Post;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the question is shown by the mirror, to be answered at the PC.
+            LogSwallowedException(L"TeamsService::_questionForMirror");
+            return QuestionShow::Post;
+        }
+    }
+
+    std::wstring TeamsService::_questionResultForMirror(const std::wstring& sessionId, const Msg::TopicItem& it) noexcept
+    {
+        try
+        {
+            if (it.toolUseId.empty())
+            {
+                return {};
+            }
+            // 1. Is the result a dialog's? (Every tool result of the session comes here: most are no dialog's.)
+            std::shared_ptr<AskRegistry> asks;
+            uint64_t askId = 0;
+            std::wstring key;
+            {
+                std::lock_guard lk{ _mtx };
+                for (const QuestionDialog& d : _dialogs)
+                {
+                    if (d.sessionId == sessionId && d.toolUseId == it.toolUseId)
+                    {
+                        askId = d.askId;
+                        key = d.key;
+                        break;
+                    }
+                }
+                if (key.empty())
+                {
+                    return {};
+                }
+                asks = _asks;
+            }
+            // 2. Whose decision did the request take? Asked now, outside the lock: the other connector may have answered a
+            // moment ago, before the tick's questions pass read it. "" = no connector did (the PC answered), or the
+            // request is done with here (the dialog then knows already).
+            const std::wstring answeredBy = asks ? asks->AnsweredBy(askId) : std::wstring{};
+            const bool isAnswer = it.kind == Msg::TopicItemKind::Answer;
+            uint64_t releaseId = 0;
+            std::wstring note;
+            {
+                std::lock_guard lk{ _mtx };
+                QuestionDialog* d = _findDialogLocked(key);
+                if (!d)
+                {
+                    return {};
+                }
+                if (d->phase != QuestionDialog::Phase::Ended)
+                {
+                    if (answeredBy == kAskConnectorTeams)
+                    {
+                        d->byTeams = true;
+                        d->decisionMs = d->sentMs;
+                    }
+                    else if (!answeredBy.empty())
+                    {
+                        d->elsewhere = AskAnsweredWhere(answeredBy, kAskConnectorTeams);
+                    }
+                    else if (!d->registryDone)
+                    {
+                        // No connector decided: the dialog was answered or dismissed at the PC. Claude Code does NOT end the
+                        // hook then (measured on 2.1.291): released here, it prints nothing and ends — else it would wait
+                        // until its claude exits.
+                        d->registryDone = true;
+                        releaseId = askId;
+                    }
+                    _closeQuestionDialogLocked(*d, QuestionDialog::Phase::Ended, TeamsNowMs());
+                }
+                // Where the answer was given, for the answer's line. Not for a cancel (its result is an error, no answer),
+                // and not when Claude Code's own idle timeout resolved the dialog: nobody answered then.
+                if (isAnswer && it.afkTimeoutMs == 0)
+                {
+                    note = QuestionAnsweredNote(d->byTeams && !d->cancelled, d->elsewhere, d->decisionMs, it.tsMs);
+                }
+            }
+            if (releaseId != 0 && asks)
+            {
+                asks->Release(releaseId, isAnswer ? L"answered at the PC" : L"dismissed at the PC");
+            }
+            return note;
+        }
+        catch (...)
+        {
+            // Rule #18. Recovery: the answer's line says nothing about where; a hook that still waits ends with its claude.
+            LogSwallowedException(L"TeamsService::_questionResultForMirror");
+            return {};
         }
     }
 
@@ -6413,7 +7763,7 @@ namespace Agentmaster::Teams
         });
     }
 
-    void TeamsService::_postImage(const std::wstring& sessionId, const std::wstring& captionHtml, const std::string& png)
+    void TeamsService::_postImage(const std::wstring& sessionId, const std::wstring& captionHtml, const std::string& png, AlertKind alert, OutboxPriority priority)
     {
         if (png.size() > kImagePostMaxBytes)
         {
@@ -6421,6 +7771,7 @@ namespace Agentmaster::Teams
             return;
         }
         TeamsConfig config;
+        Owner owner;
         std::wstring rootId;
         {
             std::lock_guard lk{ _mtx };
@@ -6431,15 +7782,24 @@ namespace Agentmaster::Teams
             }
             rootId = it->second.rootId;
             config = _config;
+            owner = _owner;
+            if (alert != AlertKind::None)
+            {
+                // D-C14: an alert is a trigger of the poll's pace, and its thread is active — as for a reply of words
+                // (_postReply): the owner is likely to answer soon, and likely here.
+                const int64_t now = TeamsNowMs();
+                _lastAlertMs = now;
+                _threadActiveMs[rootId] = now;
+            }
         }
         _rememberOwnPost(rootId, captionHtml); // the caption's words: the poll knows the post as Agentmaster's before its answer
         OutboxItem item;
-        item.priority = OutboxPriority::Answer;
+        item.priority = priority;
         item.op = GraphOp::Post;
         item.method = L"POST";
         item.path = RepliesPath(config.teamId, config.channelId, rootId);
         item.rootId = rootId;
-        item.body = BuildImagePostJson(captionHtml, png);
+        item.body = BuildImagePostJson(captionHtml, png, alert, owner);
         item.what = L"picture in " + sessionId.substr(0, 8);
         item.lane = sessionId;
         item.done = [this, rootId](const GraphResult& r) { _journalPost(r, rootId); };

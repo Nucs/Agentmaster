@@ -172,8 +172,15 @@ The private channel (posts layout; the chat layout works the same)
 - Read from the session's transcript with a per-session cursor (complete lines only, at most 1 MiB a pass, every 2 s),
   classified by Telegram's own `ClassifyTranscriptLine`; the decisions are `MirrorLines` (pure, tested).
 - Posted at once, silently: a turn's prompt, a message typed while it ran, an answer, a slash command (Telegram's "👤 You"
-  lines), an interrupt. At once with an alert: a question (its options numbered) or a plan (NeedsYou), an API error
-  (Error).
+  lines), an interrupt. At once with an alert: a plan (NeedsYou), an API error (Error).
+- **A question** (an `AskUserQuestion` call) is shown by its DIALOG when this connector took its request (§15.12): the
+  dialog's replies are the question, and the mirror posts nothing for it. The request comes over the ask pipe about a
+  second after the transcript's line, so the mirror holds a fresh question for `Msg::kAskPairWaitMs` (8 s from the
+  line's own time). A question that no dialog takes — a claude without the question hook, a mirror install, a line read
+  after a restart — is posted with its options numbered and the line "Answer it at the PC: this one cannot be answered
+  from Teams" (`ShowOnlyQuestionHtml`), with its alert when it is fresh. No commit passes a held question.
+- **An answer's line** ("👤 You answered …") ends with where the answer was given when a dialog showed the question:
+  "answered from Teams", "answered in Telegram" or "answered at the PC" (`QuestionAnsweredNote`).
 - **A text is held** until what follows tells: a tool call, a question, an error or another text makes it a remark
   (posted only with `teamsVerbose`, in one narrative post with the tool lines and failed tools); the turn's end makes it
   the **final reply** ("🤖 Claude · 14:05" + the reply), posted with the turn's alert. The turn ends when the text's own
@@ -209,7 +216,9 @@ The private channel (posts layout; the chat layout works the same)
 - **A turn ends:** the turn's final reply @mentions the owner (`<at id="0">name</at>` and its `mentions` entry).
 - **Claude needs the owner:** a question or a plan post @mentions the owner, with `importance: high`. A permission prompt
   is in no transcript: ENTERING Needs approval (a recent change, not a state restored at a start) posts "🟠 Claude needs
-  your approval at the PC" with the same alert, unless a question or a plan alerted within the last 30 s.
+  your approval · on the card, ↩️ presses Enter (it takes the highlighted choice) and 🛑 presses Esc" with the same
+  alert, unless a question or a plan alerted within the last 30 s. The notice carries the terminal's screen as a picture
+  when the hosting window gives it within 6 s (§15.12); a question dialog that opens meanwhile takes the notice's place.
 - **An error:** the API error post @mentions the owner.
 - Each of these is one alert: a turn that ends in a question has no final reply, so it alerts once; a turn that asks a
   question and then goes on alerts for the question and again for its final reply (both need the owner).
@@ -315,7 +324,9 @@ action in Teams, or the connector's start:
   no first prompt; its own thread comes up, `_newSessionTeams`), `/help`. A refused Claude Code
   command says why (`RefusedCommandHtml`); the rest come later and say so. Every window action's answer
   is the hosting window's own words; with no window hosting the tab, the owner is told so (`AnswerOnce`).
-- While a question is open, a text reply is its "Other" answer (M5).
+- While a question dialog of the session is open in the thread, a reply that is no command is the owner's ANSWER
+  (§15.12): "2: words" for question 2, words alone for the first open question, "1" or "1,3" for options. A command
+  stays a command. Agentmaster sets 👌 on a reply it took.
 
 ## 8. Emoji actions
 
@@ -324,9 +335,10 @@ action in Teams, or the connector's start:
 - **Matching:** emoji compared without U+FE0F (`NormalizeEmoji`); only an emoji of the owner, newer than the last read,
   on a message whose kind allows it (`ActionForReaction`, pure).
 - **Acting** goes through the same `ServiceHooks` as Telegram: 🖼️ → `sessionAction "screen"`, drawn by `ScreenImage`,
-  posted inline; 📊 → the `/status` report (`ClaudeStatus`); 🛑 → `"press-esc"`; ↩️ → `"press-enter"`; 📜 →
-  `ConversationImage`, posted as pictures; 🔀 → a fork launch (asking interrupted / uninterrupted when the session needs
-  it, by a numbered question); 🌙 → `deactivateSession`; ☀️ → `"start"`; 🔄 → `restartSession`.
+  posted inline; 📊 → the `/status` report (`ClaudeStatus`); 🛑 → `"press-esc"`; ↩️ → `"press-enter-key"` (the RAW
+  key, §15.9; the typed `/enter` keeps `"press-enter"` and its check); 📜 → `ConversationImage`, posted as pictures;
+  🔀 → a fork launch (asking interrupted / uninterrupted when the session needs it, by a numbered question); 🌙 →
+  `deactivateSession`; ☀️ → `"start"`; 🔄 → `restartSession`.
 - **Consume:** before it acts, Agentmaster removes the owner's emoji (the card stays free for the next press); the
   action's own answer (a reply in the thread) says what happened or why not. No 👌 is added to the card: it would stay
   there for good.
@@ -334,12 +346,13 @@ action in Teams, or the connector's start:
   ADDED since, minus Agentmaster's own (the journal) and the status emoji (`OwnerReactionsToAct`), acts. An emoji added
   while Agentmaster was closed is removed and not acted on (a note says to add it again). The watched replies of the
   thread (a confirm, a backlog offer, a queued prompt) are read one by one, and a watch acts once: its first meaningful
-  emoji ends it.
+  emoji ends it. A question's reply is the exception: it takes EVERY pick the owner set since the last read, each emoji
+  is removed as it is taken, and its watch stays until its dialog ends (§15.12).
 - **In the code now:** 🖼️ posts the screen as a PICTURE (the window's styled `screen-snapshot`, drawn by
   `RenderScreenSnapshotPng` on a worker, posted inline as the post's own hosted content, `BuildImagePostJson`; a snapshot
   that does not parse falls back to its text, `ScreenTextPostHtml`), 📊 posts Telegram's status report (the heartbeat, the
   transcript's facts, the account, the plan usage: `BuildClaudeStatusReport`, one report at a time process-wide), 🛑 one
-  Esc, ↩️ one Enter, 🌙 a park (a confirm during a turn), ☀️ starts a parked tab, 🔄 a restart after its confirm
+  Esc, ↩️ the raw Enter key (§15.9), 🌙 a park (a confirm during a turn), ☀️ starts a parked tab, 🔄 a restart after its confirm
   (KeepInterrupted: the PC asks nothing); 📜 draws the whole conversation as pictures (below); 🔀 forks the session
   (below). ✅ / ❌ on a backlog offer sends or drops it; ❌ on the owner's queued prompt takes it out of the
   queue while it waits (the watch ends when it is sent). A keycap on a new post's folder step picks that folder (§9.1);
@@ -370,12 +383,12 @@ action in Teams, or the connector's start:
   even when Telegram's rule would not list a new idle tab (`_wantThread`); refused, the reason (`RemoteLaunchRefusalText`).
 - **Confirm:** 🔄 always, and 🌙 during a turn: Agentmaster replies "Restart <title>? … React ✅ within 60 s"
   (`ConfirmPostHtml`), watches that reply for 60 s from its answer, and acts on the ✅; ❌ answers "Not done".
-- **Questions** (`AskUserQuestion` through the ask registry, as for Telegram): one reply per question with its options
-  numbered; a number picks (single choice: at once; several choices: the picks, then ✅); a text reply is "Other".
-  `/add-dir` menus the same way. ⚠ **Not in the code yet:** the ask registry has ONE acceptor (INTERACTIVE_TOOLS.md §6),
-  and the Telegram bot is it while it runs; answering from Teams needs the registry to take a second acceptor (or the two
-  connectors to share one). Until then the question post shows its options and the owner answers at the PC or in
-  Telegram.
+- **Questions** (`AskUserQuestion` through the ask registry, beside the Telegram bot: the registry takes several
+  connectors, INTERACTIVE_TOOLS.md §10.7): one reply per question with its legend and its options numbered; a number
+  picks (one question of one pick: answered at once; several questions or several picks: the answers step, then ✅);
+  a text reply is the owner's own answer. §15.12 has the design, §15.15 (M13) what the code does. `/add-dir`'s menu is
+  not shown in Teams: its dialog is no `AskUserQuestion` call. The owner answers it at the PC or in Telegram, or takes
+  its highlighted choice with the card's ↩️ (🖼️ shows which one that is).
 
 ## 9. New sessions and Search
 
@@ -515,7 +528,7 @@ action in Teams, or the connector's start:
 | M2 | `GraphClient`, `TeamsAuth`, the settings, the engine wiring, the service's start / stop / status, the legend post, the token router; their pure parts in `TeamsModels.h` §12–§16 with tests | a live start against the owner's channel |
 | M3 | Threads, the card, the mirror, the alerts, the history replay; their pure parts in `TeamsModels.h` §17 with tests | the same |
 | M4 | The poll, prompts and commands from Teams, the backlog; their pure parts in `TeamsModels.h` §18 with tests | the same |
-| M5 | Emoji actions, confirms (questions: open, §8); their pure parts in `TeamsModels.h` §19 with tests | the same |
+| M5 | Emoji actions, confirms (questions: v2's M13, §15.15); their pure parts in `TeamsModels.h` §19 with tests | the same |
 | M6 | New sessions, Search, the screen, the whole conversation, `/status` — built so far: the screen picture and `/status` (📊), with `TeamsModels.h` §20; a new session from a new post (§9.1: the folder step, the pick, the launch, the post as the card) and ➕'s answer (§9.2), with §21; 📜 and `/allscreen`, the whole conversation as pictures (§8), with §22; 🔀 and `/forksession`, a fork with the interrupted / uninterrupted question (§8), with §23; `/newsession` in a thread (§7.5); the 🔎 Search thread (§9.3, a conversation of its own), with §24 — M6 is complete | the same |
 | M7 | The cog's TEAMS section — built: the Messaging tab's TEAMS CHANNEL (NO BOT) section (§10), with the channel id's decode in `TeamsConfigFrom` (§16, tested) | the owner's eyes |
 | M8 | CLAUDE.md, SETTINGS.md, LOGGING.md entries (written after M5; each later milestone updates them) | review |
@@ -876,17 +889,34 @@ moment where that is too much. The last gates are the functions that hand words 
 ### 15.12 Features
 
 - **Claude's questions** (D-C15; M13). `AskRegistry` takes several connectors: each sets its own acceptor and listener
-  under a key; a request is taken when any acceptor takes it; the first answer wins, and the other connector shows who
-  answered. The question hook is written when `messagingEnabled` OR `teamsEnabled` is on. In the thread, each question
-  is one reply:
-  - line 1: `🤖 ❓ Claude asks (1 of 2)` with the alert;
+  under a name; a request is taken when any acceptor takes it, and every connector that took it HOLDS it; the first
+  answer wins, and the other connector shows who answered. The question hook is written when `messagingEnabled` is on,
+  or `teamsEnabled` with a `teamsInbound` that is not `none` (`QuestionHookWanted`). In the thread, each question is one
+  reply:
+  - line 1: `🤖 ❓ Claude asks (1 of 2)` — the dialog alerts once, with its first question;
   - line 2, the legend (D-C15): `1️⃣–3️⃣ pick · reply “2: words” for your own answer · the PC's dialog works too`;
-  - then the question and its numbered options.
-  One question with one pick is answered at once by the owner's tap. Several questions, or a question that takes several
-  picks, end with a step that shows every answer: ✅ sends them, ❌ cancels. A typed reply `2: words` is the owner's own
-  answer to question 2; a reply with no number answers the first open question; a typed `1` or `1,3` is taken like taps.
+  - then the question (its header in front) and its numbered options, each with its description and its preview.
+  One question with one pick is answered at once by the owner's tap, or by their words. Several questions, or a question
+  that takes several picks, end with a step that shows every answer: ✅ sends them, ❌ cancels the question (the PC's
+  Esc: Claude stops the turn and waits).
+  - **A tap:** on a question of one pick it replaces the answer; on a question of several picks it toggles the option
+    (a number set again takes the pick out). The owner's emoji is removed as it is taken.
+  - **A typed reply:** `2: words` is the owner's own answer to question 2; a reply with no number is for the first open
+    question; `1` or `1,3` names options — a question of one pick takes the last one, and a question of several picks
+    gets each one ADDED (a typed number never takes a pick out: the same reply sent twice gives the same answer). A
+    number with a digit right after its colon is words ("2:30 works for me" is a time). For a question whose options
+    have previews, the words are its NOTE (the PC's Notes field), and for one such question ✅ on the question itself
+    sends a note alone.
+  - **`teamsInbound: actions`** (§15.6): the number emoji, ✅ and ❌ act; typed answers are refused, as every other
+    word from Teams is.
+  - **Who answered:** the mirror's answer line ends with "answered from Teams", "answered in Telegram" or "answered at
+    the PC" (§6.1); a pick that comes after the answer is told "Too late: this question was answered in Telegram
+    first". The Telegram bot's card of a question that Teams answered reads "✅ Answered in Teams".
 - **An approval alert carries the screen** (M13): the notice of §6.4 is posted with the terminal's screen as a picture
-  when the hosting window gives it within 6 s, and says that ↩️ and 🛑 on the card answer it.
+  when the hosting window gives it within 6 s (`kApprovalScreenWaitMs`), and says that ↩️ and 🛑 on the card answer it.
+  After 6 s the notice goes alone and names 🖼️. It is ONE alert with the dialog of the same moment: a question dialog
+  that opens while the notice waits takes its place, and a dialog that opens within 30 s after a notice posts its
+  questions without a second alert.
 - **A new session** (D-C16; M14): three steps under the owner's post, each a numbered reply: the folder (as §9.1), the
   model (the settings' model first, then the catalog and the presets: `MessagingNewThreadWizard.h`'s lists), the window
   (the default — the folder's newest open tab, right after it —, then each window by name, then a new window:
@@ -917,7 +947,7 @@ moment where that is too much. The last gates are the functions that hand words 
 | M10 | One install per channel (§15.3); the private-channel check and the confirmation (§15.4); `teamsInbound` (§15.6); failures told in the channel (§15.10, without the PC's notification: M16) | yes (§15.15; not compiled: D-C11) | the harness; two installs, live |
 | M11 | The pace and the poll at a state change, the budget (§15.7); a watched reply's emoji from the replies page and the second read of a thread that shows nothing new (§15.8); the read before a retry, the card rules, the status emoji (§15.10); the tick's shared records and the public rules (§15.11) | yes, in three parts (§15.15; not compiled: D-C11): the poll; the read before a retry, the card rules, the status emoji; the tick | the harness; O10, O12; a count of requests in the log |
 | M12 | The row store, a closed session's 30 days, threads adopted by their footers (§15.11) | yes (§15.15; not compiled: D-C11) | the harness; a lost profile, live |
-| M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | no | the harness; a live question |
+| M13 | Questions; the raw ↩️; the approval alert with the screen (§15.12, §15.9) | yes (§15.15; not compiled: D-C11) | the harness; a live question |
 | M14 | A new session's three steps, the defaults, `/defaults`, the refusals; Search picks by emoji (§15.12) | no | the harness; a live post |
 | M15 | The hold, the restart plan, `/retitle`, `/note`, `/btw`, `/queue`, ⚡ and ⏫, an edited or deleted waiting reply (§15.12, §15.9) | no | the harness |
 | M16 | The cog: the channel list, the holder and Take over, the new settings (the check box of `teamsSoleMemberConfirmed` among them); the PC's notification of a lost reader (§15.10); this document rewritten as built; SETTINGS.md, LOGGING.md, CLAUDE.md | no | the owner's eyes |
@@ -1171,3 +1201,102 @@ moment where that is too much. The last gates are the functions that hand words 
   after a lost profile or a damaged store the old threads go on, with no second thread and no second Search thread; a
   closed session's thread is forgotten 30 days later (a session resumed after that gets a new one); and a store that
   cannot be used shows in the status line, with a connector that waits for it.
+
+**M13: Claude's questions, the raw ↩️, the approval notice with the screen (2026-12-24; not compiled, D-C11).**
+
+- **The ask registry takes several connectors** (`HooksBridge.{h,cpp}`; INTERACTIVE_TOOLS.md §10.1). Each connector
+  has a name (`kAskConnectorTelegram`, `kAskConnectorTeams`) and sets its own acceptor and listener under it. `Open`
+  asks every acceptor; the connectors that took the request are `AskEntryInfo::takenBy`, and each HOLDS it.
+  `Snapshot(connector)` lists what that connector holds. `Answer(id, connector, line)`: the first decision wins, and the
+  request names its connector (`answeredBy`; `AnsweredBy(id)`, and `AskAnsweredWhere` for the words "in Teams" / "in
+  Telegram"). Three ways out of a hold, and they are not the same:
+  - `Release(id, why)`: a FACT about the dialog (answered at the PC, its session ended, its questions cannot be read).
+    The helper hears "{}" whoever else holds the request.
+  - `Withdraw(id, connector, why)`: THIS connector cannot show or answer it any more (it stops, its thread or topic is
+    gone, it went silent). The helper hears "{}" only when no other connector holds the request.
+  - `Forget(id, connector)`: the connector is done with a finished request. The entry goes when nobody holds it — at
+    the last Forget or Withdraw, or at the worker's own note when every holder let go before the reply was written.
+  Every listener is called for every change, so one connector's answer wakes the other one's tick.
+- **The Telegram bot** (`Messaging.Questions.cpp`, `AskQuestion.h`) takes part under its name. Its stop, a session
+  with no topic and a topic that is gone now Withdraw (they released before, which would take a question away from
+  the Teams thread that shows it; `QuestionEffects::releaseOnlyHere`). A card whose question another connector answered
+  reads "✅ Answered in Teams" (`AskCardModel::answeredWhere`), also when the transcript's result did not come within
+  `kAskConfirmTimeoutMs` of the delivery; a tap on it and a decision that came too late name the place too.
+- **The question hook** is written when `QuestionHookWanted(settings)` says so (`ClaudeSpawn.{h,cpp}`):
+  `messagingEnabled`, or `teamsEnabled` unless `teamsInbound` is `none` — the rule of `InboundModeFromWord` in its
+  smallest form, because that file is also compiled into the CLI; the harness holds the two rules together. Both
+  writers of the hooks settings ask it. `Engine.cpp` hands the registry to the connector (`SetAskRegistry`).
+- **The dialog** (`TeamsService`, in memory only: a request ends with its process).
+  - `_questionsStart` sets the acceptor (`_acceptsAsk`: the install works in its channel, something posts and
+    something reads, `teamsInbound` is not `none`, and the session is an open Claude session). `_questionsStop` removes
+    it and lets go of every held request.
+  - `_questionsStep` runs at every tick (the registry's listener wakes the tick). A request it has not seen becomes a
+    `QuestionDialog` with the key `MakeQuestionKey` ("<the run>-<the request's id>"). `_openQuestionDialog` runs the
+    session's transcript step first, then posts one reply per question (`AskQuestionPostHtml`, `QuestionLegendLine`),
+    the first with the alert, and the answers step (`QuestionStepHtml`) when `QuestionDialogHasStep`. Each reply is
+    watched from its answer on (`MessageKind::Question`; payload "<key>:<n>" or "<key>:step"; 24 hours). The step
+    follows each dialog's request: delivered, released, gone, its session ended, its thread gone. An ended dialog is
+    kept 30 minutes (`kQuestionKeepMs`) for the answer line and for a late emoji.
+  - A request whose session has no thread waits 30 s for one (`kQuestionNoThreadMs`), then this connector lets go of
+    it. An install that does not work in its channel (`_questionsStep(now, false)`) lets go of everything it holds: a
+    question hook never waits for a connector that cannot show its question.
+  - **Picks.** `_watchedStep` hands every acting emoji of a question's watch to `_questionReaction`: the emoji is
+    removed first, then `ApplyQuestionPick`. ✅ and ❌ on any reply of the dialog send and cancel
+    (`_sendQuestionAnswers`; the cancel is `Msg::BuildAskDeclineLine`, the PC's Esc). An emoji on a question of an
+    earlier run is answered "This question is not open here any more", and its watch goes.
+  - **Words.** `_handleOwnerReply` hands a fresh reply that is no command to `_questionText` (`ParseQuestionReply`,
+    `ApplyQuestionReply`), which is also the last gate of §15.6 for words that reach Claude through a dialog. A reply
+    that was taken gets 👌.
+  - **The step** (`_showQuestionStep`) is edited in place; edits of the same step that still wait in the outbox are
+    taken out first, so three picks read by one poll cost one edit. With no source that can edit, the changed step is
+    a new reply, and every step reply stays watched: ✅ on an older one sends the answers as they are now.
+  - **The decision** (`BuildQuestionDecision`) is composed as the PC composes it (`Msg::ComposeAskAnswers`,
+    `Msg::BuildAskAllowLine`) and held to Claude Code's bounds for an answer from elsewhere (8,192 characters each,
+    32,768 in all). A dialog with no answer is not sent ("Nothing is answered yet"). Only counts and sizes are logged.
+- **The mirror and the dialog** (`MirrorLines`, `MirrorState::questionHeld`, `QuestionShow`). The transcript's question
+  item asks the service (`_questionForMirror`): a dialog with the same questions (`Msg::AskQuestionsSignature`) whose
+  request came between 5 s before and 120 s after the line takes it, and remembers the call's id; with none, the mirror
+  holds the question while a request may still come, and posts it itself after `Msg::kAskPairWaitMs`, when its result
+  or the next turn follows, or when the session rests. A tool result that names a dialog's call ends the dialog
+  (`_questionResultForMirror`) and gives the answer line its place ("answered from Teams"; a result that the transcript
+  dates more than 250 ms before the decision is the PC's). When no connector decided, the hook that still waits is
+  released there: Claude Code does not end the hook when the PC answers.
+- **The approval notice** (§6.4). `_approvalStep` plans it (`_approvalAlerts`) and asks the hosting window for its
+  `screen-snapshot`; `_onApprovalScreen` draws the picture on a worker; `_approvalAlertsStep` (every tick, after the
+  threads' step) posts it as ONE post — the caption, the owner's @mention with high importance, the picture
+  (`BuildImagePostJson` with an alert) — or alone after `kApprovalScreenWaitMs`. A plan is dropped when the session no
+  longer waits, when a question or a plan alerted since, and when a question dialog is shown.
+- **The raw Enter** (§15.9). The card's ↩️ runs `_enterKeyTeams`: the record's own verdict first
+  (`Msg::DecideRemoteEnterKey`: a parked tab, an exited claude and a Codex session are answered at once), then the
+  conversation hold's gate (a HELD file whose gate process lives: nothing is typed), then one press per 3 s per session
+  on the monotonic clock (`Msg::RemoteEnterKeyTooSoon`), then `Msg::kPressEnterKeyAction` to the hosting window. The
+  answer says what the key MET (`EnterKeyOutcomeHtml`: a prompt it submitted, a dialog's highlighted choice, an empty
+  box); a press the window did not write is given back. The typed `/enter` keeps `Msg::kPressEnterAction` and its
+  check.
+- **Where the code differs from this section's first text** (§15.12 now says what the code does):
+  - a typed number on a question of several picks ADDS the pick; only a tap takes one out;
+  - a number with a digit right after its colon is words;
+  - a preview question's typed words are its note, and one such question sends a note alone by ✅ on the question;
+  - the hook is not written for a mirror (`teamsInbound: none`), which could answer nothing;
+  - `/add-dir`'s menu is not shown in Teams (§8).
+- **Found on the way, in the code this milestone read:**
+  - The registry had one acceptor and one listener, and `Snapshot` listed every request: the Telegram bot would have
+    released, for "no topic", a request that only the Teams connector could show.
+  - The Telegram bot's stop released its open requests. With two connectors that is a wrong fact: the question is
+    still open in the other one.
+  - The approval notice was posted when the state changed. A question dialog raises the same state, so the notice
+    would have been a second alert for one dialog; it is planned now, and the dialog takes its place.
+  - The Telegram bot's words for a refused Enter name its own buttons; the Teams answers are this channel's own
+    (`EnterKeyHeldHtml`, `EnterKeyRepeatedHtml`, `EnterKeyUnansweredHtml`).
+- **The harness.** The peer arms a never-started service on a real `AskRegistry` and runs the new steps
+  (`ArmQuestions`, `QuestionsStep`, `QuestionsStop`, `DialogsShown`, `ApprovalStep`, `ApprovalAlertsStep`,
+  `ApprovalsPlanned`, `GiveApprovalScreen`, `EnterKey`); the test plays the ask worker (`Open`, `TakeReply`,
+  `NoteWritten`). `tests_ask.cpp`: `TestAskConnectors`. `tests_teams.cpp`: `TestTeamsQuestions`.
+  `tests_teams_service.cpp`: scenarios 33 to 37 (a tap, words and a stop; the answers step; two connectors; the
+  transcript against the dialog; the approval notice and the raw Enter).
+- **Not measured** (TEAMS.md §15.2): O14, the picture on the phone; O16, one post that carries a hosted picture AND
+  the owner's @mention with high importance.
+- **What the owner sees differently:** Claude's questions can be answered in the session's thread, by a number emoji
+  or by words, while the PC's dialog and the Telegram card stay usable; the answer's line says where the answer was
+  given; an approval notice shows the terminal's screen and says which emoji on the card answer it; and ↩️ on the card
+  presses Enter whatever the screen shows.

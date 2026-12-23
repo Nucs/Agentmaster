@@ -16,6 +16,7 @@
 #include <chrono>
 #include <string>
 #include <string_view>
+#include <utility> // std::pair, std::move (the ask registry's copies of its connectors' acceptors)
 
 namespace
 {
@@ -497,62 +498,129 @@ namespace Agentmaster
         }
     }
 
-    void AskRegistry::SetAcceptor(Acceptor accept)
+    void AskRegistry::SetAcceptor(std::wstring_view connector, Acceptor accept)
     {
+        std::wstring name{ connector };
         std::lock_guard lk{ _mtx };
-        _accept = std::move(accept);
+        if (accept)
+        {
+            _acceptors[std::move(name)] = std::move(accept);
+        }
+        else
+        {
+            _acceptors.erase(name); // this connector takes no request from now on (the requests it holds stay its own)
+        }
     }
 
-    void AskRegistry::SetListener(std::function<void()> listener)
+    void AskRegistry::SetListener(std::wstring_view connector, std::function<void()> listener)
     {
+        std::wstring name{ connector };
         std::lock_guard lk{ _mtx };
-        _listener = std::move(listener);
+        if (listener)
+        {
+            _listeners[std::move(name)] = std::move(listener);
+        }
+        else
+        {
+            _listeners.erase(name);
+        }
+    }
+
+    bool AskRegistry::_holds(const Entry& e, std::wstring_view connector) noexcept
+    {
+        for (const std::wstring& holder : e.holders)
+        {
+            if (holder == connector)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool AskRegistry::_unhold(Entry& e, std::wstring_view connector) noexcept
+    {
+        for (auto it = e.holders.begin(); it != e.holders.end(); ++it)
+        {
+            if (*it == connector)
+            {
+                e.holders.erase(it);
+                return true;
+            }
+        }
+        return false;
     }
 
     void AskRegistry::_changed() const
     {
-        std::function<void()> listener;
+        // Every connector hears every change: a request that one connector answered, released or let go of is news for
+        // the other one, which may hold the same request. The listeners are copied, and called with no lock held.
+        std::vector<std::function<void()>> listeners;
         {
             std::lock_guard lk{ _mtx };
-            listener = _listener;
+            listeners.reserve(_listeners.size());
+            for (const auto& entry : _listeners)
+            {
+                listeners.push_back(entry.second);
+            }
         }
-        if (!listener)
+        for (const std::function<void()>& listener : listeners)
         {
-            return;
-        }
-        try
-        {
-            listener();
-        }
-        catch (...)
-        {
-            // Forensics: the service's wake-up threw; the change is recorded, and the service's next periodic tick still sees it.
-            LogSwallowedException(L"AskRegistry listener");
+            if (!listener)
+            {
+                continue;
+            }
+            try
+            {
+                listener();
+            }
+            catch (...)
+            {
+                // Forensics: a service's wake-up threw; the change is recorded, that service's next periodic tick still sees
+                // it, and the other listeners are still called.
+                LogSwallowedException(L"AskRegistry listener");
+            }
         }
     }
 
     uint64_t AskRegistry::Open(const std::wstring& sessionId, std::wstring requestLine, void* wakeEvent)
     {
-        Acceptor accept;
+        // The acceptors are copied and asked with no lock held: an acceptor reads its service's state (its own lock, the
+        // session registry's), and a service calls into this registry under none of them.
+        std::vector<std::pair<std::wstring, Acceptor>> acceptors;
         {
             std::lock_guard lk{ _mtx };
-            accept = _accept;
+            acceptors.reserve(_acceptors.size());
+            for (const auto& entry : _acceptors)
+            {
+                acceptors.emplace_back(entry.first, entry.second);
+            }
         }
-        bool accepted = false;
-        if (accept)
+        std::vector<std::wstring> takenBy;
+        for (const auto& [connector, accept] : acceptors)
         {
+            if (!accept)
+            {
+                continue;
+            }
+            bool accepted = false;
             try
             {
                 accepted = accept(sessionId);
             }
             catch (...)
             {
-                // Forensics: an acceptor that throws refuses — the helper hears "{}" and the PC answers as before.
+                // Forensics: an acceptor that throws refuses for ITS connector — the other one is still asked, and with no
+                // taker the helper hears "{}" and the PC answers as before.
                 LogSwallowedException(L"AskRegistry acceptor");
                 accepted = false;
             }
+            if (accepted)
+            {
+                takenBy.push_back(connector);
+            }
         }
-        if (!accepted)
+        if (takenBy.empty())
         {
             return 0;
         }
@@ -566,6 +634,8 @@ namespace Agentmaster
             e.info.requestLine = std::move(requestLine);
             e.info.openedMs = NowMs();
             e.info.changedMs = e.info.openedMs;
+            e.info.takenBy = takenBy;
+            e.holders = std::move(takenBy); // every connector that took it holds it until it lets go or is done
             e.wake = wakeEvent;
             _entries.emplace(id, std::move(e));
         }
@@ -607,6 +677,12 @@ namespace Agentmaster
                 e.info.why = L"the reply could not be written to the hook";
             }
             e.info.changedMs = NowMs();
+            if (e.holders.empty())
+            {
+                // Every connector let go of it before its reply was written (the last Withdraw queued the "{}"): nobody is
+                // left to forget it, so the finished entry goes here.
+                _entries.erase(it);
+            }
         }
         _changed();
     }
@@ -628,25 +704,33 @@ namespace Agentmaster
                 e.info.why = std::move(why);
                 e.info.changedMs = NowMs();
             }
+            if (e.holders.empty())
+            {
+                _entries.erase(it); // as NoteWritten: an entry nobody holds goes once it is finished
+            }
         }
         _changed();
     }
 
-    std::vector<AskEntryInfo> AskRegistry::Snapshot() const
+    std::vector<AskEntryInfo> AskRegistry::Snapshot(std::wstring_view connector) const
     {
         std::lock_guard lk{ _mtx };
         std::vector<AskEntryInfo> out;
         out.reserve(_entries.size());
         for (const auto& [id, e] : _entries)
         {
-            out.push_back(e.info);
+            if (_holds(e, connector))
+            {
+                out.push_back(e.info);
+            }
         }
         return out;
     }
 
-    bool AskRegistry::Answer(uint64_t id, std::string decisionLine)
+    bool AskRegistry::Answer(uint64_t id, std::wstring_view connector, std::string decisionLine)
     {
         {
+            std::wstring name{ connector }; // made before the lock: the copy may throw, and nothing is changed yet
             std::lock_guard lk{ _mtx };
             const auto it = _entries.find(id);
             if (it == _entries.end() || it->second.info.state != AskEntryState::Open)
@@ -656,6 +740,7 @@ namespace Agentmaster
             Entry& e = it->second;
             e.reply = std::move(decisionLine);
             e.replyIsDecision = true;
+            e.info.answeredBy = std::move(name); // the first decision wins, and the request says whose it was
             e.info.state = AskEntryState::Answered;
             e.info.changedMs = NowMs();
             // Under the lock: the worker forgets the handle (NoteWritten / NoteGone) under this same lock before it closes it.
@@ -692,14 +777,69 @@ namespace Agentmaster
         return true;
     }
 
-    void AskRegistry::Forget(uint64_t id)
+    bool AskRegistry::Withdraw(uint64_t id, std::wstring_view connector, std::wstring why)
+    {
+        bool released = false;
+        {
+            std::lock_guard lk{ _mtx };
+            const auto it = _entries.find(id);
+            if (it == _entries.end() || !_unhold(it->second, connector))
+            {
+                return false; // unknown here, or not this connector's: nothing to let go of
+            }
+            Entry& e = it->second;
+            if (!e.holders.empty())
+            {
+                return true; // another connector still holds it: the question stays open for that one
+            }
+            if (e.info.state == AskEntryState::Open)
+            {
+                // The last holder let go of an open request: nothing can show the question any more, so its helper hears
+                // "{}" and the dialog stays with the PC — exactly a Release, with this connector's reason.
+                e.reply = std::string{ "{}" };
+                e.replyIsDecision = false;
+                e.info.state = AskEntryState::Answered;
+                e.info.why = std::move(why);
+                e.info.changedMs = NowMs();
+                if (e.wake != nullptr)
+                {
+                    ::SetEvent(e.wake);
+                }
+                released = true;
+            }
+            else if (e.info.state != AskEntryState::Answered)
+            {
+                _entries.erase(it); // finished, and nobody holds it: done
+            }
+            // Answered (a reply waits for the worker): the entry goes when the worker has written it or is gone
+            // (NoteWritten / NoteGone erase an entry nobody holds).
+        }
+        if (released)
+        {
+            _changed();
+        }
+        return true;
+    }
+
+    void AskRegistry::Forget(uint64_t id, std::wstring_view connector)
     {
         std::lock_guard lk{ _mtx };
         const auto it = _entries.find(id);
-        if (it != _entries.end() && it->second.info.state != AskEntryState::Open && it->second.info.state != AskEntryState::Answered)
+        if (it == _entries.end() || it->second.info.state == AskEntryState::Open || it->second.info.state == AskEntryState::Answered)
         {
-            _entries.erase(it);
+            return; // unknown here, or not finished: an open request stays this connector's (it may still answer it)
         }
+        if (_unhold(it->second, connector) && it->second.holders.empty())
+        {
+            _entries.erase(it); // every connector that took it is done with it
+        }
+    }
+
+    std::wstring AskRegistry::AnsweredBy(uint64_t id) const
+    {
+        std::lock_guard lk{ _mtx };
+        const auto it = _entries.find(id);
+        return it != _entries.end() ? it->second.info.answeredBy : std::wstring{};
     }
 
     AskBridge::AskBridge(std::wstring pipeName, std::shared_ptr<AskRegistry> registry) :

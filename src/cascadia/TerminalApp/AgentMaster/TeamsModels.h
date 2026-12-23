@@ -39,6 +39,9 @@
 //  24. The 🔎 Search thread: its root, an answer's lines, a reply classified.
 //  25. One install per channel, the channel's kind, how much Teams may do, lost capabilities (sections 15.3 to 15.6, 15.10).
 //  26. The row store: a card's footer and its reader, and a lost store's threads found again (section 15.11).
+//  27. Claude's questions answered from Teams (section 15.12): a question as a reply with its legend, the answers step,
+//      a typed reply read ("2: words", "1,3"), a pick and a reply applied, the decision for the question hook, the
+//      watches' payload, and where an answer came from.
 
 #pragma once
 
@@ -53,6 +56,7 @@
 #include <utility>
 #include <vector>
 
+#include "AskQuestion.h" // Claude Code's question dialog: its questions, the answers composed as the PC composes them, the hook's decision lines (section 27; the Telegram bot's pure core, called, not copied)
 #include "InterruptedTurns.h" // ForkTurnChoice: what a fork question's answers launch (section 23)
 #include "Json.h"
 #include "MessagingCardEdits.h" // DecideCardEdit, CardContextWorthAnEdit: which card edits are worth a call (section 17; the Telegram bot's own rules, called, not copied)
@@ -733,7 +737,7 @@ namespace Agentmaster::Teams
     inline constexpr std::wstring_view kEmojiScreen = L"\U0001F5BC\uFE0F"; // 🖼️ a card: send the screen
     inline constexpr std::wstring_view kEmojiStatus = L"\U0001F4CA"; // 📊 a card: /status
     inline constexpr std::wstring_view kEmojiEsc = L"\U0001F6D1"; // 🛑 a card: one Esc into the running turn
-    inline constexpr std::wstring_view kEmojiEnter = L"↩\uFE0F"; // ↩️ a card: one Enter on the waiting prompt
+    inline constexpr std::wstring_view kEmojiEnter = L"↩\uFE0F"; // ↩️ a card: the RAW Enter key, whatever the screen shows (TEAMS_CHANNEL.md 15.9: it sends the prompt in the box, or takes a dialog's highlighted choice)
     inline constexpr std::wstring_view kEmojiAllScreen = L"\U0001F4DC"; // 📜 a card: the whole conversation as pictures
     inline constexpr std::wstring_view kEmojiFork = L"\U0001F500"; // 🔀 a card: fork the session
     inline constexpr std::wstring_view kEmojiPark = L"\U0001F319"; // 🌙 a card: park (deactivate) the tab
@@ -1171,14 +1175,14 @@ namespace Agentmaster::Teams
             { L"a session card", kEmojiScreen, L"send the screen now" },
             { L"", kEmojiStatus, L"status (model, context, usage)" },
             { L"", kEmojiEsc, L"Esc: stop the running turn" },
-            { L"", kEmojiEnter, L"Enter: send the prompt waiting in the box" },
+            { L"", kEmojiEnter, L"Enter, the key itself: it sends the prompt in the box, or takes a dialog's highlighted choice" },
             { L"", kEmojiAllScreen, L"the whole conversation as pictures" },
             { L"", kEmojiFork, L"fork the session" },
             { L"", kEmojiPark, L"park the tab (asks first during a turn)" },
             { L"", kEmojiWake, L"wake a parked tab" },
             { L"", kEmojiRestart, L"restart (always asks first)" },
             { L"a question", L"1\uFE0F\u20E3 … \U0001F51F", L"pick that option (several for a multi-pick)" },
-            { L"", L"✅ / ❌", L"send the picks / cancel; a text reply is \"Other\"" },
+            { L"", L"✅ / ❌", L"send the answers / cancel the question; a reply with words is your own answer" },
             { L"a confirm request", kEmojiYes, L"yes, within 60 s" },
             { L"your queued prompt", kEmojiNo, L"take it out of the queue" },
             { L"this post", kEmojiNew, L"start a new session" },
@@ -4853,12 +4857,31 @@ namespace Agentmaster::Teams
     /// The notice that Claude waits for an approval at the PC (§6.4): a permission prompt is in no transcript, so the state
     /// change itself is posted (a NeedsYou alert). The screen (🖼️) shows the prompt.
     /// </summary>
-    /// <returns>Teams HTML.</returns>
+    /// <remarks>
+    /// Since M13 (TEAMS_CHANNEL.md §15.12) the notice carries the screen as a picture when the hosting window gave it in time
+    /// (kApprovalScreenWaitMs), and says how the owner answers from Teams: the card's Enter takes the choice the prompt
+    /// highlights (the raw key, §15.9), and the card's Esc dismisses the prompt.
+    /// </remarks>
+    /// <param name="withScreen">The post carries the screen's picture, so it does not point to the card's screen emoji.</param>
+    /// <returns>Teams HTML (the caption of the picture, or the whole post).</returns>
     /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
-    inline std::wstring ApprovalPostHtml()
+    inline std::wstring ApprovalPostHtml(bool withScreen = false)
     {
-        return L"\U0001F7E0 <b>Claude needs your approval</b> at the PC (react " + std::wstring{ kEmojiScreen } + L" on the card for the screen)";
+        std::wstring h = L"\U0001F7E0 <b>Claude needs your approval</b> · on the card, " + std::wstring{ kEmojiEnter } +
+                         L" presses Enter (it takes the highlighted choice) and " + std::wstring{ kEmojiEsc } + L" presses Esc";
+        if (!withScreen)
+        {
+            h += L" · " + std::wstring{ kEmojiScreen } + L" shows the screen";
+        }
+        return h;
     }
+
+    /// <summary>
+    /// How long the approval notice waits for the picture of the screen (TEAMS_CHANNEL.md §15.12): the hosting window is
+    /// asked for the screen when a session starts to wait for an approval, and the notice is posted with the picture as soon
+    /// as it is drawn. After this time the notice goes without it: the alert matters more than the picture.
+    /// </summary>
+    inline constexpr int64_t kApprovalScreenWaitMs = 6'000;
 
     /// <summary>One transcript line as the live mirror reads it (§6.1): where it starts and ends in the file, and its items.</summary>
     struct MirrorLine
@@ -4904,7 +4927,49 @@ namespace Agentmaster::Teams
         std::wstring narrative;
         /// <summary>The end of the last line folded into the narrative.</summary>
         int64_t narrativeTo{ 0 };
+        /// <summary>
+        /// A question of the transcript (an AskUserQuestion call) waits for its dialog's request over the ask pipe
+        /// (TEAMS_CHANNEL.md §15.12): the request comes about a second after the transcript's line, and a dialog that takes
+        /// the question shows it as its own replies — the mirror then posts nothing for it. It waits until
+        /// Msg::kAskPairWaitMs after the line's own time; then, or when the question's result follows, it is posted to be
+        /// answered at the PC.
+        /// </summary>
+        bool questionHeld{ false };
+        /// <summary>The held question.</summary>
+        Msg::TopicItem question;
+        /// <summary>Whether the held question alerts when the mirror posts it (decided when it was read: only a fresh one does).</summary>
+        AlertKind questionAlert{ AlertKind::None };
+        /// <summary>The held question's line start: no commit passes it while it is held (a restart reads it again).</summary>
+        int64_t questionAt{ 0 };
+        /// <summary>The held question's line end.</summary>
+        int64_t questionEnd{ 0 };
     };
+
+    /// <summary>What the service does with a question that the mirror met in the transcript (TEAMS_CHANNEL.md §15.12).</summary>
+    enum class QuestionShow
+    {
+        /// <summary>Nothing here can take the question: the mirror posts it now, to be answered at the PC.</summary>
+        Post,
+        /// <summary>
+        /// A request of its dialog may still come over the ask pipe: the mirror holds the question (until
+        /// Msg::kAskPairWaitMs after the line's own time, or until the question's result follows it).
+        /// </summary>
+        Wait,
+        /// <summary>A dialog shows the question as its own replies: the mirror posts nothing for it.</summary>
+        Taken
+    };
+
+    /// <summary>
+    /// A question the mirror posts itself (§15.12): QuestionPostHtml, and one line that says where it is answered — the
+    /// post shows numbered options, and without the line the owner would try to pick one here.
+    /// </summary>
+    /// <param name="it">The question item.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the post cannot be allocated.</exception>
+    inline std::wstring ShowOnlyQuestionHtml(const Msg::TopicItem& it)
+    {
+        return QuestionPostHtml(it) + L"<br><i>Answer it at the PC: this one cannot be answered from Teams.</i>";
+    }
 
     /// <summary>
     /// The live mirror's decisions for newly read lines (§6.1, §6.4), pure. A turn's prompt (and a message typed while it
@@ -4926,22 +4991,78 @@ namespace Agentmaster::Teams
     /// <param name="promptSource">Where a prompt came from (§7.5: "typed at the PC", the runner); empty = the PC.</param>
     /// <param name="postedInTeams">True for a prompt the owner wrote IN the thread (§7.5): their own reply shows it already, so
     /// the mirror posts no "👤 You" line for it (the turn still starts there). Called once per prompt; empty = none.</param>
+    /// <param name="questionShown">
+    /// §15.12: what the service does with a question (QuestionShow). Called when a question is read, and again at every
+    /// later pass while the mirror holds it (a dialog may have taken it meanwhile). Empty = the questions are posted as
+    /// they are read, as before M13 (nothing answers one from Teams).
+    /// </param>
+    /// <param name="questionResult">
+    /// §15.12: told of every tool result that names its call (an answer, and a result that is an error: a question
+    /// dismissed at the PC ends its dialog too). For an ANSWER its return is where the answer was given ("answered from
+    /// Teams", plain text), which the answer's line then says; "" = nothing to say. Empty = none.
+    /// </param>
     /// <returns>The posts, in the order they are to be sent.</returns>
     /// <exception cref="std::bad_alloc">If the posts cannot be allocated.</exception>
     inline std::vector<MirrorPost> MirrorLines(MirrorState& st, const std::vector<MirrorLine>& lines, int64_t readTo, bool turnAtRest, bool verbose,
                                                int64_t alertSinceMs, int64_t nowMs, const std::function<Msg::PromptSource(const std::wstring&)>& promptSource = {},
-                                               const std::function<bool(const std::wstring&)>& postedInTeams = {})
+                                               const std::function<bool(const std::wstring&)>& postedInTeams = {},
+                                               const std::function<QuestionShow(const Msg::TopicItem&)>& questionShown = {},
+                                               const std::function<std::wstring(const Msg::TopicItem&)>& questionResult = {})
     {
         std::vector<MirrorPost> out;
         const auto alertFor = [alertSinceMs](const Msg::TopicItem& it, AlertKind kind) { return it.tsMs >= alertSinceMs ? kind : AlertKind::None; };
-        // Every post commits at most to the held text's line start: a restart must read the held text again.
+        // Every post commits at most to the held text's line start, and to a held question's: a restart must read what
+        // is held again.
         const auto post = [&](std::wstring html, AlertKind alert, int64_t to) {
             MirrorPost p;
             p.html = std::move(html);
             p.alert = alert;
             p.commitTo = st.holding ? (std::min)(to, st.heldAt) : to;
+            if (st.questionHeld)
+            {
+                p.commitTo = (std::min)(p.commitTo, st.questionAt);
+            }
             out.push_back(std::move(p));
         };
+        // §15.12: the question that waits for its dialog's request. A dialog that took it meanwhile shows it: nothing is
+        // posted. Else it is posted when its time is up (the request comes about a second after the line, so a line older
+        // than Msg::kAskPairWaitMs waits for nothing), when nothing here can take a question any more, or when `force` says
+        // that what follows it in the transcript is about to be posted (its own result, the next turn).
+        const auto settleQuestion = [&](bool force) {
+            if (!st.questionHeld)
+            {
+                return;
+            }
+            const QuestionShow show = questionShown ? questionShown(st.question) : QuestionShow::Post;
+            if (show == QuestionShow::Taken)
+            {
+                st.questionHeld = false;
+                return;
+            }
+            const bool timeIsUp = st.question.tsMs <= 0 || nowMs - st.question.tsMs >= Msg::kAskPairWaitMs;
+            if (show == QuestionShow::Post || force || timeIsUp)
+            {
+                st.questionHeld = false; // first: its own post's commit is not held back by it
+                post(ShowOnlyQuestionHtml(st.question), st.questionAlert, st.questionEnd);
+            }
+        };
+        // Does an item end a held question's wait? Everything but what can stand between a question and its result when
+        // Claude called another tool beside it: that tool's call and its result, and a compaction note.
+        const auto endsQuestionWait = [&](const Msg::TopicItem& it) {
+            switch (it.kind)
+            {
+            case Msg::TopicItemKind::ToolCall:
+            case Msg::TopicItemKind::Compaction:
+            case Msg::TopicItemKind::Recap:
+            case Msg::TopicItemKind::None:
+                return false;
+            case Msg::TopicItemKind::ToolResult:
+                return it.toolUseId.empty() || st.question.toolUseId.empty() || it.toolUseId == st.question.toolUseId;
+            default:
+                return true;
+            }
+        };
+        settleQuestion(false);
         const auto flushNarrative = [&]() {
             if (!st.narrative.empty())
             {
@@ -4986,6 +5107,12 @@ namespace Agentmaster::Teams
         {
             for (const Msg::TopicItem& it : line.items)
             {
+                if (st.questionHeld && endsQuestionWait(it))
+                {
+                    // §15.12: what follows the held question in the transcript is about to be posted — the question goes
+                    // first (unless a dialog took it), so the thread keeps the transcript's order.
+                    settleQuestion(true);
+                }
                 switch (it.kind)
                 {
                 case Msg::TopicItemKind::Prompt:
@@ -5002,8 +5129,17 @@ namespace Agentmaster::Teams
                     }
                     break;
                 case Msg::TopicItemKind::Answer:
-                    post(TeamsHtmlFromTelegramHtml(Msg::BuildAnswerLineHtml(it.tsMs, it.text)), AlertKind::None, line.end);
+                {
+                    std::wstring answerHtml = TeamsHtmlFromTelegramHtml(Msg::BuildAnswerLineHtml(it.tsMs, it.text));
+                    // §15.12: where the answer was given ("answered from Teams", "answered in Telegram", "answered at the
+                    // PC"), when a dialog of this connector showed the question — the other connector's answer is named.
+                    if (const std::wstring where = questionResult ? questionResult(it) : std::wstring{}; !where.empty())
+                    {
+                        answerHtml += L"<br><i>" + Msg::TgEscapeHtml(where) + L"</i>";
+                    }
+                    post(std::move(answerHtml), AlertKind::None, line.end);
                     break;
+                }
                 case Msg::TopicItemKind::Command:
                     post(TeamsHtmlFromTelegramHtml(Msg::BuildCommandLineHtml(it.tsMs, it.text)), AlertKind::None, line.end);
                     break;
@@ -5026,6 +5162,12 @@ namespace Agentmaster::Teams
                     }
                     break;
                 case Msg::TopicItemKind::ToolResult:
+                    if (questionResult && !it.toolUseId.empty())
+                    {
+                        // §15.12: a question that was dismissed at the PC (Esc, "Chat about this") ends with an ERROR result,
+                        // which is no answer item. The service is told of it, so the question's dialog ends; nothing is said.
+                        (void)questionResult(it);
+                    }
                     if (verbose && it.isError)
                     {
                         addNarrative(L"✗ " + Msg::TgEscapeHtml(it.toolName.empty() ? std::wstring{ L"a tool" } : it.toolName) + L" failed: " +
@@ -5037,6 +5179,29 @@ namespace Agentmaster::Teams
                 case Msg::TopicItemKind::Plan:
                     releaseAsRemark();
                     flushNarrative();
+                    if (it.kind == Msg::TopicItemKind::Question && questionShown)
+                    {
+                        // §15.12: the service may show the question itself, as the replies of its dialog (answered by
+                        // emoji and by words). The dialog's request comes over the ask pipe about a second after this line,
+                        // so a FRESH question waits for it; an old line (a backlog read after a restart) waits for nothing.
+                        const QuestionShow show = questionShown(it);
+                        if (show == QuestionShow::Taken)
+                        {
+                            break; // its dialog shows it, and alerts with its first reply
+                        }
+                        const bool requestMayCome = it.tsMs > 0 && nowMs - it.tsMs < Msg::kAskPairWaitMs;
+                        if (show == QuestionShow::Wait && requestMayCome)
+                        {
+                            st.questionHeld = true;
+                            st.question = it;
+                            st.questionAlert = alertFor(it, AlertKind::NeedsYou);
+                            st.questionAt = line.at;
+                            st.questionEnd = line.end;
+                            break;
+                        }
+                        post(ShowOnlyQuestionHtml(it), alertFor(it, AlertKind::NeedsYou), line.end);
+                        break;
+                    }
                     post(it.kind == Msg::TopicItemKind::Question ? QuestionPostHtml(it) : PlanPostHtml(it), alertFor(it, AlertKind::NeedsYou), line.end);
                     break;
                 case Msg::TopicItemKind::ApiError:
@@ -5062,6 +5227,8 @@ namespace Agentmaster::Teams
         }
         if (turnAtRest)
         {
+            // A session at rest waits in no dialog: a question still held is posted now (unless its dialog took it).
+            settleQuestion(true);
             finalize(readTo);
             flushNarrative();
         }
@@ -5815,6 +5982,88 @@ namespace Agentmaster::Teams
         return L"<i>" + std::wstring{ ActionWord(a) } + L" from Teams comes with a later update: use the PC (or the Telegram bot) for it now.</i>";
     }
 
+    /// <summary>
+    /// The answer to the card's ↩️ (the raw Enter key, §15.9) for a tab that waits at the conversation hold's gate
+    /// (OBSERVER.md §22): nothing was pressed, and why. The Telegram bot's text for this points to its hold notice's
+    /// button, which a Teams thread does not have.
+    /// </summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring EnterKeyHeldHtml()
+    {
+        return L"<i>Nothing was pressed: its tab waits while another claude runs this conversation, and an Enter there would "
+               L"start a second claude on it. Start the tab at the PC if you want that.</i>";
+    }
+
+    /// <summary>The answer to a second ↩️ within Msg::kRemoteEnterKeyGapMs of the last one (§15.9): a double press stays ONE key.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring EnterKeyRepeatedHtml()
+    {
+        return L"<i>An Enter went a moment ago. One goes per 3 s, so that a double press never goes into what the first one "
+               L"opened: react again in a moment if you meant a second one.</i>";
+    }
+
+    /// <summary>The answer when NO window answered a ↩️ (no window hosts the tab, or its UI thread did not get to it): worded so that it is true either way.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring EnterKeyUnansweredHtml()
+    {
+        return L"<i>No window answered for its tab (it is closing, or the PC is busy): the Enter may not have been pressed.</i>";
+    }
+
+    /// <summary>
+    /// What the owner is told about the card's ↩️, the RAW Enter key (§15.9; the Telegram card's ⏎, MESSAGING.md §21.61, in
+    /// this channel's words). A pressed key says what it MET — the hosting window's read right before it — because the
+    /// owner cannot see the PC's screen: a prompt it submitted, a dialog whose highlighted choice it took, an empty box.
+    /// It claims nothing about what Claude Code did with the key beyond what the key does at the PC; a refusal claims no
+    /// press.
+    /// </summary>
+    /// <param name="a">The window's answer (Msg::ParseRemoteEnterKeyReply), or the service's own early verdict.</param>
+    /// <param name="stateAtPress">The session's state when the owner pressed: a prompt submitted into a RUNNING turn is taken in at the turn's next step.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring EnterKeyOutcomeHtml(const Msg::RemoteEnterKeyAnswer& a, SessionState stateAtPress)
+    {
+        const std::wstring enter{ kEmojiEnter };
+        switch (a.result)
+        {
+        case Msg::RemoteEnterKeyResult::Pressed:
+        {
+            // «the prompt's or the option's first line», cut (Msg::RemoteEnterKeyQuote): the owner's or Claude's text, so escaped.
+            const std::wstring quoted = Msg::TgEscapeHtml(Msg::RemoteEnterKeyQuote(a.detail));
+            switch (a.screen)
+            {
+            case Msg::RemoteEnterKeyScreen::Prompt:
+                return enter + L" Enter pressed on the prompt in its box" + (quoted.empty() ? std::wstring{} : L": " + quoted) +
+                       (stateAtPress == SessionState::Running ? std::wstring{ L". A turn was running, so Claude Code takes it in at its next step." } : std::wstring{ L"." });
+            case Msg::RemoteEnterKeyScreen::Menu:
+                return enter + L" Enter pressed into the menu or dialog on its screen: as at the PC, it takes " +
+                       (quoted.empty() ? std::wstring{ L"the choice it highlights." } : L"the highlighted choice " + quoted + L".");
+            case Msg::RemoteEnterKeyScreen::Empty:
+                return enter + L" Enter pressed. Its input box held no typed prompt.";
+            case Msg::RemoteEnterKeyScreen::NoBox:
+                return enter + L" Enter pressed. Its screen showed no input box (a dialog over it, or claude still drawing), so the key went to what was there.";
+            case Msg::RemoteEnterKeyScreen::Unknown:
+            default:
+                return enter + L" Enter pressed. Its screen could not be read first, so what the key met is not known: " + std::wstring{ kEmojiScreen } +
+                       L" on the card shows the screen now.";
+            }
+        }
+        case Msg::RemoteEnterKeyResult::NotRunning:
+            return L"<i>Its claude is not running (a parked tab, or claude exited), so there is nothing to press Enter into.</i>";
+        case Msg::RemoteEnterKeyResult::NotClaude:
+            return L"<i>Enter goes to Claude Code sessions only: Agentmaster types nothing into a Codex session.</i>";
+        case Msg::RemoteEnterKeyResult::Busy:
+            return L"<i>A prompt is being typed into its input box right now: react " + enter + L" again in a few seconds.</i>";
+        case Msg::RemoteEnterKeyResult::Held:
+            return EnterKeyHeldHtml();
+        case Msg::RemoteEnterKeyResult::Failed:
+        default:
+            return L"<i>The Enter could not be written (no input is bound to the session): hooks.log says why.</i>";
+        }
+    }
+
     // ===== 20. Pictures in a post ===========================================================================================
 
     /// <summary>
@@ -5865,13 +6114,46 @@ namespace Agentmaster::Teams
     /// </summary>
     /// <param name="captionHtml">The caption (Teams HTML; "" = none).</param>
     /// <param name="png">The picture's bytes.</param>
+    /// <param name="alert">
+    /// Why the post alerts the owner (None = silent, the default): the approval notice with the screen is a NeedsYou
+    /// alert (TEAMS_CHANNEL.md §15.12). An alert adds the owner's @mention after the caption — and `importance: high` for
+    /// NeedsYou —, exactly as BuildPostJson does for a post of words.
+    /// </param>
+    /// <param name="owner">The owner (an alert without an owner id stays silent).</param>
     /// <returns>The post's JSON body.</returns>
     /// <exception cref="std::bad_alloc">If the body cannot be allocated.</exception>
-    inline json::Value BuildImagePostJson(std::wstring_view captionHtml, std::string_view png)
+    inline json::Value BuildImagePostJson(std::wstring_view captionHtml, std::string_view png, AlertKind alert = AlertKind::None, const Owner& owner = {})
     {
         // The body is signed like every post (TEAMS_CHANNEL.md §15.2): a caption without a sign gets Agentmaster's, and a
         // picture with no caption is the sign alone above the picture — it is never read back as the owner's reply.
         std::wstring content = captionHtml.empty() ? std::wstring{ kSignAgentmaster } : SignedPostHtml(captionHtml);
+        json::Value post = json::Value::MkObj();
+        if (alert != AlertKind::None && !owner.id.empty())
+        {
+            // The @mention is what notifies (TEAMS.md §15.1 #11): the `<at>` in the body and its `mentions` entry must name
+            // the same text. Before the picture, so the caption's line carries the owner's name.
+            if (alert == AlertKind::NeedsYou)
+            {
+                post.Set(L"importance", json::Value::MkStr(L"high"));
+            }
+            const std::wstring name = owner.name.empty() ? std::wstring{ L"you" } : owner.name;
+            content += L"<br><at id=\"0\">";
+            content += Msg::TgEscapeHtml(name);
+            content += L"</at>";
+            json::Value user = json::Value::MkObj();
+            user.Set(L"id", json::Value::MkStr(owner.id));
+            user.Set(L"displayName", json::Value::MkStr(name));
+            user.Set(L"userIdentityType", json::Value::MkStr(L"aadUser"));
+            json::Value mentioned = json::Value::MkObj();
+            mentioned.Set(L"user", std::move(user));
+            json::Value mention = json::Value::MkObj();
+            mention.Set(L"id", json::Value::MkNum(0));
+            mention.Set(L"mentionText", json::Value::MkStr(name));
+            mention.Set(L"mentioned", std::move(mentioned));
+            json::Value mentions = json::Value::MkArr();
+            mentions.Push(std::move(mention));
+            post.Set(L"mentions", std::move(mentions));
+        }
         content += L"<br>";
         content += L"<img src=\"../hostedContents/1/$value\">";
         json::Value body = json::Value::MkObj();
@@ -5883,7 +6165,6 @@ namespace Agentmaster::Teams
         hosted.Set(L"contentType", json::Value::MkStr(L"image/png"));
         json::Value list = json::Value::MkArr();
         list.Push(std::move(hosted));
-        json::Value post = json::Value::MkObj();
         post.Set(L"body", std::move(body));
         post.Set(L"hostedContents", std::move(list));
         return post;
@@ -7362,5 +7643,633 @@ namespace Agentmaster::Teams
     {
         const size_t lineBreak = tail.rfind('\n');
         return lineBreak == std::string_view::npos ? -1 : tailStart + static_cast<int64_t>(lineBreak) + 1;
+    }
+
+    // ===== 27. Claude's questions, answered from Teams (TEAMS_CHANNEL.md §15.12; the owner's D-C15) =======================
+    //
+    // An AskUserQuestion dialog of a session reaches the connector through the ask registry (HooksBridge.h), beside the
+    // dialog at the PC, which stays usable: the first answer wins. In the session's thread each question is ONE reply —
+    // line 1 "🤖 ❓ Claude asks (1 of 2)" with the alert, line 2 the LEGEND (the owner's "with legend above the question"),
+    // then the question and its numbered options. The owner picks by number emoji, or writes: "2: words" is their own
+    // answer to question 2, words alone answer the first open question, and "1" or "1,3" names options. One question with
+    // one pick is answered by the tap. Several questions, or a question that takes several picks, end with a STEP that
+    // shows every answer: ✅ sends them, ❌ cancels the question.
+    //
+    // The answers are composed exactly as the PC composes them (AskQuestion.h: ComposeAskAnswers, BuildAskAllowLine), so the
+    // model reads the very text a PC answer gives it. Everything here decides or formats; TeamsService keeps the open
+    // dialogs and talks to the registry.
+
+    /// <summary>How long a question's replies are watched for the owner's emoji: a day, the question hook's own wait.</summary>
+    inline constexpr int64_t kQuestionWatchMs = 24LL * 3'600'000;
+    /// <summary>
+    /// How long a request waits for its session's thread before this connector lets go of it (the Telegram bot's time for a
+    /// topic): a session that just became busy gets its thread at the threads' next pass.
+    /// </summary>
+    inline constexpr int64_t kQuestionNoThreadMs = 30'000;
+    /// <summary>
+    /// How long a dialog that ended is remembered: the mirror's answer line asks where the answer was given, and an emoji
+    /// the owner sets on one of its replies after the end is answered once.
+    /// </summary>
+    inline constexpr int64_t kQuestionKeepMs = 30LL * 60'000;
+    /// <summary>The longest preview one option shows in a question's reply (Claude Code shows 2,000 characters at most; a longer one ends in "…").</summary>
+    inline constexpr size_t kQuestionPreviewMaxChars = 1500;
+    /// <summary>The longest answer the answers step shows for one question (the step is a view: the words go to Claude whole).</summary>
+    inline constexpr size_t kQuestionStepAnswerMaxChars = 300;
+    /// <summary>
+    /// A result that the transcript dates this long before a decision was handed to the question hook is not that
+    /// decision's (QuestionAnsweredNote): Claude Code writes the result 0.01-0.02 s AFTER the hook's answer, on the same
+    /// clock, so only a timer's grain needs room.
+    /// </summary>
+    inline constexpr int64_t kQuestionResultSlackMs = 250;
+    /// <summary>ParseQuestionReply: the reply names no question.</summary>
+    inline constexpr size_t kNoQuestion = static_cast<size_t>(-1);
+
+    /// <summary>The answers of one dialog so far: its questions and one choice for each (AskQuestion.h's own types).</summary>
+    struct QuestionAnswers
+    {
+        /// <summary>The dialog's questions, as the request carried them.</summary>
+        std::vector<Msg::AskQuestion> questions;
+        /// <summary>What the owner chose for each question so far (always one entry per question).</summary>
+        std::vector<Msg::AskChoice> choices;
+    };
+
+    /// <summary>
+    /// Does a dialog end with the answers STEP (§15.12)? Several questions, or a question that takes several picks: such a
+    /// dialog is sent by the ✅ on the step. A dialog of ONE question with ONE pick has none: the owner's tap, or their
+    /// words, answer it at once — as Enter does in the PC's dialog.
+    /// </summary>
+    /// <param name="questions">The dialog's questions.</param>
+    /// <returns>True when the dialog has a step.</returns>
+    inline bool QuestionDialogHasStep(const std::vector<Msg::AskQuestion>& questions) noexcept
+    {
+        if (questions.size() > 1)
+        {
+            return true;
+        }
+        for (const Msg::AskQuestion& q : questions)
+        {
+            if (q.multiSelect)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>How many of a dialog's questions have an answer (Msg::AskQuestionAnswered: a pick, the owner's words, or a preview question's note).</summary>
+    /// <param name="a">The dialog's answers.</param>
+    /// <returns>The count.</returns>
+    /// <exception cref="std::bad_alloc">If an answer cannot be computed.</exception>
+    inline size_t AnsweredQuestionCount(const QuestionAnswers& a)
+    {
+        size_t answered = 0;
+        for (size_t i = 0; i < a.questions.size() && i < a.choices.size(); ++i)
+        {
+            answered += Msg::AskQuestionAnswered(a.questions[i], a.choices[i]) ? 1 : 0;
+        }
+        return answered;
+    }
+
+    /// <summary>The first question without an answer: the one a reply that names no question is for.</summary>
+    /// <param name="a">The dialog's answers.</param>
+    /// <returns>Its index; the question count when every question has an answer.</returns>
+    /// <exception cref="std::bad_alloc">If an answer cannot be computed.</exception>
+    inline size_t FirstOpenQuestion(const QuestionAnswers& a)
+    {
+        for (size_t i = 0; i < a.questions.size() && i < a.choices.size(); ++i)
+        {
+            if (!Msg::AskQuestionAnswered(a.questions[i], a.choices[i]))
+            {
+                return i;
+            }
+        }
+        return a.questions.size();
+    }
+
+    /// <summary>
+    /// A question reply's LEGEND line (D-C15: "with legend above the question"): which emoji pick, how words are written
+    /// for this question, and that the PC's dialog still works. A question of a dialog with several questions takes its
+    /// words with its number in front ("2: words"), so that a reply cannot land on the wrong question.
+    /// </summary>
+    /// <param name="q">The question.</param>
+    /// <param name="index">Its place in the dialog, 0-based.</param>
+    /// <param name="count">How many questions the dialog has.</param>
+    /// <returns>Plain text (the caller escapes it).</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    inline std::wstring QuestionLegendLine(const Msg::AskQuestion& q, size_t index, size_t count)
+    {
+        std::wstring line;
+        // A keycap exists for 1 to 10 (KeycapEmoji); an option past the tenth is named by a typed number.
+        const size_t withEmoji = (std::min)(q.options.size(), static_cast<size_t>(10));
+        if (withEmoji == 1)
+        {
+            line = KeycapEmoji(1) + L" pick";
+        }
+        else if (withEmoji > 1)
+        {
+            line = KeycapEmoji(1) + L"–" + KeycapEmoji(static_cast<int>(withEmoji)) + (q.multiSelect ? std::wstring{ L" pick one or more" } : std::wstring{ L" pick" });
+        }
+        if (!line.empty())
+        {
+            line += L" · ";
+        }
+        line += count > 1 ? L"reply “" + std::to_wstring(index + 1) + L": words” " : std::wstring{ L"reply with words " };
+        // A preview question's only free text is its NOTE (the PC's Notes field); any other question takes the owner's own answer.
+        line += q.previewLayout ? L"to add a note" : (q.multiSelect ? L"to add your own answer" : L"for your own answer");
+        if (count == 1 && !q.multiSelect && q.previewLayout)
+        {
+            // One preview question has no answers step: a note is sent with the pick, or alone by the ✅ on the question.
+            line += L" (" + std::wstring{ kEmojiYes } + L" here sends a note alone)";
+        }
+        line += L" · the PC's dialog works too";
+        return line;
+    }
+
+    /// <summary>
+    /// One question of a dialog as a reply in the session's thread (§15.12): line 1 "🤖 ❓ Claude asks (1 of 2)" — Claude
+    /// asks, so the reply carries Claude's sign (§15.2) —, line 2 the legend, then the question (its header in front) and
+    /// its options, numbered as the emoji and a typed number name them, each with its description and its preview.
+    /// </summary>
+    /// <param name="q">The question.</param>
+    /// <param name="index">Its place in the dialog, 0-based.</param>
+    /// <param name="count">How many questions the dialog has (the "(1 of 2)" is left out for one).</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the reply cannot be allocated.</exception>
+    inline std::wstring AskQuestionPostHtml(const Msg::AskQuestion& q, size_t index, size_t count)
+    {
+        std::wstring h = std::wstring{ kSignClaude } + L" ❓ <b>Claude asks</b>";
+        if (count > 1)
+        {
+            h += L" (" + std::to_wstring(index + 1) + L" of " + std::to_wstring(count) + L")";
+        }
+        h += L"<br><i>" + Msg::TgEscapeHtml(QuestionLegendLine(q, index, count)) + L"</i>";
+        const std::wstring asked = q.header.empty() ? q.question : q.header + L": " + q.question;
+        h += L"<br><b>" + TeamsHtmlFromTelegramHtml(Msg::TgEscapeHtml(asked)) + L"</b>";
+        for (size_t o = 0; o < q.options.size(); ++o)
+        {
+            const Msg::AskOption& option = q.options[o];
+            h += L"<br>" + std::to_wstring(o + 1) + L". <b>" + Msg::TgEscapeHtml(option.label) + L"</b>";
+            if (!option.description.empty())
+            {
+                h += L" — " + TeamsHtmlFromTelegramHtml(Msg::TgEscapeHtml(option.description));
+            }
+            if (option.previewKind == ClaudePreviewKind::Full)
+            {
+                // The preview as the model wrote it (a mockup, code): a block of its own, its line breaks kept.
+                std::wstring preview = option.preview;
+                if (preview.size() > kQuestionPreviewMaxChars)
+                {
+                    preview.resize(kQuestionPreviewMaxChars);
+                    if (!preview.empty() && preview.back() >= 0xD800 && preview.back() <= 0xDBFF)
+                    {
+                        preview.pop_back(); // never end on the first half of a surrogate pair
+                    }
+                    preview += L"\n…";
+                }
+                h += L"<pre>" + Msg::TgEscapeHtml(preview) + L"</pre>";
+            }
+            else if (option.previewKind == ClaudePreviewKind::Withheld)
+            {
+                h += L"<br><i>" + Msg::TgEscapeHtml(Msg::kAskWithheldPreviewText) + L"</i>"; // the PC's own words for it
+            }
+        }
+        return h;
+    }
+
+    /// <summary>
+    /// The answers STEP of a dialog (§15.12): every question with its answer so far — "no answer yet" for an open one —
+    /// and what ✅ and ❌ do. Posted under the questions, and shown anew whenever an answer changes. A long answer is cut
+    /// here (kQuestionStepAnswerMaxChars): the step is a view, and the words go to Claude whole.
+    /// </summary>
+    /// <param name="a">The dialog's answers.</param>
+    /// <returns>Teams HTML (the post builder adds Agentmaster's sign).</returns>
+    /// <exception cref="std::bad_alloc">If the step cannot be allocated.</exception>
+    inline std::wstring QuestionStepHtml(const QuestionAnswers& a)
+    {
+        const size_t count = a.questions.size();
+        std::wstring h = L"\U0001F4DD <b>Your answers</b> (" + std::to_wstring(AnsweredQuestionCount(a)) + L" of " + std::to_wstring(count) + L")";
+        for (size_t i = 0; i < count; ++i)
+        {
+            const Msg::AskQuestion& q = a.questions[i];
+            const Msg::AskChoice choice = i < a.choices.size() ? a.choices[i] : Msg::AskChoice{};
+            const std::wstring name = q.header.empty() ? L"Question " + std::to_wstring(i + 1) : q.header;
+            const std::wstring answer = Msg::AskAnswerFor(q, choice);
+            h += L"<br>" + std::to_wstring(i + 1) + L". " + Msg::TgEscapeHtml(name) + L" — ";
+            h += answer.empty() ? std::wstring{ L"<i>no answer yet</i>" } : L"<b>" + Msg::TgEscapeHtml(Msg::detail::AskCut(answer, kQuestionStepAnswerMaxChars)) + L"</b>";
+            if (const std::wstring note = q.previewLayout ? Msg::detail::AskJsTrim(choice.note) : std::wstring{}; !note.empty())
+            {
+                h += L" · \U0001F4DD " + Msg::TgEscapeHtml(Msg::detail::AskCut(note, kQuestionStepAnswerMaxChars));
+            }
+        }
+        h += L"<br>" + std::wstring{ kEmojiYes } + L" send them · " + std::wstring{ kEmojiNo } +
+             L" cancel the question (Claude stops this turn and waits for you, as after Esc at the PC)";
+        return h;
+    }
+
+    /// <summary>A typed reply while a question is open, as ParseQuestionReply read it.</summary>
+    struct QuestionReply
+    {
+        /// <summary>The question the reply names by its number ("2: words"), 0-based; kNoQuestion when it names none.</summary>
+        size_t question{ kNoQuestion };
+        /// <summary>The option numbers the reply lists (1-based, in the order written) when its words are ONLY numbers ("1", "1,3", "1 3"); empty otherwise.</summary>
+        std::vector<int> picks;
+        /// <summary>The reply's words without the question's number, trimmed ("" for a reply that is only a number and a colon).</summary>
+        std::wstring words;
+    };
+
+    /// <summary>
+    /// Reads a typed reply while a question is open (§15.12): "2: words" names question 2 and leaves "words"; a reply
+    /// without such a number names no question (it is for the first open one); and words that are only numbers, separated
+    /// by commas, semicolons or blanks, are option numbers. A number in front that names no question of the dialog is part
+    /// of the words ("10: I am not sure" in a dialog of two questions is an answer that starts with "10"), and so is a
+    /// number whose colon is followed by a digit ("2:30 works for me" is a time, not question 2).
+    /// </summary>
+    /// <param name="text">The reply's plain text.</param>
+    /// <param name="questionCount">How many questions the dialog has.</param>
+    /// <returns>The reply as read. Whether a listed number IS an option of its question is the caller's to check
+    /// (ApplyQuestionReply): only then are the numbers picks, and not the owner's own words.</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be allocated.</exception>
+    inline QuestionReply ParseQuestionReply(std::wstring_view text, size_t questionCount)
+    {
+        QuestionReply r;
+        const std::wstring trimmed = detail::Trim(text);
+        r.words = trimmed;
+        // "N: words": one or two digits, then a colon (blanks between them allowed).
+        size_t at = 0;
+        size_t number = 0;
+        while (at < trimmed.size() && at < 2 && trimmed[at] >= L'0' && trimmed[at] <= L'9')
+        {
+            number = number * 10 + static_cast<size_t>(trimmed[at] - L'0');
+            ++at;
+        }
+        if (at > 0)
+        {
+            size_t colon = at;
+            while (colon < trimmed.size() && detail::IsSpace(trimmed[colon]))
+            {
+                ++colon;
+            }
+            // A digit right after the colon makes the number a time or a ratio ("2:30", "1:1"), not a question's number.
+            const bool digitAfterColon = colon + 1 < trimmed.size() && trimmed[colon + 1] >= L'0' && trimmed[colon + 1] <= L'9';
+            if (colon < trimmed.size() && trimmed[colon] == L':' && !digitAfterColon && number >= 1 && number <= questionCount)
+            {
+                r.question = number - 1;
+                r.words = detail::Trim(std::wstring_view{ trimmed }.substr(colon + 1));
+            }
+        }
+        // Only numbers? Each of one or two digits; anything else in the words makes them words.
+        std::vector<int> numbers;
+        size_t i = 0;
+        bool onlyNumbers = !r.words.empty();
+        while (onlyNumbers && i < r.words.size())
+        {
+            const wchar_t c = r.words[i];
+            if (c == L',' || c == L';' || detail::IsSpace(c))
+            {
+                ++i;
+                continue;
+            }
+            if (c < L'0' || c > L'9')
+            {
+                onlyNumbers = false;
+                break;
+            }
+            int value = 0;
+            size_t digits = 0;
+            while (i < r.words.size() && r.words[i] >= L'0' && r.words[i] <= L'9')
+            {
+                value = value * 10 + static_cast<int>(r.words[i] - L'0');
+                ++i;
+                ++digits;
+                if (digits > 2)
+                {
+                    onlyNumbers = false; // "2024" is no option number: a year, a count — the owner's words
+                    break;
+                }
+            }
+            numbers.push_back(value);
+        }
+        if (onlyNumbers && !numbers.empty())
+        {
+            r.picks = std::move(numbers);
+        }
+        return r;
+    }
+
+    /// <summary>What a pick or a typed reply did to a dialog's answers.</summary>
+    struct QuestionAct
+    {
+        /// <summary>An answer changed: a dialog with a step shows the step anew.</summary>
+        bool changed{ false };
+        /// <summary>The dialog is complete by this act (one question, one pick): its answer is sent now.</summary>
+        bool send{ false };
+        /// <summary>What to answer the owner in the thread (Teams HTML; "" = nothing).</summary>
+        std::wstring say;
+    };
+
+    /// <summary>
+    /// A pick by a number emoji on a question's reply (§15.12). A question of one pick: the option becomes the answer (the
+    /// owner's own words are dropped, a note is kept), and a dialog without a step is SENT. A question of several picks:
+    /// the option is toggled — a tap on a picked number takes it out —, and a tick joins the END of the picks, because the
+    /// PC's answer lists the labels in tick order (AskQuestion.h AskChoice::picks).
+    /// </summary>
+    /// <param name="a">The dialog's answers (changed in place).</param>
+    /// <param name="question">The question, 0-based.</param>
+    /// <param name="option">The option's number, 1-based (the keycap's).</param>
+    /// <returns>What happened; an option the question does not have changes nothing and says so.</returns>
+    /// <exception cref="std::bad_alloc">If a choice cannot grow.</exception>
+    inline QuestionAct ApplyQuestionPick(QuestionAnswers& a, size_t question, int option)
+    {
+        QuestionAct act;
+        if (question >= a.questions.size() || question >= a.choices.size())
+        {
+            return act;
+        }
+        const Msg::AskQuestion& q = a.questions[question];
+        Msg::AskChoice& choice = a.choices[question];
+        if (option < 1 || static_cast<size_t>(option) > q.options.size())
+        {
+            act.say = L"<i>That question has no option " + std::to_wstring(option) + L".</i>";
+            return act;
+        }
+        const size_t index = static_cast<size_t>(option) - 1;
+        act.changed = true;
+        if (q.multiSelect)
+        {
+            if (const auto it = std::find(choice.picks.begin(), choice.picks.end(), index); it != choice.picks.end())
+            {
+                choice.picks.erase(it);
+            }
+            else
+            {
+                choice.picks.push_back(index);
+            }
+            return act;
+        }
+        choice.picks.assign(1, index);
+        choice.otherText.clear();
+        act.send = !QuestionDialogHasStep(a.questions);
+        return act;
+    }
+
+    /// <summary>
+    /// A typed reply applied to a dialog's answers (§15.12). Its question: the one it names, else the first open one — and,
+    /// in a dialog of ONE question whose question has an answer already, that question (the words then replace or join the
+    /// answer). Numbers that are all options of that question are PICKS: one pick's question takes the last one; a
+    /// several-picks question gets each one ADDED (a typed number never takes a pick out: writing "1,3" twice gives the
+    /// same answer). Any other words are the owner's OWN answer — for a preview question, its NOTE (the PC's Notes field
+    /// is such a question's only free text). A dialog without a step is sent by an answer; a note alone sends nothing.
+    /// </summary>
+    /// <param name="a">The dialog's answers (changed in place).</param>
+    /// <param name="r">The reply (ParseQuestionReply).</param>
+    /// <returns>What happened, and what to tell the owner when nothing could be done with the reply.</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be stored.</exception>
+    inline QuestionAct ApplyQuestionReply(QuestionAnswers& a, const QuestionReply& r)
+    {
+        QuestionAct act;
+        const size_t count = (std::min)(a.questions.size(), a.choices.size());
+        size_t target = r.question;
+        if (target == kNoQuestion)
+        {
+            target = FirstOpenQuestion(a);
+            if (target >= count)
+            {
+                if (count != 1)
+                {
+                    act.say = L"<i>Every question has an answer. To change one, write its number first (“2: words”); to send them, react " +
+                              std::wstring{ kEmojiYes } + L" on the answers step.</i>";
+                    return act;
+                }
+                target = 0; // one question: the reply is for it, whatever it holds
+            }
+        }
+        if (target >= count)
+        {
+            return act;
+        }
+        if (r.words.empty())
+        {
+            act.say = L"<i>Write the answer after the number (“" + std::to_wstring(target + 1) + L": your words”).</i>";
+            return act;
+        }
+        const Msg::AskQuestion& q = a.questions[target];
+        Msg::AskChoice& choice = a.choices[target];
+        const bool picksAreOptions = !r.picks.empty() && std::all_of(r.picks.begin(), r.picks.end(), [&q](int n) {
+            return n >= 1 && static_cast<size_t>(n) <= q.options.size();
+        });
+        if (picksAreOptions)
+        {
+            act.changed = true;
+            if (q.multiSelect)
+            {
+                for (const int n : r.picks)
+                {
+                    const size_t index = static_cast<size_t>(n) - 1;
+                    if (std::find(choice.picks.begin(), choice.picks.end(), index) == choice.picks.end())
+                    {
+                        choice.picks.push_back(index);
+                    }
+                }
+                return act;
+            }
+            choice.picks.assign(1, static_cast<size_t>(r.picks.back()) - 1);
+            choice.otherText.clear();
+            act.send = !QuestionDialogHasStep(a.questions);
+            return act;
+        }
+        if (r.words.size() > Msg::kAskAnswerMaxChars)
+        {
+            act.say = L"<i>That text is longer than 8,192 characters, the most Claude Code takes as one answer: send a shorter one.</i>";
+            return act;
+        }
+        act.changed = true;
+        if (q.previewLayout)
+        {
+            choice.note = r.words;
+            if (!QuestionDialogHasStep(a.questions))
+            {
+                act.say = L"<i>\U0001F4DD Note added. Pick an option to send it with your pick, or react " + std::wstring{ kEmojiYes } +
+                          L" on the question to send the note alone.</i>";
+            }
+            return act;
+        }
+        choice.otherText = r.words;
+        if (q.multiSelect)
+        {
+            return act; // it joins the picks: the step shows it, and its ✅ sends
+        }
+        choice.picks.clear();
+        act.send = !QuestionDialogHasStep(a.questions);
+        return act;
+    }
+
+    /// <summary>What sending a dialog's answers gives: the question hook's decision line, or why nothing is sent.</summary>
+    struct QuestionDecision
+    {
+        /// <summary>The hook's ALLOW line (AskQuestion.h BuildAskAllowLine: ASCII JSON, no line break); "" = nothing is sent.</summary>
+        std::string line;
+        /// <summary>Why nothing is sent (Teams HTML; "" when `line` is set).</summary>
+        std::wstring refusal;
+    };
+
+    /// <summary>
+    /// The decision for a dialog's answers (§15.12): composed exactly as the PC composes them (Msg::ComposeAskAnswers), and
+    /// held to Claude Code's own bounds for an answer from elsewhere (8,192 characters each, 32,768 in all), which its hook
+    /// path does not check. Questions without an answer are left out, as the PC leaves them out — but a dialog with NO
+    /// answer at all is not sent: an empty answer is a stray ✅, not a decision.
+    /// </summary>
+    /// <param name="toolInput">The call's input as the request carried it.</param>
+    /// <param name="a">The dialog's answers.</param>
+    /// <returns>The decision line, or the refusal.</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    inline QuestionDecision BuildQuestionDecision(const json::Value& toolInput, const QuestionAnswers& a)
+    {
+        QuestionDecision d;
+        if (AnsweredQuestionCount(a) == 0)
+        {
+            d.refusal = L"<i>Nothing is answered yet: pick an option, or reply with your own words.</i>";
+            return d;
+        }
+        json::Value answers;
+        json::Value annotations;
+        Msg::ComposeAskAnswers(a.questions, a.choices, answers, annotations);
+        if (!Msg::AskAnswersWithinBounds(answers))
+        {
+            d.refusal = L"<i>The answers are too long for Claude Code (8,192 characters each, 32,768 in all): shorten your own answer.</i>";
+            return d;
+        }
+        d.line = Msg::BuildAskAllowLine(toolInput, answers, annotations);
+        return d;
+    }
+
+    /// <summary>
+    /// A dialog's key in its replies' watches: the run it belongs to and the registry's id of its request. A watch that an
+    /// EARLIER run saved names a key no dialog of this run has, so an emoji on a question of an earlier run is answered
+    /// with "not open here any more" and never acts on another dialog.
+    /// </summary>
+    /// <param name="runStartMs">When the connector's run started (TeamsService::_startedMs).</param>
+    /// <param name="askId">The request's id in the ask registry (unique within the process).</param>
+    /// <returns>The key ("73451234-17"): digits and one hyphen, no colon.</returns>
+    /// <exception cref="std::bad_alloc">If the key cannot be allocated.</exception>
+    inline std::wstring MakeQuestionKey(int64_t runStartMs, uint64_t askId)
+    {
+        const int64_t run = runStartMs >= 0 ? runStartMs % 100'000'000 : 0;
+        return std::to_wstring(run) + L"-" + std::to_wstring(askId);
+    }
+
+    /// <summary>Which reply of a dialog a watch is on.</summary>
+    struct QuestionWatchRef
+    {
+        /// <summary>The dialog's key (MakeQuestionKey).</summary>
+        std::wstring key;
+        /// <summary>The reply is the answers step (it takes ✅ and ❌ only).</summary>
+        bool step{ false };
+        /// <summary>The question, 0-based, when the reply is a question.</summary>
+        size_t question{ 0 };
+    };
+
+    /// <summary>The payload of the watch on a question's reply: "&lt;key&gt;:&lt;question number, 0-based&gt;".</summary>
+    /// <param name="key">The dialog's key.</param>
+    /// <param name="question">The question, 0-based.</param>
+    /// <returns>The payload.</returns>
+    /// <exception cref="std::bad_alloc">If the payload cannot be allocated.</exception>
+    inline std::wstring QuestionWatchPayload(std::wstring_view key, size_t question)
+    {
+        return std::wstring{ key } + L":" + std::to_wstring(question);
+    }
+
+    /// <summary>The payload of the watch on a dialog's answers step: "&lt;key&gt;:step".</summary>
+    /// <param name="key">The dialog's key.</param>
+    /// <returns>The payload.</returns>
+    /// <exception cref="std::bad_alloc">If the payload cannot be allocated.</exception>
+    inline std::wstring QuestionStepPayload(std::wstring_view key)
+    {
+        return std::wstring{ key } + L":step";
+    }
+
+    /// <summary>Reads a question watch's payload (QuestionWatchPayload, QuestionStepPayload).</summary>
+    /// <param name="payload">The payload.</param>
+    /// <returns>The dialog's key and which of its replies the watch is on; nothing for a payload of another form (a watch
+    /// an older build saved).</returns>
+    /// <exception cref="std::bad_alloc">If the key cannot be allocated.</exception>
+    inline std::optional<QuestionWatchRef> ParseQuestionWatchPayload(std::wstring_view payload)
+    {
+        const size_t colon = payload.rfind(L':');
+        if (colon == std::wstring_view::npos || colon == 0 || colon + 1 >= payload.size())
+        {
+            return std::nullopt;
+        }
+        QuestionWatchRef ref;
+        ref.key = std::wstring{ payload.substr(0, colon) };
+        const std::wstring_view rest = payload.substr(colon + 1);
+        if (rest == L"step")
+        {
+            ref.step = true;
+            return ref;
+        }
+        if (rest.size() > 3)
+        {
+            return std::nullopt; // a question's number has at most three digits here (a dialog has four questions at most)
+        }
+        size_t number = 0;
+        for (const wchar_t c : rest)
+        {
+            if (c < L'0' || c > L'9')
+            {
+                return std::nullopt;
+            }
+            number = number * 10 + static_cast<size_t>(c - L'0');
+        }
+        ref.question = number;
+        return ref;
+    }
+
+    /// <summary>
+    /// Where an answer was given, for the mirror's answer line (§15.12: "the other connector shows who answered"). The
+    /// transcript's result says WHAT was answered, never where. A connector's decision is the answer only when the result
+    /// follows it: a result that the transcript dates before the decision was handed to the hook is the PC's (the owner
+    /// answered there, and a pick in Teams came a moment too late for the dialog to be told).
+    /// </summary>
+    /// <param name="byTeams">This connector's decision won the request (AskEntryInfo::answeredBy names it).</param>
+    /// <param name="elsewhere">Another connector's decision won it, in words ("in Telegram": HooksBridge.h AskAnsweredWhere); "" = none did.</param>
+    /// <param name="decisionMs">When the decision was handed to the hook (the PC's clock, Unix ms; 0 = not known).</param>
+    /// <param name="resultMs">The time the transcript gives the result (the same clock; 0 = not known).</param>
+    /// <returns>"answered from Teams", "answered in Telegram" or "answered at the PC" (plain text).</returns>
+    /// <exception cref="std::bad_alloc">If the words cannot be allocated.</exception>
+    inline std::wstring QuestionAnsweredNote(bool byTeams, std::wstring_view elsewhere, int64_t decisionMs, int64_t resultMs)
+    {
+        const bool decided = byTeams || !elsewhere.empty();
+        const bool resultFollowsDecision = decided && (resultMs <= 0 || decisionMs <= 0 || resultMs >= decisionMs - kQuestionResultSlackMs);
+        if (!resultFollowsDecision)
+        {
+            return L"answered at the PC";
+        }
+        return byTeams ? std::wstring{ L"answered from Teams" } : L"answered " + std::wstring{ elsewhere };
+    }
+
+    /// <summary>The answer to an emoji on a question's reply whose dialog this run does not know (an earlier run's, or one forgotten after its end).</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring QuestionNotOpenHtml()
+    {
+        return L"<i>This question is not open here any more: answer it at the PC, if its dialog is still there.</i>";
+    }
+
+    /// <summary>The answer to a pick, a ✅ or a typed reply that came after the dialog ended.</summary>
+    /// <param name="where">Where it was answered, in words ("in Telegram", "from Teams"); "" = at the PC, or it was closed.</param>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring QuestionTooLateHtml(std::wstring_view where)
+    {
+        return where.empty() ? std::wstring{ L"<i>Too late: this question was answered or closed at the PC first.</i>" } :
+                               L"<i>Too late: this question was answered " + Msg::TgEscapeHtml(where) + L" first.</i>";
+    }
+
+    /// <summary>The answer to the ❌ on a question or on its answers step: the PC's Esc was sent.</summary>
+    /// <returns>Teams HTML.</returns>
+    /// <exception cref="std::bad_alloc">If the answer cannot be allocated.</exception>
+    inline std::wstring QuestionCancelledHtml()
+    {
+        return std::wstring{ kEmojiNo } + L" <i>Cancelled: Claude stops this turn and waits for you, as after Esc at the PC.</i>";
     }
 }

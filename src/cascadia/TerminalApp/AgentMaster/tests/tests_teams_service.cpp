@@ -93,15 +93,48 @@
 //      session's card that says closed is final;
 //  32. an adopted thread's mirror takes the transcript up at the end of its last complete line, and posts nothing of
 //      what the transcript held.
+//
+// What milestone M13 pins here (Claude's questions, the raw Enter, the approval notice with the screen — §15.12, §15.9).
+// The test plays the ask worker on a real AskRegistry (Open, TakeReply, NoteWritten):
+//  33. a question of an open Claude session is taken at the registry's door, and one of an unknown session is not; ONE
+//      question of ONE pick is one reply (Claude's sign, the alert, the legend above the question, its options numbered)
+//      with no answers step; the owner's number emoji answers it at once with the option's label and is consumed; so
+//      do the owner's typed words, and a typed number that is an option; a command stays a command while a question is
+//      open; nothing of it becomes a prompt; a stop lets go of an open question ("{}" to its helper), and an emoji on
+//      a question of a run that ended is answered once and its watch goes;
+//  34. two questions, one of several picks: three replies (the step last), ONE alert; picks alone send nothing; three
+//      picks read by one poll cost ONE edit of the step; "2: words" joins question 2's picks; words that name no
+//      question are answered and are no prompt; the check mark on the step sends every answer as the PC composes them;
+//      the cross sends the PC's Esc; a check mark with nothing answered sends nothing; with no source that can edit the
+//      changed step is a new reply, and the check mark on the OLDER step sends the answers as they are now; with
+//      `teamsInbound` "actions" the owner's words are refused and the number emoji still picks; a mirror takes none;
+//  35. two connectors on one registry: the other one's answer wins and the owner's late tap is told where it was
+//      answered; this connector's answer wins and the other one reads "in Teams"; this connector's stop leaves a shared
+//      question open for the other; an install that no longer works in its channel lets go of what it holds; a
+//      session with no thread is waited for, then let go of;
+//  36. the transcript's question line is the dialog's (the mirror posts nothing for it), and its answer's line says
+//      "answered from Teams"; a second call with the same questions is the second dialog's; an answer at the PC
+//      releases the hook that still waited and reads "answered at the PC"; a question whose request never comes is
+//      held for its wait and then posted with its alert, to be answered at the PC;
+//  37. the approval notice is planned and the hosting window is asked for its screen: it goes with the picture as ONE
+//      alert, alone after its wait, and not at all when the session no longer waits; a question dialog that opens
+//      meanwhile takes its place, and one that follows a notice within moments comes without a second alert; the
+//      card's Enter asks the window for the RAW key by its own word, the answer says what the key met, a second press
+//      within 3 s goes nowhere, a window that wrote nothing gives the press back, and a parked tab takes none.
 
 #include "m5_tests.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "teams_test_peer.h"
@@ -2116,6 +2149,614 @@ namespace
         }
         RemoveScratchFolder(folder);
     }
+
+    // ===== M13: Claude's questions, the raw Enter, the approval notice with the screen (TEAMS_CHANNEL.md §15.12, §15.9) =====
+
+    /// <summary>A call's questions as the model writes them: ONE question of one pick (three options, the first with a description).</summary>
+    const wchar_t* const kColorQuestions =
+        LR"([{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"warm"},{"label":"Blue"},{"label":"Green"}]}])";
+    /// <summary>TWO questions: one of one pick, then one of several picks.</summary>
+    const wchar_t* const kTwoQuestions =
+        LR"([{"question":"Which layout?","header":"Layout","multiSelect":false,"options":[{"label":"Left"},{"label":"Center"},{"label":"Right"}]},)"
+        LR"({"question":"Which extras?","header":"Extras","multiSelect":true,"options":[{"label":"A"},{"label":"B"},{"label":"C"}]}])";
+
+    /// <summary>A question hook's request line as the registry gets it (decoded): the session, and the call's questions.</summary>
+    /// <param name="sessionId">The hook payload's session id.</param>
+    /// <param name="questionsJson">The call's `questions` array (JSON).</param>
+    /// <returns>The line.</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    std::wstring AskLine(const std::wstring& sessionId, const std::wstring& questionsJson)
+    {
+        return L"{\"v\":1,\"hookPid\":11,\"claudePid\":22,\"payload\":{\"session_id\":\"" + sessionId +
+               L"\",\"transcript_path\":\"\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":" + questionsJson + L"}}}";
+    }
+
+    /// <summary>The ask worker's part for a queued reply: it takes the line, and says that it was written to the helper.</summary>
+    /// <param name="asks">The registry.</param>
+    /// <param name="id">The request.</param>
+    /// <returns>The line the helper would print (a decision line, or "{}"); "" when nothing was queued.</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be copied.</exception>
+    std::string WorkerWrites(AskRegistry& asks, uint64_t id)
+    {
+        const std::optional<std::string> line = asks.TakeReply(id);
+        if (line)
+        {
+            asks.NoteWritten(id, true);
+        }
+        return line.value_or(std::string{});
+    }
+
+    /// <summary>The hook's decision as JSON (the line is ASCII JSON).</summary>
+    /// <param name="line">The decision line.</param>
+    /// <returns>The `decision` object, or nothing when the line holds none.</returns>
+    /// <exception cref="std::bad_alloc">If the object cannot be allocated.</exception>
+    std::optional<json::Value> DecisionOf(const std::string& line)
+    {
+        const auto root = json::Parse(std::wstring{ line.begin(), line.end() }); // ASCII only: each byte is its character
+        const json::Value* hook = root ? root->Find(L"hookSpecificOutput") : nullptr;
+        const json::Value* decision = hook ? hook->Find(L"decision") : nullptr;
+        return decision ? std::optional<json::Value>{ *decision } : std::nullopt;
+    }
+
+    /// <summary>The answer an ALLOW line carries for one question.</summary>
+    /// <param name="line">The decision line.</param>
+    /// <param name="question">The question's text.</param>
+    /// <returns>The answer; "" when the line is no allow line, or holds no answer for the question.</returns>
+    /// <exception cref="std::bad_alloc">If the text cannot be allocated.</exception>
+    std::wstring AnswerIn(const std::string& line, const std::wstring& question)
+    {
+        const auto decision = DecisionOf(line);
+        const json::Value* updated = decision && decision->StrAt(L"behavior") == L"allow" ? decision->Find(L"updatedInput") : nullptr;
+        const json::Value* answers = updated ? updated->Find(L"answers") : nullptr;
+        return answers ? answers->StrAt(question) : std::wstring{};
+    }
+
+    /// <summary>Is a decision line the CANCEL: the PC's Esc (a deny that ends the turn)?</summary>
+    /// <param name="line">The decision line.</param>
+    /// <returns>True for a deny with `interrupt`.</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be parsed into memory.</exception>
+    bool IsCancel(const std::string& line)
+    {
+        const auto decision = DecisionOf(line);
+        return decision && decision->StrAt(L"behavior") == L"deny" && decision->BoolAt(L"interrupt", false);
+    }
+
+    /// <summary>
+    /// A Rig whose service takes part in a question registry (§15.12), the test playing the ask worker. The thread's
+    /// transcript is a file of the test's own in a scratch folder (none until a test writes it), so the mirror never looks
+    /// into this machine's Claude folders.
+    /// </summary>
+    struct QuestionRig : Rig
+    {
+        /// <summary>The registry (the engine's, in the app).</summary>
+        std::shared_ptr<AskRegistry> asks{ std::make_shared<AskRegistry>() };
+        /// <summary>The scratch folder (removed with the rig).</summary>
+        std::wstring folder;
+
+        /// <summary>Builds the rig and makes the service the registry's acceptor, as a start does.</summary>
+        /// <param name="name">The scratch folder's last word (one per rig).</param>
+        /// <param name="hooks">The window-hosted seams (none by default).</param>
+        /// <exception cref="std::bad_alloc">If a part cannot be allocated.</exception>
+        explicit QuestionRig(const wchar_t* name, Msg::ServiceHooks hooks = {}) :
+            Rig(0, std::move(hooks))
+        {
+            folder = ScratchFolder(name);
+            const std::wstring path = Transcript();
+            Peer::EditState(*service, [&path](T::ChannelState& st) { st.threads[kSession].transcriptPath = path; });
+            Peer::ArmQuestions(*service, asks);
+        }
+
+        /// <summary>Removes the scratch folder.</summary>
+        ~QuestionRig()
+        {
+            RemoveScratchFolder(folder);
+        }
+
+        QuestionRig(const QuestionRig&) = delete;
+        QuestionRig& operator=(const QuestionRig&) = delete;
+
+        /// <summary>The thread's transcript file (it exists only once a test wrote it).</summary>
+        /// <returns>The path.</returns>
+        /// <exception cref="std::bad_alloc">If the path cannot be allocated.</exception>
+        std::wstring Transcript() const
+        {
+            return folder + L"\\transcript.jsonl";
+        }
+
+        /// <summary>A question hook's request for the rig's session arrives at the registry's door.</summary>
+        /// <param name="questionsJson">The call's questions.</param>
+        /// <returns>The request's id; 0 when no connector took it.</returns>
+        /// <exception cref="std::bad_alloc">If the request cannot be stored.</exception>
+        uint64_t Ask(const wchar_t* questionsJson)
+        {
+            return asks->Open(kSession, AskLine(kSession, questionsJson), nullptr);
+        }
+
+        /// <summary>One pass of the tick's questions step, then every write it queued.</summary>
+        /// <exception cref="std::bad_alloc">If a reply cannot be built.</exception>
+        void Tick()
+        {
+            Peer::QuestionsStep(*service, T::TeamsNowMs());
+            Peer::Drain(*service);
+        }
+
+        /// <summary>The NEWEST reply under the thread's root whose plain text holds some words.</summary>
+        /// <param name="words">The words.</param>
+        /// <returns>The reply's id ("" when none holds them).</returns>
+        /// <exception cref="std::bad_alloc">If a text cannot be allocated.</exception>
+        std::wstring NewestHolding(std::wstring_view words) const
+        {
+            std::wstring newest;
+            for (const T::FakeChannel::Post& p : channel->Replies(root))
+            {
+                if (T::PlainTextFromTeamsHtml(p.html).find(words) != std::wstring::npos)
+                {
+                    newest = p.id;
+                }
+            }
+            return newest;
+        }
+
+        /// <summary>The HTML of a message of the channel as it stands now.</summary>
+        /// <param name="messageId">The message.</param>
+        /// <returns>Its HTML ("" when there is no such message).</returns>
+        /// <exception cref="std::bad_alloc">If the text cannot be copied.</exception>
+        std::wstring HtmlOf(const std::wstring& messageId) const
+        {
+            const auto post = channel->Get(messageId);
+            return post ? post->html : std::wstring{};
+        }
+    };
+
+    /// <summary>33. One question of one pick is answered by the owner's tap, or by their words (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestQuestionByATap()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        QuestionRig rig{ L"ask_tap" };
+        const uint64_t id = rig.Ask(kColorQuestions);
+        CHECK(id != 0, "teams question: the connector takes a question of an open Claude session at the registry's door");
+        CHECK(rig.asks->Open(L"no-such-session", AskLine(L"no-such-session", kColorQuestions), nullptr) == 0, "teams question: and none of a session it does not know");
+        rig.Tick();
+        const std::wstring reply = rig.NewestHolding(L"Claude asks");
+        const std::wstring html = rig.HtmlOf(reply);
+        CHECK(!reply.empty() && html.find(L"Color: Which color?") != npos && html.find(L"<br>1. <b>Red</b>") != npos && html.find(L"<br>2. <b>Blue</b>") != npos,
+              "teams question: the question is a reply in the session's thread, its options numbered");
+        CHECK(html.find(L"<at id=\"0\">") != npos && T::SignOf(T::PlainTextFromTeamsHtml(html)) == T::kSignClaude, "teams question: it alerts the owner and carries Claude's sign");
+        CHECK(html.find(L"<br><i>") != npos && html.find(L"<br><i>") < html.find(L"Color: Which color?"), "teams question: the legend stands above the question");
+        CHECK(rig.channel->Replies(rig.root).size() == 1, "teams question: one question of one pick has no answers step");
+        const T::ChannelState watching = Peer::State(*rig.service);
+        CHECK(watching.watched.size() == 1 && watching.watched[0].messageId == reply && watching.watched[0].kind == T::MessageKind::Question && Peer::DialogsShown(*rig.service) == 1,
+              "teams question: the reply is watched for the owner's emoji");
+        rig.Tick();
+        CHECK(rig.channel->Replies(rig.root).size() == 1, "teams question: a request is shown once");
+
+        // The owner taps 2: the answer goes to the hook as the PC's dialog would send it.
+        rig.channel->UserReacts(reply, kOwner, T::KeycapEmoji(2));
+        rig.PollAndSend();
+        CHECK(AnswerIn(WorkerWrites(*rig.asks, id), L"Which color?") == L"Blue", "teams question: the tap on 2 answers with the second option's label");
+        CHECK(!rig.OwnerEmojiOn(reply, T::KeycapEmoji(2)) && rig.PromptsFromTeams().empty(), "teams question: the owner's emoji is consumed, and nothing became a prompt");
+        rig.Tick();
+        CHECK(Peer::DialogsShown(*rig.service) == 0 && Peer::State(*rig.service).watched.empty() && rig.asks->Snapshot(kAskConnectorTeams).empty(),
+              "teams question: the dialog ended: no watch is left, and the request is done with");
+
+        // The owner's own words answer a question of one pick at once too.
+        const uint64_t second = rig.Ask(kColorQuestions);
+        rig.Tick();
+        const std::wstring words = rig.OwnerReplies(L"teal, please");
+        rig.PollAndSend();
+        CHECK(AnswerIn(WorkerWrites(*rig.asks, second), L"Which color?") == L"teal, please", "teams question: the owner's typed words are their own answer");
+        CHECK(rig.PromptsFromTeams().empty() && rig.OwnerEmojiOn(words, T::kEmojiDone), "teams question: the reply is no prompt, and gets the done emoji");
+        rig.Tick();
+
+        // A command is still a command while a question is open, and a number that is an option is a pick.
+        const uint64_t third = rig.Ask(kColorQuestions);
+        rig.Tick();
+        rig.OwnerReplies(L"/help");
+        rig.PollAndSend();
+        CHECK(!rig.asks->TakeReply(third).has_value(), "teams question: a command is not taken for an answer");
+        rig.OwnerReplies(L"3");
+        rig.PollAndSend();
+        CHECK(AnswerIn(WorkerWrites(*rig.asks, third), L"Which color?") == L"Green", "teams question: a typed number that is an option is a pick");
+        rig.Tick();
+
+        // The connector stops with a question open: the request is let go of, and its old reply answers "not open here".
+        const uint64_t fourth = rig.Ask(kColorQuestions);
+        rig.Tick();
+        const std::wstring old = rig.NewestHolding(L"Claude asks");
+        Peer::QuestionsStop(*rig.service);
+        CHECK(WorkerWrites(*rig.asks, fourth) == "{}", "teams question: a stop lets go of the open question: its helper hears {} and the PC keeps the dialog");
+        CHECK(rig.asks->Open(kSession, AskLine(kSession, kColorQuestions), nullptr) == 0, "teams question: and a stopped connector takes no question at the door");
+        rig.channel->UserReacts(old, kOwner, T::KeycapEmoji(1));
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"not open here any more") == 1 && !rig.OwnerEmojiOn(old, T::KeycapEmoji(1)) && Peer::State(*rig.service).watched.empty(),
+              "teams question: an emoji on a question of a run that ended is answered once, and its watch goes");
+    }
+
+    /// <summary>34. Several questions and several picks end with the answers step (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestQuestionStepAndWords()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        QuestionRig rig{ L"ask_step" };
+        const uint64_t id = rig.Ask(kTwoQuestions);
+        rig.Tick();
+        const std::wstring first = rig.NewestHolding(L"(1 of 2)");
+        const std::wstring second = rig.NewestHolding(L"(2 of 2)");
+        const std::wstring step = rig.NewestHolding(L"Your answers");
+        CHECK(rig.channel->Replies(rig.root).size() == 3 && !first.empty() && !second.empty() && !step.empty(), "teams question step: two questions and the answers step are three replies");
+        CHECK(rig.HtmlOf(first).find(L"<at id=\"0\">") != npos && rig.HtmlOf(second).find(L"<at id=") == npos && rig.HtmlOf(step).find(L"<at id=") == npos,
+              "teams question step: the dialog alerts once, with its first question");
+        CHECK(rig.HtmlOf(step).find(L"(0 of 2)") != npos && Peer::State(*rig.service).watched.size() == 3, "teams question step: the step starts empty, and all three replies are watched");
+
+        // Picks on both questions, read by ONE poll: nothing is sent, and the step is edited in place — once.
+        rig.channel->UserReacts(first, kOwner, T::KeycapEmoji(3));
+        rig.channel->UserReacts(second, kOwner, T::KeycapEmoji(1));
+        rig.channel->UserReacts(second, kOwner, T::KeycapEmoji(3));
+        const std::wstring stepPath = L"/replies/" + step; // the end of the path an edit of the step asks for
+        const size_t editsBefore = rig.channel->Calls(L"PATCH", stepPath);
+        rig.PollAndSend();
+        CHECK(!rig.asks->TakeReply(id).has_value(), "teams question step: picks alone send nothing in a dialog with a step");
+        CHECK(rig.HtmlOf(step).find(L"(2 of 2)") != npos && rig.HtmlOf(step).find(L"<b>Right</b>") != npos && rig.HtmlOf(step).find(L"<b>A, C</b>") != npos,
+              "teams question step: the step shows each answer");
+        CHECK(rig.channel->Replies(rig.root).size() == 3 && rig.channel->Calls(L"PATCH", stepPath) == editsBefore + 1,
+              "teams question step: it is edited in place, and three picks of one poll cost one edit");
+
+        // Words for question 2 join its picks; words that name no question are not taken once every question has an answer.
+        const std::wstring own = rig.OwnerReplies(L"2: plus one of my own");
+        rig.PollAndSend();
+        CHECK(rig.OwnerEmojiOn(own, T::kEmojiDone) && rig.HtmlOf(step).find(L"A, C, plus one of my own") != npos, "teams question step: \"2: words\" joins question 2's picks");
+        const std::wstring stray = rig.OwnerReplies(L"what about this");
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Every question has an answer") == 1 && !rig.OwnerEmojiOn(stray, T::kEmojiDone) && rig.PromptsFromTeams().empty(),
+              "teams question step: words that name no question are answered with how to write them, and are no prompt");
+        CHECK(!rig.asks->TakeReply(id).has_value(), "teams question step: nothing was sent before the owner's check mark");
+
+        // The check mark on the step sends every answer.
+        rig.channel->UserReacts(step, kOwner, T::kEmojiYes);
+        rig.PollAndSend();
+        const std::string line = WorkerWrites(*rig.asks, id);
+        CHECK(AnswerIn(line, L"Which layout?") == L"Right" && AnswerIn(line, L"Which extras?") == L"A, C, plus one of my own", "teams question step: the check mark sends every answer, as the PC composes them");
+        rig.Tick();
+        CHECK(Peer::DialogsShown(*rig.service) == 0 && Peer::State(*rig.service).watched.empty(), "teams question step: the dialog ended, and none of its replies is watched");
+
+        // The cross on the step cancels the question: the PC's Esc.
+        const uint64_t again = rig.Ask(kTwoQuestions);
+        rig.Tick();
+        rig.channel->UserReacts(rig.NewestHolding(L"Your answers"), kOwner, T::kEmojiNo);
+        rig.PollAndSend();
+        CHECK(IsCancel(WorkerWrites(*rig.asks, again)) && rig.channel->RepliesHolding(rig.root, L"Cancelled") == 1, "teams question step: the cross sends the PC's Esc, and says so");
+        rig.Tick();
+
+        // A check mark with nothing answered sends nothing.
+        const uint64_t empty = rig.Ask(kTwoQuestions);
+        rig.Tick();
+        rig.channel->UserReacts(rig.NewestHolding(L"Your answers"), kOwner, T::kEmojiYes);
+        rig.PollAndSend();
+        CHECK(!rig.asks->TakeReply(empty).has_value() && rig.channel->RepliesHolding(rig.root, L"Nothing is answered yet") == 1 && Peer::DialogsShown(*rig.service) == 1,
+              "teams question step: a check mark with no answer sends nothing, and the dialog stays open");
+        CHECK(rig.asks->Release(empty, L"the test ends this dialog") && WorkerWrites(*rig.asks, empty) == "{}", "teams question step: (the test closes the dialog)");
+        rig.Tick();
+
+        // With no source that can edit, a changed step is posted anew, and the check mark on the OLDER one sends too.
+        Peer::SetRouting(*rig.service, L"the app", L"", L"the app", L"the app");
+        const uint64_t third = rig.Ask(kTwoQuestions);
+        rig.Tick();
+        const std::wstring firstStep = rig.NewestHolding(L"Your answers");
+        const size_t repliesBefore = rig.channel->Replies(rig.root).size();
+        rig.channel->UserReacts(rig.NewestHolding(L"(1 of 2)"), kOwner, T::KeycapEmoji(2));
+        rig.PollAndSend();
+        const std::wstring newStep = rig.NewestHolding(L"Your answers");
+        CHECK(rig.channel->Replies(rig.root).size() == repliesBefore + 1 && newStep != firstStep && rig.HtmlOf(newStep).find(L"<b>Center</b>") != npos,
+              "teams question step: with no editor the changed step is a new reply");
+        rig.channel->UserReacts(firstStep, kOwner, T::kEmojiYes);
+        rig.PollAndSend();
+        CHECK(AnswerIn(WorkerWrites(*rig.asks, third), L"Which layout?") == L"Center", "teams question step: the check mark on the older step sends the answers as they are now");
+        rig.Tick();
+        Peer::SetRouting(*rig.service, L"the app", L"the app", L"the app", L"the app");
+
+        // `teamsInbound` "actions" (§15.6): the number emoji still pick, and words are not taken.
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::Actions);
+        const uint64_t fourth = rig.Ask(kColorQuestions);
+        CHECK(fourth != 0, "teams question step: with \"actions\" a question is still taken: its emoji are actions");
+        rig.Tick();
+        const std::wstring colorReply = rig.NewestHolding(L"Claude asks");
+        rig.OwnerReplies(L"teal");
+        rig.PollAndSend();
+        CHECK(!rig.asks->TakeReply(fourth).has_value() && rig.channel->RepliesHolding(rig.root, L"switched off") == 1, "teams question step: with \"actions\" the owner's words are not taken");
+        rig.channel->UserReacts(colorReply, kOwner, T::KeycapEmoji(1));
+        rig.PollAndSend();
+        CHECK(AnswerIn(WorkerWrites(*rig.asks, fourth), L"Which color?") == L"Red", "teams question step: and the number emoji still picks");
+        // "none": a mirror takes no question at all.
+        Peer::SetChannelRules(*rig.service, false, T::InboundMode::None);
+        CHECK(rig.Ask(kColorQuestions) == 0, "teams question step: a mirror takes no question at the door");
+    }
+
+    /// <summary>35. The first answer wins, whoever gives it, and the other connector reads who (TEAMS_CHANNEL.md §15.12).</summary>
+    void TestQuestionFirstAnswerWins()
+    {
+        QuestionRig rig{ L"ask_two" };
+        // The Telegram bot, as far as the registry is concerned: a connector that takes every question.
+        rig.asks->SetAcceptor(kAskConnectorTelegram, [](const std::wstring&) { return true; });
+        const uint64_t id = rig.Ask(kColorQuestions);
+        rig.Tick();
+        CHECK(rig.asks->Snapshot(kAskConnectorTelegram).size() == 1 && rig.asks->Snapshot(kAskConnectorTeams).size() == 1, "teams question two: both connectors hold the request");
+        const std::wstring reply = rig.NewestHolding(L"Claude asks");
+
+        // The other connector answers first. The owner's tap in Teams, read before the tick saw it, comes too late — and says who was first.
+        CHECK(rig.asks->Answer(id, kAskConnectorTelegram, "{\"from\":\"telegram\"}") && WorkerWrites(*rig.asks, id) == "{\"from\":\"telegram\"}",
+              "teams question two: the first decision goes to the hook");
+        rig.channel->UserReacts(reply, kOwner, T::KeycapEmoji(1));
+        rig.PollAndSend();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"answered in Telegram first") == 1 && !rig.asks->TakeReply(id).has_value(),
+              "teams question two: the late tap sends nothing, and the owner is told where the question was answered");
+        rig.Tick();
+        CHECK(Peer::DialogsShown(*rig.service) == 0 && rig.asks->Snapshot(kAskConnectorTeams).empty() && rig.asks->Snapshot(kAskConnectorTelegram).size() == 1,
+              "teams question two: this connector is done with the request, and the other one still holds its own");
+
+        // This connector answers first: the other one's decision is refused, and it reads who was first.
+        const uint64_t second = rig.Ask(kColorQuestions);
+        rig.Tick();
+        rig.channel->UserReacts(rig.NewestHolding(L"Claude asks"), kOwner, T::KeycapEmoji(3));
+        rig.PollAndSend();
+        CHECK(AnswerIn(WorkerWrites(*rig.asks, second), L"Which color?") == L"Green", "teams question two: this connector's answer goes to the hook");
+        CHECK(!rig.asks->Answer(second, kAskConnectorTelegram, "late") && AskAnsweredWhere(rig.asks->AnsweredBy(second), kAskConnectorTelegram) == L"in Teams",
+              "teams question two: the other connector's decision is refused, and it reads that Teams answered");
+        rig.Tick();
+
+        // This connector stops: a question the other connector also shows stays open there.
+        const uint64_t third = rig.Ask(kColorQuestions);
+        rig.Tick();
+        Peer::QuestionsStop(*rig.service);
+        CHECK(rig.asks->Snapshot(kAskConnectorTeams).empty() && !rig.asks->TakeReply(third).has_value(), "teams question two: a stop lets go, and the helper hears nothing while the other connector holds the question");
+        bool stillOpen = false;
+        for (const AskEntryInfo& e : rig.asks->Snapshot(kAskConnectorTelegram))
+        {
+            stillOpen = stillOpen || (e.id == third && e.state == AskEntryState::Open);
+        }
+        CHECK(stillOpen, "teams question two: the question is still open for the other connector");
+
+        // An install that does not work in its channel (it went silent) lets go of what it holds.
+        QuestionRig silent{ L"ask_silent" };
+        const uint64_t held = silent.Ask(kColorQuestions);
+        silent.Tick();
+        CHECK(Peer::DialogsShown(*silent.service) == 1 && Peer::State(*silent.service).watched.size() == 1, "teams question two: (the dialog is shown)");
+        Peer::QuestionsStep(*silent.service, T::TeamsNowMs(), false);
+        CHECK(WorkerWrites(*silent.asks, held) == "{}" && Peer::DialogsShown(*silent.service) == 0 && Peer::State(*silent.service).watched.empty(),
+              "teams question two: an install that no longer works in its channel lets go of its questions");
+
+        // A session with no thread: the request waits for one, and is let go of when none comes.
+        QuestionRig threadless{ L"ask_nothread" };
+        Peer::EditState(*threadless.service, [](T::ChannelState& st) { st.threads.clear(); });
+        const uint64_t waiting = threadless.Ask(kColorQuestions);
+        const int64_t now = T::TeamsNowMs();
+        Peer::QuestionsStep(*threadless.service, now);
+        CHECK(!threadless.asks->TakeReply(waiting).has_value() && Peer::Queued(*threadless.service) == 0, "teams question two: a session without a thread is waited for");
+        Peer::QuestionsStep(*threadless.service, now + T::kQuestionNoThreadMs + 1000);
+        CHECK(WorkerWrites(*threadless.asks, waiting) == "{}" && Peer::DialogsShown(*threadless.service) == 0, "teams question two: with no thread after its wait the request is let go of");
+    }
+
+    /// <summary>A transcript line of an AskUserQuestion call (the assistant's tool_use), as Claude Code writes it.</summary>
+    /// <param name="toolUseId">The call's id.</param>
+    /// <param name="questionsJson">The call's questions.</param>
+    /// <param name="atMs">The line's time (Unix ms).</param>
+    /// <returns>The line's bytes, with its line break.</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    std::string QuestionLine(const std::wstring& toolUseId, const wchar_t* questionsJson, int64_t atMs)
+    {
+        return T::Utf8FromUtf16(L"{\"type\":\"assistant\",\"timestamp\":\"" + T::FakeGraphTime(atMs) + L"\",\"message\":{\"id\":\"msg_" + toolUseId +
+                                L"\",\"role\":\"assistant\",\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\",\"id\":\"" + toolUseId +
+                                L"\",\"name\":\"AskUserQuestion\",\"input\":{\"questions\":" + questionsJson + L"}}]}}\n");
+    }
+
+    /// <summary>A transcript line of a question's result with its answer, as Claude Code writes it.</summary>
+    /// <param name="toolUseId">The call's id.</param>
+    /// <param name="question">The question's text.</param>
+    /// <param name="answer">The answer.</param>
+    /// <param name="atMs">The line's time (Unix ms).</param>
+    /// <returns>The line's bytes, with its line break.</returns>
+    /// <exception cref="std::bad_alloc">If the line cannot be allocated.</exception>
+    std::string AnswerLine(const std::wstring& toolUseId, const std::wstring& question, const std::wstring& answer, int64_t atMs)
+    {
+        return T::Utf8FromUtf16(L"{\"type\":\"user\",\"timestamp\":\"" + T::FakeGraphTime(atMs) +
+                                L"\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"" + toolUseId +
+                                L"\",\"content\":\"answered\"}]},\"toolUseResult\":{\"questions\":[{\"question\":\"" + question + L"\",\"header\":\"Color\"}],\"answers\":{\"" +
+                                question + L"\":\"" + answer + L"\"}}}\n");
+    }
+
+    /// <summary>36. The transcript's question and its result meet the dialog: one question in the thread, and an answer that says where it was given.</summary>
+    void TestQuestionAndTheTranscript()
+    {
+        QuestionRig rig{ L"ask_transcript" };
+        const std::wstring transcript = rig.Transcript();
+        const auto record = rig.registry->Get(kSession);
+        CHECK(record.has_value(), "teams question transcript: the session is in the fleet");
+        if (!record)
+        {
+            return;
+        }
+        // While a dialog is open Claude Code waits in it: the session works (a session at rest holds no question back).
+        SessionInfo asking = *record;
+        asking.state = SessionState::NeedsApproval;
+
+        // 1. The question's line is in the transcript and its request comes: ONE question in the thread, the dialog's.
+        std::string file = QuestionLine(L"toolu_q1", kColorQuestions, T::TeamsNowMs() - 500);
+        CHECK(WriteBytes(transcript, file), "teams question transcript: the transcript is written");
+        const uint64_t id = rig.Ask(kColorQuestions);
+        rig.Tick();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Claude asks") == 1 && rig.channel->RepliesHolding(rig.root, L"Answer it at the PC") == 0,
+              "teams question transcript: the mirror posts nothing for a question that a dialog shows");
+        rig.channel->UserReacts(rig.NewestHolding(L"Claude asks"), kOwner, T::KeycapEmoji(2));
+        rig.PollAndSend();
+        CHECK(AnswerIn(WorkerWrites(*rig.asks, id), L"Which color?") == L"Blue", "teams question transcript: the tap answers");
+        // Claude Code writes the result a moment after the hook's answer: the mirror's answer line says where it was given.
+        file += AnswerLine(L"toolu_q1", L"Which color?", L"Blue", T::TeamsNowMs() + 1000);
+        WriteBytes(transcript, file);
+        Peer::MirrorStep(*rig.service, asking, T::TeamsNowMs());
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"answered from Teams") == 1 && Peer::DialogsShown(*rig.service) == 0,
+              "teams question transcript: the answer's line says that it was given from Teams");
+
+        // 2. The owner answers the next question at the PC: the hook that still waits is released, and the line says so.
+        file += QuestionLine(L"toolu_q2", kColorQuestions, T::TeamsNowMs() - 300);
+        WriteBytes(transcript, file);
+        const uint64_t second = rig.Ask(kColorQuestions);
+        rig.Tick();
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Claude asks") == 2 && rig.channel->RepliesHolding(rig.root, L"Answer it at the PC") == 0,
+              "teams question transcript: the second call's question is the second dialog's (the first dialog knows its own call)");
+        file += AnswerLine(L"toolu_q2", L"Which color?", L"Red", T::TeamsNowMs() + 500);
+        WriteBytes(transcript, file);
+        Peer::MirrorStep(*rig.service, asking, T::TeamsNowMs());
+        Peer::Drain(*rig.service);
+        CHECK(WorkerWrites(*rig.asks, second) == "{}", "teams question transcript: an answer at the PC releases the hook that still waited");
+        CHECK(rig.channel->RepliesHolding(rig.root, L"answered at the PC") == 1 && Peer::DialogsShown(*rig.service) == 0 && Peer::State(*rig.service).watched.empty(),
+              "teams question transcript: the answer's line says that it was given at the PC, and the dialog's replies are no longer watched");
+        rig.Tick();
+
+        // 3. A question whose request never comes (a claude without the hook): the mirror posts it after its wait.
+        const int64_t asked = T::TeamsNowMs();
+        file += QuestionLine(L"toolu_q3", kColorQuestions, asked);
+        WriteBytes(transcript, file);
+        Peer::MirrorStep(*rig.service, asking, asked + 100);
+        CHECK(Peer::Drain(*rig.service) == 0, "teams question transcript: a fresh question waits for its request");
+        Peer::MirrorStep(*rig.service, asking, asked + Msg::kAskPairWaitMs + 100);
+        Peer::Drain(*rig.service);
+        const std::wstring shown = rig.HtmlOf(rig.NewestHolding(L"Answer it at the PC"));
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Answer it at the PC") == 1 && shown.find(L"<at id=\"0\">") != std::wstring::npos,
+              "teams question transcript: with no request the mirror posts the question, with its alert, to be answered at the PC");
+    }
+
+    /// <summary>37. The approval notice waits for the screen's picture, and the card's Enter is the raw key (TEAMS_CHANNEL.md §15.12, §15.9).</summary>
+    void TestApprovalNoticeAndRawEnter()
+    {
+        const std::wstring::size_type npos = std::wstring::npos;
+        // The window-hosted seam: the test keeps what the service asks of "the hosting window", and answers it itself.
+        struct WindowAsk
+        {
+            /// <summary>The action's word.</summary>
+            std::wstring action;
+            /// <summary>The window's reply.</summary>
+            std::function<void(std::wstring)> reply;
+        };
+        const auto window = std::make_shared<std::vector<WindowAsk>>();
+        Msg::ServiceHooks hooks;
+        hooks.sessionAction = [window](const std::wstring&, const std::wstring& action, const std::wstring&, std::function<void(std::wstring)> reply) {
+            window->push_back(WindowAsk{ action, std::move(reply) });
+        };
+        QuestionRig rig{ L"ask_approval", std::move(hooks) };
+        const int64_t t0 = T::TeamsNowMs();
+        SessionInfo waiting = MakeSession(kSession, SessionState::NeedsApproval);
+        waiting.live = true;
+        waiting.started = true;
+        SessionInfo running = waiting;
+        running.state = SessionState::Running;
+        // The session enters Needs approval at `atMs` (after a pass that saw it run).
+        const auto enters = [&](int64_t atMs) {
+            Peer::ApprovalStep(*rig.service, running, atMs - 1000);
+            waiting.stateChangedAtUnixMs = atMs;
+            rig.registry->Upsert(waiting);
+            Peer::ApprovalStep(*rig.service, waiting, atMs);
+        };
+
+        // 1. The notice is planned, the window is asked for its screen, and the notice goes with the picture as ONE alert.
+        enters(t0);
+        CHECK(Peer::ApprovalsPlanned(*rig.service) == 1 && window->size() == 1 && window->back().action == L"screen-snapshot" && Peer::Queued(*rig.service) == 0,
+              "teams approval: the notice is planned and the window is asked for its screen; nothing is posted yet");
+        Peer::ApprovalAlertsStep(*rig.service, t0 + 1000);
+        CHECK(Peer::Queued(*rig.service) == 0 && Peer::ApprovalsPlanned(*rig.service) == 1, "teams approval: it waits for the picture");
+        CHECK(Peer::GiveApprovalScreen(*rig.service, kSession, std::string("\x89PNG-not-a-real-picture", 23)), "teams approval: (the picture is drawn)");
+        Peer::ApprovalAlertsStep(*rig.service, t0 + 1500);
+        Peer::Drain(*rig.service);
+        const std::wstring withPicture = rig.HtmlOf(rig.NewestHolding(L"needs your approval"));
+        CHECK(withPicture.find(L"<img ") != npos && withPicture.find(L"<at id=\"0\">") != npos && withPicture.find(T::kEmojiEnter) != npos && withPicture.find(T::kEmojiScreen) == npos,
+              "teams approval: the notice carries the picture, alerts the owner, and names the card's Enter");
+        CHECK(Peer::ApprovalsPlanned(*rig.service) == 0 && Peer::LastAlertMs(*rig.service) > 0, "teams approval: it is posted once, and is a trigger of the poll's pace");
+
+        // 2. No picture within its wait: the notice goes alone.
+        enters(t0 + 41'000);
+        CHECK(Peer::ApprovalsPlanned(*rig.service) == 1 && window->size() == 2, "teams approval: a later approval is planned again");
+        Peer::ApprovalAlertsStep(*rig.service, t0 + 41'000 + T::kApprovalScreenWaitMs - 1);
+        CHECK(Peer::Queued(*rig.service) == 0, "teams approval: within its wait the notice still waits for the picture");
+        Peer::ApprovalAlertsStep(*rig.service, t0 + 41'000 + T::kApprovalScreenWaitMs);
+        Peer::Drain(*rig.service);
+        const std::wstring alone = rig.HtmlOf(rig.NewestHolding(L"shows the screen"));
+        CHECK(rig.channel->RepliesHolding(rig.root, L"shows the screen") == 1 && alone.find(L"<img ") == npos && alone.find(L"<at id=\"0\">") != npos,
+              "teams approval: with no picture in time the notice goes alone, with its alert, and points to the screen emoji");
+
+        // 3. Answered at the PC while the picture is drawn: no notice at all.
+        enters(t0 + 91'000);
+        running.stateChangedAtUnixMs = t0 + 92'000;
+        rig.registry->Upsert(running);
+        Peer::GiveApprovalScreen(*rig.service, kSession, std::string("x", 1));
+        const size_t repliesBefore = rig.channel->Replies(rig.root).size();
+        Peer::ApprovalAlertsStep(*rig.service, t0 + 92'500);
+        CHECK(Peer::Drain(*rig.service) == 0 && rig.channel->Replies(rig.root).size() == repliesBefore && Peer::ApprovalsPlanned(*rig.service) == 0,
+              "teams approval: a session that no longer waits gets no notice");
+
+        // 4. A question dialog that opens while the notice waits takes its place: the dialog is this moment's ONE alert.
+        enters(t0 + 141'000);
+        CHECK(Peer::ApprovalsPlanned(*rig.service) == 1, "teams approval: (a notice is planned)");
+        const uint64_t id = rig.Ask(kColorQuestions);
+        Peer::QuestionsStep(*rig.service, t0 + 141'500);
+        Peer::Drain(*rig.service);
+        CHECK(Peer::ApprovalsPlanned(*rig.service) == 0 && rig.channel->RepliesHolding(rig.root, L"needs your approval") == 2,
+              "teams approval: the dialog takes the planned notice's place");
+        CHECK(rig.HtmlOf(rig.NewestHolding(L"Claude asks")).find(L"<at id=\"0\">") != npos, "teams approval: and the dialog's question alerts");
+        CHECK(rig.asks->Release(id, L"the test ends this dialog") && WorkerWrites(*rig.asks, id) == "{}", "teams approval: (the test closes the dialog)");
+        Peer::QuestionsStep(*rig.service, t0 + 142'000);
+
+        // 5. The other way round: a notice that alerted moments ago was about the dialog that follows — no second alert.
+        enters(t0 + 201'000);
+        Peer::GiveApprovalScreen(*rig.service, kSession, std::string{});
+        Peer::ApprovalAlertsStep(*rig.service, t0 + 201'100);
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"needs your approval") == 3, "teams approval: (the notice went)");
+        const uint64_t after = rig.Ask(kColorQuestions);
+        Peer::QuestionsStep(*rig.service, t0 + 202'000);
+        Peer::Drain(*rig.service);
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Claude asks") == 2 && rig.HtmlOf(rig.NewestHolding(L"Claude asks")).find(L"<at id=") == npos,
+              "teams approval: a question that follows the notice within moments comes without a second alert");
+        CHECK(rig.asks->Release(after, L"the test ends this dialog") && WorkerWrites(*rig.asks, after) == "{}", "teams approval: (the test closes the dialog)");
+        Peer::QuestionsStep(*rig.service, t0 + 203'000);
+
+        // 6. The card's Enter is the RAW key: the window is asked for it by its own word, and the answer says what it met.
+        const size_t asksBefore = window->size();
+        rig.channel->UserReacts(rig.root, kOwner, T::kEmojiEnter);
+        rig.PollAndSend();
+        CHECK(window->size() == asksBefore + 1 && window->back().action == Msg::kPressEnterKeyAction && !rig.OwnerEmojiOn(rig.root, T::kEmojiEnter),
+              "teams enter: the card's Enter asks the hosting window for the raw key (not for /enter's checked Enter), and the emoji is consumed");
+        Msg::RemoteEnterKeyAnswer pressed;
+        pressed.result = Msg::RemoteEnterKeyResult::Pressed;
+        pressed.screen = Msg::RemoteEnterKeyScreen::Menu;
+        pressed.detail = L"1. Yes";
+        window->back().reply(Msg::BuildRemoteEnterKeyReply(pressed));
+        Peer::Drain(*rig.service);
+        // (The approval notices of this thread name "the highlighted choice" too: the answer is looked for by its own first words.)
+        const std::wstring met = rig.HtmlOf(rig.NewestHolding(L"Enter pressed into the menu or dialog"));
+        CHECK(rig.channel->RepliesHolding(rig.root, L"Enter pressed into the menu or dialog") == 1 && met.find(L"the highlighted choice") != npos && met.find(L"1. Yes") != npos,
+              "teams enter: the answer says that the key took the dialog's highlighted choice, and quotes it");
+        // A second press within 3 s is refused before any window is asked.
+        Peer::EnterKey(*rig.service, kSession);
+        Peer::Drain(*rig.service);
+        CHECK(window->size() == asksBefore + 1 && rig.channel->RepliesHolding(rig.root, L"An Enter went a moment ago") == 1, "teams enter: a second press within 3 s goes nowhere");
+        // A window that wrote nothing gives the press back: the next one goes at once.
+        Peer::ForgetRun(*rig.service);
+        Peer::EnterKey(*rig.service, kSession);
+        CHECK(window->size() == asksBefore + 2, "teams enter: (a later press asks the window)");
+        Msg::RemoteEnterKeyAnswer busy;
+        busy.result = Msg::RemoteEnterKeyResult::Busy;
+        window->back().reply(Msg::BuildRemoteEnterKeyReply(busy));
+        Peer::EnterKey(*rig.service, kSession);
+        Peer::Drain(*rig.service);
+        CHECK(window->size() == asksBefore + 3 && rig.channel->RepliesHolding(rig.root, L"again in a few seconds") == 1,
+              "teams enter: a window that wrote nothing gives the press back, and the next one goes at once");
+        // A parked tab reads no key: answered at once, with no window asked.
+        SessionInfo parked = waiting;
+        parked.started = false;
+        rig.registry->Upsert(parked);
+        Peer::ForgetRun(*rig.service);
+        Peer::EnterKey(*rig.service, kSession);
+        Peer::Drain(*rig.service);
+        CHECK(window->size() == asksBefore + 3 && rig.channel->RepliesHolding(rig.root, L"is not running") == 1, "teams enter: a parked tab takes no key, and no window is asked");
+    }
 }
 
 void TestTeamsService()
@@ -2154,4 +2795,9 @@ void TestTeamsService()
     TestClosedRowsLeave();
     TestLostStoreFindsItsThreads();
     TestAdoptedMirrorStartsAtTheEnd();
+    TestQuestionByATap();
+    TestQuestionStepAndWords();
+    TestQuestionFirstAnswerWins();
+    TestQuestionAndTheTranscript();
+    TestApprovalNoticeAndRawEnter();
 }

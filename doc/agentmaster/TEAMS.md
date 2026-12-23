@@ -627,6 +627,7 @@ tokens took part:
 | O13 | The emoji that TEAMS_CHANNEL.md §15.12 adds to the legend, in the phone's picker: ▶️ 🔁 ✋ ⚡ ⏫. | In the Teams set (the owner picks them; Agentmaster only reads and removes them). |
 | O14 | The approval alert's picture (the terminal's screen, inline) on the phone. | Readable, or a thumbnail that opens full size. |
 | O15 | How Graph stores a reply of the owner's that QUOTES one of Agentmaster's posts: does the reply's body start with the quoted text (and so with its sign), or is the quote an attachment beside the owner's own words? | An attachment (`messageReference`), so the body starts with the owner's words. If the body starts with the quote, the reply reads as a tool's post and is not taken (TEAMS_CHANNEL.md §15.2): the owner sees no status emoji on it, and writes the words without the quote. |
+| O16 | ONE post that carries a hosted picture (`hostedContents`) AND the owner's @mention with `importance: high`: the approval notice with the screen (TEAMS_CHANNEL.md §15.12). Each half was measured alone (#11 the mention, §15.4 the picture). | Graph accepts the post, and it notifies. If Graph refuses the two together, the notice goes as two posts: the words with the alert, then the picture. |
 
 ### 15.3 Verdict
 

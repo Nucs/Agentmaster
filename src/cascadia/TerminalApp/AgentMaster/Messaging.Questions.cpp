@@ -219,8 +219,11 @@ namespace Agentmaster::Msg
 
         /// <summary>The toast of a card button pressed when the card is no longer open (it says what became of the question).</summary>
         /// <param name="phase">The card's phase.</param>
+        /// <param name="answeredWhere">AnsweredAtPc only: where the answer came from when another connector gave it
+        /// (AskCardModel::answeredWhere, "in Teams"); "" = at the PC.</param>
         /// <returns>The toast.</returns>
-        std::wstring ClosedPhaseToast(AskCardPhase phase)
+        /// <exception cref="std::bad_alloc">If the toast cannot be allocated.</exception>
+        std::wstring ClosedPhaseToast(AskCardPhase phase, std::wstring_view answeredWhere = {})
         {
             switch (phase)
             {
@@ -229,7 +232,7 @@ namespace Agentmaster::Msg
             case AskCardPhase::Answered:
                 return L"\x2705 Already answered from here.";
             case AskCardPhase::AnsweredAtPc:
-                return L"\x2705 It was answered at the PC.";
+                return answeredWhere.empty() ? std::wstring{ L"\x2705 It was answered at the PC." } : L"\x2705 It was answered " + std::wstring{ answeredWhere } + L".";
             case AskCardPhase::Clarify:
                 return L"\U0001F4AC You asked Claude to clarify \x2014 its next message asks what.";
             case AskCardPhase::Cancelled:
@@ -308,8 +311,9 @@ namespace Agentmaster::Msg
             {
                 // Every change of the registry (a request opened, answered, written, released, gone) wakes the tick, so a question
                 // reaches the phone within a moment instead of the tick's period. Called with no registry lock held.
+                // The registry serves several connectors (TEAMS_CHANNEL.md §15.12): this service takes part under its own name.
                 std::weak_ptr<MessagingService> weak = weak_from_this();
-                registry->SetListener([weak]() {
+                registry->SetListener(kAskConnectorTelegram, [weak]() {
                     if (const auto me = weak.lock())
                     {
                         {
@@ -328,8 +332,8 @@ namespace Agentmaster::Msg
             if (previous && previous != registry)
             {
                 // A registry replaced (never in the app: it is set once) stops calling this service.
-                previous->SetListener({});
-                previous->SetAcceptor({});
+                previous->SetListener(kAskConnectorTelegram, {});
+                previous->SetAcceptor(kAskConnectorTelegram, {});
             }
             if (registry && _running.load())
             {
@@ -360,7 +364,7 @@ namespace Agentmaster::Msg
             return;
         }
         std::weak_ptr<MessagingService> weak = weak_from_this();
-        asks->SetAcceptor([weak](const std::wstring& sessionId) {
+        asks->SetAcceptor(kAskConnectorTelegram, [weak](const std::wstring& sessionId) {
             const auto me = weak.lock();
             return me && me->_acceptsAsk(sessionId);
         });
@@ -382,22 +386,24 @@ namespace Agentmaster::Msg
             {
                 return;
             }
-            asks->SetAcceptor({}); // from now on every new question is refused at the door: the PC answers it
+            asks->SetAcceptor(kAskConnectorTelegram, {}); // from now on this bot takes no new question at the door
             size_t released = 0;
-            for (const auto& e : asks->Snapshot())
+            for (const auto& e : asks->Snapshot(kAskConnectorTelegram))
             {
-                if (e.state == AskEntryState::Open && asks->Release(e.id, L"the Telegram bot stopped"))
+                // Withdraw, never Release (TEAMS_CHANNEL.md §15.12): the bot's stop is no fact about the dialog. A question
+                // the Teams connector also shows stays open there; one only this bot held goes back to the PC ("{}").
+                if (e.state == AskEntryState::Open && asks->Withdraw(e.id, kAskConnectorTelegram, L"the Telegram bot stopped"))
                 {
                     ++released;
                 }
                 else if (e.state != AskEntryState::Open && e.state != AskEntryState::Answered)
                 {
-                    asks->Forget(e.id);
+                    asks->Forget(e.id, kAskConnectorTelegram);
                 }
             }
             if (released > 0)
             {
-                _log(L"[ask] the bot stopped: " + std::to_wstring(released) + L" open question(s) released to the PC");
+                _log(L"[ask] the bot stopped: " + std::to_wstring(released) + L" open question(s) let go of (each stays with the PC, or with another connector that shows it)");
             }
         }
         catch (...)
@@ -444,7 +450,9 @@ namespace Agentmaster::Msg
             std::vector<AskEntryInfo> entries;
             if (asks)
             {
-                entries = asks->Snapshot();
+                // Only the requests THIS bot's acceptor took (TEAMS_CHANNEL.md §15.12): a request only the Teams connector
+                // took is not the bot's to show, and a "no topic" verdict here must never end it.
+                entries = asks->Snapshot(kAskConnectorTelegram);
             }
             // 1. Every request the service has not seen becomes a card in its session's topic.
             for (const auto& e : entries)
@@ -495,7 +503,8 @@ namespace Agentmaster::Msg
                 {
                     if (now - e.openedMs >= kAskNoTopicReleaseMs)
                     {
-                        asks->Release(e.id, L"its session has no topic");
+                        // Withdraw: only THIS bot cannot show it (no topic). The Teams connector may show it in its thread.
+                        asks->Withdraw(e.id, kAskConnectorTelegram, L"its session has no topic");
                         {
                             std::lock_guard lk{ _mtx };
                             _asksTaken.insert(e.id);
@@ -577,7 +586,9 @@ namespace Agentmaster::Msg
             {
                 for (const uint64_t id : forget)
                 {
-                    asks->Forget(id); // an open one is left alone by the registry (a card dropped at a topic's end released it first)
+                    // An open one is left alone by the registry (a card dropped at a topic's end let go of it first), and so
+                    // is one this bot no longer holds.
+                    asks->Forget(id, kAskConnectorTelegram);
                 }
             }
             // 4. The plain questions whose hook did not come within kAskPairWaitMs: show-only, as before §21.30.
@@ -711,6 +722,22 @@ namespace Agentmaster::Msg
             }
             AskCardModel& m = c->model;
             const AskCardPhase before = m.phase;
+            // TEAMS_CHANNEL.md §15.12: another connector's decision won this request. The card then names where the answer was
+            // given in place of "at the PC". Set BEFORE the watch's result is applied below (the usual order: the decision,
+            // then the transcript's result 0.01-0.02 s later), and corrected here when the result was applied first (the
+            // mirror read it before this tick ran).
+            if (entry != nullptr && m.answeredWhere.empty())
+            {
+                if (std::wstring where = AskAnsweredWhere(entry->answeredBy, kAskConnectorTelegram); !where.empty())
+                {
+                    m.answeredWhere = std::move(where);
+                    if (m.phase == AskCardPhase::AnsweredAtPc)
+                    {
+                        ++c->version;
+                        fx.edit = true; // the card said "at the PC" for a moment: it is drawn again with the place
+                    }
+                }
+            }
             if (watch && w.readOk)
             {
                 c->watchOffset = w.nextOffset;
@@ -750,6 +777,18 @@ namespace Agentmaster::Msg
                         fx.askId = c->askId;
                         fx.releaseWhy = L"its session ended";
                     }
+                }
+                else if (entry != nullptr && !m.answeredWhere.empty() && entry->state == AskEntryState::Delivered && now - entry->changedMs >= kAskConfirmTimeoutMs)
+                {
+                    // TEAMS_CHANNEL.md §15.12: the other connector's answer went to Claude Code a minute ago, and the transcript
+                    // still shows no result for the watch to apply. The card stops offering its buttons (a tap would only hear
+                    // "too late") and names where the answer was given; the answer's words stay with the transcript. (A missing
+                    // `entry` is "gone", the first branch: the test here only says so to the reader and to the analyzer.)
+                    m.phase = AskCardPhase::AnsweredAtPc;
+                    m.outcomeAtMs = now;
+                    m.awaiting = AskTextTarget::None;
+                    m.confirmCancel = false;
+                    c->decided = true;
                 }
             }
             else if (m.phase == AskCardPhase::Sending && entry != nullptr && entry->state == AskEntryState::Gone)
@@ -803,6 +842,7 @@ namespace Agentmaster::Msg
                         c->decided = true;
                         fx.askId = c->askId;
                         fx.releaseWhy = L"its topic is gone";
+                        fx.releaseOnlyHere = true; // this bot's reason alone: the Teams connector may still show the question
                     }
                 }
             }
@@ -1204,7 +1244,7 @@ namespace Agentmaster::Msg
                 }
                 else if (!open)
                 {
-                    toast = ClosedPhaseToast(m.phase);
+                    toast = ClosedPhaseToast(m.phase, m.answeredWhere);
                     if ((verb == kAskVerbUseHeld || verb == kAskVerbReplyHeld) && c->held.count(tap->arg) != 0)
                     {
                         toast += L" Tap \U0001F4E8 The next prompt to send your message to Claude.";
@@ -1600,29 +1640,40 @@ namespace Agentmaster::Msg
         bool delivered = true;
         if (fx.askId != 0 && !fx.decisionLine.empty())
         {
-            if (!asks || !asks->Answer(fx.askId, fx.decisionLine))
+            if (!asks || !asks->Answer(fx.askId, kAskConnectorTelegram, fx.decisionLine))
             {
-                // The request was no longer open: the PC answered or closed the dialog first (or the bot stopped). The card says so
-                // now; its watch names the PC's answer when the transcript shows it.
+                // The request was no longer open: the PC answered or closed the dialog first, another connector answered it
+                // first (TEAMS_CHANNEL.md §15.12), or the bot stopped. The card says so now; its watch names the answer when the
+                // transcript shows it. Who was first is asked outside `_mtx` (the registry's lock is never taken under it).
                 delivered = false;
+                const std::wstring elsewhere = asks ? AskAnsweredWhere(asks->AnsweredBy(fx.askId), kAskConnectorTelegram) : std::wstring{};
                 std::lock_guard lk{ _mtx };
                 if (QuestionCard* c = _findQuestionCardLocked(fx.key); c && (c->model.phase == AskCardPhase::Sending || c->model.phase == AskCardPhase::Clarify ||
                                                                              c->model.phase == AskCardPhase::Cancelled || c->model.phase == AskCardPhase::Replied))
                 {
                     c->model.phase = AskCardPhase::Closed;
-                    c->model.closedWhy = L"it was answered or closed at the PC first";
+                    c->model.closedWhy = elsewhere.empty() ? std::wstring{ L"it was answered or closed at the PC first" } : L"it was answered " + elsewhere + L" first";
                     c->model.outcomeAtMs = WallMs();
                     c->finishedMs = c->model.outcomeAtMs;
                     ++c->version;
                     fx.edit = true;
                 }
-                fx.logLine += L" \x2014 TOO LATE: the request was no longer open (the PC answered or closed it first)";
+                fx.logLine += elsewhere.empty() ? std::wstring{ L" \x2014 TOO LATE: the request was no longer open (the PC answered or closed it first)" } :
+                                                  L" \x2014 TOO LATE: the request was answered " + elsewhere + L" first";
                 fx.navLine += L" (too late)";
             }
         }
         if (fx.askId != 0 && !fx.releaseWhy.empty() && asks)
         {
-            asks->Release(fx.askId, fx.releaseWhy);
+            // A fact about the dialog releases the hook for every connector; a reason of this bot's own only lets go of it.
+            if (fx.releaseOnlyHere)
+            {
+                asks->Withdraw(fx.askId, kAskConnectorTelegram, fx.releaseWhy);
+            }
+            else
+            {
+                asks->Release(fx.askId, fx.releaseWhy);
+            }
         }
         if (!fx.logLine.empty())
         {
